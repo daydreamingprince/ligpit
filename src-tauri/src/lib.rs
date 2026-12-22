@@ -6,6 +6,7 @@ pub mod fsops;
 pub mod metadata;
 pub mod paths;
 pub mod pdf;
+pub mod rules;
 pub mod search;
 pub mod settings;
 pub mod sync;
