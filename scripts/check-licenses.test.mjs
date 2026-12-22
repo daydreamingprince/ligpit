@@ -1,0 +1,303 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  NATIVE_COMPONENTS,
+  collectIncludedNativeComponents,
+  isBundledFontPackage,
+  isPackageRequiredForPolicy,
+  renderNotices,
+  validatePackageLicense,
+} from './check-licenses.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+const APPROVED_EXCEPTIONS = [
+  ['option-ext', 'MPL-2.0'],
+  ['cssparser', 'MPL-2.0'],
+  ['cssparser-macros', 'MPL-2.0'],
+  ['dtoa-short', 'MPL-2.0'],
+  ['selectors', 'MPL-2.0'],
+  ['lightningcss', 'MPL-2.0'],
+  ['lightningcss-darwin-arm64', 'MPL-2.0'],
+  ['lightningcss-win32-x64-msvc', 'MPL-2.0'],
+  ['lru-cache', 'BlueOak-1.0.0'],
+];
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+test('GPL license fails', () => {
+  const result = validatePackageLicense({
+    name: 'copyleft-lib',
+    version: '1.0.0',
+    license: 'GPL-3.0-or-later',
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /GPL-3\.0-or-later/);
+});
+
+test('AGPL and standalone LGPL licenses fail', () => {
+  for (const license of ['AGPL-3.0-only', 'LGPL-2.1-or-later']) {
+    const result = validatePackageLicense({
+      name: 'copyleft-lib',
+      version: '1.0.0',
+      license,
+    });
+    assert.equal(result.ok, false, license);
+  }
+});
+
+test('MPL-2.0 license fails', () => {
+  const result = validatePackageLicense({
+    name: 'mpl-package',
+    version: '1.0.0',
+    license: 'MPL-2.0',
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /MPL-2\.0/);
+});
+
+test('MIT license passes', () => {
+  const result = validatePackageLicense({
+    name: 'mit-package',
+    version: '1.0.0',
+    license: 'MIT',
+  });
+  assert.equal(result.ok, true, result.reason);
+});
+
+test('missing license fails', () => {
+  for (const license of [undefined, null, '', '   ']) {
+    const result = validatePackageLicense({
+      name: 'unlicensed-package',
+      version: '1.0.0',
+      license,
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.reason, /missing license/i);
+  }
+});
+
+test('OFL-1.1 is rejected for a non-font package', () => {
+  const result = validatePackageLicense({
+    name: 'not-a-font',
+    version: '1.0.0',
+    license: 'OFL-1.1',
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /OFL-1\.1/);
+});
+
+test('OFL-1.1 is allowed for a bundled font package', () => {
+  assert.equal(isBundledFontPackage('@ibm/plex-sans'), true);
+  assert.equal(isBundledFontPackage('@ibm/plex-mono'), true);
+  assert.equal(isBundledFontPackage('some-code-package'), false);
+
+  const result = validatePackageLicense({
+    name: '@ibm/plex-sans',
+    version: '2.0.0',
+    license: 'OFL-1.1',
+  });
+  assert.equal(result.ok, true, result.reason);
+});
+
+test('each owner-approved package and license pair passes', () => {
+  for (const [name, license] of APPROVED_EXCEPTIONS) {
+    const result = validatePackageLicense({ name, version: '1.0.0', license });
+    assert.equal(result.ok, true, `${name} ${license}: ${result.reason}`);
+  }
+});
+
+test('unlisted MPL-2.0 and BlueOak-1.0.0 packages fail', () => {
+  for (const license of ['MPL-2.0', 'BlueOak-1.0.0']) {
+    const result = validatePackageLicense({
+      name: 'unlisted-package',
+      version: '1.0.0',
+      license,
+    });
+    assert.equal(result.ok, false, license);
+    assert.match(result.reason, new RegExp(escapeRegExp(license)));
+  }
+});
+
+test('an approved package with another denied license fails', () => {
+  const cases = [
+    ['option-ext', 'GPL-3.0-or-later'],
+    ['cssparser', 'GPL-3.0-or-later'],
+    ['lightningcss', 'BlueOak-1.0.0'],
+    ['lightningcss-darwin-arm64', 'GPL-3.0-or-later'],
+    ['lightningcss-win32-x64-msvc', 'GPL-3.0-or-later'],
+    ['lru-cache', 'MPL-2.0'],
+  ];
+  for (const [name, license] of cases) {
+    const result = validatePackageLicense({ name, version: '1.0.0', license });
+    assert.equal(result.ok, false, `${name} ${license} should fail`);
+  }
+});
+
+test('policy files pair Rust MPL-2.0 exceptions and keep them out of allowlists', () => {
+  const deny = readFileSync(join(REPO_ROOT, 'deny.toml'), 'utf8');
+  const about = readFileSync(join(REPO_ROOT, 'about.toml'), 'utf8');
+  for (const [crate, license] of APPROVED_EXCEPTIONS.filter(([, lic]) => lic === 'MPL-2.0')) {
+    if (crate.startsWith('lightningcss')) continue;
+    assert.match(
+      deny,
+      new RegExp(`crate = "${escapeRegExp(crate)}",\\s*allow = \\["${escapeRegExp(license)}"\\]`),
+      `deny.toml exception for ${crate}`,
+    );
+    assert.match(
+      about,
+      new RegExp(`\\[${escapeRegExp(crate)}\\][\\s\\S]*?accepted = \\["${escapeRegExp(license)}"\\]`),
+      `about.toml exception for ${crate}`,
+    );
+  }
+  const denyAllow = /\[licenses\][\s\S]*?allow = \[([\s\S]*?)\]/.exec(deny)?.[1] ?? '';
+  assert.doesNotMatch(denyAllow, /MPL-2\.0|BlueOak-1\.0\.0/);
+  const aboutGlobal = about.split(/^\s*\[/m)[0];
+  assert.doesNotMatch(aboutGlobal, /MPL-2\.0|BlueOak-1\.0\.0/);
+});
+
+test('npm policy scope follows the supported targets on every OS', () => {
+  assert.equal(isPackageRequiredForPolicy({ name: 'lightningcss' }), true);
+  assert.equal(isPackageRequiredForPolicy({ name: 'lru-cache' }), true);
+  assert.equal(
+    isPackageRequiredForPolicy({
+      name: 'lightningcss-darwin-arm64',
+      os: ['darwin'],
+      cpu: ['arm64'],
+    }),
+    true,
+  );
+  assert.equal(
+    isPackageRequiredForPolicy({
+      name: 'lightningcss-win32-x64-msvc',
+      os: ['win32'],
+      cpu: ['x64'],
+    }),
+    true,
+  );
+  for (const entry of [
+    { name: 'linux-x64', os: ['linux'], cpu: ['x64'] },
+    { name: 'linux-arm64', os: ['linux'], cpu: ['arm64'] },
+    { name: 'darwin-x64', os: ['darwin'], cpu: ['x64'] },
+    { name: 'win32-arm64', os: ['win32'], cpu: ['arm64'] },
+    { name: 'android', os: ['android'], cpu: ['arm64'] },
+    { name: 'freebsd', os: ['freebsd'], cpu: ['x64'] },
+  ]) {
+    assert.equal(isPackageRequiredForPolicy(entry), false, entry.name);
+  }
+});
+
+test('notices state where to get option-ext source for the exact version', () => {
+  const crate = {
+    name: 'option-ext',
+    version: '0.2.0',
+    license: 'MPL-2.0',
+    repository: 'https://github.com/soc/option-ext.git',
+    licenses: [
+      {
+        id: 'MPL-2.0',
+        name: 'Mozilla Public License 2.0',
+        text: 'Mozilla Public License Version 2.0 full text',
+        hash: 'h',
+      },
+    ],
+  };
+  const notices = renderNotices({ rustCrates: [crate] });
+  assert.match(notices, /https:\/\/crates\.io\/crates\/option-ext\/0\.2\.0/);
+  assert.match(notices, /https:\/\/crates\.io\/api\/v1\/crates\/option-ext\/0\.2\.0\/download/);
+  assert.match(notices, /Mozilla Public License Version 2\.0 full text/);
+  assert.equal(notices, renderNotices({ rustCrates: [crate] }));
+});
+
+test('allowed OR expressions pass and AND with a denied license fails', () => {
+  assert.equal(
+    validatePackageLicense({
+      name: 'dual',
+      version: '1.0.0',
+      license: 'Apache-2.0 OR MIT',
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validatePackageLicense({
+      name: 'mixed',
+      version: '1.0.0',
+      license: 'MIT AND GPL-3.0-only',
+    }).ok,
+    false,
+  );
+});
+
+test('only included native components are rendered in notices', () => {
+  assert.equal(NATIVE_COMPONENTS.length > 0, true);
+  assert.equal(
+    NATIVE_COMPONENTS.every((component) => component.included === false),
+    true,
+    'PDFium and Tesseract are not bundled yet',
+  );
+
+  const root = mkdtempSync(join(tmpdir(), 'ligpit-notices-'));
+  try {
+    mkdirSync(join(root, 'native'), { recursive: true });
+    writeFileSync(join(root, 'native', 'tess.txt'), 'Apache License 2.0 text\n');
+    const registry = [
+      {
+        name: 'PDFium',
+        version: 'chromium/8218',
+        license: 'BSD-3-Clause',
+        included: false,
+        licenseFile: 'native/pdfium.txt',
+      },
+      {
+        name: 'Tesseract',
+        version: '5.5.6',
+        license: 'Apache-2.0',
+        included: true,
+        licenseFile: 'native/tess.txt',
+      },
+    ];
+    const included = collectIncludedNativeComponents(root, registry);
+    assert.equal(included.length, 1);
+    assert.equal(included[0].name, 'Tesseract');
+
+    const notices = renderNotices({
+      fonts: [],
+      nativeComponents: included,
+      rustCrates: [],
+      npmPackages: [],
+    });
+    assert.match(notices, /Tesseract/);
+    assert.doesNotMatch(notices, /PDFium/);
+    assert.match(notices, /Apache License 2\.0 text/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('including a native component without its license text fails', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ligpit-notices-'));
+  try {
+    const registry = [
+      {
+        name: 'PDFium',
+        version: 'chromium/8218',
+        license: 'BSD-3-Clause',
+        included: true,
+        licenseFile: 'native/missing.txt',
+      },
+    ];
+    assert.throws(
+      () => collectIncludedNativeComponents(root, registry),
+      /PDFium.*license text/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

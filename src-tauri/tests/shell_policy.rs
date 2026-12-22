@@ -110,11 +110,17 @@ fn parse_csp(value: &Value) -> BTreeMap<String, Vec<String>> {
 
 fn is_remote_source(source: &str) -> bool {
     let source = source.trim();
+    if source == "*" {
+        return true;
+    }
     if source.starts_with('\'') && source.ends_with('\'') {
         return false;
     }
     if let Some((scheme, rest)) = source.split_once("://") {
-        if !matches!(scheme, "http" | "https" | "ws" | "wss") {
+        if !matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "http" | "https" | "ws" | "wss"
+        ) {
             return false;
         }
         let host = rest.split(['/', ':', '?', '#']).next().unwrap_or_default();
@@ -125,6 +131,10 @@ fn is_remote_source(source: &str) -> bool {
         return !matches!(host, "localhost" | "127.0.0.1");
     }
     if let Some(scheme) = source.strip_suffix(':') {
+        let scheme = scheme.to_ascii_lowercase();
+        if matches!(scheme.as_str(), "http" | "https" | "ws" | "wss") {
+            return true;
+        }
         if !scheme.is_empty()
             && scheme
                 .chars()
@@ -134,6 +144,44 @@ fn is_remote_source(source: &str) -> bool {
         }
     }
     true
+}
+
+#[test]
+fn remote_source_classification_covers_bare_schemes_and_wildcard() {
+    for source in [
+        "http:",
+        "https:",
+        "ws:",
+        "wss:",
+        "HTTPS:",
+        "*",
+        "https://example.com",
+        "http://example.com",
+        "ws://example.com/socket",
+        "wss://example.com/socket",
+        "//example.com/file",
+    ] {
+        assert!(
+            is_remote_source(source),
+            "{source} should be classified as remote"
+        );
+    }
+
+    for source in [
+        "ipc:",
+        "ipc://localhost",
+        "http://ipc.localhost",
+        "http://localhost:1420",
+        "ws://127.0.0.1:1420",
+        "'self'",
+        "'none'",
+        "data:",
+    ] {
+        assert!(
+            !is_remote_source(source),
+            "{source} should be classified as local"
+        );
+    }
 }
 
 #[test]

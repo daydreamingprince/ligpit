@@ -1,0 +1,35 @@
+# License policy for Rust dependencies. See docs/licenses/README.md.
+# The same allowlist applies to npm packages via scripts/check-licenses.mjs.
+
+[graph]
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unlicense",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.8
+# Allowed licenses that no current crate needs should not fail the check.
+unused-allowed-license = "allow"
+exceptions = [
+    # Ligpit itself is GPL-3.0-or-later (owner decision, 2026-12-22).
+    { crate = "ligpit", allow = ["GPL-3.0-or-later"] },
+    # Owner decision 4 (2026-12-22): CC0-1.0 is allowed for notify only.
+    { crate = "notify", allow = ["CC0-1.0"] },
+    # Owner-approved MPL-2.0 exceptions (2026-12-22), by crate and license.
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+    { crate = "cssparser", allow = ["MPL-2.0"] },
+    { crate = "cssparser-macros", allow = ["MPL-2.0"] },
+    { crate = "dtoa-short", allow = ["MPL-2.0"] },
+    { crate = "selectors", allow = ["MPL-2.0"] },
+]

@@ -1,0 +1,46 @@
+# cargo-about configuration used to render docs/licenses/THIRD_PARTY_NOTICES.md.
+# The enforceable license allowlist is in deny.toml; scripts/check-licenses.mjs
+# also checks npm packages and bundled fonts.
+
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unlicense",
+    "Unicode-3.0",
+]
+
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+
+ignore-build-dependencies = false
+ignore-dev-dependencies = true
+
+# Ligpit itself is GPL-3.0-or-later; it is not a third-party dependency.
+[ligpit]
+accepted = ["GPL-3.0-or-later"]
+
+# Owner decision 4 (2026-12-22): CC0-1.0 is allowed for notify only.
+[notify]
+accepted = ["CC0-1.0"]
+
+# Owner-approved MPL-2.0 exceptions (2026-12-22), by crate and license.
+[option-ext]
+accepted = ["MPL-2.0"]
+
+[cssparser]
+accepted = ["MPL-2.0"]
+
+[cssparser-macros]
+accepted = ["MPL-2.0"]
+
+[dtoa-short]
+accepted = ["MPL-2.0"]
+
+[selectors]
+accepted = ["MPL-2.0"]

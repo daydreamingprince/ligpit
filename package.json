@@ -9,7 +9,10 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview",
-    "test": "vitest run",
+    "test": "vitest run --exclude 'scripts/**'",
+    "test:scripts": "node --test scripts/check-version.test.mjs scripts/check-licenses.test.mjs",
+    "check:version": "node scripts/check-version.mjs",
+    "check:licenses": "node scripts/check-licenses.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
