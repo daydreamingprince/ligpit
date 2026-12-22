@@ -73,6 +73,16 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 Outside code is not accepted yet; [CONTRIBUTING.md](CONTRIBUTING.md) explains why and what is welcome. Please never attach a real document to an issue. For security problems, follow [SECURITY.md](SECURITY.md). Everyone here is expected to follow the [code of conduct](CODE_OF_CONDUCT.md).
 
+## Who makes this
+
+Kumusta! I'm one person in the Philippines, and *ligpit* is what we say when it's time to clear the table.
+
+I decide what Ligpit does and how it looks. AI tools help me write the code. Nothing goes in until it builds and passes its tests on macOS and Windows.
+
+There is no AI service inside the app. It reads your papers on your own computer and never sends them to me or anyone else.
+
+Salamat for stopping by. 🇵🇭
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
