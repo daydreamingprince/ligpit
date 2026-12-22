@@ -69,6 +69,57 @@ pub fn is_redirect_reparse_tag(tag: u32) -> bool {
     (tag & IO_REPARSE_TAG_NAME_SURROGATE) != 0
 }
 
+/// Windows file attribute for data not available immediately (offline files).
+pub const WINDOWS_FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+/// Windows file attribute set when opening a placeholder would recall it.
+pub const WINDOWS_FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+/// Windows file attribute set when reading a placeholder would recall its data.
+pub const WINDOWS_FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+/// macOS `SF_DATALESS` flag for a dataless iCloud placeholder.
+pub const MACOS_SF_DATALESS: u32 = 0x4000_0000;
+
+const WINDOWS_CLOUD_PLACEHOLDER_MASK: u32 = WINDOWS_FILE_ATTRIBUTE_OFFLINE
+    | WINDOWS_FILE_ATTRIBUTE_RECALL_ON_OPEN
+    | WINDOWS_FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+
+/// Pure attribute decision for cloud files whose contents are not downloaded.
+/// Windows offline and recall attributes and macOS `SF_DATALESS` mark a file
+/// that must not be opened during a scan; ordinary cloud-synced folders and
+/// cloud placeholder reparse tags are not links.
+pub fn is_cloud_placeholder_attributes(
+    windows_file_attributes: Option<u32>,
+    macos_flags: Option<u32>,
+) -> bool {
+    let windows_placeholder = windows_file_attributes
+        .is_some_and(|attributes| attributes & WINDOWS_CLOUD_PLACEHOLDER_MASK != 0);
+    let macos_placeholder = macos_flags.is_some_and(|flags| flags & MACOS_SF_DATALESS != 0);
+    windows_placeholder || macos_placeholder
+}
+
+/// Reads file attributes without opening the file or following redirects and
+/// reports whether it is a cloud placeholder whose bytes are not downloaded.
+pub fn is_cloud_placeholder(path: &Path) -> io::Result<bool> {
+    let meta = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    let windows_attributes = {
+        use std::os::windows::fs::MetadataExt;
+        Some(meta.file_attributes())
+    };
+    #[cfg(not(windows))]
+    let windows_attributes = None;
+    #[cfg(target_os = "macos")]
+    let macos_flags = {
+        use std::os::macos::fs::MetadataExt;
+        Some(meta.st_flags())
+    };
+    #[cfg(not(target_os = "macos"))]
+    let macos_flags = None;
+    Ok(is_cloud_placeholder_attributes(
+        windows_attributes,
+        macos_flags,
+    ))
+}
+
 /// Fault points used by the debug-only testing hooks. Fault injection is
 /// compiled out of release builds.
 #[doc(hidden)]
@@ -674,6 +725,39 @@ fn is_link_metadata(path: &Path, meta: &Metadata) -> bool {
 #[cfg(not(windows))]
 fn is_link_metadata(_path: &Path, meta: &Metadata) -> bool {
     meta.file_type().is_symlink()
+}
+
+/// Classification of a filesystem entry without following symbolic links or
+/// junctions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Dir,
+    Link,
+    Other,
+}
+
+/// Inspects `path` without following symbolic links or junctions. Returns
+/// `Ok(None)` when the path does not exist. Name-surrogate reparse points
+/// (symlinks and junctions) are reported as [`EntryKind::Link`]; cloud
+/// placeholder tags such as OneDrive's keep their underlying file or
+/// directory kind, matching the copy and move rules.
+pub fn entry_kind_no_follow(path: &Path) -> io::Result<Option<EntryKind>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if is_link_metadata(path, &meta) {
+                Ok(Some(EntryKind::Link))
+            } else if meta.is_dir() {
+                Ok(Some(EntryKind::Dir))
+            } else if meta.is_file() {
+                Ok(Some(EntryKind::File))
+            } else {
+                Ok(Some(EntryKind::Other))
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn validate_dest_dir(dest_dir: &Path) -> Result<(), FsError> {

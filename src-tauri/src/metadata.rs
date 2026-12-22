@@ -1,0 +1,782 @@
+//! Vault metadata and readable OCR text stored under `Vault/.ligpit`.
+//!
+//! Everything in `.ligpit` is treated as untrusted input that may arrive from
+//! a synced folder: hashes, relative paths, dates, states and sizes are
+//! validated before use. Metadata writes are atomic and durable, replacing
+//! only our own record files and never a document.
+
+use crate::fsops::{self, EntryKind};
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+use unicode_normalization::UnicodeNormalization;
+
+pub const METADATA_VERSION: u32 = 1;
+pub const MAX_METADATA_BYTES: u64 = 64 * 1024;
+pub const MAX_OCR_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_FIELD_BYTES: usize = 8 * 1024;
+pub const REMINDER_STATES: [&str; 4] = ["none", "pending", "snoozed", "done"];
+pub const OCR_STATES: [&str; 6] = [
+    "queued",
+    "running",
+    "done",
+    "no_text",
+    "needs_password",
+    "failed",
+];
+
+fn default_state() -> String {
+    "none".to_string()
+}
+
+/// User-entered metadata stored in `Vault/.ligpit/metadata/<sha256>.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Metadata {
+    pub version: u32,
+    pub sha256: String,
+    pub last_known_rel_path: String,
+    pub store: Option<String>,
+    pub item: Option<String>,
+    pub date: Option<String>,
+    pub due_date: Option<String>,
+    pub reminder_note: Option<String>,
+    #[serde(default = "default_state")]
+    pub state: String,
+    pub snoozed_until: Option<String>,
+}
+
+impl Metadata {
+    pub fn new(sha256: impl Into<String>, last_known_rel_path: impl Into<String>) -> Self {
+        Self {
+            version: METADATA_VERSION,
+            sha256: sha256.into(),
+            last_known_rel_path: last_known_rel_path.into(),
+            store: None,
+            item: None,
+            date: None,
+            due_date: None,
+            reminder_note: None,
+            state: default_state(),
+            snoozed_until: None,
+        }
+    }
+
+    /// Whether this record holds anything the person entered or changed.
+    pub fn has_user_values(&self) -> bool {
+        self.store.is_some()
+            || self.item.is_some()
+            || self.date.is_some()
+            || self.due_date.is_some()
+            || self.reminder_note.is_some()
+            || self.snoozed_until.is_some()
+            || self.state != "none"
+    }
+}
+
+/// Readable OCR text plus its engine and state header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OcrRecord {
+    pub engine: Option<String>,
+    pub state: String,
+    pub text: String,
+}
+
+#[derive(Debug, Error)]
+pub enum MetadataError {
+    #[error("cannot access {}: {}", path.display(), source)]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("refusing symbolic link or junction: {}", path.display())]
+    Link { path: PathBuf },
+    #[error("expected a directory: {}", path.display())]
+    NotDirectory { path: PathBuf },
+    #[error("expected a regular file: {}", path.display())]
+    NotFile { path: PathBuf },
+    #[error("file is too large (limit {} bytes): {}", limit, path.display())]
+    TooLarge { path: PathBuf, limit: u64 },
+    #[error("corrupt metadata or OCR file {}: {}", path.display(), reason)]
+    Corrupt { path: PathBuf, reason: String },
+    #[error("unsupported version {} in {}", version, path.display())]
+    UnsupportedVersion { path: PathBuf, version: u32 },
+    #[error("invalid content hash")]
+    InvalidHash,
+    #[error("invalid relative path: {reason}")]
+    InvalidPath { reason: String },
+    #[error("invalid date in {field}")]
+    InvalidDate { field: &'static str },
+    #[error("invalid state: {state}")]
+    InvalidState { state: String },
+    #[error("invalid field {field}: {reason}")]
+    InvalidField { field: &'static str, reason: String },
+    #[error("content hash does not match file name: {}", path.display())]
+    HashMismatch { path: PathBuf },
+    #[error("metadata not found for {}", path.display())]
+    NotFound { path: PathBuf },
+    #[error("record already exists: {}", path.display())]
+    AlreadyExists { path: PathBuf },
+}
+
+pub fn metadata_dir(vault: &Path) -> PathBuf {
+    vault.join(".ligpit").join("metadata")
+}
+
+pub fn ocr_dir(vault: &Path) -> PathBuf {
+    vault.join(".ligpit").join("ocr")
+}
+
+pub fn metadata_path(vault: &Path, sha256: &str) -> PathBuf {
+    metadata_dir(vault).join(format!("{sha256}.json"))
+}
+
+pub fn ocr_path(vault: &Path, sha256: &str) -> PathBuf {
+    ocr_dir(vault).join(format!("{sha256}.txt"))
+}
+
+pub fn is_valid_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+pub fn is_valid_date(value: &str) -> bool {
+    match NaiveDate::parse_from_str(value, "%Y-%m-%d") {
+        Ok(date) => date.format("%Y-%m-%d").to_string() == value,
+        Err(_) => false,
+    }
+}
+
+pub fn normalize_rel_path(value: &str) -> String {
+    value.nfc().collect()
+}
+
+/// Compares two Vault-relative paths after Unicode NFC normalization.
+pub fn same_rel_path(left: &str, right: &str) -> bool {
+    normalize_rel_path(left) == normalize_rel_path(right)
+}
+
+/// Accepts real file names on every supported platform while rejecting only
+/// paths that could escape the Vault or point into its hidden store.
+pub fn is_valid_rel_path(value: &str) -> bool {
+    let normalized = normalize_rel_path(value);
+    if normalized.contains('\0') {
+        return false;
+    }
+    if normalized.starts_with('/') || normalized.starts_with('\\') {
+        return false;
+    }
+    let parts: Vec<&str> = normalized.split(['/', '\\']).collect();
+    if let Some(first) = parts.first() {
+        if first.len() == 2
+            && first.as_bytes()[0].is_ascii_alphabetic()
+            && first.as_bytes()[1] == b':'
+        {
+            return false;
+        }
+    }
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." {
+            return false;
+        }
+        if part.to_lowercase() == ".ligpit" {
+            return false;
+        }
+    }
+    true
+}
+
+fn validate_optional_text(field: &'static str, value: Option<&str>) -> Result<(), MetadataError> {
+    if let Some(text) = value {
+        if text.len() > MAX_FIELD_BYTES || text.contains('\0') {
+            return Err(MetadataError::InvalidField {
+                field,
+                reason: "too long or contains NUL".to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_metadata_fields(metadata: &Metadata) -> Result<(), MetadataError> {
+    if metadata.version != METADATA_VERSION {
+        return Err(MetadataError::UnsupportedVersion {
+            path: PathBuf::new(),
+            version: metadata.version,
+        });
+    }
+    if !is_valid_sha256(&metadata.sha256) {
+        return Err(MetadataError::InvalidHash);
+    }
+    if !is_valid_rel_path(&metadata.last_known_rel_path) {
+        return Err(MetadataError::InvalidPath {
+            reason: "expected a safe relative Vault path".to_string(),
+        });
+    }
+    for (field, value) in [
+        ("store", metadata.store.as_deref()),
+        ("item", metadata.item.as_deref()),
+        ("reminder_note", metadata.reminder_note.as_deref()),
+    ] {
+        validate_optional_text(field, value)?;
+    }
+    if let Some(date) = metadata.date.as_deref() {
+        if !is_valid_date(date) {
+            return Err(MetadataError::InvalidDate { field: "date" });
+        }
+    }
+    if let Some(date) = metadata.due_date.as_deref() {
+        if !is_valid_date(date) {
+            return Err(MetadataError::InvalidDate { field: "due_date" });
+        }
+    }
+    if let Some(date) = metadata.snoozed_until.as_deref() {
+        if !is_valid_date(date) {
+            return Err(MetadataError::InvalidDate {
+                field: "snoozed_until",
+            });
+        }
+    }
+    if !REMINDER_STATES.contains(&metadata.state.as_str()) {
+        return Err(MetadataError::InvalidState {
+            state: metadata.state.clone(),
+        });
+    }
+    Ok(())
+}
+
+fn kind_of(path: &Path) -> Result<Option<EntryKind>, MetadataError> {
+    fsops::entry_kind_no_follow(path).map_err(|source| MetadataError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn ensure_real_dir(path: &Path, create: bool) -> Result<bool, MetadataError> {
+    match kind_of(path)? {
+        Some(EntryKind::Dir) => Ok(true),
+        Some(EntryKind::Link) => Err(MetadataError::Link {
+            path: path.to_path_buf(),
+        }),
+        Some(_) => Err(MetadataError::NotDirectory {
+            path: path.to_path_buf(),
+        }),
+        None => {
+            if !create {
+                return Ok(false);
+            }
+            match fs::create_dir(path) {
+                Ok(()) => Ok(true),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    match kind_of(path)? {
+                        Some(EntryKind::Dir) => Ok(true),
+                        Some(EntryKind::Link) => Err(MetadataError::Link {
+                            path: path.to_path_buf(),
+                        }),
+                        _ => Err(MetadataError::NotDirectory {
+                            path: path.to_path_buf(),
+                        }),
+                    }
+                }
+                Err(source) => Err(MetadataError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                }),
+            }
+        }
+    }
+}
+
+fn check_ligpit_subdir(
+    vault: &Path,
+    subdir: &str,
+    create: bool,
+) -> Result<Option<PathBuf>, MetadataError> {
+    match ensure_real_dir(vault, false) {
+        Ok(true) => {}
+        Ok(false) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let ligpit = vault.join(".ligpit");
+    if !ensure_real_dir(&ligpit, create)? {
+        return Ok(None);
+    }
+    let dir = ligpit.join(subdir);
+    if !ensure_real_dir(&dir, create)? {
+        return Ok(None);
+    }
+    Ok(Some(dir))
+}
+
+fn read_capped(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, MetadataError> {
+    match kind_of(path)? {
+        None => return Ok(None),
+        Some(EntryKind::Link) => {
+            return Err(MetadataError::Link {
+                path: path.to_path_buf(),
+            })
+        }
+        Some(EntryKind::File) => {}
+        Some(_) => {
+            return Err(MetadataError::NotFile {
+                path: path.to_path_buf(),
+            })
+        }
+    }
+    let meta = fs::symlink_metadata(path).map_err(|source| MetadataError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if meta.len() > limit {
+        return Err(MetadataError::TooLarge {
+            path: path.to_path_buf(),
+            limit,
+        });
+    }
+    let file = File::open(path).map_err(|source| MetadataError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| MetadataError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if bytes.len() as u64 > limit {
+        return Err(MetadataError::TooLarge {
+            path: path.to_path_buf(),
+            limit,
+        });
+    }
+    Ok(Some(bytes))
+}
+
+fn sync_parent_dir(parent: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let dir = File::open(parent)?;
+        match dir.sync_all() {
+            Ok(()) => Ok(()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+                ) || error.raw_os_error() == Some(9) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = parent;
+        Ok(())
+    }
+}
+
+fn temp_sibling(path: &Path) -> PathBuf {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let nonce: u64 = rand::random();
+    parent.join(format!(".ligpit-tmp-{nonce:016x}"))
+}
+
+fn replace_file(temp: &Path, dest: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+        const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+        }
+        let from: Vec<u16> = temp
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let to: Vec<u16> = dest
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let result = unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(temp, dest)
+    }
+}
+
+/// Writes `bytes` to `path` through a synced hidden temp file and an atomic
+/// replacement. Callers must validate any existing file at `path` first.
+pub(crate) fn atomic_replace_file(path: &Path, bytes: &[u8]) -> Result<(), MetadataError> {
+    let parent = path.parent().ok_or_else(|| MetadataError::Io {
+        path: path.to_path_buf(),
+        source: io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"),
+    })?;
+    let mut last_error = None;
+    for _ in 0..32 {
+        let temp = temp_sibling(path);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&temp) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(source) => return Err(MetadataError::Io { path: temp, source }),
+        };
+        let write_result = (|| -> io::Result<()> {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            replace_file(&temp, path)?;
+            sync_parent_dir(parent)?;
+            Ok(())
+        })();
+        match write_result {
+            Ok(()) => return Ok(()),
+            Err(source) => {
+                let _ = fs::remove_file(&temp);
+                last_error = Some(source);
+                break;
+            }
+        }
+    }
+    Err(MetadataError::Io {
+        path: path.to_path_buf(),
+        source: last_error
+            .unwrap_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "no temp file name")),
+    })
+}
+
+fn validate_metadata_for_vault(metadata: &Metadata) -> Result<(), MetadataError> {
+    validate_metadata_fields(metadata).map_err(|error| match error {
+        MetadataError::UnsupportedVersion { version, .. } => MetadataError::UnsupportedVersion {
+            path: PathBuf::new(),
+            version,
+        },
+        other => other,
+    })
+}
+
+pub fn write_metadata(vault: &Path, metadata: &Metadata) -> Result<(), MetadataError> {
+    validate_metadata_for_vault(metadata)?;
+    if metadata.version != METADATA_VERSION {
+        return Err(MetadataError::UnsupportedVersion {
+            path: PathBuf::new(),
+            version: metadata.version,
+        });
+    }
+    check_ligpit_subdir(vault, "metadata", true)?;
+    let path = metadata_path(vault, &metadata.sha256);
+    match kind_of(&path)? {
+        None => {}
+        Some(EntryKind::File) => {
+            // Never overwrite a corrupt or newer-version record.
+            read_metadata(vault, &metadata.sha256)?;
+        }
+        Some(EntryKind::Link) => return Err(MetadataError::Link { path: path.clone() }),
+        Some(_) => return Err(MetadataError::NotFile { path: path.clone() }),
+    }
+    let mut bytes =
+        serde_json::to_vec_pretty(metadata).map_err(|error| MetadataError::Corrupt {
+            path: path.clone(),
+            reason: error.to_string(),
+        })?;
+    bytes.push(b'\n');
+    atomic_replace_file(&path, &bytes)
+}
+
+pub fn read_metadata(vault: &Path, sha256: &str) -> Result<Option<Metadata>, MetadataError> {
+    if !is_valid_sha256(sha256) {
+        return Err(MetadataError::InvalidHash);
+    }
+    if check_ligpit_subdir(vault, "metadata", false)?.is_none() {
+        return Ok(None);
+    }
+    let path = metadata_path(vault, sha256);
+    let bytes = match read_capped(&path, MAX_METADATA_BYTES)? {
+        None => return Ok(None),
+        Some(bytes) => bytes,
+    };
+    let metadata: Metadata =
+        serde_json::from_slice(&bytes).map_err(|error| MetadataError::Corrupt {
+            path: path.clone(),
+            reason: error.to_string(),
+        })?;
+    if metadata.version != METADATA_VERSION {
+        return Err(MetadataError::UnsupportedVersion {
+            path: path.clone(),
+            version: metadata.version,
+        });
+    }
+    validate_metadata_fields(&metadata).map_err(|error| match error {
+        MetadataError::UnsupportedVersion { version, .. } => MetadataError::UnsupportedVersion {
+            path: path.clone(),
+            version,
+        },
+        other => other,
+    })?;
+    if metadata.sha256 != sha256 {
+        return Err(MetadataError::HashMismatch { path });
+    }
+    Ok(Some(metadata))
+}
+
+pub fn migrate_metadata(
+    vault: &Path,
+    old_sha256: &str,
+    new_sha256: &str,
+    new_rel_path: &str,
+) -> Result<Metadata, MetadataError> {
+    if !is_valid_sha256(old_sha256) || !is_valid_sha256(new_sha256) {
+        return Err(MetadataError::InvalidHash);
+    }
+    if !is_valid_rel_path(new_rel_path) {
+        return Err(MetadataError::InvalidPath {
+            reason: "expected a safe relative Vault path".to_string(),
+        });
+    }
+    let old_path = metadata_path(vault, old_sha256);
+    let old = read_metadata(vault, old_sha256)?.ok_or_else(|| MetadataError::NotFound {
+        path: old_path.clone(),
+    })?;
+    if old_sha256 == new_sha256 {
+        let mut updated = old;
+        updated.last_known_rel_path = new_rel_path.to_string();
+        write_metadata(vault, &updated)?;
+        return Ok(updated);
+    }
+    if let Some(existing) = read_metadata(vault, new_sha256)? {
+        if existing.has_user_values() {
+            return Err(MetadataError::AlreadyExists {
+                path: metadata_path(vault, new_sha256),
+            });
+        }
+    }
+    let mut migrated = old;
+    migrated.sha256 = new_sha256.to_string();
+    migrated.last_known_rel_path = new_rel_path.to_string();
+    write_metadata(vault, &migrated)?;
+    match fs::remove_file(&old_path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(MetadataError::Io {
+                path: old_path,
+                source,
+            })
+        }
+    }
+    if let Some(parent) = old_path.parent() {
+        let _ = sync_parent_dir(parent);
+    }
+    Ok(migrated)
+}
+
+fn validate_engine(engine: Option<&str>) -> Result<Option<String>, MetadataError> {
+    match engine {
+        None => Ok(None),
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() || trimmed == "none" {
+                return Ok(None);
+            }
+            if trimmed.len() > 128
+                || trimmed
+                    .chars()
+                    .any(|ch| ch.is_control() || ch.is_whitespace())
+            {
+                return Err(MetadataError::InvalidField {
+                    field: "engine",
+                    reason: "expected a short identifier".to_string(),
+                });
+            }
+            Ok(Some(trimmed.to_string()))
+        }
+    }
+}
+
+pub fn write_ocr_record(
+    vault: &Path,
+    sha256: &str,
+    record: &OcrRecord,
+) -> Result<(), MetadataError> {
+    if !is_valid_sha256(sha256) {
+        return Err(MetadataError::InvalidHash);
+    }
+    if !OCR_STATES.contains(&record.state.as_str()) {
+        return Err(MetadataError::InvalidState {
+            state: record.state.clone(),
+        });
+    }
+    let engine = validate_engine(record.engine.as_deref())?;
+    if record.text.len() as u64 > MAX_OCR_BYTES {
+        return Err(MetadataError::TooLarge {
+            path: ocr_path(vault, sha256),
+            limit: MAX_OCR_BYTES,
+        });
+    }
+    check_ligpit_subdir(vault, "ocr", true)?;
+    let path = ocr_path(vault, sha256);
+    match kind_of(&path)? {
+        None | Some(EntryKind::File) => {}
+        Some(EntryKind::Link) => return Err(MetadataError::Link { path: path.clone() }),
+        Some(_) => return Err(MetadataError::NotFile { path: path.clone() }),
+    }
+    let mut out = String::new();
+    out.push_str("engine: ");
+    out.push_str(engine.as_deref().unwrap_or("none"));
+    out.push('\n');
+    out.push_str("state: ");
+    out.push_str(&record.state);
+    out.push('\n');
+    out.push('\n');
+    out.push_str(&record.text);
+    if out.len() as u64 > MAX_OCR_BYTES {
+        return Err(MetadataError::TooLarge {
+            path,
+            limit: MAX_OCR_BYTES,
+        });
+    }
+    atomic_replace_file(&path, out.as_bytes())
+}
+
+pub fn write_ocr_text(vault: &Path, sha256: &str, text: &str) -> Result<(), MetadataError> {
+    write_ocr_text_with_engine(vault, sha256, "", text)
+}
+
+pub fn write_ocr_text_with_engine(
+    vault: &Path,
+    sha256: &str,
+    engine: &str,
+    text: &str,
+) -> Result<(), MetadataError> {
+    let state = if text.trim().is_empty() {
+        "no_text"
+    } else {
+        "done"
+    };
+    write_ocr_record(
+        vault,
+        sha256,
+        &OcrRecord {
+            engine: if engine.is_empty() {
+                None
+            } else {
+                Some(engine.to_string())
+            },
+            state: state.to_string(),
+            text: text.to_string(),
+        },
+    )
+}
+
+pub fn write_ocr_state(
+    vault: &Path,
+    sha256: &str,
+    state: &str,
+    engine: Option<&str>,
+    text: &str,
+) -> Result<(), MetadataError> {
+    write_ocr_record(
+        vault,
+        sha256,
+        &OcrRecord {
+            engine: engine.map(str::to_string),
+            state: state.to_string(),
+            text: text.to_string(),
+        },
+    )
+}
+
+fn split_header_line(raw: &str) -> Option<(&str, &str)> {
+    let index = raw.find('\n')?;
+    let line = raw[..index].strip_suffix('\r').unwrap_or(&raw[..index]);
+    Some((line, &raw[index + 1..]))
+}
+
+pub fn read_ocr_record(vault: &Path, sha256: &str) -> Result<Option<OcrRecord>, MetadataError> {
+    if !is_valid_sha256(sha256) {
+        return Err(MetadataError::InvalidHash);
+    }
+    if check_ligpit_subdir(vault, "ocr", false)?.is_none() {
+        return Ok(None);
+    }
+    let path = ocr_path(vault, sha256);
+    let bytes = match read_capped(&path, MAX_OCR_BYTES)? {
+        None => return Ok(None),
+        Some(bytes) => bytes,
+    };
+    let raw = String::from_utf8(bytes).map_err(|_| MetadataError::Corrupt {
+        path: path.clone(),
+        reason: "OCR text is not valid UTF-8".to_string(),
+    })?;
+    let mut rest = raw.as_str();
+    let mut engine: Option<String> = None;
+    let mut state: Option<String> = None;
+    let mut saw_header = false;
+    if let Some((line, after)) = split_header_line(rest) {
+        if let Some(value) = line.strip_prefix("engine:") {
+            engine = validate_engine(Some(value))?;
+            rest = after;
+            saw_header = true;
+            if let Some((line2, after2)) = split_header_line(rest) {
+                if let Some(value) = line2.strip_prefix("state:") {
+                    let trimmed = value.trim();
+                    if !OCR_STATES.contains(&trimmed) {
+                        return Err(MetadataError::InvalidState {
+                            state: trimmed.to_string(),
+                        });
+                    }
+                    state = Some(trimmed.to_string());
+                    rest = after2;
+                }
+            }
+        }
+    }
+    if saw_header {
+        if let Some(stripped) = rest.strip_prefix("\r\n") {
+            rest = stripped;
+        } else if let Some(stripped) = rest.strip_prefix('\n') {
+            rest = stripped;
+        }
+    }
+    let state = match state {
+        Some(state) => state,
+        None if rest.trim().is_empty() => "no_text".to_string(),
+        None => "done".to_string(),
+    };
+    Ok(Some(OcrRecord {
+        engine,
+        state,
+        text: rest.to_string(),
+    }))
+}
+
+pub fn read_ocr_text(vault: &Path, sha256: &str) -> Result<Option<String>, MetadataError> {
+    Ok(read_ocr_record(vault, sha256)?.map(|record| record.text))
+}

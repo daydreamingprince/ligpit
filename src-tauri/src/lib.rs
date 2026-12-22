@@ -1,10 +1,15 @@
 //! Ligpit application library.
 
 pub mod commands;
+pub mod db;
 pub mod fsops;
+pub mod metadata;
 pub mod paths;
 pub mod pdf;
+pub mod search;
+pub mod settings;
 pub mod sync;
+pub mod vault;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

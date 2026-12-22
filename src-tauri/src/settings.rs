@@ -1,0 +1,154 @@
+//! App-data settings stored as JSON outside the Vault.
+
+use crate::fsops::{self, EntryKind};
+use crate::metadata;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+pub const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Settings {
+    #[serde(default)]
+    pub vault_path: Option<PathBuf>,
+    #[serde(default)]
+    pub mute: bool,
+}
+
+#[derive(Debug, Error)]
+pub enum SettingsError {
+    #[error("cannot access settings {}: {}", path.display(), source)]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("refusing symbolic link or junction: {}", path.display())]
+    Link { path: PathBuf },
+    #[error("settings path is not a file: {}", path.display())]
+    NotFile { path: PathBuf },
+    #[error("settings are too large: {}", path.display())]
+    TooLarge { path: PathBuf },
+    #[error("corrupt settings {}: {}", path.display(), reason)]
+    Corrupt { path: PathBuf, reason: String },
+}
+
+pub fn settings_path(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("settings.json")
+}
+
+fn kind_of(path: &Path) -> Result<Option<EntryKind>, SettingsError> {
+    fsops::entry_kind_no_follow(path).map_err(|source| SettingsError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn parse_settings(path: &Path, bytes: &[u8]) -> Result<Settings, SettingsError> {
+    serde_json::from_slice(bytes).map_err(|error| SettingsError::Corrupt {
+        path: path.to_path_buf(),
+        reason: error.to_string(),
+    })
+}
+
+pub fn read_settings(app_data_dir: &Path) -> Result<Settings, SettingsError> {
+    match kind_of(app_data_dir)? {
+        None => return Ok(Settings::default()),
+        Some(EntryKind::Dir) => {}
+        Some(EntryKind::Link) => {
+            return Err(SettingsError::Link {
+                path: app_data_dir.to_path_buf(),
+            })
+        }
+        Some(_) => {
+            return Err(SettingsError::NotFile {
+                path: app_data_dir.to_path_buf(),
+            })
+        }
+    }
+    let path = settings_path(app_data_dir);
+    match kind_of(&path)? {
+        None => return Ok(Settings::default()),
+        Some(EntryKind::File) => {}
+        Some(EntryKind::Link) => return Err(SettingsError::Link { path }),
+        Some(_) => return Err(SettingsError::NotFile { path }),
+    }
+    let meta = fs::symlink_metadata(&path).map_err(|source| SettingsError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    if meta.len() > MAX_SETTINGS_BYTES {
+        return Err(SettingsError::TooLarge { path });
+    }
+    let file = File::open(&path).map_err(|source| SettingsError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SETTINGS_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| SettingsError::Io {
+            path: path.clone(),
+            source,
+        })?;
+    if bytes.len() as u64 > MAX_SETTINGS_BYTES {
+        return Err(SettingsError::TooLarge { path });
+    }
+    parse_settings(&path, &bytes)
+}
+
+pub fn write_settings(app_data_dir: &Path, settings: &Settings) -> Result<(), SettingsError> {
+    match kind_of(app_data_dir)? {
+        Some(EntryKind::Dir) => {}
+        Some(EntryKind::Link) => {
+            return Err(SettingsError::Link {
+                path: app_data_dir.to_path_buf(),
+            })
+        }
+        Some(_) => {
+            return Err(SettingsError::NotFile {
+                path: app_data_dir.to_path_buf(),
+            })
+        }
+        None => {
+            fs::create_dir_all(app_data_dir).map_err(|source| SettingsError::Io {
+                path: app_data_dir.to_path_buf(),
+                source,
+            })?;
+        }
+    }
+    let path = settings_path(app_data_dir);
+    match kind_of(&path)? {
+        None => {}
+        Some(EntryKind::File) => {
+            // Keep a corrupt settings file and report it instead of replacing it.
+            let _ = read_settings(app_data_dir)?;
+        }
+        Some(EntryKind::Link) => return Err(SettingsError::Link { path }),
+        Some(_) => return Err(SettingsError::NotFile { path }),
+    }
+    let mut bytes =
+        serde_json::to_vec_pretty(settings).map_err(|error| SettingsError::Corrupt {
+            path: path.clone(),
+            reason: error.to_string(),
+        })?;
+    bytes.push(b'\n');
+    metadata::atomic_replace_file(&path, &bytes).map_err(|error| match error {
+        metadata::MetadataError::Io { path, source } => SettingsError::Io { path, source },
+        metadata::MetadataError::Link { path } => SettingsError::Link { path },
+        other => SettingsError::Corrupt {
+            path: path.clone(),
+            reason: other.to_string(),
+        },
+    })
+}
+
+pub fn set_mute(app_data_dir: &Path, mute: bool) -> Result<Settings, SettingsError> {
+    let mut settings = read_settings(app_data_dir)?;
+    settings.mute = mute;
+    write_settings(app_data_dir, &settings)?;
+    Ok(settings)
+}
