@@ -69,14 +69,15 @@ These are the failure modes most likely to hurt a real user; each has a test pin
 ### Task T2 — Baseline macOS + Windows CI and license policy
 
 **Branch:** `ci/m1-baseline`
-**Owns:** `.github/workflows/ci.yml`, `.github/workflows/licenses.yml`, `deny.toml`, `about.toml`, `scripts/check-licenses.mjs`, `scripts/check-licenses.test.mjs`, `docs/licenses/THIRD_PARTY_NOTICES.md`, `docs/licenses/README.md`
+**Owns:** `.github/workflows/ci.yml`, `.github/workflows/licenses.yml`, `deny.toml`, `about.toml`, `scripts/check-licenses.mjs`, `scripts/check-licenses.test.mjs`, `scripts/check-version.mjs`, `scripts/check-version.test.mjs`, `docs/licenses/THIRD_PARTY_NOTICES.md`, `docs/licenses/README.md`
 **Depends:** T1. **Parallel with:** U0. Must land before any Windows-specific code (T3 and later depend on it).
 
-- [ ] `ci.yml` on `macos-latest` (arm64) and `windows-latest`: `npm ci`, typecheck, `npm test`, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, `npm run tauri build -- --debug` (or release), artifact upload, and a conditional Playwright step (`npx playwright install chromium && npx playwright test` when `playwright.config.ts` exists). No network needed by tests.
+- [ ] `ci.yml` on `macos-latest` (arm64) and `windows-latest`: `npm ci`, typecheck, `npm test`, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, `npm run tauri build -- --debug` (or release), artifact upload, a conditional Playwright step (`npx playwright install chromium && npx playwright test` when `playwright.config.ts` exists), and `node scripts/check-version.mjs`. No network needed by tests.
 - [ ] `licenses.yml` + local scripts: `cargo-deny` allowlist MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unlicense, Unicode-3.0, CC0-1.0 only if decision 4 approves `notify`; explicitly allow **SIL OFL-1.1 for bundled fonts only** (not code packages); deny GPL, AGPL, LGPL, MPL-2.0, CC-BY-SA and unknown; npm script checks every installed package's license and renders license texts; no extra npm dependency. Audit bundled native code (PDFium third-party manifest, Tesseract/Leptonica deps) as permissive and include their texts.
 - [ ] `scripts/check-licenses.test.mjs` fixture tests: GPL fails, MPL fails, MIT passes, missing license fails, OFL allowed only for font packages (non-font OFL fails, font OFL passes).
+- [ ] `scripts/check-version.test.mjs` fixture tests and `scripts/check-version.mjs`: fail when `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` or `src-tauri/tauri.conf.json` disagree, or when an optional tag argument differs from them; matching fields and a matching tag pass.
 - [ ] Generate `docs/licenses/THIRD_PARTY_NOTICES.md` with PDFium BSD-3-Clause, Tesseract Apache-2.0, Leptonica BSD-2-Clause, tessdata_fast Apache-2.0, IBM Plex OFL-1.1 text + `src/assets/fonts/OFL-IBM-Plex.txt` reference, all Rust and npm notices; dev-only `cargo-deny`/`cargo-about` are MIT OR Apache-2.0 (LICENSE-APACHE/LICENSE-MIT checked 2026-12-22).
-- **Acceptance:** `node scripts/check-licenses.test.mjs`, `node scripts/check-licenses.mjs`, `cargo deny check licenses` pass; notices match generated output; CI is green on both OSes; every direct dependency in architecture section 11 appears with a checked license.
+- **Acceptance:** `node scripts/check-licenses.test.mjs`, `node scripts/check-licenses.mjs`, `node scripts/check-version.test.mjs`, `node scripts/check-version.mjs`, `cargo deny check licenses` pass; notices match generated output; version fields and tags match; CI is green on both OSes; every direct dependency in architecture section 11 appears with a checked license.
 
 ### Task T3 — Path safety, atomic publish, collisions and synced-folder detection
 
@@ -178,8 +179,9 @@ These are the failure modes most likely to hurt a real user; each has a test pin
 
 - [ ] `tests/m1_slice.rs` using the real OS engine on macOS (Vision; assert engine id) and the mocked engine on Windows CI (no Tesseract in M1): create temp vault, import synthetic receipt image + locked PDF fixture, assert suggestion store/date/shelf is None for unknown document, choose shelf 1-6, file to shelf-first path, delete SQLite index, rebuild, search finds OCR-only token, assert locked PDF is `needs_password`, file it, and external original unchanged.
 - [ ] `docs/testing/m1-smoke.md` manual steps on MacBook Air M4: first launch + sync note, drop 3 files including PDF, locked PDF and no-text image, choose shelf and Enter, Esc cancels, Cmd+K search, delete index and recover, two same-name files both survive, Mute stays visible and persists.
+- [ ] Coordinator gate close: set version `0.1.0` in every version field, add the `0.1.0` entry to `CHANGELOG.md`, and create annotated tag `v0.1.0` on the passing `main` commit (`docs/RELEASING.md`).
 - **Checks:** `cargo test --manifest-path src-tauri/Cargo.toml --test m1_slice`; `npm test`; `npm run build`; manual smoke executed.
-- **Acceptance:** checks pass and smoke checklist is signed off; no M2 work merges before this gate.
+- **Acceptance:** checks pass and smoke checklist is signed off; version `0.1.0`, changelog entry and annotated tag `v0.1.0` are in place; no M2 work merges before this gate.
 
 ## Milestone 2 — Everyday intake and filing
 
@@ -308,7 +310,8 @@ These are the failure modes most likely to hurt a real user; each has a test pin
 
 - [ ] `tests/m2_slice.rs`: real temp dirs: watcher imports a file placed in Inbox; QR-fragment HTTP pairing and upload with an authenticated client; typed-code lockout; CSP header check; rotating re-OCRs; locked PDF exits OCR queue as `needs_password` and files normally; filing moves with journal/undo; deleting SQLite index rebuilds reminders from `.ligpit` with exact fields; notification mock fires once while running.
 - [ ] `docs/testing/m2-smoke.md` manual steps on MacBook Air M4 + iPhone 17 Pro Max: watched Inbox copy, synced folder calm note (iCloud Drive/OneDrive), AirDrop HEIC intake, 50-file drag/drop responsiveness, Phone Snap QR scan with no typed code over `http://<lan-ip>:<port>/#...`, secret cleared from address bar, typed address + six-digit code path, wrong-code lockout, uploads use plain HTTP warning, closing modal revokes upload, macOS Local Network/firewall allow+deny, guest-network calm AirDrop/USB/Nearby Share fallback, real cross-volume move to USB, undo, Finder rename + edit in another app + rebuild, rotation, no-text, password PDF calm state, Coming Up strip hidden when nothing due and View/Snooze/Done, local notification while running.
-- **Acceptance:** automated checks pass; every manual step has pass/fail/date on test hardware; failures become follow-up tasks before M3 UI merges.
+- [ ] Coordinator gate close: set version `0.2.0` in every version field, add the `0.2.0` entry to `CHANGELOG.md`, and create annotated tag `v0.2.0` on the passing `main` commit (`docs/RELEASING.md`).
+- **Acceptance:** automated checks pass; every manual step has pass/fail/date on test hardware; version `0.2.0`, changelog entry and annotated tag `v0.2.0` are in place; failures become follow-up tasks before M3 UI merges.
 
 ## Milestone 3 — PDF tools
 
@@ -407,7 +410,8 @@ These are the failure modes most likely to hurt a real user; each has a test pin
 
 - [ ] `tests/m3_slice.rs`: end-to-end commands over synthetic fixtures: compress large-image PDF to target and assert exact before/after sizes + text preserved + Undo restores; merge/reorder PDFs and ID photos and check extracted text order/pages; clean skewed/shadowed scan and assert metrics + re-OCR queued; sign rotated page and verify pixels + saved signature store outside Vault + delete; redact secret fixture and run the full extraction/raw-stream/pixel/no-`.ligpit`/no-index proof with original unchanged and no backup; locked PDF calm needs-password for every tool.
 - [ ] `docs/testing/m3-smoke.md` manual steps on MacBook Air: open a real-looking PDF and a locked bank-statement PDF (calm state, file normally), try each tool, Cancel leaves original unchanged, Confirm shows exact before/after sizes, Undo restores in-place tools, True Redact saves `<name>_redacted.pdf` and plainly tells user original still contains the information (verify original still there, no backup, search cannot find secret in redacted copy), merge PDFs + front/back ID photos, signature save/reuse/delete, visual checks.
-- **Acceptance:** automated checks pass; manual steps recorded with dates.
+- [ ] Coordinator gate close: set version `0.3.0` in every version field, add the `0.3.0` entry to `CHANGELOG.md`, and create annotated tag `v0.3.0` on the passing `main` commit (`docs/RELEASING.md`).
+- **Acceptance:** automated checks pass; manual steps recorded with dates; version `0.3.0`, changelog entry and annotated tag `v0.3.0` are in place.
 
 ## Milestone 4 — Launch and polish
 
@@ -435,25 +439,26 @@ These are the failure modes most likely to hurt a real user; each has a test pin
 - [ ] Release-only workflow (CI and license jobs stay in T2's `ci.yml`/`licenses.yml`): on version tag build macOS `.dmg`/`.app` and Windows per-user NSIS `.exe`; `tauri.conf.json` sets `bundle.macOS.signingIdentity: "-"`, bundles PDFium dylib, `tessdata_fast/eng.traineddata`, IBM Plex font files + OFL license, Windows `webviewInstallMode` per decision 6 and NSIS currentUser install; no signing secrets; artifacts + `SHA256SUMS.txt` attached to GitHub Release.
 - [ ] `scripts/sign-macos.sh`: ad-hoc sign bundled PDFium dylib (and any nested dylib) then `.app` inside-out (`codesign --force --sign -`); `scripts/verify-macos-signatures.sh` runs `codesign --verify --deep --strict --verbose=2` and fails on unsigned nested code; `spctl -a -vv` expected to reject and documented.
 - [ ] `docs/install.md`: exact macOS Gatekeeper alert names and System Settings > Privacy & Security > Open Anyway steps (Apple 102445/mh40616; state Open Anyway is available for about an hour after you try to open the app); ad-hoc signing note; Windows SmartScreen "Windows protected your PC" > More info > Run anyway, per-user install, possible unknown-publisher UAC, Windows 11 Smart App Control note, Windows marked preview/untested by hand per decision 7; WebView2 requirement per decision 6; SHA256SUMS; offline runtime/no telemetry; mention "Start when I log in" setting works offline and how to disable it.
+- [ ] Run `node scripts/check-version.mjs` against the pushed tag (`GITHUB_REF_NAME`) as the first release-workflow check; fail before building when the tag differs from the version fields.
 - [ ] Validate YAML locally, run sign+verify scripts on a local bundle, run `workflow_dispatch` on the branch/PR CI to confirm both OS jobs build.
-- **Acceptance:** release artifacts include SHA256SUMS; macOS `codesign --verify --deep --strict` passes; install doc steps match the 2026-12-22 sources and corrected Open Anyway wording.
+- **Acceptance:** release artifacts include SHA256SUMS; release workflow rejects a tag that differs from the version fields; macOS `codesign --verify --deep --strict` passes; install doc steps match the 2026-12-22 sources and corrected Open Anyway wording.
 
 ### Task T35 — Contributor terms documents
 
 **Branch:** `docs/m4-contributor-terms`
-**Owns:** `CONTRIBUTING.md`, `docs/legal/CLA.md`, `docs/legal/dco-policy.md`, `docs/legal/README.md`
+**Owns:** `CONTRIBUTING.md` (Modify), `docs/legal/CLA.md`, `docs/legal/dco-policy.md`, `docs/legal/README.md`
 **Depends:** open decision 2 (owner choice); can start once option A is chosen. **Parallel with:** T33, T34.
 
-- [ ] `CONTRIBUTING.md`: build/test offline, branch/commit style, DCO `Signed-off-by` (`git commit -s`), sign individual/corporate CLA before first PR merge, SPDX `GPL-3.0-or-later` headers, no drive-by formatting.
+- [ ] Update the existing `CONTRIBUTING.md` rather than replacing it: keep the welcoming intro, current limitations, fixed promises, branch names and commit style, and add the decided contributor terms: build/test offline steps, DCO `Signed-off-by` (`git commit -s`), sign individual/corporate CLA before first PR merge, SPDX `GPL-3.0-or-later` headers, no drive-by formatting.
 - [ ] `docs/legal/CLA.md`: template for option A from architecture section 10 — perpetual, worldwide, non-exclusive, royalty-free, irrevocable, sublicensable license to use, modify and distribute contributions under any terms including commercial terms; contributor keeps copyright; no assignment; patent grant; representations; corporate path. Header: "template — not legal advice; requires owner's lawyer approval before use".
 - [ ] `docs/legal/dco-policy.md`: DCO 1.1 reference + CI check for `Signed-off-by` matching author; `docs/legal/README.md` explains CLA vs DCO options and points to architecture section 10.
 - [ ] Verify links to DCO 1.1, Harmony, Apache contributor agreements resolve; grep no adopted section promises assignment unless owner chose option C.
 - **Acceptance:** consistent with recorded owner decision; flagged for lawyer review before enforcing CLA; no code changes.
 
-### Task T36 — Playwright flows and manual test plans
+### Task T36 — Playwright flows, manual test plans and README screenshots
 
 **Branch:** `test/m4-ui-and-manual`
-**Owns:** `playwright.config.ts`, `e2e/mockBackend.ts`, `e2e/filing.spec.ts`, `e2e/snap-reminders.spec.ts`, `e2e/pdf-tools.spec.ts`, `e2e/settings.spec.ts`, `docs/testing/manual-macos.md`, `docs/testing/manual-windows.md`
+**Owns:** `playwright.config.ts`, `e2e/mockBackend.ts`, `e2e/filing.spec.ts`, `e2e/snap-reminders.spec.ts`, `e2e/pdf-tools.spec.ts`, `e2e/settings.spec.ts`, `docs/testing/manual-macos.md`, `docs/testing/manual-windows.md`, `README.md` (Modify)
 **Depends:** U0 approval, T33, T34. **Parallel with:** none. **Marked UI test work** — selectors follow approved UI spec; follow design copy guardrails.
 
 - [ ] Follow `.agents/skills/ligpit-design/SKILL.md` and attach `references/acceptance.md` evidence for the UI flows. Configure Playwright against built Vite app with `e2e/mockBackend.ts` injected before load (mock Tauri invoke/events, deterministic fixtures, no real runtime/network).
@@ -463,8 +468,9 @@ These are the failure modes most likely to hurt a real user; each has a test pin
 - [ ] `settings.spec.ts`: mute persists, OCR language/rebuild, "Start when I log in" off by default + toggle copy, signature delete, version, gratitude card thresholds/once/optional support copy, exactly three sound events with mute suppressing.
 - [ ] `docs/testing/manual-macos.md`: full MacBook Air M4 + iPhone 17 Pro Max checklist from architecture section 9 (all items including QR scan no typed code, typed code lockout, AirDrop HEIC, password PDF, True Redact new-file/no-.ligpit-leak spot check, ID photos merge, saved signature, "Start when I log in" hidden launch + notification while running + offline check, Gatekeeper Open Anyway, fonts/colors visual check with design acceptance evidence) with pass/fail/date/notes.
 - [ ] `docs/testing/manual-windows.md`: untested-by-hand Windows list from architecture section 9 (SmartScreen, firewall, per-user install/UAC, clean-machine WebView2, Windows.Media.Ocr language packs, Windows HEIC decoder, reserved names in Explorer, OneDrive sync, sleep/resume, antivirus false positives, DPI, screen readers, toast notifications and "Start when I log in" hidden launch) marked "must pass before Windows leaves preview".
+- [ ] Add real app screenshots to `README.md`, captured from a running build; never use mockups or design renders shown as the finished app. Caption them plainly; if the app cannot honestly show a feature yet, leave it out until it can.
 - **Checks:** `npx playwright test`; execute manual macOS checklist; Windows items stay unchecked until hardware exists (open decision 7).
-- **Acceptance:** Playwright specs pass in CI without network; manual checklists complete and linked from `docs/install.md`; design checklist evidence for UI flows attached.
+- **Acceptance:** Playwright specs pass in CI without network; manual checklists complete and linked from `docs/install.md`; design checklist evidence for UI flows attached; README screenshots are real captures from a running build, never mockups shown as finished.
 
 ---
 

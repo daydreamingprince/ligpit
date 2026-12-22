@@ -1,0 +1,43 @@
+# Text files use LF line endings.
+* text=auto eol=lf
+
+# Images
+*.bmp binary
+*.gif binary
+*.heic binary
+*.icns binary
+*.ico binary
+*.jpeg binary
+*.jpg binary
+*.png binary
+*.tif binary
+*.tiff binary
+*.webp binary
+
+# Fonts
+*.eot binary
+*.otf binary
+*.ttf binary
+*.woff binary
+*.woff2 binary
+
+# Bundled IBM Plex license text is kept exactly as shipped (CRLF).
+src/assets/fonts/OFL-IBM-Plex.txt -text
+
+# Installers and archives
+*.dmg binary
+*.exe binary
+*.msi binary
+*.msix binary
+*.pkg binary
+*.tar binary
+*.tgz binary
+*.zip binary
+
+# Other binary files
+*.dll binary
+*.dylib binary
+*.pdf binary
+*.so binary
+*.sqlite binary
+*.sqlite3 binary

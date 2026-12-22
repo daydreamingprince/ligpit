@@ -1,0 +1,59 @@
+name: Idea or feature request
+description: Suggest a change or new behavior for Ligpit.
+title: "[Idea] "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea.
+
+        **Please do not attach real receipts, IDs, bills, bank statements or other personal documents.** Use made-up examples, or remove personal details before posting.
+  - type: input
+    id: app-version
+    attributes:
+      label: App version
+      description: The version you use, or "no release yet" if you have not run a build.
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      description: The OS you use or would use Ligpit on.
+      options:
+        - macOS 13 or later
+        - Windows 11
+        - Windows 10 (1809 or later)
+        - macOS 12 or earlier
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to happen?
+      description: A plain description is enough; examples are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else? (optional)
+      description: Workarounds, related tools, or other context. Do not attach personal documents.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Personal documents
+      options:
+        - label: I have not attached any real receipts, IDs, bills, bank statements or other personal documents.
+          required: true
