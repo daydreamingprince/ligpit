@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // Checks that every file that carries the Ligpit version agrees on one
-// semantic version. With --tag vX.Y.Z it also checks the tag and CHANGELOG.md.
+// semantic version and validates CHANGELOG.md when it is present. With
+// --tag vX.Y.Z it also checks the tag and that the changelog has that version.
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
+import { parseChangelog } from './changelog.mjs';
 
 const SEMVER_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
@@ -72,6 +74,14 @@ function changelogHasVersion(raw, version) {
     'm',
   );
   return heading.test(raw);
+}
+
+function checkChangelogParse(raw, errors) {
+  try {
+    parseChangelog(raw);
+  } catch (error) {
+    errors.push(`CHANGELOG.md ${error.message}`);
+  }
 }
 
 export function checkVersion(root, options = {}) {
@@ -178,10 +188,16 @@ export function checkVersion(root, options = {}) {
       }
 
       const changelog = readText(root, 'CHANGELOG.md', errors);
-      if (changelog !== null && !changelogHasVersion(changelog, tagVersion)) {
-        errors.push(`CHANGELOG.md has no entry for version ${tagVersion}`);
+      if (changelog !== null) {
+        checkChangelogParse(changelog, errors);
+        if (!changelogHasVersion(changelog, tagVersion)) {
+          errors.push(`CHANGELOG.md has no entry for version ${tagVersion}`);
+        }
       }
     }
+  } else if (existsSync(join(root, 'CHANGELOG.md'))) {
+    const changelog = readText(root, 'CHANGELOG.md', errors);
+    if (changelog !== null) checkChangelogParse(changelog, errors);
   }
 
   return { ok: errors.length === 0, version, errors };

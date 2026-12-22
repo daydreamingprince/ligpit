@@ -29,6 +29,8 @@ jobs:
           node-version: 22
       - name: Test version checker
         run: node scripts/check-version.test.mjs
+      - name: Test changelog parser
+        run: node --test scripts/changelog.test.mjs
       - name: Check versions
         run: node scripts/check-version.mjs
 

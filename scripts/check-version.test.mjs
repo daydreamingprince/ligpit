@@ -144,10 +144,13 @@ test('fails on an invalid semantic version even when files agree', () => {
 });
 
 test('accepts a matching tag and changelog entry', () => {
-  withFixture({ changelog: '# Changelog\n\n## [1.2.3] - 2026-12-22\n\n- Start.\n' }, (root) => {
-    const result = checkVersion(root, { tag: 'v1.2.3' });
-    assert.equal(result.ok, true, result.errors.join('\n'));
-  });
+  withFixture(
+    { changelog: '# Changelog\n\n## [1.2.3] - 2026-12-22\n\n### Added\n\n- Start.\n' },
+    (root) => {
+      const result = checkVersion(root, { tag: 'v1.2.3' });
+      assert.equal(result.ok, true, result.errors.join('\n'));
+    },
+  );
 });
 
 test('accepts a matching prerelease tag and prerelease changelog entry', () => {
@@ -164,7 +167,7 @@ test('accepts a matching prerelease tag and prerelease changelog entry', () => {
 });
 
 test('fails when the tag does not match the version', () => {
-  withFixture({ changelog: '# Changelog\n\n## [1.2.3]\n' }, (root) => {
+  withFixture({ changelog: '# Changelog\n\n## [1.2.3] - 2026-12-22\n' }, (root) => {
     assertFails(checkVersion(root, { tag: 'v1.2.4' }), /tag v1\.2\.4.*1\.2\.3/);
   });
 });
@@ -193,15 +196,30 @@ test('with a tag, fails when CHANGELOG.md is missing', () => {
   });
 });
 
-test('without a tag, ignores CHANGELOG.md', () => {
+test('without a tag, accepts a valid CHANGELOG.md', () => {
   withFixture(
-    { changelog: '# Changelog\n\n## [9.9.9]\n' },
+    { changelog: '# Changelog\n\n## [9.9.9] - 2026-12-22\n\n### Added\n\n- Something.\n' },
     (root) => {
       assert.equal(checkVersion(root).ok, true);
     },
   );
+});
+
+test('without a tag, accepts a missing CHANGELOG.md', () => {
   withFixture({}, (root) => {
     assert.equal(checkVersion(root).ok, true);
+  });
+});
+
+test('without a tag, fails when CHANGELOG.md is badly formed', () => {
+  withFixture({ changelog: '# Changelog\n\n## [9.9.9]\n' }, (root) => {
+    assertFails(checkVersion(root), /CHANGELOG\.md.*line 3.*date/);
+  });
+});
+
+test('with a tag, fails when CHANGELOG.md is badly formed', () => {
+  withFixture({ changelog: '# Changelog\n\n## [1.2.3] - 2026-13-01\n' }, (root) => {
+    assertFails(checkVersion(root, { tag: 'v1.2.3' }), /CHANGELOG\.md.*line 3.*date/);
   });
 });
 

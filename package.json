@@ -10,7 +10,7 @@
     "build": "npm run typecheck && vite build",
     "preview": "vite preview",
     "test": "vitest run --exclude 'scripts/**'",
-    "test:scripts": "node --test scripts/check-version.test.mjs scripts/check-licenses.test.mjs",
+    "test:scripts": "node --test scripts/changelog.test.mjs scripts/check-version.test.mjs scripts/check-licenses.test.mjs",
     "check:version": "node scripts/check-version.mjs",
     "check:licenses": "node scripts/check-licenses.mjs",
     "tauri": "tauri"
