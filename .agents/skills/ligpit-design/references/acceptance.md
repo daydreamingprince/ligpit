@@ -1,0 +1,81 @@
+# Ligpit UI and copy acceptance checklist
+
+Apply this to every UI or copy change. Mark each item pass, fail, or N/A with evidence; a fail blocks merge. Tokens, ratios, and resource verdicts come from `SKILL.md` and `resources.md`.
+
+## 1. Identity and tokens
+
+- [ ] The screen reads as warm physical stationery: uncoated paper, hairline ink rules, restrained stamp pigment.
+- [ ] No blue-and-white SaaS dashboard look, glossy 3D, stacked badges, generic gradients, or cold minimalism.
+- [ ] Light theme uses the exact tokens: window `#F6F3EC`, paper `#FDFBF7`, hairline `#E4DDD0`, ink `#1F1C18`, secondary ink `#6E665B`, accent `#B24C32`, expiry `#A66A1E` on `#F7EFE1`, sage `#3B6B54`.
+- [ ] Accent is sparing. Rules are 1px hairlines, not heavy shadows.
+- [ ] Dark theme uses only `#171614`, `#201E1B`, `#302C27`, `#EFECE6`, `#D46A4E`. No invented dark secondary, expiry, or sage tokens; those states wait for owner-approved tokens and contrast checks.
+- [ ] No hex value was changed to make a check pass.
+
+## 2. Contrast and accessibility
+
+- [ ] Every text/background pair matches the computed table in `SKILL.md`.
+- [ ] Expiry `#A66A1E` is not used for normal text on window, paper, or expiry surface (4.03:1, 4.32:1, 3.91:1 all fail 4.5:1). It appears only as large text (24px regular or 18.66px bold and up) or as a non-text indicator with a text label.
+- [ ] Hairlines are never the only visible boundary of a control, focus state, or state change (they measure 1.20:1 to 1.31:1).
+- [ ] Any new or changed color pair has a fresh WCAG 2.2 calculation recorded with method, ratio, and pass/fail.
+- [ ] Every control is keyboard reachable with a visible focus indicator; icons and fields have accessible names.
+- [ ] A 90-character filename exposes the full name through title, tooltip, or accessible label, not clipped text alone.
+- [ ] `prefers-reduced-motion` is honored: no transforms or animation, state changes stay instant.
+
+## 3. Layout
+
+- [ ] One window: left rail with Inbox count, shelves, Coming Up, and Open Vault Folder; center column with inbox cards or list; right pane with preview, four PDF tools, OCR status, and path.
+- [ ] Coming Up strip is hidden unless something is due within 30 days.
+- [ ] 90-character filenames wrap or truncate without breaking any column, button, or path display.
+- [ ] 50 files at once show one calm batch state with progress; no 50 dialogs, no stacked badges or toast pile.
+- [ ] Unreadable OCR shows a clear status and a retry or manual edit path.
+
+## 4. Keyboard
+
+- [ ] Cmd/Ctrl+K opens search.
+- [ ] J/K or Up/Down moves through the inbox.
+- [ ] Enter files the focused item.
+- [ ] 1-6 assigns the matching shelf.
+- [ ] P triggers phone snap.
+- [ ] Space opens preview without scrolling or double-triggering.
+- [ ] M toggles mute and mute stays visible and persistent.
+- [ ] Single-key shortcuts do not fire while focus is in a text field.
+
+## 5. Sound and motion
+
+- [ ] Sound plays at exactly three moments: file arrives, file filed, PDF compress/merge done. No clicks, hovers, or extra chimes.
+- [ ] Motion only shows cause and state: arrival, filing, PDF completion, pane or selection change.
+- [ ] No decorative loops, parallax, confetti, or gratuitous motion.
+- [ ] With reduced motion, state changes are immediate and nothing essential is lost.
+
+## 6. Copy
+
+- [ ] Plain, concrete English: no hype, no guilt, no scary errors.
+- [ ] No "Oops", "Uh oh", "Failed!", exclamation marks, blame ("You forgot"), or inflated claims.
+- [ ] Errors say what happened and what the user can do next.
+- [ ] Copy was tested against a 90-character filename, an unreadable OCR result, and a 50-file import.
+- [ ] Dates, sizes, shortcuts, and OCR snippets use the monospace face with tabular numerals.
+
+## 7. Gratitude card
+
+- [ ] At most one card exists, with one variant.
+- [ ] It appears only after real value was delivered: a filed document or a completed compress/merge, never on first launch or before success.
+- [ ] It can be permanently dismissed; after dismissal and an app restart it does not return.
+
+## 8. Product and license guardrails
+
+- [ ] No accounts, telemetry, cloud calls, external AI APIs, or other network requests were added.
+- [ ] $0 to run and launch; no Docker or terminal setup for users.
+- [ ] Plain folders remain the source of truth; any index is rebuildable; ordinary-laptop performance was considered.
+- [ ] New dependencies were checked against their LICENSE file: GPL-3.0-or-later compatible and permissive (MIT, BSD, Apache-2.0, ISC, Zlib). MPL-2.0 is flagged for review; no GPL, AGPL, or proprietary dependency.
+- [ ] Verdicts in `resources.md` were followed; nothing was copied from reference or landing-craft sites; Inspo and PixelUI are not shipped dependencies.
+- [ ] Fonts come from the verified OFL pairs, and the owner has confirmed OFL bundling.
+- [ ] Release-facing changes follow `vMAJOR.MINOR.PATCH`, matching git tags, GitHub Releases for installers, and human commit messages.
+
+## 9. Evidence to attach
+
+- Light default screenshot and dark screenshot, or a note that dark is unchanged.
+- Keyboard pass list.
+- Results for the 90-character filename, unreadable OCR, and 50-file batch cases.
+- Contrast calculation for any new pair.
+- Offline check: no new network requests (test with the network blocked).
+- License check note with primary LICENSE URL and the date checked.
