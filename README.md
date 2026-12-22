@@ -1,6 +1,11 @@
 <div align="center">
 
-# Ligpit
+<h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/design/logo2/header/readme-header-dark.png">
+  <img src="docs/design/logo2/header/readme-header-light.png" alt="Ligpit" width="420">
+</picture>
+</h1>
 
 **Put your papers away.**
 
@@ -27,13 +32,13 @@ Ligpit (say "leeg-PEET") is a Tagalog word for clearing things away and putting 
 | Part | Today |
 | --- | --- |
 | Design | Approved. You can [try the preview](#see-the-design). |
-| App | An early shell that opens to a placeholder window. Filing does not work yet. |
-| macOS and Windows | Automated checks build and test the shell on both. It has not been tried by hand on Windows. |
-| Release | None yet. |
+| App | Importing, text reading, naming, filing and search work in the engine. The desk screens are being finished. |
+| macOS and Windows | Automated checks build and test the app on both. It has not been tried by hand on Windows. |
+| Release | None yet. There is nothing to download. |
 
 ## Planned
 
-None of these work yet.
+There is nothing to download yet. Filing and search already work in the source; much of the rest of this list is still to be built.
 
 - Drop in a photo, scan or PDF. Ligpit suggests a name, a date and one of six drawers: Receipts, Warranties, Bills, IDs, Medical and Important. You check it and press Enter.
 - Search by file name or by the words on the page.

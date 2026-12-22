@@ -1,0 +1,15 @@
+{
+  "name": "ligpit-logo-render",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "setup": "npm ci && playwright install chromium",
+    "render": "node build.mjs"
+  },
+  "devDependencies": {
+    "fontkit": "2.0.4",
+    "playwright": "1.66.1",
+    "three": "0.188.0"
+  }
+}
