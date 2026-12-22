@@ -1,10 +1,20 @@
+<div align="center">
+
 # Ligpit
 
-Ligpit will be a free, offline desktop app for macOS and Windows that files your receipts, bills, IDs and PDFs into ordinary folders you own, with no account.
+**Put your papers away.**
 
-![Animated design preview of Ligpit. Four papers wait on a desk. One at a time, each is stamped with a drawer name (Warranties, Receipts, Bills, IDs) and drops into that drawer, until the screen reads "Your desk is clear."](docs/design/desk-preview.gif)
+[![Build status](https://img.shields.io/github/actions/workflow/status/daydreamingprince/ligpit/ci.yml?branch=main&label=build&labelColor=2A251F)](https://github.com/daydreamingprince/ligpit/actions/workflows/ci.yml) [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-3B6B54?labelColor=2A251F)](LICENSE) ![For macOS and Windows](https://img.shields.io/badge/for-macOS_and_Windows-2F5D73?labelColor=2A251F) ![Works offline](https://img.shields.io/badge/works-offline-8E6038?labelColor=2A251F) [![Sponsor](https://img.shields.io/badge/%E2%99%A5-sponsor-A8324A?labelColor=2A251F)](https://github.com/sponsors/daydreamingprince)
+
+[See the design](#see-the-design) · [What's planned](#planned) · [How to help](#how-to-help) · [Support](#support-ligpit)
+
+<img src="docs/design/desk-preview.gif" alt="Animated design preview of Ligpit. Four papers wait on a desk. One at a time, each is stamped with a drawer name (Warranties, Receipts, Bills, IDs) and drops into that drawer, until the screen reads &quot;Your desk is clear.&quot;" width="820">
 
 *A design preview with made-up papers, not the finished app.*
+
+</div>
+
+Ligpit will be a free, offline desktop app for macOS and Windows that files your receipts, bills, IDs and PDFs into ordinary folders you own, with no account.
 
 **There is nothing to download yet.** Ligpit is in early development and has no release.
 
