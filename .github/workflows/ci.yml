@@ -68,12 +68,14 @@ jobs:
       - name: Test Rust
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Build Tauri app
-        run: npm run tauri build -- --debug
+        run: npm run tauri build -- --bundles app
+      - name: Verify and run the packaged PDF check
+        run: scripts/check-macos-app.sh
       - name: Upload macOS bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ligpit-macos-debug
-          path: src-tauri/target/debug/bundle/**
+          name: ligpit-macos-release
+          path: src-tauri/target/release/bundle/**
           if-no-files-found: error
           retention-days: 7
       - name: Install Playwright browser
@@ -117,12 +119,97 @@ jobs:
       - name: Test Rust
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Build Tauri app
-        run: npm run tauri build -- --debug
+        run: npm run tauri build -- --bundles nsis
+      - name: Install the NSIS package and run the packaged PDF check
+        shell: pwsh
+        run: |
+          function Invoke-PdfCheck {
+            param(
+              [Parameter(Mandatory = $true)][string]$Exe,
+              [switch]$ExpectFailure,
+              [string]$ExpectedError = ''
+            )
+            $out = Join-Path $env:RUNNER_TEMP ("pdf-check-" + [guid]::NewGuid().ToString('N') + ".out")
+            $err = Join-Path $env:RUNNER_TEMP ("pdf-check-" + [guid]::NewGuid().ToString('N') + ".err")
+            # Start-Process -Wait has no timeout, so run it in a job and bound the wait.
+            $job = Start-Job -ScriptBlock {
+              param($FilePath, $OutFile, $ErrFile)
+              try {
+                $proc = Start-Process -FilePath $FilePath -ArgumentList '--ligpit-pdf-self-check' -Wait -PassThru -RedirectStandardOutput $OutFile -RedirectStandardError $ErrFile
+                [pscustomobject]@{ ExitCode = $proc.ExitCode; Error = $null }
+              } catch {
+                [pscustomobject]@{ ExitCode = $null; Error = $_.Exception.Message }
+              }
+            } -ArgumentList $Exe, $out, $err
+            if (-not (Wait-Job $job -Timeout 30)) {
+              Stop-Job $job -ErrorAction SilentlyContinue
+              Remove-Job $job -Force -ErrorAction SilentlyContinue
+              throw "PDF check timed out after 30 seconds for $Exe"
+            }
+            $result = Receive-Job $job
+            Remove-Job $job -Force -ErrorAction SilentlyContinue
+            if ($result -is [array]) { $result = $result[-1] }
+            if ($null -eq $result -or $null -eq $result.ExitCode) {
+              $reason = if ($null -ne $result -and $result.Error) { $result.Error } else { 'Start-Process returned no exit code' }
+              throw "PDF check produced no exit code for ${Exe}: $reason"
+            }
+            $stdout = if (Test-Path -LiteralPath $out) { Get-Content -Raw -LiteralPath $out } else { '' }
+            $stderr = if (Test-Path -LiteralPath $err) { Get-Content -Raw -LiteralPath $err } else { '' }
+            if ($null -eq $stdout) { $stdout = '' }
+            if ($null -eq $stderr) { $stderr = '' }
+            Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+            if ($ExpectFailure) {
+              if ($result.ExitCode -eq 0) {
+                throw "PDF check unexpectedly passed for ${Exe}. stdout: $stdout stderr: $stderr"
+              }
+              if ($stdout -match 'PDF check passed') {
+                throw "Failed PDF check printed a pass line for ${Exe}. stdout: $stdout"
+              }
+              if ($ExpectedError -and -not ($stderr -match $ExpectedError)) {
+                throw "PDF check failed without '$ExpectedError' for ${Exe}. stderr: $stderr"
+              }
+            } else {
+              if ($result.ExitCode -ne 0) {
+                throw "PDF check exited $($result.ExitCode) for ${Exe}. stdout: $stdout stderr: $stderr"
+              }
+              if (-not ($stdout -match 'PDF check passed')) {
+                throw "PDF check did not print the PDF check passed line for ${Exe}. stdout: $stdout stderr: $stderr"
+              }
+            }
+            $first = ($stdout.Trim() -split '\r?\n')[0]
+            Write-Host "PDF check OK for ${Exe}: exit $($result.ExitCode) $first"
+          }
+
+          if (-not (Test-Path 'src-tauri/target/release/bundle/nsis')) { throw 'The NSIS bundle directory was not built.' }
+          $installer = Get-ChildItem -Path 'src-tauri/target/release/bundle/nsis' -Filter '*-setup.exe' -File | Select-Object -First 1
+          if ($null -eq $installer) { throw 'The NSIS installer was not built.' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'Ligpit-install'
+          if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
+          New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+          $install = Start-Process -FilePath $installer.FullName -ArgumentList '/S', '/NS', "/D=$installDir" -Wait -PassThru
+          if ($null -eq $install.ExitCode) { throw 'The NSIS installer returned no exit code.' }
+          if ($install.ExitCode -ne 0) { throw "The NSIS installer exited $($install.ExitCode)." }
+          $exe = Get-ChildItem -Path $installDir -Filter '*.exe' -Recurse -File | Where-Object { $_.Name -notlike 'uninstall*' } | Select-Object -First 1
+          if ($null -eq $exe) { throw 'No installed Ligpit executable was found.' }
+          $dll = Join-Path $exe.DirectoryName 'pdfium\pdfium.dll'
+          if (-not (Test-Path -LiteralPath $dll)) { throw "The installed layout is missing $dll." }
+          Invoke-PdfCheck -Exe $exe.FullName
+
+          $noLibraryDir = Join-Path $env:RUNNER_TEMP 'Ligpit-no-pdfium'
+          if (Test-Path $noLibraryDir) { Remove-Item -Recurse -Force $noLibraryDir }
+          New-Item -ItemType Directory -Force -Path $noLibraryDir | Out-Null
+          Copy-Item -Path (Join-Path $installDir '*') -Destination $noLibraryDir -Recurse -Force
+          Remove-Item -Path (Join-Path $noLibraryDir 'pdfium') -Recurse -Force
+          $relative = [IO.Path]::GetRelativePath($installDir, $exe.FullName)
+          $noLibraryExe = Join-Path $noLibraryDir $relative
+          Invoke-PdfCheck -Exe $noLibraryExe -ExpectFailure -ExpectedError 'was not found inside the app bundle'
       - name: Upload Windows bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ligpit-windows-debug
-          path: src-tauri/target/debug/bundle/**
+          name: ligpit-windows-release
+          path: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            ${{ runner.temp }}/Ligpit-install/**
           if-no-files-found: error
           retention-days: 7
       - name: Install Playwright browser

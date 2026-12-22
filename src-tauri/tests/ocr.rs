@@ -2091,6 +2091,25 @@ fn fake_helper_first_answer_timeout_doubles_then_resets_after_good_answer() {
         .status()
         .expect("kill helper");
     assert!(status.success());
+    // Wait until the signal has taken effect so the next call reaps a dead
+    // helper instead of racing a still-dying child under load.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = std::process::Command::new("/bin/ps")
+            .args(["-o", "state=", "-p", &pid.to_string()])
+            .output()
+            .expect("inspect helper state");
+        let state = String::from_utf8_lossy(&state.stdout);
+        let state = state.trim();
+        if state.is_empty() || state.starts_with('Z') {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "killed helper {pid} did not exit (state {state})"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 
     let image = decode::decode_bytes(&synthetic_png(214)).expect("synthetic image");
     let reset_started = Instant::now();

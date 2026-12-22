@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { listShelf, type FileView, type Shelf } from '../../lib/ipc';
 import { formatDate, titleFromFilename } from '../desk/format';
-import { PageCanvas } from '../desk/PageCanvas';
+import { PageCanvas, PDF_UNAVAILABLE } from '../desk/PageCanvas';
+import { useMissing } from '../desk/useMissing';
 
 interface Props {
   shelf: Shelf;
@@ -15,6 +16,7 @@ interface Props {
 export function ShelfView({ shelf, count, onLook, onBack }: Props) {
   const [files, setFiles] = useState<FileView[] | null | undefined>(undefined);
   const [at, setAt] = useState(0);
+  const { missing, remember } = useMissing();
   const list = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLButtonElement>(null);
 
@@ -71,10 +73,11 @@ export function ShelfView({ shelf, count, onLook, onBack }: Props) {
               <div key={file.id}>
                 {file.year !== files[i - 1]?.year && <h2 role="presentation">{file.year ?? 'No year'}</h2>}
                 <div role="option" tabIndex={i === at ? 0 : -1} aria-selected={i === at} className="shelf-row" onClick={() => setAt(i)} onDoubleClick={() => onLook(file.id)}>
-                  <PageCanvas file={file} maxPx={240} width={40} height={52} />
+                  <PageCanvas file={file} maxPx={240} width={40} height={52} onMissing={(code) => remember(file.id, code)} />
                   <span>
                     <b>{titleFromFilename(file.filename)}</b>
                     <small className="mono">{file.date && formatDate(file.date)}</small>
+                    {missing[file.id] === 'pdfUnavailable' && <small>{PDF_UNAVAILABLE}</small>}
                   </span>
                 </div>
               </div>
@@ -83,7 +86,7 @@ export function ShelfView({ shelf, count, onLook, onBack }: Props) {
           {current && (
             <>
               <button type="button" className="shelf-paper" aria-label={`Look closer at ${titleFromFilename(current.filename)}`} onClick={() => onLook(current.id)}>
-                <PageCanvas key={current.id} file={current} maxPx={1400} width={340} height={400} first />
+                <PageCanvas key={current.id} file={current} maxPx={1400} width={340} height={400} first onMissing={(code) => remember(current.id, code)} />
               </button>
               <div className="shelf-say">
                 <p className="sentence">

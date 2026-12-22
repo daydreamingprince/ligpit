@@ -977,3 +977,97 @@ fn windows_packaged_layout_resolves_pdfium_next_to_the_executable() {
     let resolved = pdf::library_path_for_executable(&exe).expect("packaged path resolves");
     assert_eq!(resolved, lib_dir.join("pdfium.dll"));
 }
+
+const PDF_CHECK_ARG: &str = "--ligpit-pdf-self-check";
+
+fn staged_check_executable(temp: &TempDir, with_library: bool) -> PathBuf {
+    let binary = Path::new(env!("CARGO_BIN_EXE_ligpit"));
+    let library_name = if cfg!(target_os = "windows") {
+        "pdfium.dll"
+    } else {
+        "libpdfium.dylib"
+    };
+    let built_library = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("pdfium")
+        .join(library_name);
+    #[cfg(target_os = "macos")]
+    let (exe, library) = (
+        temp.path().join("Contents").join("MacOS").join("ligpit"),
+        temp.path()
+            .join("Contents")
+            .join("Resources")
+            .join("pdfium")
+            .join(library_name),
+    );
+    #[cfg(target_os = "windows")]
+    let (exe, library) = (
+        temp.path().join("Ligpit.exe"),
+        temp.path().join("pdfium").join(library_name),
+    );
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let (exe, library) = (temp.path().join("Ligpit"), temp.path().join(library_name));
+    fs::create_dir_all(exe.parent().expect("exe parent")).expect("exe dir");
+    fs::copy(binary, &exe).expect("copy binary");
+    if with_library {
+        fs::create_dir_all(library.parent().expect("library parent")).expect("library dir");
+        fs::copy(&built_library, &library).expect("copy library");
+    }
+    exe
+}
+
+#[test]
+fn packaged_pdf_self_check_renders_one_page_with_the_bundled_library() {
+    let temp = TempDir::new().expect("temp dir");
+    let exe = staged_check_executable(&temp, true);
+    let output = Command::new(&exe)
+        .arg(PDF_CHECK_ARG)
+        .output()
+        .expect("run packaged check");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "check failed: {stderr}");
+    assert_eq!(
+        stdout.lines().count(),
+        1,
+        "expected one line, got: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("PDF check passed"),
+        "unexpected line: {stdout:?}"
+    );
+    assert!(stderr.is_empty(), "success wrote to stderr: {stderr:?}");
+}
+
+#[test]
+fn packaged_pdf_self_check_fails_plainly_without_the_bundled_library() {
+    let temp = TempDir::new().expect("temp dir");
+    let exe = staged_check_executable(&temp, false);
+    let output = Command::new(&exe)
+        .arg(PDF_CHECK_ARG)
+        .output()
+        .expect("run packaged check");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "check should fail without the library"
+    );
+    assert!(
+        stdout.is_empty(),
+        "failure should not print a success line: {stdout:?}"
+    );
+    assert_eq!(
+        stderr.lines().count(),
+        1,
+        "expected one plain reason, got: {stderr:?}"
+    );
+    assert!(
+        stderr.contains("was not found inside the app bundle"),
+        "unexpected reason: {stderr:?}"
+    );
+    assert!(
+        !stderr.contains("panicked"),
+        "failure should be plain, not a panic: {stderr:?}"
+    );
+}

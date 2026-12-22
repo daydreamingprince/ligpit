@@ -1174,10 +1174,7 @@ impl AppState {
                         CommandError::new("tooLarge", "This file is too large to show.")
                     }
                     PdfError::LibraryNotFound(_) | PdfError::LibraryUnavailable(_) => {
-                        CommandError::new(
-                            "pdfUnavailable",
-                            "PDF previews aren't available right now.",
-                        )
+                        CommandError::new("pdfUnavailable", "This copy of Ligpit can't open PDFs.")
                     }
                     PdfError::Invalid | PdfError::RenderFailed => {
                         CommandError::new("unreadable", "This page couldn't be shown.")
@@ -1243,7 +1240,7 @@ impl AppState {
                     "This file couldn't be opened.",
                 )),
                 Err(PdfError::LibraryNotFound(_)) | Err(PdfError::LibraryUnavailable(_)) => Err(
-                    CommandError::new("pdfUnavailable", "PDF previews aren't available right now."),
+                    CommandError::new("pdfUnavailable", "This copy of Ligpit can't open PDFs."),
                 ),
                 Err(PdfError::DocumentTooLarge) => Err(CommandError::new(
                     "tooLarge",

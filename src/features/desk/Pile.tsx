@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { Icon } from '../shell/Icon';
-import { PageCanvas } from './PageCanvas';
+import { PageCanvas, PDF_UNAVAILABLE } from './PageCanvas';
+import { useMissing } from './useMissing';
 import type { Paper } from './paperModel';
 
 interface Props {
@@ -37,6 +38,7 @@ export function Pile({ papers, currentId, reading, height, onSelect, onSeeAll }:
   const thumb = Math.min(80, Math.floor((height - head) / Math.max(count, 1)) - 68);
   const big = count <= 5 && thumb >= 44;
   const look = papers.filter((paper) => paper.needsLook).length;
+  const { missing, remember } = useMissing();
 
   useEffect(() => {
     const selected = list.current?.querySelector<HTMLElement>('[aria-selected="true"]');
@@ -62,23 +64,32 @@ export function Pile({ papers, currentId, reading, height, onSelect, onSeeAll }:
       <ul ref={list} className={`pile-list ${big ? 'big' : 'rows'}`} role="listbox" aria-labelledby="pile-title">
         {papers.map((paper) => {
           const selected = paper.id === currentId;
+          const unavailable = missing[paper.id] === 'pdfUnavailable';
+          const note = unavailable ? PDF_UNAVAILABLE : paper.stateLine;
           return (
             <li
               key={paper.id}
               role="option"
               tabIndex={selected ? 0 : -1}
               aria-selected={selected}
-              aria-label={paper.stateLine ? `${paper.title}, ${paper.stateLine}` : paper.title}
+              aria-label={note ? `${paper.title}, ${note}` : paper.title}
               title={paper.title}
               data-keep-focus
               onClick={() => onSelect(paper.id)}
             >
               <span className="thumb">
-                <PageCanvas file={paper.file} maxPx={240} width={big ? 128 : 46} height={big ? thumb : 56} crop={big ? 1.6 : 0.82} />
+                <PageCanvas
+                  file={paper.file}
+                  maxPx={240}
+                  width={big ? 128 : 46}
+                  height={big ? thumb : 56}
+                  crop={big ? 1.6 : 0.82}
+                  onMissing={(code) => remember(paper.id, code)}
+                />
               </span>
               <span className="cap">
                 <b>{paper.title}</b>
-                {paper.stateLine && <small>{paper.stateLine}</small>}
+                {note && <small>{note}</small>}
               </span>
             </li>
           );

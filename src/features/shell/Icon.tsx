@@ -8,6 +8,7 @@ const PATHS = {
   info: 'M8 2a6 6 0 100 12A6 6 0 008 2zM8 7v4M8 5v.5',
   grid: 'M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z',
   back: 'M9 3L4 8l5 5M4 8h9',
+  page: 'M4 2h5l3 3v9H4zM9 2v3h3',
 } as const;
 
 export function Icon({ name }: { name: keyof typeof PATHS }) {

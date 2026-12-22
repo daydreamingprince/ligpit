@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Icon } from '../shell/Icon';
-import { PageCanvas } from './PageCanvas';
+import { PageCanvas, PDF_UNAVAILABLE } from './PageCanvas';
+import { useMissing } from './useMissing';
 import type { Paper } from './paperModel';
 import { Meter } from './Pile';
 
@@ -19,6 +20,7 @@ export function WaitingGrid({ papers, currentId, filter, reading, onFilter, onBa
   const look = papers.filter((paper) => paper.needsLook);
   const shown = filter === 'look' ? look : papers;
   const [focused, setFocused] = useState(currentId);
+  const { missing, remember } = useMissing();
   const active = shown.some((p) => p.id === focused) ? focused : shown[0]?.id;
 
   useEffect(() => {
@@ -64,24 +66,40 @@ export function WaitingGrid({ papers, currentId, filter, reading, onFilter, onBa
       </div>
       {shown.length === 0 && <p className="none-here">Nothing needs a look.</p>}
       <ul ref={list} className="grid" role="listbox" aria-label="Waiting papers" onKeyDown={keys}>
-        {shown.map((paper) => (
-          <li
-            key={paper.id}
-            role="option"
-            aria-selected={paper.id === currentId}
-            tabIndex={paper.id === active ? 0 : -1}
-            aria-label={`${paper.title}, ${paper.stateLine || paper.shelf || ''}`}
-            title={paper.title}
-            onFocus={() => setFocused(paper.id)}
-            onClick={() => onOpen(paper.id)}
-          >
-            <span className="thumb">
-              <PageCanvas file={paper.file} maxPx={240} width={112} height={104} />
-            </span>
-            <b>{paper.title}</b>
-            {paper.stateLine ? <small className="warn">{paper.stateLine}</small> : <small>{paper.shelf}</small>}
-          </li>
-        ))}
+        {shown.map((paper) => {
+          const unavailable = missing[paper.id] === 'pdfUnavailable';
+          const note = unavailable ? PDF_UNAVAILABLE : paper.stateLine || paper.shelf || '';
+          return (
+            <li
+              key={paper.id}
+              role="option"
+              aria-selected={paper.id === currentId}
+              tabIndex={paper.id === active ? 0 : -1}
+              aria-label={`${paper.title}, ${note}`}
+              title={paper.title}
+              onFocus={() => setFocused(paper.id)}
+              onClick={() => onOpen(paper.id)}
+            >
+              <span className="thumb">
+                <PageCanvas
+                  file={paper.file}
+                  maxPx={240}
+                  width={112}
+                  height={104}
+                  onMissing={(code) => remember(paper.id, code)}
+                />
+              </span>
+              <b>{paper.title}</b>
+              {unavailable ? (
+                <small>{PDF_UNAVAILABLE}</small>
+              ) : paper.stateLine ? (
+                <small className="warn">{paper.stateLine}</small>
+              ) : (
+                <small>{paper.shelf}</small>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

@@ -16,12 +16,18 @@ interface Props {
   className?: string;
   /** Zero-based page of a PDF. */
   page?: number;
+  /** Called with the failure code when no picture can be shown, or null when one is. */
+  onMissing?: (code: string | null) => void;
 }
+
+export const PDF_UNAVAILABLE = 'This copy of Ligpit can’t open PDFs.';
+const NO_PICTURE = 'No picture';
 
 const CAPTION: Record<string, string> = {
   needsPassword: 'Locked PDF',
   heicUnavailable: 'HEIC photo',
   tooLarge: 'Too large to show',
+  pdfUnavailable: PDF_UNAVAILABLE,
 };
 
 function fit(ratio: number, width: number, height: number) {
@@ -29,12 +35,20 @@ function fit(ratio: number, width: number, height: number) {
 }
 
 /** One page of a document on a canvas, or a plain sheet that says why there is no picture. */
-export function PageCanvas({ file, maxPx, width, height, first, crop, className, page = 0 }: Props) {
+export function PageCanvas({ file, maxPx, width, height, first, crop, className, page = 0, onMissing }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [ratio, setRatio] = useState(0.72);
   const [missing, setMissing] = useState<string | null>(null);
   const [drawn, setDrawn] = useState(false);
   const blank = file.ocrState === 'unsupported';
+  const notify = useRef(onMissing);
+  notify.current = onMissing;
+  const reported = useRef<string | null>(null);
+  const report = (code: string | null) => {
+    if (reported.current === code) return;
+    reported.current = code;
+    notify.current?.(code);
+  };
 
   useLayoutEffect(() => {
     let live = true;
@@ -42,6 +56,7 @@ export function PageCanvas({ file, maxPx, width, height, first, crop, className,
       const target = canvas.current;
       if (!bitmap || !target) {
         setMissing(code);
+        report(code);
         return;
       }
       target.width = bitmap.width;
@@ -49,8 +64,10 @@ export function PageCanvas({ file, maxPx, width, height, first, crop, className,
       target.getContext('2d')?.drawImage(bitmap, 0, 0);
       setRatio(bitmap.width / bitmap.height);
       setDrawn(true);
+      report(null);
     };
     setMissing(null);
+    report(null);
     if (blank) return;
     const key = page ? `${pageKey(file)}#${page}` : pageKey(file);
     const cached = peekPage(key, maxPx);
@@ -85,14 +102,30 @@ export function PageCanvas({ file, maxPx, width, height, first, crop, className,
   }, [file.id, file.sha256, file.rotatedDeg, maxPx, first, blank, page]);
 
   const size = fit(Math.max(ratio, crop ?? 0), width, height);
-  const caption = blank ? file.ext.toUpperCase() : missing ? CAPTION[missing] ?? 'No picture' : null;
+  const caption = blank ? file.ext.toUpperCase() : missing ? CAPTION[missing] ?? NO_PICTURE : null;
+  const tight = Math.min(width, height) <= 48;
+  const marked = tight && (missing === 'pdfUnavailable' || caption === NO_PICTURE);
   return (
-    <span className={`page ${className ?? ''}`} data-drawn={drawn} style={{ width: size.width, height: size.height }} aria-hidden="true">
+    <span
+      className={`page ${className ?? ''}`}
+      data-drawn={drawn}
+      data-tight={tight ? 'true' : undefined}
+      style={{ width: size.width, height: size.height }}
+      role={caption ? 'img' : undefined}
+      aria-label={caption ?? undefined}
+      aria-hidden={caption ? undefined : 'true'}
+    >
       <canvas ref={canvas} />
       {caption && (
-        <span className="page-caption">
-          {missing === 'needsPassword' && <Icon name="lock" />}
-          {caption}
+        <span className={`page-caption${marked ? ' mark' : ''}`}>
+          {marked ? (
+            <Icon name="page" />
+          ) : (
+            <>
+              {missing === 'needsPassword' && <Icon name="lock" />}
+              {caption}
+            </>
+          )}
         </span>
       )}
     </span>

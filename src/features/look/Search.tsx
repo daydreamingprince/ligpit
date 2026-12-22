@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { getFile, search, type FileView, type SearchResult, type Shelf } from '../../lib/ipc';
-import { PageCanvas } from '../desk/PageCanvas';
+import { PageCanvas, PDF_UNAVAILABLE } from '../desk/PageCanvas';
+import { useMissing } from '../desk/useMissing';
 import { formatDate, titleFromFilename } from '../desk/format';
 import { snippetParts } from './snippet';
 import { useLayer } from './useLayer';
@@ -31,7 +32,7 @@ const place = (r: SearchResult) =>
     .join(' · ');
 
 /** The small picture of a result's first page. A picture the desk already decoded is reused. */
-function Thumb({ id }: { id: number }) {
+function Thumb({ id, onMissing }: { id: number; onMissing: (id: number, code: string | null) => void }) {
   const [file, setFile] = useState<FileView | null>(null);
   useEffect(() => {
     let live = true;
@@ -40,7 +41,11 @@ function Thumb({ id }: { id: number }) {
       live = false;
     };
   }, [id]);
-  return <span className="hit-thumb">{file && <PageCanvas file={file} maxPx={240} width={34} height={42} />}</span>;
+  return (
+    <span className="hit-thumb">
+      {file && <PageCanvas file={file} maxPx={240} width={34} height={42} onMissing={(code) => onMissing(id, code)} />}
+    </span>
+  );
 }
 
 export function Search({ recent, last, onQuery, indexing, onOpen, onClose }: Props) {
@@ -48,6 +53,7 @@ export function Search({ recent, last, onQuery, indexing, onOpen, onClose }: Pro
   // The answer is kept with its question, so an old one is never shown under new words.
   const [answer, setAnswer] = useState<{ query: string; results: SearchResult[] | null } | null>(null);
   const [active, setActive] = useState(0);
+  const { missing, remember } = useMissing();
   const field = useRef<HTMLInputElement>(null);
   const asked = query.trim();
 
@@ -94,27 +100,31 @@ export function Search({ recent, last, onQuery, indexing, onOpen, onClose }: Pro
   };
   const layer = useLayer(keys);
 
-  const row = (r: { id: number; shelf: Shelf | null }, at: number, title: string, where: string | null, snippet?: string) => (
-    <div
-      key={r.id}
-      id={`hit-${r.id}`}
-      role="option"
-      aria-selected={at === active}
-      className={`hit p-${(r.shelf ?? 'none').toLowerCase()}`}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => onOpen(r.id)}
-    >
-      <i aria-hidden="true" />
-      <Thumb id={r.id} />
-      <span className="hit-title">{title}</span>
-      <span className="hit-place mono">{where}</span>
-      {snippet && (
-        <span className="hit-words">
-          {snippetParts(snippet).map((part, i) => (part.marked ? <mark key={i}>{part.text}</mark> : part.text))}
-        </span>
-      )}
-    </div>
-  );
+  const row = (r: { id: number; shelf: Shelf | null }, at: number, title: string, where: string | null, snippet?: string) => {
+    const unavailable = missing[r.id] === 'pdfUnavailable';
+    return (
+      <div
+        key={r.id}
+        id={`hit-${r.id}`}
+        role="option"
+        aria-selected={at === active}
+        className={`hit p-${(r.shelf ?? 'none').toLowerCase()}`}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => onOpen(r.id)}
+      >
+        <i aria-hidden="true" />
+        <Thumb id={r.id} onMissing={remember} />
+        <span className="hit-title">{title}</span>
+        <span className="hit-place mono">{where}</span>
+        {snippet && (
+          <span className="hit-words">
+            {snippetParts(snippet).map((part, i) => (part.marked ? <mark key={i}>{part.text}</mark> : part.text))}
+          </span>
+        )}
+        {unavailable && <span className="hit-note">{PDF_UNAVAILABLE}</span>}
+      </div>
+    );
+  };
 
   const group = (label: string, list: SearchResult[], from: number) =>
     list.length > 0 && (

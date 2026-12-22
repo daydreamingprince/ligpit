@@ -95,6 +95,21 @@ describe('search', () => {
     expect(recent.getByRole('option')).toHaveTextContent(/Hedge trimmer warranty/);
   });
 
+  it('says in a recent row and the preview when this copy cannot open PDFs', async () => {
+    const sentence = 'This copy of Ligpit can’t open PDFs.';
+    await open({ inbox: [fake(1, 'warranty')], failures: { get_page_image: 'pdfUnavailable' } });
+    await press('Enter');
+    await press('k', { metaKey: true });
+    const recent = within(await screen.findByRole('group', { name: 'Recent' }));
+    const row = recent.getByRole('option');
+    await waitFor(() => expect(row).toHaveTextContent(sentence));
+    expect(within(row).getByRole('img', { name: sentence })).toBeInTheDocument();
+    await press('Enter');
+    const dialog = await screen.findByRole('dialog', { name: /\.(pdf|jpg)$/ });
+    await waitFor(() => expect(within(dialog).getByText(sentence)).toBeInTheDocument());
+    expect(within(dialog).getByRole('img', { name: sentence })).toBeInTheDocument();
+  });
+
   it('drops an old answer, and says when nothing matches or search fails', async () => {
     const core = await open();
     await press('k', { ctrlKey: true });

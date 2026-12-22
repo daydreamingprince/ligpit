@@ -17,6 +17,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+pub mod self_check;
+
 /// Largest allowed width or height of a rendered page, in pixels.
 pub const MAX_RENDER_EDGE_PX: u32 = 3500;
 
@@ -101,13 +103,16 @@ fn library_file_name() -> &'static str {
     }
 }
 
-fn resolve_library_path(executable: &Path) -> Result<PathBuf, PdfError> {
+/// Resolves only the packaged library location for an executable.
+///
+/// Unlike [`resolve_library_path`], this never falls back to the build folder,
+/// so the packaged self-check cannot pass from `src-tauri/resources`.
+pub(crate) fn packaged_library_path(executable: &Path) -> Result<PathBuf, PdfError> {
     let exe_dir = executable.parent().ok_or_else(|| {
         PdfError::LibraryNotFound("the application path has no parent directory".to_string())
     })?;
     let library_name = library_file_name();
 
-    // Packaged app resources only: never search system library folders.
     #[cfg(target_os = "macos")]
     {
         let bundled = exe_dir
@@ -126,11 +131,28 @@ fn resolve_library_path(executable: &Path) -> Result<PathBuf, PdfError> {
             return Ok(bundled);
         }
     }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = exe_dir;
+
+    Err(PdfError::LibraryNotFound(format!(
+        "the bundled PDFium library {library_name} was not found inside the app bundle"
+    )))
+}
+
+fn resolve_library_path(executable: &Path) -> Result<PathBuf, PdfError> {
+    let packaged = packaged_library_path(executable);
+    if packaged.is_ok() {
+        return packaged;
+    }
 
     // Build folder for tests and `tauri dev`: src-tauri/resources/pdfium.
     // Installed release builds only use the app bundle location above.
     #[cfg(debug_assertions)]
     {
+        let exe_dir = executable.parent().ok_or_else(|| {
+            PdfError::LibraryNotFound("the application path has no parent directory".to_string())
+        })?;
+        let library_name = library_file_name();
         for ancestor in exe_dir.ancestors() {
             if ancestor.file_name().and_then(|name| name.to_str()) != Some("src-tauri") {
                 continue;
@@ -140,15 +162,13 @@ fn resolve_library_path(executable: &Path) -> Result<PathBuf, PdfError> {
                 return Ok(candidate);
             }
         }
+        if let Err(PdfError::LibraryNotFound(_)) = &packaged {
+            return Err(PdfError::LibraryNotFound(format!(
+                "the bundled PDFium library {library_name} was not found with the app or in the build folder"
+            )));
+        }
     }
-
-    #[cfg(debug_assertions)]
-    let location = "with the app or in the build folder";
-    #[cfg(not(debug_assertions))]
-    let location = "inside the app bundle";
-    Err(PdfError::LibraryNotFound(format!(
-        "the bundled PDFium library {library_name} was not found {location}"
-    )))
+    packaged
 }
 
 /// Resolves the bundled PDFium library for the running executable.
@@ -164,18 +184,22 @@ pub fn library_path_for_executable(executable: &Path) -> Result<PathBuf, PdfErro
     resolve_library_path(executable)
 }
 
+pub(crate) fn bind_pdfium(path: &Path) -> Result<Pdfium, PdfError> {
+    match Pdfium::bind_to_library(path) {
+        Ok(bindings) => Ok(Pdfium::new(bindings)),
+        Err(error) => Err(PdfError::LibraryUnavailable(format!(
+            "could not load the bundled PDFium library: {error}"
+        ))),
+    }
+}
+
 fn load_pdfium_once<'a>(
     cell: &'a OnceLock<Result<Pdfium, PdfError>>,
     executable: &Path,
 ) -> Result<&'a Pdfium, PdfError> {
     let initialized = cell.get_or_init(|| {
         let path = resolve_library_path(executable)?;
-        match Pdfium::bind_to_library(&path) {
-            Ok(bindings) => Ok(Pdfium::new(bindings)),
-            Err(error) => Err(PdfError::LibraryUnavailable(format!(
-                "could not load the bundled PDFium library: {error}"
-            ))),
-        }
+        bind_pdfium(&path)
     });
     match initialized {
         Ok(pdfium) => Ok(pdfium),
@@ -363,6 +387,29 @@ pub fn render_page(bytes: &[u8], page: usize, dpi: u32) -> Result<DynamicImage, 
     }
     let _guard = lock_operations();
     let pdfium = ensure_pdfium()?;
+    render_page_with_locked(pdfium, bytes, page, dpi)
+}
+
+/// Renders with an already loaded PDFium while serializing against the app's calls.
+pub(crate) fn render_page_with(
+    pdfium: &Pdfium,
+    bytes: &[u8],
+    page: usize,
+    dpi: u32,
+) -> Result<DynamicImage, PdfError> {
+    if dpi == 0 {
+        return Err(PdfError::InvalidDpi);
+    }
+    let _guard = lock_operations();
+    render_page_with_locked(pdfium, bytes, page, dpi)
+}
+
+fn render_page_with_locked(
+    pdfium: &Pdfium,
+    bytes: &[u8],
+    page: usize,
+    dpi: u32,
+) -> Result<DynamicImage, PdfError> {
     let document = load_document(pdfium, bytes)?;
     let page_count = document.pages().len();
     if page_count < 0 {
@@ -485,5 +532,39 @@ mod tests {
                 Err(PdfError::LibraryUnavailable(_))
             ));
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn packaged_library_path_never_uses_the_src_tauri_build_folder() {
+        let temp = TempDir::new().expect("temp dir");
+        let exe_name = if cfg!(target_os = "windows") {
+            "ligpit.exe"
+        } else {
+            "ligpit"
+        };
+        let executable = temp
+            .path()
+            .join("src-tauri")
+            .join("target")
+            .join("debug")
+            .join(exe_name);
+        let library = temp
+            .path()
+            .join("src-tauri")
+            .join("resources")
+            .join("pdfium")
+            .join(library_file_name());
+        fs::create_dir_all(library.parent().expect("library parent")).expect("library directory");
+        fs::write(&library, b"build folder only").expect("build library file");
+
+        assert!(matches!(
+            packaged_library_path(&executable),
+            Err(PdfError::LibraryNotFound(_))
+        ));
+        assert_eq!(
+            resolve_library_path(&executable).expect("debug build fallback"),
+            library
+        );
     }
 }
