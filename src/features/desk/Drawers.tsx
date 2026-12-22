@@ -1,4 +1,5 @@
 import type { Shelf } from '../../lib/ipc';
+import { WoodGrain } from './WoodGrain';
 
 export interface Drawer {
   shelf: Shelf;
@@ -32,11 +33,14 @@ export function Drawers({ drawers, chosen, opened, rise, onOpen }: Props) {
               <i />
             </span>
             <span className="front" aria-hidden="true">
-              <span className="label">
-                <span>{shelf}</span>
-                <em>{count}</em>
+              <WoodGrain seed={i + 1} />
+              <span className="card">
+                <span className="label">
+                  <span>{shelf}</span>
+                  <em>{count}</em>
+                </span>
+                <span className="last">{last}</span>
               </span>
-              <span className="last">{last}</span>
               <span className="pull">
                 <kbd>{i + 1}</kbd>
                 <b />

@@ -35,7 +35,7 @@ Protect four things: one large paper, an editable sentence, six drawers, and the
 
 ## 3. Look and shared parts
 
-**Color.** All values come from `tokens.css`. Window behind everything, paper for surfaces, kraft for drawer fronts, one pigment per shelf, terracotta accent for the one primary action, focus and selection. Never color a shelf any other way. Shelf names are always written; color is never the only cue.
+**Color.** All values come from `tokens.css`. Window behind everything, paper for surfaces, wood for drawer fronts, one pigment per shelf, terracotta accent for the one primary action, focus and selection. Never color a shelf any other way. Drawer fronts are honey wood with a brass pull, like the app icon (`--color-wood` and friends), darker in the dark theme. The grain is inline SVG: lines that follow the board, a different piece for each drawer, no knots. Kraft stays in the tokens for anything that is card. Shelf names are always written; color is never the only cue.
 
 | Shelf | Key | Pigment light / dark |
 | --- | --- | --- |
@@ -50,7 +50,7 @@ Protect four things: one large paper, an editable sentence, six drawers, and the
 
 **Type.** IBM Plex Sans; IBM Plex Mono with tabular numbers for counts, filenames, paths, sizes, codes and keys. Loaded from `src/styles/fonts.css`. Body `--text-md`, secondary `--text-sm`, labels `--text-xs`, view titles `--text-xl` semibold, "Your desk is clear." `--text-display`, the sentence `--text-sentence` (25px) with line height `--leading-sentence`.
 
-**Depth.** Paper is lifted off the desk: `--shadow-sheet` under the large paper (as a `drop-shadow` filter so torn edges cast a true shadow), `--shadow-low` under thumbnails, cards and drawer fronts, `--shadow-float` under dialogs, popovers and messages, `--shadow-inset-cabinet` at the top of the cabinet. Floating layers also get a 1px `--color-control-border` edge. No gradients.
+**Depth.** Paper is lifted off the desk: `--shadow-sheet` under the large paper (as a `drop-shadow` filter so torn edges cast a true shadow), `--shadow-low` under thumbnails, cards and drawer fronts, `--shadow-float` under dialogs, popovers and messages, `--shadow-inset-cabinet` at the top of the cabinet. Floating layers also get a 1px `--color-control-border` edge. No gradients, except on the brass drawer pull.
 
 **Buttons.** Height `--control-height` (32), radius `--radius-md`. Primary: accent fill, `--color-on-accent`; one per view or dialog; "File it" is 44 high, 15px, radius 10. Secondary: paper with control-border. Text-only: no border, secondary ink, paper on hover. Disabled: secondary ink, 1px dashed control-border, `aria-disabled`, reason in visible text. Press: scale .97 over `--duration-press`. No red buttons.
 
@@ -222,7 +222,7 @@ A missing item, store or date never blocks filing. A missing drawer does: File i
 
 ## 9. Filing
 
-**Drawers.** Six kraft fronts: a paper label with a 5px pigment edge, shelf name and mono count; the title of the last paper filed (2 lines); the key number, a handle, and a verb. A drawer **click always opens it**. It never chooses the shelf for the waiting paper.
+**Drawers.** Six honey wood fronts in a wooden cabinet: one paper label with a 5px pigment edge, holding the shelf name, mono count and the title of the last paper filed (2 lines); under it a brass pull between the key number and the verb, each on its own paper tab. No words sit on the wood. A drawer **click always opens it**. It never chooses the shelf for the waiting paper.
 
 - The chosen shelf's drawer is pulled down 8px with two paper edges showing, its label outlined in accent, verb "Goes here".
 - Hover (pointer only): lifts 3px and shows "Open".
@@ -412,6 +412,8 @@ WCAG 2.2 relative luminance, sRGB, computed 2026-12-22. Every text pair found on
 | control border on window, paper, desk, kraft, pressed | 5.10, 5.47, 4.59, 3.97, 3.36 | 5.46, 5.02, 5.69, 4.48, 3.71 |
 | lowest pigment mark on paper, kraft | 5.77, 4.19 | 5.62, 5.02 |
 | redaction fill on sheet | 20.66 | 20.66 |
+
+Drawers: every word is on paper, so no letter has grain under it (ink 16.42 / 14.10, secondary 5.47 / 5.02, light / dark). The focus ring on the cabinet is sheet white. Kraft pairs above no longer apply to the drawers.
 
 Accent text is not used on desk (4.29). Hairlines are decorative only.
 

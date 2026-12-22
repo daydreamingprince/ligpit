@@ -26,6 +26,16 @@
   --color-kraft-pressed: #D6C6A6;
   --color-kraft-ink: #4A4136;
 
+  /* the honey wood of the drawers, as on the app icon */
+  --color-wood: #C6842F;
+  --color-wood-pressed: #B47527;
+  --color-wood-grain: rgb(92 40 2 / 0.45);
+  --color-wood-shine: rgb(255 214 140 / 0.42);
+  --color-cabinet: #784519;
+  --color-cabinet-lip: #A86B30;
+  --color-brass: #9A6C1E;
+  --color-brass-light: #F4D88E;
+
   /* shelf pigments: light */
   --pigment-receipts: #855814;
   --pigment-warranties: #A4472F;
@@ -126,6 +136,14 @@
     --color-kraft: #2B2721;
     --color-kraft-pressed: #3A342B;
     --color-kraft-ink: #D9D1C3;
+    --color-wood: #5A3617;
+    --color-wood-pressed: #6B4320;
+    --color-wood-grain: rgb(20 7 0 / 0.5);
+    --color-wood-shine: rgb(255 196 120 / 0.14);
+    --color-cabinet: #2A180A;
+    --color-cabinet-lip: #4B2F16;
+    --color-brass: #8C6520;
+    --color-brass-light: #D9B86C;
     --pigment-receipts: #D09A4A;
     --pigment-warranties: #DC7C61;
     --pigment-bills: #74A9C1;
@@ -157,6 +175,14 @@
   --color-kraft: #2B2721;
   --color-kraft-pressed: #3A342B;
   --color-kraft-ink: #D9D1C3;
+  --color-wood: #5A3617;
+  --color-wood-pressed: #6B4320;
+  --color-wood-grain: rgb(20 7 0 / 0.5);
+  --color-wood-shine: rgb(255 196 120 / 0.14);
+  --color-cabinet: #2A180A;
+  --color-cabinet-lip: #4B2F16;
+  --color-brass: #8C6520;
+  --color-brass-light: #D9B86C;
   --pigment-receipts: #D09A4A;
   --pigment-warranties: #DC7C61;
   --pigment-bills: #74A9C1;
