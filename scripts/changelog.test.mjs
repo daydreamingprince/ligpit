@@ -9,6 +9,57 @@ import { ChangelogError, compareSemver, parseChangelog } from './changelog.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
+const DETAILED_SAMPLE = `# What's new in Ligpit
+
+Every change in plain words. Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and the layout follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+**There is nothing to download yet.** This is what already works in the source code and will be in the first version, 0.1.0.
+
+### Added
+
+**Filing**
+
+- One.
+- Two.
+- Three.
+- Filed papers like \`Receipts/2026/2026-12-18_Fennel-and-Rye_receipt.png\` stay readable.
+- Five.
+- Six.
+
+**Finding**
+
+- One.
+- Two.
+- Three.
+
+**Your folder**
+
+- One.
+- Two.
+
+**The app itself**
+
+- One.
+- Two.
+- Three.
+- Four.
+
+### Known problems
+
+- One problem.
+- Another problem.
+
+### For developers
+
+- Built with things.
+- See \`docs/licenses/\`.
+- Tested.
+
+[Unreleased]: https://github.com/daydreamingprince/ligpit/commits/main
+`;
+
 const SAMPLE = `# Changelog
 
 Welcome to the sample.
@@ -64,9 +115,68 @@ function assertFailsWithLine(text, line, pattern) {
   );
 }
 
+function itemsOf(section) {
+  return [...section.items, ...section.groups.flatMap((group) => group.items)];
+}
+
+function allTokens(changelog) {
+  const tokens = [...changelog.intro];
+  for (const entry of changelog.versions) {
+    tokens.push(...entry.intro);
+    for (const section of entry.sections) {
+      for (const item of itemsOf(section)) tokens.push(...item);
+    }
+  }
+  return tokens;
+}
+
 test('parses the real CHANGELOG.md', () => {
   const raw = readFileSync(join(repoRoot, 'CHANGELOG.md'), 'utf8');
   const changelog = parseChangelog(raw);
+
+  assert.ok(typeof changelog.title === 'string' && changelog.title.trim().length > 0);
+  assert.ok(changelog.versions.length >= 1);
+
+  let parsedItems = 0;
+  for (const entry of changelog.versions) {
+    assert.ok(entry.sections.length >= 1, `${entry.version} has no sections`);
+    for (const section of entry.sections) {
+      const sectionItems = itemsOf(section);
+      assert.ok(sectionItems.length >= 1, `${entry.version} ${section.title} has no items`);
+      for (const group of section.groups) {
+        assert.ok(group.items.length >= 1, `${entry.version} ${section.title} ${group.title} has no items`);
+      }
+      for (const item of sectionItems) {
+        assert.ok(item.length >= 1, `${entry.version} ${section.title} has an empty item`);
+        parsedItems += 1;
+      }
+      assert.equal(
+        section.forDevelopers,
+        section.title.toLowerCase() === 'for developers',
+        `${entry.version} ${section.title} has the wrong For developers mark`,
+      );
+    }
+  }
+
+  const itemLines = raw
+    .split(/\r?\n/)
+    .filter((line) => line.trimStart().startsWith('- ')).length;
+  assert.ok(itemLines >= 1);
+  assert.equal(parsedItems, itemLines);
+
+  for (const token of allTokens(changelog)) {
+    assert.ok(['text', 'bold', 'code', 'link'].includes(token.type));
+    if (token.type === 'link') {
+      assert.ok(token.href.startsWith('https://'), `link is not https: ${token.href}`);
+    }
+  }
+  for (const reference of changelog.references) {
+    assert.ok(reference.href.startsWith('https://'), `reference is not https: ${reference.href}`);
+  }
+});
+
+test('parses a detailed fixed sample with exact names, counts, tokens and references', () => {
+  const changelog = parseChangelog(DETAILED_SAMPLE);
 
   assert.equal(changelog.title, "What's new in Ligpit");
   assert.ok(changelog.intro.some((token) => token.type === 'link' && token.href === 'https://semver.org/spec/v2.0.0.html'));
