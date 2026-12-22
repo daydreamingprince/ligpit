@@ -17,7 +17,7 @@ Ligpit (Tagalog, "leeg-PEET": clearing clutter and putting things back where the
 
 ## Visual identity
 
-"The desk": warm physical stationery. Uncoated paper lifted off the desk with soft shadows, kraft drawer fronts, one pigment per shelf, ink stamps. Protect one large paper, an editable sentence, six drawers and "Your desk is clear." Avoid blue-and-white SaaS dashboards, glossy 3D, stacked badges, generic gradients, and cold minimalism. Exact layout, states and copy are in `docs/design/v1-ui-spec.md`; values are in `src/styles/tokens.css`.
+"The desk": physical paper stationery in cream, kraft and ink. Uncoated paper lifted off the desk with shadows from the `--shadow-*` tokens, kraft drawer fronts, one pigment per shelf, ink stamps. Protect one large paper, an editable sentence, six drawers and "Your desk is clear." Avoid blue-and-white SaaS dashboards, glossy 3D, stacked badges, generic gradients, and cold minimalism. Exact layout, states and copy are in `docs/design/v1-ui-spec.md`; values are in `src/styles/tokens.css`.
 
 ### Color tokens
 
@@ -94,14 +94,16 @@ Recheck notes: TTFs inspected from Google Fonts (https://github.com/google/fonts
 - Desk: waiting pile, one large paper, sentence with File it.
 - A ledge for messages, then six drawers. A drawer click opens it; it never chooses a shelf.
 - Coming Up is a calendar card on the desk, absent unless something is due within 30 days.
-- Other screens replace the desk or sit in dialogs, and stay quieter than the desk.
+- Other screens replace the desk or sit in dialogs, and use fewer elements than the desk.
+- QR codes live in a separate QR view, not a seventh drawer; the approved six-drawer desk stays. The QR view look is to be designed and approved by the owner.
+- The Money page covers filed papers only, shows one total per currency, opens the papers behind every number, and has charts readable without color and as a table. Its look is to be designed and approved by the owner.
 - Down to 960x640 with no sideways scroll; 90-character filenames wrap or truncate with the full name reachable.
-- 50 files at once get one calm batch state with progress, not 50 dialogs.
+- 50 files at once get one progress line and a 4px bar, not 50 dialogs.
 - Unreadable OCR gets a clear status with retry or editing.
 
 ## Depth
 
-Soft shadows for the paper, thumbnails, drawers and floating layers (tokens `--shadow-*`); floating layers also get a control-border edge. No gradients, no stacked badges.
+Shadows from the tokens `--shadow-*` for the paper, thumbnails, drawers and floating layers; floating layers also get a control-border edge. No gradients, no stacked badges.
 
 ## Keyboard
 
@@ -118,7 +120,7 @@ Soft shadows for the paper, thumbnails, drawers and floating layers (tokens `--s
 
 Sound control stays visible and its state persists. Single-key shortcuts must not fire while typing. Focus is always visible.
 
-Phone Snap runs its local server on the home network only while its modal is open. If a firewall or network mismatch blocks it, show a calm plain-English explanation and offer AirDrop, USB, or Nearby Share as fallbacks.
+Phone Snap runs its local server on the home network only while its modal is open. If a firewall or network mismatch blocks it, show one short plain-English message with the cause and what to do next, with no red error, and offer AirDrop, USB, or Nearby Share as fallbacks.
 
 ## Sound and motion
 
@@ -129,13 +131,13 @@ Phone Snap runs its local server on the home network only while its modal is ope
 
 ## Copy
 
-Plain, concrete English. No hype, no guilt, no scary errors. Say what happened and what to do next. Test every change with 90-character filenames, unreadable OCR, and 50 files at once. Avoid "Oops", "Uh oh", "Failed!", exclamation marks, blame ("You forgot"), and inflated claims. Example: "Couldn't read this page. Try a clearer photo or enter the details by hand." instead of "OCR failed".
+Plain, concrete English. No hype, no guilt, no red errors, no pop-ups. Say what happened and what to do next. Test every change with 90-character filenames, unreadable OCR, and 50 files at once. Avoid "Oops", "Uh oh", "Failed!", exclamation marks, blame ("You forgot"), and inflated claims. Example: "Couldn't read this page. Try a clearer photo or enter the details by hand." instead of "OCR failed".
 
 ## Gratitude card
 
-Show one quiet card in the corner only after measurable value: 15 documents filed, OR 25 MB or more saved by compression, OR the first expiry reminder marked Done. Never show it on first launch or before a threshold is met. It is permanently dismissible; once dismissed it never appears again, and there is one variant only.
+Show one card in the corner that takes no focus, only after measurable value: 15 documents filed, OR 25 MB or more saved by compression, OR the first expiry reminder marked Done. Never show it on first launch or before a threshold is met. It is permanently dismissible; once dismissed it never appears again, and there is one variant only.
 
-Copy is warm and honest with zero guilt, says Ligpit stays free and open source, and makes support optional. Otherwise support links live only in About and on the website.
+Copy is plain and honest with no guilt, no hype and no pressure, says Ligpit stays free and open source, and makes support optional. Otherwise support links live only in About and on the website.
 
 ## Libraries, fonts and assets
 

@@ -14,10 +14,11 @@ During 0.x, Ligpit is a preview. SemVer allows breaking changes in a MINOR relea
 
 | Version | When it is cut |
 | --- | --- |
-| `v0.1.0` | After acceptance gate T11 (milestone M1) |
-| `v0.2.0` | After acceptance gate T23 (milestone M2) |
-| `v0.3.0` | After acceptance gate T32 (milestone M3) |
-| `v1.0.0` | After the last v1 task (T36) and its acceptance checks |
+| `v0.1.0` | After acceptance gate T11 (milestone M1, filing and search) |
+| `v0.2.0` | After acceptance gate T23 (milestone M2, amounts with currency and QR codes) |
+| `v0.3.0` | After acceptance gate T32 (milestone M3, PDF tools) |
+| `v0.4.0` | After acceptance gate T43 (milestone M4, Money page) |
+| `v1.0.0` | After the last v1 task (T36) and its acceptance checks (milestone M5, launch and polish) |
 
 Fixes between milestones raise the PATCH number, for example `v0.1.1`. Test builds use the SemVer pre-release suffix `-beta.N`, for example `v0.2.0-beta.1`. Each new test build raises `N`; the final release drops the suffix.
 

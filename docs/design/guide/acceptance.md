@@ -30,9 +30,12 @@ Apply this to every UI or copy change. Mark each item pass, fail, or N/A with ev
 - [ ] Clicking a drawer opens it and never chooses the shelf.
 - [ ] Coming Up is absent unless something is due within 30 days.
 - [ ] Works at 1200x780 and 960x640; 90-character filenames break nothing.
-- [ ] 1, 4, 12 and 50 waiting papers each work; 50 shows one calm batch state.
+- [ ] 1, 4, 12 and 50 waiting papers each work; 50 shows one batch summary with a progress line and no per-file dialogs.
 - [ ] Unreadable OCR shows a clear status and a retry or manual edit path.
-- [ ] Phone Snap runs only while its modal is open, on the home network; if a firewall or network mismatch blocks it, the UI gives a calm plain-English explanation and offers AirDrop, USB, or Nearby Share.
+- [ ] Phone Snap runs only while its modal is open, on the home network; if a firewall or network mismatch blocks it, the UI gives one short plain-English message with no red error and offers AirDrop, USB, or Nearby Share.
+- [ ] The QR view is separate from the six drawers, groups codes by kind, shows masked details only, shows a link's full address before opening, marks codes that look single-use or have an expiry or fixed amount, and its look is approved by the owner.
+- [ ] Amounts and currency in the sentence never block filing, keep missing or doubtful amounts empty or marked, mark guesses, and ask in the sentence without a pop-up or once per paper in a batch.
+- [ ] The Money page says filed papers only, defaults to Spending with Money in optional, uses one total per currency, shows typed rate and date, opens the papers behind every number, shows possible doubles until confirmed, guards CSV formula cells, and has charts readable without color and as a table; its look is approved by the owner.
 - [ ] Nothing needs inline scripts or styles, remote assets, or `<img>`, `data:` or `blob:` images.
 
 ## 4. Keyboard
@@ -55,7 +58,7 @@ Apply this to every UI or copy change. Mark each item pass, fail, or N/A with ev
 
 ## 6. Copy
 
-- [ ] Plain, concrete English: no hype, no guilt, no scary errors.
+- [ ] Plain, concrete English: no hype, no guilt, no red errors, no pop-ups.
 - [ ] No "Oops", "Uh oh", "Failed!", exclamation marks, blame ("You forgot"), or inflated claims.
 - [ ] Errors say what happened and what the user can do next.
 - [ ] Copy was tested against a 90-character filename, an unreadable OCR result, and a 50-file import.
@@ -63,9 +66,9 @@ Apply this to every UI or copy change. Mark each item pass, fail, or N/A with ev
 
 ## 7. Gratitude card
 
-- [ ] At most one quiet card exists, in the corner, with one variant.
+- [ ] At most one card exists, in the corner, takes no focus, with one variant.
 - [ ] It appears only after a measurable threshold: 15 documents filed, OR 25 MB or more saved by compression, OR the first expiry reminder marked Done; never on first launch or before a threshold is met.
-- [ ] Copy is warm and honest with zero guilt, says Ligpit stays free and open source, and makes support optional; otherwise support links live only in About and on the website.
+- [ ] Copy is plain and honest with no guilt, no hype and no pressure, says Ligpit stays free and open source, and makes support optional; otherwise support links live only in About and on the website.
 - [ ] It is permanently dismissible; after dismissal and an app restart it does not return.
 
 ## 8. Product and license guardrails
@@ -84,5 +87,5 @@ Apply this to every UI or copy change. Mark each item pass, fail, or N/A with ev
 - Keyboard pass list.
 - Results for the 90-character filename, unreadable OCR, and 50-file batch cases.
 - Contrast calculation for any new pair.
-- Offline check: with internet access blocked and the local network still available, confirm via request logs or network inspector that Ligpit never attempts an internet request (not merely that requests fail), and that Phone Snap either works locally or shows the calm fallback.
+- Offline check: with internet access blocked and the local network still available, confirm via request logs or network inspector that Ligpit never attempts an internet request (not merely that requests fail), and that Phone Snap either works locally or shows the fallback message with no red error.
 - License check note with primary LICENSE URL and the date checked.

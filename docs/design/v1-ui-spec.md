@@ -23,12 +23,15 @@ Where this document and the preview differ, this document wins. The preview's pa
 | Phone page | 16 | T14, T18, T23 |
 | PDF tools | 17 | T24 to T31, T36 |
 | Settings, About, sounds, gratitude card | 18, 19 | T33, T36 |
+| QR view and open QR code | 25 | T38, T22 |
+| Amount and currency in the filing sentence | 8, 26 | T40, T22 |
+| Money page | 26 | T42, T43 |
 
 ## 2. The idea
 
 The window is a desk. Waiting papers are stacked on the left, one large paper sits in the middle, an English sentence beside it says what Ligpit thinks it is, and six drawers run along the bottom. The person changes the underlined words if needed and presses Enter. The paper is stamped and goes into its drawer. When nothing is left: "Your desk is clear."
 
-Protect four things: one large paper, an editable sentence, six drawers, and the clear desk. Every other screen is quieter and built from the same parts. There is no rail, dashboard, table or form.
+Protect four things: one large paper, an editable sentence, six drawers, and the clear desk. Every other screen uses fewer elements and the same parts. There is no rail, dashboard, table or form.
 
 ## 3. Look and shared parts
 
@@ -49,7 +52,7 @@ Protect four things: one large paper, an editable sentence, six drawers, and the
 
 **Depth.** Paper is lifted off the desk: `--shadow-sheet` under the large paper (as a `drop-shadow` filter so torn edges cast a true shadow), `--shadow-low` under thumbnails, cards and drawer fronts, `--shadow-float` under dialogs, popovers and messages, `--shadow-inset-cabinet` at the top of the cabinet. Floating layers also get a 1px `--color-control-border` edge. No gradients.
 
-**Buttons.** Height `--control-height` (32), radius `--radius-md`. Primary: accent fill, `--color-on-accent`; one per view or dialog; "File it" is 44 high, 15px, radius 10. Secondary: paper with control-border. Quiet: no border, secondary ink, paper on hover. Disabled: secondary ink, 1px dashed control-border, `aria-disabled`, reason in visible text. Press: scale .97 over `--duration-press`. No red buttons.
+**Buttons.** Height `--control-height` (32), radius `--radius-md`. Primary: accent fill, `--color-on-accent`; one per view or dialog; "File it" is 44 high, 15px, radius 10. Secondary: paper with control-border. Text-only: no border, secondary ink, paper on hover. Disabled: secondary ink, 1px dashed control-border, `aria-disabled`, reason in visible text. Press: scale .97 over `--duration-press`. No red buttons.
 
 **Fields.** Paper, 1px control-border, `--radius-sm`, height 32 (search 44), visible label above.
 
@@ -151,7 +154,7 @@ Heading "Waiting {n}". Each entry is a thumbnail of the top of the page plus its
 
 - With more than 5: "See all {n}" below, and "{m} need a look" above when m > 0 (opens the grid filtered).
 - **Needs a look** means: no drawer, doubtful field, no text, needs password or unreadable.
-- **Batch** (2 or more still being read): under the heading, "Reading 14 of 50" and a 4px bar. One calm line, no dialogs. Unread entries say "Reading…". Ready ones can be filed now.
+- **Batch** (2 or more still being read): under the heading, "Reading 14 of 50" and a 4px bar. One status line, no dialogs. Unread entries say "Reading…". Ready ones can be filed now.
 - The selected entry is always scrolled into view.
 
 **All waiting grid.** Replaces the desk above the cabinet. "Back to desk Esc", "Waiting", segmented "All {n}" / "Need a look {m}", reading count. Cells 136 minimum, thumbnail 104 high, title 2 lines, state or shelf. Arrows move in two dimensions; Enter or click puts that paper on the desk.
@@ -160,7 +163,7 @@ Heading "Waiting {n}". Each entry is a thumbnail of the top of the page plus its
 
 **Paper.** Fit inside the stage less 28 wide and 22 high, keeping its shape, tilted -0.7°. It is a button, "Look closer at {title}". A new one settles in: fade and 14px drop, `--duration-base`.
 
-**Sentence.** A short paragraph, then the note if any, then "Saved as {filename}" (11.5px mono, secondary, wraps anywhere) with a quiet underlined link "Show the text" under it (section 13; also there while the paper is still being read), then "File it ⏎", "Rotate", "PDF tools", then one hint.
+**Sentence.** A short paragraph, then the note if any, then "Saved as {filename}" (11.5px mono, secondary, wraps anywhere) with an underlined link in secondary ink "Show the text" under it (section 13; also there while the paper is still being read), then "File it ⏎", "Rotate", "PDF tools", then one hint. Reserve room in the sentence layout for the amount and currency slots added in v0.2 (T40); v0.1 shows no amount fields and never asks for an amount.
 
 **Messages.** Each is one whole message with named slots. Never build a sentence by joining fragments, and never put "a" or "an" before free text.
 
@@ -426,3 +429,31 @@ The owner's decisions of 2026-12-22: a drawer click opens and never files; the T
 ## 24. Not shown in the preview
 
 Built from the text above: "Setting up…", "Working…", copy and HEIC errors, "Search isn't ready", rebuild and startup failures, the missing text-reading language, OS notifications, and translated text.
+
+## 25. QR codes
+
+The layout, visual design and final copy of the QR view are **to be designed and approved by the owner** before implementation. The rules below fix behavior only.
+
+The QR view is a separate place, not a seventh drawer: the six drawers, their keys and the desk stay exactly as specified above. It shows only pictures that are mainly a QR code and have been filed under `Vault/QR Codes/<Kind>/`. A receipt, bill or ID that merely contains a QR code stays in its own drawer and is opened from there; it is not moved to the QR view.
+
+**List and search.** Codes are grouped by kind: Payment, Wi-Fi, Link, Contact, Ticket or pass, Event, Sign-in code and Other. Each row shows the person label, app label when known, kind, masked details and any marks. Search filters by person, app or kind. Lists, search results, accessible names, logs and notifications use only the stored safe fields (kind, label, masked details), never a sign-in secret, Wi-Fi password or full payment account string. When a code is unsure it starts in Other and the person can choose the right kind from these eight; the person can type a name (for example "Ate Joy") and an app label (for example GCash), and the suggested file name is built like `Ate-Joy_GCash_QR.png`.
+
+**Open.** Opening one shows the original image or PDF page large and bright on a plain background, ready to scan; the source file is never redrawn or changed. When a page holds several codes, the view shows the original page and which code was selected. Details are read again from the original image in memory each time it is opened. For a Link, show the full address before any explicit Open link action; Ligpit never opens a link by itself. There is no Pay action and no Connect to Wi-Fi action. For a sign-in code, Wi-Fi code or payment code, show only kind, labels and masked details as text; never display or copy the secret or full payment account string, and keep the original image as the thing to scan.
+
+**Marks.** Label codes that look single-use, carry an expiry, or have a fixed amount. These are visible marks on the row and in the open view, not guarantees. An EMVCo payment code with tag `54` has a fixed amount, dynamic point of initiation `12` looks single-use, and a payload with an explicit expiry date or time is marked with it.
+
+**Editing and files.** Kind, person label and app label can be edited; saving moves or renames the file safely under `Vault/QR Codes/<Kind>/` with no overwrite and updates the search index. Opening, scanning or searching never pays, never connects to Wi-Fi, never opens a link and never uses the network. Every control is keyboard reachable with a visible focus indicator; Esc closes the open code and returns focus to its row. The rest of the keyboard map and focus order for this view are part of the look to be approved by the owner.
+
+## 26. Amounts, currency and the Money page
+
+**Amount and currency in the filing sentence (v0.2).** The sentence shows the amount, currency and direction (money out, money in or not a payment) as editable values when Ligpit reads them, using the existing sentence rules: whole messages, underlined editable values, placeholders for missing values, no pop-up and no blocking. A missing or doubtful amount stays empty or marked; filing is never blocked by it. A guess for `$` or a missing currency is shown as a guess. When `$` is ambiguous, the sentence asks for the currency in place; a batch does not ask once per paper and uses the marked shop/usual guess, and the person can fix any sentence on the desk. An amount read as `590.5` for a two-decimal currency shows as 590.50 with a check mark. The exact copy and visual detail follow the approved desk tokens and design guide.
+
+**Money page (v0.4).** The layout, visual design and final copy of the Money page are **to be designed and approved by the owner** before implementation. The rules below fix behavior only.
+
+- It covers filed papers only and says so on the page. The default view is "Spending"; "Money in" is optional. Do not call it cash flow unless both are present.
+- It shows spending by month, by shop and by drawer or type; bills due soon and their total; subscriptions with their yearly total and price changes. Every number opens the papers it came from.
+- One total per currency, never added together across currencies. A person may type an exchange rate; show the rate and its date next to any converted total. No online rates, no bank connections, no advice, no budgets or limits.
+- A bill, its payment screenshot and its receipt are one payment: possible doubles are shown until the person confirms a link; confirming counts once and undo restores the separate papers. Show the possible double clearly before confirmation.
+- Charts must be readable without color (pattern, label or value, never color alone) and each chart has a table view with the same numbers. A paper with no date is listed as undated and is not guessed into a month.
+- CSV export writes UTF-8 with a header row and RFC 4180 quoting; cells that start, after trimming leading spaces, with `=`, `+`, `-`, `@`, tab or carriage return are guarded so spreadsheets do not run them as formulas.
+- The page's keyboard map, entry point and empty state are part of the look to be approved by the owner.

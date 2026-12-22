@@ -31,6 +31,8 @@ None of these work yet.
 - Send a photo from your phone over your home Wi-Fi.
 - Shrink, merge, clean up, visually sign and black out PDFs.
 - Undo a filing, a move or a rename.
+- Find and sort QR codes of every kind (payment, Wi-Fi, link, contact, ticket or pass, event, sign-in code and other), read offline, with the original ready to scan.
+- Read amounts and currency from receipts, bills and payslips, and see spending by month, shop and drawer on a Money page.
 
 To make search and reminders work, Ligpit will keep the text it reads, with your notes and dates, in a hidden `.ligpit` folder inside your folder. If that folder syncs to a cloud service, those sync too.
 
