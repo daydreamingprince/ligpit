@@ -85,6 +85,10 @@ There is no AI service inside the app. It reads your papers on your own computer
 
 Salamat for stopping by. 🇵🇭
 
+## Support Ligpit
+
+Ligpit is free, and it will stay free. If you would like to help me keep making it, you can [sponsor me on GitHub](https://github.com/sponsors/daydreamingprince), once or every month. It means more to me than I can say.
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).

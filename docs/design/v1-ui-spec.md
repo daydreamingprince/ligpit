@@ -355,7 +355,7 @@ The drawings are original inline SVG coloured by tokens, each with an `aria-labe
 > I make this on my own in the Philippines, where the cost of living keeps going up and some months are hard. Ligpit is free, and it will stay free.
 > If it has made your life a little easier, any support means more to me than I can say. If you can't, that's okay. I'm glad it helped.
 
-Directly under it: "Support Ligpit", which opens the support page in the system browser, and the address written out as text that can be copied, so it is still useful offline. It can be reached in two clicks from anywhere: Settings, then About. Hide the button and the address until a real one exists; never ship a placeholder. Nothing is locked, and nothing changes for people who give or do not.
+Directly under it: "Support Ligpit", which opens the support page in the system browser, and the address written out as text that can be copied, so it is still useful offline. It can be reached in two clicks from anywhere: Settings, then About. The address is `https://github.com/sponsors/daydreamingprince`. GitHub Sponsors is the only way to give for now, because it works for people in many countries. Nothing is locked, and nothing changes for people who give or do not.
 
 ## 19. Gratitude card and sounds
 
