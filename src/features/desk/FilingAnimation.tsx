@@ -66,21 +66,14 @@ function drawerFor(shelf: string) {
   return document.querySelector<HTMLElement>(`.cabinet [data-shelf="${shelf}"]`);
 }
 
-function thunk(drawer: HTMLElement | null) {
-  if (!drawer) return;
-  drawer.classList.remove('got');
-  void drawer.offsetWidth;
-  drawer.classList.add('got');
-}
-
 /** Stamps a copy of the paper on the desk and drops it into its drawer. */
-export function flight(paper: Paper): { cancel: () => void } | null {
+export function flight(paper: Paper, onLanded?: () => void): { cancel: () => void } | null {
   if (!paper.shelf) return null;
   const drawer = drawerFor(paper.shelf);
   const sheet = document.querySelector<HTMLElement>('.stage .sheet');
   // With reduced motion nothing flies; the drawer it went into is still marked.
   if (reduced()) {
-    thunk(drawer);
+    onLanded?.();
     return null;
   }
   if (!sheet || !drawer || typeof sheet.animate !== 'function') return null;
@@ -157,7 +150,7 @@ export function flight(paper: Paper): { cancel: () => void } | null {
   // The drawer answers as the paper arrives.
   animation.onfinish = () => {
     ghost.remove();
-    thunk(drawerFor(paper.shelf!));
+    onLanded?.();
   };
   return {
     cancel: () => {

@@ -22,4 +22,10 @@ describe('Drawers', () => {
     expect(onOpen).toHaveBeenCalledWith('IDs');
     expect(document.querySelector('.goes')).toBeNull();
   });
+
+  it('marks only the drawer named by the filing mark', () => {
+    render(<Drawers drawers={drawers} chosen={null} got="Bills" />);
+    expect(document.querySelector('[data-shelf="Bills"]')).toHaveClass('got');
+    expect(document.querySelectorAll('.drawer.got')).toHaveLength(1);
+  });
 });

@@ -180,6 +180,20 @@ export function Preview({ id, withText, onClose, onChanged }: Props) {
   };
   const layer = useLayer(keys);
 
+  // A focused button that becomes disabled drops focus to the page; keep keys in the preview.
+  useEffect(() => {
+    const dialog = layer.ref.current;
+    if (!dialog) return;
+    const lost = (event: FocusEvent) => {
+      if (event.relatedTarget) return;
+      queueMicrotask(() => {
+        if (dialog.isConnected && !dialog.contains(document.activeElement)) dialog.focus();
+      });
+    };
+    dialog.addEventListener('focusout', lost);
+    return () => dialog.removeEventListener('focusout', lost);
+  }, [layer.ref]);
+
   const copy = () => {
     const all = () => {
       const range = document.createRange();
@@ -234,7 +248,7 @@ export function Preview({ id, withText, onClose, onChanged }: Props) {
         </p>
       )}
       <div className="preview-body">
-        <div className="preview-stage" ref={stage} tabIndex={0} aria-label="Page">
+        <div className="preview-stage" ref={stage} tabIndex={0} role="region" aria-label="Page">
           {gone ? (
             <p>This file isn’t here any more. It may have been moved or renamed.</p>
           ) : file && (

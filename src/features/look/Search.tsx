@@ -60,10 +60,6 @@ export function Search({ recent, last, onQuery, indexing, onOpen, onClose, revis
   const asked = query.trim();
 
   useEffect(() => {
-    field.current?.focus();
-    field.current?.select();
-  }, []);
-  useEffect(() => {
     if (!asked) return;
     let live = true;
     const timer = setTimeout(() => {
@@ -101,6 +97,10 @@ export function Search({ recent, last, onQuery, indexing, onOpen, onClose, revis
     }
   };
   const layer = useLayer(keys);
+  useEffect(() => {
+    field.current?.focus();
+    field.current?.select();
+  }, []);
 
   const row = (r: { id: number; shelf: Shelf | null }, at: number, title: string, where: string | null, snippet?: string) => {
     const unavailable = missing[r.id] === 'pdfUnavailable';

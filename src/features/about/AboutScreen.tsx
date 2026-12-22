@@ -16,9 +16,16 @@ interface Props {
 export function AboutScreen({ onClose, onOpenLink }: Props) {
   const screen = useRef<HTMLDivElement>(null);
   const close = useRef<HTMLButtonElement>(null);
+  const newsButton = useRef<HTMLButtonElement>(null);
+  const newsWasOpen = useRef(false);
   const [failed, setFailed] = useState(false);
 
   const [news, setNews] = useState(false);
+
+  useEffect(() => {
+    if (newsWasOpen.current && !news) newsButton.current?.focus();
+    newsWasOpen.current = news;
+  }, [news]);
 
   useEffect(() => {
     const before = document.activeElement;
@@ -64,7 +71,7 @@ export function AboutScreen({ onClose, onOpenLink }: Props) {
             <AboutIcon />
             <h1 id="about-name">Ligpit</h1>
             <p className="mono about-version">Version {version}</p>
-            <button type="button" className="secondary about-news" aria-haspopup="dialog" onClick={(event) => {
+            <button type="button" className="secondary about-news" ref={newsButton} aria-haspopup="dialog" onClick={(event) => {
               event.currentTarget.focus(); // WebKit does not focus a clicked button, and going back returns here
               setNews(true);
             }}>

@@ -71,6 +71,8 @@ export interface State {
   /** False until the saved setting is read, so a muted app never opens the sound device. */
   muteKnown: boolean;
   slip: Slip | null;
+  /** The drawer marked by the latest filing, until its slip or that filing is undone. */
+  mark: Shelf | null;
   notice: Notice | null;
   announcement: { id: number; text: string };
   view: 'desk' | 'all';
@@ -82,7 +84,7 @@ export interface State {
 }
 
 /** Draws the flying copy. `cancel` removes it if the move did not happen. */
-export type Flight = (paper: Paper) => { cancel: () => void } | null;
+export type Flight = (paper: Paper, onLanded?: () => void) => { cancel: () => void } | null;
 
 const SLOW_READ_MS = 12_000;
 const TAKES = 'Ligpit takes PDF, JPEG, PNG, WebP, TIFF and HEIC files.';
@@ -90,7 +92,7 @@ const TAKES = 'Ligpit takes PDF, JPEG, PNG, WebP, TIFF and HEIC files.';
 const initial = (): State => ({
   phase: 'loading', vaultPath: null, syncKind: null, problem: null, settingsUnreadable: false,
   files: [], suggestions: {}, edits: {}, byHand: {}, currentId: null, shelves: [], pending: {},
-  filed: [], progress: null, slowRead: false, pages: {}, mute: false, muteKnown: false, slip: null,
+  filed: [], progress: null, slowRead: false, pages: {}, mute: false, muteKnown: false, slip: null, mark: null,
   notice: null, announcement: { id: 0, text: '' }, view: 'desk', gridFilter: 'all', menuOpen: false, nudge: false,
   touched: { n: 0, id: null },
 });
@@ -113,6 +115,8 @@ export class DeskStore {
   private applied = 0;
   private checking = false;
   private slowTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Invalidates a flight that lands after its mark has already ended. */
+  private markToken = 0;
   /** The last move or rename made in an open drawer: Undo takes that back first. */
   private change: { id: number; back: string } | null = null;
   private line: Promise<unknown> = Promise.resolve();
@@ -146,11 +150,15 @@ export class DeskStore {
   announce = (text: string) => this.set({ announcement: { id: ++this.counter, text } });
 
   say = (message: string, shelf?: Shelf, ms = 8000) => {
-    this.set({ slip: { id: ++this.counter, message, shelf, ms } });
+    this.markToken += 1;
+    this.set({ slip: { id: ++this.counter, message, shelf, ms }, mark: null });
     this.announce(message);
   };
 
-  hideSlip = () => this.set({ slip: null });
+  hideSlip = () => {
+    this.markToken += 1;
+    this.set({ slip: null, mark: null });
+  };
   dismissNotice = () => this.set({ notice: null });
 
   /* ----- opening the folder ----- */
@@ -179,6 +187,7 @@ export class DeskStore {
   /** Shows the desk for the folder that is now open. */
   async open(vaultPath?: string) {
     this.generation += 1;
+    this.markToken += 1;
     this.gone.clear();
     this.asking.clear();
     this.askQueue = [];
@@ -189,7 +198,7 @@ export class DeskStore {
     forgetPages();
     if (this.state.phase === 'problem' || this.state.phase === 'missing') this.set({ phase: 'loading' });
     this.set({
-      files: [], suggestions: {}, edits: {}, byHand: {}, currentId: null, filed: [], pending: {}, slip: null,
+      files: [], suggestions: {}, edits: {}, byHand: {}, currentId: null, filed: [], pending: {}, slip: null, mark: null,
       shelves: [], progress: null, problem: null, view: 'desk', vaultPath: vaultPath ?? this.state.vaultPath,
     });
     await this.reload();
@@ -454,9 +463,13 @@ export class DeskStore {
       files.slice(index).find((f) => stateOf(f, !!this.state.byHand[f.id]) !== 'reading') ??
       files.slice(0, index).reverse().find((f) => stateOf(f, !!this.state.byHand[f.id]) !== 'reading') ??
       files[0];
+    const token = ++this.markToken;
+    this.set({ mark: null });
     const filing: Filing = {
       file: paper.file, shelf, title: titleFromFilename(paper.filename),
-      copy: flight?.(paper) ?? null, undone: false, done: Promise.resolve('desk'),
+      copy: flight?.(paper, () => {
+        if (this.markToken === token) this.set({ mark: shelf });
+      }) ?? null, undone: false, done: Promise.resolve('desk'),
     };
     this.gone.add(id);
     this.returning.delete(id);
@@ -480,7 +493,8 @@ export class DeskStore {
           if (where === 'desk') return send();
           // The earlier Undo was refused, so the file never left its drawer: this press changed nothing.
           this.adjust(shelf, -1);
-          this.set({ filed: this.state.filed.filter((f) => f !== filing) });
+          this.markToken += 1;
+          this.set({ filed: this.state.filed.filter((f) => f !== filing), mark: null });
           return where;
         })
       : send();
@@ -515,10 +529,12 @@ export class DeskStore {
         if (filing.undone) return 'desk';
         filing.copy?.cancel();
         this.gone.delete(file.id);
+        this.markToken += 1;
         this.set({
           files: withPaper(this.state.files, file),
           currentId: file.id,
           filed: this.state.filed.filter((f) => f !== filing),
+          mark: null,
         });
         if (code === 'vaultChanged') void this.reload();
         else if (code === 'vaultMissing') this.set({ phase: 'missing' });
@@ -538,7 +554,8 @@ export class DeskStore {
     const change = this.change;
     if (change && this.state.phase === 'desk') {
       this.change = null;
-      this.set({ slip: null });
+      this.markToken += 1;
+      this.set({ slip: null, mark: null });
       void this.inTurn(() => this.takeBack(change));
       return;
     }
@@ -552,10 +569,11 @@ export class DeskStore {
     this.gone.delete(id);
     this.returning.set(id, file);
     this.adjust(shelf, -1);
+    this.markToken += 1;
     this.set({
       files: withPaper(this.state.files, file),
       filed: this.state.filed.filter((f) => f !== filing),
-      currentId: id, menuOpen: false, nudge: false, slip: null,
+      currentId: id, menuOpen: false, nudge: false, slip: null, mark: null,
     });
     this.countPages();
 
@@ -652,7 +670,8 @@ export class DeskStore {
   /** Says what changed, with Undo. `back` is what to say once it is undone. */
   changed(id: number, message: string, shelf: Shelf, back: string) {
     this.change = { id, back };
-    this.set({ slip: { id: ++this.counter, message, shelf, ms: 8000, undo: true } });
+    this.markToken += 1;
+    this.set({ slip: { id: ++this.counter, message, shelf, ms: 8000, undo: true }, mark: null });
     this.announce(message);
   }
 

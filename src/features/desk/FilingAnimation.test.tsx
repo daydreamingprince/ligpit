@@ -38,8 +38,23 @@ describe('filing', () => {
   it('is skipped with reduced motion', () => {
     const animate = setDesk();
     vi.stubGlobal('matchMedia', () => ({ matches: true }));
-    expect(flight(paper())).toBeNull();
+    const landed = vi.fn();
+    expect(flight(paper(), landed)).toBeNull();
+    expect(landed).toHaveBeenCalledOnce();
     expect(animate).not.toHaveBeenCalled();
     expect(document.querySelector('.ghost')).toBeNull();
+    expect(document.querySelector('[data-shelf="Warranties"]')).not.toHaveClass('got');
+  });
+
+  it('tells the drawer when a normal flight lands without setting a class', () => {
+    const animate = setDesk();
+    const landed = vi.fn();
+    expect(flight(paper(), landed)).not.toBeNull();
+    expect(landed).not.toHaveBeenCalled();
+    const results = animate.mock.results as unknown as { value: { onfinish: (() => void) | null } }[];
+    results[results.length - 1]!.value.onfinish?.();
+    expect(landed).toHaveBeenCalledOnce();
+    expect(document.querySelector('.ghost')).toBeNull();
+    expect(document.querySelector('[data-shelf="Warranties"]')).not.toHaveClass('got');
   });
 });

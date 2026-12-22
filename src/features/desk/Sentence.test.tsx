@@ -171,6 +171,14 @@ describe('dates and names', () => {
   it('matches the engine’s naming', () => {
     expect(fileNameFor('2026-12-18', 'Fennel & Rye', 'Groceries', 'receipt', 'jpg')).toBe('2026-12-18_Fennel-and-Rye_groceries-receipt.jpg');
     expect(titleFromFilename('2026-03-14_Acme-Hardware_claw-hammer-receipt.png')).toBe('Claw hammer receipt, Acme Hardware');
+    expect(titleFromFilename('2026-12-18_groceries-receipt.jpg')).toBe('Groceries receipt');
+  });
+
+  it('keeps a camera, scanner or arbitrary name as it is without its extension', () => {
+    expect(titleFromFilename('IMG_4801.jpg')).toBe('IMG_4801');
+    expect(titleFromFilename('scan 7.pdf')).toBe('scan 7');
+    expect(titleFromFilename('PXL_20261212_101112.png')).toBe('PXL_20261212_101112');
+    expect(titleFromFilename('Screenshot 2026-12-01 at 10.11.12.png')).toBe('Screenshot 2026-12-01 at 10.11.12');
   });
 
   it('hides direction marks and line breaks in shown names', () => {

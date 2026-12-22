@@ -103,10 +103,19 @@ export default function App() {
   const lastQuery = useRef('');
   const [preview, setPreview] = useState<{ id: number; withText?: boolean } | null>(null);
   const [opened, setOpened] = useState<Shelf | null>(null);
+  const drawerOpener = useRef<HTMLElement | null>(null);
   const look = useCallback((id: number, withText?: boolean) => setPreview({ id, withText }), []);
+  const openDrawer = useCallback((shelf: Shelf) => {
+    const active = document.activeElement;
+    drawerOpener.current = active instanceof HTMLElement ? active : null;
+    setOpened(shelf);
+  }, []);
   const backToDesk = useCallback(() => {
+    const opener = drawerOpener.current;
+    drawerOpener.current = null;
     setOpened(null);
-    focusDesk();
+    if (opener?.isConnected) opener.focus();
+    else focusDesk();
   }, []);
   const openAboutLink = useCallback((link: AboutLink) => openLink(link), []);
   const store = useMemo(createDeskStore, []);
@@ -223,11 +232,14 @@ export default function App() {
       if (key === 'j' || key === 'ArrowDown' || key === 'ArrowRight') {
         event.preventDefault();
         store.step(1);
+        focusDesk();
       } else if (key === 'k' || key === 'ArrowUp' || key === 'ArrowLeft') {
         event.preventDefault();
         store.step(-1);
+        focusDesk();
       } else if (/^[1-6]$/.test(key)) {
         store.chooseShelf(SHELVES[Number(key) - 1]!);
+        focusDesk();
       } else if (key === 'Enter') {
         event.preventDefault();
         store.file(flight);
@@ -280,7 +292,10 @@ export default function App() {
                 Show names
               </button>
             )}
-            <button type="button" className="tb" onClick={store.dismissNotice}>
+            <button type="button" className="tb" onClick={() => {
+              store.dismissNotice();
+              focusDesk();
+            }}>
               Dismiss
             </button>
           </div>
@@ -317,7 +332,7 @@ export default function App() {
       {desk && (
         <>
           <div className="ledge" />
-          <Drawers drawers={store.drawers()} chosen={chosen?.ready ? chosen.shelf : null} opened={opened} rise={rise} onOpen={setOpened} />
+          <Drawers drawers={store.drawers()} chosen={chosen?.ready ? chosen.shelf : null} opened={opened} rise={rise} onOpen={openDrawer} got={state.mark} />
         </>
       )}
       <Slip

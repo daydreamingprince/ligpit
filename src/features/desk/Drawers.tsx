@@ -16,11 +16,13 @@ interface Props {
   rise?: boolean;
   /** Opens a drawer. A click never chooses one. Until the view exists the drawers only show. */
   onOpen?: (shelf: Shelf) => void;
+  /** The drawer whose filing mark is showing. */
+  got?: Shelf | null;
 }
 
 const papers = (count: number) => (count === 1 ? '1 paper' : `${count} papers`);
 
-export function Drawers({ drawers, chosen, opened, rise, onOpen }: Props) {
+export function Drawers({ drawers, chosen, opened, rise, onOpen, got }: Props) {
   return (
     <div className={`cabinet${rise ? ' rise' : ''}`} role="group" aria-label="Drawers">
       {drawers.map(({ shelf, count, last }, i) => {
@@ -49,7 +51,7 @@ export function Drawers({ drawers, chosen, opened, rise, onOpen }: Props) {
             </span>
           </>
         );
-        const className = `drawer p-${shelf.toLowerCase()}${goes || shelf === opened ? ' goes' : ''}${onOpen ? ' opens' : ''}`;
+        const className = `drawer p-${shelf.toLowerCase()}${goes || shelf === opened ? ' goes' : ''}${onOpen ? ' opens' : ''}${got === shelf ? ' got' : ''}`;
         return onOpen ? (
           <button key={shelf} type="button" className={className} data-shelf={shelf} data-keep-focus aria-label={`Open ${label}`} onClick={() => onOpen(shelf)}>
             {inside}

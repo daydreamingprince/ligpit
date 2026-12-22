@@ -67,9 +67,12 @@ export const capitalize = (text: string) => (text ? text.charAt(0).toUpperCase()
 /** A readable title for a filed filename such as 2026-03-14_Acme-Hardware_claw-hammer-receipt.png. */
 export function titleFromFilename(filename: string): string {
   const shown = safeName(filename);
-  const stem = shown.replace(/\.[A-Za-z0-9]{1,8}$/, '').replace(/^\d{4}-\d{2}-\d{2}_?/, '');
-  const parts = stem.split('_').map((part) => part.replaceAll('-', ' ').trim()).filter(Boolean);
-  if (parts.length === 0) return shown;
+  const stem = shown.replace(/\.[A-Za-z0-9]{1,8}$/, '');
+  // Only Ligpit's own dated names carry a store and item to split apart.
+  const dated = /^(\d{4}-\d{2}-\d{2})_(.*)$/.exec(stem);
+  if (!dated || !parseDate(dated[1]!)) return stem;
+  const parts = dated[2]!.split('_').map((part) => part.replaceAll('-', ' ').trim()).filter(Boolean);
+  if (parts.length === 0) return stem;
   if (parts.length === 1) return capitalize(parts[0]!);
   const what = parts.pop()!;
   return `${capitalize(what)}, ${parts.join(' ')}`;
