@@ -191,6 +191,36 @@ fn validate_row_rel_path(row: &FileRow) -> Result<(), CommandError> {
     }
 }
 
+fn read_pdf_capped(path: &Path) -> Result<Vec<u8>, CommandError> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|_| CommandError::new("unreadable", "This file couldn't be opened."))?;
+    if !meta.is_file() {
+        return Err(CommandError::new(
+            "unreadable",
+            "This file couldn't be opened.",
+        ));
+    }
+    if meta.len() > crate::ocr::MAX_INPUT_BYTES {
+        return Err(CommandError::new(
+            "tooLarge",
+            "This file is too large to show.",
+        ));
+    }
+    let file = fs::File::open(path)
+        .map_err(|_| CommandError::new("unreadable", "This file couldn't be opened."))?;
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(crate::ocr::MAX_INPUT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| CommandError::new("unreadable", "This file couldn't be opened."))?;
+    if bytes.len() as u64 > crate::ocr::MAX_INPUT_BYTES {
+        return Err(CommandError::new(
+            "tooLarge",
+            "This file is too large to show.",
+        ));
+    }
+    Ok(bytes)
+}
+
 fn canonical_vault_root(session: &VaultSession) -> Result<PathBuf, CommandError> {
     let root = session.root.as_path();
     match fsops::entry_kind_no_follow(root) {
@@ -315,7 +345,7 @@ fn file_view_with_lookup(row: &FileRow, lookup: &OcrLookup) -> FileView {
     FileView {
         id: row.id,
         path: row.vault_rel_path.clone(),
-        filename: basename(&row.vault_rel_path).to_string(),
+        filename: paths::display_safe(basename(&row.vault_rel_path)),
         sha256: row.sha256.clone(),
         bytes: row.bytes.max(0) as u64,
         ext: row.ext.clone(),
@@ -419,7 +449,7 @@ fn suggestion_view(suggestion: Suggestion) -> SuggestionView {
         shelf: suggestion
             .shelf
             .map(|shelf| shelf.folder_name().to_string()),
-        filename: suggestion.filename,
+        filename: paths::display_safe(&suggestion.filename),
         reminder: suggestion.reminder.map(|reminder| ReminderView {
             date: format_date(reminder.date),
             kind: match reminder.kind {
@@ -801,7 +831,7 @@ impl AppState {
 
             let mut ocr_state = "queued".to_string();
             if ext == "pdf" {
-                if let Ok(file_bytes) = fs::read(&published.path) {
+                if let Ok(file_bytes) = read_pdf_capped(&published.path) {
                     if matches!(pdf::open(&file_bytes), Ok(PdfOpen::NeedsPassword)) {
                         ocr_state = "needs_password".to_string();
                         let _ = metadata::write_ocr_state(
@@ -1764,8 +1794,7 @@ impl AppState {
         }
         let ext = row.ext.to_ascii_lowercase();
         let image = if ext == "pdf" {
-            let bytes = fs::read(&path)
-                .map_err(|_| CommandError::new("unreadable", "This file couldn't be opened."))?;
+            let bytes = read_pdf_capped(&path)?;
             pdf::render_page(&bytes, page, crate::ocr::PDF_RENDER_DPI).map_err(
                 |error| match error {
                     PdfError::NeedsPassword => {
@@ -1831,8 +1860,7 @@ impl AppState {
         let path = existing_vault_file(&session, &row.vault_rel_path)?;
         let ext = row.ext.to_ascii_lowercase();
         if ext == "pdf" {
-            let bytes = fs::read(&path)
-                .map_err(|_| CommandError::new("unreadable", "This file couldn't be opened."))?;
+            let bytes = read_pdf_capped(&path)?;
             match pdf::open(&bytes) {
                 Ok(PdfOpen::Ok(info)) => Ok(u32::try_from(info.pages).unwrap_or(u32::MAX)),
                 Ok(PdfOpen::NeedsPassword) => Err(CommandError::new(
@@ -1910,11 +1938,11 @@ impl AppState {
                         .iter()
                         .any(|row| basename(&row.vault_rel_path) == title.as_str())
                 })
-                .cloned()
+                .map(|title| paths::display_safe(title))
                 .or_else(|| {
                     shelf_rows
                         .first()
-                        .map(|row| basename(&row.vault_rel_path).to_string())
+                        .map(|row| paths::display_safe(basename(&row.vault_rel_path)))
                 });
             summary.push(ShelfSummary {
                 shelf: name,

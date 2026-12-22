@@ -7,7 +7,7 @@ import {
   type FileEdits, type FileView, type ImportedFile, type OcrProgress, type Shelf, type ShelfSummary,
   type SuggestionView, type SyncKind, type UndoResult,
 } from '../../lib/ipc';
-import { titleFromFilename } from './format';
+import { safeName, titleFromFilename } from './format';
 import { NOTES } from './messages';
 import { buildPaper, editsForEngine, plainSentence, stateOf, type Edits, type Paper } from './paperModel';
 import { forgetPages } from './pageImages';
@@ -607,7 +607,7 @@ export class DeskStore {
     // Its name may have changed, so ask what it is again.
     this.stale.add(file.id);
     this.gather();
-    this.say(restoredName === 'changed' ? `Put back as ${file.filename}, because the old name was taken.` : NOTES.putBack, shelf);
+    this.say(restoredName === 'changed' ? `Put back as ${safeName(file.filename)}, because the old name was taken.` : NOTES.putBack, shelf);
   }
 
   private leaveInDrawer(id: number) {
@@ -660,7 +660,7 @@ export class DeskStore {
     try {
       const { file, restoredName } = await undoFiling(id);
       await this.moved(file);
-      this.say(restoredName === 'changed' ? `Put back as ${file.filename}, because the old name was taken.` : back, file.shelf ?? undefined);
+      this.say(restoredName === 'changed' ? `Put back as ${safeName(file.filename)}, because the old name was taken.` : back, file.shelf ?? undefined);
     } catch (error) {
       const code = errorCode(error);
       if (code === 'indexFailed') {

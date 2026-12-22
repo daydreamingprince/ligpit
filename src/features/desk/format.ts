@@ -4,6 +4,15 @@ import type { DocKind } from '../../lib/ipc';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+// Direction controls and line breaks can spoof or break a file name on screen.
+const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const CONTROL = /[\u0000-\u001f\u007f\u2028\u2029]/g;
+
+/** Makes a name or path safe to show without changing the file on disk. */
+export function safeName(text: string): string {
+  return text.replace(BIDI, '').replace(CONTROL, ' ');
+}
+
 export function formatDate(iso: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
   if (!match) return iso;
@@ -34,6 +43,7 @@ export function parseDate(text: string): string | null {
 export function slug(input: string, lowercase = false): string {
   const cleaned = input
     .replaceAll('&', 'and')
+    .replace(BIDI, '')
     // eslint-disable-next-line no-control-regex
     .replace(/[,/\\:*?"<>|\u0000-\u001f\u007f]/g, '')
     .trim()
@@ -56,9 +66,10 @@ export const capitalize = (text: string) => (text ? text.charAt(0).toUpperCase()
 
 /** A readable title for a filed filename such as 2026-03-14_Acme-Hardware_claw-hammer-receipt.png. */
 export function titleFromFilename(filename: string): string {
-  const stem = filename.replace(/\.[A-Za-z0-9]{1,8}$/, '').replace(/^\d{4}-\d{2}-\d{2}_?/, '');
+  const shown = safeName(filename);
+  const stem = shown.replace(/\.[A-Za-z0-9]{1,8}$/, '').replace(/^\d{4}-\d{2}-\d{2}_?/, '');
   const parts = stem.split('_').map((part) => part.replaceAll('-', ' ').trim()).filter(Boolean);
-  if (parts.length === 0) return filename;
+  if (parts.length === 0) return shown;
   if (parts.length === 1) return capitalize(parts[0]!);
   const what = parts.pop()!;
   return `${capitalize(what)}, ${parts.join(' ')}`;

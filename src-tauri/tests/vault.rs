@@ -2,7 +2,9 @@ mod common;
 
 use common::{entry_names, make_dir_link, make_file_symlink, read_file, temp_dir, write_file};
 use ligpit_lib::fsops::{self, FsError};
-use ligpit_lib::metadata::{self, Metadata, OcrRecord, MAX_METADATA_BYTES, MAX_OCR_BYTES};
+use ligpit_lib::metadata::{
+    self, Metadata, OcrRecord, PathSystem, MAX_METADATA_BYTES, MAX_OCR_BYTES,
+};
 use ligpit_lib::paths;
 use ligpit_lib::settings;
 use ligpit_lib::vault::{self, UnsafePathKind, VaultError};
@@ -337,58 +339,90 @@ fn metadata_rejects_invalid_hashes_paths_dates_states_and_sizes() {
     assert!(metadata::write_metadata(&root, &bad_hash).is_err());
     assert_eq!(read_file(&path), original);
 
-    for valid_path in [
-        "Inbox/Bill?.pdf",
-        "Inbox/a:b.pdf",
-        "Inbox/notes .pdf",
-        "Receipts/2026/angle<tag>|pipe*.pdf",
-        "Inbox/..hidden.pdf",
-    ] {
+    let path_cases = [
+        ("Inbox/photo.png", true, true),
+        ("Inbox/Bill?.pdf", true, true),
+        ("Inbox/a:b.pdf", true, false),
+        ("Inbox/Bill 12:05.pdf", true, false),
+        ("Inbox/notes .pdf", true, true),
+        ("Inbox/note .pdf", true, true),
+        ("Inbox/trailing.", true, false),
+        ("Inbox/trailing ", true, false),
+        ("Inbox/CON.pdf", true, false),
+        ("Inbox/COM\u{b9}.pdf", true, false),
+        ("Inbox/NUL.txt", true, false),
+        ("Inbox/CONIN$.pdf", true, false),
+        ("Inbox/.. /outside.pdf", true, false),
+        ("Receipts/2026/.. /.. /.. /outside.pdf", true, false),
+        ("Inbox/.ligpit./metadata/doc.json", true, false),
+        ("C:/doc.pdf", true, false),
+        ("C:\\doc.pdf", true, false),
+        ("C:", true, false),
+        ("C:doc.pdf", true, false),
+        ("Receipts/2026/angle<tag>|pipe*.pdf", true, true),
+        ("Inbox/..hidden.pdf", true, true),
+        ("Inbox/line\nbreak.pdf", true, true),
+        (
+            "Inbox/\u{5d7}\u{5e9}\u{5d1}\u{5d5}\u{5df}\u{202e}.pdf",
+            true,
+            true,
+        ),
+        ("", false, false),
+        ("/absolute.pdf", false, false),
+        ("\\absolute.pdf", false, false),
+        ("//server/share/doc.pdf", false, false),
+        ("\\\\server\\share\\doc.pdf", false, false),
+        ("../outside.pdf", false, false),
+        ("Receipts/../Inbox/doc.pdf", false, false),
+        ("Receipts/./doc.pdf", false, false),
+        ("Receipts//2026/doc.pdf", false, false),
+        ("Receipts/2026/", false, false),
+        (".ligpit/metadata/doc.json", false, false),
+        ("Inbox/.ligpit/doc.json", false, false),
+        ("Inbox/.LIGPIT/doc.json", false, false),
+        ("Receipts\\..\\doc.pdf", false, false),
+        ("Receipts/2026/bad\u{0}name.pdf", false, false),
+        (".", false, false),
+        ("..", false, false),
+    ];
+    for (path_value, unix_ok, windows_ok) in path_cases {
+        assert_eq!(
+            metadata::is_valid_rel_path_for(path_value, PathSystem::Unix),
+            unix_ok,
+            "Unix path {path_value:?}"
+        );
+        assert_eq!(
+            metadata::is_valid_rel_path_for(path_value, PathSystem::Windows),
+            windows_ok,
+            "Windows path {path_value:?}"
+        );
+        let current_ok = match PathSystem::current() {
+            PathSystem::Unix => unix_ok,
+            PathSystem::Windows => windows_ok,
+        };
         let mut meta = good.clone();
-        meta.last_known_rel_path = valid_path.to_string();
-        metadata::write_metadata(&root, &meta)
-            .unwrap_or_else(|error| panic!("path {valid_path:?} should be accepted: {error}"));
-        let read = metadata::read_metadata(&root, &good_hash)
-            .expect("read")
-            .expect("exists");
-        assert_eq!(read.last_known_rel_path, valid_path);
-        metadata::write_metadata(&root, &good).expect("restore good path");
+        meta.last_known_rel_path = path_value.to_string();
+        if current_ok {
+            metadata::write_metadata(&root, &meta)
+                .unwrap_or_else(|error| panic!("path {path_value:?} should be accepted: {error}"));
+            let read = metadata::read_metadata(&root, &good_hash)
+                .expect("read")
+                .expect("exists");
+            assert_eq!(read.last_known_rel_path, path_value);
+            metadata::write_metadata(&root, &good).expect("restore good path");
+        } else {
+            assert!(
+                metadata::write_metadata(&root, &meta).is_err(),
+                "path {path_value:?} should be rejected"
+            );
+            assert_eq!(read_file(&path), original);
+        }
     }
     assert!(metadata::same_rel_path(
         "Receipts/Caf\u{e9}.pdf",
         "Receipts/Cafe\u{301}.pdf"
     ));
     assert!(!metadata::same_rel_path("Receipts/a.pdf", "Receipts/b.pdf"));
-
-    for bad_path in [
-        "",
-        "/absolute.pdf",
-        "\\absolute.pdf",
-        "//server/share/doc.pdf",
-        "\\\\server\\share\\doc.pdf",
-        "C:/doc.pdf",
-        "C:\\doc.pdf",
-        "C:",
-        "../outside.pdf",
-        "Receipts/../Inbox/doc.pdf",
-        "Receipts/./doc.pdf",
-        "Receipts//2026/doc.pdf",
-        "Receipts/2026/",
-        ".ligpit/metadata/doc.json",
-        "Inbox/.ligpit/doc.json",
-        "Receipts\\..\\doc.pdf",
-        "Receipts/2026/bad\u{0}name.pdf",
-        ".",
-        "..",
-    ] {
-        let mut meta = good.clone();
-        meta.last_known_rel_path = bad_path.to_string();
-        assert!(
-            metadata::write_metadata(&root, &meta).is_err(),
-            "path {bad_path:?} should be rejected"
-        );
-        assert_eq!(read_file(&path), original);
-    }
 
     for field in ["date", "due_date", "snoozed_until"] {
         for value in ["2026-13-40", "2026-02-30", "tomorrow", "2026-3-4", ""] {

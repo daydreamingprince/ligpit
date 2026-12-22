@@ -1,6 +1,7 @@
 //! Search command over the rebuildable index.
 
 use super::{AppState, CommandError};
+use crate::paths;
 use crate::search::{self, MatchSource};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -35,7 +36,7 @@ impl AppState {
             .map(|hit| SearchResult {
                 id: hit.file_id,
                 path: hit.vault_rel_path,
-                filename: hit.filename,
+                filename: paths::display_safe(&hit.filename),
                 shelf: hit.shelf,
                 year: hit.year,
                 date: hit.date,

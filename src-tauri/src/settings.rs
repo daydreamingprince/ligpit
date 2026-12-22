@@ -120,6 +120,7 @@ pub fn write_settings(app_data_dir: &Path, settings: &Settings) -> Result<(), Se
             })?;
         }
     }
+    let _ = fsops::set_private_dir_permissions(app_data_dir);
     let path = settings_path(app_data_dir);
     match kind_of(&path)? {
         None => {}

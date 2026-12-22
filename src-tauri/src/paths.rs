@@ -103,7 +103,7 @@ fn split_extension(name: &str) -> (&str, &str) {
     }
 }
 
-fn is_bidi_control(ch: char) -> bool {
+pub(crate) fn is_bidi_control(ch: char) -> bool {
     matches!(
         ch,
         '\u{061c}'
@@ -114,7 +114,7 @@ fn is_bidi_control(ch: char) -> bool {
     )
 }
 
-fn is_windows_reserved(name: &str) -> bool {
+pub(crate) fn is_windows_reserved(name: &str) -> bool {
     let stem = name
         .split('.')
         .next()
@@ -303,6 +303,24 @@ pub(crate) fn shorten_component(component: &str) -> Option<String> {
 /// Length of a path in UTF-16 code units, matching Windows path accounting.
 pub fn path_units(path: &Path) -> usize {
     units(&path.to_string_lossy())
+}
+
+/// Makes a file name or relative path safe to show in the window: removes
+/// Unicode direction controls and replaces line breaks and other control
+/// characters with spaces. The real path on disk is never changed.
+pub fn display_safe(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if is_bidi_control(ch) {
+            continue;
+        }
+        if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// Comparison key for case-insensitive and normalization-insensitive collisions.

@@ -710,6 +710,16 @@ fn walk_tree(
             continue;
         }
         let rel_path = format!("{rel_prefix}/{name}");
+        if !metadata::is_valid_rel_path(&rel_path) {
+            state.complete = false;
+            push_issue(
+                &mut state.issues,
+                IssueKind::UnsupportedEntry,
+                Some(rel_path),
+                "unsupported name on this system".to_string(),
+            );
+            continue;
+        }
         let kind = match kind_of(&path) {
             Ok(kind) => kind,
             Err(VaultError::Io { source, .. }) => {
@@ -819,6 +829,16 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
             continue;
         }
         let rel_path = format!("{shelf_name}/{name}");
+        if !metadata::is_valid_rel_path(&rel_path) {
+            state.complete = false;
+            push_issue(
+                &mut state.issues,
+                IssueKind::UnsupportedEntry,
+                Some(rel_path),
+                "unsupported name on this system".to_string(),
+            );
+            continue;
+        }
         let kind = match kind_of(&path) {
             Ok(kind) => kind,
             Err(VaultError::Io { source, .. }) => {

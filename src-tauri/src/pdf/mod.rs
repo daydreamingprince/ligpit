@@ -187,9 +187,9 @@ pub fn library_path_for_executable(executable: &Path) -> Result<PathBuf, PdfErro
 pub(crate) fn bind_pdfium(path: &Path) -> Result<Pdfium, PdfError> {
     match Pdfium::bind_to_library(path) {
         Ok(bindings) => Ok(Pdfium::new(bindings)),
-        Err(error) => Err(PdfError::LibraryUnavailable(format!(
-            "could not load the bundled PDFium library: {error}"
-        ))),
+        Err(_) => Err(PdfError::LibraryUnavailable(
+            "could not load the bundled PDFium library".to_string(),
+        )),
     }
 }
 
@@ -532,6 +532,39 @@ mod tests {
                 Err(PdfError::LibraryUnavailable(_))
             ));
         }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn broken_library_error_message_does_not_leak_a_path() {
+        let temp = TempDir::new().expect("temp dir");
+        let cell = OnceLock::new();
+        let executable = test_executable(&temp);
+        #[cfg(target_os = "macos")]
+        let library = temp
+            .path()
+            .join("Contents")
+            .join("Resources")
+            .join("pdfium")
+            .join("libpdfium.dylib");
+        #[cfg(target_os = "windows")]
+        let library = temp.path().join("pdfium").join("pdfium.dll");
+        fs::create_dir_all(library.parent().expect("parent")).expect("library dir");
+        fs::create_dir_all(executable.parent().expect("exe parent")).expect("exe dir");
+        fs::write(&library, b"not a real PDFium library").expect("broken library");
+
+        let error = match load_pdfium_once(&cell, &executable) {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("broken library should not load"),
+        };
+        assert!(
+            error.contains("could not load the bundled PDFium library"),
+            "expected a plain message, got: {error}"
+        );
+        assert!(
+            !error.contains(&temp.path().to_string_lossy().to_string()),
+            "error must not contain a local path: {error}"
+        );
     }
 
     #[cfg(debug_assertions)]

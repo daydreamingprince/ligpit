@@ -156,7 +156,7 @@ fn search_fallback(db: &Db, trimmed: &str) -> Result<Vec<SearchHit>, DbError> {
         if !filename.to_lowercase().contains(&needle) {
             continue;
         }
-        let snippet = highlight_escaped(&filename, trimmed);
+        let snippet = highlight_escaped(&crate::paths::display_safe(&filename), trimmed);
         hits.push(SearchHit {
             file_id,
             sha256,

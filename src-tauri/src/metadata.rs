@@ -6,6 +6,7 @@
 //! only our own record files and never a document.
 
 use crate::fsops::{self, EntryKind};
+use crate::paths::is_windows_reserved;
 use chrono::NaiveDate;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fs::{self, File, OpenOptions};
@@ -241,6 +242,16 @@ pub fn is_valid_sha256(value: &str) -> bool {
 }
 
 pub fn is_valid_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes[..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
     match NaiveDate::parse_from_str(value, "%Y-%m-%d") {
         Ok(date) => date.format("%Y-%m-%d").to_string() == value,
         Err(_) => false,
@@ -256,9 +267,33 @@ pub fn same_rel_path(left: &str, right: &str) -> bool {
     normalize_rel_path(left) == normalize_rel_path(right)
 }
 
-/// Accepts real file names on every supported platform while rejecting only
-/// paths that could escape the Vault or point into its hidden store.
-pub fn is_valid_rel_path(value: &str) -> bool {
+/// The filesystem rules used for Vault-relative paths. The same rules are
+/// tested for both systems on every platform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathSystem {
+    Unix,
+    Windows,
+}
+
+impl PathSystem {
+    pub fn current() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Unix
+        }
+    }
+}
+
+/// Accepts real file names on the given system while rejecting paths that
+/// could escape the Vault or point into its hidden store. Absolute paths,
+/// `.` and `..`, and the `.ligpit` folder are refused everywhere. Windows also
+/// refuses drive and stream colons, names ending in a space or dot (Win32
+/// strips those, so `.. ` acts like `..` and `.ligpit.` acts like `.ligpit`),
+/// and reserved device names; on Unix those are real file names. Direction
+/// controls and line breaks are real file name characters and are accepted
+/// everywhere; display code uses [`crate::paths::display_safe`] instead.
+pub fn is_valid_rel_path_for(value: &str, system: PathSystem) -> bool {
     let normalized = normalize_rel_path(value);
     if normalized.contains('\0') {
         return false;
@@ -267,14 +302,6 @@ pub fn is_valid_rel_path(value: &str) -> bool {
         return false;
     }
     let parts: Vec<&str> = normalized.split(['/', '\\']).collect();
-    if let Some(first) = parts.first() {
-        if first.len() == 2
-            && first.as_bytes()[0].is_ascii_alphabetic()
-            && first.as_bytes()[1] == b':'
-        {
-            return false;
-        }
-    }
     for part in parts {
         if part.is_empty() || part == "." || part == ".." {
             return false;
@@ -282,8 +309,18 @@ pub fn is_valid_rel_path(value: &str) -> bool {
         if part.to_lowercase() == ".ligpit" {
             return false;
         }
+        if system == PathSystem::Windows
+            && (part.contains(':') || part.ends_with([' ', '.']) || is_windows_reserved(part))
+        {
+            return false;
+        }
     }
     true
+}
+
+/// Validates a Vault-relative path for the running system.
+pub fn is_valid_rel_path(value: &str) -> bool {
+    is_valid_rel_path_for(value, PathSystem::current())
 }
 
 fn validate_optional_text(field: &'static str, value: Option<&str>) -> Result<(), MetadataError> {

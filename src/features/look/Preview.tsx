@@ -3,6 +3,7 @@ import {
   errorCode, getFile, getPageCount, getPreviewText, onOcrProgress, readAgain, rotateFile, type FileView, type PreviewText,
 } from '../../lib/ipc';
 import { PageCanvas } from '../desk/PageCanvas';
+import { safeName } from '../desk/format';
 import { loadPage, pageKey } from '../desk/pageImages';
 import { useSize } from '../desk/useSize';
 import { isMac } from '../shell/platform';
@@ -192,7 +193,8 @@ export function Preview({ id, withText, onClose, onChanged }: Props) {
   };
 
   const scale = ZOOM[zoom]!;
-  const folder = file?.path.split('/').slice(0, -1).join('/');
+  const folder = safeName(file?.path.split('/').slice(0, -1).join('/') ?? '');
+  const shownName = file ? safeName(file.filename) : '';
   const state = file?.ocrState;
   const now = asking || state === 'queued' ? 'Waiting to be read…' : state === 'running' ? 'Reading the text…' : '';
   const canRead = !!file && !now && !['needsPassword', 'unsupported', 'waiting'].includes(file.ocrState);
@@ -201,10 +203,10 @@ export function Preview({ id, withText, onClose, onChanged }: Props) {
   const readProblem = problem?.deed === 'read again' && <p className="preview-no in-text" role="alert">{problem.text}</p>;
 
   return (
-    <div className="preview" role="dialog" aria-modal="true" aria-label={file ? file.filename : 'Preview'} {...layer}>
+    <div className="preview" role="dialog" aria-modal="true" aria-label={file ? shownName : 'Preview'} {...layer}>
       <header className="preview-head">
         <div className="preview-name">
-          <h1>{file?.filename}</h1>
+          <h1>{shownName}</h1>
           <p className="mono">
             {folder}
             <span className="preview-now" role="status">{now && !showText && ` · ${now}`}</span>

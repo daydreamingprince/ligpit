@@ -368,6 +368,11 @@ pub mod testing {
         static FAIL_CASE_ONLY_RENAME: Cell<bool> = const { Cell::new(false) };
     }
 
+    #[cfg(unix)]
+    thread_local! {
+        static FAIL_PRIVATE_PERMISSIONS: Cell<bool> = const { Cell::new(false) };
+    }
+
     /// Installs a thread-local fault hook used by tests to exercise failure
     /// paths deterministically. Only compiled in debug builds.
     pub fn set_fault<F>(fault: F)
@@ -385,6 +390,20 @@ pub mod testing {
         FAULT.with(|slot| *slot.borrow_mut() = None);
         STRATEGY.with(|slot| *slot.borrow_mut() = PublishStrategy::Auto);
         FAIL_CASE_ONLY_RENAME.with(|flag| flag.set(false));
+        #[cfg(unix)]
+        FAIL_PRIVATE_PERMISSIONS.with(|flag| flag.set(false));
+    }
+
+    /// Makes owner-only permission changes fail on this thread, like a drive
+    /// that does not support chmod.
+    #[cfg(unix)]
+    pub fn set_fail_private_permissions(fail: bool) {
+        FAIL_PRIVATE_PERMISSIONS.with(|flag| flag.set(fail));
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn private_permissions_failed() -> bool {
+        FAIL_PRIVATE_PERMISSIONS.with(|flag| flag.get())
     }
 
     /// Makes the next single-step case-only rename fail on this thread so the
@@ -2086,6 +2105,46 @@ fn copy_or_move_attempt(
         sha256,
         bytes,
     })
+}
+
+#[cfg(unix)]
+fn private_permission_fault() -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if testing::private_permissions_failed() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "injected private permission failure",
+        ));
+    }
+    Ok(())
+}
+
+/// Narrows a private folder such as Ligpit's app-data directory to its owner
+/// on Unix. On other platforms the account profile already limits access.
+#[cfg(unix)]
+pub fn set_private_dir_permissions(path: &Path) -> io::Result<()> {
+    private_permission_fault()?;
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+pub fn set_private_dir_permissions(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Narrows a file that holds private index or record data to its owner on
+/// Unix. On other platforms the account profile already limits access.
+#[cfg(unix)]
+pub fn set_private_file_permissions(path: &Path) -> io::Result<()> {
+    private_permission_fault()?;
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+pub fn set_private_file_permissions(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// Ensures `path` is a real directory, creating it and missing parents when

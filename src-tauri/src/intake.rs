@@ -4,6 +4,7 @@ use crate::decode;
 use crate::fsops::{self, FsError, PublishedFile};
 use crate::metadata;
 use crate::ocr::{self, OcrEngine};
+use crate::paths;
 use image::{DynamicImage, Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -109,10 +110,12 @@ pub(crate) struct SourceCheck {
 }
 
 fn base_name(src: &Path) -> String {
-    src.file_name()
+    let name = src
+        .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "file".to_string())
+        .unwrap_or_else(|| "file".to_string());
+    paths::display_safe(&name)
 }
 
 /// File extensions Ligpit reads (PDF and image formats). Anything else is
@@ -339,6 +342,7 @@ pub fn start_first_photo_warmup(
             let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(32, 32, Rgb([255, 255, 255])));
             let _ = engine.ocr_image(&image);
             if fsops::ensure_dir(&app_data).is_ok() {
+                let _ = fsops::set_private_dir_permissions(&app_data);
                 let _ = metadata::atomic_replace_file(
                     &marker_path_owned,
                     format!("{version_owned}\n").as_bytes(),

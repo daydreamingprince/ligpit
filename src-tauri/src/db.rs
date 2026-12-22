@@ -267,6 +267,7 @@ fn should_set_aside(error: &DbError) -> bool {
 
 fn open_connection(path: &Path) -> Result<Connection, DbError> {
     let mut conn = Connection::open(path)?;
+    let _ = fsops::set_private_file_permissions(path);
     configure(&conn)?;
     migrate(&mut conn)?;
     verify_schema(&conn)?;
@@ -340,6 +341,7 @@ impl Db {
                 })
             }
         }
+        let _ = fsops::set_private_dir_permissions(app_data_dir);
 
         let path = index_path(app_data_dir);
         let mut status = IndexOpenStatus::Reused;
@@ -396,6 +398,7 @@ impl Db {
                     path: parent.to_path_buf(),
                     source,
                 })?;
+                let _ = fsops::set_private_dir_permissions(parent);
             }
         }
         let conn = open_connection(path)?;

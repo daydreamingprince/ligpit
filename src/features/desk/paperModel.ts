@@ -1,6 +1,6 @@
 // What one waiting paper says: its sentence, title, file name and state line.
 import type { FileEdits, FileView, Shelf, SuggestionView } from '../../lib/ipc';
-import { capitalize, fileNameFor, formatDate, slug } from './format';
+import { capitalize, fileNameFor, formatDate, safeName, slug } from './format';
 import { PLACEHOLDER, STATE_LINE, split, type MessageKey, type Slot } from './messages';
 
 /** What the person changed. `undefined` means "use the suggestion"; dates are ISO. */
@@ -65,7 +65,7 @@ export function stateOf(file: FileView, byHand: boolean): PaperState {
   }
 }
 
-const stem = (filename: string) => filename.replace(/\.[A-Za-z0-9]{1,8}$/, '');
+const stem = (filename: string) => safeName(filename).replace(/\.[A-Za-z0-9]{1,8}$/, '');
 
 export function buildPaper(
   file: FileView,
@@ -119,7 +119,7 @@ export function buildPaper(
   // Messages built around {name} name the file from that word; the others from store and item.
   const named = split(main).some((part) => part.slot === 'name');
   const iso = date || known?.date || '';
-  let filename = known?.filename ?? file.filename;
+  let filename = safeName(known?.filename ?? file.filename);
   if (known) {
     const touched =
       edits.date !== undefined || (named ? edits.name !== undefined : edits.store !== undefined || edits.item !== undefined);

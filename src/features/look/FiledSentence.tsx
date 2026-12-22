@@ -3,7 +3,7 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react';
 import { errorCode, moveFile, renameFile, showInFolder, type FileView, type Shelf } from '../../lib/ipc';
 import type { DeskStore } from '../desk/deskStore';
-import { formatDate, parseDate, titleFromFilename } from '../desk/format';
+import { formatDate, parseDate, safeName, titleFromFilename } from '../desk/format';
 import { NOTES, split, type MessageKey } from '../desk/messages';
 import { DrawerMenu, Editable } from '../desk/Sentence';
 import { isMac } from '../shell/platform';
@@ -13,8 +13,9 @@ const DATED = /^\d{4}-\d{2}-\d{2}_/;
 
 /** The name as the sentence shows it. A name someone typed, with spaces, is shown as typed. */
 export function nameOf(filename: string) {
-  const stem = filename.replace(/\.[A-Za-z0-9]{1,8}$/, '').replace(DATED, '');
-  return stem.includes(' ') ? stem : titleFromFilename(filename);
+  const shown = safeName(filename);
+  const stem = shown.replace(/\.[A-Za-z0-9]{1,8}$/, '').replace(DATED, '');
+  return stem.includes(' ') ? stem : titleFromFilename(shown);
 }
 
 interface Props {
@@ -158,7 +159,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
           {sentence('filed')}
           {file.dueDate && <> {sentence('filed.remind')}</>}
         </p>
-        <p className="mono fine filed-path">{file.path}</p>
+        <p className="mono fine filed-path">{safeName(file.path)}</p>
         <p className="filed-no" role="alert">{problem}</p>
         <div className="filed-acts">
           <button type="button" className="secondary" onClick={() => onLook(file.id)}>Look closer</button>

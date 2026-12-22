@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fake, type FakePaper } from '../../dev/papers';
-import { fileNameFor, parseDate, titleFromFilename } from './format';
+import { fileNameFor, parseDate, safeName, titleFromFilename } from './format';
 import { MESSAGES } from './messages';
 import { buildPaper, editsForEngine, type Edits } from './paperModel';
 import { Sentence } from './Sentence';
@@ -171,5 +171,12 @@ describe('dates and names', () => {
   it('matches the engine’s naming', () => {
     expect(fileNameFor('2026-12-18', 'Fennel & Rye', 'Groceries', 'receipt', 'jpg')).toBe('2026-12-18_Fennel-and-Rye_groceries-receipt.jpg');
     expect(titleFromFilename('2026-03-14_Acme-Hardware_claw-hammer-receipt.png')).toBe('Claw hammer receipt, Acme Hardware');
+  });
+
+  it('hides direction marks and line breaks in shown names', () => {
+    expect(safeName('Bill\u202e 12:05\nחשבון.pdf')).toBe('Bill 12:05 חשבון.pdf');
+    const shown = titleFromFilename('2026-03-14_Acme\u202e\n_receipt.pdf');
+    expect(shown).not.toMatch(/[\u202e\n]/);
+    expect(fileNameFor('2026-12-18', 'Fennel\u202e & Rye', 'Groceries', 'receipt', 'jpg')).not.toContain('\u202e');
   });
 });

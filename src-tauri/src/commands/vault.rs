@@ -341,7 +341,7 @@ impl AppState {
         self.wait_initialized();
         let _maintenance = self.lock_lifecycle();
         let text = path.to_string_lossy();
-        if text.trim().is_empty() || !path.is_absolute() {
+        if text.trim().is_empty() || !path.is_absolute() || text.contains('\0') {
             return Err(CommandError::new(
                 "invalidPath",
                 "Choose a folder for your Vault.",
