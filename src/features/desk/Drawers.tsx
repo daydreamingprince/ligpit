@@ -9,6 +9,8 @@ export interface Drawer {
 interface Props {
   drawers: Drawer[];
   chosen: Shelf | null;
+  /** The drawer being looked into: pulled out, and not where a waiting paper is headed. */
+  opened?: Shelf | null;
   /** The drawers have just been made: they rise into place. */
   rise?: boolean;
   /** Opens a drawer. A click never chooses one. Until the view exists the drawers only show. */
@@ -17,12 +19,12 @@ interface Props {
 
 const papers = (count: number) => (count === 1 ? '1 paper' : `${count} papers`);
 
-export function Drawers({ drawers, chosen, rise, onOpen }: Props) {
+export function Drawers({ drawers, chosen, opened, rise, onOpen }: Props) {
   return (
     <div className={`cabinet${rise ? ' rise' : ''}`} role="group" aria-label="Drawers">
       {drawers.map(({ shelf, count, last }, i) => {
-        const goes = shelf === chosen;
-        const label = `${shelf}, ${papers(count)}${goes ? '. This paper goes here' : ''}`;
+        const goes = !opened && shelf === chosen;
+        const label = `${shelf}, ${papers(count)}${goes ? '. This paper goes here' : shelf === opened ? '. Open now' : ''}`;
         const inside = (
           <>
             <span className="peek" aria-hidden="true">
@@ -38,12 +40,12 @@ export function Drawers({ drawers, chosen, rise, onOpen }: Props) {
               <span className="pull">
                 <kbd>{i + 1}</kbd>
                 <b />
-                <span className="verb">{goes ? 'Goes here' : onOpen ? 'Open' : ''}</span>
+                <span className="verb">{goes ? 'Goes here' : shelf === opened ? 'Open now' : onOpen ? 'Open' : ''}</span>
               </span>
             </span>
           </>
         );
-        const className = `drawer p-${shelf.toLowerCase()}${goes ? ' goes' : ''}${onOpen ? ' opens' : ''}`;
+        const className = `drawer p-${shelf.toLowerCase()}${goes || shelf === opened ? ' goes' : ''}${onOpen ? ' opens' : ''}`;
         return onOpen ? (
           <button key={shelf} type="button" className={className} data-shelf={shelf} data-keep-focus aria-label={`Open ${label}`} onClick={() => onOpen(shelf)}>
             {inside}

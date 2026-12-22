@@ -14,6 +14,8 @@ interface Props {
   /** Show only the top of a tall page: never narrower than this width over height. */
   crop?: number;
   className?: string;
+  /** Zero-based page of a PDF. */
+  page?: number;
 }
 
 const CAPTION: Record<string, string> = {
@@ -27,7 +29,7 @@ function fit(ratio: number, width: number, height: number) {
 }
 
 /** One page of a document on a canvas, or a plain sheet that says why there is no picture. */
-export function PageCanvas({ file, maxPx, width, height, first, crop, className }: Props) {
+export function PageCanvas({ file, maxPx, width, height, first, crop, className, page = 0 }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [ratio, setRatio] = useState(0.72);
   const [missing, setMissing] = useState<string | null>(null);
@@ -50,7 +52,7 @@ export function PageCanvas({ file, maxPx, width, height, first, crop, className 
     };
     setMissing(null);
     if (blank) return;
-    const key = pageKey(file);
+    const key = page ? `${pageKey(file)}#${page}` : pageKey(file);
     const cached = peekPage(key, maxPx);
     // Until the right size arrives, any decoded size of the same page beats a blank sheet.
     const standIn = cached ?? peekAny(key);
@@ -59,7 +61,7 @@ export function PageCanvas({ file, maxPx, width, height, first, crop, className 
     if (!cached) {
       if (!standIn) setDrawn(false);
       const load = () =>
-        void loadPage(key, file.id, maxPx, first).then((result) => {
+        void loadPage(key, file.id, maxPx, first, page).then((result) => {
           if (live && (result.bitmap || !standIn)) show(result);
         });
       // Thumbnails far down a long list are not rendered until they come near.
@@ -80,7 +82,7 @@ export function PageCanvas({ file, maxPx, width, height, first, crop, className 
       live = false;
       observer?.disconnect();
     };
-  }, [file.id, file.sha256, file.rotatedDeg, maxPx, first, blank]);
+  }, [file.id, file.sha256, file.rotatedDeg, maxPx, first, blank, page]);
 
   const size = fit(Math.max(ratio, crop ?? 0), width, height);
   const caption = blank ? file.ext.toUpperCase() : missing ? CAPTION[missing] ?? 'No picture' : null;

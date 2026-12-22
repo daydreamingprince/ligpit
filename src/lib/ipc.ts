@@ -98,6 +98,27 @@ export interface UndoResult {
   restoredName: 'original' | 'changed';
 }
 
+export interface SearchResult {
+  id: number;
+  path: string;
+  filename: string;
+  shelf: Shelf | null;
+  year: number | null;
+  date: string | null;
+  /** Escaped text; only <mark> and </mark> are tags. */
+  snippet: string;
+  matchedIn: 'name' | 'text' | 'nameAndText';
+  nameMatch: boolean;
+}
+
+export interface PreviewText {
+  id: number;
+  state: OcrState;
+  text: string;
+  engine: string | null;
+  detail: string | null;
+}
+
 export interface SettingsView {
   vaultPath: string | null;
   mute: boolean;
@@ -144,6 +165,10 @@ export const suggestFile = (id: number) => invoke<SuggestionView>('suggest_file'
 export const fileFile = (id: number, edits: FileEdits) =>
   invoke<{ file: FileView; from: string }>('file_file', { id, edits });
 export const undoFiling = (id: number) => invoke<UndoResult>('undo_filing', { id });
+export const search = (query: string) => invoke<SearchResult[]>('search', { query });
+export const getFile = (id: number) => invoke<FileView>('get_file', { id });
+export const listShelf = (shelf: Shelf) => invoke<FileView[]>('list_shelf', { shelf });
+export const getPreviewText = (id: number) => invoke<PreviewText>('get_preview_text', { id });
 export const getPageImage = (id: number, page: number, maxPx: number) =>
   invoke<ArrayBuffer>('get_page_image', { id, page, maxPx });
 export const getPageCount = (id: number) => invoke<number>('get_page_count', { id });

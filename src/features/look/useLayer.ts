@@ -1,0 +1,30 @@
+import { useEffect, useRef, type KeyboardEvent } from 'react';
+
+/**
+ * A layer over the desk: takes focus, keeps Tab inside, keeps keys from the desk,
+ * and gives focus back to where the person was when it closes.
+ */
+export function useLayer(onKey: (event: KeyboardEvent) => void) {
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    if (!root.current!.contains(before)) root.current!.focus();
+    return () => (before?.isConnected ? before : document.querySelector<HTMLElement>('.win'))?.focus();
+  }, []);
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    // Search stays reachable from every layer.
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') return;
+    event.stopPropagation();
+    if (event.key === 'Tab') {
+      const stops = [...root.current!.querySelectorAll<HTMLElement>('button:not(:disabled), input, [tabindex="0"]')];
+      const at = stops.indexOf(document.activeElement as HTMLElement);
+      const next = at < 0 ? 0 : (at + (event.shiftKey ? -1 : 1) + stops.length) % stops.length;
+      event.preventDefault();
+      stops[next]?.focus();
+      return;
+    }
+    onKey(event);
+  };
+  return { ref: root, onKeyDown, tabIndex: -1 };
+}

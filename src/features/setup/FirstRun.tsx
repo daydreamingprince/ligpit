@@ -97,7 +97,9 @@ export function FirstRun({ settingsUnreadable, onDone }: Props) {
         <button type="button" className="secondary" onClick={choose} disabled={busy}>
           Choose another folder
         </button>
-        <p className="fine">Ligpit will add Inbox and six folders: Receipts, Warranties, Bills, IDs, Medical, Important.</p>
+        {!folder?.isVault && (
+          <p className="fine">Ligpit will add Inbox and six folders: Receipts, Warranties, Bills, IDs, Medical, Important.</p>
+        )}
         {folder?.syncKind && !blocked && <SyncNote kind={folder.syncKind} />}
         {slow && !looked && <p className="fine">Looking at this folder…</p>}
         {(blocked || problem) && (

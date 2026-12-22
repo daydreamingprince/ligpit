@@ -57,6 +57,7 @@ describe('FirstRun', () => {
     await open({ folders: { [path]: { exists: true, isVault: true, hasFiles: true } } });
     expect(await screen.findByText(/^This is already a Ligpit folder\./)).toBeInTheDocument();
     expect(screen.queryByText(/already has files/)).toBeNull();
+    expect(screen.queryByText(/will add Inbox/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Use this folder' })).toBeEnabled();
   });
 

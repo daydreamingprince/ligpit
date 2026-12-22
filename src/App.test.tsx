@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { clearMocks } from '@tauri-apps/api/mocks';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import App from './App';
 import { installFakeCore, type Scenario } from './dev/fakeCore';
 import { fake } from './dev/papers';
@@ -10,9 +10,9 @@ afterEach(() => {
   clearMocks();
 });
 
-async function open(scenario: Scenario, props: Parameters<typeof App>[0] = {}) {
+async function open(scenario: Scenario) {
   const core = installFakeCore(scenario);
-  render(<App {...props} />);
+  render(<App />);
   if (scenario.inbox?.length) await screen.findByRole('button', { name: /File it|Fill it in/ });
   return core;
 }
@@ -74,8 +74,8 @@ describe('the desk', () => {
     await open({ inbox: two(), failures: { file_file: 'moveFailed' }, shelves: [[3, null], [8, null]] });
     await press('Enter');
     await waitFor(() => expect(document.querySelector('.slip')).toHaveTextContent('This file couldn’t be moved.'));
-    expect(screen.getByRole('group', { name: 'Drawers' }).querySelector('[data-shelf="Warranties"] .sr')).toHaveTextContent(
-      'Warranties, 8 papers. This paper goes here',
+    expect(screen.getByRole('group', { name: 'Drawers' }).querySelector('[data-shelf="Warranties"]')).toHaveAccessibleName(
+      'Open Warranties, 8 papers. This paper goes here',
     );
   });
 
@@ -139,22 +139,6 @@ describe('the desk', () => {
     expect(screen.getByText(/Still reading this one/)).toBeInTheDocument();
     await act(() => core.finishReading(1));
     expect(await screen.findByRole('textbox', { name: 'Store or issuer' })).toHaveTextContent('Northlight');
-  });
-
-  it('keeps search in place without pretending it works', async () => {
-    await open({ inbox: two() });
-    await press('k', { metaKey: true });
-    expect(document.querySelector('.slip')).toHaveTextContent('Search isn’t in this version yet.');
-  });
-
-  it('hands search and preview to the next task when given', async () => {
-    const onSearch = vi.fn();
-    const onPreview = vi.fn();
-    await open({ inbox: two() }, { onSearch, onPreview });
-    await press('k', { ctrlKey: true });
-    await press(' ');
-    expect(onSearch).toHaveBeenCalledOnce();
-    expect(onPreview).toHaveBeenCalledWith(1);
   });
 
   it('adds files chosen in the picker', async () => {

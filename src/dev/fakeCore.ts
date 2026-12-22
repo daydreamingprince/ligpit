@@ -58,6 +58,32 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   const held: Partial<Record<string, Promise<void>>> = {};
   /** What each filing would be undone to. */
   const moved = new Map<number, { view: FileView; shelf: string; title: string | null }>();
+  // Made-up papers already in the drawers, so an opened drawer holds as many as it counts.
+  const drawn = new Map<number, FakePaper>();
+  const paperFor = (id: number) => papers.get(id) ?? drawn.get(id);
+  const INSIDE: Record<string, string> = {
+    Receipts: 'receipt', Warranties: 'warranty', Bills: 'bill', IDs: 'idcard', Medical: 'medical', Important: 'letter',
+  };
+  const STORES = ['Cobble Cycles', 'Juniper Home', 'Northlight', 'Port Ellery', 'Larkspur Walk', 'Quay Hardware'];
+  const already = (shelf: string): FileView[] => {
+    const at = (SHELVES as readonly string[]).indexOf(shelf);
+    const filedNow = [...moved.values()].filter((m) => m.shelf === shelf).length;
+    return Array.from({ length: Math.max(0, shelves[at]!.count - filedNow) }, (_, i) => {
+      const id = 10_000 * (at + 1) + i;
+      const date = new Date(Date.UTC(2026, 10, 28) - i * 23 * 86_400_000).toISOString().slice(0, 10);
+      const made = drawn.get(id) ?? fake(id, INSIDE[shelf]!, { date, store: STORES[(i + at) % STORES.length] });
+      drawn.set(id, made);
+      const { filename } = made.suggestion;
+      const year = Number(date.slice(0, 4));
+      return {
+        ...made.view, shelf: shelf as FileView['shelf'], date, year, filename, path: `${shelf}/${year}/${filename}`,
+      };
+    });
+  };
+  const textOf = (id: number) => {
+    const p = paperFor(id)!;
+    return [p.suggestion.store, p.suggestion.item, 'Total 12.00', 'Keep this for your records.'].filter(Boolean).join('\n');
+  };
   const core: FakeCore = {
     calls: [],
     filed: [],
@@ -153,11 +179,45 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       });
     },
     get_page_image: (a) => {
-      const paper = papers.get(a.id as number)!;
+      const paper = paperFor(a.id as number)!;
       if (paper.view.ocrState === 'needsPassword') return failure('needsPassword');
       return scenario.pageImage ? scenario.pageImage(paper, a.maxPx as number) : failure('unreadable');
     },
     get_page_count: () => scenario.pageCount ?? 1,
+    search: (a) => {
+      const q = (a.query as string).toLowerCase();
+      return [...papers.values()].flatMap((p) => {
+        const filed = moved.has(p.view.id) ? moved.get(p.view.id)!.shelf : null;
+        const name = p.suggestion.filename;
+        const body = textOf(p.view.id);
+        const at = body.toLowerCase().indexOf(q);
+        const nameMatch = name.toLowerCase().includes(q);
+        if (!nameMatch && at < 0) return [];
+        const snippet = at < 0 ? '' : `${body.slice(Math.max(0, at - 20), at)}<mark>${body.slice(at, at + q.length)}</mark>${body.slice(at + q.length, at + 60)}`.replace(/\n/g, ' ');
+        return [{
+          id: p.view.id, path: p.view.path, filename: name, shelf: filed, year: filed ? Number(p.suggestion.date.slice(0, 4)) : null,
+          date: p.suggestion.date, snippet, matchedIn: nameMatch ? (at < 0 ? 'name' : 'nameAndText') : 'text', nameMatch,
+        }];
+      });
+    },
+    get_file: (a) => {
+      const p = paperFor(a.id as number);
+      if (!p) return failure('notFound');
+      const shelf = moved.get(p.view.id)?.shelf;
+      return shelf ? { ...p.view, shelf, filename: p.suggestion.filename, path: `${shelf}/${p.suggestion.date.slice(0, 4)}/${p.suggestion.filename}` } : p.view;
+    },
+    list_shelf: (a) => {
+      const now = [...moved.entries()].filter(([, m]) => m.shelf === a.shelf).map(([id]) => {
+        const p = papers.get(id)!;
+        const { date, filename } = p.suggestion;
+        return { ...p.view, shelf: a.shelf, date, year: Number(date.slice(0, 4)), filename, path: `${a.shelf as string}/${date.slice(0, 4)}/${filename}` };
+      });
+      return [...now, ...already(a.shelf as string)].sort((x, y) => y.date!.localeCompare(x.date!));
+    },
+    get_preview_text: (a) => {
+      const view = paperFor(a.id as number)!.view;
+      return { id: view.id, state: view.ocrState, text: view.ocrState === 'done' ? textOf(view.id) : '', engine: 'fake', detail: null };
+    },
     'plugin:path|resolve_directory': () => DOCUMENTS,
     'plugin:path|join': (a) => (a.paths as string[]).join('/'),
     'plugin:dialog|open': () => scenario.picked ?? null,

@@ -17,23 +17,17 @@ import { SyncNote } from './features/setup/SyncNote';
 import { Slip } from './features/shell/Slip';
 import { TopBar } from './features/shell/TopBar';
 import { isMac } from './features/shell/platform';
-import { onFileDrop, onOcrProgress, pickFiles, SHELVES } from './lib/ipc';
-
-interface Props {
-  /** The next task plugs search in here. */
-  onSearch?: () => void;
-  /** The next task plugs the large preview in here. */
-  onPreview?: (id: number) => void;
-}
-
-const NOT_YET = 'Search isn’t in this version yet. Your files are in your folder.';
+import { ShelfView } from './features/look/ShelfView';
+import { Preview } from './features/look/Preview';
+import { Search } from './features/look/Search';
+import { onFileDrop, onOcrProgress, pickFiles, SHELVES, type Shelf } from './lib/ipc';
 
 const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select, [contenteditable]'));
 
 const focusDesk = () => document.querySelector<HTMLElement>('.win')?.focus();
 
-function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview?: (id: number) => void; onChoose: () => void }) {
+function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id: number) => void; onChoose: () => void }) {
   const state = useDesk(store);
   const desk = useRef<HTMLDivElement>(null);
   const { height } = useSize(desk, 1200, 520);
@@ -91,7 +85,16 @@ function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview?: (i
   );
 }
 
-export default function App({ onSearch, onPreview }: Props) {
+export default function App() {
+  const [searching, setSearching] = useState(false);
+  const lastQuery = useRef('');
+  const [preview, setPreview] = useState<{ id: number; withText?: boolean } | null>(null);
+  const [opened, setOpened] = useState<Shelf | null>(null);
+  const look = useCallback((id: number, withText?: boolean) => setPreview({ id, withText }), []);
+  const backToDesk = useCallback(() => {
+    setOpened(null);
+    focusDesk();
+  }, []);
   const store = useMemo(createDeskStore, []);
   const state = useDesk(store);
   const [dropping, setDropping] = useState(false);
@@ -136,7 +139,10 @@ export default function App({ onSearch, onPreview }: Props) {
     focusDesk();
   }, [store]);
 
-  const search = useCallback(() => (onSearch ? onSearch() : store.say(NOT_YET)), [onSearch, store]);
+  const search = useCallback(() => {
+    setPreview(null);
+    setSearching(true);
+  }, []);
 
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
@@ -170,6 +176,11 @@ export default function App({ onSearch, onPreview }: Props) {
         if (!event.repeat) void store.toggleMute();
         return;
       }
+      // With a drawer open, the waiting paper is left exactly as it is.
+      if (opened) {
+        if (key === 'Escape') backToDesk();
+        return;
+      }
       if (key === 'Escape') {
         if (live.menuOpen) store.openMenu(false);
         else if (live.view === 'desk' && store.dropUnreadDates()) store.announce('The old date is back.');
@@ -193,12 +204,12 @@ export default function App({ onSearch, onPreview }: Props) {
         store.file(flight);
       } else if (key === ' ') {
         event.preventDefault();
-        if (live.currentId !== null) onPreview?.(live.currentId);
+        if (live.currentId !== null) look(live.currentId);
       }
     };
     window.addEventListener('keydown', keys);
     return () => window.removeEventListener('keydown', keys);
-  }, [store, search, choose, onPreview]);
+  }, [store, search, choose, look, opened, backToDesk]);
 
   useEffect(() => {
     const front = () => void store.checkFolder();
@@ -270,12 +281,13 @@ export default function App({ onSearch, onPreview }: Props) {
             }}
           />
         )}
-        {desk && <Desk store={store} onPreview={onPreview} onChoose={() => void choose()} />}
+        {desk && opened && <ShelfView shelf={opened} count={store.drawers().find((d) => d.shelf === opened)!.count} onLook={look} onBack={backToDesk} />}
+        {desk && !opened && <Desk store={store} onPreview={look} onChoose={() => void choose()} />}
       </main>
       {desk && (
         <>
           <div className="ledge" />
-          <Drawers drawers={store.drawers()} chosen={chosen?.ready ? chosen.shelf : null} rise={rise} />
+          <Drawers drawers={store.drawers()} chosen={chosen?.ready ? chosen.shelf : null} opened={opened} rise={rise} onOpen={setOpened} />
         </>
       )}
       <Slip
@@ -286,6 +298,17 @@ export default function App({ onSearch, onPreview }: Props) {
           focusDesk();
         }}
       />
+      {desk && searching && (
+        <Search
+          recent={state.filed.slice(-6).reverse().map((f) => ({ id: f.file.id, title: f.title, shelf: f.shelf }))}
+          last={lastQuery.current}
+          onQuery={(query) => (lastQuery.current = query)}
+          indexing={!!state.progress && state.progress.running + state.progress.queued > 0}
+          onOpen={look}
+          onClose={() => setSearching(false)}
+        />
+      )}
+      {desk && preview && <Preview key={preview.id} id={preview.id} withText={preview.withText} onClose={() => setPreview(null)} />}
       <DropOverlay visible={dropping && desk} />
       <div className="sr" aria-live="polite">
         <span key={state.announcement.id}>{state.announcement.text}</span>

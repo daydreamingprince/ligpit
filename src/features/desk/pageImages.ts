@@ -22,13 +22,13 @@ function pump() {
   }
 }
 
-export function loadPage(key: string, id: number, maxPx: number, first = false): Promise<PageResult> {
+export function loadPage(key: string, id: number, maxPx: number, first = false, page = 0): Promise<PageResult> {
   const cacheKey = `${key}@${maxPx}`;
   const hit = cache.get(cacheKey);
   if (hit) return hit;
   const promise = new Promise<PageResult>((resolve) => {
     const job = () => {
-      getPageImage(id, 0, maxPx)
+      getPageImage(id, page, maxPx)
         .then(async (bytes) => ({
           bitmap: await createImageBitmap(new Blob([bytes], { type: 'image/png' })),
           code: null,
