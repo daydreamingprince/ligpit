@@ -1,0 +1,164 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fake, type FakePaper } from '../../dev/papers';
+import { fileNameFor, parseDate, titleFromFilename } from './format';
+import { MESSAGES } from './messages';
+import { buildPaper, editsForEngine, type Edits } from './paperModel';
+import { Sentence } from './Sentence';
+
+afterEach(cleanup);
+
+function Harness({ paper, onFile = () => {} }: { paper: FakePaper; onFile?: () => void }) {
+  const [edits, setEdits] = useState<Edits>({});
+  const model = buildPaper(paper.view, paper.suggestion, edits, false);
+  return (
+    <Sentence
+      paper={model} edits={edits} menuOpen={false} nudge={false} slowRead={false}
+      onEdit={(patch) => setEdits((now) => ({ ...now, ...patch }))} onRestore={setEdits}
+      onShelf={(shelf) => setEdits((now) => ({ ...now, shelf }))} onMenu={() => {}} onByHand={() => {}} onFile={onFile} onDone={() => {}}
+    />
+  );
+}
+
+const sentence = () => document.querySelector('.sentence')!.textContent!.trim();
+const type = (name: string | RegExp, value: string) => {
+  const box = screen.getByRole('textbox', { name });
+  fireEvent.focus(box);
+  box.textContent = value;
+  fireEvent.input(box);
+  return box;
+};
+
+describe('Sentence', () => {
+  it('is whole messages with the words in named slots', () => {
+    render(<Harness paper={fake(1, 'warranty')} />);
+    expect(sentence()).toBe('This is a warranty for the hedge trimmer from Harbourside, bought 4 Mar 2026. Put it in Warranties. Cover ends on 4 Mar 2028.');
+    for (const key of Object.values(MESSAGES)) expect(key).not.toMatch(/\ba \{|\ban \{/);
+  });
+
+  it('updates "Saved as" as a word is edited, and Esc restores it', () => {
+    render(<Harness paper={fake(1, 'warranty')} />);
+    const box = type('Item', 'leaf blower');
+    expect(screen.getByText('2026-03-04_Harbourside_leaf-blower-warranty.pdf')).toBeInTheDocument();
+    fireEvent.keyDown(box, { key: 'Escape' });
+    fireEvent.blur(box);
+    expect(screen.getByText('2026-03-04_Harbourside_hedge-trimmer-warranty.pdf')).toBeInTheDocument();
+  });
+
+  it('flags a doubtful date in place and can swap the readings', () => {
+    render(<Harness paper={fake(1, 'doubtful')} />);
+    expect(screen.getByRole('textbox', { name: 'Date, please check' })).toHaveClass('doubt');
+    fireEvent.click(screen.getByRole('button', { name: 'Use 3 Apr 2026 instead' }));
+    expect(screen.getByRole('textbox', { name: 'Date' })).toHaveTextContent('3 Apr 2026');
+  });
+
+  it.each([
+    ['Date', 'Date, please check'],
+    ['Date to remember', 'Date to remember, please check'],
+  ])('keeps an unreadable %s in its slot, marked, and will not file it', (name, marked) => {
+    render(<Harness paper={fake(1, 'warranty')} />);
+    fireEvent.blur(type(name, '31 Feb 2026'));
+    const box = screen.getByRole('textbox', { name: marked });
+    expect(box).toHaveTextContent('31 Feb 2026');
+    expect(box).toHaveClass('doubt');
+    expect(screen.getByText(/can’t read that date/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /File it/ })).toHaveAttribute('aria-disabled', 'true');
+    expect(document.querySelector('.hint')).toHaveTextContent('Change the date, or press Esc to put the old one back.');
+  });
+
+  it('brings the old date back with Esc, and accepts a readable one', () => {
+    render(<Harness paper={fake(1, 'warranty')} />);
+    fireEvent.blur(type('Date', '31 Feb 2026'));
+    const box = screen.getByRole('textbox', { name: 'Date, please check' });
+    fireEvent.focus(box);
+    fireEvent.keyDown(box, { key: 'Escape' });
+    fireEvent.blur(box);
+    expect(screen.getByRole('textbox', { name: 'Date' })).toHaveTextContent('4 Mar 2026');
+    fireEvent.blur(type('Date', '30 Feb 2026'));
+    fireEvent.blur(type('Date, please check', '28 Feb 2026'));
+    expect(screen.getByRole('button', { name: /File it/ })).toHaveAttribute('aria-disabled', 'false');
+  });
+
+  it('shows the placeholder again when a word is emptied, even if the browser leaves a line break', () => {
+    render(<Harness paper={fake(1, 'warranty')} />);
+    const box = screen.getByRole('textbox', { name: 'Store or issuer' });
+    fireEvent.focus(box);
+    box.innerHTML = '<br>';
+    fireEvent.input(box);
+    fireEvent.blur(box);
+    expect(box.childNodes).toHaveLength(0);
+    expect(box).toHaveAttribute('data-placeholder', 'who from?');
+  });
+
+  it.each([
+    ['warranty', 'Cover ends on 4 Mar 2028.'],
+    ['bill', 'Pay by 29 Dec 2026.'],
+    ['idcard', 'It runs out on 17 Jan 2027.'],
+  ])('says what is true about the %s date, and promises no reminder', (key, words) => {
+    render(<Harness paper={fake(1, key)} />);
+    expect(sentence()).toContain(words);
+    expect(sentence()).not.toMatch(/remind/i);
+  });
+
+  it('shows placeholders, and keeps the chip and File it honest without a drawer', () => {
+    render(<Harness paper={fake(1, 'missing', { shelf: undefined })} />);
+    expect(screen.getByRole('textbox', { name: 'Item' })).toHaveAttribute('data-placeholder', 'which item?');
+    expect(screen.getByRole('button', { name: 'Drawer: not chosen. Change' })).toHaveTextContent('which drawer?');
+    expect(screen.getByRole('button', { name: /File it/ })).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  it.each([
+    ['noText', 'No words were found on this one.'],
+    ['locked', 'This PDF needs its password. You can still file it.'],
+    ['unreadable', 'Couldn’t read this page. Try a clearer photo or enter the details by hand.'],
+    ['unsupported', 'Ligpit can’t read this type of file.'],
+  ])('says %s in ordinary words with no alarm', (key, words) => {
+    render(<Harness paper={fake(1, key)} />);
+    expect(document.body).toHaveTextContent(words);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('ignores the second click of a double click', () => {
+    const onFile = vi.fn();
+    render(<Harness paper={fake(1, 'warranty')} onFile={onFile} />);
+    const button = screen.getByRole('button', { name: /File it/ });
+    fireEvent.click(button, { detail: 1 });
+    fireEvent.click(button, { detail: 2 });
+    expect(onFile).toHaveBeenCalledOnce();
+  });
+
+  it('asks for no amount yet', () => {
+    render(<Harness paper={fake(1, 'receipt')} />);
+    expect(sentence()).not.toMatch(/amount|\$/i);
+  });
+});
+
+describe('what goes to the engine', () => {
+  it('is the drawer and only what was changed', () => {
+    const paper = fake(1, 'warranty');
+    expect(editsForEngine(buildPaper(paper.view, paper.suggestion, {}, false), {})).toEqual({ shelf: 'Warranties' });
+    const edits = { store: 'Quay Lane' };
+    expect(editsForEngine(buildPaper(paper.view, paper.suggestion, edits, false), edits)).toEqual({ shelf: 'Warranties', store: 'Quay Lane' });
+  });
+
+  it('sends the file name when the person named the paper', () => {
+    const paper = fake(1, 'noText');
+    const edits = { name: 'Garden wall', shelf: 'Important' as const };
+    expect(editsForEngine(buildPaper(paper.view, paper.suggestion, edits, false), edits).filename).toBe('2026-12-12_Garden-wall.jpg');
+  });
+});
+
+describe('dates and names', () => {
+  it('reads only unambiguous dates', () => {
+    expect(parseDate('4 Mar 2026')).toBe('2026-03-04');
+    expect(parseDate('March 4, 2026')).toBe('2026-03-04');
+    expect(parseDate('31 Feb 2026')).toBeNull();
+    expect(parseDate('03/04/2026')).toBeNull();
+  });
+
+  it('matches the engine’s naming', () => {
+    expect(fileNameFor('2026-12-18', 'Fennel & Rye', 'Groceries', 'receipt', 'jpg')).toBe('2026-12-18_Fennel-and-Rye_groceries-receipt.jpg');
+    expect(titleFromFilename('2026-03-14_Acme-Hardware_claw-hammer-receipt.png')).toBe('Claw hammer receipt, Acme Hardware');
+  });
+});

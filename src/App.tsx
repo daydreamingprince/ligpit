@@ -1,8 +1,295 @@
-export default function App() {
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { createDeskStore, useDesk, type DeskStore } from './features/desk/deskStore';
+import { Drawers } from './features/desk/Drawers';
+import { EmptyDesk } from './features/desk/EmptyDesk';
+import { flight } from './features/desk/FilingAnimation';
+import { Paper } from './features/desk/Paper';
+import { stateOf } from './features/desk/paperModel';
+import { listenForSound } from './features/desk/sounds';
+import { Pile } from './features/desk/Pile';
+import { Sentence } from './features/desk/Sentence';
+import { useSize } from './features/desk/useSize';
+import { WaitingGrid } from './features/desk/WaitingGrid';
+import { DropOverlay } from './features/intake/DropOverlay';
+import { FirstRun } from './features/setup/FirstRun';
+import { FolderProblem } from './features/setup/FolderProblem';
+import { SyncNote } from './features/setup/SyncNote';
+import { Slip } from './features/shell/Slip';
+import { TopBar } from './features/shell/TopBar';
+import { isMac } from './features/shell/platform';
+import { onFileDrop, onOcrProgress, pickFiles, SHELVES } from './lib/ipc';
+
+interface Props {
+  /** The next task plugs search in here. */
+  onSearch?: () => void;
+  /** The next task plugs the large preview in here. */
+  onPreview?: (id: number) => void;
+}
+
+const NOT_YET = 'Search isn’t in this version yet. Your files are in your folder.';
+
+const typing = (target: EventTarget | null) =>
+  target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select, [contenteditable]'));
+
+const focusDesk = () => document.querySelector<HTMLElement>('.win')?.focus();
+
+function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview?: (id: number) => void; onChoose: () => void }) {
+  const state = useDesk(store);
+  const desk = useRef<HTMLDivElement>(null);
+  const { height } = useSize(desk, 1200, 520);
+  const papers = store.papers();
+  const current = papers.find((paper) => paper.id === state.currentId) ?? null;
+  const busy = state.progress ? state.progress.running + state.progress.queued : 0;
+  const reading = state.progress && busy >= 2 ? { done: state.progress.completed, total: state.progress.total } : null;
+  const at = papers.findIndex((paper) => paper.id === state.currentId);
+  const next = papers.slice(at + 1).find((p) => stateOf(p.file, false) !== 'reading')?.file ?? null;
+  const closeMenu = useCallback(() => store.openMenu(false), [store]);
+
+  if (!current) return <EmptyDesk filed={state.filed} onChoose={onChoose} />;
+  if (state.view === 'all') {
+    return (
+      <WaitingGrid
+        papers={papers}
+        currentId={state.currentId}
+        filter={state.gridFilter}
+        reading={reading}
+        onFilter={store.showGrid}
+        onBack={() => {
+          store.showDesk();
+          focusDesk();
+        }}
+        onOpen={(id) => {
+          store.showDesk();
+          store.select(id);
+          focusDesk();
+        }}
+      />
+    );
+  }
   return (
-    <main>
-      <h1>Ligpit</h1>
-      <p>Ligpit is starting</p>
-    </main>
+    <div className="desk" ref={desk}>
+      <Pile papers={papers} currentId={state.currentId} reading={reading} height={height} onSelect={store.select} onSeeAll={store.showGrid} />
+      <Paper paper={current} next={next} pageCount={state.pages[current.id]} onLookCloser={onPreview} />
+      <Sentence
+        paper={current}
+        edits={state.edits[current.id] ?? {}}
+        menuOpen={state.menuOpen}
+        nudge={state.nudge}
+        slowRead={state.slowRead && isMac()}
+        onEdit={(patch) => store.edit(current.id, patch)}
+        onRestore={(previous) => store.restore(current.id, previous)}
+        onShelf={(shelf) => {
+          store.chooseShelf(shelf);
+          focusDesk();
+        }}
+        onMenu={(open) => (open ? store.openMenu(true) : closeMenu())}
+        onByHand={() => store.byHand(current.id)}
+        onFile={() => store.file(flight)}
+        onDone={focusDesk}
+      />
+    </div>
+  );
+}
+
+export default function App({ onSearch, onPreview }: Props) {
+  const store = useMemo(createDeskStore, []);
+  const state = useDesk(store);
+  const [dropping, setDropping] = useState(false);
+  const [rise, setRise] = useState(false);
+  const [synced, setSynced] = useState(false);
+  const [names, setNames] = useState(false);
+  const desk = state.phase === 'desk';
+
+  useEffect(() => {
+    let live = true;
+    const stops: (() => void)[] = [];
+    const keep = (stop: () => void) => (live ? stops.push(stop) : stop());
+    onOcrProgress(store.progress).then(keep).catch(() => {});
+    onFileDrop((event) => {
+      if (event.type === 'enter') setDropping(true);
+      else if (event.type === 'leave') setDropping(false);
+      else if (event.type === 'drop') {
+        setDropping(false);
+        void store.add(event.paths);
+      }
+    })
+      .then(keep)
+      .catch(() => {});
+    void store.start();
+    return () => {
+      live = false;
+      stops.forEach((stop) => stop());
+    };
+  }, [store]);
+
+  // Opening the sound device blocks for a moment, so do it early and between animations.
+  useEffect(() => listenForSound(() => store.getState().muteKnown && !store.getState().mute), [store]);
+  useEffect(() => {
+    if (desk) focusDesk();
+  }, [desk]);
+  useEffect(() => setNames(false), [state.notice]);
+
+  const choose = useCallback(async () => {
+    const paths = await pickFiles().catch(() => null);
+    if (paths === null) store.say('Ligpit couldn’t open the file picker. Drop files into this window instead.');
+    else await store.add(paths);
+    focusDesk();
+  }, [store]);
+
+  const search = useCallback(() => (onSearch ? onSearch() : store.say(NOT_YET)), [onSearch, store]);
+
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => {
+      if (event.key === 'Enter' && event.repeat) {
+        event.preventDefault();
+        return;
+      }
+      if (event.defaultPrevented) return;
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+      const command = event.metaKey || event.ctrlKey;
+      const live = store.getState();
+      if (command && key === 'k') {
+        event.preventDefault();
+        if (live.phase === 'desk') search();
+        return;
+      }
+      if (command && key === 'o') {
+        event.preventDefault();
+        if (live.phase === 'desk' && !event.repeat) void choose();
+        return;
+      }
+      // In a field or an editable word, Cmd/Ctrl+Z stays that field's own undo.
+      if (command && key === 'z' && !event.shiftKey && !event.altKey && !typing(event.target)) {
+        event.preventDefault();
+        if (!event.repeat) store.undo();
+        return;
+      }
+      if (key === 'Escape') setDropping(false);
+      if (typing(event.target) || command || event.altKey || live.phase !== 'desk') return;
+      if (key === 'm') {
+        if (!event.repeat) void store.toggleMute();
+        return;
+      }
+      if (key === 'Escape') {
+        if (live.menuOpen) store.openMenu(false);
+        else if (live.view === 'desk' && store.dropUnreadDates()) store.announce('The old date is back.');
+        else if (live.view === 'all') store.showDesk();
+        focusDesk();
+        return;
+      }
+      const control = event.target instanceof Element && event.target.closest('button, a');
+      if ((key === 'Enter' || key === ' ') && control) return;
+      if (live.view !== 'desk') return;
+      if (key === 'j' || key === 'ArrowDown' || key === 'ArrowRight') {
+        event.preventDefault();
+        store.step(1);
+      } else if (key === 'k' || key === 'ArrowUp' || key === 'ArrowLeft') {
+        event.preventDefault();
+        store.step(-1);
+      } else if (/^[1-6]$/.test(key)) {
+        store.chooseShelf(SHELVES[Number(key) - 1]!);
+      } else if (key === 'Enter') {
+        event.preventDefault();
+        store.file(flight);
+      } else if (key === ' ') {
+        event.preventDefault();
+        if (live.currentId !== null) onPreview?.(live.currentId);
+      }
+    };
+    window.addEventListener('keydown', keys);
+    return () => window.removeEventListener('keydown', keys);
+  }, [store, search, choose, onPreview]);
+
+  useEffect(() => {
+    const front = () => void store.checkFolder();
+    window.addEventListener('focus', front);
+    return () => window.removeEventListener('focus', front);
+  }, [store]);
+
+  // A click on the desk leaves focus where it was, so Enter keeps meaning "File it".
+  const hold = (event: MouseEvent) => {
+    if (!(event.target as Element).closest('[data-keep-focus], .slip')) return;
+    event.preventDefault();
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.isContentEditable) active.blur();
+  };
+
+  const chosen = desk && state.view === 'desk' ? store.current() : null;
+
+  return (
+    <div className="win" tabIndex={-1} onMouseDown={hold}>
+      <TopBar
+        bare={!desk}
+        mute={state.mute}
+        onMute={() => void store.toggleMute()}
+        onSearch={search}
+        onAddFiles={() => void choose()}
+      />
+      <main className="main">
+        {desk && state.notice && (
+          <div className="band">
+            <div>
+              {state.notice.lines.map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+              {names && <p className="mono names">{state.notice.names.join(', ')}</p>}
+            </div>
+            {state.notice.names.length > 0 && (
+              <button type="button" className="tb" aria-expanded={names} onClick={() => setNames(!names)}>
+                Show names
+              </button>
+            )}
+            <button type="button" className="tb" onClick={store.dismissNotice}>
+              Dismiss
+            </button>
+          </div>
+        )}
+        {desk && synced && state.syncKind && !state.files.length && !state.filed.length && (
+          <div className="band">
+            <SyncNote kind={state.syncKind} />
+          </div>
+        )}
+        {state.phase === 'first' && (
+          <FirstRun
+            settingsUnreadable={state.settingsUnreadable}
+            onDone={(vault) => {
+              setRise(true);
+              void store.open(vault).then(() => store.announce('Your desk is ready.'));
+            }}
+          />
+        )}
+        {(state.phase === 'missing' || state.phase === 'problem') && (
+          <FolderProblem
+            missing={state.phase === 'missing'}
+            path={state.vaultPath}
+            message={state.problem}
+            onRetry={() => void store.retry()}
+            onChoose={(path) => {
+              setSynced(true);
+              void store.retryFolder(path);
+            }}
+          />
+        )}
+        {desk && <Desk store={store} onPreview={onPreview} onChoose={() => void choose()} />}
+      </main>
+      {desk && (
+        <>
+          <div className="ledge" />
+          <Drawers drawers={store.drawers()} chosen={chosen?.ready ? chosen.shelf : null} rise={rise} />
+        </>
+      )}
+      <Slip
+        slip={desk ? state.slip : null}
+        onDone={store.hideSlip}
+        onUndo={() => {
+          store.undo();
+          focusDesk();
+        }}
+      />
+      <DropOverlay visible={dropping && desk} />
+      <div className="sr" aria-live="polite">
+        <span key={state.announcement.id}>{state.announcement.text}</span>
+      </div>
+    </div>
   );
 }

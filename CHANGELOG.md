@@ -15,4 +15,5 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 - The full GPL-3.0-or-later license text in `LICENSE` and matching package metadata.
 - A shell with no Tauri system permissions and a production content policy that blocks remote sources.
 - Contribution, security and code of conduct policies.
-- The approved v1 design: a written UI spec and a clickable preview in `docs/design/`. The app does not look like this yet.
+- The first real screens: choosing a folder, adding files by dropping or picking them, the waiting pile and grid, the filing sentence, six drawers and the filing stamp. Search, opening a drawer, undo and PDF tools are not there yet.
+- The approved v1 design: a written UI spec and a clickable preview in `docs/design/`. The app does not have all of it yet.

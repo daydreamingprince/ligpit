@@ -1,0 +1,88 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { Icon } from '../shell/Icon';
+import { PageCanvas } from './PageCanvas';
+import type { Paper } from './paperModel';
+import { Meter } from './Pile';
+
+interface Props {
+  papers: Paper[];
+  currentId: number | null;
+  filter: 'all' | 'look';
+  reading: { done: number; total: number } | null;
+  onFilter: (filter: 'all' | 'look') => void;
+  onBack: () => void;
+  onOpen: (id: number) => void;
+}
+
+export function WaitingGrid({ papers, currentId, filter, reading, onFilter, onBack, onOpen }: Props) {
+  const list = useRef<HTMLUListElement>(null);
+  const look = papers.filter((paper) => paper.needsLook);
+  const shown = filter === 'look' ? look : papers;
+  const [focused, setFocused] = useState(currentId);
+  const active = shown.some((p) => p.id === focused) ? focused : shown[0]?.id;
+
+  useEffect(() => {
+    list.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+  }, [filter]);
+
+  const keys = (event: KeyboardEvent<HTMLUListElement>) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat && active !== undefined && active !== null) onOpen(active);
+      return;
+    }
+    const items = [...list.current!.children] as HTMLElement[];
+    const columns = Math.max(1, items.filter((item) => item.offsetTop === items[0]!.offsetTop).length);
+    const by = ({ ArrowDown: columns, j: columns, ArrowUp: -columns, k: -columns, ArrowRight: 1, ArrowLeft: -1 } as Record<string, number>)[event.key];
+    if (!by) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const at = shown.findIndex((p) => p.id === active);
+    const next = Math.max(0, Math.min(shown.length - 1, at + by));
+    setFocused(shown[next]!.id);
+    items[next]!.focus();
+  };
+
+  return (
+    <div className="allview">
+      <div className="viewhead">
+        <button type="button" className="tb" onClick={onBack}>
+          <Icon name="back" />
+          Back to desk <kbd>Esc</kbd>
+        </button>
+        <h1>Waiting</h1>
+        <div className="seg" role="group" aria-label="Which papers">
+          <button type="button" aria-pressed={filter === 'all'} onClick={() => onFilter('all')}>
+            All <span className="mono">{papers.length}</span>
+          </button>
+          <button type="button" aria-pressed={filter === 'look'} onClick={() => onFilter('look')}>
+            Need a look <span className="mono">{look.length}</span>
+          </button>
+        </div>
+        {reading && <Meter done={reading.done} total={reading.total} />}
+      </div>
+      {shown.length === 0 && <p className="none-here">Nothing needs a look.</p>}
+      <ul ref={list} className="grid" role="listbox" aria-label="Waiting papers" onKeyDown={keys}>
+        {shown.map((paper) => (
+          <li
+            key={paper.id}
+            role="option"
+            aria-selected={paper.id === currentId}
+            tabIndex={paper.id === active ? 0 : -1}
+            aria-label={`${paper.title}, ${paper.stateLine || paper.shelf || ''}`}
+            title={paper.title}
+            onFocus={() => setFocused(paper.id)}
+            onClick={() => onOpen(paper.id)}
+          >
+            <span className="thumb">
+              <PageCanvas file={paper.file} maxPx={240} width={112} height={104} />
+            </span>
+            <b>{paper.title}</b>
+            {paper.stateLine ? <small className="warn">{paper.stateLine}</small> : <small>{paper.shelf}</small>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

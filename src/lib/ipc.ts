@@ -1,0 +1,175 @@
+// The only file that talks to Tauri. Shapes follow docs/plans/ipc.md.
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { documentDir, join } from '@tauri-apps/api/path';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { open } from '@tauri-apps/plugin-dialog';
+
+export type Shelf = 'Receipts' | 'Warranties' | 'Bills' | 'IDs' | 'Medical' | 'Important';
+export const SHELVES: readonly Shelf[] = ['Receipts', 'Warranties', 'Bills', 'IDs', 'Medical', 'Important'];
+
+export type OcrState =
+  | 'queued' | 'running' | 'done' | 'partial' | 'noText'
+  | 'needsPassword' | 'waiting' | 'failed' | 'unsupported';
+
+export type SyncKind = 'iCloudDrive' | 'GoogleDrive' | 'OneDrive' | 'Syncthing';
+
+export interface FileView {
+  id: number;
+  path: string;
+  filename: string;
+  sha256: string;
+  bytes: number;
+  ext: string;
+  shelf: Shelf | null;
+  year: number | null;
+  date: string | null;
+  store: string | null;
+  item: string | null;
+  dueDate: string | null;
+  reminderNote: string | null;
+  state: string;
+  snoozedUntil: string | null;
+  ocrState: OcrState;
+  ocrEngine: string | null;
+  ocrDetail: string | null;
+  rotatedDeg: number;
+}
+
+export type DocKind = 'receipt' | 'warranty' | 'bill' | 'id' | 'medical' | 'letter' | 'unknown';
+
+export interface SuggestionView {
+  date: string;
+  dateNeedsCheck: boolean;
+  store: string | null;
+  item: string | null;
+  shelf: Shelf | null;
+  filename: string;
+  reminder: { date: string; kind: 'warranty' | 'bill' | 'id' | 'other'; source: string; isPast: boolean } | null;
+  docKind: DocKind;
+  doubtfulFields: string[];
+  altDate: string | null;
+}
+
+export interface FileEdits {
+  shelf?: Shelf;
+  date?: string;
+  store?: string;
+  item?: string;
+  filename?: string;
+  dueDate?: string;
+}
+
+export interface ImportedFile {
+  sourceName: string;
+  status: 'imported' | 'duplicate' | 'alreadyInVault' | 'notAdded';
+  path: string | null;
+  duplicateOf: string | null;
+  id: number | null;
+  code: string | null;
+  message: string | null;
+}
+
+export interface VaultStatus {
+  state: 'noVault' | 'ready' | 'missing' | 'error';
+  vault: string | null;
+  syncKind: SyncKind | null;
+  code: string | null;
+  message: string | null;
+}
+
+export interface VaultChoice {
+  vault: string;
+  syncKind: SyncKind | null;
+}
+
+export interface VaultInspect {
+  path: string;
+  exists: boolean;
+  writable: boolean;
+  hasFiles: boolean;
+  isVault: boolean;
+  syncKind: SyncKind | null;
+}
+
+export interface UndoResult {
+  file: FileView;
+  /** `changed` when the old name was taken and the file got a numbered one. */
+  restoredName: 'original' | 'changed';
+}
+
+export interface SettingsView {
+  vaultPath: string | null;
+  mute: boolean;
+}
+
+export interface ShelfSummary {
+  shelf: Shelf;
+  key: number;
+  count: number;
+  lastFiledTitle: string | null;
+}
+
+export interface OcrProgress {
+  files: { relPath: string; state: OcrState; detail: string | null }[];
+  total: number;
+  completed: number;
+  running: number;
+  queued: number;
+  waiting: number;
+  failed: number;
+}
+
+export type DropEvent =
+  | { type: 'enter' | 'over' | 'leave' }
+  | { type: 'drop'; paths: string[] };
+
+/** The stable `code` of a failed command, or "internal" for anything else. */
+export function errorCode(error: unknown): string {
+  if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') {
+    return error.code;
+  }
+  return 'internal';
+}
+
+export const vaultStatus = () => invoke<VaultStatus>('vault_status');
+export const vaultInspect = (path: string) => invoke<VaultInspect>('vault_inspect', { path });
+export const vaultChoose = (path: string) => invoke<VaultChoice>('vault_choose', { path });
+export const vaultUseExisting = (path: string) => invoke<VaultChoice>('vault_use_existing', { path });
+export const getSettings = () => invoke<SettingsView>('get_settings');
+export const setMute = (mute: boolean) => invoke<SettingsView>('set_mute', { mute });
+export const importPaths = (paths: string[]) => invoke<ImportedFile[]>('import_paths', { paths });
+export const listInbox = () => invoke<FileView[]>('list_inbox');
+export const suggestFile = (id: number) => invoke<SuggestionView>('suggest_file', { id });
+export const fileFile = (id: number, edits: FileEdits) =>
+  invoke<{ file: FileView; from: string }>('file_file', { id, edits });
+export const undoFiling = (id: number) => invoke<UndoResult>('undo_filing', { id });
+export const getPageImage = (id: number, page: number, maxPx: number) =>
+  invoke<ArrayBuffer>('get_page_image', { id, page, maxPx });
+export const getPageCount = (id: number) => invoke<number>('get_page_count', { id });
+export const shelfSummary = () => invoke<ShelfSummary[]>('shelf_summary');
+
+export const onOcrProgress = (handler: (progress: OcrProgress) => void) =>
+  listen<OcrProgress>('ocr-progress', (event) => handler(event.payload));
+
+export const onFileDrop = (handler: (event: DropEvent) => void) =>
+  getCurrentWebview().onDragDropEvent(({ payload }) => {
+    handler(payload.type === 'drop' ? { type: 'drop', paths: payload.paths } : { type: payload.type });
+  });
+
+/** The default Vault: Documents/Ligpit Vault. */
+export const defaultVaultPath = async () => join(await documentDir(), 'Ligpit Vault');
+
+export async function pickFolder(): Promise<string | null> {
+  const chosen = await open({ directory: true, multiple: false });
+  return typeof chosen === 'string' ? chosen : null;
+}
+
+export async function pickFiles(): Promise<string[]> {
+  const chosen = await open({
+    multiple: true,
+    filters: [{ name: 'Documents and photos', extensions: ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'tif', 'tiff', 'heic'] }],
+  });
+  if (!chosen) return [];
+  return Array.isArray(chosen) ? chosen : [chosen];
+}

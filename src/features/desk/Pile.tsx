@@ -1,0 +1,95 @@
+import { useEffect, useLayoutEffect, useRef } from 'react';
+import { Icon } from '../shell/Icon';
+import { PageCanvas } from './PageCanvas';
+import type { Paper } from './paperModel';
+
+interface Props {
+  papers: Paper[];
+  currentId: number | null;
+  reading: { done: number; total: number } | null;
+  height: number;
+  onSelect: (id: number) => void;
+  onSeeAll: (filter: 'all' | 'look') => void;
+}
+
+export function Meter({ done, total }: { done: number; total: number }) {
+  const fill = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (fill.current) fill.current.style.width = `${total ? (done / total) * 100 : 0}%`;
+  }, [done, total]);
+  return (
+    <div className="batch">
+      <span>
+        Reading <span className="mono">{done} of {total}</span>
+      </span>
+      <span className="meter" role="progressbar" aria-label="Reading your files" aria-valuenow={done} aria-valuemin={0} aria-valuemax={total}>
+        <i ref={fill} />
+      </span>
+    </div>
+  );
+}
+
+export function Pile({ papers, currentId, reading, height, onSelect, onSeeAll }: Props) {
+  const list = useRef<HTMLUListElement>(null);
+  const count = papers.length;
+  // The heading takes 32px, and the reading line another 36. Each entry adds up to 68px of words.
+  const head = reading ? 68 : 32;
+  const thumb = Math.min(80, Math.floor((height - head) / Math.max(count, 1)) - 68);
+  const big = count <= 5 && thumb >= 44;
+  const look = papers.filter((paper) => paper.needsLook).length;
+
+  useEffect(() => {
+    const selected = list.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    selected?.scrollIntoView?.({ block: 'nearest' });
+    if (list.current?.contains(document.activeElement)) selected?.focus();
+  }, [currentId, count]);
+
+  if (count < 2 && !reading) return null;
+
+  return (
+    <aside className="pile" aria-label="Waiting papers">
+      <div className="pile-head">
+        <h2 id="pile-title">
+          Waiting <span className="mono">{count}</span>
+        </h2>
+        {reading && <Meter done={reading.done} total={reading.total} />}
+        {count > 5 && look > 0 && (
+          <button type="button" className="link look" data-keep-focus onClick={() => onSeeAll('look')}>
+            {look === 1 ? '1 needs a look' : `${look} need a look`}
+          </button>
+        )}
+      </div>
+      <ul ref={list} className={`pile-list ${big ? 'big' : 'rows'}`} role="listbox" aria-labelledby="pile-title">
+        {papers.map((paper) => {
+          const selected = paper.id === currentId;
+          return (
+            <li
+              key={paper.id}
+              role="option"
+              tabIndex={selected ? 0 : -1}
+              aria-selected={selected}
+              aria-label={paper.stateLine ? `${paper.title}, ${paper.stateLine}` : paper.title}
+              title={paper.title}
+              data-keep-focus
+              onClick={() => onSelect(paper.id)}
+            >
+              <span className="thumb">
+                <PageCanvas file={paper.file} maxPx={240} width={big ? 128 : 46} height={big ? thumb : 56} crop={big ? 1.6 : 0.82} />
+              </span>
+              <span className="cap">
+                <b>{paper.title}</b>
+                {paper.stateLine && <small>{paper.stateLine}</small>}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      {count > 5 && (
+        <button type="button" className="tb all" data-keep-focus onClick={() => onSeeAll('all')}>
+          <Icon name="grid" />
+          See all {count}
+        </button>
+      )}
+    </aside>
+  );
+}

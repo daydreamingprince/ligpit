@@ -1,0 +1,25 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SHELVES } from '../../lib/ipc';
+import { Drawers } from './Drawers';
+
+afterEach(cleanup);
+
+const drawers = SHELVES.map((shelf, i) => ({ shelf, count: i, last: null }));
+
+describe('Drawers', () => {
+  it('names six drawers with counts and the chosen one, with nothing to click yet', () => {
+    render(<Drawers drawers={drawers} chosen="Bills" />);
+    expect(screen.getByText('Bills, 2 papers. This paper goes here').parentElement).toHaveClass('goes');
+    expect(screen.getByText('Warranties, 1 paper')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('opens on click once the view exists, and never chooses', () => {
+    const onOpen = vi.fn();
+    render(<Drawers drawers={drawers} chosen={null} onOpen={onOpen} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open IDs, 3 papers' }));
+    expect(onOpen).toHaveBeenCalledWith('IDs');
+    expect(document.querySelector('.goes')).toBeNull();
+  });
+});

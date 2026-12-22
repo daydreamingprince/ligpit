@@ -1,0 +1,36 @@
+import { pickFolder } from '../../lib/ipc';
+
+interface Props {
+  /** Missing folder, or a folder, settings or index that cannot be used. */
+  missing: boolean;
+  path: string | null;
+  message: string | null;
+  onRetry: () => void;
+  onChoose: (path: string) => void;
+}
+
+export function FolderProblem({ missing, path, message, onRetry, onChoose }: Props) {
+  const choose = async () => {
+    const chosen = await pickFolder().catch(() => null);
+    if (chosen) onChoose(chosen);
+  };
+  return (
+    <div className="first">
+      <section className="sheet-card" aria-labelledby="problem-title">
+        <h1 id="problem-title">{missing ? 'Ligpit can’t find your folder.' : message}</h1>
+        {path && <p className="pathbox mono">{path}</p>}
+        {missing && <p>If it is on a drive, plug the drive in and try again.</p>}
+        <div className="card-acts">
+          {path && (
+            <button type="button" className="primary large" onClick={onRetry} autoFocus>
+              Try again
+            </button>
+          )}
+          <button type="button" className="secondary" onClick={choose}>
+            Choose folder
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
