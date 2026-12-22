@@ -2,7 +2,11 @@
 
 This is the contract between the Rust core and the window. Commands are Tauri
 commands on the `main` window; the window has no filesystem permissions and
-draws page images from bytes received over IPC.
+draws page images from bytes received over IPC. Its `default` capability grants
+exactly `core:event:allow-listen`, `core:event:allow-unlisten`,
+`core:path:allow-resolve-directory`, `core:path:allow-join` and
+`dialog:allow-open`; the window invokes our own commands directly and has no
+filesystem, shell, opener, notification or autostart permission.
 
 All object fields and enum values are camelCase and stable. Dates are local
 calendar dates in `YYYY-MM-DD` form. Vault paths are relative, slash-separated
@@ -40,6 +44,7 @@ Command error codes:
 | `metadataFailed` | The file's metadata could not be saved. |
 | `moveFailed` | The file could not be moved and is still in Inbox. |
 | `indexFailed` | The index could not be read, rebuilt or updated. |
+| `undoUnavailable` | No active filing matches the id, or the filed file has since moved, been renamed or changed, so it stays where it is. |
 | `readFailed` | A file's text could not be read. |
 | `invalidSize` | `maxPx` was zero. |
 | `needsPassword` | The PDF needs its password before it can be shown. |
@@ -170,6 +175,50 @@ settings are kept, the index is left untouched, and no empty Vault is created.
 `error` carries a stable `code` and plain `message`; a broken settings file
 reports `settingsUnreadable`, and choosing a Vault still works by keeping the
 broken file aside under a new name and saving fresh settings.
+
+Every call checks the saved Vault folder on disk. While the folder is there, a
+ready status returns the known result without scanning the Vault. If the folder
+goes away while running, the next call reports `missing` and closes the session;
+when the folder returns, the next call opens a working session again and
+reconciles any files that changed while it was away, without creating any
+folder. Repeated calls while the folder is still missing report `missing`
+without scanning and never create an empty Vault.
+
+### `vault_inspect(path)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | Absolute folder path to look at; the folder does not need to exist. |
+
+Result: `VaultInspect`. Existing files and settings are left alone; to check
+`writable` it creates one hidden temporary file and removes it at once.
+
+```json
+{
+  "path": "/example/Google Drive/Ligpit Vault",
+  "exists": false,
+  "writable": true,
+  "hasFiles": false,
+  "isVault": false,
+  "syncKind": "GoogleDrive"
+}
+```
+
+`path` echoes the argument. `exists` is true when the path is an existing
+folder; a file or link is reported as not existing. `isVault` is true when the
+folder already holds a Ligpit `.ligpit` folder. `hasFiles` is true when the top
+level holds anything other than hidden entries or Ligpit's own `Inbox` and six
+shelf folders; it reads only top-level entries, stops at the first answer and
+never walks subfolders. `writable` creates one unique hidden
+`.ligpit-inspect-*` temporary file and removes it at once on every path, so no
+test file is left behind. A missing folder reports `writable` and `syncKind`
+from its nearest existing parent, and an ancestor that is not a folder makes
+`writable` false. In a synced folder it creates that one hidden temporary file
+and removes it at once, so a sync client scanning at that moment may see or
+upload a transient hidden file; no Ligpit data is written. Empty, relative or
+NUL paths return `invalidPath`.
 
 ### `vault_choose(path)`
 
@@ -411,6 +460,70 @@ the file and metadata are still correct after a rebuild and the command returns
 `indexFailed`. A file still being read can be filed, and its OCR result lands on
 the new row by content hash. Calling `file_file` twice quickly files once: the
 second call returns the same filed file with `from` set to the new path.
+
+### `undo_filing(id)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `id` | number | Index id of a paper filed since the app was opened. |
+
+Result: `UndoResult`.
+
+```json
+{
+  "file": {
+    "id": 12,
+    "path": "Inbox/photo.png",
+    "filename": "photo.png",
+    "sha256": "a1b2...",
+    "bytes": 2048,
+    "ext": "png",
+    "shelf": null,
+    "year": null,
+    "date": null,
+    "store": null,
+    "item": null,
+    "dueDate": null,
+    "reminderNote": null,
+    "state": "none",
+    "snoozedUntil": null,
+    "ocrState": "done",
+    "ocrEngine": "vision",
+    "ocrDetail": null,
+    "rotatedDeg": 0
+  },
+  "restoredName": "original"
+}
+```
+
+`file` is the restored Inbox row, keeping its row id, extracted text and
+working search. `restoredName` is `original` when the prior name was free and
+`changed` when the move used the normal safe numbering such as
+`photo (2).png`. The file moves from its drawer back to `Inbox` with the
+existing no-clobber move helper, so nothing is overwritten. Metadata and index
+fields (`date`, `store`, `item`, `dueDate`, `reminderNote`, `state`,
+`snoozedUntil`) return to their values before filing, and a metadata record
+that did not exist before filing is removed so the next suggestion matches the
+one before filing. A year folder Ligpit created for the filing is removed only
+when it is truly empty; a year folder that existed before filing stays, and a
+drawer folder is never removed. `shelf_summary` count and last filed title
+agree afterwards.
+
+Undo works for any filing from the current Vault session in the order chosen,
+not only the last one, and the history is kept in memory until a Vault switch
+forgets it. This first undo is separate from the 7-day / 100-operation journal
+history planned for the later crash-safe filing task. Every refusal, including
+an unknown id or an already undone filing, returns `undoUnavailable` with
+`Couldn't undo. The file has since moved or changed, so it stays where it is.`
+and moves nothing; the same code applies when the filed file is gone, was moved
+or renamed, or its bytes no longer match the recorded SHA-256. The command is
+safe for a double call, for undo right after `file_file` returns, for undo while
+another paper is being filed, and for filing the same paper again after undo.
+If the move succeeds but the index update fails, it returns `indexFailed`; the
+file and metadata are already restored and the next start shows the file
+correctly.
 
 ### `search(query)`
 

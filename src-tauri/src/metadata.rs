@@ -511,6 +511,39 @@ pub fn write_metadata(vault: &Path, metadata: &Metadata) -> Result<(), MetadataE
     atomic_replace_file(&path, &bytes)
 }
 
+/// Removes one metadata record written for a filing. Returns whether a file
+/// was removed. Links and non-files are refused like the read and write paths.
+pub fn remove_metadata(vault: &Path, sha256: &str) -> Result<bool, MetadataError> {
+    if !is_valid_sha256(sha256) {
+        return Err(MetadataError::InvalidHash);
+    }
+    if check_ligpit_subdir(vault, "metadata", false)?.is_none() {
+        return Ok(false);
+    }
+    let path = metadata_path(vault, sha256);
+    match kind_of(&path)? {
+        None => Ok(false),
+        Some(EntryKind::File) => {
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(source) => {
+                    return Err(MetadataError::Io {
+                        path: path.clone(),
+                        source,
+                    })
+                }
+            }
+            if let Some(parent) = path.parent() {
+                let _ = sync_parent_dir(parent);
+            }
+            Ok(true)
+        }
+        Some(EntryKind::Link) => Err(MetadataError::Link { path }),
+        Some(_) => Err(MetadataError::NotFile { path }),
+    }
+}
+
 pub fn read_metadata(vault: &Path, sha256: &str) -> Result<Option<Metadata>, MetadataError> {
     if !is_valid_sha256(sha256) {
         return Err(MetadataError::InvalidHash);

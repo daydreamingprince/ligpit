@@ -52,6 +52,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::placeholder,
             commands::vault::vault_status,
+            commands::vault::vault_inspect,
             commands::vault::vault_choose,
             commands::vault::vault_use_existing,
             commands::vault::get_settings,
@@ -61,6 +62,7 @@ pub fn run() {
             commands::files::get_file,
             commands::files::suggest_file,
             commands::files::file_file,
+            commands::files::undo_filing,
             commands::files::get_preview_text,
             commands::files::get_page_image,
             commands::files::get_page_count,

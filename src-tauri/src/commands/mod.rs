@@ -22,10 +22,10 @@ pub mod vault;
 
 pub use files::{
     FileEdits, FileResult, FileView, PageImage, PreviewText, ReminderView, ShelfSummary,
-    SuggestionView,
+    SuggestionView, UndoResult,
 };
 pub use search::SearchResult;
-pub use vault::{SettingsView, VaultChoice, VaultState, VaultStatus};
+pub use vault::{SettingsView, VaultChoice, VaultInspect, VaultState, VaultStatus};
 
 pub use crate::intake::{ImportStatus, ImportedFile};
 
@@ -40,6 +40,8 @@ pub(crate) const OUTSIDE_VAULT_MESSAGE: &str = "That file is outside the Vault."
 pub(crate) const NOT_FOUND_MESSAGE: &str = "This file isn't in the index any more.";
 pub(crate) const FILE_MISSING_MESSAGE: &str = "This file isn't here any more.";
 pub(crate) const VAULT_CHANGED_MESSAGE: &str = "The Vault changed. Try again.";
+pub(crate) const UNDO_UNAVAILABLE_MESSAGE: &str =
+    "Couldn't undo. The file has since moved or changed, so it stays where it is.";
 
 /// Stable error envelope returned to the window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +84,10 @@ impl CommandError {
 
     pub(crate) fn vault_changed() -> Self {
         Self::new("vaultChanged", VAULT_CHANGED_MESSAGE)
+    }
+
+    pub(crate) fn undo_unavailable() -> Self {
+        Self::new("undoUnavailable", UNDO_UNAVAILABLE_MESSAGE)
     }
 
     pub(crate) fn from_db(error: crate::db::DbError, fallback_message: &str) -> Self {
@@ -207,10 +213,28 @@ impl Drop for VaultSession {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct FilingUndoRecord {
+    pub(crate) id: i64,
+    pub(crate) sequence: u64,
+    pub(crate) shelf: String,
+    pub(crate) original_filename: String,
+    pub(crate) filed_rel_path: String,
+    pub(crate) filed_filename: String,
+    pub(crate) sha256: String,
+    pub(crate) previous_row: crate::db::FileRow,
+    pub(crate) previous_metadata: Option<crate::metadata::Metadata>,
+    pub(crate) year_dir_rel: String,
+    pub(crate) filing_completed: bool,
+}
+
 pub(crate) struct Inner {
     session: Option<Arc<VaultSession>>,
     status: VaultStatus,
     last_filed: HashMap<String, String>,
+    undo_records: HashMap<i64, FilingUndoRecord>,
+    next_filing_seq: u64,
+    session_created_year_dirs: HashSet<String>,
 }
 
 enum InitPhase {
@@ -230,6 +254,7 @@ pub struct AppState {
     file_gate_cv: Condvar,
     content_gate: Mutex<HashSet<String>>,
     content_gate_cv: Condvar,
+    storage_gate: Mutex<()>,
     maintenance: Mutex<()>,
 }
 
@@ -287,6 +312,9 @@ impl AppState {
                     message: None,
                 },
                 last_filed: HashMap::new(),
+                undo_records: HashMap::new(),
+                next_filing_seq: 1,
+                session_created_year_dirs: HashSet::new(),
             }),
             init: Mutex::new(InitPhase::Pending),
             init_cv: Condvar::new(),
@@ -294,6 +322,7 @@ impl AppState {
             file_gate_cv: Condvar::new(),
             content_gate: Mutex::new(HashSet::new()),
             content_gate_cv: Condvar::new(),
+            storage_gate: Mutex::new(()),
             maintenance: Mutex::new(()),
         }
     }
@@ -386,6 +415,9 @@ impl AppState {
                     session: Some(Arc::new(session)),
                     status,
                     last_filed: HashMap::new(),
+                    undo_records: HashMap::new(),
+                    next_filing_seq: 1,
+                    session_created_year_dirs: HashSet::new(),
                 };
             }
             Err(error) => {
@@ -479,46 +511,168 @@ impl AppState {
         ))
     }
 
+    /// Opens an existing Vault without creating any folder inside it. Used
+    /// when a fresh status check sees a previously missing drive again.
+    pub(crate) fn open_existing_session(
+        &self,
+        root: PathBuf,
+    ) -> Result<(VaultSession, VaultStatus), CommandError> {
+        match fsops::entry_kind_no_follow(&root) {
+            Ok(Some(EntryKind::Dir)) => {}
+            _ => return Err(CommandError::vault_missing()),
+        }
+        let db = Db::open_with_status(&self.app_data_dir)
+            .map_err(|_| CommandError::new("indexFailed", "The index couldn't be opened."))?
+            .0;
+        let db = Arc::new(db);
+        vault_mod::reconcile_index(&root, &db)
+            .map_err(|_| CommandError::new("indexFailed", "The index couldn't be rebuilt."))?;
+        self.attach_session(root, db)
+    }
+
     pub(crate) fn session(&self) -> Result<Arc<VaultSession>, CommandError> {
         self.wait_initialized();
         let inner = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(session) = &inner.session {
-            return Ok(Arc::clone(session));
-        }
-        Err(match inner.status.state {
-            VaultState::NoVault => CommandError::no_vault(),
-            VaultState::Missing => CommandError::vault_missing(),
-            VaultState::Error => CommandError::new(
+        match inner.status.state {
+            VaultState::Ready => {
+                if let Some(session) = &inner.session {
+                    return Ok(Arc::clone(session));
+                }
+                Err(CommandError::vault_changed())
+            }
+            VaultState::NoVault => Err(CommandError::no_vault()),
+            VaultState::Missing => Err(CommandError::vault_missing()),
+            VaultState::Error => Err(CommandError::new(
                 inner.status.code.as_deref().unwrap_or("vaultUnavailable"),
                 inner
                     .status
                     .message
                     .as_deref()
                     .unwrap_or(VAULT_UNAVAILABLE_MESSAGE),
-            ),
-            VaultState::Ready => CommandError::vault_changed(),
-        })
+            )),
+        }
     }
 
     pub(crate) fn session_opt(&self) -> Option<Arc<VaultSession>> {
         self.wait_initialized();
-        self.inner
+        let inner = self
+            .inner
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .session
-            .clone()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner.status.state != VaultState::Ready {
+            return None;
+        }
+        inner.session.clone()
     }
 
+    /// Checks the disk for the saved Vault folder before returning the status.
+    /// An unchanged ready Vault returns immediately without scanning. A ready
+    /// Vault whose folder went away reports missing and closes its session; a
+    /// missing folder that is back opens a session without creating folders.
     pub fn vault_status(&self) -> VaultStatus {
         self.wait_initialized();
-        self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .status
-            .clone()
+        let _maintenance = self.lock_lifecycle();
+        let (session, status) = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (inner.session.clone(), inner.status.clone())
+        };
+        match status.state {
+            VaultState::Ready => {
+                let root = session
+                    .as_ref()
+                    .map(|session| session.root.clone())
+                    .or_else(|| status.vault.as_ref().map(PathBuf::from));
+                let Some(root) = root else {
+                    return status;
+                };
+                if matches!(fsops::entry_kind_no_follow(&root), Ok(Some(EntryKind::Dir))) {
+                    return status;
+                }
+                let root_text = status
+                    .vault
+                    .clone()
+                    .unwrap_or_else(|| root.to_string_lossy().into_owned());
+                let missing = VaultStatus {
+                    state: VaultState::Missing,
+                    vault: Some(root_text),
+                    sync_kind: None,
+                    code: Some("vaultMissing".to_string()),
+                    message: Some(VAULT_MISSING_MESSAGE.to_string()),
+                };
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                inner.status = missing.clone();
+                missing
+            }
+            VaultState::Missing => {
+                let Some(root_text) = status.vault.clone() else {
+                    return status;
+                };
+                let root = PathBuf::from(&root_text);
+                if !matches!(fsops::entry_kind_no_follow(&root), Ok(Some(EntryKind::Dir))) {
+                    return status;
+                }
+                let old_session = {
+                    let mut inner = self
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    inner.session.take()
+                };
+                if let Some(old) = old_session {
+                    old.close();
+                }
+                match self.open_existing_session(root.clone()) {
+                    Ok((session, mut ready)) => {
+                        ready.vault = Some(root_text);
+                        let mut inner = self
+                            .inner
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        inner.session = Some(Arc::new(session));
+                        inner.status = ready.clone();
+                        ready
+                    }
+                    Err(error) => {
+                        let still_there =
+                            matches!(fsops::entry_kind_no_follow(&root), Ok(Some(EntryKind::Dir)));
+                        let next = if still_there {
+                            VaultStatus {
+                                state: VaultState::Error,
+                                vault: Some(root_text),
+                                sync_kind: None,
+                                code: Some(error.code),
+                                message: Some(error.message),
+                            }
+                        } else {
+                            VaultStatus {
+                                state: VaultState::Missing,
+                                vault: Some(root_text),
+                                sync_kind: None,
+                                code: Some("vaultMissing".to_string()),
+                                message: Some(VAULT_MISSING_MESSAGE.to_string()),
+                            }
+                        };
+                        let mut inner = self
+                            .inner
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        inner.session = None;
+                        inner.status = next.clone();
+                        next
+                    }
+                }
+            }
+            _ => status,
+        }
     }
 
     pub fn wait_until_ocr_idle(&self, timeout: Duration) -> bool {
@@ -588,12 +742,96 @@ impl AppState {
         }
     }
 
-    pub(crate) fn record_last_filed(&self, shelf: &str, title: &str) {
+    pub(crate) fn lock_storage(&self) -> MutexGuard<'_, ()> {
+        self.storage_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn mark_session_created_year_dir(&self, rel_path: &str) {
         self.inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .session_created_year_dirs
+            .insert(rel_path.to_string());
+    }
+
+    pub(crate) fn is_session_created_year_dir(&self, rel_path: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .session_created_year_dirs
+            .contains(rel_path)
+    }
+
+    pub(crate) fn forget_session_created_year_dir(&self, rel_path: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .session_created_year_dirs
+            .remove(rel_path);
+    }
+
+    pub(crate) fn record_filing(&self, mut record: FilingUndoRecord) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let sequence = inner.next_filing_seq;
+        inner.next_filing_seq = inner.next_filing_seq.saturating_add(1);
+        record.sequence = sequence;
+        record.filing_completed = false;
+        inner.undo_records.insert(record.id, record);
+    }
+
+    pub(crate) fn mark_filing_completed(&self, id: i64, shelf: &str, title: &str) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(record) = inner.undo_records.get_mut(&id) {
+            record.filing_completed = true;
+        }
+        inner
             .last_filed
             .insert(shelf.to_string(), title.to_string());
+    }
+
+    pub(crate) fn undo_record(&self, id: i64) -> Option<FilingUndoRecord> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .undo_records
+            .get(&id)
+            .cloned()
+    }
+
+    pub(crate) fn finish_undo_record(&self, id: i64, shelf: &str, filed_filename: &str) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.undo_records.remove(&id);
+        let was_last = inner
+            .last_filed
+            .get(shelf)
+            .is_some_and(|title| title == filed_filename);
+        if was_last {
+            let previous_title = inner
+                .undo_records
+                .values()
+                .filter(|record| record.shelf == shelf && record.filing_completed)
+                .max_by_key(|record| record.sequence)
+                .map(|record| record.filed_filename.clone());
+            match previous_title {
+                Some(title) => {
+                    inner.last_filed.insert(shelf.to_string(), title);
+                }
+                None => {
+                    inner.last_filed.remove(shelf);
+                }
+            }
+        }
     }
 }
 
@@ -821,6 +1059,7 @@ pub mod testing {
 
     thread_local! {
         static FAIL_NEXT_INDEX_UPDATE: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT_POST_MOVE_METADATA_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_IMPORT_INDEX_INSERT: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_SETTINGS_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_LIVE_INDEX_MOVE: Cell<bool> = const { Cell::new(false) };
@@ -930,6 +1169,12 @@ pub mod testing {
         FAIL_NEXT_INDEX_UPDATE.with(|flag| flag.set(true));
     }
 
+    /// Makes the next `file_file` metadata write after the move fail on this
+    /// thread.
+    pub fn fail_next_post_move_metadata_write() {
+        FAIL_NEXT_POST_MOVE_METADATA_WRITE.with(|flag| flag.set(true));
+    }
+
     /// Makes the next `import_paths` index insert on this thread fail after
     /// the copy into Inbox.
     pub fn fail_next_import_index_insert() {
@@ -948,6 +1193,14 @@ pub mod testing {
 
     pub(crate) fn take_fail_next_index_update() -> bool {
         FAIL_NEXT_INDEX_UPDATE.with(|flag| {
+            let value = flag.get();
+            flag.set(false);
+            value
+        })
+    }
+
+    pub(crate) fn take_fail_next_post_move_metadata_write() -> bool {
+        FAIL_NEXT_POST_MOVE_METADATA_WRITE.with(|flag| {
             let value = flag.get();
             flag.set(false);
             value
@@ -985,6 +1238,11 @@ pub(crate) fn take_fail_next_index_update() -> bool {
 }
 
 #[cfg(not(debug_assertions))]
+pub(crate) fn take_fail_next_post_move_metadata_write() -> bool {
+    false
+}
+
+#[cfg(not(debug_assertions))]
 pub(crate) fn take_fail_next_import_index_insert() -> bool {
     false
 }
@@ -1002,5 +1260,6 @@ pub(crate) fn take_fail_next_live_index_move() -> bool {
 #[cfg(debug_assertions)]
 pub(crate) use testing::{
     take_fail_next_import_index_insert, take_fail_next_index_update,
-    take_fail_next_live_index_move, take_fail_next_settings_write,
+    take_fail_next_live_index_move, take_fail_next_post_move_metadata_write,
+    take_fail_next_settings_write,
 };

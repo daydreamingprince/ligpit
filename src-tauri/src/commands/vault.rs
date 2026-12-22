@@ -3,8 +3,9 @@
 use super::{AppState, CommandError};
 use crate::db::{self, Db};
 use crate::fsops::{self, EntryKind};
+use crate::paths;
 use crate::settings;
-use crate::sync::SyncKind;
+use crate::sync::{self, SyncKind};
 use crate::vault as vault_mod;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -44,6 +45,17 @@ pub struct VaultChoice {
 pub struct SettingsView {
     pub vault_path: Option<String>,
     pub mute: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultInspect {
+    pub path: String,
+    pub exists: bool,
+    pub writable: bool,
+    pub has_files: bool,
+    pub is_vault: bool,
+    pub sync_kind: Option<SyncKind>,
 }
 
 fn index_sidecar(path: &Path, suffix: &str) -> PathBuf {
@@ -104,7 +116,139 @@ pub(crate) fn cleanup_stale_switch_indexes(app_data_dir: &Path) {
     }
 }
 
+struct ProbeGuard {
+    path: PathBuf,
+}
+
+impl Drop for ProbeGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn nearest_existing_entry(path: &Path) -> Option<(PathBuf, EntryKind)> {
+    let mut current = Some(path);
+    while let Some(candidate) = current {
+        match fsops::entry_kind_no_follow(candidate) {
+            Ok(Some(kind)) => return Some((candidate.to_path_buf(), kind)),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        current = candidate.parent();
+    }
+    None
+}
+
+fn probe_writable(dir: &Path) -> bool {
+    for _ in 0..32 {
+        let nonce: u64 = rand::random();
+        let candidate = dir.join(format!(".ligpit-inspect-{nonce:016x}"));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        match options.open(&candidate) {
+            Ok(file) => {
+                drop(file);
+                let guard = ProbeGuard {
+                    path: candidate.clone(),
+                };
+                let _ = fs::remove_file(&guard.path);
+                return true;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+fn is_ligpit_root_folder(name: &str) -> bool {
+    name.eq_ignore_ascii_case("Inbox")
+        || paths::shelves()
+            .into_iter()
+            .any(|shelf| name.eq_ignore_ascii_case(shelf.folder_name()))
+}
+
+fn folder_has_files(path: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(path) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return true;
+        };
+        if vault_mod::is_ignored_name(name) {
+            continue;
+        }
+        if is_ligpit_root_folder(name)
+            && entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false)
+        {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
 impl AppState {
+    /// Looks at a folder before choosing it. Existing files and settings are
+    /// left alone; to check writable it creates one hidden temporary file and
+    /// removes it at once.
+    pub fn vault_inspect(&self, path: impl AsRef<Path>) -> Result<VaultInspect, CommandError> {
+        let path = path.as_ref();
+        let text = path.to_string_lossy();
+        if text.trim().is_empty() || !path.is_absolute() || text.contains('\0') {
+            return Err(CommandError::new(
+                "invalidPath",
+                "Choose a folder for your Vault.",
+            ));
+        }
+        let path_text = text.into_owned();
+        let exists = matches!(fsops::entry_kind_no_follow(path), Ok(Some(EntryKind::Dir)));
+        let nearest = nearest_existing_entry(path);
+        let writable = if exists {
+            probe_writable(path)
+        } else {
+            match nearest.as_ref() {
+                Some((nearest_path, EntryKind::Dir)) => probe_writable(nearest_path),
+                _ => false,
+            }
+        };
+        let has_files = if exists {
+            folder_has_files(path)
+        } else {
+            false
+        };
+        let is_vault = exists
+            && matches!(
+                fsops::entry_kind_no_follow(&path.join(".ligpit")),
+                Ok(Some(EntryKind::Dir))
+            );
+        let sync_base = if exists {
+            Some(path.to_path_buf())
+        } else {
+            nearest.as_ref().and_then(|(nearest_path, kind)| {
+                if matches!(kind, EntryKind::Dir) {
+                    Some(nearest_path.clone())
+                } else {
+                    nearest_path.parent().map(Path::to_path_buf)
+                }
+            })
+        };
+        let sync_kind = sync_base.as_deref().and_then(sync::detect_synced_root);
+        Ok(VaultInspect {
+            path: path_text,
+            exists,
+            writable,
+            has_files,
+            is_vault,
+            sync_kind,
+        })
+    }
+
     pub fn vault_choose(&self, path: impl AsRef<Path>) -> Result<VaultChoice, CommandError> {
         self.activate_vault(path.as_ref(), false)
     }
@@ -155,7 +299,6 @@ impl AppState {
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
                         inner.session = Some(Arc::new(session));
                         inner.status = status;
-                        inner.last_filed = HashMap::new();
                         restored = true;
                     }
                 }
@@ -168,7 +311,6 @@ impl AppState {
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     inner.session = Some(Arc::new(session));
                     inner.status = status;
-                    inner.last_filed = HashMap::new();
                 }
             }
         } else {
@@ -185,6 +327,9 @@ impl AppState {
                 message: None,
             };
             inner.last_filed = HashMap::new();
+            inner.undo_records = HashMap::new();
+            inner.next_filing_seq = 1;
+            inner.session_created_year_dirs.clear();
         }
     }
 
@@ -342,6 +487,9 @@ impl AppState {
             inner.session = Some(Arc::new(session));
             inner.status = status;
             inner.last_filed = HashMap::new();
+            inner.undo_records = HashMap::new();
+            inner.next_filing_seq = 1;
+            inner.session_created_year_dirs.clear();
         }
         remove_index_files(&backup_path);
         Ok(choice)
@@ -412,6 +560,17 @@ pub async fn vault_status(state: State<'_, Arc<AppState>>) -> Result<VaultStatus
     tauri::async_runtime::spawn_blocking(move || state.vault_status())
         .await
         .map_err(|_| CommandError::internal())
+}
+
+#[tauri::command]
+pub async fn vault_inspect(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+) -> Result<VaultInspect, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.vault_inspect(path))
+        .await
+        .map_err(|_| CommandError::internal())?
 }
 
 #[tauri::command]

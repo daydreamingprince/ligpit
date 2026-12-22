@@ -147,6 +147,7 @@ pub mod testing {
         static CLOUD_PATHS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
         static DIR_FAILURES: RefCell<Vec<(PathBuf, io::ErrorKind)>> =
             const { RefCell::new(Vec::new()) };
+        static SCAN_CALLS: Cell<usize> = const { Cell::new(0) };
         #[cfg(unix)]
         static NON_UTF8_NAMES: RefCell<Vec<(PathBuf, Vec<u8>)>> =
             const { RefCell::new(Vec::new()) };
@@ -183,6 +184,18 @@ pub mod testing {
 
     pub fn hash_calls() -> usize {
         HASH_CALLS.with(|calls| calls.get())
+    }
+
+    pub fn reset_scan_calls() {
+        SCAN_CALLS.with(|calls| calls.set(0));
+    }
+
+    pub fn scan_calls() -> usize {
+        SCAN_CALLS.with(|calls| calls.get())
+    }
+
+    pub(crate) fn record_scan_call() {
+        SCAN_CALLS.with(|calls| calls.set(calls.get() + 1));
     }
 
     pub(crate) fn record_hash_call() {
@@ -400,7 +413,7 @@ pub fn create_vault(root: impl AsRef<Path>) -> Result<VaultLayout, VaultError> {
     })
 }
 
-fn is_ignored_name(name: &str) -> bool {
+pub(crate) fn is_ignored_name(name: &str) -> bool {
     if name.starts_with('.') || name.contains(".ligpit-partial-") {
         return true;
     }
@@ -1163,6 +1176,8 @@ fn scan_vault_with_known(
     root: impl AsRef<Path>,
     known: Option<HashMap<String, KnownFile>>,
 ) -> Result<VaultScan, VaultError> {
+    #[cfg(debug_assertions)]
+    testing::record_scan_call();
     let root = root.as_ref().to_path_buf();
     validate_scan_structure(&root)?;
 

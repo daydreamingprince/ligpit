@@ -68,6 +68,13 @@ pub struct FileResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UndoResult {
+    pub file: FileView,
+    pub restored_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ReminderView {
     pub date: String,
     pub kind: String,
@@ -118,6 +125,28 @@ pub struct ShelfSummary {
 
 pub(crate) fn basename(rel_path: &str) -> &str {
     rel_path.rsplit('/').next().unwrap_or(rel_path)
+}
+
+fn rel_path_to_abs(root: &Path, rel_path: &str) -> PathBuf {
+    rel_path
+        .split('/')
+        .fold(root.to_path_buf(), |path, part| path.join(part))
+}
+
+fn is_year_dir_rel(rel_path: &str) -> bool {
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    if parts.len() != 2 {
+        return false;
+    }
+    let shelf = parts[0];
+    if !paths::shelves()
+        .into_iter()
+        .any(|candidate| candidate.folder_name() == shelf)
+    {
+        return false;
+    }
+    let year = parts[1];
+    year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn format_date(date: NaiveDate) -> String {
@@ -740,6 +769,7 @@ impl AppState {
         let shelf = shelf_from_str(shelf_raw)
             .ok_or_else(|| CommandError::new("invalidShelf", "Choose one of the six drawers."))?;
 
+        let previous_row = row.clone();
         let source_path = existing_vault_file(&session, &row.vault_rel_path)?;
         let suggestion = suggestion_for_row(&session, &row);
 
@@ -766,10 +796,12 @@ impl AppState {
             ),
         };
 
-        let mut metadata_record = metadata::read_metadata(&session.root, &row.sha256)
-            .map_err(|_| {
+        let previous_metadata =
+            metadata::read_metadata(&session.root, &row.sha256).map_err(|_| {
                 CommandError::new("metadataFailed", "This file's details couldn't be saved.")
-            })?
+            })?;
+        let mut metadata_record = previous_metadata
+            .clone()
             .unwrap_or_else(|| Metadata::new(row.sha256.clone(), row.vault_rel_path.clone()));
 
         let due_date = match edits.due_date.as_deref().map(str::trim) {
@@ -808,19 +840,33 @@ impl AppState {
         })?;
 
         let year = chosen_date.year();
-        let filing_dir = fsops::ensure_filing_dir(&session.root, shelf, year).map_err(|_| {
-            CommandError::new(
-                "moveFailed",
-                "This file couldn't be moved and is still in Inbox.",
-            )
-        })?;
-        let published =
-            fsops::move_into_dir(&source_path, &filing_dir, &preferred_name).map_err(|_| {
-                CommandError::new(
-                    "moveFailed",
-                    "This file couldn't be moved and is still in Inbox.",
-                )
-            })?;
+        let year_dir_rel = format!("{}/{}", shelf.folder_name(), year);
+        let published = {
+            let _storage = self.lock_storage();
+            let year_path = paths::filing_dir(&session.root, shelf, year);
+            let year_existed = matches!(
+                fsops::entry_kind_no_follow(&year_path),
+                Ok(Some(EntryKind::Dir))
+            );
+            let filing_dir =
+                fsops::ensure_filing_dir(&session.root, shelf, year).map_err(|_| {
+                    CommandError::new(
+                        "moveFailed",
+                        "This file couldn't be moved and is still in Inbox.",
+                    )
+                })?;
+            let published = fsops::move_into_dir(&source_path, &filing_dir, &preferred_name)
+                .map_err(|_| {
+                    CommandError::new(
+                        "moveFailed",
+                        "This file couldn't be moved and is still in Inbox.",
+                    )
+                })?;
+            if !year_existed {
+                self.mark_session_created_year_dir(&year_dir_rel);
+            }
+            published
+        };
         let new_rel_path = published
             .path
             .strip_prefix(&session.root)
@@ -837,7 +883,27 @@ impl AppState {
                         .unwrap_or_else(|| "untitled".to_string())
                 )
             });
+        let filed_filename = basename(&new_rel_path).to_string();
+        self.record_filing(super::FilingUndoRecord {
+            id,
+            sequence: 0,
+            shelf: shelf.folder_name().to_string(),
+            original_filename,
+            filed_rel_path: new_rel_path.clone(),
+            filed_filename,
+            sha256: row.sha256.clone(),
+            previous_row,
+            previous_metadata,
+            year_dir_rel,
+            filing_completed: false,
+        });
 
+        if super::take_fail_next_post_move_metadata_write() {
+            return Err(CommandError::new(
+                "metadataFailed",
+                "This file's details couldn't be saved.",
+            ));
+        }
         metadata_record.last_known_rel_path = new_rel_path.clone();
         metadata::write_metadata(&session.root, &metadata_record).map_err(|_| {
             CommandError::new("metadataFailed", "This file's details couldn't be saved.")
@@ -872,10 +938,158 @@ impl AppState {
         }
         let fresh = session.db.file_by_id(id).ok().flatten().unwrap_or(updated);
         let view = file_view(&session, &fresh);
-        self.record_last_filed(shelf.folder_name(), &view.filename);
+        self.mark_filing_completed(id, shelf.folder_name(), &view.filename);
         Ok(FileResult {
             file: view,
             from: row.vault_rel_path,
+        })
+    }
+
+    pub fn undo_filing(&self, id: i64) -> Result<UndoResult, CommandError> {
+        let _gate = self.acquire_file_gate(id);
+        let session = self.session()?;
+        let record = self
+            .undo_record(id)
+            .ok_or_else(CommandError::undo_unavailable)?;
+        let _content_gate = self.acquire_content_gate(&record.sha256);
+        let row = session
+            .db
+            .file_by_id(id)
+            .map_err(|error| {
+                CommandError::from_db(error, "This file's index entry couldn't be updated.")
+            })?
+            .ok_or_else(CommandError::undo_unavailable)?;
+        let row_at_filed_path =
+            metadata::same_rel_path(&row.vault_rel_path, &record.filed_rel_path);
+        let row_at_original_path =
+            metadata::same_rel_path(&row.vault_rel_path, &record.previous_row.vault_rel_path);
+        if !(row_at_filed_path || row_at_original_path) || row.sha256 != record.sha256 {
+            return Err(CommandError::undo_unavailable());
+        }
+        let source_path =
+            existing_vault_file(&session, &record.filed_rel_path).map_err(|error| {
+                if error.code == "vaultMissing" {
+                    error
+                } else {
+                    CommandError::undo_unavailable()
+                }
+            })?;
+        let digest =
+            fsops::sha256_file(&source_path).map_err(|_| CommandError::undo_unavailable())?;
+        if digest != record.sha256 {
+            return Err(CommandError::undo_unavailable());
+        }
+
+        let inbox_dir = session.root.join("Inbox");
+        let (restored_rel_path, restored_filename) = {
+            let _storage = self.lock_storage();
+            fsops::ensure_dir(&inbox_dir).map_err(|_| {
+                CommandError::new("moveFailed", "This file couldn't be moved back to Inbox.")
+            })?;
+            let published = fsops::move_into_dir(
+                &source_path,
+                &inbox_dir,
+                &record.original_filename,
+            )
+            .map_err(|_| {
+                CommandError::new("moveFailed", "This file couldn't be moved back to Inbox.")
+            })?;
+            let restored_rel_path = published
+                .path
+                .strip_prefix(&session.root)
+                .map(path_components_join)
+                .unwrap_or_else(|_| {
+                    format!(
+                        "Inbox/{}",
+                        published
+                            .path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| record.original_filename.clone())
+                    )
+                });
+            let restored_filename = basename(&restored_rel_path).to_string();
+            if is_year_dir_rel(&record.year_dir_rel)
+                && self.is_session_created_year_dir(&record.year_dir_rel)
+            {
+                let year_path = rel_path_to_abs(&session.root, &record.year_dir_rel);
+                match fsops::entry_kind_no_follow(&year_path) {
+                    Ok(Some(EntryKind::Dir)) => {
+                        if fs::remove_dir(&year_path).is_ok() {
+                            self.forget_session_created_year_dir(&record.year_dir_rel);
+                        }
+                    }
+                    Ok(None) => {
+                        self.forget_session_created_year_dir(&record.year_dir_rel);
+                    }
+                    _ => {}
+                }
+            }
+            (restored_rel_path, restored_filename)
+        };
+
+        let restored_name = if restored_filename == record.original_filename {
+            "original"
+        } else {
+            "changed"
+        }
+        .to_string();
+        self.finish_undo_record(id, &record.shelf, &record.filed_filename);
+
+        match &record.previous_metadata {
+            Some(previous) => {
+                let mut restored_metadata = previous.clone();
+                restored_metadata.last_known_rel_path = restored_rel_path.clone();
+                metadata::write_metadata(&session.root, &restored_metadata).map_err(|_| {
+                    CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+                })?;
+            }
+            None => {
+                metadata::remove_metadata(&session.root, &record.sha256).map_err(|_| {
+                    CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+                })?;
+            }
+        }
+
+        let mut restored_row = row.clone();
+        restored_row.vault_rel_path = restored_rel_path;
+        restored_row.shelf = record.previous_row.shelf.clone();
+        restored_row.year = record.previous_row.year;
+        restored_row.date_text = record.previous_row.date_text.clone();
+        restored_row.store_text = record.previous_row.store_text.clone();
+        restored_row.item_text = record.previous_row.item_text.clone();
+        restored_row.due_date = record.previous_row.due_date.clone();
+        restored_row.reminder_note = record.previous_row.reminder_note.clone();
+        restored_row.state = record.previous_row.state.clone();
+        restored_row.snoozed_until = record.previous_row.snoozed_until.clone();
+
+        if super::take_fail_next_index_update() {
+            return Err(CommandError::new(
+                "indexFailed",
+                "This file's index entry couldn't be updated.",
+            ));
+        }
+        let changed = session
+            .db
+            .update_filed_row(id, &restored_row)
+            .map_err(|error| {
+                CommandError::from_db(error, "This file's index entry couldn't be updated.")
+            })?;
+        if !changed {
+            return Err(CommandError::new(
+                "indexFailed",
+                "This file's index entry couldn't be updated.",
+            ));
+        }
+        let fresh = session
+            .db
+            .file_by_id(id)
+            .ok()
+            .flatten()
+            .unwrap_or(restored_row);
+        Ok(UndoResult {
+            file: file_view(&session, &fresh),
+            restored_name,
         })
     }
 
@@ -1185,6 +1399,17 @@ pub async fn file_file(
 ) -> Result<FileResult, CommandError> {
     let state = shared(&state);
     tauri::async_runtime::spawn_blocking(move || state.file_file(id, edits))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn undo_filing(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+) -> Result<UndoResult, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.undo_filing(id))
         .await
         .map_err(|_| CommandError::internal())?
 }

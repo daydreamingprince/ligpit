@@ -1,5 +1,5 @@
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -51,6 +51,40 @@ fn check_capability_value(file: &Path, value: &Value) {
         }
         _ => {}
     }
+}
+
+#[test]
+fn default_capability_grants_only_the_window_permissions() {
+    let raw = fs::read_to_string(manifest_path("capabilities/default.json"))
+        .expect("default capability should be readable");
+    let value: Value = serde_json::from_str(&raw).expect("default capability should be valid JSON");
+    assert_eq!(value["identifier"], "default");
+    assert_eq!(value["windows"], serde_json::json!(["main"]));
+    let permissions: BTreeSet<String> = value["permissions"]
+        .as_array()
+        .expect("permissions should be an array")
+        .iter()
+        .map(|permission| {
+            permission
+                .as_str()
+                .expect("each permission should be a single identifier")
+                .to_string()
+        })
+        .collect();
+    let expected: BTreeSet<String> = [
+        "core:event:allow-listen",
+        "core:event:allow-unlisten",
+        "core:path:allow-join",
+        "core:path:allow-resolve-directory",
+        "dialog:allow-open",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    assert_eq!(
+        permissions, expected,
+        "default capability must grant exactly the permissions the window uses; update the test deliberately when the window gains a new permission"
+    );
 }
 
 #[test]

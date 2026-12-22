@@ -1,7 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the main Ligpit window. The placeholder shell uses no Tauri commands; later tasks add only the narrow permissions they need.",
+  "description": "Permissions for the main Ligpit window: its own commands, OCR progress and drag-drop events, path documentDir and join, and the dialog open picker.",
   "windows": ["main"],
-  "permissions": []
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:path:allow-join",
+    "core:path:allow-resolve-directory",
+    "dialog:allow-open"
+  ]
 }
