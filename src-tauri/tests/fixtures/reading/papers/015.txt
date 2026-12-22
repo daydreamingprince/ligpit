@@ -1,0 +1,14 @@
+KAPITBAHAY MINI MART
+Purok 1, Barangay Masaya
+SALESRECEIPT
+No. 000441
+June 30, 2026
+QTY DESCRIPTION AMOUNT
+1 Laundry Powder 145.00
+2 Instant Noodles 60.00
+3 Bottled Water 90.00
+SUBTOTAL
+1,240.00
+GCash 1,240.00
+TIN 000-111-222-000
+Thank you po

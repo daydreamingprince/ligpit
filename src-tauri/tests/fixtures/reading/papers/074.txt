@@ -1,0 +1,9 @@
+LUNGSOD MEDICAL CENTER
+Purok 3, Barangay Masaya
+MEDICAL ABSTRACT
+Date: June 7, 2026
+Patient: Alex Sample
+Diagnosis: gastritis
+Attending physician: Dr. R. Santos
+Tel: 2026-06-07
+TIN 000-000-000

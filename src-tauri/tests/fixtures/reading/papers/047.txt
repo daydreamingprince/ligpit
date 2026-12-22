@@ -1,0 +1,9 @@
+SOL Y MAR ELECTRICIDAD
+Av. del Puerto 12, Veracruz
+ELECTRICITY BILL
+Date: 14 April 2026
+Due date: 5 May 2026
+Account No: 2026-04-14-3
+Consumption: 180 kWh
+Amount Due: MXN 780.00
+RFC 2025-12-01

@@ -1,0 +1,7 @@
+KONTRATA SA UPAHAN
+Landlord: Ginoo Ramon Villanueva
+Tenant: Alex Sample
+Petsa: 9 Mayo 2026
+Upahan bawat buwan: PHP 8,000.00
+Bayaran bago ang 9 Hunyo 2026
+TIN 000-000-000

@@ -1,0 +1,9 @@
+SIERRA LINE COOPERATIVE
+Purok 2, Barangay Masaya
+ELECTRICITYBILL
+Date: O5 September 2O26
+DUEDATE: 22 September 2026
+Account No: 2026-09-05-1
+Consumption: 95 kWh
+Amount Due: PHP 720.00
+TIN 000-000-000

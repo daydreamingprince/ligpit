@@ -1,0 +1,10 @@
+CEDAR RIDGE LABORATORY
+400 Pine Street, Denver CO
+LABORATORY REPORT
+COMPLETE BLOOD COUNT
+Date: May 11, 2026
+Patient: Alex Sample
+Ordering physician: Dr. K. Lee
+WBC 6.2 x10^9/L
+HGB 13.5 g/dL
+PLT 250 x10^9/L

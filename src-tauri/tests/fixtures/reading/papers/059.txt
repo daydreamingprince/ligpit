@@ -1,0 +1,7 @@
+PHILHEALTH
+PHILHEALTH ID
+Date Issued: 1 July 2026
+Valid Until: 1 July 2031
+PIN: 00-000000000-0
+Name: Sample, Alex
+Date of Birth: 1988-04-02

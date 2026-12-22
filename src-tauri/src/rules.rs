@@ -187,14 +187,14 @@ const RULE_DEFS: &[RuleDef] = &[
     // Receipts
     RuleDef {
         id: "receipt_official",
-        pattern: r"(?im)^[ \t]*(?:official\s+receipt|opisyal\s+na\s+resibo|resibo|cash\s+receipt|acknowledg(?:e)?ment\s+receipt)(?:[ \t]+(?:no\.?|number|#)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?[ \t]*$",
+        pattern: r"(?im)^[ \t]*(?:official[ \t]*receipt|opisyal[ \t]*na[ \t]*resibo|sales[ \t]*receipt|resibo|cash[ \t]*receipt|acknowledg(?:e)?ment[ \t]*receipt)(?:[ \t]+(?:no\.?|number|#)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?[ \t]*$",
         shelf: ShelfKind::Receipts,
         doc_kind: DocKind::Receipt,
         strength: 3,
     },
     RuleDef {
         id: "receipt_sales_invoice",
-        pattern: r"(?im)^[ \t]*(?:sales\s+invoice|commercial\s+invoice|service\s+invoice)(?:[ \t]+(?:no\.?|number|#)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?[ \t]*$",
+        pattern: r"(?im)^[ \t]*(?:sales[ \t]*invoice|commercial[ \t]*invoice|service[ \t]*invoice)(?:[ \t]+(?:no\.?|number|#)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?[ \t]*$",
         shelf: ShelfKind::Receipts,
         doc_kind: DocKind::Receipt,
         strength: 3,
@@ -215,7 +215,7 @@ const RULE_DEFS: &[RuleDef] = &[
     },
     RuleDef {
         id: "receipt_phrases",
-        pattern: r"(?i)\b(?:order\s+confirmation|purchase\s+order|proof\s+of\s+purchase|bought\s+from|paid\s+in\s+full)\b",
+        pattern: r"(?i)\b(?:order[ \t]*confirmation|purchase[ \t]*order|proof[ \t]*of[ \t]*purchase|bought[ \t]*from|paid[ \t]*in[ \t]*full)\b",
         shelf: ShelfKind::Receipts,
         doc_kind: DocKind::Receipt,
         strength: 2,
@@ -229,14 +229,14 @@ const RULE_DEFS: &[RuleDef] = &[
     },
     RuleDef {
         id: "receipt_total",
-        pattern: r"(?im)\btotal(?:\s+(?:due|amount(?:\s+due)?))?[ \t]*[:=\-]?[ \t]*(?:₱|\$|€|£|¥|php\.?|usd|sgd)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:php|usd|sgd))?[ \t]*$",
+        pattern: r"(?im)\btotal(?:[ \t]*(?:due|amount(?:[ \t]*due)?))?[ \t]*[:=\-]?[ \t]*(?:₱|\$|€|£|¥|php\.?|usd|sgd)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:php|usd|sgd))?[ \t]*$",
         shelf: ShelfKind::Receipts,
         doc_kind: DocKind::Receipt,
         strength: 1,
     },
     RuleDef {
         id: "receipt_tax",
-        pattern: r"(?im)\b(?:tax|vat|vatable(?:\s+sale|\s+sales)?)\b[ \t]*[:=\-]?[ \t]*(?:₱|\$|€|£|¥|php\.?|usd|sgd)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:php|usd|sgd))?[ \t]*$",
+        pattern: r"(?im)\b(?:tax|vat|vatable(?:[ \t]*sale|[ \t]*sales)?)\b[ \t]*[:=\-]?[ \t]*(?:₱|\$|€|£|¥|php\.?|usd|sgd)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:php|usd|sgd))?[ \t]*$",
         shelf: ShelfKind::Receipts,
         doc_kind: DocKind::Receipt,
         strength: 1,
@@ -250,7 +250,7 @@ const RULE_DEFS: &[RuleDef] = &[
     },
     RuleDef {
         id: "receipt_thanks",
-        pattern: r"(?i)\b(?:thank\s+you|salamat\s+po|see\s+you\s+soon)\b",
+        pattern: r"(?i)\b(?:thank[ \t]*you|salamat[ \t]*po|see[ \t]*you[ \t]*soon)\b",
         shelf: ShelfKind::Receipts,
         doc_kind: DocKind::Receipt,
         strength: 1,
@@ -272,49 +272,49 @@ const RULE_DEFS: &[RuleDef] = &[
     // Bills
     RuleDef {
         id: "bill_electric",
-        pattern: r"(?i)\b(?:electricity\s+bill|electric\s+bill|power\s+bill|electric\s+cooperative|electricity\s+cooperative|electric\s+company|electric\s+utility|kuryente|koryente)\b",
+        pattern: r"(?i)\b(?:electricity[ \t]*bill|electric[ \t]*bill|power[ \t]*bill|electric[ \t]*cooperative|electricity[ \t]*cooperative|electric[ \t]*company|electric[ \t]*utility)\b",
         shelf: ShelfKind::Bills,
         doc_kind: DocKind::Bill,
         strength: 3,
     },
     RuleDef {
         id: "bill_water",
-        pattern: r"(?i)\b(?:water\s+bill|water\s+district|water\s+utility|tubig\s+bill)\b",
+        pattern: r"(?i)\b(?:water[ \t]*bill|water[ \t]*district|water[ \t]*utility|tubig[ \t]*bill)\b",
         shelf: ShelfKind::Bills,
         doc_kind: DocKind::Bill,
         strength: 3,
     },
     RuleDef {
         id: "bill_internet",
-        pattern: r"(?i)\b(?:internet\s+bill|fiber\s+internet|internet\s+service|broadband\s+bill|dsl\s+bill|cable\s+bill|postpaid\s+bill|phone\s+bill)\b",
+        pattern: r"(?i)\b(?:internet[ \t]*bill|fiber[ \t]*internet|internet[ \t]*service|broadband[ \t]*bill|dsl[ \t]*bill|cable[ \t]*bill|postpaid[ \t]*bill|phone[ \t]*bill)\b",
         shelf: ShelfKind::Bills,
         doc_kind: DocKind::Bill,
         strength: 3,
     },
     RuleDef {
         id: "bill_known_biller",
-        pattern: r"(?i)\b(?:meralco|maynilad|manila\s+water|pldt|globe\s+at\s+home|converge|dito\s+telecom|primewater|veco|smart\s+broadband)\b",
+        pattern: r"(?i)\b(?:meralco|maynilad|manila[ \t]*water|pldt|globe[ \t]*at[ \t]*home|converge|dito[ \t]*telecom|primewater|veco|smart[ \t]*broadband)\b",
         shelf: ShelfKind::Bills,
         doc_kind: DocKind::Bill,
         strength: 3,
     },
     RuleDef {
         id: "bill_credit_statement",
-        pattern: r"(?i)\b(?:credit\s+card\s+statement|card\s+statement|bank\s+statement|account\s+statement)\b",
+        pattern: r"(?i)\b(?:credit[ \t]*card[ \t]*statement|card[ \t]*statement|bank[ \t]*statement|account[ \t]*statement)\b",
         shelf: ShelfKind::Bills,
         doc_kind: DocKind::Bill,
         strength: 3,
     },
     RuleDef {
         id: "bill_statement_shared",
-        pattern: r"(?i)\b(?:statement\s+of\s+account|billing\s+statement)\b",
+        pattern: r"(?i)\b(?:statement[ \t]*of[ \t]*account|billing[ \t]*statement)\b",
         shelf: ShelfKind::Bills,
         doc_kind: DocKind::Bill,
         strength: 3,
     },
     RuleDef {
         id: "bill_utility_word",
-        pattern: r"(?i)\b(?:utility\s+bill|electricity|water|internet|broadband|fiber|telecom|postpaid|mobile\s+plan|phone\s+company|wifi)\b",
+        pattern: r"(?i)\b(?:utility[ \t]*bill|electricity|kuryente|koryente|water|internet|broadband|fiber|telecom|postpaid|mobile[ \t]*plan|phone[ \t]*company|wifi)\b",
         shelf: ShelfKind::Bills,
         doc_kind: DocKind::Bill,
         strength: 2,
@@ -328,7 +328,7 @@ const RULE_DEFS: &[RuleDef] = &[
     },
     RuleDef {
         id: "bill_weak",
-        pattern: r"(?i)\b(?:billing|balance\s+due|payment\s+due|due\s+date|minimum\s+amount\s+due|amount\s+due|account\s+(?:number|no\.?)|meter\s+(?:number|no\.?)|customer\s+(?:number|no\.?)|kwh|consumption|bayaran)\b",
+        pattern: r"(?i)\b(?:billing|balance[ \t]*due|payment[ \t]*due|due[ \t]*date|minimum[ \t]*amount[ \t]*due|amount[ \t]*due|account[ \t]*(?:number|no\.?)|meter[ \t]*(?:number|no\.?)|customer[ \t]*(?:number|no\.?)|kwh|consumption|bayaran)\b",
         shelf: ShelfKind::Bills,
         doc_kind: DocKind::Bill,
         strength: 1,
@@ -336,14 +336,14 @@ const RULE_DEFS: &[RuleDef] = &[
     // Warranties
     RuleDef {
         id: "warranty_card",
-        pattern: r"(?i)\b(?:warranty\s+card|certificate\s+of\s+warranty|warranty\s+certificate|limited\s+warranty|extended\s+warranty|warranty\s+coverage|garantiya)\b",
+        pattern: r"(?i)\b(?:warranty[ \t]*card|certificate[ \t]*of[ \t]*warranty|warranty[ \t]*certificate|limited[ \t]*warranty|extended[ \t]*warranty|warranty[ \t]*coverage|garantiya)\b",
         shelf: ShelfKind::Warranties,
         doc_kind: DocKind::Warranty,
         strength: 3,
     },
     RuleDef {
         id: "warranty_phrase",
-        pattern: r"(?i)\b(?:warranted|guaranteed)\s+for\b",
+        pattern: r"(?i)\b(?:warranted|guaranteed)[ \t]*for\b",
         shelf: ShelfKind::Warranties,
         doc_kind: DocKind::Warranty,
         strength: 3,
@@ -357,7 +357,7 @@ const RULE_DEFS: &[RuleDef] = &[
     },
     RuleDef {
         id: "warranty_weak",
-        pattern: r"(?i)\b(?:covered\s+under|coverage|authorized\s+service\s+center|dealer|model\s+no\.?)\b",
+        pattern: r"(?i)\b(?:covered[ \t]*under|coverage|authorized[ \t]*service[ \t]*center|dealer|model[ \t]*no\.?)\b",
         shelf: ShelfKind::Warranties,
         doc_kind: DocKind::Warranty,
         strength: 1,
@@ -365,42 +365,42 @@ const RULE_DEFS: &[RuleDef] = &[
     // IDs
     RuleDef {
         id: "id_passport",
-        pattern: r"(?i)\b(?:passport|pasaporte|department\s+of\s+foreign\s+affairs)\b",
+        pattern: r"(?i)\b(?:passport|pasaporte|department[ \t]*of[ \t]*foreign[ \t]*affairs)\b",
         shelf: ShelfKind::Ids,
         doc_kind: DocKind::Id,
         strength: 3,
     },
     RuleDef {
         id: "id_drivers_license",
-        pattern: r"(?i)\b(?:driver['’]?s?\s+licen[cs]e|drivers?\s+licen[cs]e|lisensya\s+sa\s+pagmamaneho|land\s+transportation\s+office|lto)\b",
+        pattern: r"(?i)\b(?:driver['’]?s?[ \t]*licen[cs]e|drivers?[ \t]*licen[cs]e|lisensya[ \t]*sa[ \t]*pagmamaneho|land[ \t]*transportation[ \t]*office|lto)\b",
         shelf: ShelfKind::Ids,
         doc_kind: DocKind::Id,
         strength: 3,
     },
     RuleDef {
         id: "id_government",
-        pattern: r"(?i)\b(?:national\s+id|philippine\s+identification|philsys|phil-?id|umid|unified\s+multi-?purpose\s+id|professional\s+regulation\s+commission|prc\s+id|social\s+security\s+system|sss\s+card|pag-?ibig|philhealth\s+id|voter['’]?s?\s+(?:id|card)|senior\s+citizen\s+id|postal\s+id|taxpayer\s+identification|tin\s+id|government\s+id|valid\s+id|identification\s+card|identity\s+card)\b",
+        pattern: r"(?i)\b(?:national[ \t]*id|philippine[ \t]*identification|philsys|phil-?id|umid|unified[ \t]*multi-?purpose[ \t]*id|professional[ \t]*regulation[ \t]*commission|prc[ \t]*id|social[ \t]*security[ \t]*system|sss[ \t]*card|pag-?ibig|philhealth[ \t]*id|voter['’]?s?[ \t]*(?:id|card)|senior[ \t]*citizen[ \t]*id|postal[ \t]*id|taxpayer[ \t]*identification|tin[ \t]*id|government[ \t]*id|valid[ \t]*id|identification[ \t]*card|identity[ \t]*card)\b",
         shelf: ShelfKind::Ids,
         doc_kind: DocKind::Id,
         strength: 3,
     },
     RuleDef {
         id: "id_resident_pass",
-        pattern: r"(?i)\bresident\s+pass\b",
+        pattern: r"(?i)\bresident[ \t]*pass\b",
         shelf: ShelfKind::Ids,
         doc_kind: DocKind::Id,
         strength: 3,
     },
     RuleDef {
         id: "id_medium",
-        pattern: r"(?i)\b(?:identification|id\s+number|id\s+no\.?|card\s+no\.?|pass\s+no\.?)\b",
+        pattern: r"(?i)\b(?:identification|id[ \t]*number|id[ \t]*no\.?|card[ \t]*no\.?|pass[ \t]*no\.?)\b",
         shelf: ShelfKind::Ids,
         doc_kind: DocKind::Id,
         strength: 2,
     },
     RuleDef {
         id: "id_weak",
-        pattern: r"(?i)\b(?:date\s+of\s+birth|birth\s+date|place\s+of\s+birth|citizenship|blood\s+type|signature|photo)\b",
+        pattern: r"(?i)\b(?:date[ \t]*of[ \t]*birth|birth[ \t]*date|place[ \t]*of[ \t]*birth|citizenship|blood[ \t]*type|signature|photo)\b",
         shelf: ShelfKind::Ids,
         doc_kind: DocKind::Id,
         strength: 1,
@@ -408,35 +408,35 @@ const RULE_DEFS: &[RuleDef] = &[
     // Medical
     RuleDef {
         id: "medical_prescription",
-        pattern: r"(?i)\b(?:prescription|reseta|medical\s+prescription|refill\s+prescription)\b",
+        pattern: r"(?i)\b(?:prescription|reseta|medical[ \t]*prescription|refill[ \t]*prescription)\b",
         shelf: ShelfKind::Medical,
         doc_kind: DocKind::Medical,
         strength: 3,
     },
     RuleDef {
         id: "medical_lab",
-        pattern: r"(?i)\b(?:laboratory\s+result|laboratory\s+report|lab\s+result|lab\s+report|diagnostic\s+result|diagnostic\s+laboratory|blood\s+test|urinalysis|complete\s+blood\s+count|laboratoryo|pathology\s+report|medical\s+result)\b",
+        pattern: r"(?i)\b(?:laboratory[ \t]*result|laboratory[ \t]*report|lab[ \t]*result|lab[ \t]*report|diagnostic[ \t]*result|diagnostic[ \t]*laboratory|blood[ \t]*test|urinalysis|complete[ \t]*blood[ \t]*count|laboratoryo|pathology[ \t]*report|medical[ \t]*result)\b",
         shelf: ShelfKind::Medical,
         doc_kind: DocKind::Medical,
         strength: 3,
     },
     RuleDef {
         id: "medical_certificate",
-        pattern: r"(?i)\b(?:medical\s+certificate|medical\s+abstract|discharge\s+summary|medical\s+letter|medical\s+report)\b",
+        pattern: r"(?i)\b(?:medical[ \t]*certificate|medical[ \t]*abstract|discharge[ \t]*summary|medical[ \t]*letter|medical[ \t]*report)\b",
         shelf: ShelfKind::Medical,
         doc_kind: DocKind::Medical,
         strength: 3,
     },
     RuleDef {
         id: "medical_provider",
-        pattern: r"(?i)\b(?:clinic|hospital|medical\s+center|health\s+center|laboratory|physician|doctor|patient|diagnosis|medical\s+certificate|medical\s+abstract|discharge\s+summary|consultation|check-?up|gamot|doktor|ospital|pasyente|pharmacy|botika)\b",
+        pattern: r"(?i)\b(?:clinic|hospital|medical[ \t]*center|health[ \t]*center|laboratory|physician|doctor|patient|diagnosis|medical[ \t]*certificate|medical[ \t]*abstract|discharge[ \t]*summary|consultation|check-?up|gamot|doktor|ospital|pasyente|pharmacy|botika)\b",
         shelf: ShelfKind::Medical,
         doc_kind: DocKind::Medical,
         strength: 2,
     },
     RuleDef {
         id: "medical_weak",
-        pattern: r"(?i)\b(?:rx|take\s+\d+|tablet|capsule|twice\s+daily|once\s+daily|as\s+needed)\b",
+        pattern: r"(?i)\b(?:rx|take[ \t]*\d+|tablet|capsule|twice[ \t]*daily|once[ \t]*daily|as[ \t]*needed)\b",
         shelf: ShelfKind::Medical,
         doc_kind: DocKind::Medical,
         strength: 1,
@@ -444,28 +444,28 @@ const RULE_DEFS: &[RuleDef] = &[
     // Important / letters
     RuleDef {
         id: "important_tenancy",
-        pattern: r"(?i)\b(?:lease\s+agreement|tenancy\s+agreement|rental\s+agreement|contract\s+of\s+lease|letter\s+of\s+rent(?:\s+increase)?|rent\s+increase|rent\s+due|rent\s+payment|notice\s+to\s+vacate|notice\s+of\s+rent(?:\s+increase)?|landlord|lessor|lessee|tenant|kontrata\s+sa\s+upahan|upahan|paupa|nagpapaupa)\b",
+        pattern: r"(?i)\b(?:lease[ \t]*agreement|tenancy[ \t]*agreement|rental[ \t]*agreement|contract[ \t]*of[ \t]*lease|letter[ \t]*of[ \t]*rent(?:[ \t]*increase)?|rent[ \t]*increase|rent[ \t]*due|rent[ \t]*payment|notice[ \t]*to[ \t]*vacate|notice[ \t]*of[ \t]*rent(?:[ \t]*increase)?|landlord|lessor|lessee|tenant|kontrata[ \t]*sa[ \t]*upahan|upahan|paupa|nagpapaupa)\b",
         shelf: ShelfKind::Important,
         doc_kind: DocKind::Letter,
         strength: 3,
     },
     RuleDef {
         id: "important_school",
-        pattern: r"(?i)\b(?:admission\s+letter|acceptance\s+letter|enrollment\s+letter|school\s+letter|scholarship\s+letter|report\s+card|transcript\s+of\s+records|student\s+record|principal|registrar|tuition\s+fee|matrikula)\b",
+        pattern: r"(?i)\b(?:admission[ \t]*letter|acceptance[ \t]*letter|enrollment[ \t]*letter|school[ \t]*letter|scholarship[ \t]*letter|report[ \t]*card|transcript[ \t]*of[ \t]*records|student[ \t]*record|principal|registrar|tuition[ \t]*fee|matrikula)\b",
         shelf: ShelfKind::Important,
         doc_kind: DocKind::Letter,
         strength: 3,
     },
     RuleDef {
         id: "important_vital",
-        pattern: r"(?i)\b(?:certificate\s+of\s+live\s+birth|certificate\s+of\s+birth|live\s+birth(?:\s+certificate)?|birth\s+certificate|marriage\s+certificate|certificate\s+of\s+marriage|diploma|land\s+title|certificate\s+of\s+title|transfer\s+certificate\s+of\s+title|tct|title\s+deed|insurance\s+policy|policy\s+schedule|tax\s+assessment|notice\s+of\s+assessment|government\s+notice|barangay\s+clearance|business\s+permit|mayor['’]?s?\s+permit|affidavit)\b",
+        pattern: r"(?i)\b(?:certificate[ \t]*of[ \t]*live[ \t]*birth|certificate[ \t]*of[ \t]*birth|live[ \t]*birth(?:[ \t]*certificate)?|birth[ \t]*certificate|marriage[ \t]*certificate|certificate[ \t]*of[ \t]*marriage|diploma|land[ \t]*title|certificate[ \t]*of[ \t]*title|transfer[ \t]*certificate[ \t]*of[ \t]*title|tct|title[ \t]*deed|insurance[ \t]*policy|policy[ \t]*schedule|tax[ \t]*assessment|notice[ \t]*of[ \t]*assessment|government[ \t]*notice|barangay[ \t]*clearance|business[ \t]*permit|mayor['’]?s?[ \t]*permit|affidavit)\b",
         shelf: ShelfKind::Important,
         doc_kind: DocKind::Letter,
         strength: 3,
     },
     RuleDef {
         id: "important_legal",
-        pattern: r"(?i)\b(?:demand\s+letter|contract|memorandum\s+of\s+agreement|deed\s+of\s+sale)\b",
+        pattern: r"(?i)\b(?:demand[ \t]*letter|contract|memorandum[ \t]*of[ \t]*agreement|deed[ \t]*of[ \t]*sale)\b",
         shelf: ShelfKind::Important,
         doc_kind: DocKind::Letter,
         strength: 3,
@@ -479,7 +479,7 @@ const RULE_DEFS: &[RuleDef] = &[
     },
     RuleDef {
         id: "important_letter",
-        pattern: r"(?i)\b(?:dear\s+(?:sir|madam|mr\.?|ms\.?|mrs\.?|tenant|parent|student|resident)|sincerely|respectfully\s+yours|letter|sulat|liham)\b",
+        pattern: r"(?i)\b(?:dear[ \t]*(?:sir|madam|mr\.?|ms\.?|mrs\.?|tenant|parent|student|resident)|sincerely|respectfully[ \t]*yours|letter|sulat|liham)\b",
         shelf: ShelfKind::Important,
         doc_kind: DocKind::Letter,
         strength: 2,
@@ -507,7 +507,7 @@ pub fn rule_ids() -> Vec<&'static str> {
 }
 
 static PERIOD_COVER_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:period\s+of\s+(?:cover|coverage|insurance|validity)|policy(?:\s+(?:period|term|year|coverage))?|cover(?:age)?(?:\s+period)?|validity(?:\s+period)?|valid\s+from|effective\s+from|term(?:\s+(?:of\s+(?:policy|cover|insurance)|period))?|insurance\s+period|insured\s+period|effective\s+period)\b[ \t]*[:\-]?[ \t]*$")
+    Regex::new(r"(?i)\b(?:period[ \t]*of[ \t]*(?:cover|coverage|insurance|validity)|policy(?:[ \t]*(?:period|term|year|coverage))?|cover(?:age)?(?:[ \t]*period)?|validity(?:[ \t]*period)?|valid[ \t]*from|effective[ \t]*from|term(?:[ \t]*(?:of[ \t]*(?:policy|cover|insurance)|period))?|insurance[ \t]*period|insured[ \t]*period|effective[ \t]*period)\b[ \t]*[:\-]?[ \t]*$")
         .expect("period cover label regex should compile")
 });
 
@@ -517,7 +517,7 @@ static MONEY_AMOUNT_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static RECEIPT_TOTAL_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)\btotal(?:\s+(?:due|amount(?:\s+due)?))?[ \t]*[:=\-]?[ \t]*(?:₱|\$|€|£|¥|php\.?|usd|sgd)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:php|usd|sgd))?[ \t]*$")
+    Regex::new(r"(?im)\btotal(?:[ \t]*(?:due|amount(?:[ \t]*due)?))?[ \t]*[:=\-]?[ \t]*(?:₱|\$|€|£|¥|php\.?|usd|sgd)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:php|usd|sgd))?[ \t]*$")
         .expect("receipt total line regex should compile")
 });
 
@@ -664,6 +664,120 @@ fn shelf_doc_kind(shelf: ShelfKind) -> DocKind {
     }
 }
 
+fn fix_ocr_token(token: &str) -> Option<String> {
+    let mut letters = 0usize;
+    let mut digits = 0usize;
+    let mut uppercase = 0usize;
+    let mut lowercase = 0usize;
+    let mut only_zero_one = true;
+    let mut lower_lookalike = false;
+    for ch in token.chars() {
+        if ch.is_alphabetic() {
+            letters += 1;
+            if ch.is_uppercase() {
+                uppercase += 1;
+            }
+            if ch.is_lowercase() {
+                lowercase += 1;
+                if ch != 'l' {
+                    lower_lookalike = true;
+                }
+            }
+        } else if ch.is_numeric() {
+            digits += 1;
+            if ch != '0' && ch != '1' {
+                only_zero_one = false;
+            }
+        } else {
+            return None;
+        }
+    }
+    if letters == 0 {
+        return None;
+    }
+    let mut out = String::with_capacity(token.len());
+    let mut changed = false;
+    if digits > 0 && letters >= 3 && digits * 2 <= letters && only_zero_one {
+        let has_lower = lowercase > 0;
+        for ch in token.chars() {
+            let mapped = match ch {
+                '0' => Some(if has_lower { 'o' } else { 'O' }),
+                '1' => Some(if has_lower { 'i' } else { 'I' }),
+                _ => None,
+            };
+            if let Some(mapped) = mapped {
+                out.push(mapped);
+                changed = true;
+            } else {
+                out.push(ch);
+            }
+        }
+    } else if digits == 0
+        && uppercase >= 2
+        && lowercase > 0
+        && !lower_lookalike
+        && token.chars().any(|ch| ch == 'l')
+    {
+        for ch in token.chars() {
+            if ch == 'l' {
+                out.push('I');
+                changed = true;
+            } else {
+                out.push(ch);
+            }
+        }
+    } else {
+        return None;
+    }
+    if changed {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn fix_ocr_confusables(input: &str) -> Cow<'_, str> {
+    let mut out: Option<String> = None;
+    let mut start = 0usize;
+    let push_fixed = |out: &mut Option<String>, input: &str, start: usize, end: usize| {
+        let token = &input[start..end];
+        if token.is_empty() {
+            return;
+        }
+        let fixed = fix_ocr_token(token);
+        match out {
+            Some(buffer) => buffer.push_str(fixed.as_deref().unwrap_or(token)),
+            None => {
+                if let Some(fixed) = fixed {
+                    let mut buffer = String::with_capacity(input.len());
+                    buffer.push_str(&input[..start]);
+                    buffer.push_str(&fixed);
+                    *out = Some(buffer);
+                }
+            }
+        }
+    };
+    for (index, ch) in input.char_indices() {
+        if ch.is_alphanumeric() {
+            continue;
+        }
+        if index > start {
+            push_fixed(&mut out, input, start, index);
+        }
+        if let Some(buffer) = out.as_mut() {
+            buffer.push(ch);
+        }
+        start = index + ch.len_utf8();
+    }
+    if start < input.len() {
+        push_fixed(&mut out, input, start, input.len());
+    }
+    match out {
+        Some(buffer) => Cow::Owned(buffer),
+        None => Cow::Borrowed(input),
+    }
+}
+
 fn normalize_for_rules(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -684,108 +798,108 @@ const MONTH_NAMES: &str = "enero|pebrero|marso|abril|mayo|hunyo|hulyo|agosto|set
 
 static ISO_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?P<y>[12][0-9Oo]{3})(?P<s1>[-/.])(?P<m>[0-9Oo]{1,2})(?P<s2>[-/.])(?P<d>[0-9Oo]{1,2})",
+        r"(?P<y>[12][0-9OoIl]{3})(?P<s1>[-/.])(?P<m>[0-9OoIl]{1,2})(?P<s2>[-/.])(?P<d>[0-9OoIl]{1,2})",
     )
     .expect("iso date regex should compile")
 });
 
 static NUMERIC_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?P<a>[0-9Oo]{1,2})(?P<s1>[-/.])(?P<b>[0-9Oo]{1,2})(?P<s2>[-/.])(?P<y>[0-9Oo]{2,4})",
+        r"(?P<a>[0-9OoIl]{1,2})(?P<s1>[-/.])(?P<b>[0-9OoIl]{1,2})(?P<s2>[-/.])(?P<y>[0-9OoIl]{2,4})",
     )
     .expect("numeric date regex should compile")
 });
 
 static DAY_MONTH_YEAR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)\b(?:ika[- ]?)?(?P<d>[0-9Oo]{{1,2}})(?:st|nd|rd|th)?[ \t,._-]+(?:day[ \t]+of[ \t]+)?(?:of[ \t]+|de[ \t]+|ng[ \t]+)?(?P<mon>{MONTH_NAMES})\b\.?[ \t,._-]+(?P<y>[0-9Oo]{{2,4}})"
+        r"(?i)\b(?:ika[- ]?)?(?P<d>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?[ \t,._-]+(?:day[ \t]+of[ \t]+)?(?:of[ \t]+|de[ \t]+|ng[ \t]+)?(?P<mon>{MONTH_NAMES})\b\.?[ \t,._-]+(?P<y>[0-9OoIl]{{2,4}})"
     ))
     .expect("day month year regex should compile")
 });
 
 static MONTH_DAY_YEAR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)\b(?P<mon>{MONTH_NAMES})\b\.?[ \t,._-]+(?P<d>[0-9Oo]{{1,2}})(?:st|nd|rd|th)?[ \t,._-]+(?P<y>[0-9Oo]{{2,4}})"
+        r"(?i)\b(?P<mon>{MONTH_NAMES})\b\.?[ \t,._-]+(?P<d>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?[ \t,._-]+(?P<y>[0-9OoIl]{{2,4}})"
     ))
     .expect("month day year regex should compile")
 });
 
 static RANGE_MONTH_SAME_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)\b(?P<mon>{MONTH_NAMES})\b\.?[ \t]+(?P<d1>[0-9Oo]{{1,2}})(?:st|nd|rd|th)?[ \t]*(?:-|–|—|\bto\b)[ \t]*(?P<d2>[0-9Oo]{{1,2}})(?:st|nd|rd|th)?[ \t]*,?[ \t]*(?P<y>[0-9Oo]{{2,4}})\b"
+        r"(?i)\b(?P<mon>{MONTH_NAMES})\b\.?[ \t]+(?P<d1>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?[ \t]*(?:-|–|—|\bto\b)[ \t]*(?P<d2>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?[ \t]*,?[ \t]*(?P<y>[0-9OoIl]{{2,4}})\b"
     ))
     .expect("same month range regex should compile")
 });
 
 static RANGE_DAY_SAME_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)\b(?P<d1>[0-9Oo]{{1,2}})(?:st|nd|rd|th)?[ \t]*(?:-|–|—|\bto\b)[ \t]*(?P<d2>[0-9Oo]{{1,2}})(?:st|nd|rd|th)?[ \t]+(?P<mon>{MONTH_NAMES})\b\.?[ \t]*,?[ \t]*(?P<y>[0-9Oo]{{2,4}})\b"
+        r"(?i)\b(?P<d1>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?[ \t]*(?:-|–|—|\bto\b)[ \t]*(?P<d2>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?[ \t]+(?P<mon>{MONTH_NAMES})\b\.?[ \t]*,?[ \t]*(?P<y>[0-9OoIl]{{2,4}})\b"
     ))
     .expect("day first same month range regex should compile")
 });
 
 static RANGE_MONTH_MONTH_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)\b(?P<mon1>{MONTH_NAMES})\b\.?[ \t]+(?P<d1>[0-9Oo]{{1,2}})(?:st|nd|rd|th)?(?:[ \t]*,?[ \t]*(?P<y1>[0-9Oo]{{4}}))?[ \t]*(?:-|–|—|\bto\b)[ \t]*(?P<mon2>{MONTH_NAMES})\b\.?[ \t]+(?P<d2>[0-9Oo]{{1,2}})(?:st|nd|rd|th)?[ \t]*,?[ \t]*(?P<y2>[0-9Oo]{{2,4}})\b"
+        r"(?i)\b(?P<mon1>{MONTH_NAMES})\b\.?[ \t]+(?P<d1>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?(?:[ \t]*,?[ \t]*(?P<y1>[0-9OoIl]{{4}}))?[ \t]*(?:-|–|—|\bto\b)[ \t]*(?P<mon2>{MONTH_NAMES})\b\.?[ \t]+(?P<d2>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?[ \t]*,?[ \t]*(?P<y2>[0-9OoIl]{{2,4}})\b"
     ))
     .expect("two month range regex should compile")
 });
 
 static RANGE_DAY_MONTH_MONTH_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)\b(?P<d1>[0-9Oo]{{1,2}})(?:st|nd|rd|th)?[ \t]+(?P<mon1>{MONTH_NAMES})\b\.?(?:[ \t]*,?[ \t]*(?P<y1>[0-9Oo]{{4}}))?[ \t]*(?:-|–|—|\bto\b)[ \t]*(?P<d2>[0-9Oo]{{1,2}})(?:st|nd|rd|th)?[ \t]+(?P<mon2>{MONTH_NAMES})\b\.?[ \t]*,?[ \t]*(?P<y2>[0-9Oo]{{2,4}})\b"
+        r"(?i)\b(?P<d1>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?[ \t]+(?P<mon1>{MONTH_NAMES})\b\.?(?:[ \t]*,?[ \t]*(?P<y1>[0-9OoIl]{{4}}))?[ \t]*(?:-|–|—|\bto\b)[ \t]*(?P<d2>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?[ \t]+(?P<mon2>{MONTH_NAMES})\b\.?[ \t]*,?[ \t]*(?P<y2>[0-9OoIl]{{2,4}})\b"
     ))
     .expect("two month day first range regex should compile")
 });
 
 static RANGE_HAZARD_MONTH_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)\b(?:{MONTH_NAMES})\b\.?[ \t]+[0-9Oo]{{1,2}}(?:st|nd|rd|th)?[ \t]*(?:-|–|—|\bto\b)[ \t]*(?:(?:{MONTH_NAMES})\b\.?[ \t]+)?[0-9Oo]{{1,2}}(?:st|nd|rd|th)?\b"
+        r"(?i)\b(?:{MONTH_NAMES})\b\.?[ \t]+[0-9OoIl]{{1,2}}(?:st|nd|rd|th)?[ \t]*(?:-|–|—|\bto\b)[ \t]*(?:(?:{MONTH_NAMES})\b\.?[ \t]+)?[0-9OoIl]{{1,2}}(?:st|nd|rd|th)?\b"
     ))
     .expect("month range hazard regex should compile")
 });
 
 static RANGE_HAZARD_DAY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)\b[0-9Oo]{{1,2}}(?:st|nd|rd|th)?[ \t]*(?:-|–|—|\bto\b)[ \t]*[0-9Oo]{{1,2}}(?:st|nd|rd|th)?[ \t]+(?:{MONTH_NAMES})\b"
+        r"(?i)\b[0-9OoIl]{{1,2}}(?:st|nd|rd|th)?[ \t]*(?:-|–|—|\bto\b)[ \t]*[0-9OoIl]{{1,2}}(?:st|nd|rd|th)?[ \t]+(?:{MONTH_NAMES})\b"
     ))
     .expect("day range hazard regex should compile")
 });
 
 static RANGE_HAZARD_DAY_MONTH_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)\b[0-9Oo]{{1,2}}(?:st|nd|rd|th)?[ \t]+(?:{MONTH_NAMES})\b\.?[ \t]*(?:-|–|—|\bto\b)[ \t]*[0-9Oo]{{1,2}}(?:st|nd|rd|th)?[ \t]+(?:{MONTH_NAMES})\b"
+        r"(?i)\b[0-9OoIl]{{1,2}}(?:st|nd|rd|th)?[ \t]+(?:{MONTH_NAMES})\b\.?[ \t]*(?:-|–|—|\bto\b)[ \t]*[0-9OoIl]{{1,2}}(?:st|nd|rd|th)?[ \t]+(?:{MONTH_NAMES})\b"
     ))
     .expect("day month range hazard regex should compile")
 });
 
 static COMPACT_FILENAME_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?P<y>[12][0-9Oo]{3})(?P<m>[0-9Oo]{2})(?P<d>[0-9Oo]{2})")
+    Regex::new(r"(?P<y>[12][0-9OoIl]{3})(?P<m>[0-9OoIl]{2})(?P<d>[0-9OoIl]{2})")
         .expect("compact filename date regex should compile")
 });
 
 static NON_DATE_BEFORE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[^A-Za-z])(?:serial|s/n|sn|account|acct|phone|telephone|tel|mobile|contact|time|ref(?:erence)?|control|document|invoice|receipt|or|order|policy|meter|license|passport|id|tin|vat|amount|total|balance|subtotal|price|qty|quantity|item|model|batch|lot|tracking|waybill|check|cheque)\s*(?:(?:no\.?|number|#)\s*[:=-]?|[:=-])\s*$")
+    Regex::new(r"(?i)(?:^|[^A-Za-z])(?:(?:serial|s/n|sn|account|acct|phone|telephone|tel|mobile|contact|time|ref(?:erence)?|control|document|invoice|receipt|or|order|policy|meter|license|passport|id|tin|vat|amount|total|balance|subtotal|price|qty|quantity|item|model|batch|lot|tracking|waybill|check|cheque)\s*(?:(?:no\.?|number|#)\s*[:=-]?\s*|[:=-]\s*)(?:[A-Za-z]{1,4}[\s-]*)?|\b(?:tin|vat|abn|gst|ssn|nif|rfc)\s+|\b(?:invoice|receipt|order|or)\s+(?:no\.?|number|#)\s+)\s*$")
         .expect("non-date label regex should compile")
 });
 
 static BIRTH_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:date\s+of\s+birth|birth\s*date|birthdate|dob|born|kapanganakan|ipinanganak|birth)\b")
+    Regex::new(r"(?i)\b(?:date[ \t]*of[ \t]*birth|birth[ \t]*date|birthdate|dob|born|kapanganakan|ipinanganak|birth)\b")
         .expect("birth label regex should compile")
 });
 
 static EXPIRY_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:due\s+date|payment\s+due|due|pay\s+by|pay\s+before|payable\s+on|on\s+or\s+before|no\s+later\s+than|not\s+later\s+than|deadline|must\s+be\s+paid(?:\s+by|\s+on)?|(?:pay|paid|payable|settle|settled|remit|remitted|send|sent|file|filed|submit|submitted|return|returned|complete|completed|clear|cleared|discharge|discharged|renew|renewed|respond|responded|reply|replied)\b[^\r\n]{0,80}?\b(?:by|before)\b|date\s+of\s+expiry|date\s+of\s+expiration|expiry(?:\s+date)?|expiration(?:\s+date)?|expires?(?:\s+on)?|exp\.?\s*date|valid\s+until|valid\s+thru|valid\s+through|valid\s+til|good\s+until|warranty\s+ends|warranty\s+until|coverage\s+ends|covered\s+until|renewal(?:\s+date)?|renews?|end\s+date|ends\s+on|best\s+before|hanggang|mag-?eexpire|mag-?expire|pag-?expire|takdang\s+petsa|dapat\s+bayaran|bayaran(?:\s+(?:bago|hanggang|sa))?)\b")
+    Regex::new(r"(?i)\b(?:due[ \t]*date|payment[ \t]*due(?:[ \t]*date)?|due|pay[ \t]*by|pay[ \t]*before|payable[ \t]*on|on[ \t]*or[ \t]*before|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid(?:[ \t]*by|[ \t]*on)?|(?:pay|paid|payable|settle|settled|remit|remitted|send|sent|file|filed|submit|submitted|return|returned|complete|completed|clear|cleared|discharge|discharged|renew|renewed|respond|responded|reply|replied)\b[^\r\n]{0,80}?\b(?:by|before)\b|date[ \t]*of[ \t]*expiry|date[ \t]*of[ \t]*expiration|expiry(?:[ \t]*date)?|expiration(?:[ \t]*date)?|expires?(?:[ \t]*on)?|exp\.?[ \t]*date|valid[ \t]*until|valid[ \t]*thru|valid[ \t]*through|valid[ \t]*til|good[ \t]*until|warranty[ \t]*ends|warranty[ \t]*until|coverage[ \t]*ends|covered[ \t]*until|renewal(?:[ \t]*date)?|renews?|end[ \t]*date|ends[ \t]*on|best[ \t]*before|hanggang|mag-?eexpire|mag-?expire|pag-?expire|takdang[ \t]*petsa|dapat[ \t]*bayaran|bayaran(?:[ \t]*(?:bago|hanggang|sa))?)\b")
         .expect("expiry label regex should compile")
 });
 
 static PRINT_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:print\s*date|date\s+printed|printed(?:\s+on)?|generated(?:\s+on)?)\b")
+    Regex::new(r"(?i)\b(?:print[ \t]*date|date[ \t]*printed|printed(?:[ \t]*on)?|generated(?:[ \t]*on)?)\b")
         .expect("print label regex should compile")
 });
 
 static ISSUE_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:issue\s*date|date\s+of\s+issue|date\s+issued|issued(?:\s+on)?|invoice\s+date|receipt\s+date|billed\s+on|bill\s+date|statement\s+date|purchase\s+date|date\s+of\s+purchase|bought(?:\s+on)?|purchased(?:\s+on)?|transaction\s+date|date\s+of\s+transaction|sold\s+on|sale\s+date|release\s+date|date\s+of\s+release|filed\s+on|made\s+on|executed\s+on|entered\s+into(?:\s+on)?|dated(?:\s+on)?|petsa(?:\s+ng\s+(?:paglabas|transaksyon|pagbili))?)\b")
+    Regex::new(r"(?i)\b(?:issue[ \t]*date|date[ \t]*of[ \t]*issue|date[ \t]*issued|issued(?:[ \t]*on)?|invoice[ \t]*date|receipt[ \t]*date|billed[ \t]*on|bill[ \t]*date|statement[ \t]*date|purchase[ \t]*date|date[ \t]*of[ \t]*purchase|bought(?:[ \t]*on)?|purchased(?:[ \t]*on)?|transaction[ \t]*date|date[ \t]*of[ \t]*transaction|sold[ \t]*on|sale[ \t]*date|release[ \t]*date|date[ \t]*of[ \t]*release|filed[ \t]*on|made[ \t]*on|executed[ \t]*on|entered[ \t]*into(?:[ \t]*on)?|dated(?:[ \t]*on)?|petsa(?:[ \t]*ng[ \t]*(?:paglabas|transaksyon|pagbili))?|date)\b")
         .expect("issue label regex should compile")
 });
 
@@ -1258,6 +1372,7 @@ fn parse_digits(capture: Option<regex::Match<'_>>) -> Option<u32> {
     for ch in raw.chars() {
         match ch {
             'O' | 'o' => cleaned.push('0'),
+            'I' | 'l' => cleaned.push('1'),
             '0'..='9' => cleaned.push(ch),
             _ => return None,
         }
@@ -1271,6 +1386,7 @@ fn parse_fixed_year(capture: Option<regex::Match<'_>>) -> Option<i32> {
     for ch in raw.chars() {
         match ch {
             'O' | 'o' => cleaned.push('0'),
+            'I' | 'l' => cleaned.push('1'),
             '0'..='9' => cleaned.push(ch),
             _ => return None,
         }
@@ -1299,6 +1415,7 @@ fn parse_full_year(capture: Option<regex::Match<'_>>) -> Option<i32> {
     for ch in raw.chars() {
         match ch {
             'O' | 'o' => cleaned.push('0'),
+            'I' | 'l' => cleaned.push('1'),
             '0'..='9' => cleaned.push(ch),
             _ => return None,
         }
@@ -1569,7 +1686,7 @@ fn classify_date_candidates(
 // ---------------------------------------------------------------------------
 
 static DURATION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?P<n>one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[0-9]{1,3})(?:\s*\(\s*[0-9]{1,2}\s*\))?\s*(?:na\s+)?(?:[- ]\s*)?(?P<unit>months?|buwan|years?|taon|weeks?|linggo|days?|araw)\b")
+    Regex::new(r"(?i)(?P<n>one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|isang|isa|dalawang|dalawa|tatlong|tatlo|apat|lima|anim|pito|walo|siyam|sampu|[0-9]{1,3})(?:\s*\(\s*[0-9]{1,2}\s*\))?\s*(?:na\s+)?(?:[- ]\s*)?(?P<unit>months?|buwan|years?|taon|weeks?|linggo|days?|araw)\b")
         .expect("duration regex should compile")
 });
 
@@ -1598,6 +1715,16 @@ fn duration_number(raw: &str) -> Option<u32> {
         "ten" => Some(10),
         "eleven" => Some(11),
         "twelve" => Some(12),
+        "isa" | "isang" => Some(1),
+        "dalawa" | "dalawang" => Some(2),
+        "tatlo" | "tatlong" => Some(3),
+        "apat" => Some(4),
+        "lima" => Some(5),
+        "anim" => Some(6),
+        "pito" => Some(7),
+        "walo" => Some(8),
+        "siyam" => Some(9),
+        "sampu" => Some(10),
         other => other.parse().ok(),
     }
 }
@@ -1675,12 +1802,12 @@ static ITEM_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static AGENCY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:department[ \t]+of[ \t]+foreign[ \t]+affairs|land[ \t]+transportation[ \t]+office|philippine[ \t]+statistics[ \t]+authority|professional[ \t]+regulation[ \t]+commission|social[ \t]+security[ \t]+system|pag-?ibig|philhealth|bureau[ \t]+of[ \t]+internal[ \t]+revenue|commission[ \t]+on[ \t]+elections|city[ \t]+government[ \t]+of[ \t]+[A-Za-z][A-Za-z ]{1,30}|municipality[ \t]+of[ \t]+[A-Za-z][A-Za-z ]{1,30})\b")
+    Regex::new(r"(?i)\b(?:department[ \t]+of[ \t]+foreign[ \t]+affairs|land[ \t]+transportation[ \t]+office|philippine[ \t]+statistics[ \t]+authority|professional[ \t]+regulation[ \t]+commission|social[ \t]+security[ \t]+system|pag-?ibig(?:[ \t]+fund)?|philhealth|bureau[ \t]+of[ \t]+internal[ \t]+revenue|commission[ \t]+on[ \t]+elections|city[ \t]+government[ \t]+of[ \t]+[A-Za-z][A-Za-z ]{1,30}|municipality[ \t]+of[ \t]+[A-Za-z][A-Za-z ]{1,30})\b")
         .expect("agency regex should compile")
 });
 
 static GENERIC_DOC_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:(?:official\s+|opisyal\s+na\s+|sales\s+|commercial\s+|billing\s+|cash\s+)?(?:receipt|resibo|invoice|bill)|(?:electricity|electric|power|water|internet|phone|utility|billing)?\s*bill|statement\s+of\s+account|billing\s+statement|credit\s+card\s+statement|warranty(?:\s+(?:card|certificate))?|certificate\s+of\s+warranty|limited\s+warranty|passport|pasaporte|driver['’]?s?\s+licen[cs]e|unified\s+multi-?purpose\s+id|umid|national\s+id|government\s+id|resident\s+pass|philippine\s+identification(?:\s+card)?|philippine\s+id|prescription|reseta|laboratory\s+(?:result|report)|lab\s+(?:result|report)|medical\s+(?:certificate|abstract)|certificate\s+of\s+live\s+birth|certificate\s+of\s+birth|live\s+birth(?:\s+certificate)?|birth\s+certificate|marriage\s+certificate|certificate\s+of\s+marriage|diploma|land\s+title|certificate\s+of\s+title|transfer\s+certificate\s+of\s+title|certificate\s+of\s+registration|registration\s+certificate|(?:admission|acceptance|enrollment|school|scholarship)?\s*letter(?:\s+of\s+.*)?|lease\s+agreement|rental\s+agreement|contract(?:\s+of\s+lease)?|page\s+\d+|republic\s+of\s+the\s+philippines|republika\s+ng\s+pilipinas|republica\s+de\s+filipinas|original|duplicate|customer\s+copy|acknowledg(?:e)?ment\s+receipt|summary|details?|document|documents|paper|scan|file|attachment|untitled|form|(?:final|past\s+due|overdue|rent|payment|urgent|important|reminder|renewal|expiry|disconnection)?\s*(?:notice|reminder|demand)|payslip|pay\s*slip|timesheet|time\s*sheet|boarding\s+pass|(?:gym|membership|loyalty|discount)\s+card)$")
+    Regex::new(r"(?i)^(?:(?:official\s+|opisyal\s+na\s+|sales\s+|commercial\s+|billing\s+|cash\s+)?(?:receipt|resibo|invoice|bill)|(?:electricity|electric|power|water|internet|phone|utility|billing)?\s*bill|statement\s+of\s+account|billing\s+statement|credit\s+card\s+statement|warranty(?:\s+(?:card|certificate))?|certificate\s+of\s+warranty|limited\s+warranty|passport|pasaporte|driver['’]?s?\s+licen[cs]e|unified\s+multi-?purpose\s+id|umid|national\s+id|government\s+id|resident\s+pass|philippine\s+identification(?:\s+card)?|philippine\s+id|prescription|reseta|laboratory\s+(?:result|report)|lab\s+(?:result|report)|medical\s+(?:certificate|abstract)|certificate\s+of\s+live\s+birth|certificate\s+of\s+birth|live\s+birth(?:\s+certificate)?|birth\s+certificate|marriage\s+certificate|certificate\s+of\s+marriage|diploma|land\s+title|certificate\s+of\s+title|transfer\s+certificate\s+of\s+title|certificate\s+of\s+registration|registration\s+certificate|(?:admission|acceptance|enrollment|school|scholarship)?\s*letter(?:\s+of\s+.*)?|lease\s+agreement|rental\s+agreement|contract(?:\s+of\s+lease)?|page\s+\d+|republic\s+of\s+the\s+philippines|republika\s+ng\s+pilipinas|republica\s+de\s+filipinas|original|duplicate|customer\s+copy|acknowledg(?:e)?ment\s+receipt|summary|details?|document|documents|paper|scan|file|attachment|untitled|form|(?:final|past\s+due|overdue|rent|payment|urgent|important|reminder|renewal|expiry|disconnection)?\s*(?:notice|reminder|demand)|payslip|pay\s*slip|timesheet|time\s*sheet|boarding\s+pass|(?:gym|membership|loyalty|discount)\s+card|(?:order|purchase)[ \t]*confirmation|purchase[ \t]*order|(?:tax|repair|service|charge|delivery)[ \t]*invoice|(?:sales|delivery)[ \t]*receipt|warranty[ \t]*(?:card|certificate)|certificate[ \t]*of[ \t]*warranty|limited[ \t]*warranty|extended[ \t]*warranty|discharge[ \t]*summary|pathology[ \t]*report|laboratory[ \t]*(?:result|report)|lab[ \t]*(?:result|report)|medical[ \t]*(?:report|certificate|abstract)|barangay[ \t]*clearance|business[ \t]*permit|mayor['’]?s?[ \t]*permit|transcript[ \t]*of[ \t]*records|demand[ \t]*letter|(?:rental|lease)[ \t]*agreement|contract[ \t]*of[ \t]*lease|insurance[ \t]*policy|policy[ \t]*schedule|government[ \t]*notice|notice[ \t]*(?:of[ \t]*assessment)?|tax[ \t]*assessment|statement[ \t]*of[ \t]*account|billing[ \t]*statement|credit[ \t]*card[ \t]*statement|bank[ \t]*statement|account[ \t]*statement)$")
         .expect("generic title regex should compile")
 });
 
@@ -1702,6 +1829,11 @@ static FIELD_START_RE: LazyLock<Regex> = LazyLock::new(|| {
 static STORE_HEADING_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:store|shop|mart|hardware|appliances?|pharmacy|clinic|hospital|laboratory|diagnostic|academy|school|university|college|properties|realty|cooperative|electric|water|fiber|internet|telecom|bank|company|corporation|corp\.?|inc\.?|ltd\.?|llc|enterprises?|trading|supplies|supply|services?|restaurant|cafe|bakery|grocer(?:y|ies)|market|tindahan|botika|ospital|residences?|housing|lettings?|holdings?|group|office|department|authority|commission|bureau|supermarkets?|hypermarkets?|minimarts?)\b")
         .expect("store heading regex should compile")
+});
+
+static ADDRESS_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*\d+[A-Za-z]?(?:[/-]\d+)?\s+.*\b(?:street|st\.?|road|rd\.?|avenue|ave\.?|lane|drive|dr\.?|boulevard|blvd\.?|highway|hwy\.?)\b.*(?:,|\b(?:city|province|purok|barangay|brgy|blk|block|lot|unit|floor)\b)")
+        .expect("address line regex should compile")
 });
 
 static SENTENCE_START_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -1894,22 +2026,57 @@ fn transform_alpha_run(run: &str, is_first: bool, is_last: bool) -> String {
     }
 }
 
+fn transform_alpha_run_ctx(
+    run: &str,
+    is_first: bool,
+    is_last: bool,
+    after_apostrophe: bool,
+    before_period: bool,
+) -> String {
+    if after_apostrophe && run.chars().count() == 1 {
+        return run.to_lowercase();
+    }
+    if before_period
+        && run.chars().count() <= 3
+        && !KNOWN_ACRONYMS
+            .iter()
+            .any(|acronym| acronym.eq_ignore_ascii_case(run))
+    {
+        return capitalize_word(&run.to_lowercase());
+    }
+    transform_alpha_run(run, is_first, is_last)
+}
+
 fn title_case_token(token: &str, is_first: bool, is_last: bool) -> String {
     let mut out = String::with_capacity(token.len());
     let mut run = String::new();
+    let mut after_apostrophe = false;
     for ch in token.chars() {
         if ch.is_alphabetic() {
             run.push(ch);
         } else {
             if !run.is_empty() {
-                out.push_str(&transform_alpha_run(&run, is_first, is_last));
+                out.push_str(&transform_alpha_run_ctx(
+                    &run,
+                    is_first,
+                    is_last,
+                    after_apostrophe,
+                    ch == '.',
+                ));
                 run.clear();
             }
             out.push(ch);
+            after_apostrophe = matches!(ch, '\'' | '’');
         }
     }
     if !run.is_empty() {
-        out.push_str(&transform_alpha_run(&run, is_first, is_last));
+        out.push_str(&transform_alpha_run_ctx(
+            &run,
+            is_first,
+            is_last,
+            after_apostrophe,
+            false,
+        ));
     }
     out
 }
@@ -1935,6 +2102,27 @@ fn title_case_heading(input: &str) -> String {
         .join(" ")
 }
 
+fn period_breaks_sentence(text: &str) -> bool {
+    const ABBREVIATIONS: &[&str] = &[
+        "st", "dr", "mr", "mrs", "ms", "no", "blk", "brgy", "ave", "rd", "inc", "corp", "co",
+        "ltd", "sr", "jr", "dept", "govt", "rep", "gen", "vs", "approx", "est",
+    ];
+    for (index, _) in text.match_indices(". ") {
+        let word: String = text[..index]
+            .chars()
+            .rev()
+            .take_while(|ch| ch.is_alphabetic())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if !ABBREVIATIONS.contains(&word.to_ascii_lowercase().as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
 fn looks_like_sentence(line: &str) -> bool {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -1951,7 +2139,7 @@ fn looks_like_sentence(line: &str) -> bool {
     if trimmed.ends_with('!')
         || trimmed.ends_with('?')
         || trimmed.ends_with(';')
-        || trimmed.contains(". ")
+        || period_breaks_sentence(trimmed)
         || trimmed.contains("; ")
     {
         return true;
@@ -2182,6 +2370,7 @@ fn id_heading_store(text: &str) -> Option<String> {
         if trimmed.chars().count() > MAX_LINE_CHARS
             || looks_like_sentence(trimmed)
             || line_is_mostly_date(trimmed)
+            || ADDRESS_LINE_RE.is_match(trimmed)
             || GENERIC_FIELD_LINE_RE.is_match(trimmed)
             || FIELD_START_RE.is_match(trimmed)
         {
@@ -2225,7 +2414,10 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
         if trimmed.starts_with("Dear ") || trimmed.starts_with("To:") {
             continue;
         }
-        if looks_like_sentence(trimmed) || line_is_mostly_date(trimmed) {
+        if looks_like_sentence(trimmed)
+            || line_is_mostly_date(trimmed)
+            || ADDRESS_LINE_RE.is_match(trimmed)
+        {
             continue;
         }
         if GENERIC_FIELD_LINE_RE.is_match(trimmed) || FIELD_START_RE.is_match(trimmed) {
@@ -2610,8 +2802,10 @@ fn cap_text(text: &str, max_bytes: usize) -> &str {
 pub fn suggest(input: SuggestInput<'_>) -> Suggestion {
     let filename_raw = cap_text(input.filename, MAX_FILENAME_BYTES);
     let text_raw = cap_text(input.text, MAX_TEXT_BYTES);
+    let text_fixed = fix_ocr_confusables(text_raw);
+    let text_clean = text_fixed.as_ref();
 
-    let (shelf, doc_kind, shelf_doubtful) = match_shelf_rules(text_raw, filename_raw);
+    let (shelf, doc_kind, shelf_doubtful) = match_shelf_rules(text_clean, filename_raw);
 
     let mut candidates: Vec<DateCandidate> = Vec::new();
     let mut unclear_range = false;
@@ -2623,7 +2817,7 @@ pub fn suggest(input: SuggestInput<'_>) -> Suggestion {
         &mut candidates,
     );
     collect_candidates(
-        text_raw,
+        text_clean,
         DateSource::Text,
         input.date_order,
         &mut unclear_range,
@@ -2717,7 +2911,7 @@ pub fn suggest(input: SuggestInput<'_>) -> Suggestion {
             DateOrigin::Candidate(DateCategory::Issue | DateCategory::Plain) | DateOrigin::Exif
         );
         if anchor_allowed {
-            find_duration_offset(text_raw, doc_kind).and_then(|(unit, amount)| {
+            find_duration_offset(text_clean, doc_kind).and_then(|(unit, amount)| {
                 let end = add_duration(date, unit, amount)?;
                 Some(ReminderCandidate {
                     date: end,
@@ -2731,8 +2925,8 @@ pub fn suggest(input: SuggestInput<'_>) -> Suggestion {
         }
     };
 
-    let store_result = extract_store(text_raw, doc_kind);
-    let item_result = extract_item(text_raw, doc_kind);
+    let store_result = extract_store(text_clean, doc_kind);
+    let item_result = extract_item(text_clean, doc_kind);
     let store = store_result.value;
     let item = item_result.value;
     let filename = build_filename(

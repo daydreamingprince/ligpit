@@ -1,0 +1,14 @@
+HARBOR POINT AUTOCARE
+77 Dockside Way, Seattle WA
+Tel 206-555-0144
+REPAIR INVOICE
+Invoice No 5521
+Date 05/21/2026
+Paid in full
+Oil change            68.00
+Brake inspection      45.00
+Shop supplies          6.00
+Subtotal             119.00
+Tax                    9.52
+TOTAL                128.52
+VISA                 128.52

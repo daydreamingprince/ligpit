@@ -1,0 +1,14 @@
+ORCHARD ROAD ELECTRONICS
+#05-21 Orchard Central, Singapore
+GST Reg No 123456789
+TAX INVOICE
+Date: 14 Jun 2026
+Invoice No: OR-2026-0142
+ITEM QTY PRICE
+USB Cable 1 12.00
+Power Bank 1 49.00
+Subtotal 61.00
+GST 5.49
+Total 66.49
+NETS 66.49
+Thank you

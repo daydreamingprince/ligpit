@@ -1,0 +1,9 @@
+KAROO SOLAR POWER
+15 Long Street, Cape Town
+ELECTRICITY BILL
+Date: 9 June 2026
+Due date: 30 June 2026
+Account No: 2026-06-09-2
+Consumption: 120 kWh
+Amount Due: ZAR 640.00
+VAT 2025-12-01

@@ -1,0 +1,7 @@
+CITY GOVERNMENT OF SAN ISIDRO
+SENIOR CITIZEN ID
+Date Issued: 30 September 2026
+Valid Until: 30 September 2031
+ID No: SC-000000
+Name: Sample, Alex
+Date of Birth: 1960-01-01

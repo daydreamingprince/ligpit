@@ -2585,3 +2585,140 @@ fn item5_warranties_written_in_words_produce_reminders() {
         Some(d(2027, 1, 10))
     );
 }
+
+#[test]
+fn ocr_digit_and_letter_swaps_in_heads_and_dates_are_understood() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "S0LAR HARDWARE\nOFFICIAL RECEIPT\nDate: l4 March 2O26\nTotal: 100.00\n",
+    ));
+    assert_eq!(got.date, d(2026, 3, 14));
+    assert_eq!(got.store.as_deref(), Some("Solar Hardware"));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+
+    let prescription = checked_suggest(input(
+        "scan.pdf",
+        "MASAYA MEDICAL CLINIC\nPRESCRlPTION\nDate: May 20, 2026\nRx: Paracetamol\n",
+    ));
+    assert_eq!(prescription.shelf, Some(ShelfKind::Medical));
+    assert_eq!(prescription.date, d(2026, 5, 20));
+}
+
+#[test]
+fn missing_spaces_in_titles_and_labels_still_work() {
+    let receipt = checked_suggest(input(
+        "scan.pdf",
+        "BAYANIHAN HARDWARE\nOPISYALNARESIBO\nPetsa: 5 Pebrero 2026\nTotal: 145.00\nBayad: 200.00\nSalamatpo\n",
+    ));
+    assert_eq!(receipt.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(receipt.date, d(2026, 2, 5));
+
+    let bill = checked_suggest(input(
+        "scan.pdf",
+        "LUNGSOD WATERWORKS\nWATERBILL\nDate: 21 October 2026\nDUEDATE: 06 November 2026\nAmount Due: PHP 480.00\n",
+    ));
+    assert_eq!(bill.shelf, Some(ShelfKind::Bills));
+    assert_eq!(bill.date, d(2026, 10, 21));
+    assert_eq!(
+        bill.reminder.map(|reminder| reminder.date),
+        Some(d(2026, 11, 6))
+    );
+}
+
+#[test]
+fn document_titles_and_addresses_do_not_become_the_store() {
+    let order = checked_suggest(input(
+        "scan.pdf",
+        "ORDER CONFIRMATION\nSUNRISE COFFEE ROASTERS\n1234 Maple Ave, Portland, OR\nJul 03, 2026\nSubtotal 42.50\nTax 3.40\nTOTAL DUE 45.90\nVISA 45.90\n",
+    ));
+    assert_eq!(order.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(order.store.as_deref(), Some("Sunrise Coffee Roasters"));
+
+    let hospital = checked_suggest(input(
+        "scan.pdf",
+        "ST. ALDATE'S HOSPITAL\n10 Market Street, Oxford\nDISCHARGE SUMMARY\nDate: 09 January 2026\nPatient: Alex Sample\n",
+    ));
+    assert_eq!(hospital.shelf, Some(ShelfKind::Medical));
+    assert_eq!(hospital.store.as_deref(), Some("St. Aldate's Hospital"));
+}
+
+#[test]
+fn bare_date_labels_and_footer_codes_do_not_steal_the_date() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "THORNBURY STATIONERS\nVAT No. GB 2026-04-12\nTAX INVOICE\nReceipt No 00931\nDate 14/01/2026\nSubtotal 18.50\nTOTAL 22.20\nCARD 22.20\n",
+    ));
+    assert_eq!(got.date, d(2026, 1, 14));
+    assert!(!got.date_needs_check);
+
+    let only_footer = checked_suggest(input(
+        "scan.pdf",
+        "ACME HARDWARE\nOFFICIAL RECEIPT\nVAT No. GB 2026-04-12\nTotal: 22.20\n",
+    ));
+    assert_eq!(only_footer.date, today());
+    assert!(only_footer.doubtful_fields.iter().any(|f| f == "date"));
+}
+
+#[test]
+fn filipino_duration_words_create_reminders() {
+    let isang = checked_suggest(input(
+        "scan.pdf",
+        "LOLO PEDRO FURNITURE\nWARRANTY CARD\nDate of Purchase: 30 Abril 2026\nSaklaw: isang taon\n",
+    ));
+    assert_eq!(isang.date, d(2026, 4, 30));
+    assert_eq!(
+        isang.reminder.map(|reminder| reminder.date),
+        Some(d(2027, 4, 30))
+    );
+
+    let dalawa = checked_suggest(input(
+        "scan.pdf",
+        "SOLID STEEL HARDWARE\nGARANTIYA\nPetsa ng Pagbili: 15 Marso 2026\nSaklaw: dalawang taon\n",
+    ));
+    assert_eq!(dalawa.date, d(2026, 3, 15));
+    assert_eq!(
+        dalawa.reminder.map(|reminder| reminder.date),
+        Some(d(2028, 3, 15))
+    );
+}
+
+#[test]
+fn utility_topic_words_on_a_receipt_do_not_beat_the_receipt_title() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "RAMOS ELECTRICAL SERVICES\nTIN 000-2026-08-08\nOPISYAL NA RESIBO\nNo. 00341\nPetsa: 8 Agosto 2026\nSerbisyo sa kuryente 850.00\nTotal 1,170.00\nBayad sa cash 1,200.00\nSalamat po\n",
+    ));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.date, d(2026, 8, 8));
+}
+
+#[test]
+fn agency_names_keep_their_full_heading_and_ocr_confusables_are_cleaned() {
+    let pagibig = checked_suggest(input(
+        "id.pdf",
+        "PAG-IBIG FUND\nPAG-IBIG ID\nDate Issued: 09 April 2026\nValid Until: 09 April 2031\n",
+    ));
+    assert_eq!(pagibig.shelf, Some(ShelfKind::Ids));
+    assert!(pagibig
+        .store
+        .as_deref()
+        .expect("store")
+        .eq_ignore_ascii_case("Pag-IBIG Fund"));
+
+    let prc = checked_suggest(input(
+        "scan.pdf",
+        "PR0FESSIONAL REGULATION C0MMISSION\nPRC ID\nDate Issued: 10 October 2026\nValid Until: 10 October 2036\n",
+    ));
+    assert_eq!(prc.shelf, Some(ShelfKind::Ids));
+    assert!(prc
+        .store
+        .as_deref()
+        .expect("store")
+        .eq_ignore_ascii_case("Professional Regulation Commission"));
+
+    let print = checked_suggest(input(
+        "scan.pdf",
+        "BAYANIHAN PRlNT SHOP\nOFFICIAL RECEIPT\nDate: 2026-09-09\nTotal: 100.00\n",
+    ));
+    assert_eq!(print.store.as_deref(), Some("Bayanihan Print Shop"));
+}

@@ -1,0 +1,8 @@
+DEPARTMENT OF FOREIGN AFFAIRS
+PASSPORT
+Surname: Sample
+Given Name: Alex
+Date of Birth: 1988-04-02
+Date of Issue: l2 January 2026
+Date of Expiry: 11 January 2036
+Passport No: P0000001B

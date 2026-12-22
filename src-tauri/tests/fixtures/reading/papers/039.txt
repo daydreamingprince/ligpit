@@ -1,0 +1,9 @@
+SOUTHERN GRID ENERGY
+Level 2, 90 King Street, Melbourne
+ELECTRICITY BILL
+Date: 22 September 2026
+Due date: 14 October 2026
+Account No: 2026-09-22-001
+Consumption: 340 kWh
+Amount Due: AUD 210.40
+ABN 12 345 678 901

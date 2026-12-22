@@ -1,0 +1,121 @@
+id	split	country	lang	date_order	filename	expected_date	expected_store	expected_drawer	expected_reminder	expected_ask
+001	working	PH	en	Mdy	IMG_4821.jpg	2026-03-14	Marisol Hardware	Receipts	-	false
+002	working	PH	fil	Mdy	scan_002.pdf	2026-02-05	Tindahan ni Aling Nena	Receipts	-	false
+003	working	PH	en	Mdy	IMG_0033.jpg	2026-04-22	Casa Buena Grocery	Receipts	-	false
+004	working	US	en	Mdy	scan_004.pdf	2026-07-03	Sunrise Coffee Roasters	Receipts	-	false
+005	working	UK	en	Dmy	IMG_0505.jpg	2026-01-14	Thornbury Stationers	Receipts	-	false
+006	heldback	CA	en	Mdy	receipt_006.png	2026-09-18	Maple Ridge Pharmacy	Medical	-	true
+007	working	AU	en	Dmy	IMG_0077.jpg	2026-11-30	Bayside Hardware Supplies	Receipts	-	false
+008	working	SG	en	Dmy	scan_008.pdf	2026-06-14	Orchard Road Electronics	Receipts	-	false
+009	working	PH	fil	Mdy	IMG_0909.jpg	2026-08-08	Ramos Electrical Services	Receipts	-	false
+010	heldback	US	en	Mdy	IMG_1010.jpg	2026-05-21	Harbor Point Autocare	Receipts	-	false
+011	working	PH	en	Mdy	scan_011.pdf	2026-10-03	Luntiang Hardin Garden Center	Receipts	-	true
+012	heldback	PH	mixed	Mdy	IMG_1212.jpg	2026-12-01	Aling Rosa Carinderia	Receipts	-	false
+013	heldback	UK	en	Dmy	scan_013.pdf	2026-03-25	Cobble Lane Bakery	Receipts	-	false
+014	heldback	IN	en	Dmy	IMG_1414.jpg	2026-02-17	Sagar Stationery Mart	Receipts	-	false
+015	working	PH	en	Mdy	scan_015.pdf	2026-06-30	Kapitbahay Mini Mart	Receipts	-	false
+016	heldback	US	en	Mdy	IMG_1616.jpg	2026-03-08	Riverside Bike Works	Receipts	-	true
+017	working	PH	en	Mdy	scan_017.pdf	2026-09-09	Bayanihan Print Shop	Receipts	-	false
+018	working	PH	fil	Mdy	IMG_1818.jpg	2026-04-12	Mariveles Water Refilling Station	Receipts	-	false
+019	working	PH	en	Mdy	IMG_1919.jpg	2026-01-20	HomeCare Appliances	Warranties	2027-01-20	false
+020	heldback	PH	fil	Mdy	scan_020.pdf	2026-03-15	Solid Steel Hardware	Warranties	2028-03-15	false
+021	heldback	US	en	Mdy	scan_021.pdf	2026-07-04	Northgate Appliance Depot	Warranties	2027-07-04	false
+022	heldback	UK	en	Dmy	IMG_2222.jpg	2026-02-11	Kettle & Co Electric	Warranties	2028-02-11	false
+023	heldback	PH	en	Mdy	scan_023.pdf	2026-05-06	Juan's Motor Works	Warranties	2027-05-06	false
+024	working	AU	en	Dmy	scan_024.pdf	2026-10-12	Southern Cross Solar	Warranties	2036-10-12	false
+025	heldback	US	en	Mdy	IMG_2525.jpg	2026-08-19	Bright Line Electronics	Warranties	2027-02-19	false
+026	working	PH	fil	Mdy	scan_026.pdf	2026-04-30	Lolo Pedro Furniture	Warranties	2027-04-30	false
+027	working	IN	en	Dmy	IMG_2727.jpg	2026-01-05	Deccan Computer Centre	Warranties	2027-01-05	false
+028	heldback	PH	en	Mdy	scan_028.pdf	2026-09-14	Agila Aircon Services	Warranties	2026-12-14	false
+029	working	US	en	Mdy	scan_029.pdf	2026-06-01	Granite Peak Outfitters	Warranties	2028-06-01	false
+030	heldback	DE	en	Dmy	IMG_3030.jpg	2026-03-03	Rheinland Werkzeuge GmbH	Warranties	2029-03-03	false
+031	working	PH	mixed	Mdy	scan_031.pdf	2026-11-11	Sampaguita Home Store	Warranties	2027-11-11	false
+032	working	CA	en	Mdy	IMG_3232.jpg	2026-02-28	Northern Lights Furnishings	Warranties	2027-02-28	false
+033	working	PH	en	Mdy	scan_033.pdf	2026-08-02	Cebu Marine Supply	Warranties	2028-08-02	false
+034	working	NG	en	Dmy	IMG_3434.jpg	2026-05-27	Lagos Power Tools	Warranties	2026-11-27	false
+035	heldback	PH	en	Mdy	scan_035.pdf	2026-04-05	Bayanihan Electric Cooperative	Bills	2026-04-25	false
+036	working	PH	fil	Mdy	scan_036.pdf	2026-03-10	Tagumpay Water District	Bills	2026-03-25	false
+037	working	US	en	Mdy	scan_037.pdf	2026-06-12	Cascade Fiber Internet	Bills	2026-07-02	false
+038	working	UK	en	Dmy	scan_038.pdf	2026-01-15	Thames Water Utility	Bills	2026-02-05	false
+039	working	AU	en	Dmy	IMG_3939.jpg	2026-09-22	Southern Grid Energy	Bills	2026-10-14	false
+040	working	PH	en	Mdy	scan_040.pdf	2026-07-18	Isla Mobile Telecom	Bills	2026-08-08	false
+041	heldback	CA	en	Mdy	scan_041.pdf	2026-02-03	Northshore Bank	Bills	2026-02-24	false
+042	working	IN	en	Dmy	IMG_4242.jpg	2026-08-25	Sagar Broadband Services	Bills	2026-09-10	false
+043	working	PH	fil	Mdy	scan_043.pdf	2026-05-28	Liwanag Electric Cooperative	Bills	2026-06-15	false
+044	heldback	US	en	Mdy	IMG_4444.jpg	2026-03-17	Pinecrest Gas Utility	Bills	2026-04-07	false
+045	working	PH	en	Mdy	scan_045.pdf	2026-10-21	Lungsod Waterworks	Bills	2026-11-06	false
+046	working	UK	en	Dmy	scan_046.pdf	2026-01-31	Harbour Mobile Telecom	Bills	2026-02-21	false
+047	working	MX	en	Dmy	IMG_4747.jpg	2026-04-14	Sol y Mar Electricidad	Bills	2026-05-05	false
+048	working	SG	en	Dmy	scan_048.pdf	2026-11-02	Marina Bay Fibre	Bills	2026-11-17	false
+049	working	PH	en	Mdy	IMG_4949.jpg	2026-03-01	Casa Luz Credit	Bills	2026-03-20	true
+050	heldback	ZA	en	Dmy	scan_050.pdf	2026-06-09	Karoo Solar Power	Bills	2026-06-30	false
+051	working	PH	en	Mdy	scan_051.pdf	2026-09-05	Sierra Line Cooperative	Bills	2026-09-22	false
+052	working	PH	en	Mdy	scan_052.pdf	2026-02-10	Department of Foreign Affairs	IDs	2036-02-09	false
+053	working	PH	fil	Mdy	IMG_5353.jpg	2025-08-12	Land Transportation Office	IDs	2030-08-12	false
+054	working	PH	en	Mdy	scan_054.pdf	2026-01-15	Philippine Statistics Authority	IDs	2036-01-15	false
+055	heldback	US	en	Mdy	scan_055.pdf	2026-03-22	United States of America	IDs	2036-03-21	false
+056	working	PH	en	Mdy	IMG_5656.jpg	2026-06-01	Professional Regulation Commission	IDs	2031-06-01	false
+057	working	PH	en	Mdy	scan_057.pdf	2025-11-20	Social Security System	IDs	2030-11-20	false
+058	working	PH	en	Mdy	scan_058.pdf	2026-04-09	Pag-IBIG Fund	IDs	2031-04-09	false
+059	working	PH	en	Mdy	IMG_5959.jpg	2026-07-01	PhilHealth	IDs	2031-07-01	false
+060	working	PH	en	Mdy	scan_060.pdf	2026-02-14	Bureau of Internal Revenue	IDs	2031-02-14	false
+061	heldback	IN	en	Dmy	scan_061.pdf	2026-05-06	Republic of India	IDs	2036-05-06	false
+062	heldback	PH	en	Mdy	IMG_6262.jpg	2026-09-30	City Government of San Isidro	IDs	2031-09-30	false
+063	working	US	en	Mdy	scan_063.pdf	2026-11-12	Department of Motor Vehicles	IDs	2031-11-12	false
+064	heldback	PH	en	Mdy	IMG_6464.jpg	2026-08-08	Philippine Postal Corporation	IDs	2031-08-08	false
+065	working	PH	en	Mdy	scan_065.pdf	2026-01-12	Department of Foreign Affairs	IDs	2036-01-11	false
+066	working	PH	en	Mdy	scan_066.pdf	2026-10-10	Professional Regulation Commission	IDs	2036-10-10	false
+067	heldback	AU	en	Dmy	IMG_6767.jpg	2026-07-19	New South Wales Government	IDs	2031-07-19	false
+068	working	PH	en	Mdy	scan_068.pdf	2026-03-04	Masaya Medical Clinic	Medical	-	false
+069	working	PH	fil	Mdy	scan_069.pdf	2026-02-18	Ospital ng Lungsod	Medical	-	false
+070	heldback	US	en	Mdy	IMG_7070.jpg	2026-05-11	Cedar Ridge Laboratory	Medical	-	false
+071	working	UK	en	Dmy	scan_071.pdf	2026-01-09	St. Aldate's Hospital	Medical	-	false
+072	working	PH	mixed	Mdy	IMG_7272.jpg	2026-04-26	Maayos Diagnostics	Medical	-	false
+073	working	CA	en	Mdy	scan_073.pdf	2026-08-15	Maple Grove Dental Clinic	Medical	2026-09-15	false
+074	working	PH	en	Mdy	IMG_7474.jpg	2026-06-07	Lungsod Medical Center	Medical	-	false
+075	working	IN	en	Dmy	scan_075.pdf	2026-09-19	Sagar Heart Hospital	Medical	-	false
+076	working	PH	fil	Mdy	scan_076.pdf	2026-07-02	Botika ng Barangay Masaya	Medical	-	false
+077	working	US	en	Mdy	IMG_7777.jpg	2026-02-23	Riverbend Imaging Center	Medical	-	false
+078	heldback	PH	en	Mdy	scan_078.pdf	2026-12-01	Santa Maria University Hospital	Medical	2026-12-15	false
+079	heldback	AU	en	Dmy	scan_079.pdf	2026-04-03	Bayside Pathology	Medical	-	false
+080	working	PH	en	Mdy	IMG_8080.jpg	2026-05-20	Masaya Medical Clinic	Medical	-	false
+081	heldback	PH	en	Mdy	scan_081.pdf	2026-02-02	Ospital ng Lungsod	Medical	-	false
+082	working	US	en	Mdy	scan_082.pdf	2026-10-27	Cedar Ridge Laboratory	Medical	-	false
+083	heldback	PH	fil	Mdy	IMG_8383.jpg	2026-08-21	Doktor Reyes Clinic	Medical	-	false
+084	heldback	IE	en	Dmy	scan_084.pdf	2026-03-30	Liffey Valley Physiotherapy	Medical	-	false
+085	heldback	PH	en	Mdy	scan_085.pdf	2026-01-12	Barangay San Roque	Important	-	false
+086	working	PH	en	Mdy	IMG_8686.jpg	2026-02-03	City Treasurer's Office	Important	2026-12-31	false
+087	working	PH	en	Mdy	scan_087.pdf	2026-03-01	Villa Aurora Apartments	Important	2027-02-28	false
+088	working	US	en	Mdy	IMG_8888.jpg	2026-08-10	Riverside School District	Important	-	false
+089	working	PH	en	Mdy	scan_089.pdf	2026-04-15	Saint Jude Academy	Important	2026-05-15	false
+090	heldback	PH	en	Mdy	IMG_9090.jpg	2026-06-18	Office of the City Registrar	Important	-	false
+091	working	IN	en	Dmy	scan_091.pdf	2026-05-02	Municipal Corporation of Sagar	Important	2027-03-31	false
+092	working	UK	en	Dmy	IMG_9292.jpg	2026-07-14	Holloway & Partners Solicitors	Important	-	false
+093	working	PH	mixed	Mdy	scan_093.pdf	2026-09-01	Barangay Masaya	Important	-	false
+094	working	US	en	Mdy	scan_094.pdf	2026-11-05	Pinecrest Insurance Group	Important	2027-11-05	false
+095	working	PH	en	Mdy	IMG_9595.jpg	2026-03-11	Registry of Deeds	Important	-	false
+096	working	AU	en	Dmy	scan_096.pdf	2026-02-19	Kingsford University	Important	-	false
+097	working	PH	mixed	Mdy	scan_097.pdf	2026-05-09	Ginoo Ramon Villanueva	Important	2026-06-09	false
+098	working	CA	en	Mdy	IMG_9898.jpg	2026-06-23	Maple Leaf Realty	Important	-	false
+099	heldback	PH	en	Mdy	scan_099.pdf	2026-08-04	City Government of San Isidro	Important	-	false
+100	heldback	US	en	Mdy	scan_100.pdf	2026-10-01	Harborview Estates	Important	2027-09-30	false
+101	working	NZ	en	Dmy	scan_101.pdf	2026-03-27	Auckland City Council	Important	2026-04-24	false
+102	heldback	PH	en	Mdy	scan_102.pdf	2026-12-22	-	-	-	true
+103	working	PH	fil	Mdy	IMG_103.jpg	2026-12-22	-	-	-	true
+104	working	PH	en	Mdy	scan_104.pdf	2026-12-22	-	-	-	true
+105	working	US	en	Mdy	IMG_105.jpg	2026-12-22	-	-	-	true
+106	working	US	en	Mdy	scan_106.pdf	2026-12-22	-	-	-	true
+107	heldback	UK	en	Dmy	IMG_107.jpg	2026-12-22	-	-	-	true
+108	heldback	CA	en	Mdy	scan_108.pdf	2026-12-22	-	-	-	true
+109	working	AU	en	Dmy	IMG_109.jpg	2026-12-22	-	-	-	true
+110	heldback	IN	en	Dmy	scan_110.pdf	2026-12-22	-	-	-	true
+111	working	SG	en	Dmy	IMG_111.jpg	2026-12-22	-	-	-	true
+112	working	DE	en	Dmy	scan_112.pdf	2026-12-22	-	-	-	true
+113	working	FR	en	Dmy	IMG_113.jpg	2026-12-22	-	-	-	true
+114	heldback	PH	en	Mdy	scan_114.pdf	2026-12-22	-	-	-	true
+115	working	US	en	Mdy	IMG_115.jpg	2026-12-22	-	-	-	true
+116	heldback	UK	en	Dmy	scan_116.pdf	2026-12-22	-	-	-	true
+117	heldback	PH	en	Mdy	IMG_117.jpg	2026-12-22	-	-	-	true
+118	heldback	JP	en	Dmy	scan_118.pdf	2026-12-22	-	-	-	true
+119	working	ZA	en	Dmy	IMG_119.jpg	2026-12-22	-	-	-	true
+120	working	UK	en	Dmy	scan_120.pdf	2026-12-22	-	-	-	true

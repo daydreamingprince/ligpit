@@ -1,0 +1,6 @@
+Fare log
+Monday 12
+Tuesday 15
+Wednesday 12
+Thursday 15
+Total 39

@@ -1,0 +1,14 @@
+ORDER CONFIRMATION
+SUNRISE COFFEE ROASTERS
+1234 Maple Ave, Portland, OR
+Tel 503-555-0199
+Jul 03, 2026
+QTY  ITEM              PRICE
+1    Ethiopian Beans    18.50
+2    Ceramic Mug        24.00
+Subtotal               42.50
+Tax                     3.40
+TOTAL DUE              45.90
+VISA                   45.90
+Thank you!
+TIN 2025-07-03-000
