@@ -33,6 +33,14 @@ describe('search', () => {
     ]);
   });
 
+  it('joins marked words that only a space separates', () => {
+    expect(snippetParts('<mark>Water</mark> <mark>Water</mark>, <mark>bill</mark>')).toEqual([
+      { text: 'Water Water', marked: true },
+      { text: ', ', marked: false },
+      { text: 'bill', marked: true },
+    ]);
+  });
+
   it('finds as you type, opens with Enter, and Escape goes back step by step', async () => {
     const core = await open();
     await press('k', { metaKey: true });
