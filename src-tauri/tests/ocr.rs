@@ -1,0 +1,2612 @@
+//! Synthetic tests for image decoding and OS text reading.
+
+#[cfg(target_os = "macos")]
+use chrono::NaiveDate;
+use image::DynamicImage;
+use ligpit_lib::db::Db;
+use ligpit_lib::decode::{self, DecodeError};
+use ligpit_lib::metadata;
+#[cfg(debug_assertions)]
+use ligpit_lib::ocr::queue::testing as queue_testing;
+use ligpit_lib::ocr::queue::{OcrFileState, OcrQueue};
+use ligpit_lib::ocr::{self, OcrEngine, OcrError, OcrLine, OcrOutcome, OcrOutput};
+#[cfg(target_os = "macos")]
+use ligpit_lib::paths::ShelfKind;
+#[cfg(target_os = "macos")]
+use ligpit_lib::rules::{suggest, DateOrder, SuggestInput};
+use ligpit_lib::search;
+use ligpit_lib::vault;
+use lopdf::{dictionary, Document, Object, Stream};
+use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
+use std::fs;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join(name)
+}
+
+fn temp_dir(prefix: &str) -> TempDir {
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir()
+        .expect("temp dir should be created")
+}
+
+fn write_file(path: &Path, bytes: &[u8]) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("parent directory should be created");
+    }
+    fs::write(path, bytes).expect("file should be written");
+}
+
+fn synthetic_engine<'a>(
+    engine_id: &'static str,
+    text: &'static str,
+    calls: &'a AtomicUsize,
+) -> TextEngine<'a> {
+    TextEngine {
+        engine_id,
+        text,
+        calls,
+    }
+}
+
+struct TextEngine<'a> {
+    engine_id: &'static str,
+    text: &'static str,
+    calls: &'a AtomicUsize,
+}
+
+impl OcrEngine for TextEngine<'_> {
+    fn ocr_image(&self, _image: &DynamicImage) -> ocr::Result<OcrOutput> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(OcrOutput {
+            text: self.text.to_string(),
+            lines: vec![OcrLine {
+                text: self.text.to_string(),
+                bbox: None,
+                confidence: Some(0.9),
+            }],
+            engine: self.engine_id.to_string(),
+            duration_ms: 1,
+        })
+    }
+}
+
+struct UnavailableEngine;
+
+impl OcrEngine for UnavailableEngine {
+    fn ocr_image(&self, _image: &DynamicImage) -> ocr::Result<OcrOutput> {
+        Err(OcrError::Unavailable)
+    }
+}
+
+struct RecordingEngine {
+    engine_id: &'static str,
+    text: &'static str,
+    calls: AtomicUsize,
+    dimensions: Mutex<Vec<(u32, u32)>>,
+}
+
+impl OcrEngine for RecordingEngine {
+    fn ocr_image(&self, image: &DynamicImage) -> ocr::Result<OcrOutput> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.dimensions
+            .lock()
+            .expect("dimension lock")
+            .push((image.width(), image.height()));
+        Ok(OcrOutput {
+            text: self.text.to_string(),
+            lines: vec![OcrLine {
+                text: self.text.to_string(),
+                bbox: None,
+                confidence: None,
+            }],
+            engine: self.engine_id.to_string(),
+            duration_ms: 1,
+        })
+    }
+}
+
+fn save_pdf(doc: &mut Document) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).expect("PDF should save");
+    bytes
+}
+
+fn set_parent(doc: &mut Document, page_id: lopdf::ObjectId, pages_id: lopdf::ObjectId) {
+    doc.get_object_mut(page_id)
+        .expect("page object")
+        .as_dict_mut()
+        .expect("page dict")
+        .set("Parent", pages_id);
+}
+
+fn text_only_pdf(text: &str) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)");
+    let content = format!("BT /F1 18 Tf 72 720 Td ({escaped}) Tj ET");
+    let content_id = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "MediaBox" => vec![
+            Object::Integer(0),
+            Object::Integer(0),
+            Object::Integer(612),
+            Object::Integer(792),
+        ],
+        "Resources" => dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+        },
+        "Contents" => content_id,
+    });
+    let pages_id = doc.add_object(dictionary! {
+        "Type" => "Pages",
+        "Kids" => vec![Object::Reference(page_id)],
+        "Count" => 1,
+    });
+    set_parent(&mut doc, page_id, pages_id);
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    save_pdf(&mut doc)
+}
+
+fn mixed_pdf_with_big_second_page() -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let content_id = doc.add_object(Stream::new(
+        dictionary! {},
+        b"BT /F1 18 Tf 72 720 Td (Alpha text page 9901) Tj ET".to_vec(),
+    ));
+    let text_page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "MediaBox" => vec![
+            Object::Integer(0),
+            Object::Integer(0),
+            Object::Integer(612),
+            Object::Integer(792),
+        ],
+        "Resources" => dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+        },
+        "Contents" => content_id,
+    });
+
+    let width = 8u32;
+    let height = 8u32;
+    let mut pixels = Vec::with_capacity((width * height * 3) as usize);
+    for index in 0..(width * height) {
+        if index % 2 == 0 {
+            pixels.extend_from_slice(&[240, 240, 240]);
+        } else {
+            pixels.extend_from_slice(&[20, 20, 20]);
+        }
+    }
+    let image_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => width as i64,
+            "Height" => height as i64,
+            "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+        },
+        pixels,
+    ));
+    let image_content_id = doc.add_object(Stream::new(
+        dictionary! {},
+        b"q 72 0 0 72 0 0 cm /Im0 Do Q".to_vec(),
+    ));
+    let scanned_page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "MediaBox" => vec![
+            Object::Integer(0),
+            Object::Integer(0),
+            Object::Integer(100_000),
+            Object::Integer(100_000),
+        ],
+        "Resources" => dictionary! {
+            "XObject" => dictionary! { "Im0" => image_id },
+        },
+        "Contents" => image_content_id,
+    });
+
+    let pages_id = doc.add_object(dictionary! {
+        "Type" => "Pages",
+        "Kids" => vec![
+            Object::Reference(text_page_id),
+            Object::Reference(scanned_page_id),
+        ],
+        "Count" => 2,
+    });
+    set_parent(&mut doc, text_page_id, pages_id);
+    set_parent(&mut doc, scanned_page_id, pages_id);
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    save_pdf(&mut doc)
+}
+
+fn scanned_72pt_pdf() -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let width = 4u32;
+    let height = 4u32;
+    let pixels = vec![200u8; (width * height * 3) as usize];
+    let image_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => width as i64,
+            "Height" => height as i64,
+            "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+        },
+        pixels,
+    ));
+    let content_id = doc.add_object(Stream::new(
+        dictionary! {},
+        b"q 72 0 0 72 0 0 cm /Im0 Do Q".to_vec(),
+    ));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "MediaBox" => vec![
+            Object::Integer(0),
+            Object::Integer(0),
+            Object::Integer(72),
+            Object::Integer(72),
+        ],
+        "Resources" => dictionary! {
+            "XObject" => dictionary! { "Im0" => image_id },
+        },
+        "Contents" => content_id,
+    });
+    let pages_id = doc.add_object(dictionary! {
+        "Type" => "Pages",
+        "Kids" => vec![Object::Reference(page_id)],
+        "Count" => 1,
+    });
+    set_parent(&mut doc, page_id, pages_id);
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    save_pdf(&mut doc)
+}
+
+#[test]
+fn jpeg_exif_orientation_is_applied_exactly_once() {
+    let image = decode::decode_image(&fixture("oriented.jpg")).expect("oriented JPEG decodes");
+    assert_eq!((image.width(), image.height()), (40, 80));
+    let rgba = image.to_rgba8();
+    let top_left = rgba.get_pixel(10, 10).0;
+    assert!(
+        top_left[2] > 150 && top_left[0] < 100,
+        "bottom-left blue quadrant should rotate to the top-left: {top_left:?}"
+    );
+    let top_right = rgba.get_pixel(30, 10).0;
+    assert!(
+        top_right[0] > 150 && top_right[1] < 100,
+        "top-left red quadrant should rotate to the top-right: {top_right:?}"
+    );
+    let bottom_left = rgba.get_pixel(10, 70).0;
+    assert!(
+        bottom_left[0] > 150 && bottom_left[1] > 150 && bottom_left[2] < 100,
+        "bottom-right yellow quadrant should rotate to the bottom-left: {bottom_left:?}"
+    );
+    let bottom_right = rgba.get_pixel(30, 70).0;
+    assert!(
+        bottom_right[1] > 150 && bottom_right[0] < 100 && bottom_right[2] < 100,
+        "top-right green quadrant should rotate to the bottom-right: {bottom_right:?}"
+    );
+}
+
+#[test]
+fn heic_fixture_decodes_or_reports_plain_unavailable_on_windows() {
+    let receipt = decode::decode_image(&fixture("receipt.heic"));
+    match receipt {
+        Ok(image) => assert_eq!((image.width(), image.height()), (360, 280)),
+        Err(DecodeError::HeicUnavailable) => {
+            #[cfg(not(windows))]
+            panic!("HEIC should decode on this platform, got HeicUnavailable");
+        }
+        Err(other) => panic!("HEIC decode failed unexpectedly: {other}"),
+    }
+
+    match decode::decode_image(&fixture("oriented.heic")) {
+        Ok(image) => {
+            assert_eq!((image.width(), image.height()), (40, 80));
+            let rgba = image.to_rgba8();
+            let top_left = rgba.get_pixel(10, 10).0;
+            assert!(
+                top_left[2] > 150 && top_left[0] < 100,
+                "HEIC orientation should rotate blue to the top-left: {top_left:?}"
+            );
+            let top_right = rgba.get_pixel(30, 10).0;
+            assert!(
+                top_right[0] > 150 && top_right[1] < 100,
+                "HEIC orientation should rotate red to the top-right: {top_right:?}"
+            );
+            let bottom_left = rgba.get_pixel(10, 70).0;
+            assert!(
+                bottom_left[0] > 150 && bottom_left[1] > 150 && bottom_left[2] < 100,
+                "HEIC orientation should rotate yellow to the bottom-left: {bottom_left:?}"
+            );
+            let bottom_right = rgba.get_pixel(30, 70).0;
+            assert!(
+                bottom_right[1] > 150 && bottom_right[0] < 100 && bottom_right[2] < 100,
+                "HEIC orientation should rotate green to the bottom-right: {bottom_right:?}"
+            );
+        }
+        Err(DecodeError::HeicUnavailable) => {
+            #[cfg(not(windows))]
+            panic!("oriented HEIC should decode on macOS");
+        }
+        Err(other) => panic!("oriented HEIC decode failed unexpectedly: {other}"),
+    }
+}
+
+#[test]
+fn format_is_detected_from_content_not_extension() {
+    let temp = temp_dir("ligpit-decode-sniff");
+    let jpeg_bytes = fs::read(fixture("oriented.jpg")).expect("jpeg fixture");
+    let jpeg_named_png = temp.path().join("photo.png");
+    write_file(&jpeg_named_png, &jpeg_bytes);
+    let image = decode::decode_image(&jpeg_named_png).expect("JPEG named .png decodes");
+    assert_eq!((image.width(), image.height()), (40, 80));
+
+    let png_bytes = fs::read(fixture("receipt.png")).expect("png fixture");
+    let png_named_dat = temp.path().join("scan.bin");
+    write_file(&png_named_dat, &png_bytes);
+    let image = decode::decode_image(&png_named_dat).expect("PNG named .bin decodes");
+    assert_eq!((image.width(), image.height()), (900, 700));
+}
+
+fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc = 0xffff_ffffu32;
+    for byte in kind.iter().chain(data.iter()) {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    out.extend_from_slice(&(!crc).to_be_bytes());
+    out
+}
+
+fn png_header(width: u32, height: u32) -> Vec<u8> {
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    out.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
+    out.extend_from_slice(&png_chunk(b"IDAT", &[]));
+    out.extend_from_slice(&png_chunk(b"IEND", &[]));
+    out
+}
+
+#[test]
+fn untrusted_images_return_normal_errors() {
+    let temp = temp_dir("ligpit-decode-errors");
+
+    let truncated = temp.path().join("truncated.png");
+    let mut bytes = fs::read(fixture("receipt.png")).expect("png fixture");
+    bytes.truncate(bytes.len() / 2);
+    write_file(&truncated, &bytes);
+    assert!(
+        decode::decode_image(&truncated).is_err(),
+        "truncated PNG must return an error"
+    );
+
+    let garbage = temp.path().join("misnamed.jpg");
+    write_file(&garbage, b"this is plain text, not an image");
+    assert!(matches!(
+        decode::decode_image(&garbage),
+        Err(DecodeError::UnsupportedFormat)
+    ));
+
+    let empty = temp.path().join("empty.png");
+    write_file(&empty, b"");
+    assert!(decode::decode_image(&empty).is_err());
+
+    let zero = temp.path().join("zero.png");
+    write_file(&zero, &png_header(0, 0));
+    assert!(decode::decode_image(&zero).is_err());
+
+    let huge = temp.path().join("huge.png");
+    write_file(&huge, &png_header(100_000, 100_000));
+    let huge_error = decode::decode_image(&huge).expect_err("huge PNG must be rejected");
+    assert!(
+        matches!(huge_error, DecodeError::TooManyPixels),
+        "unexpected huge error: {huge_error:?}"
+    );
+
+    let huge_edge = temp.path().join("huge-edge.png");
+    write_file(&huge_edge, &png_header(25_000, 10));
+    let edge_error = decode::decode_image(&huge_edge).expect_err("huge edge PNG must be rejected");
+    assert!(
+        matches!(edge_error, DecodeError::TooManyPixels),
+        "unexpected huge-edge error: {edge_error:?}"
+    );
+}
+
+#[test]
+fn locked_pdf_needs_password_without_calling_any_engine() {
+    let calls = AtomicUsize::new(0);
+    let engine = synthetic_engine("mock", "Should not be read 1234", &calls);
+    let outcome = ocr::ocr_file_with_engine(&fixture("locked.pdf"), &engine).expect("locked PDF");
+    assert_eq!(outcome, OcrOutcome::NeedsPassword);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        ocr::ocr_file(&fixture("locked.pdf")).expect("default engine locked PDF"),
+        OcrOutcome::NeedsPassword
+    );
+}
+
+#[test]
+fn pdf_text_layer_is_used_without_ocr_and_pages_are_combined() {
+    let temp = temp_dir("ligpit-ocr-text-pdf");
+    let path = temp.path().join("synthetic.bin");
+    write_file(&path, &text_only_pdf("Invoice 4242 thanks"));
+    let calls = AtomicUsize::new(0);
+    let engine = synthetic_engine("mock", "should not run", &calls);
+    let outcome = ocr::ocr_file_with_engine(&path, &engine).expect("text PDF");
+    let OcrOutcome::Done(output) = outcome else {
+        panic!("expected done");
+    };
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(output.engine, "pdf_text");
+    assert!(output.text.contains("Invoice 4242 thanks"));
+    assert!(!output.lines.is_empty());
+}
+
+#[test]
+fn mixed_pdf_reads_only_the_scanned_page_at_250_dpi() {
+    let temp = temp_dir("ligpit-ocr-mixed-pdf");
+    let path = temp.path().join("mixed.pdf");
+    write_file(&path, &mixed_pdf_with_big_second_page());
+    let engine = RecordingEngine {
+        engine_id: "mock",
+        text: "Scanned page 7788",
+        calls: AtomicUsize::new(0),
+        dimensions: Mutex::new(Vec::new()),
+    };
+    let outcome = ocr::ocr_file_with_engine(&path, &engine).expect("mixed PDF");
+    let OcrOutcome::Done(output) = outcome else {
+        panic!("expected done");
+    };
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(output.engine, "pdf_text+mock");
+    assert!(output.text.contains("Alpha text page 9901"));
+    assert!(output.text.contains("Scanned page 7788"));
+    let dimensions = engine.dimensions.lock().expect("dimensions");
+    assert_eq!(dimensions.len(), 1);
+    let (width, height) = dimensions[0];
+    assert!(width <= ligpit_lib::pdf::MAX_RENDER_EDGE_PX);
+    assert!(height <= ligpit_lib::pdf::MAX_RENDER_EDGE_PX);
+    assert!(u64::from(width) * u64::from(height) <= ligpit_lib::pdf::MAX_RENDER_PIXELS);
+    assert!(width > 1000 && height > 1000, "requested 250 DPI was used");
+}
+
+#[test]
+fn scanned_pdf_renders_at_250_dpi() {
+    let temp = temp_dir("ligpit-ocr-250dpi");
+    let path = temp.path().join("scanned.pdf");
+    write_file(&path, &scanned_72pt_pdf());
+    let engine = RecordingEngine {
+        engine_id: "mock",
+        text: "Scanned receipt 6060",
+        calls: AtomicUsize::new(0),
+        dimensions: Mutex::new(Vec::new()),
+    };
+    let outcome = ocr::ocr_file_with_engine(&path, &engine).expect("scanned PDF");
+    assert!(matches!(outcome, OcrOutcome::Done(_)));
+    let dims = engine.dimensions.lock().expect("dimensions");
+    assert_eq!(dims.as_slice(), &[(250, 250)]);
+}
+
+#[test]
+fn short_result_is_no_text_and_corrupt_files_are_normal_errors() {
+    let temp = temp_dir("ligpit-ocr-errors");
+    let short = temp.path().join("short.png");
+    fs::copy(fixture("receipt.png"), &short).expect("copy fixture");
+    let calls = AtomicUsize::new(0);
+    let engine = synthetic_engine("mock", "hi 12", &calls);
+    assert_eq!(
+        ocr::ocr_file_with_engine(&short, &engine).expect("short OCR"),
+        OcrOutcome::NoText
+    );
+
+    let corrupt_pdf = temp.path().join("corrupt.pdf");
+    write_file(&corrupt_pdf, b"%PDF-1.7 not really a pdf");
+    assert!(ocr::ocr_file_with_engine(&corrupt_pdf, &engine).is_err());
+
+    let corrupt_image = temp.path().join("corrupt.jpg");
+    let mut bytes = fs::read(fixture("receipt.png")).expect("png fixture");
+    bytes.truncate(bytes.len() / 3);
+    write_file(&corrupt_image, &bytes);
+    assert!(ocr::ocr_file_with_engine(&corrupt_image, &engine).is_err());
+}
+
+#[test]
+fn mock_engines_cover_vision_windows_and_unavailable_branches() {
+    let temp = temp_dir("ligpit-ocr-mock-branches");
+    let image = temp.path().join("receipt.png");
+    fs::copy(fixture("receipt.png"), &image).expect("copy fixture");
+
+    for (id, text) in [
+        ("vision", "Vision branch 1234"),
+        ("windows", "Windows branch 5678"),
+    ] {
+        let calls = AtomicUsize::new(0);
+        let engine = synthetic_engine(id, text, &calls);
+        let outcome = ocr::ocr_file_with_engine(&image, &engine).expect("mock engine");
+        let OcrOutcome::Done(output) = outcome else {
+            panic!("expected done for {id}");
+        };
+        assert_eq!(output.engine, id);
+        assert!(output.text.contains(text));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    let outcome = ocr::ocr_file_with_engine(&image, &UnavailableEngine);
+    assert!(matches!(outcome, Err(OcrError::Unavailable)));
+    assert_eq!(
+        OcrError::Unavailable.to_string(),
+        "text reading is not available"
+    );
+}
+
+struct Gate {
+    released: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Gate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            released: Mutex::new(false),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn wait(&self) {
+        let mut released = self.released.lock().expect("gate lock");
+        while !*released {
+            released = self.changed.wait(released).expect("gate wait");
+        }
+    }
+
+    fn release(&self) {
+        let mut released = self.released.lock().expect("gate lock");
+        *released = true;
+        self.changed.notify_all();
+    }
+}
+
+#[derive(Default)]
+struct EngineOptions {
+    gate: Option<Arc<Gate>>,
+    texts: Vec<String>,
+    panic_first: bool,
+    fail_first: bool,
+    unavailable: bool,
+}
+
+struct CountingEngine {
+    id: &'static str,
+    default_text: String,
+    texts: Mutex<VecDeque<String>>,
+    calls: AtomicUsize,
+    active: AtomicUsize,
+    max_active: AtomicUsize,
+    delay: Duration,
+    gate: Option<Arc<Gate>>,
+    panic_first: AtomicBool,
+    fail_first: AtomicBool,
+    unavailable: bool,
+}
+
+fn mock_engine(
+    id: &'static str,
+    default_text: &str,
+    delay_ms: u64,
+    options: EngineOptions,
+) -> Arc<CountingEngine> {
+    Arc::new(CountingEngine {
+        id,
+        default_text: default_text.to_string(),
+        texts: Mutex::new(options.texts.into_iter().collect()),
+        calls: AtomicUsize::new(0),
+        active: AtomicUsize::new(0),
+        max_active: AtomicUsize::new(0),
+        delay: Duration::from_millis(delay_ms),
+        gate: options.gate,
+        panic_first: AtomicBool::new(options.panic_first),
+        fail_first: AtomicBool::new(options.fail_first),
+        unavailable: options.unavailable,
+    })
+}
+
+impl OcrEngine for CountingEngine {
+    fn ocr_image(&self, _image: &DynamicImage) -> ocr::Result<OcrOutput> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_active.fetch_max(active, Ordering::SeqCst);
+        if let Some(gate) = &self.gate {
+            gate.wait();
+        }
+        if !self.delay.is_zero() {
+            std::thread::sleep(self.delay);
+        }
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        if self.panic_first.swap(false, Ordering::SeqCst) {
+            panic!("synthetic OCR engine panic");
+        }
+        if self.fail_first.swap(false, Ordering::SeqCst) || self.unavailable {
+            if self.unavailable {
+                return Err(OcrError::Unavailable);
+            }
+            return Err(OcrError::Engine);
+        }
+        let text = self
+            .texts
+            .lock()
+            .expect("texts lock")
+            .pop_front()
+            .unwrap_or_else(|| self.default_text.clone());
+        Ok(OcrOutput {
+            text: text.clone(),
+            lines: vec![OcrLine {
+                text,
+                bbox: None,
+                confidence: Some(0.9),
+            }],
+            engine: self.id.to_string(),
+            duration_ms: 1,
+        })
+    }
+}
+
+struct QueueFixture {
+    _temp: TempDir,
+    vault: PathBuf,
+    db: Arc<Db>,
+}
+
+fn queue_fixture(prefix: &str) -> QueueFixture {
+    let temp = temp_dir(prefix);
+    let vault = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    vault::create_vault(&vault).expect("vault");
+    let db = Arc::new(Db::open(&app_data).expect("db"));
+    QueueFixture {
+        _temp: temp,
+        vault,
+        db,
+    }
+}
+
+fn synthetic_png(seed: u8) -> Vec<u8> {
+    let image = image::RgbImage::from_fn(24, 24, |x, y| {
+        image::Rgb([seed, (x * 7) as u8, (y * 5) as u8])
+    });
+    let mut cursor = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(image)
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .expect("synthetic PNG encodes");
+    cursor.into_inner()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn inbox_path(fixture: &QueueFixture, name: &str) -> PathBuf {
+    fixture.vault.join("Inbox").join(name)
+}
+
+fn write_inbox(fixture: &QueueFixture, name: &str, bytes: &[u8]) -> PathBuf {
+    let path = inbox_path(fixture, name);
+    write_file(&path, bytes);
+    path
+}
+
+fn rebuild(fixture: &QueueFixture) {
+    vault::rebuild_index(&fixture.vault, &fixture.db).expect("rebuild");
+}
+
+fn row(fixture: &QueueFixture, rel: &str) -> ligpit_lib::db::FileRow {
+    fixture
+        .db
+        .files()
+        .expect("files")
+        .into_iter()
+        .find(|row| row.vault_rel_path == rel)
+        .unwrap_or_else(|| panic!("missing row {rel}"))
+}
+
+fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    condition()
+}
+
+fn trait_engine(engine: &Arc<CountingEngine>) -> Arc<dyn OcrEngine + Send + Sync> {
+    engine.clone()
+}
+
+#[test]
+fn enqueue_fifty_images_returns_quickly_and_uses_at_most_two_workers() {
+    let fixture = queue_fixture("ligpit-queue-50");
+    let engine = mock_engine(
+        "mock",
+        "Synthetic receipt 1234",
+        20,
+        EngineOptions::default(),
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    let receiver = queue.subscribe();
+
+    let mut paths = Vec::new();
+    for index in 0..50u8 {
+        let name = format!("item-{index:02}.png");
+        paths.push(write_inbox(&fixture, &name, &synthetic_png(index)));
+    }
+    rebuild(&fixture);
+
+    let started = Instant::now();
+    queue.enqueue(paths);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(200),
+        "enqueue must return immediately, took {elapsed:?}"
+    );
+
+    assert!(
+        queue.wait_until_idle(Duration::from_secs(20)),
+        "queue should finish 50 small jobs"
+    );
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 50);
+    assert!(
+        engine.max_active.load(Ordering::SeqCst) <= 2,
+        "max concurrent workers must be at most 2"
+    );
+    assert!(engine.max_active.load(Ordering::SeqCst) >= 2);
+    let snapshot = queue.progress();
+    assert_eq!(snapshot.total, 50);
+    assert_eq!(snapshot.completed, 50);
+    assert_eq!(snapshot.failed, 0);
+    assert_eq!(snapshot.running, 0);
+    let rows = fixture.db.files().expect("files");
+    assert_eq!(rows.len(), 50);
+    assert!(rows.iter().all(|row| row.ocr_state == "done"));
+
+    let events: Vec<_> = receiver.try_iter().collect();
+    let running: Vec<_> = events
+        .iter()
+        .filter(|event| event.state == OcrFileState::Running)
+        .collect();
+    let done: Vec<_> = events
+        .iter()
+        .filter(|event| event.state == OcrFileState::Done)
+        .collect();
+    assert_eq!(running.len(), 50);
+    assert_eq!(done.len(), 50);
+    assert!(events.iter().all(|event| event.overall_total == 50));
+    assert_eq!(done.last().map(|event| event.overall_done), Some(50));
+}
+
+#[test]
+fn done_writes_readable_ocr_text_and_updates_row_and_search_together() {
+    let fixture = queue_fixture("ligpit-queue-done");
+    let bytes = synthetic_png(7);
+    let path = write_inbox(&fixture, "receipt.png", &bytes);
+    let hash = sha256_hex(&bytes);
+    let rel = "Inbox/receipt.png";
+    let engine = mock_engine(
+        "mock",
+        "Unique receipt token 5555",
+        0,
+        EngineOptions::default(),
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    let receiver = queue.subscribe();
+    rebuild(&fixture);
+    queue.enqueue(vec![path.clone()]);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+
+    assert_eq!(fs::read(&path).expect("original"), bytes);
+    let row = row(&fixture, rel);
+    assert_eq!(row.ocr_state, "done");
+    assert_eq!(row.ocr_engine.as_deref(), Some("mock"));
+    let record = metadata::read_ocr_record(&fixture.vault, &hash)
+        .expect("read record")
+        .expect("record exists");
+    assert_eq!(record.state, "done");
+    assert_eq!(record.engine.as_deref(), Some("mock"));
+    assert!(record.text.contains("Unique receipt token 5555"));
+    assert!(metadata::ocr_path(&fixture.vault, &hash).is_file());
+    let hits = search::search(&fixture.db, "Unique").expect("search");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].file_id, row.id);
+    assert_eq!(hits[0].sha256, hash);
+    let states: Vec<_> = receiver.try_iter().map(|event| event.state).collect();
+    assert!(states.contains(&OcrFileState::Queued));
+    assert!(states.contains(&OcrFileState::Running));
+    assert_eq!(states.last(), Some(&OcrFileState::Done));
+}
+
+#[test]
+fn restart_resumes_queued_and_requeues_crashed_running_rows() {
+    let fixture = queue_fixture("ligpit-queue-restart");
+    let first = synthetic_png(11);
+    let second = synthetic_png(12);
+    write_inbox(&fixture, "first.png", &first);
+    write_inbox(&fixture, "second.png", &second);
+    rebuild(&fixture);
+    let first_rel = "Inbox/first.png";
+    let first_hash = sha256_hex(&first);
+    assert!(fixture
+        .db
+        .mark_ocr_running(&first_hash, first_rel)
+        .expect("mark running"));
+    assert_eq!(row(&fixture, first_rel).ocr_state, "running");
+
+    let engine = mock_engine("mock", "Resumed token 2026", 0, EngineOptions::default());
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
+    let rows = fixture.db.files().expect("files");
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.ocr_state == "done"));
+    assert!(rows.iter().all(|row| row.ocr_state != "running"));
+    assert_eq!(
+        search::search(&fixture.db, "Resumed")
+            .expect("search")
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn rebuild_during_read_still_lands_on_the_right_new_row() {
+    let fixture = queue_fixture("ligpit-queue-rebuild-race");
+    let bytes = synthetic_png(21);
+    let path = write_inbox(&fixture, "race.png", &bytes);
+    let rel = "Inbox/race.png";
+    let gate = Gate::new();
+    let engine = mock_engine(
+        "mock",
+        "Fresh reading 8080",
+        0,
+        EngineOptions {
+            gate: Some(Arc::clone(&gate)),
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    rebuild(&fixture);
+    let old_id = row(&fixture, rel).id;
+    queue.enqueue(vec![path.clone()]);
+    assert!(wait_until(Duration::from_secs(5), || {
+        engine.calls.load(Ordering::SeqCst) >= 1
+    }));
+    // Add a row that sorts before race.png so the rebuild assigns race.png a
+    // different row id, as a real index rebuild may.
+    write_inbox(&fixture, "aaa-filler.png", &synthetic_png(22));
+    rebuild(&fixture);
+    let new_id = row(&fixture, rel).id;
+    assert_ne!(old_id, new_id, "the rebuild changes the row id");
+    gate.release();
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+
+    let final_row = row(&fixture, rel);
+    assert_eq!(final_row.id, new_id);
+    assert_eq!(final_row.ocr_state, "done");
+    let hits = search::search(&fixture.db, "Fresh").expect("search");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].file_id, new_id);
+    assert_eq!(hits[0].sha256, sha256_hex(&bytes));
+    assert_eq!(fs::read(&path).expect("original"), bytes);
+}
+
+#[test]
+fn file_edited_while_being_read_stays_queued_and_saves_the_old_hash_reading() {
+    let fixture = queue_fixture("ligpit-queue-edit-race");
+    let old_bytes = synthetic_png(31);
+    let new_bytes = synthetic_png(32);
+    let path = write_inbox(&fixture, "changed.png", &old_bytes);
+    let old_hash = sha256_hex(&old_bytes);
+    let new_hash = sha256_hex(&new_bytes);
+    let rel = "Inbox/changed.png";
+    let gate = Gate::new();
+    let engine = mock_engine(
+        "mock",
+        "OLDREADING 1111",
+        0,
+        EngineOptions {
+            gate: Some(Arc::clone(&gate)),
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    rebuild(&fixture);
+    queue.enqueue(vec![path.clone()]);
+    assert!(wait_until(Duration::from_secs(5), || {
+        engine.calls.load(Ordering::SeqCst) >= 1
+    }));
+    write_file(&path, &new_bytes);
+    rebuild(&fixture);
+    gate.release();
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    let final_row = row(&fixture, rel);
+    assert_eq!(final_row.sha256, new_hash);
+    assert_eq!(final_row.ocr_state, "queued");
+    assert!(
+        search::search(&fixture.db, "OLDREADING")
+            .expect("search")
+            .is_empty(),
+        "the edited file must not receive the old reading"
+    );
+    let old_record = metadata::read_ocr_record(&fixture.vault, &old_hash)
+        .expect("read")
+        .expect("old hash record");
+    assert_eq!(old_record.state, "done");
+    assert!(old_record.text.contains("OLDREADING"));
+    assert!(
+        metadata::read_ocr_record(&fixture.vault, &new_hash)
+            .expect("read")
+            .is_none(),
+        "new content has no reading yet"
+    );
+    assert!(fixture
+        .db
+        .files()
+        .expect("files")
+        .iter()
+        .all(|row| row.ocr_state != "running"));
+}
+
+#[test]
+fn identical_files_share_one_reading() {
+    let fixture = queue_fixture("ligpit-queue-identical");
+    let bytes = synthetic_png(41);
+    let first = write_inbox(&fixture, "copy-a.png", &bytes);
+    let second = write_inbox(&fixture, "copy-b.png", &bytes);
+    let hash = sha256_hex(&bytes);
+    rebuild(&fixture);
+    let engine = mock_engine("mock", "SHAREDTOKEN 1212", 30, EngineOptions::default());
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    queue.enqueue(vec![first, second]);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    let rows = fixture.db.files().expect("files");
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.sha256 == hash));
+    assert!(rows.iter().all(|row| row.ocr_state == "done"));
+    assert_eq!(
+        search::search(&fixture.db, "SHAREDTOKEN")
+            .expect("search")
+            .len(),
+        2
+    );
+    let ocr_entries = fs::read_dir(metadata::ocr_dir(&fixture.vault))
+        .expect("ocr dir")
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".txt"))
+        .count();
+    assert_eq!(ocr_entries, 1);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn cloud_placeholder_stays_queued_and_reports_waiting_without_looping() {
+    let fixture = queue_fixture("ligpit-queue-cloud");
+    let bytes = synthetic_png(51);
+    let path = write_inbox(&fixture, "cloud.png", &bytes);
+    let rel = "Inbox/cloud.png";
+    rebuild(&fixture);
+    queue_testing::mark_cloud_placeholder_for(&path);
+    let engine = mock_engine("mock", "Should not run 1234", 0, EngineOptions::default());
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    queue.enqueue(vec![path.clone()]);
+    assert!(queue.wait_until_idle(Duration::from_secs(2)));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(row(&fixture, rel).ocr_state, "queued");
+    let snapshot = queue.progress();
+    assert_eq!(snapshot.waiting, 1);
+    assert_eq!(snapshot.failed, 0);
+    assert_eq!(snapshot.files[0].state, OcrFileState::Waiting);
+    assert!(snapshot.files[0]
+        .detail
+        .as_deref()
+        .is_some_and(|detail| detail.contains("waiting")));
+    assert!(queue.wait_until_idle(Duration::from_millis(100)));
+
+    queue_testing::clear_cloud_placeholder_for(&path);
+    queue.enqueue(vec![path]);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(row(&fixture, rel).ocr_state, "done");
+}
+
+#[test]
+fn locked_and_corrupt_files_are_calm_and_do_not_block_the_queue() {
+    let fx = queue_fixture("ligpit-queue-bad-files");
+    let good_bytes = synthetic_png(61);
+    let good = write_inbox(&fx, "good.png", &good_bytes);
+    let locked = write_inbox(
+        &fx,
+        "locked.pdf",
+        &fs::read(fixture("locked.pdf")).expect("locked fixture"),
+    );
+    let corrupt_image = write_inbox(&fx, "corrupt.jpg", b"not really a jpeg");
+    let corrupt_pdf = write_inbox(&fx, "corrupt.pdf", b"%PDF-1.7 not really a pdf");
+    rebuild(&fx);
+    let engine = mock_engine("mock", "GOODTOKEN 4242", 0, EngineOptions::default());
+    let queue =
+        OcrQueue::with_engine(&fx.vault, Arc::clone(&fx.db), trait_engine(&engine)).expect("queue");
+    queue.enqueue(vec![good, locked, corrupt_image, corrupt_pdf]);
+    assert!(queue.wait_until_idle(Duration::from_secs(10)));
+
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(row(&fx, "Inbox/good.png").ocr_state, "done");
+    let locked_row = row(&fx, "Inbox/locked.pdf");
+    assert_eq!(locked_row.ocr_state, "needs_password");
+    assert_eq!(locked_row.ocr_engine, None);
+    let locked_hash = locked_row.sha256.clone();
+    let locked_record = metadata::read_ocr_record(&fx.vault, &locked_hash)
+        .expect("read")
+        .expect("record");
+    assert_eq!(locked_record.state, "needs_password");
+    assert!(locked_record.text.is_empty());
+    assert_eq!(row(&fx, "Inbox/corrupt.jpg").ocr_state, "failed");
+    assert_eq!(row(&fx, "Inbox/corrupt.pdf").ocr_state, "failed");
+    assert!(fx
+        .db
+        .files()
+        .expect("files")
+        .iter()
+        .all(|row| row.ocr_state != "running"));
+    assert_eq!(
+        search::search(&fx.db, "GOODTOKEN").expect("search").len(),
+        1
+    );
+    let snapshot = queue.progress();
+    assert_eq!(snapshot.completed, 4);
+    assert_eq!(snapshot.failed, 2);
+}
+
+#[test]
+fn retry_failed_reprocesses_a_failed_file() {
+    let fixture = queue_fixture("ligpit-queue-retry");
+    let path = write_inbox(&fixture, "flaky.png", &synthetic_png(71));
+    let rel = "Inbox/flaky.png";
+    rebuild(&fixture);
+    let engine = mock_engine(
+        "mock",
+        "RETRIEDTOKEN 7777",
+        0,
+        EngineOptions {
+            fail_first: true,
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    queue.enqueue(vec![path]);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(row(&fixture, rel).ocr_state, "failed");
+    assert_eq!(queue.progress().failed, 1);
+
+    assert_eq!(queue.retry_failed().expect("retry"), 1);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(row(&fixture, rel).ocr_state, "done");
+    assert_eq!(
+        search::search(&fixture.db, "RETRIEDTOKEN")
+            .expect("search")
+            .len(),
+        1
+    );
+    let record = metadata::read_ocr_record(&fixture.vault, &row(&fixture, rel).sha256)
+        .expect("read")
+        .expect("record");
+    assert_eq!(record.state, "done");
+    assert!(record.text.contains("RETRIEDTOKEN"));
+}
+
+#[test]
+fn panic_inside_a_job_becomes_failed_and_the_queue_continues() {
+    let fixture = queue_fixture("ligpit-queue-panic");
+    let first = write_inbox(&fixture, "panic.png", &synthetic_png(81));
+    let second = write_inbox(&fixture, "after.png", &synthetic_png(82));
+    rebuild(&fixture);
+    let engine = mock_engine(
+        "mock",
+        "AFTERPANIC 8080",
+        0,
+        EngineOptions {
+            panic_first: true,
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    queue.enqueue(vec![first, second]);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
+    let rows = fixture.db.files().expect("files");
+    let failed = rows.iter().filter(|row| row.ocr_state == "failed").count();
+    let done = rows.iter().filter(|row| row.ocr_state == "done").count();
+    assert_eq!(failed, 1);
+    assert_eq!(done, 1);
+    assert!(rows.iter().all(|row| row.ocr_state != "running"));
+    assert_eq!(
+        search::search(&fixture.db, "AFTERPANIC")
+            .expect("search")
+            .len(),
+        1
+    );
+    assert_eq!(queue.progress().failed, 1);
+    assert_eq!(queue.progress().completed, 2);
+}
+
+#[test]
+fn shutdown_cancels_promptly_and_restart_resumes_the_queued_row() {
+    let fixture = queue_fixture("ligpit-queue-cancel");
+    let path = write_inbox(&fixture, "cancel.png", &synthetic_png(91));
+    let rel = "Inbox/cancel.png";
+    let gate = Gate::new();
+    let engine = mock_engine(
+        "mock",
+        "SHOULDNOTLAND 9999",
+        0,
+        EngineOptions {
+            gate: Some(Arc::clone(&gate)),
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    rebuild(&fixture);
+    queue.enqueue(vec![path]);
+    assert!(wait_until(Duration::from_secs(5), || {
+        engine.calls.load(Ordering::SeqCst) >= 1
+    }));
+    assert!(wait_until(Duration::from_secs(2), || {
+        row(&fixture, rel).ocr_state == "running"
+    }));
+
+    let started = Instant::now();
+    queue.shutdown();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "shutdown must not wait on a running job, took {elapsed:?}"
+    );
+    assert_eq!(row(&fixture, rel).ocr_state, "queued");
+    assert_eq!(queue.progress().running, 0);
+    gate.release();
+    assert!(queue.wait_until_idle(Duration::from_secs(2)));
+    drop(queue);
+
+    let resume_engine = mock_engine("mock", "RESUMED 3131", 0, EngineOptions::default());
+    let resumed = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&resume_engine),
+    )
+    .expect("resumed queue");
+    assert!(resumed.wait_until_idle(Duration::from_secs(5)));
+    assert_eq!(resume_engine.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(row(&fixture, rel).ocr_state, "done");
+    assert_eq!(
+        search::search(&fixture.db, "RESUMED")
+            .expect("search")
+            .len(),
+        1
+    );
+    assert!(fixture
+        .db
+        .files()
+        .expect("files")
+        .iter()
+        .all(|row| row.ocr_state != "running"));
+}
+
+#[test]
+fn unavailable_engine_stays_queued_and_retries_at_next_start() {
+    let fixture = queue_fixture("ligpit-queue-unavailable");
+    let path = write_inbox(&fixture, "receipt.png", &synthetic_png(101));
+    let rel = "Inbox/receipt.png";
+    rebuild(&fixture);
+    let hash = sha256_hex(&synthetic_png(101));
+    let engine = mock_engine(
+        "windows",
+        "",
+        0,
+        EngineOptions {
+            unavailable: true,
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    let receiver = queue.subscribe();
+    queue.enqueue(vec![path.clone()]);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    let current_row = row(&fixture, rel);
+    assert_eq!(current_row.ocr_state, "queued");
+    assert_eq!(current_row.ocr_engine, None);
+    assert!(
+        metadata::read_ocr_record(&fixture.vault, &hash)
+            .expect("read")
+            .is_none(),
+        "an unavailable reading must not be saved as finished"
+    );
+    let events: Vec<_> = receiver.try_iter().collect();
+    let final_event = events.last().expect("final progress event");
+    assert_eq!(final_event.state, OcrFileState::Waiting);
+    assert_eq!(
+        final_event.detail.as_deref(),
+        Some("text reading is not available")
+    );
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        1,
+        "unavailable must not loop"
+    );
+    drop(queue);
+
+    let later_engine = mock_engine(
+        "windows",
+        "AVAILABLE LATER 4444",
+        0,
+        EngineOptions::default(),
+    );
+    let later = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&later_engine),
+    )
+    .expect("later queue");
+    assert!(later.wait_until_idle(Duration::from_secs(5)));
+    assert_eq!(later_engine.calls.load(Ordering::SeqCst), 1);
+    let later_row = row(&fixture, rel);
+    assert_eq!(later_row.ocr_state, "done");
+    assert!(!search::search(&fixture.db, "AVAILABLE")
+        .expect("search")
+        .is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn real_vision_reads_the_synthetic_receipt_in_natural_reading_order() {
+    use ligpit_lib::ocr::vision::VisionEngine;
+    if !VisionEngine::is_supported() {
+        eprintln!("SKIP: Apple Vision text recognition is not available on this machine");
+        return;
+    }
+    let image = decode::decode_image(&fixture("receipt.png")).expect("receipt decodes");
+    let engine = VisionEngine::new();
+    let output = engine.ocr_image(&image).expect("real Vision reading");
+    assert_eq!(output.engine, "vision");
+    let lower_lines: Vec<String> = output
+        .lines
+        .iter()
+        .map(|line| line.text.to_lowercase())
+        .collect();
+    let receipt_text = lower_lines.join("\n");
+    for token in ["maple", "coffee", "4.50", "paper", "3.25", "total", "11.75"] {
+        assert!(
+            receipt_text.contains(token),
+            "Vision text missing {token}: {receipt_text}"
+        );
+    }
+    let coffee_line = lower_lines
+        .iter()
+        .position(|line| line.contains("coffee") && line.contains("4.50"))
+        .expect("item and price must share a line");
+    let paper_line = lower_lines
+        .iter()
+        .position(|line| line.contains("paper") && line.contains("3.25"))
+        .expect("second item and price must share a line");
+    let total_line = lower_lines
+        .iter()
+        .position(|line| line.contains("total") && line.contains("11.75"))
+        .expect("total and amount must share a line");
+    assert!(coffee_line < paper_line && paper_line < total_line);
+
+    let outcome = ocr::ocr_file(&fixture("receipt.png")).expect("default OCR on receipt");
+    let OcrOutcome::Done(default_output) = outcome else {
+        panic!("receipt should have text");
+    };
+    assert_eq!(default_output.engine, "vision");
+}
+
+#[cfg(target_os = "macos")]
+fn rss_kb() -> Option<u64> {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn vision_autorelease_pool_keeps_memory_bounded_over_100_readings() {
+    use ligpit_lib::ocr::vision::VisionEngine;
+    if !VisionEngine::is_supported() {
+        eprintln!("SKIP: Apple Vision text recognition is not available on this machine");
+        return;
+    }
+    let image = match decode::decode_image(&fixture("receipt.heic")) {
+        Ok(image) => image,
+        Err(_) => decode::decode_image(&fixture("receipt.png")).expect("receipt fixture decodes"),
+    };
+    let engine = VisionEngine::new();
+    for _ in 0..3 {
+        engine.ocr_image(&image).expect("warm-up reading");
+    }
+    let before = rss_kb().expect("ps reports memory use");
+    for _ in 0..100 {
+        let output = engine.ocr_image(&image).expect("repeated reading");
+        assert!(!output.lines.is_empty(), "receipt text should be read");
+    }
+    let after = rss_kb().expect("ps reports memory use");
+    eprintln!("Vision memory before: {before} KB, after: {after} KB");
+    assert!(
+        after <= before + 64 * 1024,
+        "memory grew too much over 100 readings: before {before} KB, after {after} KB"
+    );
+}
+
+fn mixed_small_pdf(first_page_text: &str) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let escaped = first_page_text
+        .replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)");
+    let content = format!("BT /F1 18 Tf 72 720 Td ({escaped}) Tj ET");
+    let content_id = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+    let text_page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "MediaBox" => vec![
+            Object::Integer(0),
+            Object::Integer(0),
+            Object::Integer(612),
+            Object::Integer(792),
+        ],
+        "Resources" => dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+        },
+        "Contents" => content_id,
+    });
+    let width = 4u32;
+    let height = 4u32;
+    let pixels = vec![180u8; (width * height * 3) as usize];
+    let image_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => width as i64,
+            "Height" => height as i64,
+            "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+        },
+        pixels,
+    ));
+    let image_content_id = doc.add_object(Stream::new(
+        dictionary! {},
+        b"q 72 0 0 72 0 0 cm /Im0 Do Q".to_vec(),
+    ));
+    let scanned_page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "MediaBox" => vec![
+            Object::Integer(0),
+            Object::Integer(0),
+            Object::Integer(72),
+            Object::Integer(72),
+        ],
+        "Resources" => dictionary! {
+            "XObject" => dictionary! { "Im0" => image_id },
+        },
+        "Contents" => image_content_id,
+    });
+    let pages_id = doc.add_object(dictionary! {
+        "Type" => "Pages",
+        "Kids" => vec![
+            Object::Reference(text_page_id),
+            Object::Reference(scanned_page_id),
+        ],
+        "Count" => 2,
+    });
+    set_parent(&mut doc, text_page_id, pages_id);
+    set_parent(&mut doc, scanned_page_id, pages_id);
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    save_pdf(&mut doc)
+}
+
+fn image_with_text_pdf(image_rect: [i64; 4], lines: &[&str]) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let width = 4u32;
+    let height = 4u32;
+    let pixels = vec![120u8; (width * height * 3) as usize];
+    let image_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => width as i64,
+            "Height" => height as i64,
+            "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+        },
+        pixels,
+    ));
+    let mut content = format!(
+        "q {} 0 0 {} {} {} cm /Im0 Do Q\n",
+        image_rect[2], image_rect[3], image_rect[0], image_rect[1]
+    );
+    let mut y = 80i64;
+    for line in lines {
+        let escaped = line
+            .replace('\\', "\\\\")
+            .replace('(', "\\(")
+            .replace(')', "\\)");
+        content.push_str(&format!("BT /F1 12 Tf 40 {y} Td ({escaped}) Tj ET\n"));
+        y += 16;
+    }
+    let content_id = doc.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "MediaBox" => vec![
+            Object::Integer(0),
+            Object::Integer(0),
+            Object::Integer(612),
+            Object::Integer(792),
+        ],
+        "Resources" => dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+            "XObject" => dictionary! { "Im0" => image_id },
+        },
+        "Contents" => content_id,
+    });
+    let pages_id = doc.add_object(dictionary! {
+        "Type" => "Pages",
+        "Kids" => vec![Object::Reference(page_id)],
+        "Count" => 1,
+    });
+    set_parent(&mut doc, page_id, pages_id);
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    save_pdf(&mut doc)
+}
+
+#[cfg(target_os = "macos")]
+fn suggestion_for(name: &str, text: &str) -> ligpit_lib::rules::Suggestion {
+    suggest(SuggestInput {
+        filename: name,
+        text,
+        today: NaiveDate::from_ymd_opt(2026, 12, 22).expect("today"),
+        date_order: DateOrder::Mdy,
+        exif_date: None,
+        modified_date: None,
+    })
+}
+
+#[test]
+fn filing_while_reading_updates_the_new_row_by_content_hash() {
+    let fixture = queue_fixture("ligpit-queue-filed-while-reading");
+    let bytes = synthetic_png(111);
+    let old_path = write_inbox(&fixture, "a.png", &bytes);
+    let new_rel = "Receipts/2026/a.png";
+    let new_path = fixture.vault.join(new_rel);
+    let hash = sha256_hex(&bytes);
+    let gate = Gate::new();
+    let engine = mock_engine(
+        "mock",
+        "FILED READING 4321",
+        0,
+        EngineOptions {
+            gate: Some(Arc::clone(&gate)),
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    rebuild(&fixture);
+    queue.enqueue(vec![old_path.clone()]);
+    assert!(wait_until(Duration::from_secs(5), || {
+        engine.calls.load(Ordering::SeqCst) >= 1
+    }));
+    fs::create_dir_all(new_path.parent().expect("parent")).expect("receipts year dir");
+    fs::rename(&old_path, &new_path).expect("move file");
+    rebuild(&fixture);
+    assert_eq!(row(&fixture, new_rel).ocr_state, "queued");
+    gate.release();
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+
+    let final_row = row(&fixture, new_rel);
+    assert_eq!(final_row.sha256, hash);
+    assert_eq!(final_row.ocr_state, "done");
+    assert_eq!(final_row.ocr_engine.as_deref(), Some("mock"));
+    assert!(fixture
+        .db
+        .files()
+        .expect("files")
+        .iter()
+        .all(|row| row.vault_rel_path != "Inbox/a.png"));
+    let record = metadata::read_ocr_record(&fixture.vault, &hash)
+        .expect("read")
+        .expect("record");
+    assert_eq!(record.state, "done");
+    assert!(record.text.contains("FILED READING"));
+    let hits = search::search(&fixture.db, "FILED").expect("search");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].vault_rel_path, new_rel);
+    assert_eq!(fs::read(&new_path).expect("original"), bytes);
+}
+
+#[test]
+fn unreadable_copy_never_overwrites_a_done_record() {
+    let fixture = queue_fixture("ligpit-queue-unreadable-copy");
+    let bytes = synthetic_png(112);
+    let first = write_inbox(&fixture, "first.png", &bytes);
+    let second = write_inbox(&fixture, "second.png", &bytes);
+    let hash = sha256_hex(&bytes);
+    rebuild(&fixture);
+    let engine = mock_engine("mock", "KEEP READING 9876", 0, EngineOptions::default());
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    queue.enqueue(vec![first]);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert_eq!(row(&fixture, "Inbox/first.png").ocr_state, "done");
+    assert_eq!(row(&fixture, "Inbox/second.png").ocr_state, "done");
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+
+    fs::remove_file(&second).expect("remove second copy");
+    fs::create_dir(&second).expect("replace second copy with a directory");
+    queue.enqueue(vec![second.clone()]);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    let record = metadata::read_ocr_record(&fixture.vault, &hash)
+        .expect("read")
+        .expect("record");
+    assert_eq!(record.state, "done");
+    assert!(record.text.contains("KEEP READING"));
+    assert_eq!(row(&fixture, "Inbox/first.png").ocr_state, "done");
+    assert_eq!(row(&fixture, "Inbox/second.png").ocr_state, "done");
+    assert_ne!(row(&fixture, "Inbox/second.png").ocr_state, "failed");
+    assert_eq!(
+        search::search(&fixture.db, "KEEP").expect("search").len(),
+        2
+    );
+}
+
+#[test]
+fn composed_and_decomposed_paths_are_matched_and_read() {
+    let fixture = queue_fixture("ligpit-queue-accents");
+    let decomposed = "Resume\u{301}.png";
+    let composed = "Caf\u{00e9}.png";
+    let first = write_inbox(&fixture, decomposed, &synthetic_png(121));
+    let second = write_inbox(&fixture, composed, &synthetic_png(122));
+    rebuild(&fixture);
+    let entry_names: Vec<String> = fs::read_dir(fixture.vault.join("Inbox"))
+        .expect("inbox")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(entry_names.len(), 2);
+    assert!(fixture
+        .db
+        .ocr_row_by_path("Inbox/Resum\u{00e9}.png")
+        .expect("lookup")
+        .is_some());
+    assert!(fixture
+        .db
+        .ocr_row_by_path("Inbox/Cafe\u{301}.png")
+        .expect("lookup")
+        .is_some());
+    let engine = mock_engine("mock", "ACCENT READING 5555", 0, EngineOptions::default());
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    queue.enqueue(vec![first, second]);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    let rows = fixture.db.files().expect("files");
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.ocr_state == "done"));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn partial_pdf_keeps_read_pages_and_can_retry() {
+    let fixture = queue_fixture("ligpit-queue-partial-pdf");
+    let path = write_inbox(
+        &fixture,
+        "statement.pdf",
+        &mixed_small_pdf("Alpha text page 9901"),
+    );
+    let rel = "Inbox/statement.pdf";
+    rebuild(&fixture);
+    let engine = mock_engine(
+        "mock",
+        "fallback",
+        0,
+        EngineOptions {
+            fail_first: true,
+            texts: vec!["Scanned page 7788".to_string()],
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    let receiver = queue.subscribe();
+    queue.enqueue(vec![path.clone()]);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    let partial_row = row(&fixture, rel);
+    assert_eq!(partial_row.ocr_state, "partial");
+    let record = metadata::read_ocr_record(&fixture.vault, &partial_row.sha256)
+        .expect("read")
+        .expect("partial record");
+    assert_eq!(record.state, "partial");
+    assert!(record.text.contains("Alpha text page 9901"));
+    assert_eq!(
+        search::search(&fixture.db, "Alpha").expect("search").len(),
+        1
+    );
+    let events: Vec<_> = receiver.try_iter().collect();
+    assert_eq!(
+        events.last().map(|event| event.state),
+        Some(OcrFileState::Partial)
+    );
+
+    assert!(queue.retry_path(&path).expect("retry"));
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    let done_row = row(&fixture, rel);
+    assert_eq!(done_row.ocr_state, "done");
+    let final_record = metadata::read_ocr_record(&fixture.vault, &done_row.sha256)
+        .expect("read")
+        .expect("done record");
+    assert_eq!(final_record.state, "done");
+    assert!(final_record.text.contains("Alpha text page 9901"));
+    assert!(final_record.text.contains("Scanned page 7788"));
+    assert_eq!(
+        search::search(&fixture.db, "Scanned")
+            .expect("search")
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn footer_pdf_reads_the_picture_without_duplicating_short_text() {
+    let fixture = queue_fixture("ligpit-queue-footer-pdf");
+    let footer_pdf = image_with_text_pdf([56, 140, 500, 600], &["Scanned with ExampleScanner"]);
+    let path = write_inbox(&fixture, "bill.pdf", &footer_pdf);
+    let rel = "Inbox/bill.pdf";
+    rebuild(&fixture);
+    let engine = mock_engine(
+        "mock",
+        "NORTHLIGHT ELECTRIC\nScanned with ExampleScanner\nTotal amount due 2345.67",
+        0,
+        EngineOptions::default(),
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    queue.enqueue(vec![path.clone()]);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    let footer_row = row(&fixture, rel);
+    assert_eq!(footer_row.ocr_state, "done");
+    let record = metadata::read_ocr_record(&fixture.vault, &footer_row.sha256)
+        .expect("read")
+        .expect("record");
+    assert!(record.text.contains("NORTHLIGHT"));
+    assert_eq!(
+        record.text.to_lowercase().matches("examplescanner").count(),
+        1,
+        "footer text must not be duplicated: {}",
+        record.text
+    );
+
+    let fixture2 = queue_fixture("ligpit-queue-logo-pdf");
+    let long_text = "Invoice number 4242 for services rendered in December\n\
+        Account summary and itemised charges follow on this page\n\
+        Subtotal 100.00 tax 12.00 total 112.00 thank you for your business";
+    let logo_pdf = image_with_text_pdf([48, 710, 60, 40], &[long_text]);
+    let logo_path = write_inbox(&fixture2, "invoice.pdf", &logo_pdf);
+    rebuild(&fixture2);
+    let logo_engine = mock_engine("mock", "SHOULD NOT RUN 1111", 0, EngineOptions::default());
+    let logo_queue = OcrQueue::with_engine(
+        &fixture2.vault,
+        Arc::clone(&fixture2.db),
+        trait_engine(&logo_engine),
+    )
+    .expect("logo queue");
+    logo_queue.enqueue(vec![logo_path]);
+    assert!(logo_queue.wait_until_idle(Duration::from_secs(5)));
+    assert_eq!(logo_engine.calls.load(Ordering::SeqCst), 0);
+    let logo_row = row(&fixture2, "Inbox/invoice.pdf");
+    assert_eq!(logo_row.ocr_state, "done");
+    let logo_record = metadata::read_ocr_record(&fixture2.vault, &logo_row.sha256)
+        .expect("read")
+        .expect("record");
+    assert!(logo_record.text.contains("Invoice number 4242"));
+}
+
+#[test]
+fn enqueue_ten_thousand_paths_is_fast_and_emits_a_batch_event() {
+    let fixture = queue_fixture("ligpit-queue-perf");
+    let engine = mock_engine("mock", "unused", 0, EngineOptions::default());
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    let receiver = queue.subscribe();
+    let paths: Vec<PathBuf> = (0..10_000)
+        .map(|index| fixture.vault.join(format!("Inbox/missing-{index}.png")))
+        .collect();
+    let started = Instant::now();
+    queue.enqueue(paths);
+    let elapsed = started.elapsed();
+    eprintln!("enqueue 10000 paths took {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "enqueuing 10,000 paths took {elapsed:?}"
+    );
+    let queued_events = receiver
+        .try_iter()
+        .filter(|event| event.state == OcrFileState::Queued)
+        .count();
+    assert!(
+        queued_events <= 1,
+        "expected one batch queued event, got {queued_events}"
+    );
+    assert_eq!(queue.progress().total, 10_000);
+    queue.shutdown();
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+}
+
+#[test]
+fn a_new_batch_after_idle_replaces_finished_entries() {
+    let fixture = queue_fixture("ligpit-queue-batches");
+    let first = write_inbox(&fixture, "first.png", &synthetic_png(131));
+    let second = write_inbox(&fixture, "second.png", &synthetic_png(132));
+    let engine = mock_engine("mock", "BATCH TOKEN 1212", 0, EngineOptions::default());
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    rebuild(&fixture);
+    queue.enqueue(vec![first]);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    let first_batch = queue.progress();
+    assert_eq!(first_batch.total, 1);
+    assert_eq!(first_batch.completed, 1);
+    queue.enqueue(vec![second.clone()]);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    let second_batch = queue.progress();
+    assert_eq!(second_batch.total, 1);
+    assert_eq!(second_batch.completed, 1);
+    assert_eq!(second_batch.files.len(), 1);
+    assert_eq!(second_batch.files[0].path, second);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn resume_queued_picks_up_saved_text_without_reading_the_file() {
+    let fixture = queue_fixture("ligpit-queue-resume-saved");
+    let bytes = synthetic_png(141);
+    let path = write_inbox(&fixture, "saved.png", &bytes);
+    let rel = "Inbox/saved.png";
+    let hash = sha256_hex(&bytes);
+    let engine = mock_engine("mock", "SHOULD NOT READ 0000", 0, EngineOptions::default());
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    rebuild(&fixture);
+    assert_eq!(row(&fixture, rel).ocr_state, "queued");
+    metadata::write_ocr_text_with_engine(&fixture.vault, &hash, "vision", "SAVEDTEXT 2468")
+        .expect("save OCR text");
+    queue_testing::mark_cloud_placeholder_for(&path);
+    assert_eq!(queue.resume_queued().expect("resume"), 1);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    queue_testing::clear_cloud_placeholder_for(&path);
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 0);
+    let row = row(&fixture, rel);
+    assert_eq!(row.ocr_state, "done");
+    assert_eq!(
+        search::search(&fixture.db, "SAVEDTEXT")
+            .expect("search")
+            .len(),
+        1
+    );
+}
+
+struct ReceiptRow {
+    label: &'static str,
+    keys: &'static [&'static str],
+    price: f32,
+    price_label: &'static str,
+}
+
+const RECEIPT_ROWS: [ReceiptRow; 6] = [
+    ReceiptRow {
+        label: "Rice 5kg",
+        keys: &["rice"],
+        price: 289.00,
+        price_label: "289.00",
+    },
+    ReceiptRow {
+        label: "Eggs 12s",
+        keys: &["egg"],
+        price: 118.50,
+        price_label: "118.50",
+    },
+    ReceiptRow {
+        label: "Cooking oil 1L",
+        keys: &["cook", "oil"],
+        price: 95.00,
+        price_label: "95.00",
+    },
+    ReceiptRow {
+        label: "Brown sugar 1kg",
+        keys: &["brown"],
+        price: 88.00,
+        price_label: "88.00",
+    },
+    ReceiptRow {
+        label: "TOTAL DUE",
+        keys: &["total"],
+        price: 590.50,
+        price_label: "590.50",
+    },
+    ReceiptRow {
+        label: "GCASH",
+        keys: &["gcash"],
+        price: 590.50,
+        price_label: "590.50",
+    },
+];
+
+fn line_amounts(line: &str) -> Vec<f32> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut amounts = Vec::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        if !chars[index].is_ascii_digit() {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < chars.len()
+            && (chars[index].is_ascii_digit() || chars[index] == '.' || chars[index] == ',')
+        {
+            index += 1;
+        }
+        let token: String = chars[start..index].iter().collect();
+        let parts: Vec<&str> = token.split(['.', ',']).collect();
+        if parts.len() >= 2
+            && parts
+                .iter()
+                .all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()))
+        {
+            let cleaned = if !token.contains('.') && token.matches(',').count() == 1 {
+                token.replace(',', ".")
+            } else {
+                token.replace(',', "")
+            };
+            if let Ok(amount) = cleaned.parse::<f32>() {
+                amounts.push(amount);
+            }
+        }
+    }
+    amounts
+}
+
+fn line_has_row_item(line_lower: &str, row: &ReceiptRow, strict: bool) -> bool {
+    if strict {
+        line_lower.contains(&row.label.to_lowercase())
+    } else {
+        row.keys.iter().all(|key| line_lower.contains(key))
+    }
+}
+
+fn line_has_row_price(line: &str, row: &ReceiptRow) -> bool {
+    line_amounts(line)
+        .iter()
+        .any(|amount| (amount - row.price).abs() < 0.005)
+}
+
+fn check_no_wrong_item_price_pairs(name: &str, lower_lines: &[String]) {
+    for line in lower_lines {
+        assert!(
+            line_amounts(line).len() <= 1,
+            "{name}: one line holds the prices of two rows: {line:?}; lines={lower_lines:?}"
+        );
+        let amounts = line_amounts(line);
+        for row in &RECEIPT_ROWS {
+            if line_has_row_item(line, row, false) {
+                for amount in &amounts {
+                    assert!(
+                        (amount - row.price).abs() < 0.005,
+                        "{name}: item {} (expected {}) shares a line with another row price {amount}: {line:?}; lines={lower_lines:?}",
+                        row.label,
+                        row.price_label
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn paired_row_labels(lower_lines: &[String]) -> Vec<&'static str> {
+    RECEIPT_ROWS
+        .iter()
+        .filter(|row| {
+            lower_lines
+                .iter()
+                .any(|line| line_has_row_item(line, row, false) && line_has_row_price(line, row))
+        })
+        .map(|row| row.label)
+        .collect()
+}
+
+fn parse_vision_box_dump(
+    contents: &str,
+) -> Vec<(String, Vec<ligpit_lib::ocr::group::TextObservation>)> {
+    use ligpit_lib::ocr::group::{OcrPoint, TextObservation};
+
+    let mut fixtures: Vec<(String, Vec<TextObservation>)> = Vec::new();
+    let mut current_name: Option<String> = None;
+    let mut current_observations: Vec<TextObservation> = Vec::new();
+    for line in contents.lines() {
+        if let Some(header_start) = line.find("BOX == ") {
+            let rest = &line[header_start + "BOX == ".len()..];
+            if let Some(name) = current_name.take() {
+                fixtures.push((name, std::mem::take(&mut current_observations)));
+            }
+            current_name = Some(rest.split_whitespace().next().unwrap_or("").to_string());
+        } else if let Some(rest) = line.strip_prefix("BOX ") {
+            let mut rest = rest;
+            let mut corners = Vec::new();
+            for _ in 0..4 {
+                let after_open = rest.strip_prefix('(').expect("corner open");
+                let end = after_open.find(')').expect("corner close");
+                let coords = &after_open[..end];
+                let (x, y) = coords.split_once(',').expect("corner comma");
+                corners.push(OcrPoint {
+                    x: x.trim().parse().expect("corner x"),
+                    y: y.trim().parse().expect("corner y"),
+                });
+                rest = &after_open[end + 1..];
+                rest = rest.strip_prefix(' ').unwrap_or(rest);
+            }
+            let quote_start = rest.find('"').expect("text quote");
+            let after_quote = &rest[quote_start + 1..];
+            let quote_end = after_quote.find('"').expect("text end quote");
+            let text = after_quote[..quote_end].to_string();
+            current_observations.push(TextObservation {
+                text,
+                confidence: None,
+                corners: [corners[0], corners[1], corners[2], corners[3]],
+            });
+        }
+    }
+    if let Some(name) = current_name.take() {
+        fixtures.push((name, current_observations));
+    }
+    fixtures
+}
+
+#[test]
+fn recorded_vision_boxes_group_consistently_on_both_macos_versions() {
+    use ligpit_lib::ocr::group::group_observations;
+
+    let all_labels: Vec<&str> = RECEIPT_ROWS.iter().map(|row| row.label).collect();
+    for (version, file) in [
+        ("macos26", "vision-boxes-macos26.txt"),
+        ("macos27", "vision-boxes-macos27.txt"),
+    ] {
+        let contents = fs::read_to_string(fixture(file)).expect("box dump fixture");
+        let fixtures = parse_vision_box_dump(&contents);
+        let names: Vec<&str> = fixtures.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "receipt-flat.png",
+                "receipt-tilt3.png",
+                "receipt-tilt6.png",
+                "receipt-tight.png",
+                "receipt-tight-tilt3.png",
+            ],
+            "{version}"
+        );
+        for (name, observations) in fixtures {
+            let lines = group_observations(observations.clone());
+            let original_texts: Vec<String> = lines.iter().map(|line| line.text.clone()).collect();
+            let lower_lines: Vec<String> = original_texts
+                .iter()
+                .map(|line| line.to_lowercase())
+                .collect();
+            let label = format!("{version} {name}");
+            check_no_wrong_item_price_pairs(&label, &lower_lines);
+            let paired = paired_row_labels(&lower_lines);
+            let expected: Vec<&str> = if version == "macos26" && name == "receipt-tight.png" {
+                vec!["Rice 5kg", "Brown sugar 1kg", "TOTAL DUE", "GCASH"]
+            } else {
+                all_labels.clone()
+            };
+            assert_eq!(paired, expected, "{label}: lines={lower_lines:?}");
+
+            let mut reversed = observations.clone();
+            reversed.reverse();
+            let reversed_texts: Vec<String> = group_observations(reversed)
+                .into_iter()
+                .map(|line| line.text)
+                .collect();
+            assert_eq!(
+                original_texts, reversed_texts,
+                "{label}: grouping must not depend on piece order"
+            );
+            let mut rotated = observations;
+            let shift = if rotated.is_empty() {
+                0
+            } else {
+                3 % rotated.len()
+            };
+            rotated.rotate_left(shift);
+            let rotated_texts: Vec<String> = group_observations(rotated)
+                .into_iter()
+                .map(|line| line.text)
+                .collect();
+            assert_eq!(
+                original_texts, rotated_texts,
+                "{label}: grouping must not depend on piece order"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn real_vision_receipts_keep_pairs_and_suggest_correctly() {
+    use ligpit_lib::ocr::vision::VisionEngine;
+    if !VisionEngine::is_supported() {
+        eprintln!("SKIP: Apple Vision text recognition is not available on this machine");
+        return;
+    }
+    let fixtures = [
+        "receipt-flat.png",
+        "receipt-tilt3.png",
+        "receipt-tilt6.png",
+        "receipt-tight.png",
+        "receipt-tight-tilt3.png",
+    ];
+    for name in fixtures {
+        let outcome = ocr::ocr_file(&fixture(name)).expect("receipt OCR");
+        let OcrOutcome::Done(output) = outcome else {
+            panic!("expected done for {name}");
+        };
+        let lower_lines: Vec<String> = output
+            .lines
+            .iter()
+            .map(|line| line.text.to_lowercase())
+            .collect();
+        check_no_wrong_item_price_pairs(name, &lower_lines);
+        let require_all = matches!(
+            name,
+            "receipt-flat.png" | "receipt-tilt3.png" | "receipt-tilt6.png"
+        );
+        for row in &RECEIPT_ROWS {
+            let strict = name == "receipt-flat.png";
+            let paired = lower_lines
+                .iter()
+                .any(|line| line_has_row_item(line, row, strict) && line_has_row_price(line, row));
+            if require_all {
+                assert!(
+                    paired,
+                    "{name}: {} and {} must share a line; lines={lower_lines:?}",
+                    row.label, row.price_label
+                );
+            } else if !paired {
+                eprintln!(
+                    "{name}: unpaired row {} / {}; lines={lower_lines:?}",
+                    row.label, row.price_label
+                );
+            }
+        }
+        let suggestion = suggestion_for(name, &output.text);
+        assert_eq!(
+            suggestion.date,
+            NaiveDate::from_ymd_opt(2026, 12, 19).expect("date"),
+            "{name}: text={:?}",
+            output.text
+        );
+        assert_eq!(suggestion.shelf, Some(ShelfKind::Receipts), "{name}");
+        assert_eq!(
+            suggestion.store.as_deref(),
+            Some("Sunrise Supermarket"),
+            "{name}: text={:?}",
+            output.text
+        );
+        assert_eq!(
+            suggestion.filename, "2026-12-19_Sunrise-Supermarket_receipt.png",
+            "{name}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn real_vision_amounts_have_no_trailing_junk() {
+    use ligpit_lib::ocr::vision::VisionEngine;
+    if !VisionEngine::is_supported() {
+        eprintln!("SKIP: Apple Vision text recognition is not available on this machine");
+        return;
+    }
+    for name in [
+        "receipt-flat.png",
+        "receipt-tilt3.png",
+        "receipt-tilt6.png",
+        "receipt-tight.png",
+        "receipt-tight-tilt3.png",
+    ] {
+        let outcome = ocr::ocr_file(&fixture(name)).expect("receipt OCR");
+        let OcrOutcome::Done(output) = outcome else {
+            panic!("expected done for {name}");
+        };
+        for junk in ['Ś', 'î', 'Ř', 'ę', 'ł', 'š', '₴'] {
+            assert!(
+                !output.text.contains(junk),
+                "{name}: stray character {junk} left in text: {:?}",
+                output.text
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn footer_pdf_with_real_vision_reads_picture_and_keeps_footer_once() {
+    use ligpit_lib::ocr::vision::VisionEngine;
+    if !VisionEngine::is_supported() {
+        eprintln!("SKIP: Apple Vision text recognition is not available on this machine");
+        return;
+    }
+    let outcome = ocr::ocr_file(&fixture("footer.pdf")).expect("footer PDF");
+    let OcrOutcome::Done(output) = outcome else {
+        panic!("expected done for footer PDF");
+    };
+    let lower = output.text.to_lowercase();
+    assert!(lower.contains("northlight"), "text={:?}", output.text);
+    assert!(
+        lower.contains("2,345") || lower.contains("2345"),
+        "text={:?}",
+        output.text
+    );
+    assert!(lower.contains("examplescanner"), "text={:?}", output.text);
+    assert_eq!(
+        lower.matches("examplescanner").count(),
+        1,
+        "footer duplicated: {:?}",
+        output.text
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn big_heic_is_shrunk_before_reading() {
+    let temp = temp_dir("ligpit-big-heic");
+    let source = fixture("receipt.png");
+    let big_png = temp.path().join("big.png");
+    let big_heic = temp.path().join("big.heic");
+    let upscale = std::process::Command::new("sips")
+        .args(["-z", "6000", "8000"])
+        .arg(&source)
+        .arg("--out")
+        .arg(&big_png)
+        .output();
+    let Ok(upscale) = upscale else {
+        eprintln!("SKIP: sips is not available to create the 48-megapixel HEIC");
+        return;
+    };
+    assert!(upscale.status.success());
+    let convert = std::process::Command::new("sips")
+        .args(["-s", "format", "heic"])
+        .arg(&big_png)
+        .arg("--out")
+        .arg(&big_heic)
+        .output()
+        .expect("sips convert");
+    assert!(convert.status.success());
+
+    let decoded = decode::decode_image(&big_heic).expect("big HEIC decodes");
+    assert!(
+        decoded.width().max(decoded.height()) <= 4000,
+        "decoded size must be capped, got {}x{}",
+        decoded.width(),
+        decoded.height()
+    );
+    let engine = RecordingEngine {
+        engine_id: "mock",
+        text: "Big photo 9999",
+        calls: AtomicUsize::new(0),
+        dimensions: Mutex::new(Vec::new()),
+    };
+    let outcome = ocr::ocr_file_with_engine(&big_heic, &engine).expect("big HEIC OCR");
+    assert!(matches!(outcome, OcrOutcome::Done(_)));
+    let dims = engine.dimensions.lock().expect("dimensions");
+    assert_eq!(dims.len(), 1);
+    assert!(dims[0].0.max(dims[0].1) <= 4000, "engine got {:?}", dims[0]);
+    eprintln!("big HEIC 8000x6000 decoded to {:?}", dims[0]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn sha_locks_are_bounded_to_fixed_stripes() {
+    let fixture = queue_fixture("ligpit-queue-sha-locks");
+    let mut paths = Vec::new();
+    for index in 0..70u8 {
+        let name = format!("item-{index:02}.png");
+        paths.push(write_inbox(&fixture, &name, &synthetic_png(index)));
+    }
+    rebuild(&fixture);
+    let engine = mock_engine("mock", "STRIPE TOKEN 1111", 0, EngineOptions::default());
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    queue.enqueue(paths);
+    assert!(queue.wait_until_idle(Duration::from_secs(10)));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 70);
+    assert!(
+        queue_testing::sha_lock_count(&queue) <= 64,
+        "sha lock table must not grow per file"
+    );
+}
+
+#[derive(Default)]
+struct HeicUnavailableEngine {
+    calls: AtomicUsize,
+}
+
+impl OcrEngine for HeicUnavailableEngine {
+    fn ocr_image(&self, _image: &DynamicImage) -> ocr::Result<OcrOutput> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Err(OcrError::Decode(DecodeError::HeicUnavailable))
+    }
+}
+
+struct HeicOnceThenTextEngine {
+    calls: AtomicUsize,
+}
+
+impl OcrEngine for HeicOnceThenTextEngine {
+    fn ocr_image(&self, _image: &DynamicImage) -> ocr::Result<OcrOutput> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call == 0 {
+            Err(OcrError::Decode(DecodeError::HeicUnavailable))
+        } else {
+            Ok(OcrOutput {
+                text: "HEIC LATER 1234".to_string(),
+                lines: vec![OcrLine {
+                    text: "HEIC LATER 1234".to_string(),
+                    bbox: None,
+                    confidence: Some(0.9),
+                }],
+                engine: "mock".to_string(),
+                duration_ms: 1,
+            })
+        }
+    }
+}
+
+#[test]
+fn unavailable_decoding_stays_queued_then_reads_later() {
+    let fx = queue_fixture("ligpit-queue-heic-unavailable");
+    let engine = Arc::new(HeicOnceThenTextEngine {
+        calls: AtomicUsize::new(0),
+    });
+    let engine_dyn: Arc<dyn OcrEngine + Send + Sync> = engine.clone();
+    let queue =
+        OcrQueue::with_engine(&fx.vault, Arc::clone(&fx.db), engine_dyn.clone()).expect("queue");
+    let receiver = queue.subscribe();
+    let path = write_inbox(&fx, "photo.png", &synthetic_png(151));
+    let rel = "Inbox/photo.png";
+    rebuild(&fx);
+    queue.enqueue(vec![path]);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    let current_row = row(&fx, rel);
+    assert_eq!(current_row.ocr_state, "queued");
+    assert_eq!(current_row.ocr_engine, None);
+    assert!(
+        metadata::read_ocr_record(&fx.vault, &current_row.sha256)
+            .expect("read")
+            .is_none(),
+        "HEIC unavailability must not be stored as a finished reading"
+    );
+    let snapshot = queue.progress();
+    assert_eq!(snapshot.waiting, 1);
+    assert_eq!(snapshot.failed, 0);
+    assert_eq!(snapshot.files[0].state, OcrFileState::Waiting);
+    let events: Vec<_> = receiver.try_iter().collect();
+    let final_event = events.last().expect("final event");
+    assert!(
+        final_event
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("HEIC")),
+        "detail was {:?}",
+        final_event.detail
+    );
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    drop(queue);
+
+    let later = OcrQueue::with_engine(&fx.vault, Arc::clone(&fx.db), engine_dyn).expect("later");
+    assert!(later.wait_until_idle(Duration::from_secs(5)));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
+    let later_row = row(&fx, rel);
+    assert_eq!(later_row.ocr_state, "done");
+    assert_eq!(later_row.ocr_engine.as_deref(), Some("mock"));
+    assert_eq!(search::search(&fx.db, "HEIC").expect("search").len(), 1);
+    let record = metadata::read_ocr_record(&fx.vault, &later_row.sha256)
+        .expect("read")
+        .expect("record");
+    assert_eq!(record.state, "done");
+    assert!(record.text.contains("HEIC LATER 1234"));
+}
+
+#[test]
+fn real_heic_file_waits_for_support_and_reads_when_available() {
+    let decodes = match decode::decode_image(&fixture("receipt.heic")) {
+        Ok(_) => true,
+        Err(DecodeError::HeicUnavailable) => false,
+        Err(other) => panic!("unexpected HEIC decode error: {other}"),
+    };
+    let fx = queue_fixture("ligpit-queue-heic-real");
+    let first_engine = Arc::new(HeicUnavailableEngine::default());
+    let first_dyn: Arc<dyn OcrEngine + Send + Sync> = first_engine.clone();
+    let queue = OcrQueue::with_engine(&fx.vault, Arc::clone(&fx.db), first_dyn).expect("queue");
+    let receiver = queue.subscribe();
+    let path = write_inbox(
+        &fx,
+        "photo.heic",
+        &fs::read(fixture("receipt.heic")).expect("heic fixture"),
+    );
+    let rel = "Inbox/photo.heic";
+    rebuild(&fx);
+    queue.enqueue(vec![path]);
+    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    let current_row = row(&fx, rel);
+    assert_eq!(current_row.ocr_state, "queued");
+    assert_eq!(current_row.ocr_engine, None);
+    assert!(
+        metadata::read_ocr_record(&fx.vault, &current_row.sha256)
+            .expect("read")
+            .is_none(),
+        "HEIC unavailability must not be stored as a finished reading"
+    );
+    let snapshot = queue.progress();
+    assert_eq!(snapshot.waiting, 1);
+    assert_eq!(snapshot.failed, 0);
+    assert_eq!(snapshot.files[0].state, OcrFileState::Waiting);
+    let events: Vec<_> = receiver.try_iter().collect();
+    let final_event = events.last().expect("final event");
+    assert!(
+        final_event
+            .detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("HEIC")),
+        "detail was {:?}",
+        final_event.detail
+    );
+    if decodes {
+        assert_eq!(first_engine.calls.load(Ordering::SeqCst), 1);
+    } else {
+        assert_eq!(first_engine.calls.load(Ordering::SeqCst), 0);
+    }
+    drop(queue);
+
+    let later_engine = mock_engine("windows", "HEIC LATER 1234", 0, EngineOptions::default());
+    let later = OcrQueue::with_engine(&fx.vault, Arc::clone(&fx.db), trait_engine(&later_engine))
+        .expect("later queue");
+    assert!(later.wait_until_idle(Duration::from_secs(5)));
+    if decodes {
+        assert_eq!(later_engine.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(row(&fx, rel).ocr_state, "done");
+        assert_eq!(search::search(&fx.db, "HEIC").expect("search").len(), 1);
+    } else {
+        assert_eq!(later_engine.calls.load(Ordering::SeqCst), 0);
+        let later_row = row(&fx, rel);
+        assert_eq!(later_row.ocr_state, "queued");
+        assert!(
+            metadata::read_ocr_record(&fx.vault, &later_row.sha256)
+                .expect("read")
+                .is_none(),
+            "HEIC unavailability must not be stored as a finished reading"
+        );
+        let later_snapshot = later.progress();
+        assert_eq!(later_snapshot.waiting, 1);
+        assert_eq!(later_snapshot.failed, 0);
+        assert_eq!(later_snapshot.files[0].state, OcrFileState::Waiting);
+        assert!(
+            later_snapshot.files[0]
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("HEIC")),
+            "detail was {:?}",
+            later_snapshot.files[0].detail
+        );
+    }
+}
+
+#[test]
+fn truncated_heic_is_never_reported_as_decodable() {
+    let temp = temp_dir("ligpit-truncated-heic");
+    let mut bytes = fs::read(fixture("receipt.heic")).expect("heic fixture");
+    bytes.truncate(128);
+    let path = temp.path().join("truncated.heic");
+    write_file(&path, &bytes);
+    match decode::decode_image(&path) {
+        Err(DecodeError::InvalidImage) => {}
+        #[cfg(windows)]
+        Err(DecodeError::HeicUnavailable) => {}
+        other => panic!("truncated HEIC should be an error, got {other:?}"),
+    }
+}

@@ -1,16 +1,45 @@
-# PDF test fixtures
+# OCR and PDF test fixtures
 
-`locked.pdf` is a small synthetic password-protected PDF with one page and no
-personal data. It is used to check the calm `NeedsPassword` state.
+All fixtures are synthetic, created for these tests with invented names and no
+personal data.
 
-- User password: `ligpit-open`
-- Owner password: `ligpit-owner`
-- Encryption: standard security handler, revision 2, 128-bit RC4 (PDF 1.5)
+- `locked.pdf` is a small password-protected PDF with one page. It is used to
+  check that a locked PDF reports `NeedsPassword`.
+  - User password: `ligpit-open`
+  - Owner password: `ligpit-owner`
+  - Encryption: standard security handler, revision 2, 128-bit RC4 (PDF 1.5)
+  - Generated once with `lopdf` 0.48 by building a one-page Helvetica PDF with
+    the text `Ligpit synthetic locked PDF`, setting fixed trailer `/ID` values
+    (`ligpit-fixture1` and `ligpit-fixture2`), encrypting it with
+    `EncryptionVersion::V2` and saving it as `tests/fixtures/locked.pdf`.
+- `receipt.png` (900x700) is a synthetic receipt for the store "Maple Corner
+  Market" with item names on the left and prices on the right, drawn with
+  macOS AppKit into a PNG. It checks real Vision text reading and natural
+  reading order, including keeping each price on the same line as its item.
+- `receipt-flat.png`, `receipt-tilt3.png`, `receipt-tilt6.png`,
+  `receipt-tight.png` and `receipt-tight-tilt3.png` (1800x1800) are synthetic
+  receipt photos for "Sunrise Supermarket" at 0, 3, 6 and -3 degrees with
+  normal and tight line spacing plus a small tilt. They check page-angle
+  estimation, item and price pairing, and the full picture-to-suggestion path.
+- `vision-boxes-macos26.txt` and `vision-boxes-macos27.txt` are recorded Apple
+  Vision observations (corners, normalised top-left origin, and the top three
+  candidates) for the five synthetic receipt pictures above, captured on two
+  macOS versions. Deterministic grouping tests run on every system from these
+  numbers; no scratch-machine paths are stored here.
+- `footer.pdf` is a synthetic single-page electric bill from "Northlight
+  Electric Company" rendered as a large picture with a small text footer
+  ("Scanned with ExampleScanner"), checking the picture-coverage rule and
+  duplicate removal.
+- `receipt.heic` (360x280) is the synthetic receipt converted to HEIC with
+  `sips -Z 360 -s format heic receipt.png --out receipt.heic`. It checks HEIC
+  decoding through ImageIO on macOS (and the plain `HeicUnavailable` state on
+  Windows when the system decoder is absent).
+- `oriented.jpg` and `oriented.heic` (80x40) are a synthetic four-quadrant
+  colour image written with macOS CoreGraphics/ImageIO with EXIF orientation 6.
+  They check that EXIF orientation is applied exactly once for JPEG and HEIC.
 
-It was generated once with `lopdf` 0.48 by building a one-page Helvetica PDF
-with the text `Ligpit synthetic locked PDF`, setting fixed trailer `/ID` values
-(`ligpit-fixture1` and `ligpit-fixture2`), encrypting it with
-`EncryptionVersion::V2` and saving it as `tests/fixtures/locked.pdf`.
-
-Other PDF fixtures (text layer, scanned image, zero-page and huge-page files)
-are synthesized in `src-tauri/tests/pdf_text.rs` so the tests run offline.
+48-megapixel HEIC images are generated into a temporary directory by the
+macOS test using `sips`; they are not committed. Other PDF fixtures (text
+layer, scanned image, mixed text and scanned pages, zero-page and huge-page
+files) are synthesized in `src-tauri/tests/ocr.rs` and
+`src-tauri/tests/pdf_text.rs` so the tests run offline.

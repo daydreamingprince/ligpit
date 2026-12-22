@@ -1,7 +1,7 @@
 //! Rebuildable SQLite index stored in app data, never inside the Vault.
 
 use crate::fsops::{self, EntryKind};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -382,4 +382,260 @@ impl Db {
             .optional()?;
         Ok(row)
     }
+
+    pub fn ocr_row_by_path(&self, rel_path: &str) -> Result<Option<FileRow>, DbError> {
+        let conn = self.lock_conn()?;
+        let sql = format!("SELECT {FILE_ROW_COLUMNS} FROM files WHERE vault_rel_path = ?1 LIMIT 1");
+        let exact = conn
+            .query_row(&sql, [rel_path], file_row_from_row)
+            .optional()?;
+        if exact.is_some() {
+            return Ok(exact);
+        }
+        let all_sql = format!("SELECT {FILE_ROW_COLUMNS} FROM files ORDER BY vault_rel_path");
+        let mut stmt = conn.prepare(&all_sql)?;
+        let rows = stmt.query_map([], file_row_from_row)?;
+        for row in rows {
+            let row = row?;
+            if crate::metadata::same_rel_path(&row.vault_rel_path, rel_path) {
+                return Ok(Some(row));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Queues rows left `running` by a crashed worker.
+    pub fn reset_running_ocr(&self) -> Result<usize, DbError> {
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE files SET ocr_state = 'queued', ocr_engine = NULL WHERE ocr_state = 'running'",
+            [],
+        )?;
+        Ok(changed)
+    }
+
+    pub fn queued_ocr_paths(&self) -> Result<Vec<String>, DbError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT vault_rel_path FROM files WHERE ocr_state = 'queued' ORDER BY vault_rel_path",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut paths = Vec::new();
+        for row in rows {
+            paths.push(row?);
+        }
+        Ok(paths)
+    }
+
+    pub fn queued_ocr_rows(&self) -> Result<Vec<FileRow>, DbError> {
+        let conn = self.lock_conn()?;
+        let sql = format!(
+            "SELECT {FILE_ROW_COLUMNS} FROM files WHERE ocr_state = 'queued'
+             ORDER BY vault_rel_path"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], file_row_from_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn mark_ocr_running(&self, sha256: &str, rel_path: &str) -> Result<bool, DbError> {
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE files SET ocr_state = 'running', ocr_engine = NULL
+             WHERE sha256 = ?1 AND vault_rel_path = ?2",
+            params![sha256, rel_path],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Marks rows for this content hash that are still pending as running.
+    pub fn mark_ocr_running_hash(&self, sha256: &str) -> Result<usize, DbError> {
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE files SET ocr_state = 'running', ocr_engine = NULL
+             WHERE sha256 = ?1 AND ocr_state IN ('queued', 'failed', 'partial')",
+            params![sha256],
+        )?;
+        Ok(changed)
+    }
+
+    pub fn requeue_running_identity(&self, sha256: &str, rel_path: &str) -> Result<bool, DbError> {
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE files SET ocr_state = 'queued', ocr_engine = NULL
+             WHERE sha256 = ?1 AND vault_rel_path = ?2 AND ocr_state = 'running'",
+            params![sha256, rel_path],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn requeue_running_hash(&self, sha256: &str) -> Result<usize, DbError> {
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE files SET ocr_state = 'queued', ocr_engine = NULL
+             WHERE sha256 = ?1 AND ocr_state = 'running'",
+            params![sha256],
+        )?;
+        Ok(changed)
+    }
+
+    /// Updates every row with this content hash and its search text in one
+    /// transaction. Rows are identified by content hash, never by a path or
+    /// old row id, so a move or index rebuild still lands on the right row.
+    /// A failed result never overwrites a row that already holds a reading.
+    pub fn complete_ocr_hash(
+        &self,
+        sha256: &str,
+        state: &str,
+        engine: Option<&str>,
+        text: &str,
+    ) -> Result<usize, DbError> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        let rows: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, vault_rel_path FROM files
+                 WHERE sha256 = ?1 AND (?2 != 'failed' OR ocr_state != 'done')
+                 ORDER BY id",
+            )?;
+            let mapped = stmt.query_map(params![sha256, state], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
+            let mut rows = Vec::new();
+            for row in mapped {
+                rows.push(row?);
+            }
+            rows
+        };
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        if state == "failed" {
+            tx.execute(
+                "UPDATE files SET ocr_state = ?2, ocr_engine = ?3
+                 WHERE sha256 = ?1 AND ocr_state != 'done'",
+                params![sha256, state, engine],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE files SET ocr_state = ?2, ocr_engine = ?3 WHERE sha256 = ?1",
+                params![sha256, state, engine],
+            )?;
+        }
+        let ocr_text = if matches!(state, "done" | "partial") {
+            crate::search::index_text(text)
+        } else {
+            String::new()
+        };
+        for (row_id, rel_path) in &rows {
+            let name = crate::search::index_text(basename(rel_path));
+            tx.execute("DELETE FROM files_fts WHERE rowid = ?1", params![row_id])?;
+            tx.execute(
+                "INSERT INTO files_fts (rowid, file_id, name, ocr_text) VALUES (?1, ?1, ?2, ?3)",
+                params![row_id, name, ocr_text],
+            )?;
+        }
+        tx.commit()?;
+        Ok(rows.len())
+    }
+
+    /// Updates the OCR state and search text for one content hash and path
+    /// inside one transaction. Kept for callers that already hold a path.
+    pub fn complete_ocr_identity(
+        &self,
+        sha256: &str,
+        rel_path: &str,
+        state: &str,
+        engine: Option<&str>,
+        text: &str,
+    ) -> Result<bool, DbError> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        let row_id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM files WHERE sha256 = ?1 AND vault_rel_path = ?2",
+                params![sha256, rel_path],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(row_id) = row_id else {
+            return Ok(false);
+        };
+        tx.execute(
+            "UPDATE files SET ocr_state = ?3, ocr_engine = ?4
+             WHERE sha256 = ?1 AND vault_rel_path = ?2",
+            params![sha256, rel_path, state, engine],
+        )?;
+        let name = crate::search::index_text(basename(rel_path));
+        let ocr_text = if matches!(state, "done" | "partial") {
+            crate::search::index_text(text)
+        } else {
+            String::new()
+        };
+        tx.execute("DELETE FROM files_fts WHERE rowid = ?1", params![row_id])?;
+        tx.execute(
+            "INSERT INTO files_fts (rowid, file_id, name, ocr_text) VALUES (?1, ?1, ?2, ?3)",
+            params![row_id, name, ocr_text],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn reset_failed_ocr(&self) -> Result<Vec<String>, DbError> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        let paths = {
+            let mut stmt = tx.prepare(
+                "SELECT vault_rel_path FROM files WHERE ocr_state IN ('failed', 'partial')
+                 ORDER BY vault_rel_path",
+            )?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let mut paths = Vec::new();
+            for row in rows {
+                paths.push(row?);
+            }
+            paths
+        };
+        tx.execute(
+            "UPDATE files SET ocr_state = 'queued', ocr_engine = NULL
+             WHERE ocr_state IN ('failed', 'partial')",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(paths)
+    }
+
+    pub fn reset_failed_ocr_path(&self, rel_path: &str) -> Result<bool, DbError> {
+        let conn = self.lock_conn()?;
+        let sql = "SELECT vault_rel_path FROM files
+                   WHERE ocr_state IN ('failed', 'partial')
+                   ORDER BY vault_rel_path";
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut matched = Vec::new();
+        for candidate in rows {
+            let candidate = candidate?;
+            if crate::metadata::same_rel_path(&candidate, rel_path) {
+                matched.push(candidate);
+            }
+        }
+        drop(stmt);
+        let mut changed = false;
+        for stored_path in matched {
+            let updated = conn.execute(
+                "UPDATE files SET ocr_state = 'queued', ocr_engine = NULL
+                 WHERE vault_rel_path = ?1 AND ocr_state IN ('failed', 'partial')",
+                params![stored_path],
+            )?;
+            changed |= updated > 0;
+        }
+        Ok(changed)
+    }
+}
+fn basename(rel_path: &str) -> &str {
+    rel_path.rsplit('/').next().unwrap_or(rel_path)
 }

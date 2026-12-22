@@ -19,10 +19,11 @@ pub const MAX_METADATA_BYTES: u64 = 64 * 1024;
 pub const MAX_OCR_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_FIELD_BYTES: usize = 8 * 1024;
 pub const REMINDER_STATES: [&str; 4] = ["none", "pending", "snoozed", "done"];
-pub const OCR_STATES: [&str; 6] = [
+pub const OCR_STATES: [&str; 7] = [
     "queued",
     "running",
     "done",
+    "partial",
     "no_text",
     "needs_password",
     "failed",

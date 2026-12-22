@@ -281,6 +281,81 @@ pub fn extract_text(bytes: &[u8]) -> Result<PdfText, PdfError> {
     Ok(PdfText { pages, text })
 }
 
+/// Extracts the embedded text layer of each page in document order.
+///
+/// The same page and byte limits as [`extract_text`] apply.
+pub fn extract_pages(bytes: &[u8]) -> Result<Vec<String>, PdfError> {
+    let _guard = lock_operations();
+    let pdfium = ensure_pdfium()?;
+    let document = load_document(pdfium, bytes)?;
+    let page_count = document.pages().len();
+    if page_count < 0 {
+        return Err(PdfError::Invalid);
+    }
+    let pages = page_count as usize;
+    if pages > MAX_EXTRACTED_PAGES {
+        return Err(PdfError::DocumentTooLarge);
+    }
+
+    let mut out = Vec::with_capacity(pages);
+    let mut total = 0usize;
+    for index in 0..page_count {
+        let page = document.pages().get(index).map_err(map_page_error)?;
+        let page_text = page.text().map_err(map_page_error)?;
+        let character_count = page_text.len().max(0) as usize;
+        if total.saturating_add(character_count).saturating_add(1) > MAX_EXTRACTED_TEXT_BYTES {
+            return Err(PdfError::DocumentTooLarge);
+        }
+        total = total.saturating_add(character_count);
+        out.push(page_text.all());
+    }
+    Ok(out)
+}
+
+/// Returns the fraction of a page area covered by image objects (0.0 to 1.0).
+///
+/// The page size and image bounds come from PDFium in page points, so the
+/// result is independent of rendering resolution and page rotation.
+pub fn page_image_coverage(bytes: &[u8], page: usize) -> Result<f64, PdfError> {
+    let _guard = lock_operations();
+    let pdfium = ensure_pdfium()?;
+    let document = load_document(pdfium, bytes)?;
+    let page_count = document.pages().len();
+    if page_count < 0 {
+        return Err(PdfError::Invalid);
+    }
+    let pages = page_count as usize;
+    if page >= pages {
+        return Err(PdfError::PageOutOfRange { page, pages });
+    }
+    let page_index = i32::try_from(page).map_err(|_| PdfError::PageOutOfRange { page, pages })?;
+    let pdf_page = document.pages().get(page_index).map_err(map_page_error)?;
+    let page_width = f64::from(pdf_page.width().value);
+    let page_height = f64::from(pdf_page.height().value);
+    if !page_width.is_finite()
+        || !page_height.is_finite()
+        || page_width <= 0.0
+        || page_height <= 0.0
+    {
+        return Err(PdfError::Invalid);
+    }
+    let page_area = page_width * page_height;
+    let mut image_area = 0.0_f64;
+    for object in pdf_page.objects().iter() {
+        if object.object_type() != PdfPageObjectType::Image {
+            continue;
+        }
+        if let Ok(bounds) = object.bounds() {
+            let width = f64::from(bounds.width().value);
+            let height = f64::from(bounds.height().value);
+            if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
+                image_area += width * height;
+            }
+        }
+    }
+    Ok((image_area / page_area).clamp(0.0, 1.0))
+}
+
 /// Renders a zero-based page at the requested DPI, capped to the pixel limits.
 pub fn render_page(bytes: &[u8], page: usize, dpi: u32) -> Result<DynamicImage, PdfError> {
     if dpi == 0 {

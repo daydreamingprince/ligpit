@@ -2,8 +2,10 @@
 
 pub mod commands;
 pub mod db;
+pub mod decode;
 pub mod fsops;
 pub mod metadata;
+pub mod ocr;
 pub mod paths;
 pub mod pdf;
 pub mod rules;
