@@ -15,7 +15,7 @@ Ligpit (Tagalog, "leeg-PEET": clearing clutter and putting things back where the
 
 ## Non-negotiables
 
-- 100% offline: no accounts, telemetry, cloud, or external AI APIs. $0 to run and launch.
+- Offline: no internet requests at all — no accounts, telemetry, cloud, or external AI APIs. The only permitted network use is the Phone Snap local server, on the home network, and only while its modal is open. $0 to run and launch.
 - No Docker or terminal setup for users. Plain folders are the source of truth; any index must be rebuildable. Light on ordinary laptops.
 - Stack: Tauri 2 (Rust), React, TypeScript, Vite. License: GPL-3.0-or-later.
 - Dependencies must be GPL-3.0 compatible and permissive (MIT, BSD, Apache-2.0, ISC, Zlib; flag MPL-2.0), so the owner can also offer separate commercial terms later. No GPL, AGPL, or proprietary dependencies. Font licenses need owner confirmation (see Type).
@@ -72,6 +72,16 @@ Dark theme text on surfaces:
 | Ink `#EFECE6` | 15.34:1 | 14.10:1 | Pass normal |
 | Accent `#D46A4E` | 5.14:1 | 4.73:1 | Pass normal |
 
+Text on accent fills (button labels):
+
+| Theme | Fill | Label | Ratio | Verdict |
+| --- | --- | --- | --- | --- |
+| Light | Accent `#B24C32` | `#FDFBF7` | 5.11:1 | Pass normal |
+| Dark | Accent `#D46A4E` | `#FDFBF7` | 3.40:1 | **Fails normal text** (< 4.5); passes large text only (>= 3.0) |
+| Dark | Accent `#D46A4E` | `#171614` | 5.14:1 | Pass normal |
+
+Light accent buttons pass normal text with `#FDFBF7`. Dark accent buttons need dark text (`#171614`, 5.14:1); `#FDFBF7` labels on dark accent are 3.40:1 and fail normal text.
+
 Flags:
 
 - **Expiry `#A66A1E` fails normal text** on all three light surfaces (4.03:1, 4.32:1, 3.91:1). Use it only for large text (24px regular or 18.66px bold and up) or non-text indicators, or pair it with a text label. Do not change the hex; a token change needs owner approval and a fresh contrast calculation.
@@ -117,6 +127,8 @@ Recheck notes: inspected TTFs from Google Fonts (https://github.com/google/fonts
 
 Mute stays visible at all times and its state persists. Single-key shortcuts must not fire while focus is in a text field. Focus states must be visible without relying on hairlines alone.
 
+Phone Snap runs its local server on the home network only while its modal is open. If a firewall or network mismatch blocks it, show a calm plain-English explanation and offer AirDrop, USB, or Nearby Share as fallbacks.
+
 ## Sound and motion
 
 - Exactly three sound moments: file arrives, file filed, PDF compress/merge done. No other sounds. Mute is always visible.
@@ -130,7 +142,9 @@ Plain, concrete English. No hype, no guilt, no scary errors. Say what happened a
 
 ## Gratitude card
 
-One card only, shown only after real value was delivered (after the user has filed a document or completed a compress or merge), never on first launch or before work succeeds. It is permanently dismissible; once dismissed it never appears again, and there is no second variant.
+Show one quiet card in the corner only after measurable value: 15 documents filed, OR 25 MB or more saved by compression, OR the first expiry reminder used. Never show it on first launch or before a threshold is met. It is permanently dismissible; once dismissed it never appears again, and there is one variant only.
+
+Copy is warm and honest with zero guilt, says Ligpit stays free and open source, and makes support optional. Otherwise support links live only in About and on the website.
 
 ## Resources and review
 

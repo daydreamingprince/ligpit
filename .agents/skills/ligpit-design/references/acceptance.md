@@ -14,6 +14,7 @@ Apply this to every UI or copy change. Mark each item pass, fail, or N/A with ev
 ## 2. Contrast and accessibility
 
 - [ ] Every text/background pair matches the computed table in `SKILL.md`.
+- [ ] Text on accent fills matches the computed ratios: light `#B24C32` with `#FDFBF7` is 5.11:1 (pass normal); dark `#D46A4E` with `#FDFBF7` is 3.40:1 (fails normal text) and with `#171614` is 5.14:1 (pass normal). Dark accent buttons need dark text `#171614`.
 - [ ] Expiry `#A66A1E` is not used for normal text on window, paper, or expiry surface (4.03:1, 4.32:1, 3.91:1 all fail 4.5:1). It appears only as large text (24px regular or 18.66px bold and up) or as a non-text indicator with a text label.
 - [ ] Hairlines are never the only visible boundary of a control, focus state, or state change (they measure 1.20:1 to 1.31:1).
 - [ ] Any new or changed color pair has a fresh WCAG 2.2 calculation recorded with method, ratio, and pass/fail.
@@ -28,6 +29,7 @@ Apply this to every UI or copy change. Mark each item pass, fail, or N/A with ev
 - [ ] 90-character filenames wrap or truncate without breaking any column, button, or path display.
 - [ ] 50 files at once show one calm batch state with progress; no 50 dialogs, no stacked badges or toast pile.
 - [ ] Unreadable OCR shows a clear status and a retry or manual edit path.
+- [ ] Phone Snap runs only while its modal is open, on the home network; if a firewall or network mismatch blocks it, the UI gives a calm plain-English explanation and offers AirDrop, USB, or Nearby Share.
 
 ## 4. Keyboard
 
@@ -57,13 +59,14 @@ Apply this to every UI or copy change. Mark each item pass, fail, or N/A with ev
 
 ## 7. Gratitude card
 
-- [ ] At most one card exists, with one variant.
-- [ ] It appears only after real value was delivered: a filed document or a completed compress/merge, never on first launch or before success.
-- [ ] It can be permanently dismissed; after dismissal and an app restart it does not return.
+- [ ] At most one quiet card exists, in the corner, with one variant.
+- [ ] It appears only after a measurable threshold: 15 documents filed, OR 25 MB or more saved by compression, OR the first expiry reminder used; never on first launch or before a threshold is met.
+- [ ] Copy is warm and honest with zero guilt, says Ligpit stays free and open source, and makes support optional; otherwise support links live only in About and on the website.
+- [ ] It is permanently dismissible; after dismissal and an app restart it does not return.
 
 ## 8. Product and license guardrails
 
-- [ ] No accounts, telemetry, cloud calls, external AI APIs, or other network requests were added.
+- [ ] No internet requests at all: no accounts, telemetry, cloud calls, or external AI APIs were added. The only permitted network use is the Phone Snap local server, on the home network, and only while its modal is open.
 - [ ] $0 to run and launch; no Docker or terminal setup for users.
 - [ ] Plain folders remain the source of truth; any index is rebuildable; ordinary-laptop performance was considered.
 - [ ] New dependencies were checked against their LICENSE file: GPL-3.0-or-later compatible and permissive (MIT, BSD, Apache-2.0, ISC, Zlib). MPL-2.0 is flagged for review; no GPL, AGPL, or proprietary dependency.
@@ -77,5 +80,5 @@ Apply this to every UI or copy change. Mark each item pass, fail, or N/A with ev
 - Keyboard pass list.
 - Results for the 90-character filename, unreadable OCR, and 50-file batch cases.
 - Contrast calculation for any new pair.
-- Offline check: no new network requests (test with the network blocked).
+- Offline check: with internet access blocked and the local network still available, confirm no internet requests succeed and Phone Snap either works locally or shows the calm fallback.
 - License check note with primary LICENSE URL and the date checked.
