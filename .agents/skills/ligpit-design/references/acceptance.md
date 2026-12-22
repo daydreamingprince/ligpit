@@ -6,16 +6,16 @@ Apply this to every UI or copy change. Mark each item pass, fail, or N/A with ev
 
 - [ ] The screen reads as warm physical stationery: uncoated paper, hairline ink rules, restrained stamp pigment.
 - [ ] No blue-and-white SaaS dashboard look, glossy 3D, stacked badges, generic gradients, or cold minimalism.
-- [ ] Light theme uses the exact tokens: window `#F6F3EC`, paper `#FDFBF7`, hairline `#E4DDD0`, ink `#1F1C18`, secondary ink `#6E665B`, accent `#B24C32`, expiry `#A66A1E` on `#F7EFE1`, sage `#3B6B54`.
+- [ ] Light theme uses the exact tokens: window `#F6F3EC`, paper `#FDFBF7`, hairline `#E4DDD0`, ink `#1F1C18`, secondary ink `#6E665B`, accent `#B24C32`, expiry `#96601B` on `#F7EFE1`, sage `#3B6B54`. `#A66A1E` may remain only as a non-text marker color.
 - [ ] Accent is sparing. Rules are 1px hairlines, not heavy shadows.
-- [ ] Dark theme uses only `#171614`, `#201E1B`, `#302C27`, `#EFECE6`, `#D46A4E`. No invented dark secondary, expiry, or sage tokens; those states wait for owner-approved tokens and contrast checks.
+- [ ] Dark theme uses `#171614`, `#201E1B`, `#302C27`, `#EFECE6`, `#D46A4E`, secondary ink `#958C7F`, expiry `#C57E24`, and sage `#559B7A`.
 - [ ] No hex value was changed to make a check pass.
 
 ## 2. Contrast and accessibility
 
 - [ ] Every text/background pair matches the computed table in `SKILL.md`.
 - [ ] Text on accent fills matches the computed ratios: light `#B24C32` with `#FDFBF7` is 5.11:1 (pass normal); dark `#D46A4E` with `#FDFBF7` is 3.40:1 (fails normal text) and with `#171614` is 5.14:1 (pass normal). Dark accent buttons need dark text `#171614`.
-- [ ] Expiry `#A66A1E` is not used for normal text on window, paper, or expiry surface (4.03:1, 4.32:1, 3.91:1 all fail 4.5:1). It appears only as large text (24px regular or 18.66px bold and up) or as a non-text indicator with a text label.
+- [ ] Expiry text uses `#96601B` in light and `#C57E24` in dark; `#A66A1E` may remain only as a non-text marker color. Light expiry passes normal text (4.75:1 on window, 5.10:1 on paper, 4.61:1 on expiry surface); dark secondary `#958C7F` (5.46:1, 5.02:1), expiry `#C57E24` (5.50:1, 5.05:1), and sage `#559B7A` (5.47:1, 5.03:1) all pass normal text on base and raised surfaces.
 - [ ] Hairlines are never the only visible boundary of a control, focus state, or state change (they measure 1.20:1 to 1.31:1).
 - [ ] Any new or changed color pair has a fresh WCAG 2.2 calculation recorded with method, ratio, and pass/fail.
 - [ ] Every control is keyboard reachable with a visible focus indicator; icons and fields have accessible names.
@@ -71,7 +71,7 @@ Apply this to every UI or copy change. Mark each item pass, fail, or N/A with ev
 - [ ] Plain folders remain the source of truth; any index is rebuildable; ordinary-laptop performance was considered.
 - [ ] New dependencies were checked against their LICENSE file: GPL-3.0-or-later compatible and permissive (MIT, BSD, Apache-2.0, ISC, Zlib). MPL-2.0 is flagged for review; no GPL, AGPL, or proprietary dependency.
 - [ ] Verdicts in `resources.md` were followed; nothing was copied from reference or landing-craft sites; Inspo and PixelUI are not shipped dependencies.
-- [ ] Fonts come from the verified OFL pairs, and the owner has confirmed OFL bundling.
+- [ ] IBM Plex Sans and IBM Plex Mono (OFL-1.1) are chosen and bundled with the license text shipped; OFL-1.1 is allowed for fonts only, and the other pairs stay alternatives only.
 - [ ] Release-facing changes follow `vMAJOR.MINOR.PATCH`, matching git tags, GitHub Releases for installers, and human commit messages.
 
 ## 9. Evidence to attach
@@ -80,5 +80,5 @@ Apply this to every UI or copy change. Mark each item pass, fail, or N/A with ev
 - Keyboard pass list.
 - Results for the 90-character filename, unreadable OCR, and 50-file batch cases.
 - Contrast calculation for any new pair.
-- Offline check: with internet access blocked and the local network still available, confirm no internet requests succeed and Phone Snap either works locally or shows the calm fallback.
+- Offline check: with internet access blocked and the local network still available, confirm via request logs or network inspector that Ligpit never attempts an internet request (not merely that requests fail), and that Phone Snap either works locally or shows the calm fallback.
 - License check note with primary LICENSE URL and the date checked.
