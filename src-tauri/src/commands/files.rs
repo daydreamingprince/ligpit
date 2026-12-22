@@ -1,0 +1,1245 @@
+//! Intake, waiting-pile, suggestion, filing and preview commands.
+
+use super::{AppState, CommandError, OcrState, VaultSession};
+use crate::db::FileRow;
+use crate::decode::{self, DecodeError};
+use crate::fsops::{self, EntryKind};
+use crate::intake::{self, ImportStatus, ImportedFile};
+use crate::metadata::{self, Metadata};
+use crate::paths::{self, ShelfKind};
+use crate::pdf::{self, PdfError, PdfOpen};
+use crate::rules::{self, ReminderKind, ReminderSource, SuggestInput, Suggestion};
+use chrono::{Datelike, Local, NaiveDate, TimeZone};
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageFormat};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::UNIX_EPOCH;
+use tauri::State;
+
+const MAX_EXIF_READ_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileView {
+    pub id: i64,
+    pub path: String,
+    pub filename: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub ext: String,
+    pub shelf: Option<String>,
+    pub year: Option<i32>,
+    pub date: Option<String>,
+    pub store: Option<String>,
+    pub item: Option<String>,
+    pub due_date: Option<String>,
+    pub reminder_note: Option<String>,
+    pub state: Option<String>,
+    pub snoozed_until: Option<String>,
+    pub ocr_state: OcrState,
+    pub ocr_engine: Option<String>,
+    pub ocr_detail: Option<String>,
+    pub rotated_deg: i32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FileEdits {
+    pub shelf: Option<String>,
+    pub date: Option<String>,
+    pub store: Option<String>,
+    pub item: Option<String>,
+    pub filename: Option<String>,
+    pub due_date: Option<String>,
+    pub reminder_note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileResult {
+    pub file: FileView,
+    pub from: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderView {
+    pub date: String,
+    pub kind: String,
+    pub source: String,
+    pub is_past: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestionView {
+    pub date: String,
+    pub date_needs_check: bool,
+    pub store: Option<String>,
+    pub item: Option<String>,
+    pub shelf: Option<String>,
+    pub filename: String,
+    pub reminder: Option<ReminderView>,
+    pub doc_kind: String,
+    pub doubtful_fields: Vec<String>,
+    pub alt_date: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewText {
+    pub id: i64,
+    pub state: OcrState,
+    pub text: String,
+    pub engine: Option<String>,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageImage {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShelfSummary {
+    pub shelf: String,
+    pub key: u8,
+    pub count: usize,
+    pub last_filed_title: Option<String>,
+}
+
+pub(crate) fn basename(rel_path: &str) -> &str {
+    rel_path.rsplit('/').next().unwrap_or(rel_path)
+}
+
+fn format_date(date: NaiveDate) -> String {
+    format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day())
+}
+
+fn parse_chosen_date(value: &str) -> Result<NaiveDate, CommandError> {
+    let trimmed = value.trim();
+    if !metadata::is_valid_date(trimmed) {
+        return Err(CommandError::new(
+            "invalidDate",
+            "Enter a date as YYYY-MM-DD.",
+        ));
+    }
+    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+        .map_err(|_| CommandError::new("invalidDate", "Enter a date as YYYY-MM-DD."))
+}
+
+fn shelf_from_str(value: &str) -> Option<ShelfKind> {
+    let trimmed = value.trim();
+    paths::shelves()
+        .into_iter()
+        .find(|shelf| shelf.folder_name().eq_ignore_ascii_case(trimmed))
+}
+
+fn path_components_join(path: &Path) -> String {
+    let parts: Vec<String> = path
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    metadata::normalize_rel_path(&parts.join("/"))
+}
+
+fn validate_row_rel_path(row: &FileRow) -> Result<(), CommandError> {
+    if metadata::is_valid_rel_path(&row.vault_rel_path) {
+        Ok(())
+    } else {
+        Err(CommandError::outside_vault())
+    }
+}
+
+fn canonical_vault_root(session: &VaultSession) -> Result<PathBuf, CommandError> {
+    let root = session.root.as_path();
+    match fsops::entry_kind_no_follow(root) {
+        Ok(Some(EntryKind::Dir)) => {
+            fs::canonicalize(root).map_err(|_| CommandError::vault_missing())
+        }
+        _ => Err(CommandError::vault_missing()),
+    }
+}
+
+fn ensure_row_path_inside_vault(session: &VaultSession, row: &FileRow) -> Result<(), CommandError> {
+    validate_row_rel_path(row)?;
+    let root = canonical_vault_root(session)?;
+    let path = session.root.join(&row.vault_rel_path);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(CommandError::outside_vault());
+            }
+            let canon = fs::canonicalize(&path).map_err(|_| CommandError::file_missing())?;
+            if !canon.starts_with(&root) {
+                return Err(CommandError::outside_vault());
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Ok(()),
+    }
+}
+
+fn existing_vault_file(session: &VaultSession, rel_path: &str) -> Result<PathBuf, CommandError> {
+    if !metadata::is_valid_rel_path(rel_path) {
+        return Err(CommandError::outside_vault());
+    }
+    let root = canonical_vault_root(session)?;
+    let path = session.root.join(rel_path);
+    match fsops::entry_kind_no_follow(&path) {
+        Ok(Some(EntryKind::File)) => {}
+        Ok(Some(EntryKind::Link)) => return Err(CommandError::outside_vault()),
+        Ok(Some(_)) => {
+            return Err(CommandError::new(
+                "notFile",
+                "This isn't a file that can be opened.",
+            ))
+        }
+        Ok(None) => return Err(CommandError::file_missing()),
+        Err(_) => {
+            return Err(CommandError::new(
+                "unreadable",
+                "This file couldn't be opened.",
+            ))
+        }
+    }
+    let canon = fs::canonicalize(&path).map_err(|_| CommandError::file_missing())?;
+    if !canon.starts_with(&root) {
+        return Err(CommandError::outside_vault());
+    }
+    Ok(path)
+}
+
+fn resolve_row(session: &VaultSession, id: i64) -> Result<FileRow, CommandError> {
+    let row = session
+        .db
+        .file_by_id(id)
+        .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?
+        .ok_or_else(CommandError::not_found)?;
+    validate_row_rel_path(&row)?;
+    Ok(row)
+}
+
+struct OcrLookup {
+    live: HashMap<String, (OcrState, Option<String>)>,
+    waiting: HashMap<String, String>,
+}
+
+impl OcrLookup {
+    fn build(session: &VaultSession) -> Self {
+        let snapshot = session.queue.progress();
+        let mut live = HashMap::with_capacity(snapshot.files.len());
+        for entry in &snapshot.files {
+            live.insert(
+                metadata::normalize_rel_path(&entry.rel_path),
+                (OcrState::from_queue(entry.state), entry.detail.clone()),
+            );
+        }
+        let waiting_guard = session
+            .waiting_details
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let waiting = waiting_guard
+            .iter()
+            .map(|(rel_path, detail)| (metadata::normalize_rel_path(rel_path), detail.clone()))
+            .collect();
+        Self { live, waiting }
+    }
+
+    fn state_for(&self, row: &FileRow) -> (OcrState, Option<String>) {
+        let row_state = OcrState::from_db(&row.ocr_state);
+        let key = metadata::normalize_rel_path(&row.vault_rel_path);
+        if let Some((live, detail)) = self.live.get(&key) {
+            if matches!(row_state, OcrState::Queued | OcrState::Running) {
+                return (*live, detail.clone());
+            }
+        }
+        if row_state == OcrState::Queued {
+            if let Some(detail) = self.waiting.get(&key) {
+                return (OcrState::Waiting, Some(detail.clone()));
+            }
+        }
+        let detail = match row_state {
+            OcrState::NeedsPassword => Some("This PDF needs its password.".to_string()),
+            OcrState::Failed => Some("This file couldn't be read.".to_string()),
+            OcrState::Unsupported => Some("Ligpit can't read this type of file.".to_string()),
+            _ => None,
+        };
+        (row_state, detail)
+    }
+}
+
+fn file_view_with_lookup(row: &FileRow, lookup: &OcrLookup) -> FileView {
+    let (ocr_state, ocr_detail) = lookup.state_for(row);
+    FileView {
+        id: row.id,
+        path: row.vault_rel_path.clone(),
+        filename: basename(&row.vault_rel_path).to_string(),
+        sha256: row.sha256.clone(),
+        bytes: row.bytes.max(0) as u64,
+        ext: row.ext.clone(),
+        shelf: row.shelf.clone(),
+        year: row.year,
+        date: row.date_text.clone(),
+        store: row.store_text.clone(),
+        item: row.item_text.clone(),
+        due_date: row.due_date.clone(),
+        reminder_note: row.reminder_note.clone(),
+        state: row.state.clone(),
+        snoozed_until: row.snoozed_until.clone(),
+        ocr_state,
+        ocr_engine: row.ocr_engine.clone(),
+        ocr_detail,
+        rotated_deg: row.rotated_deg,
+    }
+}
+
+fn file_view(session: &VaultSession, row: &FileRow) -> FileView {
+    let lookup = OcrLookup::build(session);
+    file_view_with_lookup(row, &lookup)
+}
+
+fn file_views(session: &VaultSession, rows: &[FileRow]) -> Vec<FileView> {
+    let lookup = OcrLookup::build(session);
+    rows.iter()
+        .map(|row| file_view_with_lookup(row, &lookup))
+        .collect()
+}
+
+fn exif_date_from_file(path: &Path) -> Option<NaiveDate> {
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_EXIF_READ_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let mut cursor = Cursor::new(bytes.as_slice());
+    let exif = exif::Reader::new().read_from_container(&mut cursor).ok()?;
+    for tag in [exif::Tag::DateTimeOriginal, exif::Tag::DateTime] {
+        if let Some(field) = exif.get_field(tag, exif::In::PRIMARY) {
+            if let exif::Value::Ascii(values) = &field.value {
+                for value in values {
+                    if let Ok(text) = std::str::from_utf8(value) {
+                        if let Some(date) = rules::parse_exif_date(text) {
+                            return Some(date);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn modified_date_from_ms(mtime_ms: i64) -> Option<NaiveDate> {
+    if mtime_ms <= 0 {
+        return None;
+    }
+    Local
+        .timestamp_millis_opt(mtime_ms)
+        .single()
+        .map(|time| time.date_naive())
+}
+
+fn suggestion_for_row(session: &VaultSession, row: &FileRow) -> Suggestion {
+    let filename = basename(&row.vault_rel_path);
+    let text = metadata::read_ocr_record(&session.root, &row.sha256)
+        .ok()
+        .flatten()
+        .map(|record| record.text.replace("\r\n", "\n").replace('\r', "\n"))
+        .unwrap_or_default();
+    let ext = row.ext.to_ascii_lowercase();
+    let exif_date = if matches!(
+        ext.as_str(),
+        "jpg" | "jpeg" | "tif" | "tiff" | "heic" | "webp"
+    ) {
+        existing_vault_file(session, &row.vault_rel_path)
+            .ok()
+            .and_then(|path| exif_date_from_file(&path))
+    } else {
+        None
+    };
+    let modified_date = modified_date_from_ms(row.mtime_ms);
+    rules::suggest(SuggestInput {
+        filename,
+        text: &text,
+        today: Local::now().date_naive(),
+        date_order: rules::system_date_order(),
+        exif_date,
+        modified_date,
+    })
+}
+
+fn suggestion_view(suggestion: Suggestion) -> SuggestionView {
+    SuggestionView {
+        date: format_date(suggestion.date),
+        date_needs_check: suggestion.date_needs_check,
+        store: suggestion.store,
+        item: suggestion.item,
+        shelf: suggestion
+            .shelf
+            .map(|shelf| shelf.folder_name().to_string()),
+        filename: suggestion.filename,
+        reminder: suggestion.reminder.map(|reminder| ReminderView {
+            date: format_date(reminder.date),
+            kind: match reminder.kind {
+                ReminderKind::Warranty => "warranty",
+                ReminderKind::Bill => "bill",
+                ReminderKind::Id => "id",
+                ReminderKind::Other => "other",
+            }
+            .to_string(),
+            source: match reminder.source {
+                ReminderSource::ExplicitDate => "explicitDate",
+                ReminderSource::Duration => "duration",
+            }
+            .to_string(),
+            is_past: reminder.is_past,
+        }),
+        doc_kind: suggestion.doc_kind.as_str().to_string(),
+        doubtful_fields: suggestion.doubtful_fields,
+        alt_date: suggestion.alt_date.map(format_date),
+    }
+}
+
+fn edit_optional(edit: Option<&str>, fallback: Option<String>) -> Option<String> {
+    match edit {
+        Some(value) if value.trim().is_empty() => None,
+        Some(value) => Some(value.trim().to_string()),
+        None => fallback,
+    }
+}
+
+fn normalize_requested_filename(raw: &str, original_ext: &str) -> String {
+    let sanitized = paths::sanitize_component(raw.trim());
+    if original_ext.is_empty() {
+        return sanitized;
+    }
+    let suffix = format!(".{original_ext}");
+    if sanitized.to_ascii_lowercase().ends_with(&suffix) {
+        return sanitized;
+    }
+    let combined = format!("{sanitized}.{original_ext}");
+    let sanitized_again = paths::sanitize_component(&combined);
+    if sanitized_again == paths::FALLBACK_COMPONENT {
+        format!("untitled.{original_ext}")
+    } else {
+        sanitized_again
+    }
+}
+
+fn apply_rotation(mut image: DynamicImage, rotated_deg: i32) -> DynamicImage {
+    match rotated_deg.rem_euclid(360) {
+        90 => image = image.rotate90(),
+        180 => image = image.rotate180(),
+        270 => image = image.rotate270(),
+        _ => {}
+    }
+    image
+}
+
+fn capped_image(image: DynamicImage, max_px: u32) -> DynamicImage {
+    let width = image.width();
+    let height = image.height();
+    let longest = width.max(height);
+    if longest == 0 || longest <= max_px {
+        return image;
+    }
+    let width_new = ((u64::from(width) * u64::from(max_px)) / u64::from(longest)).max(1) as u32;
+    let height_new = ((u64::from(height) * u64::from(max_px)) / u64::from(longest)).max(1) as u32;
+    image.resize_exact(width_new, height_new, FilterType::CatmullRom)
+}
+
+fn encode_png(image: &DynamicImage) -> Result<Vec<u8>, CommandError> {
+    let mut bytes = Vec::new();
+    let mut cursor = Cursor::new(&mut bytes);
+    image
+        .write_to(&mut cursor, ImageFormat::Png)
+        .map_err(|_| CommandError::new("unreadable", "This page couldn't be shown."))?;
+    Ok(bytes)
+}
+
+fn is_image_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "jpg" | "jpeg" | "png" | "webp" | "tif" | "tiff" | "heic"
+    )
+}
+
+impl AppState {
+    pub fn import_paths<T: AsRef<Path>>(
+        &self,
+        paths: Vec<T>,
+    ) -> Result<Vec<ImportedFile>, CommandError> {
+        let session = self.session()?;
+        #[cfg(debug_assertions)]
+        {
+            let path_strings = paths
+                .iter()
+                .map(|path| path.as_ref().to_string_lossy().into_owned());
+            if let Some(pause) = super::testing::take_import_pause_for(path_strings) {
+                pause.enter_and_wait();
+            }
+        }
+        let inbox_dir = session.root.join("Inbox");
+        fsops::ensure_dir(&inbox_dir).map_err(|_| CommandError::vault_unavailable())?;
+        let root_canon =
+            fs::canonicalize(&session.root).map_err(|_| CommandError::vault_missing())?;
+        let mut results = Vec::with_capacity(paths.len());
+        let mut queue_paths = Vec::new();
+
+        for raw in paths {
+            let source = raw.as_ref().to_path_buf();
+            let check = match intake::check_import_source(&source) {
+                Ok(check) => check,
+                Err(result) => {
+                    results.push(*result);
+                    continue;
+                }
+            };
+
+            if let Ok(source_canon) = fs::canonicalize(&source) {
+                if source_canon.starts_with(&root_canon) {
+                    let relative = source_canon
+                        .strip_prefix(&root_canon)
+                        .map(path_components_join)
+                        .unwrap_or_default();
+                    results.push(ImportedFile::already_in_vault(check.source_name, relative));
+                    continue;
+                }
+            }
+
+            let pre_hash = match fsops::sha256_file(&source) {
+                Ok(hash) => hash,
+                Err(_) => {
+                    results.push(ImportedFile::not_added(
+                        check.source_name,
+                        "readFailed",
+                        "This file couldn't be read.",
+                    ));
+                    continue;
+                }
+            };
+            let _content_guard = self.acquire_content_gate(&pre_hash);
+
+            match session.db.find_file_by_sha(&pre_hash) {
+                Ok(Some(existing)) => {
+                    let existing_path = session.root.join(&existing.vault_rel_path);
+                    let exists = metadata::is_valid_rel_path(&existing.vault_rel_path)
+                        && fs::symlink_metadata(&existing_path)
+                            .map(|meta| meta.is_file())
+                            .unwrap_or(false);
+                    if exists {
+                        results.push(ImportedFile::duplicate(
+                            check.source_name,
+                            existing.vault_rel_path,
+                            existing.sha256,
+                            existing.bytes.max(0) as u64,
+                            existing.id,
+                        ));
+                        continue;
+                    }
+                }
+                Ok(None) => {}
+                Err(crate::db::DbError::Closed) => {
+                    results.push(ImportedFile::not_added(
+                        check.source_name,
+                        "vaultChanged",
+                        "The Vault changed. Add the file again.",
+                    ));
+                    continue;
+                }
+                Err(_) => {
+                    results.push(ImportedFile::not_added(
+                        check.source_name,
+                        "indexFailed",
+                        "This file couldn't be added to the index.",
+                    ));
+                    continue;
+                }
+            }
+
+            let (mut result, published) = intake::import_local_file_detailed(&source, &inbox_dir);
+            let Some(published) = published else {
+                results.push(result);
+                continue;
+            };
+            let Some(rel_path) = result.path.clone() else {
+                results.push(ImportedFile::not_added(
+                    check.source_name,
+                    "copyFailed",
+                    "This file couldn't be copied. Your original is unchanged.",
+                ));
+                continue;
+            };
+            let sha = published.sha256.clone();
+            let bytes = published.bytes;
+            let ext = Path::new(&rel_path)
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+
+            let mut ocr_state = "queued".to_string();
+            if ext == "pdf" {
+                if let Ok(file_bytes) = fs::read(&published.path) {
+                    if matches!(pdf::open(&file_bytes), Ok(PdfOpen::NeedsPassword)) {
+                        ocr_state = "needs_password".to_string();
+                        let _ = metadata::write_ocr_state(
+                            &session.root,
+                            &sha,
+                            "needs_password",
+                            None,
+                            "",
+                        );
+                    }
+                }
+            }
+            let mtime_ms = fs::symlink_metadata(&published.path)
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0);
+            let row = FileRow {
+                id: 0,
+                vault_rel_path: rel_path.clone(),
+                sha256: sha.clone(),
+                bytes: bytes as i64,
+                mtime_ms,
+                ext,
+                shelf: None,
+                year: None,
+                date_text: None,
+                store_text: None,
+                item_text: None,
+                due_date: None,
+                reminder_note: None,
+                state: Some("none".to_string()),
+                snoozed_until: None,
+                ocr_state: ocr_state.clone(),
+                ocr_engine: None,
+                rotated_deg: 0,
+            };
+            let insert_result = if super::take_fail_next_import_index_insert() {
+                Err(crate::db::DbError::Sqlite(rusqlite::Error::InvalidQuery))
+            } else {
+                session.db.insert_file_row(&row)
+            };
+            match insert_result {
+                Ok(id) => {
+                    result.id = Some(id);
+                    result.path = Some(rel_path);
+                    result.sha256 = Some(sha);
+                    result.bytes = Some(bytes);
+                    results.push(result);
+                    if ocr_state == "queued" {
+                        queue_paths.push(published.path.clone());
+                    }
+                }
+                Err(error) => {
+                    let code = if matches!(error, crate::db::DbError::Closed) {
+                        "vaultChanged"
+                    } else {
+                        "indexFailed"
+                    };
+                    results.push(ImportedFile {
+                        source_name: check.source_name,
+                        status: ImportStatus::Imported,
+                        path: Some(rel_path),
+                        duplicate_of: None,
+                        sha256: Some(sha),
+                        bytes: Some(bytes),
+                        id: None,
+                        code: Some(code.to_string()),
+                        message: Some(
+                            "This file is in Inbox and will be indexed when the index is rebuilt."
+                                .to_string(),
+                        ),
+                    });
+                }
+            }
+        }
+        if !queue_paths.is_empty() {
+            session.queue.enqueue(queue_paths);
+        }
+        Ok(results)
+    }
+
+    pub fn list_inbox(&self) -> Result<Vec<FileView>, CommandError> {
+        let session = self.session()?;
+        let mut rows: Vec<FileRow> = session
+            .db
+            .files()
+            .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?
+            .into_iter()
+            .filter(|row| {
+                metadata::is_valid_rel_path(&row.vault_rel_path)
+                    && row
+                        .vault_rel_path
+                        .split('/')
+                        .next()
+                        .is_some_and(|first| first.eq_ignore_ascii_case("Inbox"))
+            })
+            .collect();
+        rows.sort_by_key(|row| row.id);
+        Ok(file_views(&session, &rows))
+    }
+
+    pub fn get_file(&self, id: i64) -> Result<FileView, CommandError> {
+        let session = self.session()?;
+        let row = resolve_row(&session, id)?;
+        ensure_row_path_inside_vault(&session, &row)?;
+        Ok(file_view(&session, &row))
+    }
+
+    pub fn suggest_file(&self, id: i64) -> Result<SuggestionView, CommandError> {
+        let session = self.session()?;
+        let row = resolve_row(&session, id)?;
+        ensure_row_path_inside_vault(&session, &row)?;
+        Ok(suggestion_view(suggestion_for_row(&session, &row)))
+    }
+
+    pub fn file_file(&self, id: i64, edits: FileEdits) -> Result<FileResult, CommandError> {
+        let _gate = self.acquire_file_gate(id);
+        let session = self.session()?;
+        let row = resolve_row(&session, id)?;
+        ensure_row_path_inside_vault(&session, &row)?;
+
+        let in_inbox = row
+            .vault_rel_path
+            .split('/')
+            .next()
+            .is_some_and(|first| first.eq_ignore_ascii_case("Inbox"));
+        if !in_inbox && row.shelf.is_some() {
+            return Ok(FileResult {
+                file: file_view(&session, &row),
+                from: row.vault_rel_path.clone(),
+            });
+        }
+
+        let shelf_raw = edits
+            .shelf
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                CommandError::new("shelfRequired", "Choose a drawer first, keys 1 to 6.")
+            })?;
+        let shelf = shelf_from_str(shelf_raw)
+            .ok_or_else(|| CommandError::new("invalidShelf", "Choose one of the six drawers."))?;
+
+        let source_path = existing_vault_file(&session, &row.vault_rel_path)?;
+        let suggestion = suggestion_for_row(&session, &row);
+
+        let chosen_date = match edits.date.as_deref().map(str::trim) {
+            None | Some("") => suggestion.date,
+            Some(value) => parse_chosen_date(value)?,
+        };
+        let store = edit_optional(edits.store.as_deref(), suggestion.store.clone());
+        let item = edit_optional(edits.item.as_deref(), suggestion.item.clone());
+        let original_filename = basename(&row.vault_rel_path).to_string();
+        let original_ext = Path::new(&original_filename)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let preferred_name = match edits.filename.as_deref().map(str::trim) {
+            Some(value) if !value.is_empty() => normalize_requested_filename(value, &original_ext),
+            _ => rules::filename_for(
+                chosen_date,
+                store.as_deref(),
+                item.as_deref(),
+                suggestion.doc_kind,
+                &original_filename,
+            ),
+        };
+
+        let mut metadata_record = metadata::read_metadata(&session.root, &row.sha256)
+            .map_err(|_| {
+                CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+            })?
+            .unwrap_or_else(|| Metadata::new(row.sha256.clone(), row.vault_rel_path.clone()));
+
+        let due_date = match edits.due_date.as_deref().map(str::trim) {
+            Some("") => None,
+            Some(value) => Some(format_date(parse_chosen_date(value)?)),
+            None => metadata_record.due_date.clone().or_else(|| {
+                suggestion
+                    .reminder
+                    .map(|reminder| format_date(reminder.date))
+            }),
+        };
+        let reminder_note = match edits.reminder_note.as_deref() {
+            Some(value) if value.trim().is_empty() => None,
+            Some(value) => Some(value.trim().to_string()),
+            None => metadata_record.reminder_note.clone(),
+        };
+
+        let state = if due_date.is_some() && metadata_record.state == "none" {
+            "pending".to_string()
+        } else if due_date.is_none() && metadata_record.state == "pending" {
+            "none".to_string()
+        } else {
+            metadata_record.state.clone()
+        };
+        let date_text = format_date(chosen_date);
+
+        metadata_record.last_known_rel_path = row.vault_rel_path.clone();
+        metadata_record.store = store.clone();
+        metadata_record.item = item.clone();
+        metadata_record.date = Some(date_text.clone());
+        metadata_record.due_date = due_date.clone();
+        metadata_record.reminder_note = reminder_note.clone();
+        metadata_record.state = state.clone();
+        metadata::write_metadata(&session.root, &metadata_record).map_err(|_| {
+            CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+        })?;
+
+        let year = chosen_date.year();
+        let filing_dir = fsops::ensure_filing_dir(&session.root, shelf, year).map_err(|_| {
+            CommandError::new(
+                "moveFailed",
+                "This file couldn't be moved and is still in Inbox.",
+            )
+        })?;
+        let published =
+            fsops::move_into_dir(&source_path, &filing_dir, &preferred_name).map_err(|_| {
+                CommandError::new(
+                    "moveFailed",
+                    "This file couldn't be moved and is still in Inbox.",
+                )
+            })?;
+        let new_rel_path = published
+            .path
+            .strip_prefix(&session.root)
+            .map(path_components_join)
+            .unwrap_or_else(|_| {
+                format!(
+                    "{}/{}/{}",
+                    shelf.folder_name(),
+                    year,
+                    published
+                        .path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "untitled".to_string())
+                )
+            });
+
+        metadata_record.last_known_rel_path = new_rel_path.clone();
+        metadata::write_metadata(&session.root, &metadata_record).map_err(|_| {
+            CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+        })?;
+
+        let mut updated = row.clone();
+        updated.vault_rel_path = new_rel_path.clone();
+        updated.shelf = Some(shelf.folder_name().to_string());
+        updated.year = Some(year);
+        updated.date_text = Some(date_text);
+        updated.store_text = store;
+        updated.item_text = item;
+        updated.due_date = due_date;
+        updated.reminder_note = reminder_note;
+        updated.state = Some(state);
+        updated.snoozed_until = metadata_record.snoozed_until.clone();
+
+        if super::take_fail_next_index_update() {
+            return Err(CommandError::new(
+                "indexFailed",
+                "This file's index entry couldn't be updated.",
+            ));
+        }
+        let changed = session.db.update_filed_row(id, &updated).map_err(|error| {
+            CommandError::from_db(error, "This file's index entry couldn't be updated.")
+        })?;
+        if !changed {
+            return Err(CommandError::new(
+                "indexFailed",
+                "This file's index entry couldn't be updated.",
+            ));
+        }
+        let fresh = session.db.file_by_id(id).ok().flatten().unwrap_or(updated);
+        let view = file_view(&session, &fresh);
+        self.record_last_filed(shelf.folder_name(), &view.filename);
+        Ok(FileResult {
+            file: view,
+            from: row.vault_rel_path,
+        })
+    }
+
+    pub fn get_preview_text(&self, id: i64) -> Result<PreviewText, CommandError> {
+        let session = self.session()?;
+        let row = resolve_row(&session, id)?;
+        ensure_row_path_inside_vault(&session, &row)?;
+        if !metadata::is_valid_sha256(&row.sha256) {
+            return Err(CommandError::new(
+                "readFailed",
+                "This file's text couldn't be read.",
+            ));
+        }
+        let record = metadata::read_ocr_record(&session.root, &row.sha256)
+            .map_err(|_| CommandError::new("readFailed", "This file's text couldn't be read."))?;
+        let lookup = OcrLookup::build(&session);
+        let (live_state, live_detail) = lookup.state_for(&row);
+        if let Some(record) = record {
+            let state = OcrState::from_db(&record.state);
+            let detail = match state {
+                OcrState::NeedsPassword => Some("This PDF needs its password.".to_string()),
+                OcrState::Failed => Some("This file couldn't be read.".to_string()),
+                OcrState::Unsupported => Some("Ligpit can't read this type of file.".to_string()),
+                OcrState::Waiting | OcrState::Partial if state == live_state => live_detail,
+                _ => None,
+            };
+            return Ok(PreviewText {
+                id,
+                state,
+                text: record.text,
+                engine: record.engine.or(row.ocr_engine),
+                detail,
+            });
+        }
+        Ok(PreviewText {
+            id,
+            state: live_state,
+            text: String::new(),
+            engine: row.ocr_engine,
+            detail: live_detail,
+        })
+    }
+
+    pub fn get_page_image(
+        &self,
+        id: i64,
+        page: usize,
+        max_px: u32,
+    ) -> Result<PageImage, CommandError> {
+        if max_px == 0 {
+            return Err(CommandError::new(
+                "invalidSize",
+                "Choose a size between 1 and 3500 pixels.",
+            ));
+        }
+        let cap = max_px.min(pdf::MAX_RENDER_EDGE_PX);
+        let session = self.session()?;
+        let row = resolve_row(&session, id)?;
+        ensure_row_path_inside_vault(&session, &row)?;
+        let path = existing_vault_file(&session, &row.vault_rel_path)?;
+        #[cfg(debug_assertions)]
+        if let Some(pause) = super::testing::take_page_image_pause_for(&path) {
+            pause.enter_and_wait();
+        }
+        let ext = row.ext.to_ascii_lowercase();
+        let image = if ext == "pdf" {
+            let bytes = fs::read(&path)
+                .map_err(|_| CommandError::new("unreadable", "This file couldn't be opened."))?;
+            pdf::render_page(&bytes, page, crate::ocr::PDF_RENDER_DPI).map_err(
+                |error| match error {
+                    PdfError::NeedsPassword => {
+                        CommandError::new("needsPassword", "This PDF needs its password.")
+                    }
+                    PdfError::PageOutOfRange { .. } => {
+                        CommandError::new("pageOutOfRange", "This page isn't in the file.")
+                    }
+                    PdfError::DocumentTooLarge | PdfError::InvalidDpi => {
+                        CommandError::new("tooLarge", "This file is too large to show.")
+                    }
+                    PdfError::LibraryNotFound(_) | PdfError::LibraryUnavailable(_) => {
+                        CommandError::new(
+                            "pdfUnavailable",
+                            "PDF previews aren't available right now.",
+                        )
+                    }
+                    PdfError::Invalid | PdfError::RenderFailed => {
+                        CommandError::new("unreadable", "This page couldn't be shown.")
+                    }
+                },
+            )?
+        } else if is_image_ext(&ext) {
+            if page != 0 {
+                return Err(CommandError::new(
+                    "pageOutOfRange",
+                    "This page isn't in the file.",
+                ));
+            }
+            decode::decode_image(&path).map_err(|error| match error {
+                DecodeError::HeicUnavailable => {
+                    CommandError::new("heicUnavailable", &DecodeError::HeicUnavailable.to_string())
+                }
+                DecodeError::TooLarge | DecodeError::TooManyPixels => {
+                    CommandError::new("tooLarge", "This file is too large to show.")
+                }
+                DecodeError::Io
+                | DecodeError::UnsupportedFormat
+                | DecodeError::InvalidImage
+                | DecodeError::ZeroSize => {
+                    CommandError::new("unreadable", "This file couldn't be opened.")
+                }
+            })?
+        } else {
+            return Err(CommandError::new(
+                "unreadable",
+                "This file couldn't be opened.",
+            ));
+        };
+        let rotated = apply_rotation(image, row.rotated_deg);
+        let resized = capped_image(rotated, cap);
+        let width = resized.width();
+        let height = resized.height();
+        let bytes = encode_png(&resized)?;
+        Ok(PageImage {
+            bytes,
+            width,
+            height,
+        })
+    }
+
+    pub fn get_page_count(&self, id: i64) -> Result<u32, CommandError> {
+        let session = self.session()?;
+        let row = resolve_row(&session, id)?;
+        ensure_row_path_inside_vault(&session, &row)?;
+        let path = existing_vault_file(&session, &row.vault_rel_path)?;
+        let ext = row.ext.to_ascii_lowercase();
+        if ext == "pdf" {
+            let bytes = fs::read(&path)
+                .map_err(|_| CommandError::new("unreadable", "This file couldn't be opened."))?;
+            match pdf::open(&bytes) {
+                Ok(PdfOpen::Ok(info)) => Ok(u32::try_from(info.pages).unwrap_or(u32::MAX)),
+                Ok(PdfOpen::NeedsPassword) => Err(CommandError::new(
+                    "needsPassword",
+                    "This PDF needs its password.",
+                )),
+                Ok(PdfOpen::Invalid) => Err(CommandError::new(
+                    "unreadable",
+                    "This file couldn't be opened.",
+                )),
+                Err(PdfError::LibraryNotFound(_)) | Err(PdfError::LibraryUnavailable(_)) => Err(
+                    CommandError::new("pdfUnavailable", "PDF previews aren't available right now."),
+                ),
+                Err(PdfError::DocumentTooLarge) => Err(CommandError::new(
+                    "tooLarge",
+                    "This file is too large to show.",
+                )),
+                Err(PdfError::Invalid) => Err(CommandError::new(
+                    "unreadable",
+                    "This file couldn't be opened.",
+                )),
+                Err(_) => Err(CommandError::new(
+                    "unreadable",
+                    "This file couldn't be opened.",
+                )),
+            }
+        } else if is_image_ext(&ext) {
+            Ok(1)
+        } else {
+            Err(CommandError::new(
+                "unreadable",
+                "This file couldn't be opened.",
+            ))
+        }
+    }
+
+    pub fn shelf_summary(&self) -> Result<Vec<ShelfSummary>, CommandError> {
+        let session = self.session()?;
+        let rows: Vec<FileRow> = session
+            .db
+            .files()
+            .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?
+            .into_iter()
+            .filter(|row| metadata::is_valid_rel_path(&row.vault_rel_path))
+            .collect();
+        let last_filed: HashMap<String, String> = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .last_filed
+            .clone();
+        let mut summary = Vec::new();
+        for shelf in paths::shelves() {
+            let name = shelf.folder_name().to_string();
+            let mut shelf_rows: Vec<&FileRow> = rows
+                .iter()
+                .filter(|row| row.shelf.as_deref() == Some(name.as_str()))
+                .collect();
+            shelf_rows.sort_by(|left, right| {
+                (
+                    right.year.unwrap_or(0),
+                    right.date_text.clone().unwrap_or_default(),
+                    right.vault_rel_path.clone(),
+                )
+                    .cmp(&(
+                        left.year.unwrap_or(0),
+                        left.date_text.clone().unwrap_or_default(),
+                        left.vault_rel_path.clone(),
+                    ))
+            });
+            let last_filed_title = last_filed.get(&name).cloned().or_else(|| {
+                shelf_rows
+                    .first()
+                    .map(|row| basename(&row.vault_rel_path).to_string())
+            });
+            summary.push(ShelfSummary {
+                shelf: name,
+                key: shelf.key(),
+                count: shelf_rows.len(),
+                last_filed_title,
+            });
+        }
+        Ok(summary)
+    }
+
+    pub fn list_shelf(&self, shelf: impl AsRef<str>) -> Result<Vec<FileView>, CommandError> {
+        let chosen = shelf_from_str(shelf.as_ref())
+            .ok_or_else(|| CommandError::new("invalidShelf", "Choose one of the six drawers."))?;
+        let session = self.session()?;
+        let name = chosen.folder_name();
+        let mut rows: Vec<FileRow> = session
+            .db
+            .files()
+            .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?
+            .into_iter()
+            .filter(|row| {
+                metadata::is_valid_rel_path(&row.vault_rel_path)
+                    && (row.shelf.as_deref() == Some(name)
+                        || row
+                            .vault_rel_path
+                            .split('/')
+                            .next()
+                            .is_some_and(|first| first.eq_ignore_ascii_case(name)))
+            })
+            .collect();
+        rows.sort_by(|left, right| {
+            (
+                right.year.unwrap_or(0),
+                right.date_text.clone().unwrap_or_default(),
+                left.vault_rel_path.clone(),
+            )
+                .cmp(&(
+                    left.year.unwrap_or(0),
+                    left.date_text.clone().unwrap_or_default(),
+                    right.vault_rel_path.clone(),
+                ))
+        });
+        Ok(file_views(&session, &rows))
+    }
+}
+
+fn shared(state: &State<'_, Arc<AppState>>) -> Arc<AppState> {
+    Arc::clone(state.inner())
+}
+
+#[tauri::command]
+pub async fn import_paths(
+    state: State<'_, Arc<AppState>>,
+    paths: Vec<String>,
+) -> Result<Vec<ImportedFile>, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.import_paths(paths))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn list_inbox(state: State<'_, Arc<AppState>>) -> Result<Vec<FileView>, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.list_inbox())
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn get_file(state: State<'_, Arc<AppState>>, id: i64) -> Result<FileView, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.get_file(id))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn suggest_file(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+) -> Result<SuggestionView, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.suggest_file(id))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn file_file(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    edits: FileEdits,
+) -> Result<FileResult, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.file_file(id, edits))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn get_preview_text(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+) -> Result<PreviewText, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.get_preview_text(id))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn get_page_image(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    page: usize,
+    max_px: u32,
+) -> Result<tauri::ipc::Response, CommandError> {
+    let state = shared(&state);
+    let image =
+        tauri::async_runtime::spawn_blocking(move || state.get_page_image(id, page, max_px))
+            .await
+            .map_err(|_| CommandError::internal())??;
+    Ok(tauri::ipc::Response::new(image.bytes))
+}
+
+#[tauri::command]
+pub async fn get_page_count(state: State<'_, Arc<AppState>>, id: i64) -> Result<u32, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.get_page_count(id))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn shelf_summary(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<ShelfSummary>, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.shelf_summary())
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn list_shelf(
+    state: State<'_, Arc<AppState>>,
+    shelf: String,
+) -> Result<Vec<FileView>, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.list_shelf(&shelf))
+        .await
+        .map_err(|_| CommandError::internal())?
+}

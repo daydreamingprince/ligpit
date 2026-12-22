@@ -138,7 +138,7 @@ On Continue the six drawers rise into place (320ms, `--ease-out`, 40ms apart) un
 **Not added** (one dismissible band under the top bar per drop):
 - "{name} wasn't added. Ligpit takes PDF, JPEG, PNG, WebP, TIFF and HEIC files."
 - "{n} files weren't added. Ligpit takes PDF, JPEG, PNG, WebP, TIFF and HEIC files." + "Show names"
-- "This HEIC photo can't be opened on this PC. Save it as JPEG on your phone and add it again."
+- "Install HEIF Image Extensions from the Microsoft Store to open this HEIC photo. Or save it as JPEG on your phone and add it again."
 - "{name} couldn't be copied. Your original is unchanged. Check free space and try again." + "Try again"
 
 ## 7. Waiting pile

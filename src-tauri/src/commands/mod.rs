@@ -1,7 +1,1006 @@
-//! Tauri commands exposed to the frontend.
+//! Tauri commands and the shared app state behind them.
 
-/// Placeholder command used while the app shell is being built.
+use crate::db::Db;
+use crate::fsops::{self, EntryKind};
+use crate::ocr::queue::{OcrFileState, OcrProgressEvent, OcrQueue};
+use crate::ocr::OcrEngine;
+use crate::settings;
+use crate::sync;
+use crate::vault::{self as vault_mod, VaultLayout};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+pub mod files;
+pub mod search;
+pub mod vault;
+
+pub use files::{
+    FileEdits, FileResult, FileView, PageImage, PreviewText, ReminderView, ShelfSummary,
+    SuggestionView,
+};
+pub use search::SearchResult;
+pub use vault::{SettingsView, VaultChoice, VaultState, VaultStatus};
+
+pub use crate::intake::{ImportStatus, ImportedFile};
+
+pub(crate) const NO_VAULT_MESSAGE: &str = "Choose a folder for your Vault first.";
+pub(crate) const VAULT_MISSING_MESSAGE: &str =
+    "This Vault folder isn't available. Reconnect the drive or choose another folder.";
+pub(crate) const VAULT_UNAVAILABLE_MESSAGE: &str =
+    "This Vault couldn't be opened. Choose another folder.";
+pub(crate) const SETTINGS_UNREADABLE_MESSAGE: &str =
+    "Settings couldn't be read. Choose a folder for your Vault.";
+pub(crate) const OUTSIDE_VAULT_MESSAGE: &str = "That file is outside the Vault.";
+pub(crate) const NOT_FOUND_MESSAGE: &str = "This file isn't in the index any more.";
+pub(crate) const FILE_MISSING_MESSAGE: &str = "This file isn't here any more.";
+pub(crate) const VAULT_CHANGED_MESSAGE: &str = "The Vault changed. Try again.";
+
+/// Stable error envelope returned to the window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandError {
+    pub code: String,
+    pub message: String,
+}
+
+impl CommandError {
+    pub(crate) fn new(code: &str, message: &str) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.to_string(),
+        }
+    }
+
+    pub(crate) fn no_vault() -> Self {
+        Self::new("noVault", NO_VAULT_MESSAGE)
+    }
+
+    pub(crate) fn vault_missing() -> Self {
+        Self::new("vaultMissing", VAULT_MISSING_MESSAGE)
+    }
+
+    pub(crate) fn vault_unavailable() -> Self {
+        Self::new("vaultUnavailable", VAULT_UNAVAILABLE_MESSAGE)
+    }
+
+    pub(crate) fn outside_vault() -> Self {
+        Self::new("outsideVault", OUTSIDE_VAULT_MESSAGE)
+    }
+
+    pub(crate) fn not_found() -> Self {
+        Self::new("notFound", NOT_FOUND_MESSAGE)
+    }
+
+    pub(crate) fn file_missing() -> Self {
+        Self::new("fileMissing", FILE_MISSING_MESSAGE)
+    }
+
+    pub(crate) fn vault_changed() -> Self {
+        Self::new("vaultChanged", VAULT_CHANGED_MESSAGE)
+    }
+
+    pub(crate) fn from_db(error: crate::db::DbError, fallback_message: &str) -> Self {
+        match error {
+            crate::db::DbError::Closed => Self::vault_changed(),
+            _ => Self::new("indexFailed", fallback_message),
+        }
+    }
+
+    pub(crate) fn internal() -> Self {
+        Self::new("internal", "Something went wrong. Try again.")
+    }
+}
+
+impl fmt::Display for CommandError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for CommandError {}
+
+/// Serialized OCR state values, camelCase on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OcrState {
+    Queued,
+    Running,
+    Done,
+    Partial,
+    NoText,
+    NeedsPassword,
+    Waiting,
+    Failed,
+    Unsupported,
+}
+
+impl OcrState {
+    pub(crate) fn from_db(value: &str) -> Self {
+        match value {
+            "queued" => OcrState::Queued,
+            "running" => OcrState::Running,
+            "done" => OcrState::Done,
+            "partial" => OcrState::Partial,
+            "no_text" => OcrState::NoText,
+            "needs_password" => OcrState::NeedsPassword,
+            "waiting" => OcrState::Waiting,
+            "failed" => OcrState::Failed,
+            "unsupported" => OcrState::Unsupported,
+            _ => OcrState::Queued,
+        }
+    }
+
+    pub(crate) fn from_queue(state: OcrFileState) -> Self {
+        match state {
+            OcrFileState::Queued => OcrState::Queued,
+            OcrFileState::Running => OcrState::Running,
+            OcrFileState::Done => OcrState::Done,
+            OcrFileState::Partial => OcrState::Partial,
+            OcrFileState::NoText => OcrState::NoText,
+            OcrFileState::NeedsPassword => OcrState::NeedsPassword,
+            OcrFileState::Waiting => OcrState::Waiting,
+            OcrFileState::Failed => OcrState::Failed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrProgressFileView {
+    pub rel_path: String,
+    pub state: OcrState,
+    pub detail: Option<String>,
+}
+
+/// Typed payload of the single `ocr-progress` event. Sent at most about ten
+/// times a second during a batch, and once more after the last change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrProgressPayload {
+    pub files: Vec<OcrProgressFileView>,
+    pub total: usize,
+    pub completed: usize,
+    pub running: usize,
+    pub queued: usize,
+    pub waiting: usize,
+    pub failed: usize,
+}
+
+pub type ProgressSink = Arc<dyn Fn(OcrProgressPayload) + Send + Sync>;
+
+/// Single window event name for OCR progress updates.
+pub const OCR_PROGRESS_EVENT: &str = "ocr-progress";
+
+pub(crate) struct VaultSession {
+    pub(crate) root: PathBuf,
+    pub(crate) db: Arc<Db>,
+    pub(crate) queue: Arc<OcrQueue>,
+    pub(crate) waiting_details: Arc<Mutex<HashMap<String, String>>>,
+    progress_thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl VaultSession {
+    /// Stops the reading queue and progress thread without waiting for a long
+    /// reading to return. The index connection closes when this session drops.
+    pub(crate) fn close(&self) {
+        self.queue.close();
+        let handle = self
+            .progress_thread
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+        self.db.close();
+    }
+}
+
+impl Drop for VaultSession {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+pub(crate) struct Inner {
+    session: Option<Arc<VaultSession>>,
+    status: VaultStatus,
+    last_filed: HashMap<String, String>,
+}
+
+enum InitPhase {
+    Pending,
+    Running,
+    Done,
+}
+
+pub struct AppState {
+    pub(crate) app_data_dir: PathBuf,
+    pub(crate) engine: Arc<dyn OcrEngine + Send + Sync>,
+    pub(crate) sink: ProgressSink,
+    pub(crate) inner: Mutex<Inner>,
+    init: Mutex<InitPhase>,
+    init_cv: Condvar,
+    file_gate: Mutex<HashSet<i64>>,
+    file_gate_cv: Condvar,
+    content_gate: Mutex<HashSet<String>>,
+    content_gate_cv: Condvar,
+    maintenance: Mutex<()>,
+}
+
+impl AppState {
+    /// Creates a state and performs startup synchronously. Tests call this directly.
+    pub fn new(app_data_dir: impl Into<PathBuf>, engine: Arc<dyn OcrEngine + Send + Sync>) -> Self {
+        Self::new_with_sink(app_data_dir, engine, Arc::new(|_| {}))
+    }
+
+    pub fn new_with_sink(
+        app_data_dir: impl Into<PathBuf>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        sink: ProgressSink,
+    ) -> Self {
+        let state = Self::with_parts(app_data_dir.into(), engine, sink);
+        state.initialize();
+        state
+    }
+
+    /// Creates a state and runs startup on a background thread, so the window
+    /// can show before a rebuild finishes. Commands wait for initialization on
+    /// their own blocking thread.
+    pub fn deferred(
+        app_data_dir: impl Into<PathBuf>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        sink: ProgressSink,
+    ) -> Arc<Self> {
+        let state = Arc::new(Self::with_parts(app_data_dir.into(), engine, sink));
+        let background = Arc::clone(&state);
+        let spawned = std::thread::Builder::new()
+            .name("ligpit-startup".to_string())
+            .spawn(move || background.initialize());
+        if spawned.is_err() {
+            state.initialize();
+        }
+        state
+    }
+
+    fn with_parts(
+        app_data_dir: PathBuf,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        sink: ProgressSink,
+    ) -> Self {
+        Self {
+            app_data_dir,
+            engine,
+            sink,
+            inner: Mutex::new(Inner {
+                session: None,
+                status: VaultStatus {
+                    state: VaultState::NoVault,
+                    vault: None,
+                    sync_kind: None,
+                    code: None,
+                    message: None,
+                },
+                last_filed: HashMap::new(),
+            }),
+            init: Mutex::new(InitPhase::Pending),
+            init_cv: Condvar::new(),
+            file_gate: Mutex::new(HashSet::new()),
+            file_gate_cv: Condvar::new(),
+            content_gate: Mutex::new(HashSet::new()),
+            content_gate_cv: Condvar::new(),
+            maintenance: Mutex::new(()),
+        }
+    }
+
+    pub(crate) fn wait_initialized(&self) {
+        let mut phase = self
+            .init
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            match *phase {
+                InitPhase::Done => return,
+                InitPhase::Pending | InitPhase::Running => {
+                    phase = self
+                        .init_cv
+                        .wait(phase)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+            }
+        }
+    }
+
+    fn set_phase(&self, next: InitPhase) {
+        let done = matches!(next, InitPhase::Done);
+        let mut phase = self
+            .init
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *phase = next;
+        if done {
+            self.init_cv.notify_all();
+        }
+    }
+
+    fn initialize(&self) {
+        {
+            let mut phase = self
+                .init
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if matches!(*phase, InitPhase::Running | InitPhase::Done) {
+                return;
+            }
+            *phase = InitPhase::Running;
+        }
+        self.initialize_inner();
+        self.set_phase(InitPhase::Done);
+    }
+
+    fn initialize_inner(&self) {
+        let _maintenance = self.lock_lifecycle();
+        vault::cleanup_stale_switch_indexes(&self.app_data_dir);
+        let settings = match settings::read_settings(&self.app_data_dir) {
+            Ok(settings) => settings,
+            Err(_) => {
+                self.set_status_no_session(VaultStatus {
+                    state: VaultState::Error,
+                    vault: None,
+                    sync_kind: None,
+                    code: Some("settingsUnreadable".to_string()),
+                    message: Some(SETTINGS_UNREADABLE_MESSAGE.to_string()),
+                });
+                return;
+            }
+        };
+        let Some(root) = settings.vault_path else {
+            return;
+        };
+        let root_text = root.to_string_lossy().into_owned();
+        match fsops::entry_kind_no_follow(&root) {
+            Ok(Some(EntryKind::Dir)) => {}
+            _ => {
+                self.set_status_no_session(VaultStatus {
+                    state: VaultState::Missing,
+                    vault: Some(root_text),
+                    sync_kind: None,
+                    code: Some("vaultMissing".to_string()),
+                    message: Some(VAULT_MISSING_MESSAGE.to_string()),
+                });
+                return;
+            }
+        }
+        match self.open_session(root.clone(), true) {
+            Ok((session, mut status)) => {
+                status.vault = Some(root_text);
+                *self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Inner {
+                    session: Some(Arc::new(session)),
+                    status,
+                    last_filed: HashMap::new(),
+                };
+            }
+            Err(error) => {
+                let still_there =
+                    matches!(fsops::entry_kind_no_follow(&root), Ok(Some(EntryKind::Dir)));
+                if still_there {
+                    self.set_status_no_session(VaultStatus {
+                        state: VaultState::Error,
+                        vault: Some(root_text),
+                        sync_kind: None,
+                        code: Some(error.code),
+                        message: Some(error.message),
+                    });
+                } else {
+                    self.set_status_no_session(VaultStatus {
+                        state: VaultState::Missing,
+                        vault: Some(root_text),
+                        sync_kind: None,
+                        code: Some("vaultMissing".to_string()),
+                        message: Some(VAULT_MISSING_MESSAGE.to_string()),
+                    });
+                }
+            }
+        }
+    }
+
+    fn set_status_no_session(&self, status: VaultStatus) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.session = None;
+        inner.status = status;
+    }
+
+    /// Opens a Vault session, reconciling the index with the Vault on every start.
+    pub(crate) fn open_session(
+        &self,
+        root: PathBuf,
+        _startup: bool,
+    ) -> Result<(VaultSession, VaultStatus), CommandError> {
+        let layout: VaultLayout =
+            vault_mod::create_vault(&root).map_err(|_| CommandError::vault_unavailable())?;
+        let db = Db::open_with_status(&self.app_data_dir)
+            .map_err(|_| CommandError::new("indexFailed", "The index couldn't be opened."))?
+            .0;
+        let db = Arc::new(db);
+        vault_mod::reconcile_index(&layout.root, &db)
+            .map_err(|_| CommandError::new("indexFailed", "The index couldn't be rebuilt."))?;
+        self.attach_session(layout.root, db)
+    }
+
+    /// Starts the reading queue and progress forwarding for an already indexed
+    /// Vault and index connection.
+    pub(crate) fn attach_session(
+        &self,
+        root: PathBuf,
+        db: Arc<Db>,
+    ) -> Result<(VaultSession, VaultStatus), CommandError> {
+        let queue = Arc::new(
+            OcrQueue::with_engine(&root, Arc::clone(&db), Arc::clone(&self.engine))
+                .map_err(|_| CommandError::new("readingFailed", "Text reading couldn't start."))?,
+        );
+        queue
+            .resume_queued()
+            .map_err(|_| CommandError::new("readingFailed", "Text reading couldn't start."))?;
+        let waiting_details = Arc::new(Mutex::new(HashMap::new()));
+        let progress_thread = spawn_progress_forwarder(
+            queue.subscribe(),
+            Arc::downgrade(&queue),
+            Arc::clone(&self.sink),
+            Arc::clone(&waiting_details),
+        );
+        let sync_kind = sync::detect_synced_root(&root);
+        let status = VaultStatus {
+            state: VaultState::Ready,
+            vault: Some(root.to_string_lossy().into_owned()),
+            sync_kind,
+            code: None,
+            message: None,
+        };
+        Ok((
+            VaultSession {
+                root,
+                db,
+                queue,
+                waiting_details,
+                progress_thread: Mutex::new(Some(progress_thread)),
+            },
+            status,
+        ))
+    }
+
+    pub(crate) fn session(&self) -> Result<Arc<VaultSession>, CommandError> {
+        self.wait_initialized();
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(session) = &inner.session {
+            return Ok(Arc::clone(session));
+        }
+        Err(match inner.status.state {
+            VaultState::NoVault => CommandError::no_vault(),
+            VaultState::Missing => CommandError::vault_missing(),
+            VaultState::Error => CommandError::new(
+                inner.status.code.as_deref().unwrap_or("vaultUnavailable"),
+                inner
+                    .status
+                    .message
+                    .as_deref()
+                    .unwrap_or(VAULT_UNAVAILABLE_MESSAGE),
+            ),
+            VaultState::Ready => CommandError::vault_changed(),
+        })
+    }
+
+    pub(crate) fn session_opt(&self) -> Option<Arc<VaultSession>> {
+        self.wait_initialized();
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .session
+            .clone()
+    }
+
+    pub fn vault_status(&self) -> VaultStatus {
+        self.wait_initialized();
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .status
+            .clone()
+    }
+
+    pub fn wait_until_ocr_idle(&self, timeout: Duration) -> bool {
+        match self.session_opt() {
+            Some(session) => session.queue.wait_until_idle(timeout),
+            None => true,
+        }
+    }
+
+    pub(crate) fn lock_lifecycle(&self) -> MutexGuard<'_, ()> {
+        self.maintenance
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Rebuilds the index from the Vault and resumes any queued readings.
+    pub fn rebuild_index(&self) -> Result<crate::vault::RebuildReport, CommandError> {
+        self.wait_initialized();
+        let _maintenance = self.lock_lifecycle();
+        let session = self.session()?;
+        let report =
+            vault_mod::rebuild_index(&session.root, &session.db).map_err(|error| match error {
+                crate::vault::VaultError::Db(crate::db::DbError::Closed) => {
+                    CommandError::vault_changed()
+                }
+                _ => CommandError::new("indexFailed", "The index couldn't be rebuilt."),
+            })?;
+        session.queue.resume_queued().map_err(|error| match error {
+            crate::ocr::queue::OcrQueueError::Db(crate::db::DbError::Closed) => {
+                CommandError::vault_changed()
+            }
+            _ => CommandError::new("indexFailed", "The index couldn't be rebuilt."),
+        })?;
+        Ok(report)
+    }
+
+    pub(crate) fn acquire_file_gate<'a>(&'a self, id: i64) -> FileGateGuard<'a> {
+        let mut held = self
+            .file_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while held.contains(&id) {
+            held = self
+                .file_gate_cv
+                .wait(held)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        held.insert(id);
+        FileGateGuard { state: self, id }
+    }
+
+    pub(crate) fn acquire_content_gate(&self, sha256: &str) -> ContentGateGuard<'_> {
+        let mut held = self
+            .content_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while held.contains(sha256) {
+            held = self
+                .content_gate_cv
+                .wait(held)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        held.insert(sha256.to_string());
+        ContentGateGuard {
+            state: self,
+            sha256: sha256.to_string(),
+        }
+    }
+
+    pub(crate) fn record_last_filed(&self, shelf: &str, title: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .last_filed
+            .insert(shelf.to_string(), title.to_string());
+    }
+}
+
+pub(crate) struct FileGateGuard<'a> {
+    state: &'a AppState,
+    id: i64,
+}
+
+impl Drop for FileGateGuard<'_> {
+    fn drop(&mut self) {
+        let mut held = self
+            .state
+            .file_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        held.remove(&self.id);
+        self.state.file_gate_cv.notify_all();
+    }
+}
+
+pub(crate) struct ContentGateGuard<'a> {
+    state: &'a AppState,
+    sha256: String,
+}
+
+impl Drop for ContentGateGuard<'_> {
+    fn drop(&mut self) {
+        let mut held = self
+            .state
+            .content_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        held.remove(&self.sha256);
+        self.state.content_gate_cv.notify_all();
+    }
+}
+
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+type ProgressStateMap = HashMap<String, (String, OcrState, Option<String>)>;
+
+fn snapshot_states(snapshot: &crate::ocr::queue::OcrQueueSnapshot) -> ProgressStateMap {
+    snapshot
+        .files
+        .iter()
+        .map(|file| {
+            (
+                crate::metadata::normalize_rel_path(&file.rel_path),
+                (
+                    file.rel_path.clone(),
+                    OcrState::from_queue(file.state),
+                    file.detail.clone(),
+                ),
+            )
+        })
+        .collect()
+}
+
+fn progress_payload(
+    snapshot: &crate::ocr::queue::OcrQueueSnapshot,
+    previous: &mut ProgressStateMap,
+) -> OcrProgressPayload {
+    let mut current = ProgressStateMap::with_capacity(snapshot.files.len());
+    let mut changed = Vec::new();
+    for file in &snapshot.files {
+        let key = crate::metadata::normalize_rel_path(&file.rel_path);
+        let state = OcrState::from_queue(file.state);
+        let is_changed = match previous.get(&key) {
+            None => true,
+            Some((previous_path, previous_state, previous_detail)) => {
+                previous_path != &file.rel_path
+                    || previous_state != &state
+                    || previous_detail != &file.detail
+            }
+        };
+        if is_changed {
+            changed.push(OcrProgressFileView {
+                rel_path: file.rel_path.clone(),
+                state,
+                detail: file.detail.clone(),
+            });
+        }
+        current.insert(key, (file.rel_path.clone(), state, file.detail.clone()));
+    }
+    *previous = current;
+    OcrProgressPayload {
+        files: changed,
+        total: snapshot.total,
+        completed: snapshot.completed,
+        running: snapshot.running,
+        queued: snapshot.queued,
+        waiting: snapshot.waiting,
+        failed: snapshot.failed,
+    }
+}
+
+fn emit_progress(
+    queue: &Weak<OcrQueue>,
+    sink: &ProgressSink,
+    waiting_details: &Mutex<HashMap<String, String>>,
+    previous: &mut ProgressStateMap,
+) -> bool {
+    let Some(queue) = queue.upgrade() else {
+        return false;
+    };
+    if queue.is_closed() {
+        return false;
+    }
+    let snapshot = queue.progress();
+    {
+        let mut waiting = waiting_details
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for file in &snapshot.files {
+            if file.state == OcrFileState::Waiting {
+                if let Some(detail) = &file.detail {
+                    waiting.insert(file.rel_path.clone(), detail.clone());
+                }
+            } else {
+                waiting.remove(&file.rel_path);
+            }
+        }
+    }
+    let payload = progress_payload(&snapshot, previous);
+    sink(payload);
+    true
+}
+
+fn spawn_progress_forwarder(
+    receiver: mpsc::Receiver<OcrProgressEvent>,
+    queue: Weak<OcrQueue>,
+    sink: ProgressSink,
+    waiting_details: Arc<Mutex<HashMap<String, String>>>,
+) -> JoinHandle<()> {
+    let initial_snapshot = queue.upgrade().and_then(|queue| {
+        if queue.is_closed() {
+            None
+        } else {
+            Some(queue.progress())
+        }
+    });
+    let initial_previous = initial_snapshot
+        .as_ref()
+        .map(snapshot_states)
+        .unwrap_or_default();
+    let initial_payload = initial_snapshot.as_ref().map(|snapshot| {
+        let mut previous = initial_previous.clone();
+        let mut payload = progress_payload(snapshot, &mut previous);
+        payload.files.clear();
+        payload
+    });
+    std::thread::Builder::new()
+        .name("ligpit-ocr-progress".to_string())
+        .spawn(move || {
+            let mut previous = initial_previous;
+            let mut last_emit: Option<Instant> = None;
+            if let Some(payload) = initial_payload {
+                sink(payload);
+                last_emit = Some(Instant::now());
+            }
+            let mut dirty = false;
+            loop {
+                if !dirty {
+                    match receiver.recv() {
+                        Ok(_) => {
+                            dirty = true;
+                            let due = last_emit
+                                .map(|time| time.elapsed() >= PROGRESS_INTERVAL)
+                                .unwrap_or(true);
+                            if due {
+                                if !emit_progress(&queue, &sink, &waiting_details, &mut previous) {
+                                    break;
+                                }
+                                last_emit = Some(Instant::now());
+                                dirty = false;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                    continue;
+                }
+                let wait = last_emit
+                    .map(|time| PROGRESS_INTERVAL.saturating_sub(time.elapsed()))
+                    .unwrap_or(Duration::ZERO);
+                if wait.is_zero() {
+                    if !emit_progress(&queue, &sink, &waiting_details, &mut previous) {
+                        break;
+                    }
+                    last_emit = Some(Instant::now());
+                    dirty = false;
+                    continue;
+                }
+                match receiver.recv_timeout(wait) {
+                    Ok(_) => dirty = true,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if !emit_progress(&queue, &sink, &waiting_details, &mut previous) {
+                            break;
+                        }
+                        last_emit = Some(Instant::now());
+                        dirty = false;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => {
+                        if dirty {
+                            let _ = emit_progress(&queue, &sink, &waiting_details, &mut previous);
+                        }
+                        break;
+                    }
+                }
+            }
+        })
+        .expect("progress thread should start")
+}
+
+/// Placeholder command kept for the shell smoke test.
 #[tauri::command]
 pub fn placeholder() -> &'static str {
     "ok"
 }
+
+#[cfg(debug_assertions)]
+pub mod testing {
+    use std::cell::Cell;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    thread_local! {
+        static FAIL_NEXT_INDEX_UPDATE: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT_IMPORT_INDEX_INSERT: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT_SETTINGS_WRITE: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT_LIVE_INDEX_MOVE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// A test-controlled pause used to keep one running call between its
+    /// session lookup and its slow work.
+    pub struct PauseGate {
+        started: Mutex<bool>,
+        released: Mutex<bool>,
+        started_cv: Condvar,
+        released_cv: Condvar,
+    }
+
+    impl PauseGate {
+        fn new() -> Self {
+            Self {
+                started: Mutex::new(false),
+                released: Mutex::new(false),
+                started_cv: Condvar::new(),
+                released_cv: Condvar::new(),
+            }
+        }
+
+        pub(crate) fn enter_and_wait(&self) {
+            *self.started.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.started_cv.notify_all();
+            let mut released = self.released.lock().unwrap_or_else(|p| p.into_inner());
+            while !*released {
+                released = self
+                    .released_cv
+                    .wait(released)
+                    .unwrap_or_else(|p| p.into_inner());
+            }
+        }
+
+        /// Waits until the paused call reaches the gate.
+        pub fn wait_started(&self, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut started = self.started.lock().unwrap_or_else(|p| p.into_inner());
+            while !*started {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let (next, _) = self
+                    .started_cv
+                    .wait_timeout(started, deadline - now)
+                    .unwrap_or_else(|p| p.into_inner());
+                started = next;
+            }
+            true
+        }
+
+        pub fn release(&self) {
+            *self.released.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.released_cv.notify_all();
+        }
+    }
+
+    static PAGE_IMAGE_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
+    static IMPORT_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
+
+    pub fn pause_next_page_image(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        *PAGE_IMAGE_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub(crate) fn take_page_image_pause_for(path: &std::path::Path) -> Option<Arc<PauseGate>> {
+        let mut slot = PAGE_IMAGE_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
+        let matches = slot
+            .as_ref()
+            .is_some_and(|(_, marker)| path.to_string_lossy().contains(marker.as_str()));
+        if matches {
+            slot.take().map(|(gate, _)| gate)
+        } else {
+            None
+        }
+    }
+
+    pub fn pause_next_import(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        *IMPORT_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub(crate) fn take_import_pause_for<I: Iterator<Item = String>>(
+        mut paths: I,
+    ) -> Option<Arc<PauseGate>> {
+        let mut slot = IMPORT_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
+        let matches = slot
+            .as_ref()
+            .is_some_and(|(_, marker)| paths.any(|path| path.contains(marker.as_str())));
+        if matches {
+            slot.take().map(|(gate, _)| gate)
+        } else {
+            None
+        }
+    }
+
+    /// Makes the next `file_file` index update on this thread fail after the
+    /// move and metadata write.
+    pub fn fail_next_index_update() {
+        FAIL_NEXT_INDEX_UPDATE.with(|flag| flag.set(true));
+    }
+
+    /// Makes the next `import_paths` index insert on this thread fail after
+    /// the copy into Inbox.
+    pub fn fail_next_import_index_insert() {
+        FAIL_NEXT_IMPORT_INDEX_INSERT.with(|flag| flag.set(true));
+    }
+
+    /// Makes the next Vault switch fail when saving settings on this thread.
+    pub fn fail_next_settings_write() {
+        FAIL_NEXT_SETTINGS_WRITE.with(|flag| flag.set(true));
+    }
+
+    /// Makes the next Vault switch fail while moving the old live index aside.
+    pub fn fail_next_live_index_move() {
+        FAIL_NEXT_LIVE_INDEX_MOVE.with(|flag| flag.set(true));
+    }
+
+    pub(crate) fn take_fail_next_index_update() -> bool {
+        FAIL_NEXT_INDEX_UPDATE.with(|flag| {
+            let value = flag.get();
+            flag.set(false);
+            value
+        })
+    }
+
+    pub(crate) fn take_fail_next_import_index_insert() -> bool {
+        FAIL_NEXT_IMPORT_INDEX_INSERT.with(|flag| {
+            let value = flag.get();
+            flag.set(false);
+            value
+        })
+    }
+
+    pub(crate) fn take_fail_next_settings_write() -> bool {
+        FAIL_NEXT_SETTINGS_WRITE.with(|flag| {
+            let value = flag.get();
+            flag.set(false);
+            value
+        })
+    }
+
+    pub(crate) fn take_fail_next_live_index_move() -> bool {
+        FAIL_NEXT_LIVE_INDEX_MOVE.with(|flag| {
+            let value = flag.get();
+            flag.set(false);
+            value
+        })
+    }
+}
+
+#[cfg(not(debug_assertions))]
+pub(crate) fn take_fail_next_index_update() -> bool {
+    false
+}
+
+#[cfg(not(debug_assertions))]
+pub(crate) fn take_fail_next_import_index_insert() -> bool {
+    false
+}
+
+#[cfg(not(debug_assertions))]
+pub(crate) fn take_fail_next_settings_write() -> bool {
+    false
+}
+
+#[cfg(not(debug_assertions))]
+pub(crate) fn take_fail_next_live_index_move() -> bool {
+    false
+}
+
+#[cfg(debug_assertions)]
+pub(crate) use testing::{
+    take_fail_next_import_index_insert, take_fail_next_index_update,
+    take_fail_next_live_index_move, take_fail_next_settings_write,
+};

@@ -201,7 +201,8 @@ impl State {
 
 struct Inner {
     vault: PathBuf,
-    db: Arc<Db>,
+    db: Mutex<Option<Arc<Db>>>,
+    db_gate: Mutex<()>,
     engine: Arc<dyn OcrEngine + Send + Sync>,
     state: Mutex<State>,
     changed: Condvar,
@@ -215,6 +216,30 @@ fn lock_state(inner: &Inner) -> MutexGuard<'_, State> {
 }
 
 impl Inner {
+    fn with_db<R>(&self, action: impl FnOnce(&Db) -> R) -> Option<R> {
+        let _gate = self
+            .db_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let db = self
+            .db
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let db = db.as_ref()?;
+        Some(action(db.as_ref()))
+    }
+
+    fn clear_db(&self) {
+        let _gate = self
+            .db_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *self
+            .db
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
     fn is_cancelled(&self) -> bool {
         lock_state(self).cancelled
     }
@@ -416,7 +441,6 @@ fn queue_is_cloud_placeholder(path: &Path) -> bool {
 
 fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) {
     if inner.is_cancelled() {
-        let _ = inner.db.requeue_running_hash(sha256);
         return;
     }
     // Never overwrite an existing good reading with a failure from another
@@ -433,6 +457,9 @@ fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) {
     } else {
         reading.clone()
     };
+    if inner.is_cancelled() {
+        return;
+    }
     if metadata::write_ocr_state(
         &inner.vault,
         sha256,
@@ -442,7 +469,7 @@ fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) {
     )
     .is_err()
     {
-        let _ = inner.db.complete_ocr_hash(sha256, "failed", None, "");
+        let _ = inner.with_db(|db| db.complete_ocr_hash(sha256, "failed", None, ""));
         emit(
             inner,
             &job.path,
@@ -456,12 +483,17 @@ fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) {
     } else {
         ""
     };
-    match inner.db.complete_ocr_hash(
-        sha256,
-        reading.state_name,
-        reading.engine.as_deref(),
-        search_text,
-    ) {
+    let Some(result) = inner.with_db(|db| {
+        db.complete_ocr_hash(
+            sha256,
+            reading.state_name,
+            reading.engine.as_deref(),
+            search_text,
+        )
+    }) else {
+        return;
+    };
+    match result {
         Ok(0) => {
             emit(
                 inner,
@@ -472,7 +504,7 @@ fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) {
         }
         Ok(_) => emit(inner, &job.path, reading.state, reading.detail.as_deref()),
         Err(_) => {
-            let _ = inner.db.requeue_running_hash(sha256);
+            let _ = inner.with_db(|db| db.requeue_running_hash(sha256));
             emit(
                 inner,
                 &job.path,
@@ -499,20 +531,21 @@ fn fail_job_without_hash(inner: &Inner, job: &Job, error: OcrError) {
     if inner.is_cancelled() {
         return;
     }
-    match inner.db.ocr_row_by_path(&job.rel_path) {
-        Ok(Some(row)) => preserve_or_fail(inner, job, &row.sha256, error.to_string()),
-        Ok(None) => emit(
+    match inner.with_db(|db| db.ocr_row_by_path(&job.rel_path)) {
+        Some(Ok(Some(row))) => preserve_or_fail(inner, job, &row.sha256, error.to_string()),
+        Some(Ok(None)) => emit(
             inner,
             &job.path,
             OcrFileState::Failed,
             Some(&error.to_string()),
         ),
-        Err(_) => emit(
+        Some(Err(_)) => emit(
             inner,
             &job.path,
             OcrFileState::Failed,
             Some("index is not available"),
         ),
+        None => {}
     }
 }
 
@@ -525,7 +558,7 @@ fn handle_job_panic(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<Strin
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
     if let Some(sha256) = sha {
-        let _ = inner.db.requeue_running_hash(&sha256);
+        let _ = inner.with_db(|db| db.requeue_running_hash(&sha256));
         preserve_or_fail(
             inner,
             job,
@@ -534,25 +567,26 @@ fn handle_job_panic(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<Strin
         );
         return;
     }
-    match inner.db.ocr_row_by_path(&job.rel_path) {
-        Ok(Some(row)) => preserve_or_fail(
+    match inner.with_db(|db| db.ocr_row_by_path(&job.rel_path)) {
+        Some(Ok(Some(row))) => preserve_or_fail(
             inner,
             job,
             &row.sha256,
             "this file could not be read".to_string(),
         ),
-        Ok(None) => emit(
+        Some(Ok(None)) => emit(
             inner,
             &job.path,
             OcrFileState::Failed,
             Some("this file could not be read"),
         ),
-        Err(_) => emit(
+        Some(Err(_)) => emit(
             inner,
             &job.path,
             OcrFileState::Failed,
             Some("index is not available"),
         ),
+        None => {}
     }
 }
 
@@ -580,17 +614,20 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     if inner.is_cancelled() {
         return;
     }
-    if inner.db.mark_ocr_running_hash(&sha256).is_err() {
-        emit(
-            inner,
-            &job.path,
-            OcrFileState::Failed,
-            Some("index is not available"),
-        );
-        return;
+    match inner.with_db(|db| db.mark_ocr_running_hash(&sha256)) {
+        Some(Ok(_)) => {}
+        Some(Err(_)) => {
+            emit(
+                inner,
+                &job.path,
+                OcrFileState::Failed,
+                Some("index is not available"),
+            );
+            return;
+        }
+        None => return,
     }
     if inner.is_cancelled() {
-        let _ = inner.db.requeue_running_hash(&sha256);
         return;
     }
     emit(inner, &job.path, OcrFileState::Running, None);
@@ -600,7 +637,6 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if inner.is_cancelled() {
-        let _ = inner.db.requeue_running_hash(&sha256);
         return;
     }
 
@@ -632,28 +668,29 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     let reading = match reading {
         Ok(reading) => reading,
         Err(OcrError::Cancelled) => {
-            let _ = inner.db.requeue_running_hash(&sha256);
             return;
         }
         Err(error) if error.is_reading_unavailable() => {
+            if inner.is_cancelled() {
+                return;
+            }
             // Keep the file eligible for the next start or an explicit retry.
             let detail = error.to_string();
-            if inner.db.requeue_running_hash(&sha256).is_err() {
-                emit(
+            match inner.with_db(|db| db.requeue_running_hash(&sha256)) {
+                Some(Ok(_)) => emit(inner, &job.path, OcrFileState::Waiting, Some(&detail)),
+                Some(Err(_)) => emit(
                     inner,
                     &job.path,
                     OcrFileState::Failed,
                     Some("index is not available"),
-                );
-            } else {
-                emit(inner, &job.path, OcrFileState::Waiting, Some(&detail));
+                ),
+                None => {}
             }
             return;
         }
         Err(error) => Reading::from_error(error),
     };
     if inner.is_cancelled() {
-        let _ = inner.db.requeue_running_hash(&sha256);
         return;
     }
     finish_reading(inner, job, &sha256, &reading);
@@ -715,7 +752,8 @@ impl OcrQueue {
         db.reset_running_ocr()?;
         let inner = Arc::new(Inner {
             vault,
-            db,
+            db: Mutex::new(Some(db)),
+            db_gate: Mutex::new(()),
             engine,
             state: Mutex::new(State::new()),
             changed: Condvar::new(),
@@ -765,7 +803,10 @@ impl OcrQueue {
     /// rows are filled from the saved text without reading the file or
     /// calling the engine again.
     pub fn resume_queued(&self) -> Result<usize, OcrQueueError> {
-        let rows = self.inner.db.queued_ocr_rows()?;
+        let Some(rows) = self.inner.with_db(|db| db.queued_ocr_rows()) else {
+            return Ok(0);
+        };
+        let rows = rows?;
         let mut jobs = Vec::new();
         let mut resolved: Vec<(PathBuf, String, Reading)> = Vec::new();
         for row in rows {
@@ -780,12 +821,17 @@ impl OcrQueue {
                 } else {
                     ""
                 };
-                let updated = self.inner.db.complete_ocr_hash(
-                    &row.sha256,
-                    reading.state_name,
-                    reading.engine.as_deref(),
-                    search_text,
-                )?;
+                let Some(updated) = self.inner.with_db(|db| {
+                    db.complete_ocr_hash(
+                        &row.sha256,
+                        reading.state_name,
+                        reading.engine.as_deref(),
+                        search_text,
+                    )
+                }) else {
+                    return Ok(0);
+                };
+                let updated = updated?;
                 if updated > 0 {
                     resolved.push((path, row.vault_rel_path, reading));
                     continue;
@@ -843,7 +889,10 @@ impl OcrQueue {
 
     /// Resets failed and partial rows to queued and schedules them again.
     pub fn retry_failed(&self) -> Result<usize, OcrQueueError> {
-        let rel_paths = self.inner.db.reset_failed_ocr()?;
+        let Some(rel_paths) = self.inner.with_db(|db| db.reset_failed_ocr()) else {
+            return Ok(0);
+        };
+        let rel_paths = rel_paths?;
         let count = rel_paths.len();
         let jobs = rel_paths
             .into_iter()
@@ -865,7 +914,11 @@ impl OcrQueue {
         };
         let rel_path = relative_path(&self.inner.vault, &resolved)
             .unwrap_or_else(|| fallback_rel_path(&resolved));
-        let was_retryable = self.inner.db.reset_failed_ocr_path(&rel_path)?;
+        let Some(was_retryable) = self.inner.with_db(|db| db.reset_failed_ocr_path(&rel_path))
+        else {
+            return Ok(false);
+        };
+        let was_retryable = was_retryable?;
         schedule_jobs(
             &self.inner,
             vec![Job {
@@ -965,17 +1018,32 @@ impl OcrQueue {
                 .filter_map(|path| make_event(&state, path))
                 .collect::<Vec<_>>()
         };
-        let _ = inner.db.reset_running_ocr();
+        let _ = inner.with_db(|db| db.reset_running_ocr());
         for event in events {
             broadcast(inner, event);
         }
         inner.changed.notify_all();
     }
+
+    /// Stops the queue, disconnects progress subscribers, and releases the
+    /// index handle without waiting for a running OS reading to return.
+    pub fn close(&self) {
+        self.shutdown();
+        {
+            let mut state = lock_state(&self.inner);
+            state.subscribers.clear();
+        }
+        self.inner.clear_db();
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        lock_state(&self.inner).cancelled
+    }
 }
 
 impl Drop for OcrQueue {
     fn drop(&mut self) {
-        self.shutdown();
+        self.close();
     }
 }
 

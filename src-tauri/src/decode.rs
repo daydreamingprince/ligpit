@@ -50,7 +50,7 @@ pub enum DecodeError {
     ZeroSize,
     #[error("this image has too many pixels")]
     TooManyPixels,
-    #[error("this HEIC photo can't be opened on this PC")]
+    #[error("Install HEIF Image Extensions from the Microsoft Store to open this HEIC photo.")]
     HeicUnavailable,
 }
 

@@ -2537,6 +2537,16 @@ fn kind_word(doc_kind: DocKind) -> Option<&'static str> {
     }
 }
 
+pub fn filename_for(
+    date: NaiveDate,
+    store: Option<&str>,
+    item: Option<&str>,
+    doc_kind: DocKind,
+    original_filename: &str,
+) -> String {
+    build_filename(date, store, item, doc_kind, original_filename)
+}
+
 fn build_filename(
     date: NaiveDate,
     store: Option<&str>,

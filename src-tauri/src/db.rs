@@ -3,6 +3,7 @@
 use crate::fsops::{self, EntryKind};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fs;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -55,6 +56,8 @@ pub enum DbError {
     WrongSchema { detail: String },
     #[error("index error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("the Vault changed")]
+    Closed,
     #[error("index lock was poisoned")]
     Poisoned,
 }
@@ -95,7 +98,31 @@ pub struct ReminderRow {
 
 pub struct Db {
     path: PathBuf,
-    conn: Mutex<Connection>,
+    conn: Mutex<Option<Connection>>,
+}
+
+pub(crate) struct DbConnGuard<'a> {
+    slot: MutexGuard<'a, Option<Connection>>,
+}
+
+impl Deref for DbConnGuard<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        self.slot
+            .as_ref()
+            .expect("lock_conn checked that the connection is open")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexOpenStatus {
+    /// An existing index was opened and checked without changes.
+    Reused,
+    /// No index existed yet, so a new empty one was created.
+    Created,
+    /// An unusable index was set aside and replaced with an empty one.
+    Recovered,
 }
 
 pub(crate) fn file_row_from_row(row: &rusqlite::Row<'_>) -> Result<FileRow, rusqlite::Error> {
@@ -265,6 +292,13 @@ fn set_aside_index(app_data_dir: &Path, index_path: &Path) -> Result<PathBuf, Db
 
 impl Db {
     pub fn open(app_data_dir: impl AsRef<Path>) -> Result<Self, DbError> {
+        Ok(Self::open_with_status(app_data_dir)?.0)
+    }
+
+    /// Opens the index and reports whether it was created, reused or set aside and recreated.
+    pub fn open_with_status(
+        app_data_dir: impl AsRef<Path>,
+    ) -> Result<(Self, IndexOpenStatus), DbError> {
         let app_data_dir = app_data_dir.as_ref();
         match fsops::entry_kind_no_follow(app_data_dir) {
             Ok(Some(EntryKind::Dir)) => {}
@@ -293,12 +327,14 @@ impl Db {
         }
 
         let path = index_path(app_data_dir);
+        let mut status = IndexOpenStatus::Reused;
         match fsops::entry_kind_no_follow(&path) {
             Ok(Some(EntryKind::Link)) => {
                 return Err(DbError::Link { path });
             }
             Ok(Some(EntryKind::File)) => {}
             Ok(None) => {
+                status = IndexOpenStatus::Created;
                 for suffix in ["-wal", "-shm"] {
                     let sidecar = PathBuf::from(format!("{}{suffix}", path.display()));
                     let _ = fs::remove_file(sidecar);
@@ -319,22 +355,77 @@ impl Db {
             Ok(conn) => conn,
             Err(error) if fs::symlink_metadata(&path).is_ok() && should_set_aside(&error) => {
                 set_aside_index(app_data_dir, &path)?;
+                status = IndexOpenStatus::Recovered;
                 open_connection(&path)?
             }
             Err(error) => return Err(error),
         };
+        #[cfg(debug_assertions)]
+        testing::record_open(&path);
+        Ok((
+            Self {
+                path,
+                conn: Mutex::new(Some(conn)),
+            },
+            status,
+        ))
+    }
+
+    /// Opens an index at an explicit path, creating it when missing. Used to
+    /// stage a Vault switch before replacing the current index.
+    pub fn open_at(path: impl AsRef<Path>) -> Result<Self, DbError> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() && fs::symlink_metadata(parent).is_err() {
+                fs::create_dir_all(parent).map_err(|source| DbError::Io {
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
+            }
+        }
+        let conn = open_connection(path)?;
+        #[cfg(debug_assertions)]
+        testing::record_open(path);
         Ok(Self {
-            path,
-            conn: Mutex::new(conn),
+            path: path.to_path_buf(),
+            conn: Mutex::new(Some(conn)),
         })
+    }
+
+    /// Flushes the write-ahead log into the main database file.
+    pub fn checkpoint_wal(&self) -> Result<(), DbError> {
+        let conn = self.lock_conn()?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    pub(crate) fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>, DbError> {
-        self.conn.lock().map_err(|_| DbError::Poisoned)
+    pub(crate) fn lock_conn(&self) -> Result<DbConnGuard<'_>, DbError> {
+        let slot = self.conn.lock().map_err(|_| DbError::Poisoned)?;
+        if slot.is_none() {
+            return Err(DbError::Closed);
+        }
+        Ok(DbConnGuard { slot })
+    }
+
+    /// Closes the SQLite connection even while other callers still hold this
+    /// `Db` in an `Arc`. Later calls return [`DbError::Closed`].
+    pub fn close(&self) {
+        let connection = {
+            let mut slot = self
+                .conn
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            slot.take()
+        };
+        if let Some(connection) = connection {
+            #[cfg(debug_assertions)]
+            testing::record_close(&self.path);
+            let _ = connection.close();
+        }
     }
 
     pub fn files(&self) -> Result<Vec<FileRow>, DbError> {
@@ -347,6 +438,92 @@ impl Db {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    pub fn file_by_id(&self, id: i64) -> Result<Option<FileRow>, DbError> {
+        let conn = self.lock_conn()?;
+        let sql = format!("SELECT {FILE_ROW_COLUMNS} FROM files WHERE id = ?1");
+        let row = conn.query_row(&sql, [id], file_row_from_row).optional()?;
+        Ok(row)
+    }
+
+    /// Inserts one file row and its search entry inside one transaction.
+    pub fn insert_file_row(&self, row: &FileRow) -> Result<i64, DbError> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        let id = insert_file_row_in(&tx, row)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Inserts many file rows and their search entries in one transaction.
+    pub fn insert_file_rows(&self, rows: &[FileRow]) -> Result<(), DbError> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        for row in rows {
+            insert_file_row_in(&tx, row)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Updates the path and user fields of one row after filing, keeping OCR
+    /// state and rotation untouched so a reading in progress is not lost.
+    pub fn update_filed_row(&self, id: i64, row: &FileRow) -> Result<bool, DbError> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        let changed = tx.execute(
+            "UPDATE files SET
+                vault_rel_path = ?2, shelf = ?3, year = ?4,
+                date_text = ?5, store_text = ?6, item_text = ?7,
+                due_date = ?8, reminder_note = ?9, state = ?10, snoozed_until = ?11
+             WHERE id = ?1",
+            params![
+                id,
+                row.vault_rel_path,
+                row.shelf,
+                row.year,
+                row.date_text,
+                row.store_text,
+                row.item_text,
+                row.due_date,
+                row.reminder_note,
+                row.state,
+                row.snoozed_until,
+            ],
+        )?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        let existing_ocr: Option<String> = tx
+            .query_row(
+                "SELECT ocr_text FROM files_fts WHERE rowid = ?1",
+                [id],
+                |result| result.get(0),
+            )
+            .optional()?;
+        tx.execute("DELETE FROM files_fts WHERE rowid = ?1", [id])?;
+        let name = crate::search::index_text(basename(&row.vault_rel_path));
+        tx.execute(
+            "INSERT INTO files_fts (rowid, file_id, name, ocr_text) VALUES (?1, ?1, ?2, ?3)",
+            params![id, name, existing_ocr.unwrap_or_default()],
+        )?;
+        tx.execute("DELETE FROM reminders WHERE sha256 = ?1", [&row.sha256])?;
+        if let Some(due_date) = &row.due_date {
+            tx.execute(
+                "INSERT OR IGNORE INTO reminders (sha256, due_date, note, state, snoozed_until)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    row.sha256,
+                    due_date,
+                    row.reminder_note,
+                    row.state.as_deref().unwrap_or("none"),
+                    row.snoozed_until,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn reminders(&self) -> Result<Vec<ReminderRow>, DbError> {
@@ -636,6 +813,93 @@ impl Db {
         Ok(changed)
     }
 }
+impl Drop for Db {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[cfg(debug_assertions)]
+pub mod testing {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, OnceLock};
+
+    fn open_indexes() -> &'static Mutex<HashMap<PathBuf, usize>> {
+        static OPEN_INDEXES: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
+        OPEN_INDEXES.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub(super) fn record_open(path: &Path) {
+        *open_indexes()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(path.to_path_buf())
+            .or_insert(0) += 1;
+    }
+
+    pub(super) fn record_close(path: &Path) {
+        let mut map = open_indexes()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(count) = map.get_mut(path) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                map.remove(path);
+            }
+        }
+    }
+
+    /// Number of open connections for one index path in this test process.
+    pub fn open_count_for(path: &Path) -> usize {
+        open_indexes()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(path)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+fn insert_file_row_in(
+    tx: &rusqlite::Transaction<'_>,
+    row: &FileRow,
+) -> Result<i64, rusqlite::Error> {
+    tx.execute(
+        "INSERT INTO files (
+            vault_rel_path, sha256, bytes, mtime_ms, ext, shelf, year,
+            date_text, store_text, item_text, due_date, reminder_note,
+            state, snoozed_until, ocr_state, ocr_engine, rotated_deg
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+        params![
+            row.vault_rel_path,
+            row.sha256,
+            row.bytes,
+            row.mtime_ms,
+            row.ext,
+            row.shelf,
+            row.year,
+            row.date_text,
+            row.store_text,
+            row.item_text,
+            row.due_date,
+            row.reminder_note,
+            row.state,
+            row.snoozed_until,
+            row.ocr_state,
+            row.ocr_engine,
+            row.rotated_deg,
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    let name = crate::search::index_text(basename(&row.vault_rel_path));
+    tx.execute(
+        "INSERT INTO files_fts (rowid, file_id, name, ocr_text) VALUES (?1, ?1, ?2, ?3)",
+        params![id, name, ""],
+    )?;
+    Ok(id)
+}
+
 fn basename(rel_path: &str) -> &str {
     rel_path.rsplit('/').next().unwrap_or(rel_path)
 }

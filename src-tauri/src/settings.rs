@@ -146,6 +146,46 @@ pub fn write_settings(app_data_dir: &Path, settings: &Settings) -> Result<(), Se
     })
 }
 
+fn next_broken_settings_path(app_data_dir: &Path) -> PathBuf {
+    for attempt in 0..64u32 {
+        let nonce: u64 = rand::random();
+        let name = if attempt == 0 {
+            format!("settings.json.broken-{nonce:016x}")
+        } else {
+            format!("settings.json.broken-{nonce:016x}-{attempt}")
+        };
+        let candidate = app_data_dir.join(name);
+        if fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+    }
+    app_data_dir.join("settings.json.broken")
+}
+
+/// Moves a corrupt or oversized settings file aside under a new name without
+/// deleting its bytes. Returns the new path when a file was moved.
+pub fn keep_aside_broken_settings(app_data_dir: &Path) -> Result<Option<PathBuf>, SettingsError> {
+    let path = settings_path(app_data_dir);
+    match kind_of(&path)? {
+        None => return Ok(None),
+        Some(EntryKind::File) => {}
+        Some(EntryKind::Link) => return Err(SettingsError::Link { path }),
+        Some(_) => return Err(SettingsError::NotFile { path }),
+    }
+    match read_settings(app_data_dir) {
+        Ok(_) => Ok(None),
+        Err(SettingsError::Corrupt { .. }) | Err(SettingsError::TooLarge { .. }) => {
+            let target = next_broken_settings_path(app_data_dir);
+            fs::rename(&path, &target).map_err(|source| SettingsError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            Ok(Some(target))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn set_mute(app_data_dir: &Path, mute: bool) -> Result<Settings, SettingsError> {
     let mut settings = read_settings(app_data_dir)?;
     settings.mute = mute;

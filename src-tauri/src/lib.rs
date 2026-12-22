@@ -4,6 +4,7 @@ pub mod commands;
 pub mod db;
 pub mod decode;
 pub mod fsops;
+pub mod intake;
 pub mod metadata;
 pub mod ocr;
 pub mod paths;
@@ -13,6 +14,9 @@ pub mod search;
 pub mod settings;
 pub mod sync;
 pub mod vault;
+
+use std::sync::Arc;
+use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -27,9 +31,43 @@ pub fn run() {
                 None,
             ))?;
 
+            let app_data_dir = app.path().app_data_dir()?;
+            #[cfg(target_os = "macos")]
+            {
+                intake::start_first_photo_warmup(
+                    &app_data_dir,
+                    ocr::default_engine(),
+                    env!("CARGO_PKG_VERSION"),
+                );
+            }
+            let handle = app.handle().clone();
+            let sink: commands::ProgressSink = Arc::new(move |payload| {
+                let _ = handle.emit(commands::OCR_PROGRESS_EVENT, payload);
+            });
+            let state = commands::AppState::deferred(app_data_dir, ocr::default_engine(), sink);
+            let _ = app.manage(state);
+
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![commands::placeholder])
+        .invoke_handler(tauri::generate_handler![
+            commands::placeholder,
+            commands::vault::vault_status,
+            commands::vault::vault_choose,
+            commands::vault::vault_use_existing,
+            commands::vault::get_settings,
+            commands::vault::set_mute,
+            commands::files::import_paths,
+            commands::files::list_inbox,
+            commands::files::get_file,
+            commands::files::suggest_file,
+            commands::files::file_file,
+            commands::files::get_preview_text,
+            commands::files::get_page_image,
+            commands::files::get_page_count,
+            commands::files::shelf_summary,
+            commands::files::list_shelf,
+            commands::search::search,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Ligpit");
 }

@@ -1845,6 +1845,99 @@ fn copy_or_move_attempt(
     })
 }
 
+/// Ensures `path` is a real directory, creating it and missing parents when
+/// needed. Links and non-directories are refused.
+pub fn ensure_dir(path: &Path) -> Result<(), FsError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if is_link_metadata(path, &meta) {
+                return Err(FsError::DestinationLink {
+                    path: path.to_path_buf(),
+                });
+            }
+            if !meta.is_dir() {
+                return Err(FsError::DestinationNotDir {
+                    path: path.to_path_buf(),
+                });
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(path).map_err(|source| FsError::DestinationWrite {
+                path: path.to_path_buf(),
+                source,
+            })?;
+            ensure_dir(path)
+        }
+        Err(source) => Err(FsError::DestinationWrite {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Ensures the decided shelf-first year folder exists without following links,
+/// then returns its path. The shelf folder itself must already be a real folder.
+pub fn ensure_filing_dir(
+    vault: &Path,
+    shelf: paths::ShelfKind,
+    year: i32,
+) -> Result<PathBuf, FsError> {
+    let shelf_dir = paths::shelf_dir(vault, shelf);
+    match fs::symlink_metadata(&shelf_dir) {
+        Ok(meta) => {
+            if is_link_metadata(&shelf_dir, &meta) {
+                return Err(FsError::DestinationLink { path: shelf_dir });
+            }
+            if !meta.is_dir() {
+                return Err(FsError::DestinationNotDir { path: shelf_dir });
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir(&shelf_dir).map_err(|source| FsError::DestinationWrite {
+                path: shelf_dir.clone(),
+                source,
+            })?;
+        }
+        Err(source) => {
+            return Err(FsError::DestinationWrite {
+                path: shelf_dir,
+                source,
+            })
+        }
+    }
+    let dir = paths::filing_dir(vault, shelf, year);
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if is_link_metadata(&dir, &meta) {
+                return Err(FsError::DestinationLink { path: dir });
+            }
+            if !meta.is_dir() {
+                return Err(FsError::DestinationNotDir { path: dir });
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match fs::create_dir(&dir) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(source) => return Err(FsError::DestinationWrite { path: dir, source }),
+            }
+            let meta = fs::symlink_metadata(&dir).map_err(|source| FsError::DestinationWrite {
+                path: dir.clone(),
+                source,
+            })?;
+            if is_link_metadata(&dir, &meta) {
+                return Err(FsError::DestinationLink { path: dir });
+            }
+            if !meta.is_dir() {
+                return Err(FsError::DestinationNotDir { path: dir });
+            }
+        }
+        Err(source) => return Err(FsError::DestinationWrite { path: dir, source }),
+    }
+    Ok(dir)
+}
+
 pub fn copy_into_dir(
     src: &Path,
     dest_dir: &Path,
