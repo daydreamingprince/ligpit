@@ -19,7 +19,11 @@ export function FolderProblem({ missing, path, message, onRetry, onChoose }: Pro
       <section className="sheet-card" aria-labelledby="problem-title">
         <h1 id="problem-title">{missing ? 'Ligpit can’t find your folder.' : message}</h1>
         {path && <p className="pathbox mono">{path}</p>}
-        {missing && <p>If it is on a drive, plug the drive in and try again.</p>}
+        <p>
+          {missing
+            ? 'It may have been moved or renamed. If it is on a drive, plug the drive in. Then try again, or choose the folder where it is now.'
+            : 'Try again, or choose your folder again.'}
+        </p>
         <div className="card-acts">
           {path && (
             <button type="button" className="primary large" onClick={onRetry} autoFocus>

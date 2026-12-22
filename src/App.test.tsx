@@ -201,7 +201,7 @@ describe('the desk', () => {
 
   it('tells an index error apart too', async () => {
     await open({ failures: { list_inbox: 'indexFailed' } });
-    expect(await screen.findByRole('heading', { name: /couldn’t read its index/ })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /couldn’t read its list of your papers/ })).toBeInTheDocument();
   });
 
   it('opens the About links by name and shows the plain failure line', async () => {

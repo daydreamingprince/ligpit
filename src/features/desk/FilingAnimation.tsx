@@ -123,27 +123,34 @@ export function flight(paper: Paper): { cancel: () => void } | null {
 
   const front = (drawer.querySelector('.front') ?? drawer).getBoundingClientRect();
   const scale = Math.min((front.width - 30) / width, 0.3, (front.height - 12) / height);
+  // The drawer's mouth, just under its top edge. The paper stops with its foot on this line,
+  // then slides past it, cut off exactly there on every frame.
+  const slot = drawer.getBoundingClientRect().top + 5;
   const dx = front.left + (front.width - width * scale) / 2 - Number.parseFloat(ghost.style.left);
-  const dy = front.top - Number.parseFloat(ghost.style.top) - 26;
+  const dy = slot - height * scale - Number.parseFloat(ghost.style.top);
   const total = TIMING.stamp + TIMING.hold + TIMING.drop;
   const a0 = TIMING.stamp / total;
   const a1 = (TIMING.stamp + TIMING.hold) / total;
 
   stamp.animate(
     [
-      { transform: 'translate(-50%,-50%) rotate(-11deg) scale(1.4)', opacity: 0 },
-      { transform: 'translate(-50%,-50%) rotate(-11deg) scale(1)', opacity: 1 },
+      { offset: 0, transform: 'translate(-50%,-50%) rotate(-11deg) scale(1.7)', opacity: 0 },
+      { offset: 0.56, transform: 'translate(-50%,-50%) rotate(-11deg) scale(.94)', opacity: 1 },
+      { offset: 1, transform: 'translate(-50%,-50%) rotate(-11deg) scale(1)', opacity: 1 },
     ],
-    { duration: TIMING.stamp, easing: 'cubic-bezier(.3,.7,.4,1)', fill: 'both' },
+    { duration: TIMING.stamp + TIMING.hold, easing: 'cubic-bezier(.3,.7,.4,1)', fill: 'both' },
   );
-  const open = 'inset(0 0 0% 0)';
+  // Room around the page for its shadow, until the drawer takes it from the foot up.
+  const open = 'inset(-90px -90px -90px -90px)';
+  const rest = 'translate(0px,0px) scale(1) rotate(-0.7deg)';
   const animation = ghost.animate(
     [
-      { offset: 0, transform: 'none', clipPath: open },
-      { offset: a0, transform: 'translate(0px,4px) scale(.988)', clipPath: open },
-      { offset: a1, transform: 'translate(0px,0px) scale(1)', clipPath: open, easing: 'cubic-bezier(.45,0,.2,1)' },
-      { offset: a1 + (1 - a1) * 0.72, transform: `translate(${dx}px,${dy}px) scale(${scale}) rotate(2deg)`, clipPath: open },
-      { offset: 1, transform: `translate(${dx}px,${dy + 34}px) scale(${scale})`, clipPath: 'inset(0 0 100% 0)' },
+      { offset: 0, transform: rest, clipPath: open },
+      // The weight of the stamp pushes the page down.
+      { offset: a0, transform: 'translate(0px,6px) scale(.982) rotate(-0.3deg)', clipPath: open },
+      { offset: a1, transform: rest, clipPath: open, easing: 'cubic-bezier(.45,0,.2,1)' },
+      { offset: a1 + (1 - a1) * 0.68, transform: `translate(${dx}px,${dy}px) scale(${scale}) rotate(0deg)`, clipPath: 'inset(-90px -90px 0% -90px)', easing: 'cubic-bezier(.4,0,.7,1)' },
+      { offset: 1, transform: `translate(${dx}px,${dy + height * scale}px) scale(${scale}) rotate(0deg)`, clipPath: 'inset(-90px -90px 100% -90px)' },
     ],
     { duration: total, fill: 'forwards' },
   );

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   defaultVaultPath, errorCode, pickFolder, vaultChoose, vaultInspect, type SyncKind, type VaultInspect,
 } from '../../lib/ipc';
+import { AboutIcon } from '../about/AboutIcon';
 import { SyncNote } from './SyncNote';
 
 interface Props {
@@ -70,7 +71,7 @@ export function FirstRun({ settingsUnreadable, onDone }: Props) {
     } catch (error) {
       const code = errorCode(error);
       setProblem(
-        code === 'indexFailed' ? 'Ligpit couldn’t build its index for this folder. Your files are unchanged. Try again.'
+        code === 'indexFailed' ? 'Ligpit couldn’t make its list of the papers in this folder. Your files are unchanged. Try again.'
         : code === 'settingsWriteFailed' ? 'Ligpit couldn’t save your choice. Check free space and try again.'
         : WRITE_FAILED,
       );
@@ -82,7 +83,13 @@ export function FirstRun({ settingsUnreadable, onDone }: Props) {
   return (
     <div className="first">
       <section className="sheet-card" aria-labelledby="first-title">
-        <h1 id="first-title">Where should Ligpit keep your files?</h1>
+        <header className="card-head">
+          <AboutIcon />
+          <div>
+            <h1 id="first-title">Where should Ligpit keep your files?</h1>
+            <p className="fine">For receipts, bills, warranties, IDs and other papers.</p>
+          </div>
+        </header>
         {settingsUnreadable && (
           <p>Ligpit couldn’t read its settings. Choose your folder again. The files in it are not touched.</p>
         )}

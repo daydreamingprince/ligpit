@@ -37,6 +37,17 @@ describe('Sentence', () => {
     for (const key of Object.values(MESSAGES)) expect(key).not.toMatch(/\ba \{|\ban \{/);
   });
 
+  it('does not point to other papers while none of them is ready', () => {
+    const p = fake(1, 'reading');
+    render(
+      <Sentence
+        paper={buildPaper(p.view, p.suggestion, {}, false)} edits={{}} menuOpen={false} nudge={false} slowRead={false} alone
+        onEdit={() => {}} onRestore={() => {}} onShelf={() => {}} onMenu={() => {}} onByHand={() => {}} onFile={() => {}} onDone={() => {}}
+      />,
+    );
+    expect(sentence()).toBe('Still reading this one. You can wait, or fill it in by hand.');
+  });
+
   it('updates "Saved as" as a word is edited, and Esc restores it', () => {
     render(<Harness paper={fake(1, 'warranty')} />);
     const box = type('Item', 'leaf blower');

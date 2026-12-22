@@ -1,12 +1,32 @@
 import type { Filed } from './deskStore';
 import { PageCanvas } from './PageCanvas';
 
+/** Three blank papers, to show what belongs here. Only a picture. */
+function Waiting() {
+  return (
+    <div className="blanks" aria-hidden="true">
+      <span className="blank slim t1">
+        <i /><i /><i /><i /><i /><i />
+      </span>
+      <span className="blank tall t2">
+        <i /><i /><i /><i /><i />
+        <span className="stamp p-warranties">Filed</span>
+      </span>
+      <span className="blank card t4">
+        <i /><i /><i />
+      </span>
+    </div>
+  );
+}
+
 export function EmptyDesk({ filed, onChoose }: { filed: Filed[]; onChoose: () => void }) {
   if (!filed.length) {
     return (
       <div className="clear">
+        <Waiting />
         <h1>Your desk is ready.</h1>
         <p>Drop a receipt, bill or ID anywhere in this window.</p>
+        <p className="how">Ligpit reads it and says what it thinks it is. You check, then press Enter to file it.</p>
         <button type="button" className="secondary" onClick={onChoose}>
           Choose files
         </button>

@@ -1,0 +1,31 @@
+/* A paper in an open drawer: its sentence and what can be done with it. */
+.filed { position: relative; width: 320px; flex: none; min-height: 0; display: flex; flex-direction: column; justify-content: center; }
+.filed > .pop { position: absolute; }
+.filed-scroll { min-height: 0; overflow-y: auto; padding: 4px; scrollbar-width: thin; overflow-wrap: anywhere; }
+.filed .sentence { font-size: var(--text-sentence-compact); line-height: var(--leading-sentence); }
+.filed-path { margin-top: var(--space-3); font-size: var(--text-xs); user-select: text; -webkit-user-select: text; }
+.filed-no { margin-top: var(--space-3); padding-left: var(--space-3); border-left: 3px solid var(--color-expiry); font-size: var(--text-sm); }
+.filed-no:empty { display: none; }
+.filed-acts { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); margin-top: var(--space-5); }
+.filed-more { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); }
+.filed-link { font-size: var(--text-sm); text-decoration: underline; text-decoration-color: var(--color-control-border); text-underline-offset: 4px; padding: 3px 0; border-radius: var(--radius-sm); }
+.filed-link:hover { text-decoration-color: var(--color-accent); }
+
+/* Going to another drawer: the paper drops out of this one. */
+.shelf-paper .page, .shelf-row { transition: transform var(--duration-drop) var(--ease-drop), opacity var(--duration-drop) var(--ease-drop); }
+.shelf-paper.leaving .page { transform: translateY(45%) scale(0.35) rotate(3deg); opacity: 0; }
+.shelf-row.leaving { transform: translateX(-24px); opacity: 0; }
+
+@media (max-width: 1080px) { .preview-name { flex-basis: 100%; } }
+@media (max-width: 1080px) { .filed { width: 270px; } .filed .sentence { font-size: var(--text-sentence-dense); } }
+
+/* The large preview: turning, and reading again. */
+.preview-turns { display: inline-flex; gap: 2px; }
+.preview-turn { margin: auto; flex: none; line-height: 0; }
+.preview-turn.moving { transition: rotate var(--duration-base) var(--ease-out), scale var(--duration-base) var(--ease-out); }
+.preview-now { color: var(--color-ink); font-weight: var(--weight-semibold); }
+.preview-no { display: flex; align-items: center; gap: var(--space-3); font-size: var(--text-sm); padding-left: var(--space-3); border-left: 3px solid var(--color-expiry); }
+.preview-no.in-text { align-items: flex-start; }
+.preview-text .filed-link { align-self: flex-start; }
+.preview-text > .secondary { align-self: flex-start; }
+.preview-text > p:empty { display: none; }

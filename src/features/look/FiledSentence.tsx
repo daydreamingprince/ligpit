@@ -1,0 +1,180 @@
+// What a paper in a drawer says about itself: the desk's sentence, with the same
+// editable words and drawer chip, and the few things that can be done with it.
+import { useState, type KeyboardEvent, type ReactNode } from 'react';
+import { errorCode, moveFile, renameFile, showInFolder, type FileView, type Shelf } from '../../lib/ipc';
+import type { DeskStore } from '../desk/deskStore';
+import { formatDate, parseDate, titleFromFilename } from '../desk/format';
+import { NOTES, split, type MessageKey } from '../desk/messages';
+import { DrawerMenu, Editable } from '../desk/Sentence';
+import { isMac } from '../shell/platform';
+import { refusal, type Deed } from './refusals';
+
+const DATED = /^\d{4}-\d{2}-\d{2}_/;
+
+/** The name as the sentence shows it. A name someone typed, with spaces, is shown as typed. */
+export function nameOf(filename: string) {
+  const stem = filename.replace(/\.[A-Za-z0-9]{1,8}$/, '').replace(DATED, '');
+  return stem.includes(' ') ? stem : titleFromFilename(filename);
+}
+
+interface Props {
+  file: FileView;
+  store: DeskStore;
+  onLook: (id: number, withText?: boolean) => void;
+  /** The paper is going to another drawer: shows it leaving, then resolves. */
+  onLeave: (id: number, to: Shelf) => Promise<void>;
+  /** Gives the keyboard back to the paper's row in the list. */
+  onDone: () => void;
+}
+
+export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
+  const [menu, setMenu] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  // What was typed stays on the page until the engine has answered.
+  const [draft, setDraft] = useState<{ name?: string; date?: string }>({});
+  const [, redraw] = useState(0);
+  const shelf = file.shelf!;
+  const name = nameOf(file.filename);
+  const date = file.date ? formatDate(file.date) : '';
+
+  const run = (deed: Deed, work: () => Promise<unknown>) => {
+    setProblem(null);
+    return store.inTurn(async () => {
+      try {
+        await work();
+      } catch (error) {
+        const code = errorCode(error);
+        setProblem(refusal(code, deed));
+        // The file did move; only Ligpit's own notes are behind.
+        if (code === 'metadataFailed' || code === 'indexFailed') await store.moved(file);
+      } finally {
+        setDraft({});
+      }
+    });
+  };
+
+  const move = (to: Shelf) => {
+    setMenu(false);
+    onDone();
+    if (to === shelf) return;
+    void run('moved', async () => {
+      const result = await moveFile(file.id, to);
+      if (result.from === result.file.path) return;
+      await onLeave(file.id, to);
+      await store.moved(result.file);
+      store.changed(file.id, `Moved to ${to}.`, to, 'Moved back.');
+    });
+  };
+
+  const rename = (typed: string) => {
+    redraw((n) => n + 1);
+    if (!typed) return setProblem(refusal('invalidName', 'renamed'));
+    if (typed === name) return setProblem(null);
+    // The date at the front of the filename stays, so the folder still sorts by date.
+    const prefix = DATED.test(typed) ? '' : DATED.exec(file.filename)?.[0] ?? '';
+    setDraft({ name: typed });
+    void run('renamed', async () => {
+      const result = await renameFile(file.id, prefix + typed);
+      if (result.from === result.file.path) return;
+      await store.moved(result.file);
+      store.changed(file.id, 'Renamed.', shelf, 'Name put back.');
+    });
+  };
+
+  const redate = (typed: string) => {
+    redraw((n) => n + 1);
+    const iso = parseDate(typed);
+    if (!typed || iso === file.date) return setProblem(null);
+    if (!iso) return setProblem(`${NOTES.badDate} Your file is unchanged.`);
+    setDraft({ date: formatDate(iso) });
+    void run('moved', async () => {
+      const result = await moveFile(file.id, shelf, iso);
+      await store.moved(result.file);
+      store.changed(file.id, 'Date changed.', shelf, 'Date put back.');
+    });
+  };
+
+  const word = (slot: 'name' | 'date') => (
+    <Editable
+      key={slot}
+      field={slot}
+      value={draft[slot] ?? (slot === 'name' ? name : date)}
+      placeholder={slot === 'name' ? 'give it a name' : 'add a date'}
+      doubtful={false}
+      onInput={() => {}}
+      onCommit={slot === 'name' ? rename : redate}
+      onCancel={() => {
+        setProblem(null);
+        redraw((n) => n + 1);
+      }}
+      onDone={onDone}
+    />
+  );
+
+  const chip = (
+    <button
+      type="button"
+      className={`chip p-${shelf.toLowerCase()} on`}
+      aria-haspopup="menu"
+      aria-expanded={menu}
+      aria-label={`Drawer: ${shelf}. Move`}
+      onClick={() => setMenu(!menu)}
+    >
+      {shelf}
+    </button>
+  );
+
+  const sentence = (key: MessageKey) => {
+    const parts = split(key);
+    const out: ReactNode[] = [];
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i]!;
+      if (part.text !== undefined) out.push(part.text);
+      else if (part.slot === 'shelf') {
+        // The punctuation stays on the chip's line.
+        const rest = parts[i + 1]?.text ?? '';
+        const mark = /^[,.。、]/.exec(rest)?.[0] ?? '';
+        out.push(<span className="nw" key="shelf">{chip}{mark}</span>);
+        if (rest) out.push(rest.slice(mark.length));
+        i += 1;
+      } else if (part.slot === 'remind') out.push(<b key="remind" className="nw">{formatDate(file.dueDate!)}</b>);
+      else out.push(word(part.slot as 'name' | 'date'));
+    }
+    return out;
+  };
+
+  // A held key never chooses, moves or opens twice.
+  const once = (event: KeyboardEvent) => {
+    if (event.repeat && (event.key === 'Enter' || event.key === ' ' || /^[1-6]$/.test(event.key))) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+
+  return (
+    <div className="filed" onKeyDownCapture={once}>
+      <div className="filed-scroll">
+        <p className="sentence">
+          {sentence('filed')}
+          {file.dueDate && <> {sentence('filed.remind')}</>}
+        </p>
+        <p className="mono fine filed-path">{file.path}</p>
+        <p className="filed-no" role="alert">{problem}</p>
+        <div className="filed-acts">
+          <button type="button" className="secondary" onClick={() => onLook(file.id)}>Look closer</button>
+          <span className="filed-more">
+            <button type="button" className="filed-link" onClick={() => onLook(file.id, true)}>Show the text</button>
+            <button
+              type="button"
+              className="filed-link"
+              onClick={() => void run('shown', () => showInFolder(file.id))}
+            >
+              {isMac() ? 'Show in Finder' : 'Show in Explorer'}
+            </button>
+          </span>
+        </div>
+      </div>
+      {menu && <DrawerMenu chosen={shelf} onShelf={move} onClose={() => setMenu(false)} />}
+    </div>
+  );
+}

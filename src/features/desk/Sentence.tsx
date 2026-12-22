@@ -12,6 +12,8 @@ interface Props {
   /** Enter was pressed with no drawer chosen. */
   nudge: boolean;
   slowRead: boolean;
+  /** No other paper is ready to file, so the reading sentence must not point to one. */
+  alone?: boolean;
   onEdit: (patch: Edits) => void;
   onRestore: (previous: Edits) => void;
   onShelf: (shelf: Shelf) => void;
@@ -22,7 +24,7 @@ interface Props {
   onDone: () => void;
 }
 
-type Field = 'item' | 'store' | 'date' | 'name' | 'remind';
+export type Field = 'item' | 'store' | 'date' | 'name' | 'remind';
 
 interface EditableProps {
   field: Field;
@@ -35,7 +37,7 @@ interface EditableProps {
   onDone: () => void;
 }
 
-function Editable({ field, value, placeholder, doubtful, onInput, onCommit, onCancel, onDone }: EditableProps) {
+export function Editable({ field, value, placeholder, doubtful, onInput, onCommit, onCancel, onDone }: EditableProps) {
   const element = useRef<HTMLSpanElement>(null);
   const cancelled = useRef(false);
 
@@ -159,7 +161,7 @@ function sizeFor(length: number) {
 }
 
 export function Sentence(props: Props) {
-  const { paper, edits, menuOpen, nudge, slowRead, onEdit, onRestore, onShelf, onMenu, onByHand, onFile, onDone } = props;
+  const { paper, edits, menuOpen, nudge, slowRead, alone, onEdit, onRestore, onShelf, onMenu, onByHand, onFile, onDone } = props;
   const before = useRef<Edits>({});
   const scroll = useRef<HTMLDivElement>(null);
   const reading = paper.state === 'reading';
@@ -244,7 +246,7 @@ export function Sentence(props: Props) {
   };
 
   const words = paper.keys.map((key) => {
-    const parts = split(key);
+    const parts = split(alone && key === 'reading' ? 'reading.only' : key);
     const out: ReactNode[] = [];
     for (let i = 0; i < parts.length; i += 1) {
       const part = parts[i]!;

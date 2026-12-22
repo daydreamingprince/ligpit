@@ -24,6 +24,8 @@ interface Props {
   indexing: boolean;
   onOpen: (id: number) => void;
   onClose: () => void;
+  /** Changes when a paper is turned, moved or renamed, so its picture is read again. */
+  revision?: number;
 }
 
 const place = (r: SearchResult) =>
@@ -32,7 +34,7 @@ const place = (r: SearchResult) =>
     .join(' · ');
 
 /** The small picture of a result's first page. A picture the desk already decoded is reused. */
-function Thumb({ id, onMissing }: { id: number; onMissing: (id: number, code: string | null) => void }) {
+function Thumb({ id, revision, onMissing }: { id: number; revision?: number; onMissing: (id: number, code: string | null) => void }) {
   const [file, setFile] = useState<FileView | null>(null);
   useEffect(() => {
     let live = true;
@@ -40,7 +42,7 @@ function Thumb({ id, onMissing }: { id: number; onMissing: (id: number, code: st
     return () => {
       live = false;
     };
-  }, [id]);
+  }, [id, revision]);
   return (
     <span className="hit-thumb">
       {file && <PageCanvas file={file} maxPx={240} width={34} height={42} onMissing={(code) => onMissing(id, code)} />}
@@ -48,7 +50,7 @@ function Thumb({ id, onMissing }: { id: number; onMissing: (id: number, code: st
   );
 }
 
-export function Search({ recent, last, onQuery, indexing, onOpen, onClose }: Props) {
+export function Search({ recent, last, onQuery, indexing, onOpen, onClose, revision }: Props) {
   const [query, setQuery] = useState(last);
   // The answer is kept with its question, so an old one is never shown under new words.
   const [answer, setAnswer] = useState<{ query: string; results: SearchResult[] | null } | null>(null);
@@ -113,7 +115,7 @@ export function Search({ recent, last, onQuery, indexing, onOpen, onClose }: Pro
         onClick={() => onOpen(r.id)}
       >
         <i aria-hidden="true" />
-        <Thumb id={r.id} onMissing={remember} />
+        <Thumb id={r.id} revision={revision} onMissing={remember} />
         <span className="hit-title">{title}</span>
         <span className="hit-place mono">{where}</span>
         {snippet && (

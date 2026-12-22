@@ -125,6 +125,8 @@ Desk-colored window with only the wordmark in the bar; no drawers, tour or accou
 - "Ligpit will add Inbox and six folders: Receipts, Warranties, Bills, IDs, Medical, Important."
 - Primary "Continue", focused. Creating: "Setting up…", disabled.
 
+The card opens with the app icon beside the question, and under it "For receipts, bills, warranties, IDs and other papers."
+
 **Synced folder** (iCloud Drive, Google Drive, OneDrive, Syncthing), boxed, ink text, no warning color: "This folder syncs with {service}. That works well. Ligpit keeps the words it reads from your files, plus your notes and dates, in a hidden .ligpit folder here as readable text, so those sync too."
 **Folder has files:** the second line becomes "This folder already has files. Ligpit will leave them where they are, add any missing folders, and make them searchable." Button "Use this folder".
 **Cannot write:** "Ligpit can't save to this folder. Choose another one." Continue disabled.
@@ -154,6 +156,7 @@ Heading "Waiting {n}". Each entry is a thumbnail of the top of the page plus its
 
 - With more than 5: "See all {n}" below, and "{m} need a look" above when m > 0 (opens the grid filtered).
 - **Needs a look** means: no drawer, doubtful field, no text, needs password or unreadable.
+- **A page still being read:** a line sweeps down the large paper (not with reduced motion), and under it "Reading this page" or "Waiting for its turn" with the seconds counted after 3.
 - **Batch** (2 or more still being read): under the heading, "Reading 14 of 50" and a 4px bar. One status line, no dialogs. Unread entries say "Reading…". Ready ones can be filed now.
 - The selected entry is always scrolled into view.
 
@@ -229,9 +232,9 @@ A missing item, store or date never blocks filing. A missing drawer does: File i
 
 | Step | Time | Motion |
 | --- | --- | --- |
-| Stamp lands | 0 to 90ms | stamp scales 1.4 to 1 and fades in, `cubic-bezier(.3,.7,.4,1)`; paper dips 4px and to .988 |
-| Hold | 90 to 160ms | paper settles back |
-| Into the drawer | 160 to 460ms | `--ease-drop`: to 26px above the drawer front at up to 30% size with a 2° turn (72% of this step), then down 34px while clipped from the bottom |
+| Stamp lands | 0 to 90ms | stamp falls from 1.7, fading in, `cubic-bezier(.3,.7,.4,1)`; paper dips 6px and to .982 |
+| Hold | 90 to 160ms | stamp springs from .94 to 1; paper settles back |
+| Into the drawer | 160 to 460ms | `--ease-drop`: straightens and shrinks to at most 30% until its foot rests on the drawer's mouth (68% of this step), then slides in, cut off exactly at that line on every frame |
 | Drawer answers | 260ms after | front dips to 13px and back |
 
 The **stamp** is the shelf name in capitals over "filed {d MMM yyyy}", 4px double border in the shelf's stamp pigment, on 78% sheet color, turned -11°, on an empty part of the page. **The stamp is only animation. It is never drawn into, saved to or printed from the file, and no file bytes change because of it.** There is no stamp preview on the paper beforehand.
@@ -247,7 +250,7 @@ The filed sound starts with the stamp (section 19).
 ## 10. Empty desks
 
 **Clear desk** (after filing the last one): up to five of the papers filed this session fanned at small size, tilted, each with its shelf chip; "Your desk is clear."; "{n} papers are exactly where you'd look for them." (1: "1 paper is exactly where you'd look for it."). The Coming Up card sits top right if due. Undo brings the paper back.
-**First empty desk** (nothing filed this session): "Your desk is ready." / "Drop a receipt, bill or ID anywhere in this window." / "Snap with phone P".
+**First empty desk** (nothing filed this session): "Your desk is ready." / "Drop a receipt, bill or ID anywhere in this window." / "Ligpit reads it and says what it thinks it is. You check, then press Enter to file it." / "Choose files", under three blank papers, one stamped. "Snap with phone P" joins it when that exists.
 
 ## 11. Open drawer
 

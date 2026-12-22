@@ -15,12 +15,16 @@ export const MESSAGES = {
   unsupported: 'Ligpit can’t read this type of file. Call it {name}, dated {date}.',
   waiting: 'Ligpit can’t read this one yet. Call it {name}, dated {date}.',
   reading: 'Still reading this one. The papers that are ready can be filed now.',
+  'reading.only': 'Still reading this one. You can wait, or fill it in by hand.',
   'date.doubt': 'Or is it {altDate}?',
   shelf: 'Put it in {shelf}.',
   'remind.warranty': 'Cover ends on {remind}.',
   'remind.bill': 'Pay by {remind}.',
   'remind.id': 'It runs out on {remind}.',
   'remind.other': 'Date to remember: {remind}.',
+  // A paper already in a drawer.
+  filed: '{name} is in {shelf}, dated {date}.',
+  'filed.remind': 'Remind me on {remind}.',
 } as const;
 
 export type MessageKey = keyof typeof MESSAGES;
@@ -57,8 +61,8 @@ export const NOTES = {
     'The first reading after installing can take more than a minute while your Mac gets ready. You can file by hand now.',
   moveFailed:
     'This file couldn’t be moved. It’s still in Inbox. Check that the folder is available, then try again.',
-  indexUnreadable: 'Ligpit couldn’t read its index. Your files are safe in your folder.',
-  indexError: 'Ligpit couldn’t update its index. Your files are safe in your folder.',
+  indexUnreadable: 'Ligpit couldn’t read its list of your papers. Your files are safe in your folder.',
+  indexError: 'Ligpit couldn’t update its list of your papers. Your files are safe in your folder.',
   fault: 'Something stopped Ligpit from finishing that. Check the file in your folder.',
   putBack: 'Put back on your desk.',
   undoRefused: 'Couldn’t undo. The file has since moved or changed, so it stays where it is.',

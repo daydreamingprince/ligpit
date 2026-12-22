@@ -81,6 +81,7 @@ function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id
         menuOpen={state.menuOpen}
         nudge={state.nudge}
         slowRead={state.slowRead && isMac()}
+        alone={papers.every((p) => stateOf(p.file, false) === 'reading')}
         onEdit={(patch) => store.edit(current.id, patch)}
         onRestore={(previous) => store.restore(current.id, previous)}
         onShelf={(shelf) => {
@@ -129,7 +130,7 @@ export default function App() {
     return () => {
       live = false;
     };
-  }, [searching, state.filed]);
+  }, [searching, state.filed, state.touched]);
 
   useEffect(() => {
     let live = true;
@@ -310,7 +311,7 @@ export default function App() {
             }}
           />
         )}
-        {desk && opened && <ShelfView shelf={opened} count={store.drawers().find((d) => d.shelf === opened)!.count} onLook={look} onBack={backToDesk} />}
+        {desk && opened && <ShelfView shelf={opened} store={store} count={store.drawers().find((d) => d.shelf === opened)!.count} onLook={look} onBack={backToDesk} />}
         {desk && !opened && <Desk store={store} onPreview={look} onChoose={() => void choose()} />}
       </main>
       {desk && (
@@ -330,6 +331,7 @@ export default function App() {
       {desk && searching && (
         <Search
           recent={recent}
+          revision={state.touched.n}
           last={lastQuery.current}
           onQuery={(query) => (lastQuery.current = query)}
           indexing={!!state.progress && state.progress.running + state.progress.queued > 0}
@@ -337,7 +339,7 @@ export default function App() {
           onClose={() => setSearching(false)}
         />
       )}
-      {desk && preview && <Preview key={preview.id} id={preview.id} withText={preview.withText} onClose={() => setPreview(null)} />}
+      {desk && preview && <Preview key={preview.id} onChanged={store.turned} id={preview.id} withText={preview.withText} onClose={() => setPreview(null)} />}
       <DropOverlay visible={dropping && desk} />
       <div className="sr" aria-live="polite">
         <span key={state.announcement.id}>{state.announcement.text}</span>

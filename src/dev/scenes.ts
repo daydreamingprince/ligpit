@@ -97,4 +97,10 @@ export const SCENES: Record<string, Scene> = {
   'whatsnew-empty': news('What’s new, nothing released', async () => []),
   'whatsnew-unreadable': news('What’s new, cannot be read', () => Promise.reject(new Error('made-up bad entry'))),
   drop: { title: 'Files held over the window', scenario: desk('warranty'), after: (core) => core.drag('enter', ['/made-up/a.pdf']) },
+  'drawer-edit': { title: 'Open drawer, editing the name', scenario: desk('warranty'), after: async () => (await import('../features/look/drawerScenes')).edit() },
+  'drawer-menu': { title: 'Open drawer, the drawer menu', scenario: desk('warranty'), after: async () => (await import('../features/look/drawerScenes')).menu() },
+  'drawer-refused': { title: 'Open drawer, a refused move', scenario: { ...desk('warranty'), failures: { move_file: 'fileInUse' } }, after: async () => (await import('../features/look/drawerScenes')).refused() },
+  'drawer-long': { title: 'Open drawer, a very long name', scenario: desk('long'), after: async () => (await import('../features/look/drawerScenes')).longName() },
+  turned: { title: 'A page just turned', scenario: desk('warranty'), after: async (core) => (await import('../features/look/drawerScenes')).turned(core) },
+  'reading-again': { title: 'Reading again', scenario: desk('warranty'), after: async (core) => (await import('../features/look/drawerScenes')).again(core) },
 };
