@@ -17,6 +17,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Six drawers: Receipts, Warranties, Bills, IDs, Medical and Important. Press Enter and the paper is stamped and filed.
 - Filed papers go into ordinary folders by drawer and year, with names you can read, like `Receipts/2026/2026-12-18_Fennel-and-Rye_receipt.png`. You can open them without Ligpit.
 - Undo puts a filed paper back on your desk under its old name. If the file has changed since, Ligpit leaves it alone and tells you.
+- Messy scans are read more carefully: swapped letters and numbers in dates, missing spaces and Filipino wording such as "isang taon" are understood.
 - When Ligpit isn't sure about a date or a word, it marks it so you can check. If you type a date it can't read, it waits for you to fix it before filing.
 
 **Finding**
@@ -25,6 +26,9 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Search shows the papers you filed last, before you type anything.
 - A large preview of any paper, with zoom, pages and the text Ligpit read.
 - Open a drawer to see its papers by year.
+- Fix a paper after filing it: change its name, date or drawer right in the sentence, with Undo.
+- Turn a sideways page left or right. Your file isn't changed; Ligpit remembers the turn and reads the page again.
+- Ask Ligpit to read a paper again, or show it in Finder or Explorer.
 
 **Your folder**
 
