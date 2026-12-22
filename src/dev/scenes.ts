@@ -79,5 +79,6 @@ export const SCENES: Record<string, Scene> = {
     scenario: { ...desk('warranty'), dropped: [refused('notes.txt'), refused('recording.mp3')] },
     after: (core) => core.drag('drop', ['/made-up/notes.txt', '/made-up/recording.mp3']),
   },
+  about: { title: 'About Ligpit', scenario: desk('warranty'), after: () => document.querySelector<HTMLButtonElement>('.about-name')?.click() },
   drop: { title: 'Files held over the window', scenario: desk('warranty'), after: (core) => core.drag('enter', ['/made-up/a.pdf']) },
 };

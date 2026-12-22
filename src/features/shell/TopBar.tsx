@@ -1,3 +1,4 @@
+import { AboutName } from '../about/AboutName';
 import { Icon } from './Icon';
 import { isMac, shortcut } from './platform';
 
@@ -14,7 +15,7 @@ interface Props {
 export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, mac = isMac() }: Props) {
   return (
     <header className="top">
-      <span className="word">Ligpit</span>
+      {bare ? <span className="word">Ligpit</span> : <AboutName />}
       {!bare && (
         <>
           <button type="button" className="tb" onClick={onSearch}>
