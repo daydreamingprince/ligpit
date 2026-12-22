@@ -1,19 +1,51 @@
-# Changelog
+# What's new in Ligpit
 
-All notable changes to this project will be documented in this file.
+Every change you would notice, newest first, in plain words. Each version you can download gets its own entry here, with its date.
 
-The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
+Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and the layout follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+**There is nothing to download yet.** This is what already works in the source code and will be in the first version, 0.1.0.
+
 ### Added
 
-- Window permissions and backend commands to look at a folder before choosing it, check the Vault folder freshly on status, and undo a filing made since the app opened.
-- An early app shell (Tauri 2, React, TypeScript and Vite) for macOS and Windows; it currently opens to a placeholder window. Automated checks build and test it on both; it has not been tried by hand on Windows.
-- Bundled IBM Plex Sans and IBM Plex Mono fonts, loaded locally with their SIL OFL-1.1 license text.
-- The full GPL-3.0-or-later license text in `LICENSE` and matching package metadata.
-- A shell with no Tauri system permissions and a production content policy that blocks remote sources.
-- Contribution, security and code of conduct policies.
-- The first real screens: choosing a folder, adding files by dropping or picking them, the waiting pile and grid, the filing sentence, six drawers and the filing stamp. Search, opening a drawer, undo and PDF tools are not there yet.
-- The approved v1 design: a written UI spec and a clickable preview in `docs/design/`. The app does not have all of it yet.
+**Filing**
+
+- Drop in photos, scans and PDFs, or pick them. Ligpit copies them, so your originals stay where they were.
+- Ligpit reads each paper on your own computer and writes one sentence about it: what it is, who it's from, its date and which drawer it should go in. Every underlined word can be changed.
+- Six drawers: Receipts, Warranties, Bills, IDs, Medical and Important. Press Enter and the paper is stamped and filed.
+- Filed papers go into ordinary folders by drawer and year, with names you can read, like `Receipts/2026/2026-12-18_Fennel-and-Rye_receipt.png`. You can open them without Ligpit.
+- Undo puts a filed paper back on your desk under its old name. If the file has changed since, Ligpit leaves it alone and tells you.
+- When Ligpit isn't sure about a date or a word, it marks it so you can check. If you type a date it can't read, it waits for you to fix it before filing.
+
+**Finding**
+
+- Search by file name or by the words inside a paper, with Cmd+K on a Mac or Ctrl+K on Windows.
+- A large preview of any paper, with zoom, pages and the text Ligpit read.
+- Open a drawer to see its papers by year.
+
+**Your folder**
+
+- Choose where your papers live. Ligpit tells you first if the folder already has files, syncs to a cloud service or can't be written to.
+- If the folder goes missing, for example when a drive is unplugged, Ligpit says so and carries on when it's back.
+
+**The app itself**
+
+- Works without the internet and without an account.
+- Light and dark, and the main steps work from the keyboard. Sounds can be turned off with M.
+- A logo: a receipt folded into an L, on a honey wood drawer.
+- An About screen with the version, the license and a few words from the maker.
+
+### Known problems
+
+- On a Mac, reading a paper can sometimes stop partway, and the papers after it wait. You can still file them by hand. A fix is being worked on.
+- Ligpit has not been tried by hand on Windows yet. Automated checks build and test it there.
+
+### For developers
+
+- Built with Tauri 2, Rust, React and TypeScript. The window has five narrow permissions and cannot open files by itself or load anything from the internet.
+- Licensed under GPL-3.0-or-later. Bundled fonts and libraries are listed with their licenses in `docs/licenses/`.
+- Every change is built and tested on macOS and Windows before it is added.
+
+[Unreleased]: https://github.com/daydreamingprince/ligpit/commits/main

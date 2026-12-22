@@ -23,6 +23,8 @@ A few promises are not up for negotiation:
 
 Branches use a short lowercase prefix and a hyphenated name: `feat/`, `fix/`, `docs/`, `design/` or `ci/` (for example `feat/m1-app-shell`). Work happens on a branch; the maintainer merges to `main`.
 
+If a change is something a person using Ligpit would notice, add a line to `CHANGELOG.md` under Unreleased. Say what they can do now, not how it was built.
+
 Keep commits readable for the people who read the history later:
 
 - one logical change per commit;
