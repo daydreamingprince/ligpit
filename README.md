@@ -13,9 +13,9 @@
 
 [See the design](#see-the-design) · [What's planned](#planned) · [What's new](CHANGELOG.md) · [How to help](#how-to-help) · [Support](#support-ligpit)
 
-<img src="docs/design/desk-preview.gif" alt="Animated design preview of Ligpit. Four papers wait on a desk. One at a time, each is stamped with a drawer name (Warranties, Receipts, Bills, IDs) and drops into that drawer, until the screen reads &quot;Your desk is clear.&quot;" width="820">
+<img src="docs/images/desk.gif" alt="Ligpit in use. A warranty card is read and described in one sentence. One word is changed from hedge trimmer to hedge cutter, Enter is pressed, the paper is stamped and drops into a wooden drawer. A receipt and a water bill follow quickly, and the screen reads &quot;Your desk is clear.&quot;" width="820">
 
-*A design preview with made-up papers, not the finished app.*
+*Ligpit as it is in the source today, with made-up papers.*
 
 </div>
 
@@ -26,6 +26,25 @@ Ligpit will be a free, offline desktop app for macOS and Windows that files your
 ## The name
 
 Ligpit (say "leeg-PEET") is a Tagalog word for clearing things away and putting them back where they belong. It is what you do with the table after a meal, and what this app is meant to do with your papers.
+
+## See it
+
+The app as it is in the source today. Every paper, shop and number in these pictures is made up.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/see-desk-dark.webp">
+  <img src="docs/images/see-desk-light.webp" alt="The desk. Four papers wait on the left, a warranty card lies in the middle, and beside it one sentence says what it is, who it is from, when it was bought and which drawer it goes in. Six wooden drawers run along the bottom." width="820">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/see-drawer-dark.webp">
+  <img src="docs/images/see-drawer-light.webp" alt="The open Warranties drawer. A list of filed papers is on the left, the chosen warranty card is in the middle, and a menu of the six drawers is open over its sentence to move it." width="820">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/see-search-dark.webp">
+  <img src="docs/images/see-search-light.webp" alt="Search, with the word receipt typed. Three filed receipts are listed, each with its drawer, year and date." width="820">
+</picture>
 
 ## Where it stands
 

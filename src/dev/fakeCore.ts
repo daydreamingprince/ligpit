@@ -4,6 +4,7 @@ import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import {
   SHELVES, type FileEdits, type FileView, type ImportedFile, type OcrProgress, type Shelf, type ShelfSummary, type VaultInspect, type VaultStatus,
 } from '../lib/ipc';
+import { buildPaper } from '../features/desk/paperModel';
 import { fake, type FakePaper } from './papers';
 
 export interface Scenario {
@@ -297,7 +298,12 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const summary = shelves.find((s) => s.shelf === edits.shelf)!;
       const date = edits.date ?? paper.suggestion.date;
       const year = Number(date.slice(0, 4));
-      const filename = uniqueName(edits.shelf, year, edits.filename ?? paper.suggestion.filename, id);
+      // Like the real core, changed words make a new name: the one shown under "Saved as".
+      const reworded = edits.date !== undefined || edits.store !== undefined || edits.item !== undefined;
+      const { date: typedDate, store: typedStore, item: typedItem } = edits;
+      const named = edits.filename
+        ?? (reworded ? buildPaper(paper.view, paper.suggestion, { date: typedDate, store: typedStore, item: typedItem }, true).filename : paper.suggestion.filename);
+      const filename = uniqueName(edits.shelf, year, named, id);
       const store = edits.store ?? paper.suggestion.store;
       const item = edits.item ?? paper.suggestion.item;
       const current: FileView = {

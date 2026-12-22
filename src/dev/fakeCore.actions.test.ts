@@ -1,9 +1,11 @@
 // Tests for the pretend core's paper actions used by the drawer and preview buttons.
 import { afterEach, describe, expect, it } from 'vitest';
 import { clearMocks } from '@tauri-apps/api/mocks';
+import { titleFromFilename } from '../features/desk/format';
 import { installFakeCore } from './fakeCore';
+import { fake } from './papers';
 import {
-  getFile, listShelf, moveFile, onOcrProgress, readAgain, renameFile, rotateFile, undoFiling,
+  fileFile, getFile, listShelf, moveFile, onOcrProgress, readAgain, renameFile, rotateFile, shelfSummary, undoFiling,
 } from '../lib/ipc';
 
 afterEach(() => clearMocks());
@@ -60,5 +62,17 @@ describe('fake core paper actions', () => {
     const moved = await moveFile(paper!.id, 'Bills', '2025-02-03');
     expect(moved.file.filename).toBe(`2024-01-01_typed.${paper!.ext}`);
     expect(moved.file.date).toBe('2025-02-03');
+  });
+});
+
+describe('fake core filing', () => {
+  it('names the file from the changed words, as the sentence shows it under "Saved as"', async () => {
+    const paper = fake(1, 'warranty');
+    installFakeCore({ inbox: [paper] });
+    const { file } = await fileFile(1, { shelf: 'Warranties', item: 'hedge cutter' });
+    expect(file.filename).toBe('2026-03-04_Harbourside_hedge-cutter-warranty.pdf');
+    expect(titleFromFilename(file.filename)).toBe('Hedge cutter warranty, Harbourside');
+    const drawer = (await shelfSummary()).find((s) => s.shelf === 'Warranties')!;
+    expect(drawer.lastFiledTitle).toBe(file.filename);
   });
 });
