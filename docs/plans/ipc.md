@@ -42,9 +42,16 @@ Command error codes:
 | `invalidShelf` | The drawer is not one of the six. |
 | `invalidDate` | A date was not a real `YYYY-MM-DD` date. |
 | `metadataFailed` | The file's metadata could not be saved. |
-| `moveFailed` | The file could not be moved and is still in Inbox. |
+| `moveFailed` | A move failed and nothing was lost. For `file_file` the file is still in Inbox; for a filed paper the message names a read-only folder or says nothing was changed. |
+| `notFiled` | `move_file` or `rename_file` was called on a paper still in Inbox. |
+| `invalidName` | `rename_file` was called with an empty name. |
+| `fileChanged` | The file's bytes no longer match what Ligpit filed, so nothing was moved. |
+| `fileInUse` | Windows refused the move because another program has the file open. |
+| `notDownloaded` | The file is a synced-folder placeholder that is not downloaded. |
+| `unsupported` | Ligpit does not read this type of file. |
+| `showFailed` | The system could not show the file in Finder or Explorer. |
 | `indexFailed` | The index could not be read, rebuilt or updated. |
-| `undoUnavailable` | No active filing matches the id, or the filed file has since moved, been renamed or changed, so it stays where it is. |
+| `undoUnavailable` | No active filing, move or rename matches the id, or the file has since moved, been renamed or changed, so it stays where it is. Also returned after the app restarts or the Vault switches, because undo history is kept only for the current Vault session. |
 | `invalidLink` | `open_link` was called with a name other than `support` or `source`. |
 | `openFailed` | The system could not open the default browser. |
 | `readFailed` | A file's text could not be read. |
@@ -157,6 +164,18 @@ absent `date`, `store`, `item` or `filename` uses the suggestion; an empty
 string clears an optional value or falls back to the suggested date/name.
 `filename` is always passed through the same safe naming rules as suggestions.
 The year folder comes from the chosen date.
+
+### `FileResult`
+
+```json
+{
+  "file": { "id": 12, "path": "Receipts/2026/2026-03-14_Acme-Hardware_claw-hammer-receipt.png", "shelf": "Receipts", "year": 2026 },
+  "from": "Inbox/photo.png"
+}
+```
+
+`file` is the updated `FileView`; `from` is the Vault-relative path before the
+command ran. Returned by `file_file`, `move_file` and `rename_file`.
 
 ## Commands
 
@@ -518,19 +537,235 @@ when it is truly empty; a year folder that existed before filing stays, and a
 drawer folder is never removed. `shelf_summary` count and last filed title
 agree afterwards.
 
-Undo works for any filing from the current Vault session in the order chosen,
-not only the last one, and the history is kept in memory until a Vault switch
-forgets it. This first undo is separate from the 7-day / 100-operation journal
-history planned for the later crash-safe filing task. Every refusal, including
-an unknown id or an already undone filing, returns `undoUnavailable` with
-`Couldn't undo. The file has since moved or changed, so it stays where it is.`
-and moves nothing; the same code applies when the filed file is gone, was moved
-or renamed, or its bytes no longer match the recorded SHA-256. The command is
-safe for a double call, for undo right after `file_file` returns, for undo while
-another paper is being filed, and for filing the same paper again after undo.
-If the move succeeds but the index update fails, it returns `indexFailed`; the
-file and metadata are already restored and the next start shows the file
-correctly.
+Undo works for any filing, move or rename from the current Vault session in
+the order chosen, not only the last one, and it is one step back per paper: a
+move followed by a rename undoes the rename first and then has no further step.
+The history is kept in memory only for the current Vault session. After the
+app quits and starts again, or after switching the Vault, the history is gone:
+`undo_filing` returns `undoUnavailable` with `Couldn't undo. The file has since
+moved or changed, so it stays where it is.` and the paper stays where it is.
+This first undo is separate from the 7-day / 100-operation journal history
+planned for the later crash-safe filing task. Every refusal, including an
+unknown id, an already undone operation or a paper with no operation, returns
+`undoUnavailable` with that same message and moves nothing; the same code
+applies when the file is gone, was moved or renamed outside Ligpit, or its
+bytes no longer match the recorded SHA-256. Undoing a move or rename puts the
+paper back in its previous drawer, year folder and name (with the usual safe
+numbering and `restoredName: "changed"` when that name is taken), and restores
+its previous date, store, item, reminder and notes. A turn made after the move
+stays as it is. If the old year folder was created by the move and is now
+empty, it is removed; drawer folders are never removed. The command is safe
+for a double call, for undo right after `file_file`, `move_file` or
+`rename_file` returns, for undo while another paper is being moved, and for
+filing the same paper again after undo. If the move back succeeds but the index
+update fails, it returns `indexFailed`; the file and metadata are already
+restored and the next start shows the file correctly.
+
+### `move_file(id, shelf, date?)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `id` | number | Index id of a filed paper. |
+| `shelf` | string | One of `Receipts`, `Warranties`, `Bills`, `IDs`, `Medical`, `Important`. |
+| `date` | string or null, optional | New local calendar date as `YYYY-MM-DD`; absent or null keeps the current date. |
+
+Result: `FileResult`.
+
+```json
+{
+  "file": {
+    "id": 12,
+    "path": "Bills/2025/2025-02-03_Acme-Hardware_claw-hammer-receipt.png",
+    "filename": "2025-02-03_Acme-Hardware_claw-hammer-receipt.png",
+    "sha256": "a1b2...",
+    "bytes": 2048,
+    "ext": "png",
+    "shelf": "Bills",
+    "year": 2025,
+    "date": "2025-02-03",
+    "store": "Acme Hardware",
+    "item": "Claw Hammer",
+    "dueDate": "2028-03-04",
+    "reminderNote": "Keep the receipt",
+    "state": "pending",
+    "snoozedUntil": null,
+    "ocrState": "done",
+    "ocrEngine": "vision",
+    "ocrDetail": null,
+    "rotatedDeg": 0
+  },
+  "from": "Receipts/2026/2026-03-14_Acme-Hardware_claw-hammer-receipt.png"
+}
+```
+
+Moves a filed paper to another drawer and/or another year folder. The date
+decides the year folder: changing the date moves the paper to the matching
+`<Shelf>/<Year>/` folder, even within the same drawer; a date in the same year
+updates the saved date and, when the date changed, any date at the front of the
+name. When the date changes and the name starts with the paper's previous date
+as `YYYY-MM-DD` followed by an underscore, that front part is replaced with the
+new date in the same step, for example
+`2026-03-14_Acme-Hardware_receipt.png` becomes
+`2025-02-03_Acme-Hardware_receipt.png` when the date changes to `2025-02-03`
+(even when the year stays the same). If the name starts with anything else,
+including a different date someone typed, the name is left as it is. The
+filename otherwise stays the same unless `rename_file` is used. One
+`undo_filing` puts back drawer, date and name together. Missing shelf or year
+folders are created non-destructively. Existing files are never overwritten: if the name is taken
+in the destination folder (including names differing only in capitals,
+trailing dots/spaces or Unicode normalization), the usual ` (2)`, ` (3)` suffix
+is used. Saved notes, reminder, date, store, item, turn, OCR state and read text
+follow the paper, and the index row keeps its id and search text. Calling
+`move_file` with the same drawer and date returns the same file unchanged. A
+file still in Inbox returns `notFiled` with `File this paper first, then move or
+rename it.`; an unknown drawer returns `invalidShelf` and a bad date returns
+`invalidDate`. Before moving, Ligpit checks the file is still inside the Vault
+and has the same bytes as when it was filed. A changed file returns `fileChanged`
+with `This file changed, so nothing was moved.`; a missing file returns
+`fileMissing`; a link or path outside the Vault returns `outsideVault`; a synced
+folder placeholder that is not downloaded returns `notDownloaded` with `This
+file isn't downloaded yet. Download it and try again.`; a file held open by
+another app on Windows returns `fileInUse` with `This file is open in another
+app. Close it and try again.`; a read-only folder returns `moveFailed` with
+`This file couldn't be moved. The folder can't be written to.`; any other move
+failure returns `moveFailed` with `This file couldn't be moved. Nothing was
+changed.` In every refusal the paper stays at its old path with its old notes,
+reminder, date, index row and bytes. `metadataFailed` and `indexFailed` mean
+the file moved but the saved record or index needs the next start's repair;
+starting again puts the index and saved path right. A move or rename is
+undoable for the current Vault session with `undo_filing(id)` and is one step
+back; after a restart undo is unavailable and the paper stays where it is.
+
+### `rename_file(id, name)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `id` | number | Index id of a filed paper. |
+| `name` | string | New display name; the extension is kept and the name passes the same safe naming rules as filing. |
+
+Result: `FileResult` (same shape as `move_file`), with `from` the previous path.
+
+```json
+{
+  "file": { "id": 12, "path": "Receipts/2026/Café facture.png", "filename": "Café facture.png", "rotatedDeg": 0 },
+  "from": "Receipts/2026/2026-03-14_Acme-Hardware_claw-hammer-receipt.png"
+}
+```
+
+Renames a filed paper in place without changing its drawer, year, notes,
+reminder, date, turn, OCR state or read text. The name is NFC-normalized,
+forbidden characters and bidi controls are removed, Windows device names and
+trailing dots/spaces are safely handled, the component is capped at 120
+characters with the original extension kept, and the same no-clobber suffix
+rules apply. Forbidden names return `invalidName` with `Enter a name for this
+file.`; empty names do the same. A name differing only in capitals from the
+paper's own name is a normal case-only rename; a name differing only in
+capitals from another paper gets a suffix instead of overwriting it. The same
+checks and errors as `move_file` apply: `notFiled`, `fileMissing`,
+`outsideVault`, `fileChanged`, `notDownloaded`, `fileInUse`, `moveFailed`,
+`metadataFailed`, `indexFailed`. A rename that only changes capitals of the
+paper's own name is one atomic rename step. If the name belongs to another
+file it gets the usual suffix, including on a case-sensitive disk; if the
+system refuses that single capital-only step, Ligpit returns `moveFailed` with
+`This file system can't change only the capitals of a name. Choose a different
+name.` and leaves the old name in place instead of using a hidden temporary
+name. It is undoable for the current Vault session with `undo_filing(id)`;
+after a restart that history is gone.
+
+### `rotate_file(id, clockwise)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `id` | number | Index id of a paper. |
+| `clockwise` | boolean | `true` turns a quarter turn clockwise; `false` turns a quarter turn left. |
+
+Result: `FileView`.
+
+```json
+{
+  "id": 12,
+  "path": "Receipts/2026/photo.png",
+  "rotatedDeg": 90,
+  "ocrState": "queued",
+  "ocrDetail": null
+}
+```
+
+Turns the view by a quarter turn in the saved record and index, wrapping
+`0`, `90`, `180`, `270`. The original file's bytes and path never change. The
+turn is saved as an optional `rotated_deg` field in
+`.ligpit/metadata/<sha256>.json` (same record version 1); records without the
+field load as upright `0`. The turn survives a restart and deleting the search
+index; startup and rebuild read it back from the saved record. Page images turn
+immediately and the page is read again the right way up. The old text stays in
+the saved OCR record and search until the new reading finishes. A turn while a
+reading is running discards a result made in the old direction and reads again,
+so old-direction text is never saved after the turn. Locked PDFs keep
+`needsPassword` and are not sent to reading. A rotated page is not an undo
+step; undo of a filing or move leaves the current turn as it is. Errors:
+`notFound`, `outsideVault`, `fileMissing`, `metadataFailed` with `This file's
+details couldn't be saved.`, `indexFailed` with `This file's index entry
+couldn't be updated.` (the saved turn is already on disk and the next start
+repairs the index).
+
+### `read_again(id)`
+
+Arguments: `id` (number, index id of a paper).
+
+Result: `FileView` of the paper, normally with `ocrState: "queued"` or
+`"running"` until the new reading finishes.
+
+```json
+{
+  "id": 12,
+  "path": "Receipts/2026/photo.png",
+  "ocrState": "queued",
+  "ocrDetail": null,
+  "rotatedDeg": 0
+}
+```
+
+Asks Ligpit to read a paper again when it failed, found no text, only read some
+pages, or read badly. It never replaces anything the person typed (store, item,
+date, reminder, notes or filename stay as they are), and the old text stays in
+the saved OCR record and search until new text is ready. Asking twice while the
+file is already queued or running queues the reading once and returns the
+current view. Saving new text updates every copy of the same bytes. A locked
+PDF is refused with `needsPassword` and `This PDF needs its password.` and stays
+`needsPassword`; `unsupported` returns `unsupported` with `Ligpit can't read
+this type of file.`; a synced-folder placeholder waits without replacing text
+and reports `ocrState: "waiting"` with the existing plain detail. Other errors:
+`notFound`, `outsideVault`, `fileMissing`, `indexFailed`. Reading again is not
+an undo step.
+
+### `show_in_folder(id)`
+
+Arguments: `id` (number, index id of a paper).
+
+Result: no value (`null`).
+
+Shows the paper's file selected in Finder (macOS) or Explorer (Windows). The
+window sends only the index id and can never pass a path. Ligpit resolves the
+index row inside the canonical Vault, refuses a missing file, a path outside
+the Vault, a symbolic link or junction, or a link leading elsewhere (and a
+directory with `notFile`), then starts the system program directly with
+separate arguments and no shell. On macOS it runs `/usr/bin/open -R <absolute
+file>`. On Windows it runs `explorer.exe` with one raw argument in the form
+Microsoft documents, `/select,"C:\path with spaces\file.pdf"`; after the
+inside-the-Vault check a verbatim canonical path is turned into the ordinary
+form for Explorer only (`\\?\C:\...` becomes `C:\...` and
+`\\?\UNC\server\share` becomes `\\server\share`). The started program is
+waited for on a background thread so finished processes are reaped without
+holding up the command. No window capability is added; the `default`
+capability keeps exactly the permissions it has today. Errors: `notFound`,
+`outsideVault`, `fileMissing`, `notFile`, and `showFailed` with `Couldn't show
+this file in its folder.` when the system program cannot be started.
 
 ### `search(query)`
 
@@ -796,8 +1031,8 @@ compares the Vault with the index by path, size and modified time: it hashes
 only new or changed files, keeps the row id of a renamed file with the same
 content, removes rows for files that are gone, and queues new files for reading.
 It also compares metadata and OCR records in `.ligpit` with the index and
-updates rows when store, date, due date, state, notes or text changed on another
-computer, without opening unchanged files. Files not downloaded from a cloud
+updates rows when store, date, due date, state, notes, turn (`rotated_deg`) or
+text changed on another computer, without opening unchanged files. Files not downloaded from a cloud
 folder are never opened. File types Ligpit does not take are listed and
 searchable by name with `ocrState: "unsupported"` and are never sent to reading.
 If the saved Vault folder is missing (for example an unplugged drive),

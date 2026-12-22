@@ -99,6 +99,10 @@ pub fn is_cloud_placeholder_attributes(
 /// Reads file attributes without opening the file or following redirects and
 /// reports whether it is a cloud placeholder whose bytes are not downloaded.
 pub fn is_cloud_placeholder(path: &Path) -> io::Result<bool> {
+    #[cfg(debug_assertions)]
+    if testing::is_marked_cloud_placeholder(path) {
+        return Ok(true);
+    }
     let meta = fs::symlink_metadata(path)?;
     #[cfg(windows)]
     let windows_attributes = {
@@ -212,6 +216,18 @@ pub enum FsError {
         #[source]
         source: io::Error,
     },
+    #[error("could not remove newly published copy {}: {}", path.display(), source)]
+    Discard {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("cannot rename only the capitals of {} on this file system: {}", path.display(), source)]
+    CaseRenameUnsupported {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("cannot sync directory {}: {}", path.display(), source)]
     SyncDirectory {
         path: PathBuf,
@@ -252,6 +268,8 @@ impl FsError {
             | FsError::Verify { path, .. }
             | FsError::Publish { path, .. }
             | FsError::PartialCleanup { path, .. }
+            | FsError::Discard { path, .. }
+            | FsError::CaseRenameUnsupported { path, .. }
             | FsError::SyncDirectory { path, .. }
             | FsError::PathTooLong { path }
             | FsError::DestinationLink { path }
@@ -286,6 +304,39 @@ impl FsError {
         }
     }
 
+    fn io_source(&self) -> Option<&io::Error> {
+        match self {
+            FsError::SourceRead { source, .. }
+            | FsError::SourceDelete { source, .. }
+            | FsError::DestinationWrite { source, .. }
+            | FsError::Flush { source, .. }
+            | FsError::Publish { source, .. }
+            | FsError::PartialCleanup { source, .. }
+            | FsError::Discard { source, .. }
+            | FsError::CaseRenameUnsupported { source, .. }
+            | FsError::SyncDirectory { source, .. }
+            | FsError::Hash { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+
+    /// True when the operating system refused the move because another
+    /// program holds the file open (Windows sharing or lock violation).
+    pub fn is_sharing_violation(&self) -> bool {
+        self.io_source()
+            .and_then(|error| error.raw_os_error())
+            .is_some_and(|code| is_windows_sharing_violation_code(Some(code)))
+    }
+
+    /// True when the operating system refused the move for lack of permission,
+    /// such as a read-only destination folder.
+    pub fn is_permission_denied(&self) -> bool {
+        self.io_source().is_some_and(|error| {
+            error.kind() == io::ErrorKind::PermissionDenied
+                || matches!(error.raw_os_error(), Some(13) | Some(5))
+        })
+    }
+
     /// The destination copy that exists despite the error, if any.
     pub fn published_path(&self) -> Option<&Path> {
         match self {
@@ -303,8 +354,9 @@ impl FsError {
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub mod testing {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::io;
+    use std::path::Path;
 
     pub use super::{FaultPoint, PublishStrategy};
 
@@ -313,6 +365,7 @@ pub mod testing {
     thread_local! {
         static FAULT: RefCell<Option<FaultHook>> = const { RefCell::new(None) };
         static STRATEGY: RefCell<PublishStrategy> = const { RefCell::new(PublishStrategy::Auto) };
+        static FAIL_CASE_ONLY_RENAME: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Installs a thread-local fault hook used by tests to exercise failure
@@ -331,6 +384,50 @@ pub mod testing {
     pub fn clear() {
         FAULT.with(|slot| *slot.borrow_mut() = None);
         STRATEGY.with(|slot| *slot.borrow_mut() = PublishStrategy::Auto);
+        FAIL_CASE_ONLY_RENAME.with(|flag| flag.set(false));
+    }
+
+    /// Makes the next single-step case-only rename fail on this thread so the
+    /// refusal path can be checked without a special file system.
+    pub fn fail_next_case_only_rename() {
+        FAIL_CASE_ONLY_RENAME.with(|flag| flag.set(true));
+    }
+
+    pub(crate) fn take_fail_case_only_rename() -> bool {
+        FAIL_CASE_ONLY_RENAME.with(|flag| {
+            let value = flag.get();
+            flag.set(false);
+            value
+        })
+    }
+
+    fn cloud_placeholders(
+    ) -> &'static std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>> {
+        static PLACEHOLDERS: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>,
+        > = std::sync::OnceLock::new();
+        PLACEHOLDERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+    }
+
+    pub fn mark_cloud_placeholder_for(path: &Path) {
+        cloud_placeholders()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(path.to_path_buf());
+    }
+
+    pub fn clear_cloud_placeholder_for(path: &Path) {
+        cloud_placeholders()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(path);
+    }
+
+    pub(crate) fn is_marked_cloud_placeholder(path: &Path) -> bool {
+        cloud_placeholders()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(path)
     }
 
     pub(crate) fn fault(point: FaultPoint) -> Result<(), io::Error> {
@@ -370,6 +467,13 @@ fn publish_strategy() -> PublishStrategy {
 #[inline(always)]
 fn publish_strategy() -> PublishStrategy {
     PublishStrategy::Auto
+}
+
+/// Windows reports an open file held by another program as a sharing
+/// violation (32) or lock violation (33). Kept pure so the classification is
+/// testable on every platform.
+pub fn is_windows_sharing_violation_code(code: Option<i32>) -> bool {
+    matches!(code, Some(32) | Some(33))
 }
 
 fn io_name_too_long(error: &io::Error) -> bool {
@@ -1371,6 +1475,13 @@ fn finish_publish(
 }
 
 fn existing_collision_keys(dest_dir: &Path) -> Result<HashSet<String>, FsError> {
+    existing_collision_keys_except(dest_dir, None)
+}
+
+fn existing_collision_keys_except(
+    dest_dir: &Path,
+    except_name: Option<&std::ffi::OsStr>,
+) -> Result<HashSet<String>, FsError> {
     let entries = fs::read_dir(dest_dir).map_err(|source| FsError::DestinationWrite {
         path: dest_dir.to_path_buf(),
         source,
@@ -1381,6 +1492,9 @@ fn existing_collision_keys(dest_dir: &Path) -> Result<HashSet<String>, FsError> 
             path: dest_dir.to_path_buf(),
             source,
         })?;
+        if except_name.is_some_and(|except| entry.file_name() == except) {
+            continue;
+        }
         used.insert(paths::collision_key(&entry.file_name().to_string_lossy()));
     }
     Ok(used)
@@ -1531,11 +1645,112 @@ fn hash_regular_file(path: &Path) -> Result<HashResult, FsError> {
     Ok(result)
 }
 
+#[cfg(windows)]
+fn windows_file_identity(path: &Path) -> Option<(u64, [u8; 16])> {
+    use std::os::raw::c_void;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_SHARE_READ_WRITE_DELETE: u32 = 0x1 | 0x2 | 0x4;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ID_INFO_CLASS: i32 = 18;
+
+    #[repr(C)]
+    struct FileIdInfo {
+        volume_serial_number: u64,
+        file_id: [u8; 16],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        #[allow(non_snake_case)]
+        fn GetFileInformationByHandleEx(
+            file: *mut c_void,
+            class: i32,
+            info: *mut c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    let handle = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ_WRITE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let mut info = FileIdInfo {
+        volume_serial_number: 0,
+        file_id: [0; 16],
+    };
+    let size = std::mem::size_of::<FileIdInfo>() as u32;
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle.as_raw_handle(),
+            FILE_ID_INFO_CLASS,
+            std::ptr::addr_of_mut!(info).cast::<c_void>(),
+            size,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    Some((info.volume_serial_number, info.file_id))
+}
+
+/// True when both paths refer to the same regular file, compared without
+/// following a final symbolic link or junction. Used only to recognise a
+/// rename that changes just the capitals of one file's own name.
+pub fn same_file_without_follow(left: &Path, right: &Path) -> bool {
+    let (Ok(left_meta), Ok(right_meta)) = (fs::symlink_metadata(left), fs::symlink_metadata(right))
+    else {
+        return false;
+    };
+    if left_meta.file_type().is_symlink()
+        || right_meta.file_type().is_symlink()
+        || !left_meta.is_file()
+        || !right_meta.is_file()
+    {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        left_meta.dev() == right_meta.dev() && left_meta.ino() == right_meta.ino()
+    }
+    #[cfg(windows)]
+    {
+        let left_id = windows_file_identity(left);
+        let right_id = windows_file_identity(right);
+        left_id.is_some() && left_id == right_id
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+fn plain_case_only_rename(src: &Path, candidate: &Path) -> Result<(), FsError> {
+    #[cfg(debug_assertions)]
+    if testing::take_fail_case_only_rename() {
+        return Err(FsError::CaseRenameUnsupported {
+            path: candidate.to_path_buf(),
+            source: io::Error::other("injected case-only rename failure"),
+        });
+    }
+    fs::rename(src, candidate).map_err(|source| FsError::CaseRenameUnsupported {
+        path: candidate.to_path_buf(),
+        source,
+    })
+}
+
 fn try_direct_move(
     src: &Path,
     dest_dir: &Path,
     base_name: &str,
     max_component: usize,
+    allow_self: bool,
 ) -> Result<Option<PublishedFile>, FsError> {
     let (mut source_file, source_meta) = open_source(src)?;
     let pre = hash_reader(&mut source_file).map_err(|source| FsError::SourceRead {
@@ -1566,7 +1781,19 @@ fn try_direct_move(
         });
     }
 
-    let mut used = existing_collision_keys(dest_dir)?;
+    let same_parent = allow_self && src.parent().is_some_and(|parent| parent == dest_dir);
+    let source_name = src.file_name().map(|name| name.to_os_string());
+    let source_key = source_name
+        .as_ref()
+        .map(|name| paths::collision_key(&name.to_string_lossy()));
+    let mut used = existing_collision_keys_except(
+        dest_dir,
+        if same_parent {
+            source_name.as_deref()
+        } else {
+            None
+        },
+    )?;
     let mut sequence = 1u64;
     while sequence <= MAX_PUBLISH_ATTEMPTS {
         let candidate = if sequence == 1 {
@@ -1589,13 +1816,27 @@ fn try_direct_move(
             continue;
         }
         let candidate_path = dest_dir.join(&candidate);
+        if same_parent && candidate_path == src {
+            return Ok(Some(PublishedFile {
+                path: src.to_path_buf(),
+                sha256: pre.sha256,
+                bytes: pre.bytes,
+            }));
+        }
         if let Err(source) = check_fault(FaultPoint::BeforePublish) {
             return Err(FsError::Publish {
                 path: candidate_path,
                 source,
             });
         }
-        match preferred_rename(src, &candidate_path) {
+        let case_only = same_parent && Some(&key) == source_key.as_ref();
+        let rename_result = if case_only && same_file_without_follow(src, &candidate_path) {
+            plain_case_only_rename(src, &candidate_path)?;
+            Ok(())
+        } else {
+            preferred_rename(src, &candidate_path)
+        };
+        match rename_result {
             Ok(()) => {
                 let actual = match hash_regular_file(&candidate_path) {
                     Ok(hash) => hash,
@@ -1726,7 +1967,9 @@ fn copy_or_move_attempt(
 ) -> Result<PublishedFile, FsError> {
     let (max_component, base_name) = component_limits(dest_dir, base)?;
     if delete_source && matches!(publish_strategy(), PublishStrategy::Auto) {
-        if let Some(published) = try_direct_move(src, dest_dir, &base_name, max_component)? {
+        if let Some(published) =
+            try_direct_move(src, dest_dir, &base_name, max_component, delete_source)?
+        {
             return Ok(published);
         }
     }
@@ -1952,4 +2195,42 @@ pub fn move_into_dir(
     preferred_name: &str,
 ) -> Result<PublishedFile, FsError> {
     copy_or_move(src, dest_dir, preferred_name, true)
+}
+
+/// Removes a copy that a failed move just published at a brand new destination
+/// name, after checking it is a regular file with the expected bytes. Used to
+/// roll back a failed move so the paper stays only at its old place.
+pub fn discard_published_file(path: &Path, expected_sha: &str) -> Result<bool, FsError> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => {
+            return Err(FsError::Hash {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(FsError::SourceNotRegular {
+            path: path.to_path_buf(),
+        });
+    }
+    let actual = sha256_file(path)?;
+    if actual != expected_sha {
+        return Ok(false);
+    }
+    match fs::remove_file(path) {
+        Ok(()) => {
+            if let Some(parent) = path.parent() {
+                let _ = sync_dir(parent);
+            }
+            Ok(true)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(FsError::Discard {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
 }

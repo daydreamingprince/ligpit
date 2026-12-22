@@ -53,6 +53,7 @@ fn metadata_for(hash: &str, rel_path: &str) -> Metadata {
         state: "none".to_string(),
         snoozed_until: None,
         filed_at_us: None,
+        rotated_deg: None,
     }
 }
 

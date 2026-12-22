@@ -54,9 +54,22 @@ pub struct Metadata {
         deserialize_with = "deserialize_filed_at"
     )]
     pub filed_at_us: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotated_deg: Option<i32>,
 }
 
 const MAX_FUTURE_SKEW_US: i64 = 24 * 60 * 60 * 1_000_000;
+
+static ROTATION_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Short lock that orders a saved turn against a reading finishing at the
+/// same time. It is only held for the metadata write or OCR record commit,
+/// never for the slow text recognition itself.
+pub fn lock_rotation_gate() -> std::sync::MutexGuard<'static, ()> {
+    ROTATION_GATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn now_us() -> i64 {
     SystemTime::now()
@@ -101,7 +114,18 @@ impl Metadata {
             state: default_state(),
             snoozed_until: None,
             filed_at_us: None,
+            rotated_deg: None,
         }
+    }
+
+    /// The saved turn in degrees clockwise; old records without the field are
+    /// upright.
+    pub fn rotation_deg(&self) -> i32 {
+        self.rotated_deg.unwrap_or(0).rem_euclid(360)
+    }
+
+    pub fn set_rotation_deg(&mut self, degrees: i32) {
+        self.rotated_deg = Some(degrees.rem_euclid(360));
     }
 
     /// Whether this record holds anything the person entered or changed.
@@ -113,6 +137,7 @@ impl Metadata {
             || self.reminder_note.is_some()
             || self.snoozed_until.is_some()
             || self.state != "none"
+            || self.rotated_deg.is_some()
     }
 }
 
@@ -316,6 +341,14 @@ fn validate_metadata_fields(metadata: &Metadata) -> Result<(), MetadataError> {
         return Err(MetadataError::InvalidState {
             state: metadata.state.clone(),
         });
+    }
+    if let Some(degrees) = metadata.rotated_deg {
+        if !matches!(degrees, 0 | 90 | 180 | 270) {
+            return Err(MetadataError::InvalidField {
+                field: "rotated_deg",
+                reason: "expected 0, 90, 180 or 270".to_string(),
+            });
+        }
     }
     Ok(())
 }
@@ -735,8 +768,25 @@ pub fn write_ocr_record(
     sha256: &str,
     record: &OcrRecord,
 ) -> Result<(), MetadataError> {
+    write_ocr_record_with_rotation(vault, sha256, record, None)
+}
+
+pub fn write_ocr_record_with_rotation(
+    vault: &Path,
+    sha256: &str,
+    record: &OcrRecord,
+    rotation: Option<i32>,
+) -> Result<(), MetadataError> {
     if !is_valid_sha256(sha256) {
         return Err(MetadataError::InvalidHash);
+    }
+    if let Some(degrees) = rotation {
+        if !matches!(degrees, 0 | 90 | 180 | 270) {
+            return Err(MetadataError::InvalidField {
+                field: "rotation",
+                reason: "expected 0, 90, 180 or 270".to_string(),
+            });
+        }
     }
     if !OCR_STATES.contains(&record.state.as_str()) {
         return Err(MetadataError::InvalidState {
@@ -764,6 +814,11 @@ pub fn write_ocr_record(
     out.push_str("state: ");
     out.push_str(&record.state);
     out.push('\n');
+    if let Some(degrees) = rotation {
+        out.push_str("rotation: ");
+        out.push_str(&degrees.to_string());
+        out.push('\n');
+    }
     out.push('\n');
     out.push_str(&record.text);
     if out.len() as u64 > MAX_OCR_BYTES {
@@ -830,6 +885,13 @@ fn split_header_line(raw: &str) -> Option<(&str, &str)> {
 }
 
 pub fn read_ocr_record(vault: &Path, sha256: &str) -> Result<Option<OcrRecord>, MetadataError> {
+    Ok(read_ocr_record_with_rotation(vault, sha256)?.map(|(record, _)| record))
+}
+
+pub fn read_ocr_record_with_rotation(
+    vault: &Path,
+    sha256: &str,
+) -> Result<Option<(OcrRecord, Option<i32>)>, MetadataError> {
     if !is_valid_sha256(sha256) {
         return Err(MetadataError::InvalidHash);
     }
@@ -848,6 +910,7 @@ pub fn read_ocr_record(vault: &Path, sha256: &str) -> Result<Option<OcrRecord>, 
     let mut rest = raw.as_str();
     let mut engine: Option<String> = None;
     let mut state: Option<String> = None;
+    let mut rotation: Option<i32> = None;
     let mut saw_header = false;
     if let Some((line, after)) = split_header_line(rest) {
         if let Some(value) = line.strip_prefix("engine:") {
@@ -864,6 +927,19 @@ pub fn read_ocr_record(vault: &Path, sha256: &str) -> Result<Option<OcrRecord>, 
                     }
                     state = Some(trimmed.to_string());
                     rest = after2;
+                    if let Some((line3, after3)) = split_header_line(rest) {
+                        if let Some(value) = line3.strip_prefix("rotation:") {
+                            let parsed = value.trim().parse::<i32>().ok();
+                            if !matches!(parsed, Some(0 | 90 | 180 | 270)) {
+                                return Err(MetadataError::InvalidField {
+                                    field: "rotation",
+                                    reason: "expected 0, 90, 180 or 270".to_string(),
+                                });
+                            }
+                            rotation = parsed;
+                            rest = after3;
+                        }
+                    }
                 }
             }
         }
@@ -880,11 +956,14 @@ pub fn read_ocr_record(vault: &Path, sha256: &str) -> Result<Option<OcrRecord>, 
         None if rest.trim().is_empty() => "no_text".to_string(),
         None => "done".to_string(),
     };
-    Ok(Some(OcrRecord {
-        engine,
-        state,
-        text: rest.to_string(),
-    }))
+    Ok(Some((
+        OcrRecord {
+            engine,
+            state,
+            text: rest.to_string(),
+        },
+        rotation,
+    )))
 }
 
 pub fn read_ocr_text(vault: &Path, sha256: &str) -> Result<Option<String>, MetadataError> {

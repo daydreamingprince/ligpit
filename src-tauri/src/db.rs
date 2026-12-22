@@ -799,6 +799,29 @@ impl Db {
         Ok(true)
     }
 
+    /// Saves the turn for every row with this content hash, because identical
+    /// bytes share one saved record and one turn.
+    pub fn set_rotation_for_sha(&self, sha256: &str, degrees: i32) -> Result<usize, DbError> {
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE files SET rotated_deg = ?2 WHERE sha256 = ?1",
+            params![sha256, degrees],
+        )?;
+        Ok(changed)
+    }
+
+    /// Marks every readable copy of this content as queued so an explicit
+    /// read again or a turn runs the text reader again.
+    pub fn requeue_for_reading(&self, sha256: &str) -> Result<usize, DbError> {
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE files SET ocr_state = 'queued', ocr_engine = NULL
+             WHERE sha256 = ?1 AND ocr_state NOT IN ('needs_password', 'unsupported')",
+            params![sha256],
+        )?;
+        Ok(changed)
+    }
+
     pub fn reset_failed_ocr(&self) -> Result<Vec<String>, DbError> {
         let conn = self.lock_conn()?;
         let tx = conn.unchecked_transaction()?;

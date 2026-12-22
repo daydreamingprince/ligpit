@@ -233,10 +233,18 @@ fn filed_at_clock_offset_us() -> i64 {
     0
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UndoKind {
+    Filing,
+    Move,
+    Rename,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct FilingUndoRecord {
     pub(crate) id: i64,
     pub(crate) sequence: u64,
+    pub(crate) kind: UndoKind,
     pub(crate) shelf: String,
     pub(crate) original_filename: String,
     pub(crate) filed_rel_path: String,
@@ -855,7 +863,11 @@ impl AppState {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let kind = inner.undo_records.get(&id).map(|record| record.kind);
         inner.undo_records.remove(&id);
+        if kind != Some(UndoKind::Filing) {
+            return;
+        }
         let was_last = inner
             .last_filed
             .get(shelf)

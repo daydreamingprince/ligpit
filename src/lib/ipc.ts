@@ -94,6 +94,11 @@ export interface VaultInspect {
   syncKind: SyncKind | null;
 }
 
+export interface FileResult {
+  file: FileView;
+  from: string;
+}
+
 export interface UndoResult {
   file: FileView;
   /** `changed` when the old name was taken and the file got a numbered one. */
@@ -165,7 +170,15 @@ export const importPaths = (paths: string[]) => invoke<ImportedFile[]>('import_p
 export const listInbox = () => invoke<FileView[]>('list_inbox');
 export const suggestFile = (id: number) => invoke<SuggestionView>('suggest_file', { id });
 export const fileFile = (id: number, edits: FileEdits) =>
-  invoke<{ file: FileView; from: string }>('file_file', { id, edits });
+  invoke<FileResult>('file_file', { id, edits });
+export const moveFile = (id: number, shelf: Shelf, date?: string | null) =>
+  invoke<FileResult>('move_file', { id, shelf, date: date ?? null });
+export const renameFile = (id: number, name: string) =>
+  invoke<FileResult>('rename_file', { id, name });
+export const rotateFile = (id: number, clockwise: boolean) =>
+  invoke<FileView>('rotate_file', { id, clockwise });
+export const readAgain = (id: number) => invoke<FileView>('read_again', { id });
+export const showInFolder = (id: number) => invoke<void>('show_in_folder', { id });
 export const undoFiling = (id: number) => invoke<UndoResult>('undo_filing', { id });
 export const search = (query: string) => invoke<SearchResult[]>('search', { query });
 export const recentFilings = (limit: number) => invoke<FileView[]>('recent_filings', { limit });

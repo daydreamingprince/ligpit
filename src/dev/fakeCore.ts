@@ -2,7 +2,7 @@
 import { emit } from '@tauri-apps/api/event';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import {
-  SHELVES, type FileEdits, type FileView, type ImportedFile, type OcrProgress, type ShelfSummary, type VaultInspect, type VaultStatus,
+  SHELVES, type FileEdits, type FileView, type ImportedFile, type OcrProgress, type Shelf, type ShelfSummary, type VaultInspect, type VaultStatus,
 } from '../lib/ipc';
 import { fake, type FakePaper } from './papers';
 
@@ -58,11 +58,98 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   let mute = scenario.mute ?? false;
   const failures: Partial<Record<string, string>> = { ...scenario.failures };
   const held: Partial<Record<string, Promise<void>>> = {};
-  /** What each filing would be undone to. */
-  const moved = new Map<number, { view: FileView; shelf: string; title: string | null }>();
+  interface MovedPaper {
+    /** The original Inbox view, used when undoing a filing. */
+    view: FileView;
+    shelf: Shelf;
+    title: string | null;
+    filename: string;
+    date: string;
+    year: number;
+    store: string | null;
+    item: string | null;
+    current: FileView;
+  }
+  /** What each filing, move or rename would be undone to (one step back). */
+  const moved = new Map<number, MovedPaper>();
+  const filedUndo = new Map<number, { entry: MovedPaper; shelves: ShelfSummary[] }>();
+  const exhaustedUndo = new Set<number>();
   // Made-up papers already in the drawers, so an opened drawer holds as many as it counts.
   const drawn = new Map<number, FakePaper>();
   const paperFor = (id: number) => papers.get(id) ?? drawn.get(id);
+  const cloneMoved = (entry: MovedPaper): MovedPaper => ({
+    ...entry, view: { ...entry.view }, current: { ...entry.current },
+  });
+  const snapshotFiled = (id: number) => ({
+    entry: cloneMoved(moved.get(id)!),
+    shelves: shelves.map((shelf) => ({ ...shelf })),
+  });
+  const viewOf = (id: number): FileView | undefined => moved.get(id)?.current ?? paperFor(id)?.view;
+  const setLiveView = (id: number, view: FileView) => {
+    const entry = moved.get(id);
+    if (entry) {
+      entry.current = view;
+      const paper = paperFor(id);
+      if (paper) {
+        paper.view = {
+          ...paper.view,
+          rotatedDeg: view.rotatedDeg,
+          ocrState: view.ocrState,
+          ocrDetail: view.ocrDetail,
+          ocrEngine: view.ocrEngine,
+        };
+        if (drawn.has(id)) drawn.set(id, paper);
+        else if (papers.has(id)) papers.set(id, paper);
+      }
+      return;
+    }
+    const paper = paperFor(id);
+    if (paper) {
+      paper.view = view;
+      if (drawn.has(id)) drawn.set(id, paper);
+      else if (papers.has(id)) {
+        papers.set(id, paper);
+        inbox = inbox.map((file) => (file.id === id ? view : file));
+      }
+    }
+  };
+  const splitExtension = (name: string): [string, string] => {
+    const at = name.lastIndexOf('.');
+    return at > 0 ? [name.slice(0, at), name.slice(at)] : [name, ''];
+  };
+  const sanitizeName = (raw: string, ext: string): string => {
+    let name = raw
+      .normalize('NFC')
+      .replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[. ]+$/g, '');
+    if (!name || name === '.' || name === '..') name = 'untitled';
+    const suffix = ext ? `.${ext}` : '';
+    if (suffix && !name.toLowerCase().endsWith(suffix.toLowerCase())) name = `${name}${suffix}`;
+    if (name.length > 120) {
+      const [stem, tail] = splitExtension(name);
+      name = `${stem.slice(0, Math.max(1, 120 - tail.length - 4)).trimEnd()}${tail}`;
+    }
+    return name;
+  };
+  const numberedName = (name: string, sequence: number): string => {
+    const [stem, ext] = splitExtension(name);
+    return `${stem} (${sequence})${ext}`;
+  };
+  const uniqueName = (shelf: Shelf, year: number, name: string, id: number): string => {
+    const used = new Set<string>();
+    for (const [otherId, entry] of moved) {
+      if (otherId !== id && entry.shelf === shelf && entry.year === year) used.add(entry.filename.toLowerCase());
+    }
+    for (const view of already(shelf)) {
+      if (view.year === year && view.id !== id) used.add(view.filename.toLowerCase());
+    }
+    let candidate = name;
+    let sequence = 2;
+    while (used.has(candidate.toLowerCase())) candidate = numberedName(name, sequence++);
+    return candidate;
+  };
   const INSIDE: Record<string, string> = {
     Receipts: 'receipt', Warranties: 'warranty', Bills: 'bill', IDs: 'idcard', Medical: 'medical', Important: 'letter',
   };
@@ -70,21 +157,79 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   const already = (shelf: string): FileView[] => {
     const at = (SHELVES as readonly string[]).indexOf(shelf);
     const filedNow = [...moved.values()].filter((m) => m.shelf === shelf).length;
-    return Array.from({ length: Math.max(0, shelves[at]!.count - filedNow) }, (_, i) => {
+    const needed = Math.max(0, shelves[at]!.count - filedNow);
+    const views: FileView[] = [];
+    for (let i = 0; views.length < needed; i += 1) {
       const id = 10_000 * (at + 1) + i;
+      if (moved.has(id)) continue;
       const date = new Date(Date.UTC(2026, 10, 28) - i * 23 * 86_400_000).toISOString().slice(0, 10);
       const made = drawn.get(id) ?? fake(id, INSIDE[shelf]!, { date, store: STORES[(i + at) % STORES.length] });
       drawn.set(id, made);
       const { filename } = made.suggestion;
       const year = Number(date.slice(0, 4));
-      return {
+      views.push({
         ...made.view, shelf: shelf as FileView['shelf'], date, year, filename, path: `${shelf}/${year}/${filename}`,
-      };
-    });
+      });
+    }
+    return views;
+  };
+  const findDrawn = (id: number): { view: FileView; shelf: Shelf } | undefined => {
+    for (const shelf of SHELVES) {
+      const view = already(shelf).find((candidate) => candidate.id === id);
+      if (view) return { view, shelf };
+    }
+    return undefined;
+  };
+  const resolveView = (id: number): FileView | undefined =>
+    moved.get(id)?.current ?? paperFor(id)?.view ?? findDrawn(id)?.view;
+  const ensureFiled = (id: number): MovedPaper | undefined => {
+    const existing = moved.get(id);
+    if (existing) return existing;
+    const found = findDrawn(id);
+    if (!found) return undefined;
+    const view = found.view;
+    const date = view.date ?? '';
+    const entry: MovedPaper = {
+      view: { ...view },
+      shelf: found.shelf,
+      title: null,
+      filename: view.filename,
+      date,
+      year: view.year ?? Number(date.slice(0, 4)),
+      store: view.store,
+      item: view.item,
+      current: { ...view },
+    };
+    moved.set(id, entry);
+    return entry;
   };
   const textOf = (id: number) => {
     const p = paperFor(id)!;
     return [p.suggestion.store, p.suggestion.item, 'Total 12.00', 'Keep this for your records.'].filter(Boolean).join('\n');
+  };
+  const scheduleReading = (id: number) => {
+    setTimeout(() => {
+      const view = resolveView(id);
+      if (!view || view.ocrState !== 'queued') return;
+      const running: FileView = { ...view, ocrState: 'running', ocrDetail: null };
+      setLiveView(id, running);
+      void core.progress({
+        files: [{ relPath: running.path, state: 'running', detail: null }],
+        total: 1, completed: 0, running: 1, queued: 0, waiting: 0, failed: 0,
+      }).catch(() => undefined);
+      setTimeout(() => {
+        const current = resolveView(id);
+        if (!current || current.ocrState !== 'running') return;
+        const done: FileView = {
+          ...current, ocrState: 'done', ocrDetail: null, ocrEngine: current.ocrEngine ?? 'fake',
+        };
+        setLiveView(id, done);
+        void core.progress({
+          files: [{ relPath: done.path, state: 'done', detail: null }],
+          total: 1, completed: 1, running: 0, queued: 0, waiting: 0, failed: 0,
+        }).catch(() => undefined);
+      }, 0);
+    }, 0);
   };
   const core: FakeCore = {
     calls: [],
@@ -146,17 +291,136 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const edits = a.edits as FileEdits;
       const paper = papers.get(id)!;
       if (!edits.shelf) return failure('shelfRequired');
+      if (!(SHELVES as readonly string[]).includes(edits.shelf)) return failure('invalidShelf');
       core.filed.push({ id, edits });
       inbox = inbox.filter((f) => f.id !== id);
       const summary = shelves.find((s) => s.shelf === edits.shelf)!;
-      const filename = edits.filename ?? paper.suggestion.filename;
-      moved.set(id, { view: paper.view, shelf: edits.shelf, title: summary.lastFiledTitle });
+      const date = edits.date ?? paper.suggestion.date;
+      const year = Number(date.slice(0, 4));
+      const filename = uniqueName(edits.shelf, year, edits.filename ?? paper.suggestion.filename, id);
+      const store = edits.store ?? paper.suggestion.store;
+      const item = edits.item ?? paper.suggestion.item;
+      const current: FileView = {
+        ...paper.view, shelf: edits.shelf, year, date, store, item, filename,
+        path: `${edits.shelf}/${year}/${filename}`,
+      };
+      moved.set(id, {
+        view: paper.view, shelf: edits.shelf, title: summary.lastFiledTitle,
+        filename, date, year, store, item, current,
+      });
+      filedUndo.delete(id);
+      exhaustedUndo.delete(id);
       summary.count += 1;
       summary.lastFiledTitle = filename;
-      return { file: { ...paper.view, shelf: edits.shelf, filename, path: `${edits.shelf}/${filename}` }, from: paper.view.path };
+      return { file: current, from: paper.view.path };
+    },
+    move_file: (a) => {
+      const id = a.id as number;
+      const entry = ensureFiled(id);
+      if (!entry) return failure('notFiled');
+      const shelf = a.shelf as Shelf;
+      if (!(SHELVES as readonly string[]).includes(shelf)) return failure('invalidShelf');
+      const dateArg = typeof a.date === 'string' && a.date.trim() ? a.date.trim() : null;
+      if (dateArg && !/^\d{4}-\d{2}-\d{2}$/.test(dateArg)) return failure('invalidDate');
+      const date = dateArg ?? entry.date;
+      const year = Number(date.slice(0, 4));
+      if (shelf === entry.shelf && year === entry.year && date === entry.date) {
+        return { file: entry.current, from: entry.current.path };
+      }
+      const snapshot = snapshotFiled(id);
+      const from = entry.current.path;
+      const oldShelf = entry.shelf;
+      const oldFilename = entry.filename;
+      const oldYear = entry.year;
+      const dateChanged = dateArg !== null && date !== entry.date;
+      let baseFilename = oldFilename;
+      if (dateChanged && oldFilename.startsWith(`${entry.date}_`)) {
+        baseFilename = `${date}_${oldFilename.slice(entry.date.length + 1)}`;
+      }
+      const filename = uniqueName(shelf, year, baseFilename, id);
+      if (oldShelf !== shelf) {
+        const oldSummary = shelves.find((s) => s.shelf === oldShelf)!;
+        oldSummary.count = Math.max(0, oldSummary.count - 1);
+        if (oldSummary.lastFiledTitle === oldFilename) oldSummary.lastFiledTitle = null;
+        const newSummary = shelves.find((s) => s.shelf === shelf)!;
+        newSummary.count += 1;
+        newSummary.lastFiledTitle = filename;
+      } else if (oldFilename !== filename && oldYear === year) {
+        const summary = shelves.find((s) => s.shelf === shelf)!;
+        if (summary.lastFiledTitle === oldFilename) summary.lastFiledTitle = filename;
+      }
+      entry.shelf = shelf;
+      entry.year = year;
+      entry.date = date;
+      entry.filename = filename;
+      entry.current = {
+        ...entry.current, shelf, year, date, filename, path: `${shelf}/${year}/${filename}`,
+      };
+      filedUndo.set(id, snapshot);
+      exhaustedUndo.delete(id);
+      return { file: entry.current, from };
+    },
+    rename_file: (a) => {
+      const id = a.id as number;
+      const entry = ensureFiled(id);
+      if (!entry) return failure('notFiled');
+      const raw = String(a.name ?? '').trim();
+      if (!raw) return failure('invalidName');
+      const filenameInput = sanitizeName(raw, entry.current.ext);
+      if (filenameInput === entry.filename) {
+        return { file: entry.current, from: entry.current.path };
+      }
+      const snapshot = snapshotFiled(id);
+      const from = entry.current.path;
+      const oldFilename = entry.filename;
+      const filename = uniqueName(entry.shelf, entry.year, filenameInput, id);
+      const summary = shelves.find((s) => s.shelf === entry.shelf)!;
+      if (summary.lastFiledTitle === oldFilename) summary.lastFiledTitle = filename;
+      entry.filename = filename;
+      entry.current = {
+        ...entry.current, filename, path: `${entry.shelf}/${entry.year}/${filename}`,
+      };
+      filedUndo.set(id, snapshot);
+      exhaustedUndo.delete(id);
+      return { file: entry.current, from };
+    },
+    rotate_file: (a) => {
+      const id = a.id as number;
+      const view = resolveView(id);
+      if (!view) return failure('notFound');
+      const step = a.clockwise ? 90 : 270;
+      const rotatedDeg = ((view.rotatedDeg || 0) + step) % 360;
+      setLiveView(id, { ...view, rotatedDeg });
+      return resolveView(id)!;
+    },
+    read_again: (a) => {
+      const id = a.id as number;
+      const view = resolveView(id);
+      if (!view) return failure('notFound');
+      if (view.ocrState === 'needsPassword') return failure('needsPassword');
+      if (view.ocrState === 'unsupported') return failure('unsupported');
+      if (view.ocrState === 'queued' || view.ocrState === 'running') return view;
+      setLiveView(id, { ...view, ocrState: 'queued', ocrDetail: null });
+      scheduleReading(id);
+      return resolveView(id)!;
+    },
+    show_in_folder: (a) => {
+      const id = a.id as number;
+      if (!resolveView(id)) return failure('notFound');
+      return null;
     },
     undo_filing: (a) => {
       const id = a.id as number;
+      const snapshot = filedUndo.get(id);
+      if (snapshot) {
+        filedUndo.delete(id);
+        shelves.forEach((summary, index) => Object.assign(summary, snapshot.shelves[index]!));
+        const restored = cloneMoved(snapshot.entry);
+        moved.set(id, restored);
+        exhaustedUndo.add(id);
+        return { file: restored.current, restoredName: 'original' };
+      }
+      if (exhaustedUndo.has(id)) return failure('undoUnavailable');
       const before = moved.get(id);
       if (!before) return failure('undoUnavailable');
       moved.delete(id);
@@ -175,13 +439,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       return [...moved.keys()]
         .reverse()
         .slice(0, limit)
-        .map((id) => {
-          const before = moved.get(id)!;
-          const paper = papers.get(id)!;
-          const { date, store, item, filename } = paper.suggestion;
-          const year = Number(date.slice(0, 4));
-          return { ...before.view, shelf: before.shelf as FileView['shelf'], year, date, store, item, filename, path: `${before.shelf}/${year}/${filename}` };
-        });
+        .map((id) => moved.get(id)!.current);
     },
     open_link: () => null,
     import_paths: (a) => {
@@ -196,43 +454,44 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       });
     },
     get_page_image: (a) => {
+      const view = resolveView(a.id as number);
+      if (!view) return failure('notFound');
       const paper = paperFor(a.id as number)!;
-      if (paper.view.ocrState === 'needsPassword') return failure('needsPassword');
-      return scenario.pageImage ? scenario.pageImage(paper, a.maxPx as number) : failure('unreadable');
+      if (view.ocrState === 'needsPassword') return failure('needsPassword');
+      return scenario.pageImage ? scenario.pageImage({ ...paper, view }, a.maxPx as number) : failure('unreadable');
     },
     get_page_count: () => scenario.pageCount ?? 1,
     search: (a) => {
       const q = (a.query as string).toLowerCase();
       return [...papers.values()].flatMap((p) => {
+        const view = viewOf(p.view.id) ?? p.view;
         const filed = moved.has(p.view.id) ? moved.get(p.view.id)!.shelf : null;
-        const name = p.suggestion.filename;
+        const name = view.filename;
         const body = textOf(p.view.id);
         const at = body.toLowerCase().indexOf(q);
         const nameMatch = name.toLowerCase().includes(q);
         if (!nameMatch && at < 0) return [];
         const snippet = at < 0 ? '' : `${body.slice(Math.max(0, at - 20), at)}<mark>${body.slice(at, at + q.length)}</mark>${body.slice(at + q.length, at + 60)}`.replace(/\n/g, ' ');
         return [{
-          id: p.view.id, path: p.view.path, filename: name, shelf: filed, year: filed ? Number(p.suggestion.date.slice(0, 4)) : null,
-          date: p.suggestion.date, snippet, matchedIn: nameMatch ? (at < 0 ? 'name' : 'nameAndText') : 'text', nameMatch,
+          id: p.view.id, path: view.path, filename: name, shelf: filed,
+          year: filed ? view.year ?? Number(view.date!.slice(0, 4)) : null,
+          date: view.date ?? p.suggestion.date, snippet,
+          matchedIn: nameMatch ? (at < 0 ? 'name' : 'nameAndText') : 'text', nameMatch,
         }];
       });
     },
     get_file: (a) => {
-      const p = paperFor(a.id as number);
-      if (!p) return failure('notFound');
-      const shelf = moved.get(p.view.id)?.shelf;
-      return shelf ? { ...p.view, shelf, filename: p.suggestion.filename, path: `${shelf}/${p.suggestion.date.slice(0, 4)}/${p.suggestion.filename}` } : p.view;
+      const view = resolveView(a.id as number);
+      if (!view) return failure('notFound');
+      return view;
     },
     list_shelf: (a) => {
-      const now = [...moved.entries()].filter(([, m]) => m.shelf === a.shelf).map(([id]) => {
-        const p = papers.get(id)!;
-        const { date, filename } = p.suggestion;
-        return { ...p.view, shelf: a.shelf, date, year: Number(date.slice(0, 4)), filename, path: `${a.shelf as string}/${date.slice(0, 4)}/${filename}` };
-      });
+      const now = [...moved.values()].filter((m) => m.shelf === a.shelf).map((m) => m.current);
       return [...now, ...already(a.shelf as string)].sort((x, y) => y.date!.localeCompare(x.date!));
     },
     get_preview_text: (a) => {
-      const view = paperFor(a.id as number)!.view;
+      const view = resolveView(a.id as number);
+      if (!view) return failure('notFound');
       return { id: view.id, state: view.ocrState, text: view.ocrState === 'done' ? textOf(view.id) : '', engine: 'fake', detail: null };
     },
     'plugin:path|resolve_directory': () => DOCUMENTS,

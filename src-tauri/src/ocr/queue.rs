@@ -85,10 +85,21 @@ struct Reading {
     engine: Option<String>,
     text: String,
     detail: Option<String>,
+    rotation: Option<i32>,
+    fresh: bool,
+}
+
+fn rotation_header(degrees: i32) -> Option<i32> {
+    let normalized = degrees.rem_euclid(360);
+    if normalized == 0 {
+        None
+    } else {
+        Some(normalized)
+    }
 }
 
 impl Reading {
-    fn from_done(output: ocr::OcrOutput, partial: bool) -> Self {
+    fn from_done(output: ocr::OcrOutput, partial: bool, rotation: Option<i32>) -> Self {
         let engine = if output.engine.trim().is_empty() {
             None
         } else {
@@ -101,6 +112,8 @@ impl Reading {
                 engine,
                 text: output.text,
                 detail: Some("some pages could not be read".to_string()),
+                rotation,
+                fresh: true,
             }
         } else {
             Self {
@@ -109,17 +122,21 @@ impl Reading {
                 engine,
                 text: output.text,
                 detail: None,
+                rotation,
+                fresh: true,
             }
         }
     }
 
-    fn no_text(detail: Option<String>) -> Self {
+    fn no_text(detail: Option<String>, rotation: Option<i32>) -> Self {
         Self {
             state: OcrFileState::NoText,
             state_name: "no_text",
             engine: None,
             text: String::new(),
             detail,
+            rotation,
+            fresh: true,
         }
     }
 
@@ -130,25 +147,29 @@ impl Reading {
             engine: None,
             text: String::new(),
             detail: Some("this PDF needs its password".to_string()),
+            rotation: None,
+            fresh: true,
         }
     }
 
-    fn from_error(error: OcrError) -> Self {
-        Self::failed(error.to_string())
+    fn from_error(error: OcrError, rotation: Option<i32>) -> Self {
+        Self::failed(error.to_string(), rotation)
     }
 
-    fn failed(detail: String) -> Self {
+    fn failed(detail: String, rotation: Option<i32>) -> Self {
         Self {
             state: OcrFileState::Failed,
             state_name: "failed",
             engine: None,
             text: String::new(),
             detail: Some(detail),
+            rotation,
+            fresh: true,
         }
     }
 }
 
-fn cached_reading(record: Option<metadata::OcrRecord>) -> Option<Reading> {
+fn cached_reading(record: Option<metadata::OcrRecord>, rotation: Option<i32>) -> Option<Reading> {
     let record = record?;
     match record.state.as_str() {
         "done" if ocr::alnum_count(&record.text) >= ocr::MIN_TEXT_ALNUM => Some(Reading {
@@ -157,6 +178,8 @@ fn cached_reading(record: Option<metadata::OcrRecord>) -> Option<Reading> {
             engine: record.engine,
             text: record.text,
             detail: None,
+            rotation,
+            fresh: false,
         }),
         "no_text" => Some(Reading {
             state: OcrFileState::NoText,
@@ -164,10 +187,44 @@ fn cached_reading(record: Option<metadata::OcrRecord>) -> Option<Reading> {
             engine: record.engine,
             text: String::new(),
             detail: None,
+            rotation,
+            fresh: false,
         }),
-        "needs_password" => Some(Reading::needs_password()),
+        "needs_password" => {
+            let mut reading = Reading::needs_password();
+            reading.fresh = false;
+            reading.rotation = rotation;
+            Some(reading)
+        }
         _ => None,
     }
+}
+
+fn saved_rotation(vault: &Path, sha256: &str) -> i32 {
+    metadata::read_metadata(vault, sha256)
+        .ok()
+        .flatten()
+        .map(|record| record.rotation_deg())
+        .unwrap_or(0)
+}
+
+/// A saved reading is only reused when it was made in the page's current
+/// direction.
+fn cached_reading_current(vault: &Path, sha256: &str) -> Option<Reading> {
+    let (record, stored_rotation) = metadata::read_ocr_record_with_rotation(vault, sha256)
+        .ok()
+        .flatten()?;
+    if stored_rotation.unwrap_or(0) != saved_rotation(vault, sha256) {
+        return None;
+    }
+    cached_reading(Some(record), stored_rotation)
+}
+
+fn cached_reading_any(vault: &Path, sha256: &str) -> Option<Reading> {
+    let (record, stored_rotation) = metadata::read_ocr_record_with_rotation(vault, sha256)
+        .ok()
+        .flatten()?;
+    cached_reading(Some(record), stored_rotation)
 }
 
 struct State {
@@ -180,6 +237,8 @@ struct State {
     completed: usize,
     subscribers: Vec<mpsc::Sender<OcrProgressEvent>>,
     sha_stripes: Vec<Arc<Mutex<()>>>,
+    force_paths: HashSet<PathBuf>,
+    rerun_after: HashSet<PathBuf>,
 }
 
 impl State {
@@ -196,6 +255,8 @@ impl State {
             sha_stripes: (0..SHA_LOCK_STRIPES)
                 .map(|_| Arc::new(Mutex::new(())))
                 .collect(),
+            force_paths: HashSet::new(),
+            rerun_after: HashSet::new(),
         }
     }
 }
@@ -440,18 +501,14 @@ fn queue_is_cloud_placeholder(path: &Path) -> bool {
     fsops::is_cloud_placeholder(path).unwrap_or(false)
 }
 
-fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) {
+fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) -> bool {
     if inner.is_cancelled() {
-        return;
+        return false;
     }
     // Never overwrite an existing good reading with a failure from another
     // copy of the same content.
     let reading = if reading.state_name == "failed" {
-        match cached_reading(
-            metadata::read_ocr_record(&inner.vault, sha256)
-                .ok()
-                .flatten(),
-        ) {
+        match cached_reading_any(&inner.vault, sha256) {
             Some(cached) => cached,
             None => reading.clone(),
         }
@@ -459,26 +516,48 @@ fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) {
         reading.clone()
     };
     if inner.is_cancelled() {
-        return;
+        return false;
     }
-    if metadata::write_ocr_state(
+    let rotation_guard = metadata::lock_rotation_gate();
+    let current_rotation = saved_rotation(&inner.vault, sha256);
+    if reading.fresh && reading.rotation.unwrap_or(0) != current_rotation {
+        drop(rotation_guard);
+        let _ = inner.with_db(|db| db.requeue_running_hash(sha256));
+        emit(
+            inner,
+            &job.path,
+            OcrFileState::Queued,
+            Some("page turned while reading"),
+        );
+        return true;
+    }
+    if metadata::write_ocr_record_with_rotation(
         &inner.vault,
         sha256,
-        reading.state_name,
-        reading.engine.as_deref(),
-        &reading.text,
+        &metadata::OcrRecord {
+            engine: reading.engine.clone(),
+            state: reading.state_name.to_string(),
+            text: reading.text.clone(),
+        },
+        reading.rotation,
     )
     .is_err()
     {
+        drop(rotation_guard);
         let _ = inner.with_db(|db| db.complete_ocr_hash(sha256, "failed", None, ""));
+        {
+            let mut state = lock_state(inner);
+            state.force_paths.remove(&job.path);
+        }
         emit(
             inner,
             &job.path,
             OcrFileState::Failed,
             Some("this file could not be saved"),
         );
-        return;
+        return false;
     }
+    drop(rotation_guard);
     let search_text = if matches!(reading.state_name, "done" | "partial") {
         reading.text.as_str()
     } else {
@@ -492,8 +571,12 @@ fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) {
             search_text,
         )
     }) else {
-        return;
+        return false;
     };
+    {
+        let mut state = lock_state(inner);
+        state.force_paths.remove(&job.path);
+    }
     match result {
         Ok(0) => {
             emit(
@@ -502,8 +585,12 @@ fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) {
                 OcrFileState::Queued,
                 Some("file changed while reading"),
             );
+            false
         }
-        Ok(_) => emit(inner, &job.path, reading.state, reading.detail.as_deref()),
+        Ok(_) => {
+            emit(inner, &job.path, reading.state, reading.detail.as_deref());
+            false
+        }
         Err(_) => {
             let _ = inner.with_db(|db| db.requeue_running_hash(sha256));
             emit(
@@ -512,19 +599,17 @@ fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) {
                 OcrFileState::Failed,
                 Some("this file could not be saved"),
             );
+            false
         }
     }
 }
 
 fn preserve_or_fail(inner: &Inner, job: &Job, sha256: &str, detail: String) {
-    if let Some(cached) = cached_reading(
-        metadata::read_ocr_record(&inner.vault, sha256)
-            .ok()
-            .flatten(),
-    ) {
-        finish_reading(inner, job, sha256, &cached);
+    if let Some(cached) = cached_reading_any(&inner.vault, sha256) {
+        let _ = finish_reading(inner, job, sha256, &cached);
     } else {
-        finish_reading(inner, job, sha256, &Reading::failed(detail));
+        let rotation = rotation_header(saved_rotation(&inner.vault, sha256));
+        let _ = finish_reading(inner, job, sha256, &Reading::failed(detail, rotation));
     }
 }
 
@@ -591,21 +676,265 @@ fn handle_job_panic(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<Strin
     }
 }
 
-fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) {
+fn rotate_image(image: image::DynamicImage, degrees: i32) -> image::DynamicImage {
+    match degrees.rem_euclid(360) {
+        90 => image.rotate90(),
+        180 => image.rotate180(),
+        270 => image.rotate270(),
+        _ => image,
+    }
+}
+
+fn engine_with_retry<E: OcrEngine + ?Sized>(
+    engine: &E,
+    image: &image::DynamicImage,
+    cancelled: &dyn Fn() -> bool,
+) -> ocr::Result<ocr::OcrOutput> {
+    match engine.ocr_image(image) {
+        Err(error) if error.is_temporary() => {
+            if cancelled() {
+                Err(OcrError::Cancelled)
+            } else {
+                engine.ocr_image(image)
+            }
+        }
+        result => result,
+    }
+}
+
+fn ocr_pdf_rotated<E: OcrEngine + ?Sized>(
+    bytes: &[u8],
+    engine: &E,
+    degrees: i32,
+    cancelled: &dyn Fn() -> bool,
+) -> ocr::Result<ocr::OcrBytesResult> {
+    let started = Instant::now();
+    match crate::pdf::open(bytes)? {
+        crate::pdf::PdfOpen::NeedsPassword => {
+            return Ok(ocr::OcrBytesResult {
+                outcome: ocr::OcrOutcome::NeedsPassword,
+                partial: false,
+            })
+        }
+        crate::pdf::PdfOpen::Invalid => return Err(crate::pdf::PdfError::Invalid.into()),
+        crate::pdf::PdfOpen::Ok(info) if info.pages == 0 => {
+            return Ok(ocr::OcrBytesResult {
+                outcome: ocr::OcrOutcome::NoText,
+                partial: false,
+            })
+        }
+        crate::pdf::PdfOpen::Ok(_) => {}
+    }
+    let pages = match crate::pdf::extract_pages(bytes) {
+        Ok(pages) => pages,
+        Err(crate::pdf::PdfError::NeedsPassword) => {
+            return Ok(ocr::OcrBytesResult {
+                outcome: ocr::OcrOutcome::NeedsPassword,
+                partial: false,
+            })
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut sections: Vec<String> = Vec::new();
+    let mut lines: Vec<ocr::OcrLine> = Vec::new();
+    let mut used_text_layer = false;
+    let mut engine_ids: Vec<String> = Vec::new();
+    let mut failed_pages = 0usize;
+    let mut saw_unavailable = false;
+    let mut last_page_error: Option<OcrError> = None;
+    for (index, page_text) in pages.iter().enumerate() {
+        if cancelled() {
+            return Err(OcrError::Cancelled);
+        }
+        let own_text_alnum = ocr::alnum_count(page_text);
+        let has_text = own_text_alnum >= ocr::MIN_TEXT_ALNUM;
+        let mut needs_ocr = !has_text;
+        if has_text && own_text_alnum < ocr::PDF_OCR_IMAGE_MAX_TEXT_ALNUM {
+            if let Ok(coverage) = crate::pdf::page_image_coverage(bytes, index) {
+                if coverage >= ocr::PDF_OCR_IMAGE_MIN_COVERAGE {
+                    needs_ocr = true;
+                }
+            }
+        }
+        let own_trimmed = page_text.trim();
+        let own_lines: Vec<ocr::OcrLine> = if has_text {
+            used_text_layer = true;
+            own_trimmed
+                .lines()
+                .map(str::trim_end)
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| ocr::OcrLine {
+                    text: line.to_string(),
+                    bbox: None,
+                    confidence: None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !needs_ocr {
+            if !own_trimmed.is_empty() {
+                sections.push(own_trimmed.to_string());
+                lines.extend(own_lines);
+            }
+            continue;
+        }
+        let image = match crate::pdf::render_page(bytes, index, ocr::PDF_RENDER_DPI) {
+            Ok(image) => rotate_image(image, degrees),
+            Err(crate::pdf::PdfError::NeedsPassword) => {
+                return Ok(ocr::OcrBytesResult {
+                    outcome: ocr::OcrOutcome::NeedsPassword,
+                    partial: false,
+                })
+            }
+            Err(error) => {
+                failed_pages += 1;
+                last_page_error = Some(error.into());
+                if has_text && !own_trimmed.is_empty() {
+                    sections.push(own_trimmed.to_string());
+                    lines.extend(own_lines);
+                }
+                continue;
+            }
+        };
+        if cancelled() {
+            return Err(OcrError::Cancelled);
+        }
+        match engine_with_retry(engine, &image, cancelled) {
+            Ok(output) => {
+                let engine_id = output.engine.trim();
+                if !engine_id.is_empty() && !engine_ids.iter().any(|id| id == engine_id) {
+                    engine_ids.push(engine_id.to_string());
+                }
+                let ocr_text = output.text.trim().to_string();
+                if !ocr_text.is_empty() {
+                    sections.push(ocr_text);
+                }
+                lines.extend(output.lines);
+            }
+            Err(OcrError::Cancelled) => return Err(OcrError::Cancelled),
+            Err(OcrError::Unavailable) => {
+                failed_pages += 1;
+                saw_unavailable = true;
+                if has_text && !own_trimmed.is_empty() {
+                    sections.push(own_trimmed.to_string());
+                    lines.extend(own_lines);
+                }
+            }
+            Err(error) => {
+                failed_pages += 1;
+                last_page_error = Some(error);
+                if has_text && !own_trimmed.is_empty() {
+                    sections.push(own_trimmed.to_string());
+                    lines.extend(own_lines);
+                }
+            }
+        }
+    }
+    let mut combined_engines: Vec<String> = Vec::new();
+    if used_text_layer {
+        combined_engines.push("pdf_text".to_string());
+    }
+    for id in engine_ids {
+        if !combined_engines.iter().any(|existing| existing == &id) {
+            combined_engines.push(id);
+        }
+    }
+    let engine_id = if combined_engines.is_empty() {
+        "none".to_string()
+    } else {
+        combined_engines.join("+")
+    };
+    let text = sections.join("\n");
+    let has_usable_text = ocr::alnum_count(&text) >= ocr::MIN_TEXT_ALNUM;
+    if failed_pages > 0 {
+        if has_usable_text {
+            return Ok(ocr::OcrBytesResult {
+                outcome: ocr::OcrOutcome::Done(ocr::OcrOutput {
+                    text,
+                    lines,
+                    engine: engine_id,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                }),
+                partial: true,
+            });
+        }
+        if saw_unavailable && last_page_error.is_none() {
+            return Err(OcrError::Unavailable);
+        }
+        return Err(last_page_error.unwrap_or(OcrError::Engine));
+    }
+    if !has_usable_text {
+        return Ok(ocr::OcrBytesResult {
+            outcome: ocr::OcrOutcome::NoText,
+            partial: false,
+        });
+    }
+    Ok(ocr::OcrBytesResult {
+        outcome: ocr::OcrOutcome::Done(ocr::OcrOutput {
+            text,
+            lines,
+            engine: engine_id,
+            duration_ms: started.elapsed().as_millis() as u64,
+        }),
+        partial: false,
+    })
+}
+
+fn ocr_bytes_rotated<E: OcrEngine + ?Sized>(
+    bytes: &[u8],
+    engine: &E,
+    degrees: i32,
+    cancelled: &dyn Fn() -> bool,
+) -> ocr::Result<ocr::OcrBytesResult> {
+    let normalized = degrees.rem_euclid(360);
+    if normalized == 0 {
+        return ocr::ocr_bytes_cancellable(bytes, engine, cancelled);
+    }
+    if bytes.len() as u64 > ocr::MAX_INPUT_BYTES {
+        return Err(OcrError::FileTooLarge);
+    }
+    let prefix = &bytes[..bytes.len().min(1024)];
+    if prefix.windows(5).any(|window| window == b"%PDF-") {
+        return ocr_pdf_rotated(bytes, engine, normalized, cancelled);
+    }
+    let image = crate::decode::decode_bytes(bytes)?;
+    if cancelled() {
+        return Err(OcrError::Cancelled);
+    }
+    let rotated = rotate_image(image, normalized);
+    let output = engine_with_retry(engine, &rotated, cancelled)?;
+    if ocr::alnum_count(&output.text) < ocr::MIN_TEXT_ALNUM {
+        return Ok(ocr::OcrBytesResult {
+            outcome: ocr::OcrOutcome::NoText,
+            partial: false,
+        });
+    }
+    Ok(ocr::OcrBytesResult {
+        outcome: ocr::OcrOutcome::Done(output),
+        partial: false,
+    })
+}
+
+fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) -> bool {
     if queue_is_cloud_placeholder(&job.path) {
+        {
+            let mut state = lock_state(inner);
+            state.force_paths.remove(&job.path);
+        }
         emit(
             inner,
             &job.path,
             OcrFileState::Waiting,
             Some("waiting for this file to download"),
         );
-        return;
+        return false;
     }
     let bytes = match read_file_capped(&job.path) {
         Ok(bytes) => bytes,
         Err(error) => {
             fail_job_without_hash(inner, job, error);
-            return;
+            return false;
         }
     };
     let sha256 = sha256_hex(&bytes);
@@ -613,8 +942,10 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sha256.clone());
     if inner.is_cancelled() {
-        return;
+        return false;
     }
+    let rotation = saved_rotation(&inner.vault, &sha256);
+    let header = rotation_header(rotation);
     match inner.with_db(|db| db.mark_ocr_running_hash(&sha256)) {
         Some(Ok(_)) => {}
         Some(Err(_)) => {
@@ -624,12 +955,12 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
                 OcrFileState::Failed,
                 Some("index is not available"),
             );
-            return;
+            return false;
         }
-        None => return,
+        None => return false,
     }
     if inner.is_cancelled() {
-        return;
+        return false;
     }
     emit(inner, &job.path, OcrFileState::Running, None);
 
@@ -638,45 +969,62 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if inner.is_cancelled() {
-        return;
+        return false;
     }
 
-    let existing = metadata::read_ocr_record(&inner.vault, &sha256)
-        .ok()
-        .flatten();
-    let reading = if let Some(cached) = cached_reading(existing) {
+    let force = {
+        let state = lock_state(inner);
+        state.force_paths.contains(&job.path)
+    };
+    let cached = if force {
+        None
+    } else {
+        cached_reading_current(&inner.vault, &sha256)
+    };
+    let reading = if let Some(cached) = cached {
         Ok(cached)
     } else {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ocr::ocr_bytes_cancellable(&bytes, inner.engine.as_ref(), &|| inner.is_cancelled())
+            ocr_bytes_rotated(&bytes, inner.engine.as_ref(), rotation, &|| {
+                inner.is_cancelled()
+            })
         })) {
             Ok(Ok(result)) => {
                 if inner.is_cancelled() {
                     Err(OcrError::Cancelled)
                 } else {
                     Ok(match result.outcome {
-                        OcrOutcome::Done(output) => Reading::from_done(output, result.partial),
-                        OcrOutcome::NoText => Reading::no_text(None),
+                        OcrOutcome::Done(output) => {
+                            Reading::from_done(output, result.partial, header)
+                        }
+                        OcrOutcome::NoText => Reading::no_text(None, header),
                         OcrOutcome::NeedsPassword => Reading::needs_password(),
                     })
                 }
             }
             Ok(Err(error)) => Err(error),
-            Err(_) => Ok(Reading::failed("this file could not be read".to_string())),
+            Err(_) => Ok(Reading::failed(
+                "this file could not be read".to_string(),
+                header,
+            )),
         }
     };
 
     let reading = match reading {
         Ok(reading) => reading,
         Err(OcrError::Cancelled) => {
-            return;
+            return false;
         }
         Err(error) if error.is_reading_unavailable() || error.is_temporary() => {
             if inner.is_cancelled() {
-                return;
+                return false;
             }
             // Keep the file eligible for the next start or an explicit retry.
             let detail = error.to_string();
+            {
+                let mut state = lock_state(inner);
+                state.force_paths.remove(&job.path);
+            }
             match inner.with_db(|db| db.requeue_running_hash(&sha256)) {
                 Some(Ok(_)) => emit(inner, &job.path, OcrFileState::Waiting, Some(&detail)),
                 Some(Err(_)) => emit(
@@ -687,15 +1035,16 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
                 ),
                 None => {}
             }
-            return;
+            return false;
         }
-        Err(error) => Reading::from_error(error),
+        Err(error) => Reading::from_error(error, header),
     };
     if inner.is_cancelled() {
-        return;
+        return false;
     }
-    finish_reading(inner, job, &sha256, &reading);
+    let needs_rerun = finish_reading(inner, job, &sha256, &reading);
     drop(guard);
+    needs_rerun
 }
 
 fn worker_loop(inner: Arc<Inner>) {
@@ -717,18 +1066,53 @@ fn worker_loop(inner: Arc<Inner>) {
             }
         };
         let observed_hash = Mutex::new(None);
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut needs_rerun = false;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             process_job(&inner, &job, &observed_hash)
-        }))
-        .is_err()
-        {
-            handle_job_panic(&inner, &job, &observed_hash);
+        })) {
+            Ok(rerun) => needs_rerun = rerun,
+            Err(_) => handle_job_panic(&inner, &job, &observed_hash),
         }
-        let mut state = lock_state(&inner);
-        state.active = state.active.saturating_sub(1);
-        state.scheduled_paths.remove(&job.path);
-        drop(state);
-        inner.changed.notify_all();
+        let rerun = {
+            let mut state = lock_state(&inner);
+            state.active = state.active.saturating_sub(1);
+            state.scheduled_paths.remove(&job.path);
+            let after_turn = state.rerun_after.remove(&job.path);
+            let rerun = (needs_rerun || after_turn) && !state.cancelled;
+            if rerun && state.scheduled_paths.insert(job.path.clone()) {
+                if let Some(entry) = state.known.get_mut(&job.path) {
+                    let old_state = entry.state;
+                    entry.state = OcrFileState::Queued;
+                    entry.detail = None;
+                    if is_done_state(old_state) {
+                        state.completed = state.completed.saturating_sub(1);
+                    }
+                } else {
+                    state.order.push(job.path.clone());
+                    state.known.insert(
+                        job.path.clone(),
+                        OcrFileProgress {
+                            path: job.path.clone(),
+                            rel_path: job.rel_path.clone(),
+                            state: OcrFileState::Queued,
+                            detail: None,
+                        },
+                    );
+                }
+                state.queue.push_back(Job {
+                    path: job.path.clone(),
+                    rel_path: job.rel_path.clone(),
+                });
+                drop(state);
+                inner.changed.notify_all();
+                true
+            } else {
+                drop(state);
+                inner.changed.notify_all();
+                false
+            }
+        };
+        let _ = rerun;
     }
 }
 
@@ -812,11 +1196,7 @@ impl OcrQueue {
         let mut resolved: Vec<(PathBuf, String, Reading)> = Vec::new();
         for row in rows {
             let path = self.inner.vault.join(&row.vault_rel_path);
-            if let Some(reading) = cached_reading(
-                metadata::read_ocr_record(&self.inner.vault, &row.sha256)
-                    .ok()
-                    .flatten(),
-            ) {
+            if let Some(reading) = cached_reading_current(&self.inner.vault, &row.sha256) {
                 let search_text = if reading.state_name == "done" {
                     reading.text.as_str()
                 } else {
@@ -928,6 +1308,57 @@ impl OcrQueue {
             }],
         );
         Ok(was_retryable)
+    }
+
+    /// Runs the reader again for one path, ignoring a saved reading and
+    /// keeping the old text in place until a new reading finishes. If the path
+    /// is already running, one rerun is queued after it; asking again while a
+    /// reading is waiting does not add a second job.
+    pub fn reread_path(&self, path: &Path) {
+        let resolved = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.inner.vault.join(path)
+        };
+        let rel_path = relative_path(&self.inner.vault, &resolved)
+            .unwrap_or_else(|| fallback_rel_path(&resolved));
+        let mut state = lock_state(&self.inner);
+        if state.cancelled {
+            return;
+        }
+        state.force_paths.insert(resolved.clone());
+        if state.scheduled_paths.contains(&resolved) {
+            if state
+                .known
+                .get(&resolved)
+                .is_some_and(|entry| entry.state == OcrFileState::Running)
+            {
+                state.rerun_after.insert(resolved);
+            }
+            return;
+        }
+        drop(state);
+        schedule_jobs(
+            &self.inner,
+            vec![Job {
+                path: resolved,
+                rel_path,
+            }],
+        );
+    }
+
+    /// True when this path is queued or running in this session.
+    pub fn is_active_for(&self, path: &Path) -> bool {
+        let resolved = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.inner.vault.join(path)
+        };
+        let state = lock_state(&self.inner);
+        state.scheduled_paths.contains(&resolved)
+            || state.known.get(&resolved).is_some_and(|entry| {
+                matches!(entry.state, OcrFileState::Queued | OcrFileState::Running)
+            })
     }
 
     /// Returns a snapshot of per-file and overall progress.

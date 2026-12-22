@@ -506,6 +506,185 @@ fn is_image_ext(ext: &str) -> bool {
     )
 }
 
+fn filed_shelf_kind(row: &FileRow) -> Option<ShelfKind> {
+    if let Some(name) = row.shelf.as_deref() {
+        if let Some(shelf) = shelf_from_str(name) {
+            return Some(shelf);
+        }
+    }
+    let first = row.vault_rel_path.split('/').next()?;
+    if first.eq_ignore_ascii_case("Inbox") {
+        return None;
+    }
+    shelf_from_str(first)
+}
+
+fn metadata_from_row(row: &FileRow) -> Metadata {
+    let mut record = Metadata::new(row.sha256.clone(), row.vault_rel_path.clone());
+    record.store = row.store_text.clone();
+    record.item = row.item_text.clone();
+    record.date = row.date_text.clone();
+    record.due_date = row.due_date.clone();
+    record.reminder_note = row.reminder_note.clone();
+    record.state = row.state.clone().unwrap_or_else(|| "none".to_string());
+    record.snoozed_until = row.snoozed_until.clone();
+    record.filed_at_us = row.filed_at_us;
+    if row.rotated_deg.rem_euclid(360) != 0 {
+        record.set_rotation_deg(row.rotated_deg);
+    }
+    record
+}
+
+fn map_move_error(error: &fsops::FsError) -> CommandError {
+    if matches!(error, fsops::FsError::CaseRenameUnsupported { .. }) {
+        CommandError::new(
+            "moveFailed",
+            "This file system can't change only the capitals of a name. Choose a different name.",
+        )
+    } else if error.is_sharing_violation() {
+        CommandError::new(
+            "fileInUse",
+            "This file is open in another app. Close it and try again.",
+        )
+    } else if error.is_permission_denied() {
+        CommandError::new(
+            "moveFailed",
+            "This file couldn't be moved. The folder can't be written to.",
+        )
+    } else {
+        CommandError::new(
+            "moveFailed",
+            "This file couldn't be moved. Nothing was changed.",
+        )
+    }
+}
+
+enum PaperEdit {
+    Move {
+        shelf: ShelfKind,
+        date: Option<NaiveDate>,
+    },
+    Rename {
+        name: String,
+    },
+}
+
+fn restore_previous_metadata(
+    session: &VaultSession,
+    sha256: &str,
+    previous: Option<&Metadata>,
+) -> Result<(), CommandError> {
+    match previous {
+        Some(metadata) => metadata::write_metadata(&session.root, metadata),
+        None => metadata::remove_metadata(&session.root, sha256).map(|_| ()),
+    }
+    .map_err(|_| CommandError::new("metadataFailed", "This file's details couldn't be saved."))
+}
+
+/// Turns a Windows verbatim path into the ordinary form Explorer accepts:
+/// `\\?\C:\...` becomes `C:\...` and `\\?\UNC\server\share`
+/// becomes `\\server\share`. Other paths are returned unchanged.
+pub fn explorer_display_path(path: &str) -> String {
+    if path
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"))
+    {
+        format!(r"\\{}", &path[8..])
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
+/// The single raw argument Explorer expects to select one file, in the form
+/// Microsoft documents: `/select,"C:\path with spaces\file.pdf"`. Pure so
+/// the same tests run on every platform.
+pub fn explorer_select_arg(path: &str) -> String {
+    format!("/select,\"{}\"", explorer_display_path(path))
+}
+
+/// Program and separate arguments used to show a file selected in Finder or
+/// Explorer. The program is started directly, never through a shell.
+pub fn reveal_command_for(path: &Path) -> (String, Vec<String>) {
+    #[cfg(target_os = "macos")]
+    {
+        (
+            "/usr/bin/open".to_string(),
+            vec!["-R".to_string(), path.to_string_lossy().into_owned()],
+        )
+    }
+    #[cfg(windows)]
+    {
+        (
+            "explorer.exe".to_string(),
+            vec![explorer_select_arg(&path.to_string_lossy())],
+        )
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let folder = path.parent().unwrap_or(path);
+        (
+            "xdg-open".to_string(),
+            vec![folder.to_string_lossy().into_owned()],
+        )
+    }
+}
+
+/// Starts a program directly with separate arguments and waits for it on a
+/// background thread, so finished programs are reaped without holding up the
+/// command.
+pub fn spawn_and_wait_in_background(program: &str, args: &[String]) -> Result<u32, String> {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        for arg in args {
+            command.raw_arg(arg);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        command.args(args);
+    }
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let pid = child.id();
+    std::thread::Builder::new()
+        .name("ligpit-reveal-wait".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(pid)
+}
+
+fn default_reveal_launcher(program: &str, args: &[String]) -> Result<(), String> {
+    spawn_and_wait_in_background(program, args).map(|_| ())
+}
+
+fn remove_empty_created_year_dir(session: &VaultSession, app: &AppState, year_dir_rel: &str) {
+    if is_year_dir_rel(year_dir_rel) && app.is_session_created_year_dir(year_dir_rel) {
+        let year_path = rel_path_to_abs(&session.root, year_dir_rel);
+        match fsops::entry_kind_no_follow(&year_path) {
+            Ok(Some(EntryKind::Dir)) => {
+                if fs::remove_dir(&year_path).is_ok() {
+                    app.forget_session_created_year_dir(year_dir_rel);
+                }
+            }
+            Ok(None) => {
+                app.forget_session_created_year_dir(year_dir_rel);
+            }
+            _ => {}
+        }
+    }
+}
+
 impl AppState {
     pub fn import_paths<T: AsRef<Path>>(
         &self,
@@ -888,6 +1067,7 @@ impl AppState {
         self.record_filing(super::FilingUndoRecord {
             id,
             sequence: 0,
+            kind: super::UndoKind::Filing,
             shelf: shelf.folder_name().to_string(),
             original_filename,
             filed_rel_path: new_rel_path.clone(),
@@ -948,6 +1128,416 @@ impl AppState {
         })
     }
 
+    pub fn move_file(
+        &self,
+        id: i64,
+        shelf: impl AsRef<str>,
+        date: Option<&str>,
+    ) -> Result<FileResult, CommandError> {
+        let shelf = shelf_from_str(shelf.as_ref())
+            .ok_or_else(|| CommandError::new("invalidShelf", "Choose one of the six drawers."))?;
+        let chosen_date = match date.map(str::trim) {
+            None | Some("") => None,
+            Some(value) => Some(parse_chosen_date(value)?),
+        };
+        self.edit_filed_paper(
+            id,
+            PaperEdit::Move {
+                shelf,
+                date: chosen_date,
+            },
+        )
+    }
+
+    pub fn rename_file(&self, id: i64, name: impl AsRef<str>) -> Result<FileResult, CommandError> {
+        let name = name.as_ref().trim();
+        if name.is_empty() {
+            return Err(CommandError::new(
+                "invalidName",
+                "Enter a name for this file.",
+            ));
+        }
+        self.edit_filed_paper(
+            id,
+            PaperEdit::Rename {
+                name: name.to_string(),
+            },
+        )
+    }
+
+    fn edit_filed_paper(&self, id: i64, edit: PaperEdit) -> Result<FileResult, CommandError> {
+        let _gate = self.acquire_file_gate(id);
+        let session = self.session()?;
+        let row = resolve_row(&session, id)?;
+        ensure_row_path_inside_vault(&session, &row)?;
+        let current_shelf = filed_shelf_kind(&row).ok_or_else(|| {
+            CommandError::new("notFiled", "File this paper first, then move or rename it.")
+        })?;
+        let original_rel_path = row.vault_rel_path.clone();
+        let original_filename = basename(&original_rel_path).to_string();
+        let original_ext = Path::new(&original_filename)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        let (target_shelf, requested_date, undo_kind) = match &edit {
+            PaperEdit::Move { shelf, date } => (*shelf, *date, super::UndoKind::Move),
+            PaperEdit::Rename { .. } => (current_shelf, None, super::UndoKind::Rename),
+        };
+
+        let source_path = existing_vault_file(&session, &row.vault_rel_path)?;
+        if fsops::is_cloud_placeholder(&source_path).unwrap_or(false) {
+            return Err(CommandError::new(
+                "notDownloaded",
+                "This file isn't downloaded yet. Download it and try again.",
+            ));
+        }
+        let actual_sha =
+            fsops::sha256_file(&source_path).map_err(|error| map_move_error(&error))?;
+        if actual_sha != row.sha256 {
+            return Err(CommandError::new(
+                "fileChanged",
+                "This file changed, so nothing was moved.",
+            ));
+        }
+
+        let previous_metadata =
+            metadata::read_metadata(&session.root, &row.sha256).map_err(|_| {
+                CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+            })?;
+        let mut metadata_record = previous_metadata
+            .clone()
+            .unwrap_or_else(|| metadata_from_row(&row));
+        if metadata_record.date.is_none() {
+            metadata_record.date = row.date_text.clone();
+        }
+        let previous_date_text = metadata_record.date.clone();
+        let date_changed = match requested_date {
+            Some(date) => previous_date_text.as_deref() != Some(format_date(date).as_str()),
+            None => false,
+        };
+        let target_name = match &edit {
+            PaperEdit::Rename { name } => normalize_requested_filename(name, &original_ext),
+            PaperEdit::Move { .. } => {
+                let mut candidate = original_filename.clone();
+                if date_changed {
+                    if let (Some(new_date), Some(previous_date)) =
+                        (requested_date, previous_date_text.as_deref())
+                    {
+                        let prefix = format!("{previous_date}_");
+                        if original_filename.starts_with(&prefix) {
+                            candidate = format!(
+                                "{}_{}",
+                                format_date(new_date),
+                                &original_filename[prefix.len()..]
+                            );
+                        }
+                    }
+                }
+                candidate
+            }
+        };
+        if let Some(date) = requested_date {
+            metadata_record.date = Some(format_date(date));
+        }
+        let target_year = requested_date
+            .map(|date| date.year())
+            .or_else(|| {
+                metadata_record
+                    .date
+                    .as_deref()
+                    .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+                    .map(|date| date.year())
+            })
+            .or(row.year)
+            .or_else(|| {
+                row.date_text
+                    .as_deref()
+                    .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+                    .map(|date| date.year())
+            })
+            .unwrap_or_else(|| suggestion_for_row(&session, &row).date.year());
+        let target_dir_rel = format!("{}/{}", target_shelf.folder_name(), target_year);
+        let target_rel_path = format!("{target_dir_rel}/{target_name}");
+        if target_rel_path == original_rel_path && !date_changed {
+            return Ok(FileResult {
+                file: file_view(&session, &row),
+                from: original_rel_path,
+            });
+        }
+
+        let prewrite_metadata = date_changed || previous_metadata.is_none();
+        if prewrite_metadata {
+            metadata_record.last_known_rel_path = original_rel_path.clone();
+            metadata::write_metadata(&session.root, &metadata_record).map_err(|_| {
+                CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+            })?;
+        }
+
+        let move_result = (|| -> Result<fsops::PublishedFile, CommandError> {
+            let _storage = self.lock_storage();
+            let target_dir_path = paths::filing_dir(&session.root, target_shelf, target_year);
+            let year_existed = matches!(
+                fsops::entry_kind_no_follow(&target_dir_path),
+                Ok(Some(EntryKind::Dir))
+            );
+            let filing_dir = fsops::ensure_filing_dir(&session.root, target_shelf, target_year)
+                .map_err(|error| {
+                    let _ = restore_previous_metadata(
+                        &session,
+                        &row.sha256,
+                        previous_metadata.as_ref(),
+                    );
+                    map_move_error(&error)
+                })?;
+            if !year_existed {
+                self.mark_session_created_year_dir(&target_dir_rel);
+            }
+            match fsops::move_into_dir(&source_path, &filing_dir, &target_name) {
+                Ok(published) => Ok(published),
+                Err(error) => {
+                    let source_still_there = matches!(
+                        fsops::entry_kind_no_follow(&source_path),
+                        Ok(Some(EntryKind::File))
+                    );
+                    if let Some(published_path) = error.published_path() {
+                        if source_still_there {
+                            let _ = fsops::discard_published_file(published_path, &row.sha256);
+                        } else if matches!(
+                            fsops::entry_kind_no_follow(published_path),
+                            Ok(Some(EntryKind::File))
+                        ) {
+                            if let Some(parent) = source_path.parent() {
+                                let _ = fsops::move_into_dir(
+                                    published_path,
+                                    parent,
+                                    &original_filename,
+                                );
+                            }
+                        }
+                    }
+                    if !year_existed {
+                        remove_empty_created_year_dir(&session, self, &target_dir_rel);
+                    }
+                    let _ = restore_previous_metadata(
+                        &session,
+                        &row.sha256,
+                        previous_metadata.as_ref(),
+                    );
+                    Err(map_move_error(&error))
+                }
+            }
+        })()?;
+
+        let new_rel_path = move_result
+            .path
+            .strip_prefix(&session.root)
+            .map(path_components_join)
+            .unwrap_or_else(|_| {
+                format!(
+                    "{}/{}",
+                    target_dir_rel,
+                    move_result
+                        .path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| target_name.clone())
+                )
+            });
+        let new_filename = basename(&new_rel_path).to_string();
+        if move_result.sha256 != row.sha256 {
+            if let Some(parent) = source_path.parent() {
+                let _ = fsops::move_into_dir(&move_result.path, parent, &original_filename);
+            }
+            remove_empty_created_year_dir(&session, self, &target_dir_rel);
+            let _ = restore_previous_metadata(&session, &row.sha256, previous_metadata.as_ref());
+            return Err(CommandError::new(
+                "fileChanged",
+                "This file changed while it was being moved. Nothing was moved.",
+            ));
+        }
+
+        self.record_filing(super::FilingUndoRecord {
+            id,
+            sequence: 0,
+            kind: undo_kind,
+            shelf: target_shelf.folder_name().to_string(),
+            original_filename: original_filename.clone(),
+            filed_rel_path: new_rel_path.clone(),
+            filed_filename: new_filename.clone(),
+            sha256: row.sha256.clone(),
+            previous_row: row.clone(),
+            previous_metadata: previous_metadata.clone(),
+            year_dir_rel: target_dir_rel.clone(),
+            filing_completed: false,
+        });
+
+        if super::take_fail_next_post_move_metadata_write() {
+            return Err(CommandError::new(
+                "metadataFailed",
+                "This file's details couldn't be saved.",
+            ));
+        }
+        metadata_record.last_known_rel_path = new_rel_path.clone();
+        metadata::write_metadata(&session.root, &metadata_record).map_err(|_| {
+            CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+        })?;
+
+        let mut updated = row.clone();
+        updated.vault_rel_path = new_rel_path.clone();
+        updated.shelf = Some(target_shelf.folder_name().to_string());
+        updated.year = Some(target_year);
+        updated.date_text = metadata_record.date.clone();
+        updated.store_text = metadata_record.store.clone();
+        updated.item_text = metadata_record.item.clone();
+        updated.due_date = metadata_record.due_date.clone();
+        updated.reminder_note = metadata_record.reminder_note.clone();
+        updated.state = Some(metadata_record.state.clone());
+        updated.snoozed_until = metadata_record.snoozed_until.clone();
+        updated.filed_at_us = metadata_record.filed_at_us;
+
+        if super::take_fail_next_index_update() {
+            return Err(CommandError::new(
+                "indexFailed",
+                "This file's index entry couldn't be updated.",
+            ));
+        }
+        let changed = session.db.update_filed_row(id, &updated).map_err(|error| {
+            CommandError::from_db(error, "This file's index entry couldn't be updated.")
+        })?;
+        if !changed {
+            return Err(CommandError::new(
+                "indexFailed",
+                "This file's index entry couldn't be updated.",
+            ));
+        }
+        let fresh = session.db.file_by_id(id).ok().flatten().unwrap_or(updated);
+        let view = file_view(&session, &fresh);
+        Ok(FileResult {
+            file: view,
+            from: original_rel_path,
+        })
+    }
+
+    pub fn show_in_folder(&self, id: i64) -> Result<(), CommandError> {
+        self.show_in_folder_with(id, default_reveal_launcher)
+    }
+
+    pub fn show_in_folder_with<F>(&self, id: i64, launch: F) -> Result<(), CommandError>
+    where
+        F: FnOnce(&str, &[String]) -> Result<(), String>,
+    {
+        let session = self.session()?;
+        let row = resolve_row(&session, id)?;
+        ensure_row_path_inside_vault(&session, &row)?;
+        let path = existing_vault_file(&session, &row.vault_rel_path)?;
+        let root = canonical_vault_root(&session)?;
+        let canonical = fs::canonicalize(&path).map_err(|_| CommandError::file_missing())?;
+        if !canonical.starts_with(&root) {
+            return Err(CommandError::outside_vault());
+        }
+        let (program, args) = reveal_command_for(&canonical);
+        launch(&program, &args)
+            .map_err(|_| CommandError::new("showFailed", "Couldn't show this file in its folder."))
+    }
+
+    pub fn rotate_file(&self, id: i64, clockwise: bool) -> Result<FileView, CommandError> {
+        let _gate = self.acquire_file_gate(id);
+        let session = self.session()?;
+        let row = resolve_row(&session, id)?;
+        ensure_row_path_inside_vault(&session, &row)?;
+        let path = existing_vault_file(&session, &row.vault_rel_path)?;
+        let _content_gate = self.acquire_content_gate(&row.sha256);
+        let step = if clockwise { 90 } else { 270 };
+        let new_degrees = (row.rotated_deg.rem_euclid(360) + step).rem_euclid(360);
+
+        let previous_metadata =
+            metadata::read_metadata(&session.root, &row.sha256).map_err(|_| {
+                CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+            })?;
+        let mut record = previous_metadata.unwrap_or_else(|| metadata_from_row(&row));
+        record.set_rotation_deg(new_degrees);
+        {
+            let _rotation = metadata::lock_rotation_gate();
+            metadata::write_metadata(&session.root, &record).map_err(|_| {
+                CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+            })?;
+        }
+        if super::take_fail_next_index_update() {
+            return Err(CommandError::new(
+                "indexFailed",
+                "This file's index entry couldn't be updated.",
+            ));
+        }
+        let changed = session
+            .db
+            .set_rotation_for_sha(&row.sha256, new_degrees)
+            .map_err(|error| {
+                CommandError::from_db(error, "This file's index entry couldn't be updated.")
+            })?;
+        if changed == 0 {
+            return Err(CommandError::new(
+                "indexFailed",
+                "This file's index entry couldn't be updated.",
+            ));
+        }
+
+        let state = OcrState::from_db(&row.ocr_state);
+        let should_read_again = !matches!(state, OcrState::NeedsPassword | OcrState::Unsupported);
+        if should_read_again {
+            session
+                .db
+                .requeue_for_reading(&row.sha256)
+                .map_err(|error| {
+                    CommandError::from_db(error, "This file's index entry couldn't be updated.")
+                })?;
+            session.queue.reread_path(&path);
+        }
+        let fresh = session.db.file_by_id(id).ok().flatten().unwrap_or_else(|| {
+            let mut copy = row.clone();
+            copy.rotated_deg = new_degrees;
+            copy
+        });
+        Ok(file_view(&session, &fresh))
+    }
+
+    pub fn read_again(&self, id: i64) -> Result<FileView, CommandError> {
+        let _gate = self.acquire_file_gate(id);
+        let session = self.session()?;
+        let row = resolve_row(&session, id)?;
+        ensure_row_path_inside_vault(&session, &row)?;
+        let path = existing_vault_file(&session, &row.vault_rel_path)?;
+        let state = OcrState::from_db(&row.ocr_state);
+        if state == OcrState::NeedsPassword {
+            return Err(CommandError::new(
+                "needsPassword",
+                "This PDF needs its password.",
+            ));
+        }
+        if state == OcrState::Unsupported {
+            return Err(CommandError::new(
+                "unsupported",
+                "Ligpit can't read this type of file.",
+            ));
+        }
+        if session.queue.is_active_for(&path) {
+            return Ok(file_view(&session, &row));
+        }
+        let changed = session
+            .db
+            .requeue_for_reading(&row.sha256)
+            .map_err(|error| {
+                CommandError::from_db(error, "This file's index entry couldn't be updated.")
+            })?;
+        if changed == 0 {
+            return Ok(file_view(&session, &row));
+        }
+        session.queue.reread_path(&path);
+        let fresh = session.db.file_by_id(id).ok().flatten().unwrap_or(row);
+        Ok(file_view(&session, &fresh))
+    }
+
     pub fn undo_filing(&self, id: i64) -> Result<UndoResult, CommandError> {
         let _gate = self.acquire_file_gate(id);
         let session = self.session()?;
@@ -983,27 +1573,49 @@ impl AppState {
             return Err(CommandError::undo_unavailable());
         }
 
-        let inbox_dir = session.root.join("Inbox");
+        let restore_parent_rel = record
+            .previous_row
+            .vault_rel_path
+            .rsplit_once('/')
+            .map(|(parent, _)| parent.to_string())
+            .unwrap_or_default();
+        let restore_error_message = if record.kind == super::UndoKind::Filing {
+            "This file couldn't be moved back to Inbox."
+        } else {
+            "This file couldn't be moved back."
+        };
         let (restored_rel_path, restored_filename) = {
             let _storage = self.lock_storage();
-            fsops::ensure_dir(&inbox_dir).map_err(|_| {
-                CommandError::new("moveFailed", "This file couldn't be moved back to Inbox.")
-            })?;
-            let published = fsops::move_into_dir(
-                &source_path,
-                &inbox_dir,
-                &record.original_filename,
-            )
-            .map_err(|_| {
-                CommandError::new("moveFailed", "This file couldn't be moved back to Inbox.")
-            })?;
+            let restore_dir = if restore_parent_rel.is_empty() {
+                session.root.clone()
+            } else {
+                rel_path_to_abs(&session.root, &restore_parent_rel)
+            };
+            let ensure_result: Result<(), fsops::FsError> =
+                if restore_parent_rel.eq_ignore_ascii_case("Inbox") {
+                    fsops::ensure_dir(&restore_dir)
+                } else if let Some((shelf_part, year_part)) = restore_parent_rel.split_once('/') {
+                    match (shelf_from_str(shelf_part), year_part.parse::<i32>().ok()) {
+                        (Some(shelf), Some(year)) => {
+                            fsops::ensure_filing_dir(&session.root, shelf, year).map(|_| ())
+                        }
+                        _ => fsops::ensure_dir(&restore_dir),
+                    }
+                } else {
+                    fsops::ensure_dir(&restore_dir)
+                };
+            ensure_result.map_err(|_| CommandError::new("moveFailed", restore_error_message))?;
+            let published =
+                fsops::move_into_dir(&source_path, &restore_dir, &record.original_filename)
+                    .map_err(|_| CommandError::new("moveFailed", restore_error_message))?;
             let restored_rel_path = published
                 .path
                 .strip_prefix(&session.root)
                 .map(path_components_join)
                 .unwrap_or_else(|_| {
                     format!(
-                        "Inbox/{}",
+                        "{}/{}",
+                        restore_parent_rel,
                         published
                             .path
                             .file_name()
@@ -1012,22 +1624,7 @@ impl AppState {
                     )
                 });
             let restored_filename = basename(&restored_rel_path).to_string();
-            if is_year_dir_rel(&record.year_dir_rel)
-                && self.is_session_created_year_dir(&record.year_dir_rel)
-            {
-                let year_path = rel_path_to_abs(&session.root, &record.year_dir_rel);
-                match fsops::entry_kind_no_follow(&year_path) {
-                    Ok(Some(EntryKind::Dir)) => {
-                        if fs::remove_dir(&year_path).is_ok() {
-                            self.forget_session_created_year_dir(&record.year_dir_rel);
-                        }
-                    }
-                    Ok(None) => {
-                        self.forget_session_created_year_dir(&record.year_dir_rel);
-                    }
-                    _ => {}
-                }
-            }
+            remove_empty_created_year_dir(&session, self, &record.year_dir_rel);
             (restored_rel_path, restored_filename)
         };
 
@@ -1043,6 +1640,13 @@ impl AppState {
             Some(previous) => {
                 let mut restored_metadata = previous.clone();
                 restored_metadata.last_known_rel_path = restored_rel_path.clone();
+                let current_rotation = metadata::read_metadata(&session.root, &record.sha256)
+                    .ok()
+                    .flatten()
+                    .and_then(|current| current.rotated_deg);
+                if current_rotation.is_some() {
+                    restored_metadata.rotated_deg = current_rotation;
+                }
                 metadata::write_metadata(&session.root, &restored_metadata).map_err(|_| {
                     CommandError::new("metadataFailed", "This file's details couldn't be saved.")
                 })?;
@@ -1299,11 +1903,19 @@ impl AppState {
                         left.vault_rel_path.clone(),
                     ))
             });
-            let last_filed_title = last_filed.get(&name).cloned().or_else(|| {
-                shelf_rows
-                    .first()
-                    .map(|row| basename(&row.vault_rel_path).to_string())
-            });
+            let last_filed_title = last_filed
+                .get(&name)
+                .filter(|title| {
+                    shelf_rows
+                        .iter()
+                        .any(|row| basename(&row.vault_rel_path) == title.as_str())
+                })
+                .cloned()
+                .or_else(|| {
+                    shelf_rows
+                        .first()
+                        .map(|row| basename(&row.vault_rel_path).to_string())
+                });
             summary.push(ShelfSummary {
                 shelf: name,
                 key: shelf.key(),
@@ -1437,6 +2049,62 @@ pub async fn file_file(
 ) -> Result<FileResult, CommandError> {
     let state = shared(&state);
     tauri::async_runtime::spawn_blocking(move || state.file_file(id, edits))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn move_file(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    shelf: String,
+    date: Option<String>,
+) -> Result<FileResult, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.move_file(id, shelf, date.as_deref()))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn rename_file(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    name: String,
+) -> Result<FileResult, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.rename_file(id, name))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn rotate_file(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    clockwise: bool,
+) -> Result<FileView, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.rotate_file(id, clockwise))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn read_again(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+) -> Result<FileView, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.read_again(id))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn show_in_folder(state: State<'_, Arc<AppState>>, id: i64) -> Result<(), CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.show_in_folder(id))
         .await
         .map_err(|_| CommandError::internal())?
 }
