@@ -1,0 +1,9 @@
+/* IBM Plex Sans 2.0.0 and IBM Plex Mono 2.5.0, SIL OFL 1.1. License: ../fonts/OFL-IBM-Plex.txt */
+@font-face{font-family:'IBM Plex Sans';font-weight:400;font-display:swap;src:url('../fonts/IBMPlexSans-Regular.woff2') format('woff2')}
+@font-face{font-family:'IBM Plex Sans';font-weight:600;font-display:swap;src:url('../fonts/IBMPlexSans-SemiBold.woff2') format('woff2')}
+@font-face{font-family:'IBM Plex Mono';font-weight:400;font-display:swap;src:url('../fonts/IBMPlexMono-Regular.woff2') format('woff2')}
+@font-face{font-family:'IBM Plex Mono';font-weight:500;font-display:swap;src:url('../fonts/IBMPlexMono-Medium.woff2') format('woff2')}
+/* Stand-ins with the same line metrics and near the same widths, so text does not jump while Plex loads. */
+@font-face{font-family:'Plex stand-in';font-weight:400;src:local('Arial');size-adjust:101%;ascent-override:101.5%;descent-override:27.2%;line-gap-override:0%}
+@font-face{font-family:'Plex stand-in';font-weight:600;src:local('Arial Bold'),local('Arial-BoldMT');size-adjust:97.3%;ascent-override:105.3%;descent-override:28.3%;line-gap-override:0%}
+@font-face{font-family:'Plex Mono stand-in';font-weight:400 500;src:local('Courier New');ascent-override:102.5%;descent-override:27.5%;line-gap-override:0%}

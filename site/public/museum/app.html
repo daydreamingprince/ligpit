@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Ligpit preview</title>
+<link rel="stylesheet" href="src/styles/fonts.css">
+<link rel="stylesheet" href="src/styles/tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="screens.css">
+</head>
+<body>
+<nav class="review" aria-label="Preview controls, not part of the app">
+<b id="scene-title"></b>
+<a href="index.html">All screens</a>
+<button type="button" data-act="replay">Restart screen</button>
+<button type="button" data-os="mac">Mac keys</button><button type="button" data-os="win">Windows keys</button>
+<button type="button" data-mode="system">System</button><button type="button" data-mode="light">Light</button><button type="button" data-mode="dark">Dark</button>
+</nav>
+<div class="win" id="win" tabindex="-1"></div>
+<script src="js/papers.js"></script>
+<script src="js/sentence.js"></script>
+<script src="js/scenes.js"></script>
+<script src="js/app.js"></script>
+<script src="js/desk.js"></script>
+<script src="js/screens.js"></script>
+<script src="js/tools.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
