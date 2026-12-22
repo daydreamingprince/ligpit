@@ -1,6 +1,8 @@
+import type { ChangelogEntry } from '../lib/changelog';
 import type { ImportedFile } from '../lib/ipc';
 import type { FakeCore, Scenario } from './fakeCore';
 import { fake, many } from './papers';
+import { longVersion, threeVersions } from './whatsNewSamples';
 
 const SHELVES: Scenario['shelves'] = [
   [31, '2026-12-09_Cobble-Cycles_bike-service-receipt.jpg'], [8, '2026-11-02_Juniper-Home_kettle-warranty.pdf'],
@@ -13,6 +15,8 @@ export interface Scene {
   scenario: Scenario;
   /** Events to send once the window is listening. */
   after?: (core: FakeCore) => Promise<unknown> | void;
+  /** Replaces the bundled changelog on the What's new screen. */
+  whatsNew?: () => Promise<ChangelogEntry[]>;
 }
 
 const desk = (first: string, rest = ['receipt', 'bill', 'idcard']): Scenario => ({
@@ -30,6 +34,13 @@ function fifty(): Scenario {
   inbox[14]!.view.ocrState = 'running';
   return { shelves: SHELVES, inbox };
 }
+
+const openWhatsNew = async () => {
+  document.querySelector<HTMLButtonElement>('.about-name')?.click();
+  await new Promise((done) => setTimeout(done, 100));
+  document.querySelector<HTMLButtonElement>('.about-news')?.click();
+};
+const news = (title: string, whatsNew?: Scene['whatsNew']): Scene => ({ title, scenario: desk('warranty'), after: openWhatsNew, whatsNew });
 
 export const SCENES: Record<string, Scene> = {
   'first-run': { title: 'First run', scenario: { status: { state: 'noVault', vault: null } } },
@@ -80,5 +91,10 @@ export const SCENES: Record<string, Scene> = {
     after: (core) => core.drag('drop', ['/made-up/notes.txt', '/made-up/recording.mp3']),
   },
   about: { title: 'About Ligpit', scenario: desk('warranty'), after: () => document.querySelector<HTMLButtonElement>('.about-name')?.click() },
+  whatsnew: news('What’s new, the real changelog'),
+  'whatsnew-three': news('What’s new, three sample versions', async () => threeVersions()),
+  'whatsnew-long': news('What’s new, a long version', async () => longVersion()),
+  'whatsnew-empty': news('What’s new, nothing released', async () => []),
+  'whatsnew-unreadable': news('What’s new, cannot be read', () => Promise.reject(new Error('made-up bad entry'))),
   drop: { title: 'Files held over the window', scenario: desk('warranty'), after: (core) => core.drag('enter', ['/made-up/a.pdf']) },
 };

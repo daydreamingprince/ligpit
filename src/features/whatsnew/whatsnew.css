@@ -1,0 +1,69 @@
+/* A page from the desk's logbook: dates stamped in the margin, the notes beside them. */
+.news { position: fixed; inset: 0; z-index: 71; overflow: auto; background: var(--color-desk); animation: fade var(--duration-base) var(--ease-out); scroll-padding-top: 4rem; }
+.news:focus, .news:focus-visible { outline: none; }
+.news-bar { position: sticky; top: 0; z-index: 1; display: flex; padding: 10px 14px; background: var(--color-desk); }
+.news-bar .tb { height: auto; min-height: var(--control-height); }
+.news-bar .tb:hover { background: var(--color-paper); }
+.news-page { container-type: inline-size; width: min(54rem, 100% - 2 * var(--space-5)); margin: 0 auto var(--space-7); background: var(--color-paper); border-radius: 3px; box-shadow: var(--shadow-sheet); padding: var(--space-6) 0; user-select: text; -webkit-user-select: text; }
+
+.news-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-4); margin: 0 var(--space-6); padding-bottom: var(--space-4); border-bottom: 3px double var(--color-hairline); }
+.news-head h1 { font-size: 2rem; font-weight: var(--weight-semibold); letter-spacing: -0.025em; line-height: 1.2; }
+.news-head p { font-size: var(--text-sm); color: var(--color-ink-secondary); }
+
+.news-none { margin: var(--space-6); font-size: var(--text-lg); }
+
+.news-entry { display: grid; grid-template-columns: 12rem minmax(0, 1fr); }
+.news-margin { display: flex; justify-content: center; align-items: flex-start; padding: var(--space-5) var(--space-3); border-right: 1px solid color-mix(in srgb, var(--color-accent) 45%, transparent); }
+.news-body { padding: var(--space-5) var(--space-6); min-width: 0; }
+.news-entry + .news-entry .news-body { border-top: 1px solid var(--color-hairline); }
+
+/* The desk's ink stamp, set down on the page. Theme-aware ink, so it reads in dark too. */
+.stamp.news-stamp { position: static; display: block; transform: rotate(-7deg); color: var(--c); border-color: var(--c); background: none; font-size: 1rem; letter-spacing: 0.1em; padding: 0.4em 0.7em 0.35em; animation: news-press var(--duration-base) var(--ease-out); user-select: none; -webkit-user-select: none; }
+.stamp.news-stamp small { font-size: 0.75rem; }
+.stamp.news-draft { border-style: dashed; border-width: 2px; }
+@keyframes news-press { from { opacity: 0; scale: 1.25; } }
+
+.news-entry h2 { font-size: var(--text-xl); font-weight: var(--weight-semibold); letter-spacing: -0.015em; line-height: var(--leading-tight); }
+.news-entry h2 button { display: flex; align-items: center; gap: var(--space-2); width: 100%; border-radius: var(--radius-sm); font-weight: inherit; letter-spacing: inherit; }
+.news-entry h2 button:hover { color: var(--color-accent); }
+.news-chevron { transition: rotate var(--duration-fast) var(--ease-out); }
+[aria-expanded='true'] > .news-chevron,
+details[open] > summary > .news-chevron { rotate: 90deg; }
+.news-entry[data-open='false'] .news-margin { padding-block: var(--space-3); }
+.news-entry[data-open='false'] .news-body { padding-block: var(--space-4); align-self: center; }
+.news-entry[data-open='false'] .news-stamp { font-size: 0.75rem; }
+.news-entry[data-open='false'] .news-stamp small { display: none; }
+
+.news-text { max-width: 64ch; font-size: 0.9375rem; line-height: 1.6; text-wrap: pretty; overflow-wrap: break-word; }
+.news-text p { margin-top: var(--space-3); }
+.news-jumps { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-4); }
+.news-jumps button { display: inline-flex; align-items: center; gap: var(--space-2); padding: 3px 10px; border: 1px solid var(--color-control-border); border-radius: var(--radius-md); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.news-jumps button:hover { background: var(--color-window); }
+.news-jumps .mono { color: var(--color-ink-secondary); font-size: var(--text-xs); }
+.news-jumps .news-known { border-color: var(--color-expiry); border-width: 2px; padding: 2px 9px; }
+
+.news-section { margin-top: var(--space-5); }
+.news-section h3, .news-section summary { font-size: var(--text-lg); font-weight: var(--weight-semibold); line-height: var(--leading-tight); }
+.news-section h3 { padding-bottom: var(--space-1); border-bottom: 1px solid var(--color-control-border); border-radius: 1px; }
+.news-section.news-known h3 { border-bottom: 3px solid var(--color-expiry); }
+.news-section summary { display: flex; align-items: center; gap: var(--space-2); list-style: none; cursor: pointer; border-radius: var(--radius-sm); font-size: var(--text-md); color: var(--color-ink-secondary); }
+.news-section summary::-webkit-details-marker { display: none; }
+.news-section summary:hover { color: var(--color-ink); }
+.news-group h4 { margin-top: var(--space-4); font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--color-ink-secondary); }
+.news-section li { position: relative; margin-top: var(--space-2); padding-left: var(--space-4); }
+.news-section li::before { content: ''; position: absolute; left: 1px; top: 0.62em; width: 5px; height: 5px; border-radius: 1px; background: var(--color-accent); }
+.news-section.news-known li::before { background: var(--color-expiry); }
+.news-text code { font-family: var(--font-mono); font-size: 0.875em; border: 1px solid var(--color-hairline); border-radius: var(--radius-sm); padding: 0 3px; overflow-wrap: anywhere; }
+.news-address { font-family: var(--font-mono); font-size: 0.8125em; color: var(--color-ink-secondary); overflow-wrap: anywhere; }
+
+.news-blank .news-slot { width: 7.5rem; height: 4rem; border: 2px dashed var(--color-control-border); border-radius: 10px; rotate: -7deg; }
+.news-blank p { margin-top: var(--space-2); max-width: 48ch; font-size: 0.9375rem; line-height: 1.6; text-wrap: pretty; }
+
+/* Large text or a narrow window: the stamp moves above its notes. */
+@container (max-width: 40rem) {
+  .news-entry { grid-template-columns: minmax(0, 1fr); }
+  .news-margin { justify-content: flex-start; border-right: 0; padding-bottom: 0; }
+  .news-entry[data-open] .news-margin { padding-inline: var(--space-6); }
+  .news-entry + .news-entry .news-margin { border-top: 1px solid var(--color-hairline); }
+  .news-entry + .news-entry .news-body { border-top: 0; }
+}

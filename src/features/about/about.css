@@ -9,6 +9,7 @@
 .about-facts canvas { width: 256px; height: 256px; filter: drop-shadow(0 18px 22px rgb(40 24 8 / 0.32)); margin-bottom: var(--space-2); }
 .about-facts h1 { font-size: var(--text-display); font-weight: var(--weight-semibold); letter-spacing: -0.03em; line-height: 1.15; }
 .about-version { color: var(--color-ink-secondary); user-select: text; -webkit-user-select: text; }
+.about-news { margin: var(--space-2) 0; }
 .about-private { margin-top: var(--space-4); max-width: 30ch; text-wrap: balance; font-weight: var(--weight-medium); }
 .about-side { width: 500px; display: flex; flex-direction: column; gap: var(--space-4); }
 .about-letter { background: var(--color-sheet); color: var(--color-sheet-ink); border-radius: 3px; box-shadow: var(--shadow-sheet); padding: 40px 44px; rotate: -0.6deg; margin-bottom: var(--space-2); }

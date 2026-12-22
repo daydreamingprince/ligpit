@@ -37,6 +37,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Light and dark, and the main steps work from the keyboard. Sounds can be turned off with M.
 - A logo: a receipt folded into an L, on a honey wood drawer.
 - An About screen with the version, the license and a few words from the maker. Its source code and support links open in your browser.
+- A What’s new screen, opened from About, that lists the changes in your version and older ones.
 
 ### Known problems
 

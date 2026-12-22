@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { version } from '../../../package.json';
+import { WhatsNew } from '../whatsnew/WhatsNew';
 import { AboutIcon } from './AboutIcon';
 import type { AboutLink } from '../../lib/ipc';
 import { MESSAGE, SOURCE, SPONSOR } from './message';
@@ -15,6 +17,8 @@ export function AboutScreen({ onClose, onOpenLink }: Props) {
   const screen = useRef<HTMLDivElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const [failed, setFailed] = useState(false);
+
+  const [news, setNews] = useState(false);
 
   useEffect(() => {
     const before = document.activeElement;
@@ -50,39 +54,48 @@ export function AboutScreen({ onClose, onOpenLink }: Props) {
   };
 
   return (
-    <div className="about" role="dialog" aria-modal="true" aria-labelledby="about-name" tabIndex={-1} ref={screen} onKeyDown={keys}>
-      <button type="button" className="tb about-close" ref={close} onClick={onClose}>
-        Close <kbd>Esc</kbd>
-      </button>
-      <div className="about-spread">
-        <section className="about-facts">
-          <AboutIcon />
-          <h1 id="about-name">Ligpit</h1>
-          <p className="mono about-version">Version {version}</p>
-          <p>Free and open source, GPL-3.0-or-later</p>
-          <p className="about-private">Your files stay on this computer. Ligpit never sends them anywhere.</p>
-        </section>
-        <section className="about-side">
-          <div className="about-letter">
-            <p>{MESSAGE}</p>
-          </div>
-          <div className="about-link">
-            <button type="button" className="primary large" onClick={() => void open('support')}>
-              Support Ligpit
+    <>
+      <div className="about" role="dialog" aria-modal="true" aria-labelledby="about-name" tabIndex={-1} ref={screen} onKeyDown={keys} inert={news}>
+        <button type="button" className="tb about-close" ref={close} onClick={onClose}>
+          Close <kbd>Esc</kbd>
+        </button>
+        <div className="about-spread">
+          <section className="about-facts">
+            <AboutIcon />
+            <h1 id="about-name">Ligpit</h1>
+            <p className="mono about-version">Version {version}</p>
+            <button type="button" className="secondary about-news" aria-haspopup="dialog" onClick={(event) => {
+              event.currentTarget.focus(); // WebKit does not focus a clicked button, and going back returns here
+              setNews(true);
+            }}>
+              What’s new
             </button>
-            <span className="mono">{SPONSOR}</span>
-          </div>
-          <div className="about-link">
-            <button type="button" className="secondary" onClick={() => void open('source')}>
-              See the source
-            </button>
-            <span className="mono">{SOURCE}</span>
-          </div>
-          {failed && (
-            <p className="fine" role="alert">Couldn't open your browser. You can copy the address.</p>
-          )}
-        </section>
+            <p>Free and open source, GPL-3.0-or-later</p>
+            <p className="about-private">Your files stay on this computer. Ligpit never sends them anywhere.</p>
+          </section>
+          <section className="about-side">
+            <div className="about-letter">
+              <p>{MESSAGE}</p>
+            </div>
+            <div className="about-link">
+              <button type="button" className="primary large" onClick={() => void open('support')}>
+                Support Ligpit
+              </button>
+              <span className="mono">{SPONSOR}</span>
+            </div>
+            <div className="about-link">
+              <button type="button" className="secondary" onClick={() => void open('source')}>
+                See the source
+              </button>
+              <span className="mono">{SOURCE}</span>
+            </div>
+            {failed && (
+              <p className="fine" role="alert">Couldn't open your browser. You can copy the address.</p>
+            )}
+          </section>
+        </div>
       </div>
-    </div>
+      {news && createPortal(<WhatsNew onBack={() => setNews(false)} />, document.body)}
+    </>
   );
 }

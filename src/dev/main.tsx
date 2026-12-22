@@ -4,6 +4,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from '../App';
 import { DESK_PX } from '../features/desk/Paper';
+import { source } from '../features/whatsnew/source';
 import { drawPaper } from './drawPaper';
 import { installFakeCore, type FakeCore } from './fakeCore';
 import type { FakePaper } from './papers';
@@ -11,6 +12,7 @@ import { SCENES } from './scenes';
 
 const query = new URLSearchParams(location.search);
 const scene = SCENES[query.get('scene') ?? ''];
+if (scene?.whatsNew) source.load = scene.whatsNew;
 const theme = query.get('theme');
 if (theme) document.documentElement.dataset.theme = theme;
 
