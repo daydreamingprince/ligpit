@@ -347,12 +347,20 @@ The drawings are original inline SVG coloured by tokens, each with an `aria-labe
 
 **Settings** (560, scrolls; changes apply at once; "About Ligpit", "Done"): Sound ("Play sounds": "Three short sounds: a file arrives, a file is filed, a PDF is ready."); Text reading ("Language": "Automatic" and engine languages; "Windows has no text-reading language installed. Add one in Windows language settings, or name files by hand."); Search index ("Rebuild index", "Your files are not touched.", "Rebuilding… 120 of 340", "Index rebuilt.", "The index couldn't be rebuilt. Your files are fine. Try again."); Signature ("Saved on this computer only." with "Replace", "Delete signature", or "No signature saved."); Startup ("Start when I log in", off: "Ligpit starts hidden and stays offline so reminders can reach you. Turn this off here any time."; "Your computer didn't allow that change."); Your folder (path, "Open Vault Folder", "A hidden .ligpit folder here holds readable text from your files, plus notes and dates. It syncs if this folder syncs.").
 
-**About:** "Ligpit" large with "leeg-PEET". "Ligpit is a Tagalog word for clearing things away and putting them back where they belong. It is what you do with the table after a meal, and what this app does with your papers." A disabled "Hear it said" with "A one-second recording will go here." (hide both if no recording ships). "Free and open source, under GPL-3.0-or-later. Works offline." Version. "Support on GitHub Sponsors" (**placeholder: address not set yet**; opens the system browser). "Third-party notices".
+**About:** "Ligpit" large with "leeg-PEET". "Ligpit is a Tagalog word for clearing things away and putting them back where they belong. It is what you do with the table after a meal, and what this app does with your papers." A disabled "Hear it said" with "A one-second recording will go here." (hide both if no recording ships). "Free and open source, under GPL-3.0-or-later. Works offline." Version. "Third-party notices".
+
+**Support, always shown in About** (owner's words, approved 2026-12-22; do not reword):
+
+> **Salamat for using Ligpit.**
+> I make this on my own in the Philippines, where the cost of living keeps going up and some months are hard. Ligpit is free, and it will stay free.
+> If it has made your life a little easier, any support means more to me than I can say. If you can't, that's okay. I'm glad it helped.
+
+Directly under it: "Support Ligpit", which opens the support page in the system browser, and the address written out as text that can be copied, so it is still useful offline. It can be reached in two clicks from anywhere: Settings, then About. Hide the button and the address until a real one exists; never ship a placeholder. Nothing is locked, and nothing changes for people who give or do not.
 
 ## 19. Gratitude card and sounds
 
 **Card:** bottom right above the drawers, 300 wide, shows once after 15 files filed, 25 MB saved by compression, or the first reminder marked Done. Waits for a clear desk; never on first run, over a dialog or during reading. Takes no focus.
-"Ligpit has been putting things away for you." / "It's free and open source, and it will stay that way. If you'd like to support its development, you can. There's no obligation." / "Support development", "Close". Either one, or Esc inside it, dismisses it for good.
+"Salamat for using Ligpit." / "It's free, and it will stay free. If it has made your life a little easier, you can support the person who makes it." / "How to support" (opens About at the support message), "Close". Either one, or Esc inside it, dismisses it for good.
 
 **Sounds:** exactly three, generated with Web Audio; no audio files. Nothing else makes a sound. Sound off silences all.
 
@@ -449,6 +457,8 @@ The QR view is a separate place, not a seventh drawer: the six drawers, their ke
 **Amount and currency in the filing sentence (v0.2).** The sentence shows the amount, currency and direction (money out, money in or not a payment) as editable values when Ligpit reads them, using the existing sentence rules: whole messages, underlined editable values, placeholders for missing values, no pop-up and no blocking. A missing or doubtful amount stays empty or marked; filing is never blocked by it. A guess for `$` or a missing currency is shown as a guess. When `$` is ambiguous, the sentence asks for the currency in place; a batch does not ask once per paper and uses the marked shop/usual guess, and the person can fix any sentence on the desk. An amount read as `590.5` for a two-decimal currency shows as 590.50 with a check mark. The exact copy and visual detail follow the approved desk tokens and design guide.
 
 **Money page (v0.4).** The layout, visual design and final copy of the Money page are **to be designed and approved by the owner** before implementation. The rules below fix behavior only.
+
+**Direction chosen by the owner on 2026-12-22: the month as one long till receipt on the desk.** Types and shops are its lines; choosing a line brings out the papers behind it. The year is twelve receipts side by side, where a longer receipt means more spent. Bills due sit beside it as calendar pages, subscriptions as a stack of membership cards with their yearly cost and price changes, and one key hides every amount. The last line of each receipt is "Ligpit 0.00", with a small link to the support message in About.
 
 - It covers filed papers only and says so on the page. The default view is "Spending"; "Money in" is optional. Do not call it cash flow unless both are present.
 - It shows spending by month, by shop and by drawer or type; bills due soon and their total; subscriptions with their yearly total and price changes. Every number opens the papers it came from.

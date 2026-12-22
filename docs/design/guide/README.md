@@ -137,7 +137,7 @@ Plain, concrete English. No hype, no guilt, no red errors, no pop-ups. Say what 
 
 Show one card in the corner that takes no focus, only after measurable value: 15 documents filed, OR 25 MB or more saved by compression, OR the first expiry reminder marked Done. Never show it on first launch or before a threshold is met. It is permanently dismissible; once dismissed it never appears again, and there is one variant only.
 
-Copy is plain and honest with no guilt, no hype and no pressure, says Ligpit stays free and open source, and makes support optional. Otherwise support links live only in About and on the website.
+Copy is plain and honest with no guilt, no hype and no pressure, says Ligpit stays free, and makes support optional. The full support message is always in About. Other support links live only on the Money page receipt, on the website and in the repository.
 
 ## Libraries, fonts and assets
 
