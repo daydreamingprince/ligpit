@@ -12,7 +12,7 @@ use ligpit_lib::metadata;
 #[cfg(debug_assertions)]
 use ligpit_lib::ocr::queue::testing as queue_testing;
 use ligpit_lib::ocr::queue::{OcrFileState, OcrQueue, MAX_OCR_WORKERS};
-use ligpit_lib::ocr::{self, OcrEngine, OcrError, OcrLine, OcrOutcome, OcrOutput};
+use ligpit_lib::ocr::{self, EngineFailure, OcrEngine, OcrError, OcrLine, OcrOutcome, OcrOutput};
 #[cfg(target_os = "macos")]
 use ligpit_lib::paths::ShelfKind;
 #[cfg(target_os = "macos")]
@@ -35,6 +35,71 @@ fn fixture(name: &str) -> PathBuf {
         .join("tests")
         .join("fixtures")
         .join(name)
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn warm_helper_executable() {
+    static WARM: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    WARM.get_or_init(|| {
+        let status = std::process::Command::new(env!("CARGO_BIN_EXE_ligpit"))
+            .arg("--ligpit-ocr-helper")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("warm helper executable");
+        assert!(status.success(), "helper exited with {status:?}");
+    });
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn vision_engine_for_tests(
+    fake_mode: Option<&str>,
+    first_answer: Duration,
+    page: Duration,
+) -> ligpit_lib::ocr::vision::VisionEngine {
+    warm_helper_executable();
+    ligpit_lib::ocr::vision::VisionEngine::with_test_helper(
+        env!("CARGO_BIN_EXE_ligpit"),
+        fake_mode,
+        first_answer,
+        page,
+    )
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn real_vision_engine() -> ligpit_lib::ocr::vision::VisionEngine {
+    static ENGINE: std::sync::OnceLock<ligpit_lib::ocr::vision::VisionEngine> =
+        std::sync::OnceLock::new();
+    ENGINE
+        .get_or_init(|| {
+            vision_engine_for_tests(None, Duration::from_secs(300), Duration::from_secs(45))
+        })
+        .clone()
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn process_alive(pid: u32) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn wait_until_gone(pid: u32, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if !process_alive(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    !process_alive(pid)
 }
 
 fn temp_dir(prefix: &str) -> TempDir {
@@ -780,6 +845,8 @@ struct EngineOptions {
     texts: Vec<String>,
     panic_first: bool,
     fail_first: bool,
+    temporary_failures: usize,
+    vision_failure_code: Option<isize>,
     unavailable: bool,
 }
 
@@ -794,6 +861,8 @@ struct CountingEngine {
     overlap: Option<Arc<Overlap>>,
     panic_first: AtomicBool,
     fail_first: AtomicBool,
+    temporary_failures: AtomicUsize,
+    vision_failure_code: Option<isize>,
     unavailable: bool,
 }
 
@@ -813,6 +882,8 @@ fn mock_engine(
         overlap: options.overlap,
         panic_first: AtomicBool::new(options.panic_first),
         fail_first: AtomicBool::new(options.fail_first),
+        temporary_failures: AtomicUsize::new(options.temporary_failures),
+        vision_failure_code: options.vision_failure_code,
         unavailable: options.unavailable,
     })
 }
@@ -840,6 +911,22 @@ impl OcrEngine for CountingEngine {
                 return Err(OcrError::Unavailable);
             }
             return Err(OcrError::Engine);
+        }
+        let remaining = self.temporary_failures.load(Ordering::SeqCst);
+        if remaining > 0 {
+            if remaining != usize::MAX {
+                self.temporary_failures.fetch_sub(1, Ordering::SeqCst);
+            }
+            return Err(OcrError::EngineFailure(EngineFailure::new(
+                "com.apple.Vision",
+                9,
+            )));
+        }
+        if let Some(code) = self.vision_failure_code {
+            return Err(OcrError::EngineFailure(EngineFailure::new(
+                "com.apple.Vision",
+                code,
+            )));
         }
         let text = self
             .texts
@@ -1527,7 +1614,6 @@ fn unavailable_engine_stays_queued_and_retries_at_next_start() {
     let fixture = queue_fixture("ligpit-queue-unavailable");
     let path = write_inbox(&fixture, "receipt.png", &synthetic_png(101));
     let rel = "Inbox/receipt.png";
-    rebuild(&fixture);
     let hash = sha256_hex(&synthetic_png(101));
     let engine = mock_engine(
         "windows",
@@ -1544,6 +1630,7 @@ fn unavailable_engine_stays_queued_and_retries_at_next_start() {
     )
     .expect("queue");
     let receiver = queue.subscribe();
+    rebuild(&fixture);
     queue.enqueue(vec![path.clone()]);
     assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     let current_row = row(&fixture, rel);
@@ -1593,6 +1680,754 @@ fn unavailable_engine_stays_queued_and_retries_at_next_start() {
         .is_empty());
 }
 
+#[test]
+fn vision_error_codes_keep_domain_and_only_system_failures_are_temporary() {
+    for code in [1, 3, 6, 9, 10, 11, 17, 20, 23] {
+        let error = OcrError::EngineFailure(EngineFailure::new("com.apple.Vision", code));
+        assert!(
+            error.is_temporary(),
+            "Vision code {code} should be temporary"
+        );
+        assert_eq!(error.to_string(), "text recognition failed");
+        let OcrError::EngineFailure(failure) = &error else {
+            unreachable!();
+        };
+        assert_eq!(failure.domain(), "com.apple.Vision");
+        assert_eq!(failure.code(), code);
+    }
+    for code in [-1, 0, 2, 4, 5, 7, 8, 12, 13, 14, 15, 16, 18, 19, 21, 22, 24] {
+        let error = OcrError::EngineFailure(EngineFailure::new("com.apple.Vision", code));
+        assert!(
+            !error.is_temporary(),
+            "Vision code {code} should be permanent"
+        );
+    }
+    let text_recognition =
+        OcrError::EngineFailure(EngineFailure::new("TextRecognition.CRImageReaderError", 1));
+    assert!(text_recognition.is_temporary());
+    let helper = OcrError::EngineFailure(EngineFailure::new("ligpit.ocr-helper", 2));
+    assert!(helper.is_temporary());
+    let other = OcrError::EngineFailure(EngineFailure::new("OtherDomain", 9));
+    assert!(!other.is_temporary());
+    assert!(!OcrError::Engine.is_temporary());
+}
+
+#[test]
+fn temporary_vision_failure_is_retried_once_and_then_succeeds() {
+    let fixture = queue_fixture("ligpit-queue-temporary-recovered");
+    let path = write_inbox(&fixture, "receipt.png", &synthetic_png(161));
+    let rel = "Inbox/receipt.png";
+    let engine = mock_engine(
+        "mock",
+        "RETRIED READING 1616",
+        EngineOptions {
+            temporary_failures: 1,
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    let receiver = queue.subscribe();
+    rebuild(&fixture);
+    queue.enqueue(vec![path]);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        2,
+        "a temporary failure must be retried exactly once"
+    );
+    let final_row = row(&fixture, rel);
+    assert_eq!(final_row.ocr_state, "done");
+    let record = metadata::read_ocr_record(&fixture.vault, &final_row.sha256)
+        .expect("read")
+        .expect("record");
+    assert_eq!(record.state, "done");
+    assert!(record.text.contains("RETRIED READING 1616"));
+    let snapshot = queue.progress();
+    assert_eq!(snapshot.completed, 1);
+    assert_eq!(snapshot.failed, 0);
+    let events: Vec<_> = receiver.try_iter().collect();
+    assert_eq!(
+        events.last().map(|event| event.state),
+        Some(OcrFileState::Done)
+    );
+}
+
+#[test]
+fn temporary_vision_failure_twice_stays_queued_for_the_next_start_without_looping() {
+    let fixture = queue_fixture("ligpit-queue-temporary-waiting");
+    let bytes = synthetic_png(162);
+    let path = write_inbox(&fixture, "receipt.png", &bytes);
+    let rel = "Inbox/receipt.png";
+    let hash = sha256_hex(&bytes);
+    let engine = mock_engine(
+        "mock",
+        "SHOULD NOT LAND YET 1626",
+        EngineOptions {
+            temporary_failures: usize::MAX,
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    let receiver = queue.subscribe();
+    rebuild(&fixture);
+    queue.enqueue(vec![path]);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        2,
+        "a temporary failure gets one retry and must not loop"
+    );
+    let current_row = row(&fixture, rel);
+    assert_eq!(current_row.ocr_state, "queued");
+    assert_eq!(current_row.ocr_engine, None);
+    assert!(
+        metadata::read_ocr_record(&fixture.vault, &hash)
+            .expect("read")
+            .is_none(),
+        "a temporary failure must not be stored as a finished reading"
+    );
+    let snapshot = queue.progress();
+    assert_eq!(snapshot.total, 1);
+    assert_eq!(snapshot.completed, 0);
+    assert_eq!(snapshot.running, 0);
+    assert_eq!(snapshot.queued, 0);
+    assert_eq!(snapshot.waiting, 1);
+    assert_eq!(snapshot.failed, 0);
+    assert_eq!(snapshot.files[0].state, OcrFileState::Waiting);
+    assert_eq!(
+        snapshot.files[0].detail.as_deref(),
+        Some("text recognition failed")
+    );
+    let events: Vec<_> = receiver.try_iter().collect();
+    let final_event = events.last().expect("final event");
+    assert_eq!(final_event.state, OcrFileState::Waiting);
+    assert_eq!(
+        final_event.detail.as_deref(),
+        Some("text recognition failed")
+    );
+    let extra_events: Vec<_> = receiver.try_iter().collect();
+    assert!(
+        extra_events.is_empty(),
+        "a temporary failure must not loop: {extra_events:?}"
+    );
+    drop(queue);
+
+    let later_engine = mock_engine("mock", "TEMPORARY LATER 1627", EngineOptions::default());
+    let later = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&later_engine),
+    )
+    .expect("later queue");
+    assert!(later.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(later_engine.calls.load(Ordering::SeqCst), 1);
+    let later_row = row(&fixture, rel);
+    assert_eq!(later_row.ocr_state, "done");
+    let record = metadata::read_ocr_record(&fixture.vault, &later_row.sha256)
+        .expect("read")
+        .expect("record");
+    assert_eq!(record.state, "done");
+    assert!(record.text.contains("TEMPORARY LATER 1627"));
+}
+
+#[test]
+fn permanent_vision_failure_is_not_retried_and_ends_failed() {
+    let fixture = queue_fixture("ligpit-queue-vision-invalid-image");
+    let path = write_inbox(&fixture, "receipt.png", &synthetic_png(163));
+    let rel = "Inbox/receipt.png";
+    let engine = mock_engine(
+        "mock",
+        "SHOULD NOT LAND 1636",
+        EngineOptions {
+            vision_failure_code: Some(13),
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    let receiver = queue.subscribe();
+    rebuild(&fixture);
+    queue.enqueue(vec![path]);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        1,
+        "a permanent Vision failure must not be retried"
+    );
+    let final_row = row(&fixture, rel);
+    assert_eq!(final_row.ocr_state, "failed");
+    let snapshot = queue.progress();
+    assert_eq!(snapshot.failed, 1);
+    assert_eq!(snapshot.waiting, 0);
+    let events: Vec<_> = receiver.try_iter().collect();
+    assert_eq!(
+        events.last().map(|event| event.state),
+        Some(OcrFileState::Failed)
+    );
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn fake_helper_answers_and_is_reused() {
+    let engine = vision_engine_for_tests(
+        Some("answer"),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    );
+    let image = decode::decode_bytes(&synthetic_png(201)).expect("synthetic image");
+    let first = engine.ocr_image(&image).expect("fake helper answer");
+    assert_eq!(first.engine, "vision");
+    assert!(first.text.contains("Fake helper reading 2468"));
+    let pid = engine.testing_helper_pid().expect("helper pid");
+    let second = engine.ocr_image(&image).expect("reused fake helper");
+    assert!(second.text.contains("Fake helper reading 2468"));
+    assert_eq!(
+        engine.testing_helper_pid(),
+        Some(pid),
+        "one helper should be kept alive and reused"
+    );
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn fake_helper_temporary_error_is_reaped_and_retry_uses_new_helper_then_next_file_reads() {
+    let engine = vision_engine_for_tests(
+        Some("temp-error-once"),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    );
+    let first_bytes = synthetic_png(209);
+    let second_bytes = synthetic_png(210);
+    let engine_ref = &engine;
+    let (sender, receiver) = mpsc::channel();
+    let outcome = std::thread::scope(|scope| {
+        let handle = scope.spawn(move || {
+            let _ = sender.send(ocr::ocr_bytes(&first_bytes, engine_ref));
+        });
+        let mut first_pid = 0u32;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Some(pid) = engine.testing_helper_pid() {
+                first_pid = pid;
+                break;
+            }
+            if handle.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_ne!(first_pid, 0, "first helper should start");
+        let outcome = receiver
+            .recv_timeout(Duration::from_secs(15))
+            .expect("retry after temporary helper error");
+        handle.join().expect("reader thread");
+        let second_pid = engine.testing_helper_pid().expect("second helper pid");
+        assert_ne!(
+            second_pid, first_pid,
+            "a temporary helper failure must end the helper before retry"
+        );
+        assert!(
+            wait_until_gone(first_pid, Duration::from_secs(5)),
+            "temporary failure helper {first_pid} must be reaped"
+        );
+        outcome
+    });
+    let OcrOutcome::Done(output) = outcome.expect("retry after temporary helper error") else {
+        panic!("expected a reading after temporary helper error retry");
+    };
+    assert!(output.text.contains("Fake helper reading 2468"));
+    assert!(engine.testing_helper_is_warm());
+    let healthy_pid = engine.testing_helper_pid().expect("healthy helper pid");
+
+    let next = ocr::ocr_bytes(&second_bytes, &engine).expect("next file reading");
+    let OcrOutcome::Done(output) = next else {
+        panic!("expected the next file to be read");
+    };
+    assert!(output.text.contains("Fake helper reading 2468"));
+    assert_eq!(
+        engine.testing_helper_pid(),
+        Some(healthy_pid),
+        "the next file should reuse the healthy replacement helper"
+    );
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn fake_helper_temporary_error_always_ends_helper() {
+    let engine = vision_engine_for_tests(
+        Some("temp-error"),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    );
+    let image = decode::decode_bytes(&synthetic_png(211)).expect("synthetic image");
+    for _ in 0..2 {
+        let error = engine
+            .ocr_image(&image)
+            .expect_err("temporary helper failure");
+        let OcrError::EngineFailure(failure) = &error else {
+            panic!("expected an engine failure");
+        };
+        assert_eq!(failure.domain(), "TextRecognition.CRImageReaderError");
+        assert_eq!(failure.code(), 1);
+        assert!(error.is_temporary());
+        assert!(
+            engine.testing_helper_pid().is_none(),
+            "temporary helper failure must end and reap the helper"
+        );
+        assert!(!engine.testing_helper_is_warm());
+    }
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn fake_helper_permanent_error_keeps_warm_helper() {
+    let engine = vision_engine_for_tests(
+        Some("permanent-error"),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    );
+    let image = decode::decode_bytes(&synthetic_png(212)).expect("synthetic image");
+    let error = engine
+        .ocr_image(&image)
+        .expect_err("permanent helper failure");
+    assert!(!error.is_temporary());
+    let pid = engine
+        .testing_helper_pid()
+        .expect("permanent failure keeps helper");
+    assert!(engine.testing_helper_is_warm());
+    let error = engine
+        .ocr_image(&image)
+        .expect_err("permanent helper failure again");
+    assert!(!error.is_temporary());
+    assert_eq!(
+        engine.testing_helper_pid(),
+        Some(pid),
+        "permanent failure should reuse the warm helper"
+    );
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn fake_helper_hang_is_killed_reaped_and_retried_once() {
+    let engine = vision_engine_for_tests(
+        Some("hang-once"),
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    );
+    let bytes = synthetic_png(202);
+    let started = Instant::now();
+    let engine_ref = &engine;
+    let (sender, receiver) = mpsc::channel();
+    let outcome = std::thread::scope(|scope| {
+        let handle = scope.spawn(move || {
+            let _ = sender.send(ocr::ocr_bytes(&bytes, engine_ref));
+        });
+        let mut first_pid = 0u32;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Some(pid) = engine.testing_helper_pid() {
+                first_pid = pid;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_ne!(first_pid, 0, "first helper should start");
+        let outcome = receiver
+            .recv_timeout(Duration::from_secs(15))
+            .expect("retry should recover after one timeout");
+        handle.join().expect("reader thread");
+        let second_pid = engine.testing_helper_pid().expect("second helper pid");
+        assert_ne!(second_pid, first_pid, "timeout must start a new helper");
+        assert!(
+            wait_until_gone(first_pid, Duration::from_secs(5)),
+            "timed out helper {first_pid} must be reaped, not left as a zombie"
+        );
+        outcome
+    });
+    assert!(started.elapsed() < Duration::from_secs(15));
+    let OcrOutcome::Done(output) = outcome.expect("retry after timeout") else {
+        panic!("expected a reading after retry");
+    };
+    assert!(output.text.contains("Fake helper reading 2468"));
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn fake_helper_first_answer_timeout_doubles_then_resets_after_good_answer() {
+    let base = Duration::from_millis(400);
+    let engine = vision_engine_for_tests(Some("slow-once"), base, Duration::from_millis(400));
+    let bytes = synthetic_png(213);
+    let started = Instant::now();
+    let outcome = ocr::ocr_bytes(&bytes, &engine).expect("doubled timeout lets slow helper answer");
+    assert!(matches!(outcome, OcrOutcome::Done(_)));
+    assert!(
+        started.elapsed() >= Duration::from_millis(900),
+        "should wait base timeout then slow replacement helper: {:?}",
+        started.elapsed()
+    );
+    assert!(engine.testing_helper_is_warm());
+
+    let pid = engine.testing_helper_pid().expect("helper pid");
+    let status = std::process::Command::new("/bin/kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .expect("kill helper");
+    assert!(status.success());
+
+    let image = decode::decode_bytes(&synthetic_png(214)).expect("synthetic image");
+    let reset_started = Instant::now();
+    let error = engine
+        .ocr_image(&image)
+        .expect_err("base timeout should expire before the slow reply after a good answer");
+    assert!(
+        error.is_temporary(),
+        "expected a temporary timeout: {error:?}"
+    );
+    assert!(!process_alive(pid), "the killed helper should be reaped");
+    assert!(
+        reset_started.elapsed() >= Duration::from_millis(250),
+        "first-answer timeout should still be the reset base: {:?}",
+        reset_started.elapsed()
+    );
+    assert!(
+        reset_started.elapsed() < Duration::from_millis(1000),
+        "first-answer timeout should not stay doubled: {:?}",
+        reset_started.elapsed()
+    );
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn fake_helper_hang_twice_leaves_files_waiting_and_queue_continues() {
+    let fixture = queue_fixture("ligpit-queue-helper-hang");
+    let first = write_inbox(&fixture, "first.png", &synthetic_png(203));
+    let second = write_inbox(&fixture, "second.png", &synthetic_png(204));
+    let engine = vision_engine_for_tests(
+        Some("hang"),
+        Duration::from_millis(120),
+        Duration::from_millis(120),
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        Arc::new(engine.clone()),
+    )
+    .expect("queue");
+    let receiver = queue.subscribe();
+    rebuild(&fixture);
+    let started = Instant::now();
+    queue.enqueue(vec![first, second]);
+    assert!(queue.wait_until_idle(Duration::from_secs(15)));
+    assert!(started.elapsed() < Duration::from_secs(15));
+    for rel in ["Inbox/first.png", "Inbox/second.png"] {
+        let current = row(&fixture, rel);
+        assert_eq!(current.ocr_state, "queued");
+        assert!(metadata::read_ocr_record(&fixture.vault, &current.sha256)
+            .expect("read")
+            .is_none());
+    }
+    let snapshot = queue.progress();
+    assert_eq!(snapshot.total, 2);
+    assert_eq!(snapshot.waiting, 2);
+    assert_eq!(snapshot.failed, 0);
+    assert_eq!(snapshot.completed, 0);
+    assert!(snapshot
+        .files
+        .iter()
+        .all(|file| file.state == OcrFileState::Waiting
+            && file.detail.as_deref() == Some("text recognition failed")));
+    let events: Vec<_> = receiver.try_iter().collect();
+    assert_eq!(
+        events.last().map(|event| event.state),
+        Some(OcrFileState::Waiting)
+    );
+    let extra_events: Vec<_> = receiver.try_iter().collect();
+    assert!(extra_events.is_empty(), "helper timeouts must not loop");
+    drop(queue);
+
+    let later_engine = vision_engine_for_tests(
+        Some("answer"),
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    );
+    let later = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        Arc::new(later_engine),
+    )
+    .expect("later queue");
+    assert!(later.wait_until_idle(Duration::from_secs(10)));
+    let rows = fixture.db.files().expect("files");
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.ocr_state == "done"));
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn fake_helper_cut_and_bad_answers_are_temporary_and_reaped() {
+    let engine = vision_engine_for_tests(
+        Some("die-halfway-once"),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+    );
+    let outcome = ocr::ocr_bytes(&synthetic_png(205), &engine).expect("retry after cut answer");
+    let OcrOutcome::Done(output) = outcome else {
+        panic!("expected a reading after cut answer");
+    };
+    assert!(output.text.contains("Fake helper reading 2468"));
+
+    for mode in ["nonsense", "huge-length", "die-halfway"] {
+        let engine = vision_engine_for_tests(
+            Some(mode),
+            Duration::from_millis(500),
+            Duration::from_millis(500),
+        );
+        let image = decode::decode_bytes(&synthetic_png(206)).expect("synthetic image");
+        let started = Instant::now();
+        let error = engine.ocr_image(&image).expect_err("bad helper answer");
+        let OcrError::EngineFailure(failure) = &error else {
+            panic!("{mode}: expected an engine failure");
+        };
+        assert_eq!(failure.domain(), "ligpit.ocr-helper", "{mode}");
+        assert!(error.is_temporary(), "{mode}: {error:?}");
+        assert!(started.elapsed() < Duration::from_secs(2), "{mode}");
+        assert!(
+            engine.testing_helper_pid().is_none(),
+            "{mode}: bad helper must be ended"
+        );
+    }
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn fake_helper_killed_mid_read_restarts_and_retries_once() {
+    let engine = vision_engine_for_tests(
+        Some("hang-once"),
+        Duration::from_secs(30),
+        Duration::from_secs(30),
+    );
+    let bytes = synthetic_png(207);
+    let started = Instant::now();
+    let engine_ref = &engine;
+    let (sender, receiver) = mpsc::channel();
+    let outcome = std::thread::scope(|scope| {
+        let handle = scope.spawn(move || {
+            let _ = sender.send(ocr::ocr_bytes(&bytes, engine_ref));
+        });
+        let mut pid = 0u32;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Some(current) = engine.testing_helper_pid() {
+                pid = current;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_ne!(pid, 0, "helper should start");
+        let status = std::process::Command::new("/bin/kill")
+            .args(["-9", &pid.to_string()])
+            .status()
+            .expect("kill helper");
+        assert!(status.success());
+        let outcome = receiver
+            .recv_timeout(Duration::from_secs(15))
+            .expect("killed helper path must not wait for the timeout");
+        handle.join().expect("reader thread");
+        outcome
+    });
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let OcrOutcome::Done(output) = outcome.expect("retry after killed helper") else {
+        panic!("expected a reading after killed helper");
+    };
+    assert!(output.text.contains("Fake helper reading 2468"));
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn fake_helper_timeout_does_not_make_shutdown_wait() {
+    let fixture = queue_fixture("ligpit-queue-helper-shutdown");
+    let path = write_inbox(&fixture, "hang.png", &synthetic_png(208));
+    let engine = vision_engine_for_tests(
+        Some("hang"),
+        Duration::from_secs(30),
+        Duration::from_secs(30),
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        Arc::new(engine.clone()),
+    )
+    .expect("queue");
+    rebuild(&fixture);
+    queue.enqueue(vec![path]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while engine.testing_helper_pid().is_none() {
+        assert!(Instant::now() < deadline, "helper should start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let started = Instant::now();
+    queue.shutdown();
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "shutdown waited for the helper timeout: {:?}",
+        started.elapsed()
+    );
+    let started = Instant::now();
+    drop(queue);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "dropping the queue waited for the helper timeout: {:?}",
+        started.elapsed()
+    );
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn warmup_uses_the_vision_helper() {
+    let temp = temp_dir("ligpit-helper-warmup");
+    let app_data = temp.path().join("app-data");
+    let engine = Arc::new(vision_engine_for_tests(
+        Some("answer"),
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    ));
+    let dyn_engine: Arc<dyn OcrEngine + Send + Sync> = engine.clone();
+    assert!(ligpit_lib::intake::start_first_photo_warmup(
+        &app_data, dyn_engine, "1.2.3"
+    ));
+    let marker = app_data.join(ligpit_lib::intake::WARMUP_MARKER_FILE);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fs::read_to_string(&marker)
+        .map(|text| text.trim() == "1.2.3")
+        .unwrap_or(false)
+    {
+        assert!(Instant::now() < deadline, "warm-up should finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        engine.testing_helper_pid().is_some(),
+        "warm-up should have started the helper"
+    );
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn helper_exits_silently_when_stdin_closes() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ligpit"))
+        .arg("--ligpit-ocr-helper")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run helper");
+    assert!(
+        output.status.success(),
+        "helper exit status: {:?}",
+        output.status
+    );
+    assert!(output.stdout.is_empty(), "helper wrote to stdout");
+    assert!(output.stderr.is_empty(), "helper wrote to stderr");
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+#[ignore]
+#[allow(clippy::zombie_processes)]
+fn killed_parent_middle() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut helper = Command::new(env!("CARGO_BIN_EXE_ligpit"))
+        .args(["--ligpit-ocr-helper", "--ocr-helper-fake=hang"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn helper");
+    let pid = helper.id();
+    let mut stdin = helper.stdin.take().expect("helper stdin");
+    let mut request = Vec::new();
+    request.extend_from_slice(b"LGRQ");
+    request.extend_from_slice(&2u32.to_le_bytes());
+    request.extend_from_slice(&2u32.to_le_bytes());
+    request.extend_from_slice(&16u32.to_le_bytes());
+    request.extend_from_slice(&1u32.to_le_bytes());
+    request.extend_from_slice(&[255u8; 16]);
+    stdin.write_all(&request).expect("write helper request");
+    stdin.flush().expect("flush helper request");
+    std::thread::sleep(Duration::from_millis(100));
+    println!("HELPER_PID {pid}");
+    let _ = std::io::stdout().flush();
+    let _stdin = stdin;
+    let _helper = helper;
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn helper_exits_when_parent_is_force_killed() {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    let exe = std::env::current_exe().expect("test executable");
+    let mut middle = Command::new(exe)
+        .args([
+            "--exact",
+            "killed_parent_middle",
+            "--ignored",
+            "--nocapture",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn middle parent");
+    let stdout = middle.stdout.take().expect("middle stdout");
+    let mut reader = std::io::BufReader::new(stdout);
+    let mut helper_pid = 0u32;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut line = String::new();
+    while Instant::now() < deadline {
+        line.clear();
+        let read = reader.read_line(&mut line).expect("read middle stdout");
+        if read == 0 {
+            break;
+        }
+        if let Some(rest) = line.trim().strip_prefix("HELPER_PID ") {
+            helper_pid = rest.parse().expect("helper pid number");
+            break;
+        }
+    }
+    assert_ne!(helper_pid, 0, "middle parent should report the helper pid");
+    assert!(process_alive(helper_pid), "helper should be alive first");
+    let status = Command::new("/bin/kill")
+        .args(["-9", &middle.id().to_string()])
+        .status()
+        .expect("kill middle parent");
+    assert!(status.success());
+    let _ = middle.wait();
+    assert!(
+        wait_until_gone(helper_pid, Duration::from_secs(10)),
+        "helper {helper_pid} outlived its killed parent"
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn real_vision_reads_the_synthetic_receipt_in_natural_reading_order() {
@@ -1602,7 +2437,7 @@ fn real_vision_reads_the_synthetic_receipt_in_natural_reading_order() {
         return;
     }
     let image = decode::decode_image(&fixture("receipt.png")).expect("receipt decodes");
-    let engine = VisionEngine::new();
+    let engine = real_vision_engine();
     let output = engine.ocr_image(&image).expect("real Vision reading");
     assert_eq!(output.engine, "vision");
     let lower_lines: Vec<String> = output
@@ -1631,7 +2466,7 @@ fn real_vision_reads_the_synthetic_receipt_in_natural_reading_order() {
         .expect("total and amount must share a line");
     assert!(coffee_line < paper_line && paper_line < total_line);
 
-    let outcome = ocr::ocr_file(&fixture("receipt.png")).expect("default OCR on receipt");
+    let outcome = ocr::ocr_file_with_engine(&fixture("receipt.png"), &engine).expect("receipt OCR");
     let OcrOutcome::Done(default_output) = outcome else {
         panic!("receipt should have text");
     };
@@ -1640,8 +2475,13 @@ fn real_vision_reads_the_synthetic_receipt_in_natural_reading_order() {
 
 #[cfg(target_os = "macos")]
 fn rss_kb() -> Option<u64> {
+    rss_kb_of(std::process::id())
+}
+
+#[cfg(target_os = "macos")]
+fn rss_kb_of(pid: u32) -> Option<u64> {
     let output = std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .args(["-o", "rss=", "-p", &pid.to_string()])
         .output()
         .ok()?;
     String::from_utf8_lossy(&output.stdout).trim().parse().ok()
@@ -1659,20 +2499,30 @@ fn vision_autorelease_pool_keeps_memory_bounded_over_100_readings() {
         Ok(image) => image,
         Err(_) => decode::decode_image(&fixture("receipt.png")).expect("receipt fixture decodes"),
     };
-    let engine = VisionEngine::new();
+    let engine = real_vision_engine();
     for _ in 0..3 {
         engine.ocr_image(&image).expect("warm-up reading");
     }
-    let before = rss_kb().expect("ps reports memory use");
+    let helper_pid = engine.testing_helper_pid().expect("helper running");
+    let helper_before = rss_kb_of(helper_pid).expect("ps reports helper memory");
+    let parent_before = rss_kb().expect("ps reports parent memory");
     for _ in 0..100 {
         let output = engine.ocr_image(&image).expect("repeated reading");
         assert!(!output.lines.is_empty(), "receipt text should be read");
     }
-    let after = rss_kb().expect("ps reports memory use");
-    eprintln!("Vision memory before: {before} KB, after: {after} KB");
+    let helper_after_pid = engine.testing_helper_pid().expect("helper still running");
+    let helper_after = rss_kb_of(helper_after_pid).expect("ps reports helper memory");
+    let parent_after = rss_kb().expect("ps reports parent memory");
+    eprintln!(
+        "Vision helper memory before: {helper_before} KB, after: {helper_after} KB; app before: {parent_before} KB, after: {parent_after} KB"
+    );
     assert!(
-        after <= before + 64 * 1024,
-        "memory grew too much over 100 readings: before {before} KB, after {after} KB"
+        helper_after <= helper_before + 64 * 1024,
+        "helper memory grew too much over 100 readings: before {helper_before} KB, after {helper_after} KB"
+    );
+    assert!(
+        parent_after <= parent_before + 64 * 1024,
+        "app memory grew too much over 100 readings: before {parent_before} KB, after {parent_after} KB"
     );
 }
 
@@ -2473,8 +3323,9 @@ fn real_vision_receipts_keep_pairs_and_suggest_correctly() {
         "receipt-tight.png",
         "receipt-tight-tilt3.png",
     ];
+    let engine = real_vision_engine();
     for name in fixtures {
-        let outcome = ocr::ocr_file(&fixture(name)).expect("receipt OCR");
+        let outcome = ocr::ocr_file_with_engine(&fixture(name), &engine).expect("receipt OCR");
         let OcrOutcome::Done(output) = outcome else {
             panic!("expected done for {name}");
         };
@@ -2535,6 +3386,7 @@ fn real_vision_amounts_have_no_trailing_junk() {
         eprintln!("SKIP: Apple Vision text recognition is not available on this machine");
         return;
     }
+    let engine = real_vision_engine();
     for name in [
         "receipt-flat.png",
         "receipt-tilt3.png",
@@ -2542,7 +3394,7 @@ fn real_vision_amounts_have_no_trailing_junk() {
         "receipt-tight.png",
         "receipt-tight-tilt3.png",
     ] {
-        let outcome = ocr::ocr_file(&fixture(name)).expect("receipt OCR");
+        let outcome = ocr::ocr_file_with_engine(&fixture(name), &engine).expect("receipt OCR");
         let OcrOutcome::Done(output) = outcome else {
             panic!("expected done for {name}");
         };
@@ -2564,7 +3416,8 @@ fn footer_pdf_with_real_vision_reads_picture_and_keeps_footer_once() {
         eprintln!("SKIP: Apple Vision text recognition is not available on this machine");
         return;
     }
-    let outcome = ocr::ocr_file(&fixture("footer.pdf")).expect("footer PDF");
+    let engine = real_vision_engine();
+    let outcome = ocr::ocr_file_with_engine(&fixture("footer.pdf"), &engine).expect("footer PDF");
     let OcrOutcome::Done(output) = outcome else {
         panic!("expected done for footer PDF");
     };

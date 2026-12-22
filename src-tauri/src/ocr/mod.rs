@@ -8,7 +8,10 @@
 //! Results with fewer than [`MIN_TEXT_ALNUM`] alphanumeric characters are
 //! `NoText`, and locked PDFs return `NeedsPassword` without calling any
 //! engine. A page failure keeps text read from other pages and
-//! marks the reading partial so the app can show and retry it.
+//! marks the reading partial so the app can show and retry it. A temporary
+//! system failure from the OS engine gets one retry; if it fails again the
+//! file stays queued for the next start. On macOS the OS engine runs in one
+//! long-lived helper process so a hung call can be ended and retried.
 //!
 //! Input files are only ever read. Errors never include file names, document
 //! text or passwords.
@@ -25,6 +28,8 @@ use std::time::Instant;
 use thiserror::Error;
 
 pub mod group;
+#[cfg(target_os = "macos")]
+pub mod helper;
 pub mod queue;
 #[cfg(target_os = "macos")]
 pub mod vision;
@@ -50,6 +55,8 @@ pub use queue::{
 };
 
 pub type Result<T> = std::result::Result<T, OcrError>;
+
+pub(crate) const HELPER_FAILURE_DOMAIN: &str = "ligpit.ocr-helper";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OcrBBox {
@@ -81,6 +88,49 @@ pub enum OcrOutcome {
     NeedsPassword,
 }
 
+/// The error domain and numeric code reported by an OS text reader. It never
+/// carries an error message, because system messages can quote document text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineFailure {
+    domain: String,
+    code: isize,
+}
+
+impl EngineFailure {
+    pub fn new(domain: impl Into<String>, code: isize) -> Self {
+        Self {
+            domain: domain.into(),
+            code,
+        }
+    }
+
+    pub fn domain(&self) -> &str {
+        &self.domain
+    }
+
+    pub fn code(&self) -> isize {
+        self.code
+    }
+
+    /// True when the failure is a system or resource condition that can clear
+    /// without the file changing. Document, request and configuration errors
+    /// stay permanent.
+    pub fn is_temporary(&self) -> bool {
+        (self.domain == "com.apple.Vision"
+            && matches!(
+                self.code,
+                // VNErrorCode: RequestCancelled, OperationFailed, IOError,
+                // InternalError, OutOfMemory, UnknownError, DataUnavailable,
+                // Timeout and the macOS 27 ResourceUnavailable error.
+                1 | 3 | 6 | 9 | 10 | 11 | 17 | 20 | 23
+            ))
+            || (self.domain == HELPER_FAILURE_DOMAIN && (1..=4).contains(&self.code))
+            // TextRecognition returned this system-side error repeatedly after a
+            // slow cold start on macOS 27; the file itself was readable later.
+            || self.domain == "TextRecognition.CRImageReaderError"
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum OcrError {
     #[error("text reading is not available")]
@@ -95,6 +145,8 @@ pub enum OcrError {
     Pdf(#[from] PdfError),
     #[error("text recognition failed")]
     Engine,
+    #[error("text recognition failed")]
+    EngineFailure(EngineFailure),
     #[error("text reading was cancelled")]
     Cancelled,
 }
@@ -108,6 +160,15 @@ impl OcrError {
             self,
             OcrError::Unavailable | OcrError::Decode(DecodeError::HeicUnavailable)
         )
+    }
+
+    /// True when the OS reader reported a temporary system failure rather
+    /// than a problem with the file itself.
+    pub fn is_temporary(&self) -> bool {
+        match self {
+            OcrError::EngineFailure(failure) => failure.is_temporary(),
+            _ => false,
+        }
     }
 }
 
@@ -245,6 +306,24 @@ fn engine_lines(output: OcrOutput) -> (Vec<OcrLine>, String) {
     (lines, id)
 }
 
+/// Runs one engine call, retrying a temporary system failure once. The caller
+/// decides what a second temporary failure means for the file's state.
+fn ocr_engine_with_retry<E: OcrEngine + ?Sized>(
+    engine: &E,
+    image: &DynamicImage,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<OcrOutput> {
+    match engine.ocr_image(image) {
+        Err(error) if error.is_temporary() => {
+            if cancelled() {
+                return Err(OcrError::Cancelled);
+            }
+            engine.ocr_image(image)
+        }
+        result => result,
+    }
+}
+
 fn lines_text(lines: &[OcrLine]) -> String {
     lines
         .iter()
@@ -348,7 +427,7 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
         if cancelled() {
             return Err(OcrError::Cancelled);
         }
-        match engine.ocr_image(&image) {
+        match ocr_engine_with_retry(engine, &image, cancelled) {
             Ok(output) => {
                 let (ocr_lines, engine_id) = engine_lines(output);
                 if !engine_id.is_empty() && !engine_ids.iter().any(|id| id == &engine_id) {
@@ -463,7 +542,7 @@ pub(crate) fn ocr_bytes_cancellable<E: OcrEngine + ?Sized>(
     if cancelled() {
         return Err(OcrError::Cancelled);
     }
-    let output = engine.ocr_image(&image)?;
+    let output = ocr_engine_with_retry(engine, &image, cancelled)?;
     if alnum_count(&output.text) < MIN_TEXT_ALNUM {
         return Ok(OcrBytesResult {
             outcome: OcrOutcome::NoText,

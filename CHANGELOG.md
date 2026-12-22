@@ -41,7 +41,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ### Known problems
 
-- On a Mac, reading a paper can sometimes stop partway, and the papers after it wait. You can still file them by hand. A fix is being worked on.
+- On a Mac, reading can pause for about a minute, and sometimes for several. Apple's text reader freezes now and then; Ligpit restarts it and reads the page again. You can file papers by hand while you wait.
 - Ligpit has not been tried by hand on Windows yet. Automated checks build and test it there.
 
 ### For developers

@@ -1957,6 +1957,126 @@ fn dropping_state_while_reading_closes_index_without_waiting() {
     gate.release(1_000);
 }
 
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn vault_switch_and_drop_do_not_wait_for_helper_timeout() {
+    use ligpit_lib::ocr::vision::VisionEngine;
+    let temp = temp_dir("ligpit-slice-helper-switch");
+    let app_data = temp.path().join("app-data");
+    let vault_a = temp.path().join("A");
+    let vault_b = temp.path().join("B");
+    vault::create_vault(&vault_b).expect("vault B");
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_ligpit"))
+        .arg("--ligpit-ocr-helper")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("warm helper executable");
+    assert!(status.success());
+    let engine: Arc<dyn OcrEngine + Send + Sync> = Arc::new(VisionEngine::with_test_helper(
+        env!("CARGO_BIN_EXE_ligpit"),
+        Some("hang"),
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    ));
+    let state = AppState::new(&app_data, engine);
+    choose_vault(&state, &vault_a);
+    let source = temp.path().join("p.png");
+    write_file(&source, &synthetic_png(64));
+    state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import");
+    assert!(wait_until(Duration::from_secs(5), || {
+        state
+            .list_inbox()
+            .map(|files| files.iter().any(|file| file.ocr_state == OcrState::Running))
+            .unwrap_or(false)
+    }));
+    let started = Instant::now();
+    let choice = state.vault_choose(&vault_b).expect("switch to B");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "vault switch waited for the helper timeout: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(PathBuf::from(&choice.vault), vault_b);
+    let started = Instant::now();
+    drop(state);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "dropping the session waited for the helper timeout: {:?}",
+        started.elapsed()
+    );
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn filing_and_quitting_do_not_wait_for_cold_helper_timeout() {
+    use ligpit_lib::ocr::vision::VisionEngine;
+    let temp = temp_dir("ligpit-slice-helper-cold");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_ligpit"))
+        .arg("--ligpit-ocr-helper")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("warm helper executable");
+    assert!(status.success());
+    let engine: Arc<dyn OcrEngine + Send + Sync> = Arc::new(VisionEngine::with_test_helper(
+        env!("CARGO_BIN_EXE_ligpit"),
+        Some("hang"),
+        Duration::from_secs(30),
+        Duration::from_secs(30),
+    ));
+    let state = AppState::new(&app_data, engine);
+    choose_vault(&state, &vault_root);
+    let source = temp.path().join("photo.png");
+    let bytes = synthetic_png(65);
+    write_file(&source, &bytes);
+    let imports = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import");
+    let id = imports[0].id.expect("id");
+    assert!(wait_until(Duration::from_secs(5), || {
+        state
+            .list_inbox()
+            .map(|files| files.iter().any(|file| file.ocr_state == OcrState::Running))
+            .unwrap_or(false)
+    }));
+
+    let started = Instant::now();
+    let filed = state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-05-01".to_string()),
+                store: Some("Acme Hardware".to_string()),
+                item: Some("Claw Hammer".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("a file in a cold helper wait can still be filed by hand");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "manual filing waited for the helper timeout: {:?}",
+        started.elapsed()
+    );
+    assert!(filed.file.path.starts_with("Receipts/2026/"));
+    assert_eq!(read_file(&vault_root.join(&filed.file.path)), bytes);
+
+    let started = Instant::now();
+    drop(state);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "quitting waited for the cold helper timeout: {:?}",
+        started.elapsed()
+    );
+}
+
 #[test]
 fn start_with_bad_index_reports_error_not_missing_vault() {
     let temp = temp_dir("ligpit-slice-bad-index");
@@ -2789,7 +2909,12 @@ fn real_vision_reads_an_imported_synthetic_receipt() {
     let temp = temp_dir("ligpit-slice-real-vision");
     let app_data = temp.path().join("app-data");
     let vault_root = temp.path().join("Vault");
-    let vision: Arc<dyn OcrEngine + Send + Sync> = Arc::new(VisionEngine::new());
+    let vision: Arc<dyn OcrEngine + Send + Sync> = Arc::new(VisionEngine::with_test_helper(
+        env!("CARGO_BIN_EXE_ligpit"),
+        None,
+        Duration::from_secs(300),
+        Duration::from_secs(45),
+    ));
     let state = AppState::new(&app_data, vision);
     choose_vault(&state, &vault_root);
     let source = temp.path().join("receipt.png");

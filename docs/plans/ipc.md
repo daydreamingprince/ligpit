@@ -93,10 +93,15 @@ file Ligpit lists and finds by name but does not take, such as a text file
 placed in the Vault by hand; it is never sent to reading and its detail is
 `Ligpit can't read this type of file.` `waiting` is a live state for a queued
 row whose file cannot be read yet (for example a HEIC photo without a system
-decoder, or a cloud file that is not downloaded); `ocrDetail` explains what is
-missing in one plain sentence, such as `Install HEIF Image Extensions from the
-Microsoft Store to open this HEIC photo.` The stored row remains `queued` so it retries on
-the next start or when support appears.
+decoder, a cloud file that is not downloaded, or a temporary failure from the
+system text reader); `ocrDetail` explains what is missing in one plain
+sentence, such as `Install HEIF Image Extensions from the Microsoft Store to
+open this HEIC photo.` The stored row remains `queued` so it retries on the
+next start or when support appears. On macOS a timed-out, dead, bad-answering or temporarily failing Vision helper
+is ended and reaped, then a new helper retries that page once; a permanent
+engine failure keeps the helper, and a second failure leaves the row queued and
+reports `waiting` with the plain `text recognition failed` detail while the
+rest of the queue continues.
 
 ### `ImportedFile`
 
@@ -800,4 +805,7 @@ If the saved Vault folder is missing (for example an unplugged drive),
 the index is left alone, and no new empty Vault is created. Startup work runs
 off the main thread so the window stays responsive; closing a session stops its
 queue and progress thread and closes its index connection without waiting for a
-long reading to finish, so running calls do not keep the index file open.
+long reading to finish, so running calls do not keep the index file open. The
+macOS Vision helper starts on the first reading, is reused for the session, and
+exits when its stdin closes; quitting or switching the Vault does not wait for
+a helper timeout.

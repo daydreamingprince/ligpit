@@ -5,8 +5,9 @@
 //! row with that hash is updated together with its search text in one
 //! transaction, wherever the file is now. That makes filing a paper while it
 //! is being read safe. Cloud files that are not downloaded stay queued and
-//! are reported as waiting; an unavailable OS reader leaves the file queued
-//! for the next start instead of saving a finished no-text result.
+//! are reported as waiting; an unavailable OS reader or a temporary system
+//! failure leaves the file queued for the next start instead of saving a
+//! finished failure.
 
 use crate::db::{Db, DbError};
 use crate::fsops;
@@ -670,7 +671,7 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         Err(OcrError::Cancelled) => {
             return;
         }
-        Err(error) if error.is_reading_unavailable() => {
+        Err(error) if error.is_reading_unavailable() || error.is_temporary() => {
             if inner.is_cancelled() {
                 return;
             }

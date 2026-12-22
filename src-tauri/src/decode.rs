@@ -244,19 +244,32 @@ pub fn decode_image(path: &Path) -> Result<DynamicImage, DecodeError> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn cg_image_from_dynamic(
-    image: &DynamicImage,
+pub(crate) fn pixels_on_white(image: &DynamicImage) -> Option<(u32, u32, Vec<u8>)> {
+    let width = image.width();
+    let height = image.height();
+    validate_dimensions(u64::from(width), u64::from(height)).ok()?;
+    Some((width, height, composite_on_white(image)))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn cg_image_from_pixels(
+    width: u32,
+    height: u32,
+    pixels: &[u8],
 ) -> Option<objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>> {
     use objc2_core_foundation::CFData;
     use objc2_core_graphics::{
         CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage,
         CGImageAlphaInfo, CGImageByteOrderInfo,
     };
-    let pixels = composite_on_white(image);
-    let width = image.width() as usize;
-    let height = image.height() as usize;
-    validate_dimensions(width as u64, height as u64).ok()?;
-    let data = CFData::from_bytes(&pixels);
+    validate_dimensions(u64::from(width), u64::from(height)).ok()?;
+    let width = width as usize;
+    let height = height as usize;
+    let row_bytes = width.checked_mul(4)?;
+    if row_bytes.checked_mul(height)? != pixels.len() {
+        return None;
+    }
+    let data = CFData::from_bytes(pixels);
     let provider = CGDataProvider::with_cf_data(Some(&data))?;
     let color_space = CGColorSpace::new_device_rgb()?;
     let bitmap_info =
@@ -267,7 +280,7 @@ pub(crate) fn cg_image_from_dynamic(
             height,
             8,
             32,
-            width.checked_mul(4)?,
+            row_bytes,
             Some(&color_space),
             bitmap_info,
             Some(&provider),
