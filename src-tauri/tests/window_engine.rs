@@ -620,6 +620,7 @@ fn undo_restores_metadata_and_row_fields_that_existed_before_filing() {
         reminder_note: Some("Old note".to_string()),
         state: "pending".to_string(),
         snoozed_until: Some("2026-01-10".to_string()),
+        filed_at_us: None,
     };
     metadata::write_metadata(&vault_root, &old_metadata).expect("seed metadata");
     let restarted = AppState::new(&app_data, engine());

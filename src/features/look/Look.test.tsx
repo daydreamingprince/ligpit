@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import App from '../../App';
 import { installFakeCore, type Scenario } from '../../dev/fakeCore';
 import { fake } from '../../dev/papers';
+import type { FileView } from '../../lib/ipc';
 import { snippetParts } from './snippet';
 
 afterEach(() => {
@@ -64,6 +65,26 @@ describe('search', () => {
     const field = screen.getByRole<HTMLInputElement>('combobox');
     expect(field.value).toBe('records');
     expect([field.selectionStart, field.selectionEnd]).toEqual([0, 7]);
+  });
+
+  it('shows papers from recent_filings before typing, not only this session', async () => {
+    const saved = fake(77, 'warranty');
+    const filed: FileView = {
+      ...saved.view,
+      id: 77,
+      path: 'Warranties/2026/2028-03-04_Harbourside_hedge-trimmer_warranty.pdf',
+      filename: '2028-03-04_Harbourside_hedge-trimmer_warranty.pdf',
+      shelf: 'Warranties',
+      year: 2026,
+      date: '2026-03-04',
+      store: 'Harbourside',
+      item: 'hedge trimmer',
+    };
+    const core = await open({ inbox: [fake(2, 'receipt')], recent: [filed] });
+    await press('k', { metaKey: true });
+    await waitFor(() => expect(core.called('recent_filings')).toEqual([{ limit: 6 }]));
+    const recent = within(await screen.findByRole('group', { name: 'Recent' }));
+    expect(recent.getByRole('option')).toHaveTextContent(/Hedge trimmer warranty/);
   });
 
   it('drops an old answer, and says when nothing matches or search fails', async () => {

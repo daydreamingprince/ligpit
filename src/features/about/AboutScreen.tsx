@@ -1,18 +1,20 @@
-import { useEffect, useRef, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { version } from '../../../package.json';
 import { AboutIcon } from './AboutIcon';
+import type { AboutLink } from '../../lib/ipc';
 import { MESSAGE, SOURCE, SPONSOR } from './message';
 import './about.css';
 
 interface Props {
   onClose: () => void;
-  /** The window may not open links yet, so each address is also on screen to copy. */
-  onOpenLink: (url: string) => void;
+  /** Each address is also on screen to copy when the browser cannot be opened. */
+  onOpenLink: (link: AboutLink) => void | Promise<void>;
 }
 
 export function AboutScreen({ onClose, onOpenLink }: Props) {
   const screen = useRef<HTMLDivElement>(null);
   const close = useRef<HTMLButtonElement>(null);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     const before = document.activeElement;
@@ -21,6 +23,15 @@ export function AboutScreen({ onClose, onOpenLink }: Props) {
       if (before instanceof HTMLElement) before.focus();
     };
   }, []);
+
+  const open = async (link: AboutLink) => {
+    setFailed(false);
+    try {
+      await onOpenLink(link);
+    } catch {
+      setFailed(true);
+    }
+  };
 
   // Keys stay in here, so Enter or a number never files the paper behind this screen.
   const keys = (event: KeyboardEvent) => {
@@ -56,17 +67,20 @@ export function AboutScreen({ onClose, onOpenLink }: Props) {
             <p>{MESSAGE}</p>
           </div>
           <div className="about-link">
-            <button type="button" className="primary large" onClick={() => onOpenLink(SPONSOR)}>
+            <button type="button" className="primary large" onClick={() => void open('support')}>
               Support Ligpit
             </button>
             <span className="mono">{SPONSOR}</span>
           </div>
           <div className="about-link">
-            <button type="button" className="secondary" onClick={() => onOpenLink(SOURCE)}>
+            <button type="button" className="secondary" onClick={() => void open('source')}>
               See the source
             </button>
             <span className="mono">{SOURCE}</span>
           </div>
+          {failed && (
+            <p className="fine" role="alert">Couldn't open your browser. You can copy the address.</p>
+          )}
         </section>
       </div>
     </div>

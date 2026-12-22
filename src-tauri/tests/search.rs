@@ -52,6 +52,7 @@ fn metadata_for(hash: &str, rel_path: &str) -> Metadata {
         reminder_note: None,
         state: "none".to_string(),
         snoozed_until: None,
+        filed_at_us: None,
     }
 }
 

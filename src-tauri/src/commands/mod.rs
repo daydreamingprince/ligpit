@@ -11,12 +11,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub mod files;
+pub mod links;
 pub mod search;
 pub mod vault;
 
@@ -213,6 +215,24 @@ impl Drop for VaultSession {
     }
 }
 
+fn system_now_us() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_micros().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(debug_assertions)]
+fn filed_at_clock_offset_us() -> i64 {
+    testing::filed_at_clock_offset_us()
+}
+
+#[cfg(not(debug_assertions))]
+fn filed_at_clock_offset_us() -> i64 {
+    0
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct FilingUndoRecord {
     pub(crate) id: i64,
@@ -255,6 +275,7 @@ pub struct AppState {
     content_gate: Mutex<HashSet<String>>,
     content_gate_cv: Condvar,
     storage_gate: Mutex<()>,
+    filed_at_clock: AtomicI64,
     maintenance: Mutex<()>,
 }
 
@@ -323,6 +344,7 @@ impl AppState {
             content_gate: Mutex::new(HashSet::new()),
             content_gate_cv: Condvar::new(),
             storage_gate: Mutex::new(()),
+            filed_at_clock: AtomicI64::new(0),
             maintenance: Mutex::new(()),
         }
     }
@@ -742,6 +764,28 @@ impl AppState {
         }
     }
 
+    /// Microseconds since the Unix epoch, strictly increasing in this process
+    /// so papers filed quickly in sequence or across a clock change still have
+    /// a clear newest first.
+    pub(crate) fn next_filed_at_us(&self) -> i64 {
+        let now = system_now_us()
+            .saturating_add(filed_at_clock_offset_us())
+            .max(1);
+        let mut current = self.filed_at_clock.load(Ordering::Relaxed);
+        loop {
+            let next = now.max(current.saturating_add(1));
+            match self.filed_at_clock.compare_exchange_weak(
+                current,
+                next,
+                Ordering::SeqCst,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return next,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
     pub(crate) fn lock_storage(&self) -> MutexGuard<'_, ()> {
         self.storage_gate
             .lock()
@@ -1063,6 +1107,16 @@ pub mod testing {
         static FAIL_NEXT_IMPORT_INDEX_INSERT: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_SETTINGS_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_LIVE_INDEX_MOVE: Cell<bool> = const { Cell::new(false) };
+        static FILED_AT_CLOCK_OFFSET_US: Cell<i64> = const { Cell::new(0) };
+    }
+
+    /// Test hook: shifts the clock read by `next_filed_at_us` on this thread.
+    pub fn set_filed_at_clock_offset_us(offset_us: i64) {
+        FILED_AT_CLOCK_OFFSET_US.with(|offset| offset.set(offset_us));
+    }
+
+    pub(crate) fn filed_at_clock_offset_us() -> i64 {
+        FILED_AT_CLOCK_OFFSET_US.with(|offset| offset.get())
     }
 
     /// A test-controlled pause used to keep one running call between its

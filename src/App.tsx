@@ -19,13 +19,24 @@ import { TopBar } from './features/shell/TopBar';
 import { isMac } from './features/shell/platform';
 import { ShelfView } from './features/look/ShelfView';
 import { Preview } from './features/look/Preview';
-import { Search } from './features/look/Search';
-import { onFileDrop, onOcrProgress, pickFiles, SHELVES, type Shelf } from './lib/ipc';
+import { Search, type Recent } from './features/look/Search';
+import { capitalize, titleFromFilename } from './features/desk/format';
+import { onFileDrop, onOcrProgress, openLink, pickFiles, recentFilings, SHELVES, type AboutLink, type FileView, type Shelf } from './lib/ipc';
 
 const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select, [contenteditable]'));
 
 const focusDesk = () => document.querySelector<HTMLElement>('.win')?.focus();
+
+function recentRow(file: FileView): Recent {
+  const word = file.shelf === 'Receipts' ? 'receipt' : file.shelf === 'Warranties' ? 'warranty' : file.shelf === 'Bills' ? 'bill' : '';
+  const item = file.item?.trim();
+  const store = file.store?.trim();
+  const title = item
+    ? `${capitalize(word ? `${item} ${word}` : item)}${store ? `, ${store}` : ''}`
+    : titleFromFilename(file.filename);
+  return { id: file.id, title, shelf: file.shelf };
+}
 
 function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id: number) => void; onChoose: () => void }) {
   const state = useDesk(store);
@@ -87,6 +98,7 @@ function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id
 
 export default function App() {
   const [searching, setSearching] = useState(false);
+  const [recent, setRecent] = useState<Recent[]>([]);
   const lastQuery = useRef('');
   const [preview, setPreview] = useState<{ id: number; withText?: boolean } | null>(null);
   const [opened, setOpened] = useState<Shelf | null>(null);
@@ -95,6 +107,7 @@ export default function App() {
     setOpened(null);
     focusDesk();
   }, []);
+  const openAboutLink = useCallback((link: AboutLink) => openLink(link), []);
   const store = useMemo(createDeskStore, []);
   const state = useDesk(store);
   const [dropping, setDropping] = useState(false);
@@ -102,6 +115,21 @@ export default function App() {
   const [synced, setSynced] = useState(false);
   const [names, setNames] = useState(false);
   const desk = state.phase === 'desk';
+
+  useEffect(() => {
+    if (!searching) return;
+    let live = true;
+    recentFilings(6)
+      .then((files) => {
+        if (live) setRecent(files.map(recentRow));
+      })
+      .catch(() => {
+        if (live) setRecent([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [searching, state.filed]);
 
   useEffect(() => {
     let live = true;
@@ -235,6 +263,7 @@ export default function App() {
         onMute={() => void store.toggleMute()}
         onSearch={search}
         onAddFiles={() => void choose()}
+        onOpenLink={openAboutLink}
       />
       <main className="main">
         {desk && state.notice && (
@@ -300,7 +329,7 @@ export default function App() {
       />
       {desk && searching && (
         <Search
-          recent={state.filed.slice(-6).reverse().map((f) => ({ id: f.file.id, title: f.title, shelf: f.shelf }))}
+          recent={recent}
           last={lastQuery.current}
           onQuery={(query) => (lastQuery.current = query)}
           indexing={!!state.progress && state.progress.running + state.progress.queued > 0}

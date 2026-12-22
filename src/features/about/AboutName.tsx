@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
+import type { AboutLink } from '../../lib/ipc';
 import { AboutScreen } from './AboutScreen';
 
 /** The name in the top bar. It opens the About screen. */
-export function AboutName({ onOpenLink = () => {} }: { onOpenLink?: (url: string) => void }) {
+export function AboutName({ onOpenLink = () => {} }: { onOpenLink?: (link: AboutLink) => void | Promise<void> }) {
   const [open, setOpen] = useState(false);
   return (
     <>

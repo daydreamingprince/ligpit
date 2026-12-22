@@ -322,6 +322,7 @@ fn file_row_for(rel_path: &str, sha256: &str, ocr_state: &str) -> FileRow {
         ocr_state: ocr_state.to_string(),
         ocr_engine: None,
         rotated_deg: 0,
+        filed_at_us: None,
     }
 }
 

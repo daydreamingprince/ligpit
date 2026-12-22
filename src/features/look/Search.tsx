@@ -11,7 +11,7 @@ const WAIT_MS = 120;
 export interface Recent {
   id: number;
   title: string;
-  shelf: Shelf;
+  shelf: Shelf | null;
 }
 
 interface Props {
@@ -94,7 +94,7 @@ export function Search({ recent, last, onQuery, indexing, onOpen, onClose }: Pro
   };
   const layer = useLayer(keys);
 
-  const row = (r: { id: number; shelf: Shelf | null }, at: number, title: string, where: string, snippet?: string) => (
+  const row = (r: { id: number; shelf: Shelf | null }, at: number, title: string, where: string | null, snippet?: string) => (
     <div
       key={r.id}
       id={`hit-${r.id}`}

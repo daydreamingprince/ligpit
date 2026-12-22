@@ -23,6 +23,8 @@ export interface Scenario {
   folders?: Record<string, Partial<VaultInspect>>;
   /** Undo finds the old name taken. */
   nameTaken?: boolean;
+  /** Papers returned by `recent_filings` before any typing. */
+  recent?: FileView[];
 }
 
 export interface FakeCore {
@@ -167,6 +169,21 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       inbox = [...inbox, view].sort((x, y) => x.id - y.id);
       return { file: view, restoredName: scenario.nameTaken ? 'changed' : 'original' };
     },
+    recent_filings: (a) => {
+      const limit = Math.max(0, Math.min(20, Number(a.limit)));
+      if (scenario.recent) return scenario.recent.slice(0, limit);
+      return [...moved.keys()]
+        .reverse()
+        .slice(0, limit)
+        .map((id) => {
+          const before = moved.get(id)!;
+          const paper = papers.get(id)!;
+          const { date, store, item, filename } = paper.suggestion;
+          const year = Number(date.slice(0, 4));
+          return { ...before.view, shelf: before.shelf as FileView['shelf'], year, date, store, item, filename, path: `${before.shelf}/${year}/${filename}` };
+        });
+    },
+    open_link: () => null,
     import_paths: (a) => {
       if (scenario.dropped) return scenario.dropped;
       return (a.paths as string[]).map((path, i): ImportedFile => {

@@ -203,4 +203,19 @@ describe('the desk', () => {
     await open({ failures: { list_inbox: 'indexFailed' } });
     expect(await screen.findByRole('heading', { name: /couldn’t read its index/ })).toBeInTheDocument();
   });
+
+  it('opens the About links by name and shows the plain failure line', async () => {
+    const core = await open({ inbox: two() });
+    fireEvent.click(screen.getByRole('button', { name: 'About Ligpit' }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Support Ligpit' }));
+    });
+    await waitFor(() => expect(core.called('open_link')).toEqual([{ link: 'support' }]));
+    core.fail('open_link', 'openFailed');
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'See the source' }));
+    });
+    expect(await screen.findByText("Couldn't open your browser. You can copy the address.")).toBeVisible();
+    expect(core.called('open_link')).toEqual([{ link: 'support' }, { link: 'source' }]);
+  });
 });

@@ -22,6 +22,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 **Finding**
 
 - Search by file name or by the words inside a paper, with Cmd+K on a Mac or Ctrl+K on Windows.
+- Search shows the papers you filed last, before you type anything.
 - A large preview of any paper, with zoom, pages and the text Ligpit read.
 - Open a drawer to see its papers by year.
 
@@ -35,7 +36,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Works without the internet and without an account.
 - Light and dark, and the main steps work from the keyboard. Sounds can be turned off with M.
 - A logo: a receipt folded into an L, on a honey wood drawer.
-- An About screen with the version, the license and a few words from the maker.
+- An About screen with the version, the license and a few words from the maker. Its source code and support links open in your browser.
 
 ### Known problems
 

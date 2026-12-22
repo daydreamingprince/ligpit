@@ -660,6 +660,7 @@ impl AppState {
                 ocr_state: ocr_state.clone(),
                 ocr_engine: None,
                 rotated_deg: 0,
+                filed_at_us: None,
             };
             let insert_result = if super::take_fail_next_import_index_insert() {
                 Err(crate::db::DbError::Sqlite(rusqlite::Error::InvalidQuery))
@@ -841,7 +842,7 @@ impl AppState {
 
         let year = chosen_date.year();
         let year_dir_rel = format!("{}/{}", shelf.folder_name(), year);
-        let published = {
+        let (published, filed_at_us) = {
             let _storage = self.lock_storage();
             let year_path = paths::filing_dir(&session.root, shelf, year);
             let year_existed = matches!(
@@ -865,7 +866,7 @@ impl AppState {
             if !year_existed {
                 self.mark_session_created_year_dir(&year_dir_rel);
             }
-            published
+            (published, self.next_filed_at_us())
         };
         let new_rel_path = published
             .path
@@ -905,6 +906,7 @@ impl AppState {
             ));
         }
         metadata_record.last_known_rel_path = new_rel_path.clone();
+        metadata_record.filed_at_us = Some(filed_at_us);
         metadata::write_metadata(&session.root, &metadata_record).map_err(|_| {
             CommandError::new("metadataFailed", "This file's details couldn't be saved.")
         })?;
@@ -920,6 +922,7 @@ impl AppState {
         updated.reminder_note = reminder_note;
         updated.state = Some(state);
         updated.snoozed_until = metadata_record.snoozed_until.clone();
+        updated.filed_at_us = Some(filed_at_us);
 
         if super::take_fail_next_index_update() {
             return Err(CommandError::new(
@@ -1062,6 +1065,7 @@ impl AppState {
         restored_row.reminder_note = record.previous_row.reminder_note.clone();
         restored_row.state = record.previous_row.state.clone();
         restored_row.snoozed_until = record.previous_row.snoozed_until.clone();
+        restored_row.filed_at_us = record.previous_row.filed_at_us;
 
         if super::take_fail_next_index_update() {
             return Err(CommandError::new(
@@ -1313,6 +1317,43 @@ impl AppState {
         Ok(summary)
     }
 
+    /// The most recently filed papers that are still on disk, newest first,
+    /// capped at 20. Filing times live in the index (`filed_at_us`) and come
+    /// from each paper's `.ligpit` metadata on startup, rebuild and sync.
+    pub fn recent_filings(&self, limit: usize) -> Result<Vec<FileView>, CommandError> {
+        let session = self.session()?;
+        let limit = limit.min(20);
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut selected = Vec::new();
+        let mut offset = 0usize;
+        while selected.len() < limit {
+            let remaining = limit - selected.len();
+            let batch = session
+                .db
+                .recent_filed_rows(remaining, offset)
+                .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
+            if batch.is_empty() {
+                break;
+            }
+            let fetched = batch.len();
+            for row in batch {
+                if selected.len() >= limit {
+                    break;
+                }
+                if existing_vault_file(&session, &row.vault_rel_path).is_ok() {
+                    selected.push(row);
+                }
+            }
+            offset += fetched;
+            if fetched < remaining {
+                break;
+            }
+        }
+        Ok(file_views(&session, &selected))
+    }
+
     pub fn list_shelf(&self, shelf: impl AsRef<str>) -> Result<Vec<FileView>, CommandError> {
         let chosen = shelf_from_str(shelf.as_ref())
             .ok_or_else(|| CommandError::new("invalidShelf", "Choose one of the six drawers."))?;
@@ -1465,6 +1506,18 @@ pub async fn list_shelf(
 ) -> Result<Vec<FileView>, CommandError> {
     let state = shared(&state);
     tauri::async_runtime::spawn_blocking(move || state.list_shelf(&shelf))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn recent_filings(
+    state: State<'_, Arc<AppState>>,
+    limit: i64,
+) -> Result<Vec<FileView>, CommandError> {
+    let state = shared(&state);
+    let limit = limit.clamp(0, 20) as usize;
+    tauri::async_runtime::spawn_blocking(move || state.recent_filings(limit))
         .await
         .map_err(|_| CommandError::internal())?
 }

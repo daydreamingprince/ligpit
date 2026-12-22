@@ -1497,8 +1497,8 @@ fn load_previous_rows(conn: &Connection) -> Result<Vec<PreviousRow>, db::DbError
     let rows = stmt.query_map([], |row| {
         Ok(PreviousRow {
             row: db::file_row_from_row(row)?,
-            fts_name: row.get(18)?,
-            fts_ocr: row.get(19)?,
+            fts_name: row.get(19)?,
+            fts_ocr: row.get(20)?,
         })
     })?;
     let mut out = Vec::new();
@@ -1519,12 +1519,13 @@ fn insert_scanned_file(tx: &Transaction<'_>, file: &ScannedFile) -> Result<(), r
         .map(|record| record.state.clone())
         .unwrap_or_else(|| "none".to_string());
     let snoozed_until = metadata.and_then(|record| record.snoozed_until.clone());
+    let filed_at_us = metadata.and_then(|record| record.filed_at_us);
     tx.execute(
         "INSERT INTO files (
             vault_rel_path, sha256, bytes, mtime_ms, ext, shelf, year,
             date_text, store_text, item_text, due_date, reminder_note,
-            state, snoozed_until, ocr_state, ocr_engine, rotated_deg
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            state, snoozed_until, ocr_state, ocr_engine, rotated_deg, filed_at_us
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         params![
             file.rel_path,
             file.sha256,
@@ -1543,6 +1544,7 @@ fn insert_scanned_file(tx: &Transaction<'_>, file: &ScannedFile) -> Result<(), r
             file.ocr_state,
             file.ocr_engine,
             0,
+            filed_at_us,
         ],
     )?;
     let file_id = tx.last_insert_rowid();
@@ -1564,8 +1566,8 @@ fn insert_previous_row(
         "INSERT INTO files (
             vault_rel_path, sha256, bytes, mtime_ms, ext, shelf, year,
             date_text, store_text, item_text, due_date, reminder_note,
-            state, snoozed_until, ocr_state, ocr_engine, rotated_deg
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            state, snoozed_until, ocr_state, ocr_engine, rotated_deg, filed_at_us
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         params![
             row.vault_rel_path,
             row.sha256,
@@ -1584,6 +1586,7 @@ fn insert_previous_row(
             row.ocr_state,
             row.ocr_engine,
             row.rotated_deg,
+            row.filed_at_us,
         ],
     )?;
     let file_id = tx.last_insert_rowid();
@@ -1730,6 +1733,7 @@ struct ScannedMetadataFields {
     reminder_note: Option<String>,
     state: String,
     snoozed_until: Option<String>,
+    filed_at_us: Option<i64>,
 }
 
 fn scanned_metadata_fields(file: &ScannedFile) -> ScannedMetadataFields {
@@ -1744,6 +1748,7 @@ fn scanned_metadata_fields(file: &ScannedFile) -> ScannedMetadataFields {
             .map(|metadata| metadata.state.clone())
             .unwrap_or_else(|| "none".to_string()),
         snoozed_until: record.and_then(|metadata| metadata.snoozed_until.clone()),
+        filed_at_us: record.and_then(|metadata| metadata.filed_at_us),
     }
 }
 
@@ -1753,8 +1758,8 @@ fn insert_reconciled_row(tx: &Transaction<'_>, file: &ScannedFile) -> Result<i64
         "INSERT INTO files (
             vault_rel_path, sha256, bytes, mtime_ms, ext, shelf, year,
             date_text, store_text, item_text, due_date, reminder_note,
-            state, snoozed_until, ocr_state, ocr_engine, rotated_deg
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0)",
+            state, snoozed_until, ocr_state, ocr_engine, rotated_deg, filed_at_us
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0, ?17)",
         params![
             file.rel_path,
             file.sha256,
@@ -1772,6 +1777,7 @@ fn insert_reconciled_row(tx: &Transaction<'_>, file: &ScannedFile) -> Result<i64
             fields.snoozed_until,
             file.ocr_state,
             file.ocr_engine,
+            fields.filed_at_us,
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -1880,7 +1886,8 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                     || existing.due_date != fields.due_date
                     || existing.reminder_note != fields.reminder_note
                     || existing.state.as_deref().unwrap_or("none") != fields.state
-                    || existing.snoozed_until != fields.snoozed_until;
+                    || existing.snoozed_until != fields.snoozed_until
+                    || existing.filed_at_us != fields.filed_at_us;
                 let ocr_row_changed = existing.ocr_state != expected_ocr_state
                     || existing.ocr_engine != expected_ocr_engine;
                 let existing_ocr_text =
@@ -1914,6 +1921,7 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                     updated.reminder_note = fields.reminder_note;
                     updated.state = Some(fields.state);
                     updated.snoozed_until = fields.snoozed_until;
+                    updated.filed_at_us = fields.filed_at_us;
                 }
                 if sha_changed || ocr_row_changed {
                     updated.ocr_state = expected_ocr_state;
@@ -1960,6 +1968,7 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                 updated.reminder_note = fields.reminder_note;
                 updated.state = Some(fields.state);
                 updated.snoozed_until = fields.snoozed_until;
+                updated.filed_at_us = fields.filed_at_us;
                 updated.ocr_state = expected_ocr_state;
                 updated.ocr_engine = expected_ocr_engine;
                 updates.push(ReconciledUpdate {
@@ -2001,7 +2010,7 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                     ext = ?6, shelf = ?7, year = ?8, date_text = ?9,
                     store_text = ?10, item_text = ?11, due_date = ?12,
                     reminder_note = ?13, state = ?14, snoozed_until = ?15,
-                    ocr_state = ?16, ocr_engine = ?17
+                    ocr_state = ?16, ocr_engine = ?17, filed_at_us = ?18
                  WHERE id = ?1",
                 params![
                     update.id,
@@ -2021,6 +2030,7 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                     row.snoozed_until,
                     row.ocr_state,
                     row.ocr_engine,
+                    row.filed_at_us,
                 ],
             )?;
             if update.replace_fts {
@@ -2040,7 +2050,7 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                     ext = ?6, shelf = ?7, year = ?8, date_text = ?9,
                     store_text = ?10, item_text = ?11, due_date = ?12,
                     reminder_note = ?13, state = ?14, snoozed_until = ?15,
-                    ocr_state = ?16, ocr_engine = ?17
+                    ocr_state = ?16, ocr_engine = ?17, filed_at_us = ?18
                  WHERE id = ?1",
                 params![
                     update.id,
@@ -2060,6 +2070,7 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                     row.snoozed_until,
                     row.ocr_state,
                     row.ocr_engine,
+                    row.filed_at_us,
                 ],
             )?;
             replace_fts_row(

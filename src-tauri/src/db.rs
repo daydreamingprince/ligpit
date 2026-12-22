@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS files (
@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS files (
   state TEXT,
   snoozed_until TEXT,
   ocr_state TEXT NOT NULL,
-  ocr_engine TEXT, rotated_deg INTEGER NOT NULL DEFAULT 0
+  ocr_engine TEXT, rotated_deg INTEGER NOT NULL DEFAULT 0,
+  filed_at_us INTEGER
 );
 CREATE INDEX IF NOT EXISTS files_sha ON files(sha256);
 CREATE TABLE IF NOT EXISTS reminders (
@@ -62,7 +63,7 @@ pub enum DbError {
     Poisoned,
 }
 
-pub(crate) const FILE_ROW_COLUMNS: &str = "id, vault_rel_path, sha256, bytes, mtime_ms, ext, shelf, year, date_text, store_text, item_text, due_date, reminder_note, state, snoozed_until, ocr_state, ocr_engine, rotated_deg";
+pub(crate) const FILE_ROW_COLUMNS: &str = "id, vault_rel_path, sha256, bytes, mtime_ms, ext, shelf, year, date_text, store_text, item_text, due_date, reminder_note, state, snoozed_until, ocr_state, ocr_engine, rotated_deg, filed_at_us";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileRow {
@@ -84,6 +85,7 @@ pub struct FileRow {
     pub ocr_state: String,
     pub ocr_engine: Option<String>,
     pub rotated_deg: i32,
+    pub filed_at_us: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +147,7 @@ pub(crate) fn file_row_from_row(row: &rusqlite::Row<'_>) -> Result<FileRow, rusq
         ocr_state: row.get(15)?,
         ocr_engine: row.get(16)?,
         rotated_deg: row.get(17)?,
+        filed_at_us: row.get(18)?,
     })
 }
 
@@ -170,13 +173,25 @@ fn migrate(conn: &mut Connection) -> Result<(), DbError> {
     }
     if version < SCHEMA_VERSION {
         let tx = conn.transaction()?;
-        if let Err(error) = tx.execute_batch(SCHEMA_SQL) {
-            if looks_like_wrong_schema(&error) {
-                return Err(DbError::WrongSchema {
-                    detail: error.to_string(),
-                });
+        if version < 1 {
+            if let Err(error) = tx.execute_batch(SCHEMA_SQL) {
+                if looks_like_wrong_schema(&error) {
+                    return Err(DbError::WrongSchema {
+                        detail: error.to_string(),
+                    });
+                }
+                return Err(DbError::Sqlite(error));
             }
-            return Err(DbError::Sqlite(error));
+        }
+        if version == 1 {
+            if let Err(error) = tx.execute("ALTER TABLE files ADD COLUMN filed_at_us INTEGER", []) {
+                if looks_like_wrong_schema(&error) {
+                    return Err(DbError::WrongSchema {
+                        detail: error.to_string(),
+                    });
+                }
+                return Err(DbError::Sqlite(error));
+            }
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
@@ -440,6 +455,26 @@ impl Db {
         Ok(out)
     }
 
+    /// Filed papers ordered newest filing first for the recent list. One
+    /// query with a limit; unknown times sort after known times, then by
+    /// modified time and path so the result is deterministic.
+    pub fn recent_filed_rows(&self, limit: usize, offset: usize) -> Result<Vec<FileRow>, DbError> {
+        let conn = self.lock_conn()?;
+        let sql = format!(
+            "SELECT {FILE_ROW_COLUMNS} FROM files
+             WHERE shelf IS NOT NULL
+             ORDER BY (filed_at_us IS NULL) ASC, filed_at_us DESC, mtime_ms DESC, vault_rel_path DESC
+             LIMIT ?1 OFFSET ?2"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![limit as i64, offset as i64], file_row_from_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     pub fn file_by_id(&self, id: i64) -> Result<Option<FileRow>, DbError> {
         let conn = self.lock_conn()?;
         let sql = format!("SELECT {FILE_ROW_COLUMNS} FROM files WHERE id = ?1");
@@ -476,7 +511,8 @@ impl Db {
             "UPDATE files SET
                 vault_rel_path = ?2, shelf = ?3, year = ?4,
                 date_text = ?5, store_text = ?6, item_text = ?7,
-                due_date = ?8, reminder_note = ?9, state = ?10, snoozed_until = ?11
+                due_date = ?8, reminder_note = ?9, state = ?10, snoozed_until = ?11,
+                filed_at_us = ?12
              WHERE id = ?1",
             params![
                 id,
@@ -490,6 +526,7 @@ impl Db {
                 row.reminder_note,
                 row.state,
                 row.snoozed_until,
+                row.filed_at_us,
             ],
         )?;
         if changed == 0 {
@@ -869,8 +906,8 @@ fn insert_file_row_in(
         "INSERT INTO files (
             vault_rel_path, sha256, bytes, mtime_ms, ext, shelf, year,
             date_text, store_text, item_text, due_date, reminder_note,
-            state, snoozed_until, ocr_state, ocr_engine, rotated_deg
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            state, snoozed_until, ocr_state, ocr_engine, rotated_deg, filed_at_us
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         params![
             row.vault_rel_path,
             row.sha256,
@@ -889,6 +926,7 @@ fn insert_file_row_in(
             row.ocr_state,
             row.ocr_engine,
             row.rotated_deg,
+            row.filed_at_us,
         ],
     )?;
     let id = tx.last_insert_rowid();

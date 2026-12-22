@@ -45,6 +45,8 @@ Command error codes:
 | `moveFailed` | The file could not be moved and is still in Inbox. |
 | `indexFailed` | The index could not be read, rebuilt or updated. |
 | `undoUnavailable` | No active filing matches the id, or the filed file has since moved, been renamed or changed, so it stays where it is. |
+| `invalidLink` | `open_link` was called with a name other than `support` or `source`. |
+| `openFailed` | The system could not open the default browser. |
 | `readFailed` | A file's text could not be read. |
 | `invalidSize` | `maxPx` was zero. |
 | `needsPassword` | The PDF needs its password before it can be shown. |
@@ -668,6 +670,39 @@ An invalid shelf returns `invalidShelf`.
 ]
 ```
 
+### `recent_filings(limit)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `limit` | number | Most papers to return; capped at 20. Zero or negative returns `[]`. |
+
+Result: `FileView[]` of filed papers whose file still exists, newest filed
+first, up to `limit`. Only papers in a drawer are included; Inbox papers and
+undone filings are left out, and a row whose file is gone from disk is skipped.
+The list is read from the index in one ordered query with a `LIMIT`: rows carry
+`files.filed_at_us`, copied from metadata when a paper is filed, restored on
+undo, and read back from `.ligpit/metadata/<sha256>.json` during startup
+reconcile and index rebuild. Only the returned rows are checked on disk; if a
+row's file is missing the next rows are asked for until the limit or the end.
+The op reads no metadata files per paper.
+
+`filed_at_us` is an ordinary optional field of the metadata record (serde
+default, omitted when absent), in Unix microseconds. It syncs with the Vault
+and survives restarts, rebuilds, renames and metadata migrations. A value that
+is not a positive integer, is too large, or is more than 24 hours ahead of the
+current clock is treated as unknown (`NULL` in the index and omitted from
+metadata on the next write) and never stops filing, undoing, listing or
+migrating. Within one session new filings get a strictly increasing value even
+when the system clock moves back or forward, so newer filings stay first; a
+bad far-future value therefore does not keep a paper on top across a restart.
+Unknown values sort after timestamped papers, by file modified time then path.
+Identical bytes in two drawers share one metadata record and its latest
+`filed_at_us`; both existing copies appear in recent filings and, after
+rebuild or reconcile, carry that same latest time with path as the tie-break.
+The window's search "Recent" list before typing calls this with `limit: 6`.
+
 ### `get_settings()`
 
 Arguments: none.
@@ -691,6 +726,28 @@ Result: `SettingsView` (the saved settings, preserving the Vault path).
 ```json
 { "vaultPath": "/example/Ligpit Vault", "mute": true }
 ```
+
+### `open_link(link)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `link` | string | The name `support` or `source`; never an address. |
+
+Result: no value (`null`).
+
+Opens exactly one fixed address in the system default browser through the
+opener plugin from Rust: `support` opens
+`https://github.com/sponsors/daydreamingprince` and `source` opens
+`https://github.com/daydreamingprince/ligpit`. The addresses live in Rust; the
+window never sends an address, and any other value returns `invalidLink`
+without opening anything. The window has no opener permission, and only the
+About screen's buttons call this command. Ligpit itself sends nothing over the
+network. If the system cannot launch the browser the command returns
+`openFailed` with the message
+`Couldn't open your browser. You can copy the address.`, and the About screen
+shows that sentence while keeping each address on screen to copy.
 
 ## Events
 

@@ -14,6 +14,8 @@ export type OcrState =
 
 export type SyncKind = 'iCloudDrive' | 'GoogleDrive' | 'OneDrive' | 'Syncthing';
 
+export type AboutLink = 'support' | 'source';
+
 export interface FileView {
   id: number;
   path: string;
@@ -166,6 +168,8 @@ export const fileFile = (id: number, edits: FileEdits) =>
   invoke<{ file: FileView; from: string }>('file_file', { id, edits });
 export const undoFiling = (id: number) => invoke<UndoResult>('undo_filing', { id });
 export const search = (query: string) => invoke<SearchResult[]>('search', { query });
+export const recentFilings = (limit: number) => invoke<FileView[]>('recent_filings', { limit });
+export const openLink = (link: AboutLink) => invoke<void>('open_link', { link });
 export const getFile = (id: number) => invoke<FileView>('get_file', { id });
 export const listShelf = (shelf: Shelf) => invoke<FileView[]>('list_shelf', { shelf });
 export const getPreviewText = (id: number) => invoke<PreviewText>('get_preview_text', { id });

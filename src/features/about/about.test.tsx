@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { AboutName } from './AboutName';
 
 afterEach(cleanup);
@@ -18,16 +18,22 @@ describe('About', () => {
     expect(screen.getByRole('dialog').querySelector('.about-letter')!.textContent).toBe(EXACT);
   });
 
-  it('asks for each link to be opened and shows its address', () => {
+  it('asks for each link by name and shows its address', () => {
     const onOpenLink = open();
     fireEvent.click(screen.getByRole('button', { name: 'Support Ligpit' }));
     fireEvent.click(screen.getByRole('button', { name: 'See the source' }));
-    expect(onOpenLink.mock.calls).toEqual([
-      ['https://github.com/sponsors/daydreamingprince'],
-      ['https://github.com/daydreamingprince/ligpit'],
-    ]);
+    expect(onOpenLink.mock.calls).toEqual([['support'], ['source']]);
     expect(screen.getByText('https://github.com/sponsors/daydreamingprince')).toBeVisible();
     expect(screen.getByText('https://github.com/daydreamingprince/ligpit')).toBeVisible();
+  });
+
+  it('says plainly when the browser could not be opened', async () => {
+    const onOpenLink = vi.fn().mockRejectedValue(new Error('no browser'));
+    open(onOpenLink);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Support Ligpit' }));
+    });
+    expect(await screen.findByText("Couldn't open your browser. You can copy the address.")).toBeVisible();
   });
 
   it('closes on Escape, gives focus back and lets no key through', () => {

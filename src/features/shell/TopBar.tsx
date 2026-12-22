@@ -1,3 +1,4 @@
+import type { AboutLink } from '../../lib/ipc';
 import { AboutName } from '../about/AboutName';
 import { Icon } from './Icon';
 import { isMac, shortcut } from './platform';
@@ -9,13 +10,14 @@ interface Props {
   onMute: () => void;
   onSearch: () => void;
   onAddFiles: () => void;
+  onOpenLink?: (link: AboutLink) => void | Promise<void>;
   mac?: boolean;
 }
 
-export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, mac = isMac() }: Props) {
+export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, mac = isMac() }: Props) {
   return (
     <header className="top">
-      {bare ? <span className="word">Ligpit</span> : <AboutName />}
+      {bare ? <span className="word">Ligpit</span> : <AboutName onOpenLink={onOpenLink} />}
       {!bare && (
         <>
           <button type="button" className="tb" onClick={onSearch}>

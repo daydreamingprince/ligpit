@@ -7,10 +7,11 @@
 
 use crate::fsops::{self, EntryKind};
 use chrono::NaiveDate;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
 
@@ -47,6 +48,43 @@ pub struct Metadata {
     #[serde(default = "default_state")]
     pub state: String,
     pub snoozed_until: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_filed_at"
+    )]
+    pub filed_at_us: Option<i64>,
+}
+
+const MAX_FUTURE_SKEW_US: i64 = 24 * 60 * 60 * 1_000_000;
+
+fn now_us() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_micros().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+        .max(1)
+}
+
+/// Values outside a positive, near-present range are treated as unknown so a
+/// damaged or far-future number never stops filing or keeps a paper on top.
+fn sanitize_filed_at_us(value: Option<i64>) -> Option<i64> {
+    let value = value?;
+    if value <= 0 || value > now_us().saturating_add(MAX_FUTURE_SKEW_US) {
+        return None;
+    }
+    Some(value)
+}
+
+fn deserialize_filed_at<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_i64()
+        .and_then(|raw| sanitize_filed_at_us(Some(raw))))
 }
 
 impl Metadata {
@@ -62,6 +100,7 @@ impl Metadata {
             reminder_note: None,
             state: default_state(),
             snoozed_until: None,
+            filed_at_us: None,
         }
     }
 
@@ -121,6 +160,36 @@ pub enum MetadataError {
     NotFound { path: PathBuf },
     #[error("record already exists: {}", path.display())]
     AlreadyExists { path: PathBuf },
+}
+
+#[cfg(debug_assertions)]
+fn note_metadata_read() {
+    testing::record_metadata_read();
+}
+
+#[cfg(not(debug_assertions))]
+fn note_metadata_read() {}
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod testing {
+    use std::cell::Cell;
+
+    thread_local! {
+        static METADATA_READS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn reset_reads() {
+        METADATA_READS.with(|calls| calls.set(0));
+    }
+
+    pub fn read_count() -> usize {
+        METADATA_READS.with(|calls| calls.get())
+    }
+
+    pub(crate) fn record_metadata_read() {
+        METADATA_READS.with(|calls| calls.set(calls.get() + 1));
+    }
 }
 
 pub fn metadata_dir(vault: &Path) -> PathBuf {
@@ -484,26 +553,28 @@ fn validate_metadata_for_vault(metadata: &Metadata) -> Result<(), MetadataError>
 }
 
 pub fn write_metadata(vault: &Path, metadata: &Metadata) -> Result<(), MetadataError> {
-    validate_metadata_for_vault(metadata)?;
-    if metadata.version != METADATA_VERSION {
+    let mut normalized = metadata.clone();
+    normalized.filed_at_us = sanitize_filed_at_us(metadata.filed_at_us);
+    validate_metadata_for_vault(&normalized)?;
+    if normalized.version != METADATA_VERSION {
         return Err(MetadataError::UnsupportedVersion {
             path: PathBuf::new(),
-            version: metadata.version,
+            version: normalized.version,
         });
     }
     check_ligpit_subdir(vault, "metadata", true)?;
-    let path = metadata_path(vault, &metadata.sha256);
+    let path = metadata_path(vault, &normalized.sha256);
     match kind_of(&path)? {
         None => {}
         Some(EntryKind::File) => {
             // Never overwrite a corrupt or newer-version record.
-            read_metadata(vault, &metadata.sha256)?;
+            read_metadata(vault, &normalized.sha256)?;
         }
         Some(EntryKind::Link) => return Err(MetadataError::Link { path: path.clone() }),
         Some(_) => return Err(MetadataError::NotFile { path: path.clone() }),
     }
     let mut bytes =
-        serde_json::to_vec_pretty(metadata).map_err(|error| MetadataError::Corrupt {
+        serde_json::to_vec_pretty(&normalized).map_err(|error| MetadataError::Corrupt {
             path: path.clone(),
             reason: error.to_string(),
         })?;
@@ -545,6 +616,7 @@ pub fn remove_metadata(vault: &Path, sha256: &str) -> Result<bool, MetadataError
 }
 
 pub fn read_metadata(vault: &Path, sha256: &str) -> Result<Option<Metadata>, MetadataError> {
+    note_metadata_read();
     if !is_valid_sha256(sha256) {
         return Err(MetadataError::InvalidHash);
     }
@@ -577,6 +649,10 @@ pub fn read_metadata(vault: &Path, sha256: &str) -> Result<Option<Metadata>, Met
     if metadata.sha256 != sha256 {
         return Err(MetadataError::HashMismatch { path });
     }
+    let metadata = Metadata {
+        filed_at_us: sanitize_filed_at_us(metadata.filed_at_us),
+        ..metadata
+    };
     Ok(Some(metadata))
 }
 
