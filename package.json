@@ -6,11 +6,12 @@
   "license": "GPL-3.0-or-later",
   "scripts": {
     "dev": "vite",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.e2e.json --noEmit",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview",
     "test": "vitest run --exclude 'scripts/**'",
     "test:scripts": "node --test scripts/changelog.test.mjs scripts/check-version.test.mjs scripts/check-licenses.test.mjs scripts/release-notes.test.mjs scripts/sha256sums.test.mjs",
+    "test:e2e": "playwright test",
     "check:version": "node scripts/check-version.mjs",
     "check:licenses": "node scripts/check-licenses.mjs",
     "tauri": "tauri"

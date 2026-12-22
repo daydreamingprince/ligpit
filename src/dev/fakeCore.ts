@@ -155,6 +155,41 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     Receipts: 'receipt', Warranties: 'warranty', Bills: 'bill', IDs: 'idcard', Medical: 'medical', Important: 'letter',
   };
   const STORES = ['Cobble Cycles', 'Juniper Home', 'Northlight', 'Port Ellery', 'Larkspur Walk', 'Quay Hardware'];
+  // Mirrors FTS5 unicode61 with remove_diacritics 2 and the engine's prefix terms.
+  const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const escapeHtml = (text: string) => text
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+  const wordsOf = (text: string) => [...text.matchAll(/[\p{L}\p{N}]+/gu)];
+  const tokensOf = (text: string) => wordsOf(text).map((match) => fold(match[0]));
+  const marked = (text: string, terms: string[][], prefix: boolean) => {
+    let out = '';
+    let last = 0;
+    for (const match of wordsOf(text)) {
+      const token = fold(match[0]);
+      const hit = terms.some((term) => term.length === 1 && (prefix ? token.startsWith(term[0]!) : token === term[0]!));
+      if (!hit) continue;
+      const at = match.index!;
+      out += `${escapeHtml(text.slice(last, at))}<mark>${escapeHtml(match[0])}</mark>`;
+      last = at + match[0].length;
+    }
+    return out + escapeHtml(text.slice(last));
+  };
+  const matchesTerms = (tokens: string[], terms: string[][], prefix: boolean) =>
+    terms.every((term) => term.every((word) => tokens.some((token) => (prefix ? token.startsWith(word) : token === word))));
+  const snippetFor = (text: string, terms: string[][], prefix: boolean) => {
+    const words = wordsOf(text);
+    const at = words.find((match) => {
+      const token = fold(match[0]);
+      return terms.some((term) => term.length === 1 && (prefix ? token.startsWith(term[0]!) : token === term[0]!));
+    });
+    if (!at) return '';
+    const start = Math.max(0, at.index! - 20);
+    const end = Math.min(text.length, at.index! + at[0].length + 60);
+    return marked(text.slice(start, end), terms, prefix);
+  };
+  const editOptional = (edit: string | undefined, fallback: string | null | undefined) =>
+    edit === undefined ? fallback ?? null : edit.trim() || null;
   const already = (shelf: string): FileView[] => {
     const at = (SHELVES as readonly string[]).indexOf(shelf);
     const filedNow = [...moved.values()].filter((m) => m.shelf === shelf).length;
@@ -304,10 +339,13 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const named = edits.filename
         ?? (reworded ? buildPaper(paper.view, paper.suggestion, { date: typedDate, store: typedStore, item: typedItem }, true).filename : paper.suggestion.filename);
       const filename = uniqueName(edits.shelf, year, named, id);
-      const store = edits.store ?? paper.suggestion.store;
-      const item = edits.item ?? paper.suggestion.item;
+      const store = editOptional(edits.store, paper.suggestion.store);
+      const item = editOptional(edits.item, paper.suggestion.item);
+      const dueDate = edits.dueDate === undefined
+        ? paper.suggestion.reminder?.date ?? null
+        : edits.dueDate.trim() || null;
       const current: FileView = {
-        ...paper.view, shelf: edits.shelf, year, date, store, item, filename,
+        ...paper.view, shelf: edits.shelf, year, date, store, item, dueDate, filename,
         path: `${edits.shelf}/${year}/${filename}`,
       };
       moved.set(id, {
@@ -468,23 +506,43 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     },
     get_page_count: () => scenario.pageCount ?? 1,
     search: (a) => {
-      const q = (a.query as string).toLowerCase();
-      return [...papers.values()].flatMap((p) => {
+      const raw = (a.query as string).trim();
+      if (!raw) return [];
+      const docs = [...papers.values()].map((p) => {
         const view = viewOf(p.view.id) ?? p.view;
         const filed = moved.has(p.view.id) ? moved.get(p.view.id)!.shelf : null;
-        const name = view.filename;
-        const body = textOf(p.view.id);
-        const at = body.toLowerCase().indexOf(q);
-        const nameMatch = name.toLowerCase().includes(q);
-        if (!nameMatch && at < 0) return [];
-        const snippet = at < 0 ? '' : `${body.slice(Math.max(0, at - 20), at)}<mark>${body.slice(at, at + q.length)}</mark>${body.slice(at + q.length, at + 60)}`.replace(/\n/g, ' ');
+        return { p, view, filed, name: view.filename, body: textOf(p.view.id) };
+      });
+      const terms = raw.split(/\s+/).map(tokensOf).filter((term) => term.length > 0);
+      const fallback = raw.length <= 2 || terms.length === 0;
+      const hits = docs.flatMap(({ p, view, filed, name, body }) => {
+        let nameMatch = false;
+        let textMatch = false;
+        let snippet = '';
+        if (fallback) {
+          nameMatch = name.toLowerCase().includes(raw.toLowerCase());
+          if (!nameMatch) return [];
+          snippet = marked(name, [[raw.toLowerCase()]], false);
+        } else {
+          const nameTokens = tokensOf(name);
+          const bodyTokens = tokensOf(body);
+          const nameExact = matchesTerms(nameTokens, terms, false);
+          const bodyExact = matchesTerms(bodyTokens, terms, false);
+          const namePrefix = nameExact || matchesTerms(nameTokens, terms, true);
+          const bodyPrefix = bodyExact || matchesTerms(bodyTokens, terms, true);
+          nameMatch = namePrefix;
+          textMatch = bodyPrefix;
+          if (!nameMatch && !textMatch) return [];
+          if (textMatch) snippet = snippetFor(body, terms, !bodyExact);
+        }
         return [{
           id: p.view.id, path: view.path, filename: name, shelf: filed,
           year: filed ? view.year ?? Number(view.date!.slice(0, 4)) : null,
           date: view.date ?? p.suggestion.date, snippet,
-          matchedIn: nameMatch ? (at < 0 ? 'name' : 'nameAndText') : 'text', nameMatch,
+          matchedIn: nameMatch ? (textMatch ? 'nameAndText' : 'name') : 'text', nameMatch,
         }];
       });
+      return hits.slice(0, 30);
     },
     get_file: (a) => {
       const view = resolveView(a.id as number);

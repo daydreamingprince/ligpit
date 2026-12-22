@@ -1,0 +1,122 @@
+import { expect, test } from '@playwright/test';
+import {
+  devCalls, modKey, openApp, pressKey, SHELF_COUNTS, type InboxSetup,
+} from './support';
+
+test('search handles no result, accents, Filipino words, marks and keyboard opening', async ({ page }) => {
+  await openApp(page, {
+    shelves: SHELF_COUNTS,
+    inbox: [
+      { id: 1, key: 'receipt', overrides: { store: 'Café Mabuhay', item: 'resibo ng kuryente', date: '2026-12-18', shelf: 'Receipts', ext: 'jpg' } },
+      { id: 2, key: 'warranty', overrides: { store: 'Sari-Sari ng Mabuhay', item: 'isang taon', date: '2026-03-04', shelf: 'Warranties' } },
+    ],
+  });
+  await expect(page.locator('.sentence')).toContainText('resibo ng kuryente');
+  await expect(page.locator('.win')).toBeFocused();
+  const mod = await modKey(page);
+
+  await pressKey(page, `${mod}+k`);
+  const dialog = page.getByRole('dialog', { name: 'Search' });
+  await expect(dialog).toBeVisible();
+  const field = dialog.getByRole('combobox', { name: 'Search names and words' });
+  await expect(field).toBeFocused();
+  await expect(dialog.getByText('Type a name, a store or any word on the page.')).toBeVisible();
+
+  await field.fill('zzzz');
+  await expect(dialog.getByText('No files match “zzzz”. Try fewer words, or part of a name.')).toBeVisible();
+  await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toHaveCount(0);
+
+  await field.fill('cafe');
+  const result = dialog.getByRole('listbox', { name: 'Results' }).getByRole('option');
+  await expect(result).toHaveCount(1);
+  await expect(result.locator('.hit-title')).toHaveText('IMG_4801');
+  await expect(result).toContainText('Café Mabuhay');
+  await expect(result.locator('mark').first()).toHaveText('Café');
+  await expect(dialog.getByText('1 file. Arrows to move, Enter to look.')).toBeVisible();
+  await expect(dialog.getByRole('group', { name: 'Words inside' })).toBeVisible();
+
+  await field.fill('café');
+  await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toHaveCount(1);
+  await field.fill('kuryente');
+  await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toHaveCount(1);
+  await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option').locator('mark').first()).toHaveText('kuryente');
+  await field.fill('isang taon');
+  await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toHaveCount(1);
+  await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toContainText('isang taon');
+  await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option').locator('mark').first()).toHaveText('isang taon');
+  await field.fill('mabuhay');
+  await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toHaveCount(2);
+  await field.fill('records');
+  await expect(dialog.getByRole('group', { name: 'Words inside' })).toBeVisible();
+  await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toHaveCount(2);
+  await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option').first().locator('mark').first()).toHaveText('records');
+  await field.fill('4801');
+  await expect(dialog.getByRole('group', { name: 'Names' })).toBeVisible();
+  await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toHaveCount(1);
+  await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toContainText('4801');
+
+  await field.fill('cafe');
+  await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toHaveCount(1);
+  expect((await devCalls(page, 'search')).at(-1)).toEqual({ query: 'cafe' });
+  await pressKey(page, 'ArrowDown');
+  await pressKey(page, 'Enter');
+  const preview = page.getByRole('dialog', { name: /\.jpg$/ });
+  await expect(preview).toBeVisible();
+  await pressKey(page, 'Escape');
+  await expect(preview).toHaveCount(0);
+  await expect(field).toBeFocused();
+  await pressKey(page, 'Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.win')).toBeFocused();
+
+  await pressKey(page, `${mod}+k`);
+  await expect(field).toBeVisible();
+  await expect(field).toHaveValue('cafe');
+  await expect.poll(() => field.evaluate((el) => {
+    const input = el as HTMLInputElement;
+    return `${input.selectionStart}:${input.selectionEnd}`;
+  })).toBe('0:4');
+  await pressKey(page, 'Escape');
+  await expect(page.locator('.win')).toBeFocused();
+});
+
+test('search shows at most 30 results, moves with arrows and opens one', async ({ page }) => {
+  const inbox: InboxSetup[] = Array.from({ length: 35 }, (_, i) => ({
+    id: i + 1,
+    key: 'warranty',
+    overrides: {
+      item: `tool ${i + 1}`,
+      store: `Shop ${i + 1}`,
+      date: `2026-01-${String((i % 28) + 1).padStart(2, '0')}`,
+      shelf: 'Warranties',
+    },
+  }));
+  await openApp(page, { shelves: SHELF_COUNTS, inbox });
+  await expect(page.locator('.sentence')).toContainText('tool 1');
+  const searchButton = page.getByRole('button', { name: /Search/ });
+  await searchButton.focus();
+  await pressKey(page, 'Enter');
+  const dialog = page.getByRole('dialog', { name: 'Search' });
+  const field = dialog.getByRole('combobox', { name: 'Search names and words' });
+  await expect(field).toBeFocused();
+  await field.fill('records');
+  await expect(dialog.getByText('30 files. Arrows to move, Enter to look.')).toBeVisible();
+  const rows = dialog.getByRole('listbox', { name: 'Results' }).getByRole('option');
+  await expect(rows).toHaveCount(30);
+  await expect.poll(() => dialog.locator('.hits').evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  await expect(rows.first()).toHaveAttribute('aria-selected', 'true');
+  const firstActive = await field.getAttribute('aria-activedescendant');
+  await pressKey(page, 'ArrowDown');
+  await expect(rows.nth(1)).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(() => field.getAttribute('aria-activedescendant')).not.toBe(firstActive);
+  const active = await field.getAttribute('aria-activedescendant');
+  expect(await rows.nth(1).getAttribute('id')).toBe(active);
+  await pressKey(page, 'Enter');
+  await expect(page.getByRole('dialog', { name: /\.pdf$/ })).toBeVisible();
+  await pressKey(page, 'Escape');
+  await expect(field).toBeFocused();
+  await pressKey(page, 'Escape');
+  await expect(dialog).toHaveCount(0);
+  // Search was opened from the top bar button, so focus goes back to that button.
+  await expect(searchButton).toBeFocused();
+});

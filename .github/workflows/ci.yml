@@ -78,9 +78,16 @@ jobs:
           path: src-tauri/target/release/bundle/**
           if-no-files-found: error
           retention-days: 7
-      - name: Install Playwright browser
+      - name: Cache Playwright browsers
         if: ${{ hashFiles('playwright.config.ts') != '' }}
-        run: npx playwright install chromium
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+          restore-keys: ${{ runner.os }}-playwright-
+      - name: Install Playwright browsers
+        if: ${{ hashFiles('playwright.config.ts') != '' }}
+        run: npx playwright install chromium webkit
       - name: Run Playwright tests
         if: ${{ hashFiles('playwright.config.ts') != '' }}
         run: npx playwright test
@@ -212,6 +219,13 @@ jobs:
             ${{ runner.temp }}/Ligpit-install/**
           if-no-files-found: error
           retention-days: 7
+      - name: Cache Playwright browsers
+        if: ${{ hashFiles('playwright.config.ts') != '' }}
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ~/AppData/Local/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+          restore-keys: ${{ runner.os }}-playwright-
       - name: Install Playwright browser
         if: ${{ hashFiles('playwright.config.ts') != '' }}
         run: npx playwright install chromium
