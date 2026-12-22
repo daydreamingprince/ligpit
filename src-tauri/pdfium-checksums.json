@@ -1,0 +1,27 @@
+{
+  "release": "chromium/8218",
+  "version": "161.0.8218.0",
+  "targets": {
+    "aarch64-apple-darwin": {
+      "archive": "pdfium-mac-arm64.tgz",
+      "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8218/pdfium-mac-arm64.tgz",
+      "sha256": "2252fbdd084c6691da6b53629c2c512fcbe04cd20baae1eae3c4fb573e59f18f",
+      "library": "lib/libpdfium.dylib",
+      "output": "libpdfium.dylib"
+    },
+    "x86_64-apple-darwin": {
+      "archive": "pdfium-mac-x64.tgz",
+      "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8218/pdfium-mac-x64.tgz",
+      "sha256": "29112f4f2ea351b8285ca62dacbcbd825f184f914cbe8486b1de4a4c85013082",
+      "library": "lib/libpdfium.dylib",
+      "output": "libpdfium.dylib"
+    },
+    "x86_64-pc-windows-msvc": {
+      "archive": "pdfium-win-x64.tgz",
+      "url": "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8218/pdfium-win-x64.tgz",
+      "sha256": "b2618ee0062c49b784d42457f8ec9a7fa600f2068f3a3da29abed81966eae6ec",
+      "library": "bin/pdfium.dll",
+      "output": "pdfium.dll"
+    }
+  }
+}

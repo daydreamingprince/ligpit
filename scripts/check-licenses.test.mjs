@@ -7,11 +7,14 @@ import { fileURLToPath } from 'node:url';
 
 import {
   NATIVE_COMPONENTS,
+  PDFIUM_APPROVAL,
+  checkPdfiumPin,
   collectIncludedNativeComponents,
   isBundledFontPackage,
   isPackageRequiredForPolicy,
   renderNotices,
   validatePackageLicense,
+  validatePdfiumApproval,
 } from './check-licenses.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -237,11 +240,12 @@ test('allowed OR expressions pass and AND with a denied license fails', () => {
 
 test('only included native components are rendered in notices', () => {
   assert.equal(NATIVE_COMPONENTS.length > 0, true);
-  assert.equal(
-    NATIVE_COMPONENTS.every((component) => component.included === false),
-    true,
-    'PDFium and Tesseract are not bundled yet',
-  );
+  const includedNow = NATIVE_COMPONENTS.filter((component) => component.included).map((component) => component.id);
+  assert.deepEqual(includedNow, ['pdfium']);
+  for (const id of ['tesseract', 'leptonica', 'tessdata_fast']) {
+    const component = NATIVE_COMPONENTS.find((entry) => entry.id === id);
+    assert.equal(component.included, false, `${id} is not bundled yet`);
+  }
 
   const root = mkdtempSync(join(tmpdir(), 'ligpit-notices-'));
   try {
@@ -296,6 +300,142 @@ test('including a native component without its license text fails', () => {
     assert.throws(
       () => collectIncludedNativeComponents(root, registry),
       /PDFium.*license text/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('PDFium-only licenses still fail for ordinary dependencies', () => {
+  for (const license of [
+    'FTL',
+    'IJG',
+    'AGG-2.3',
+    'BSL-1.0',
+    'Apache-2.0 WITH LLVM-exception',
+  ]) {
+    const result = validatePackageLicense({
+      name: 'ordinary-package',
+      version: '1.0.0',
+      license,
+    });
+    assert.equal(result.ok, false, `${license} must not pass for an ordinary package`);
+  }
+  const deny = readFileSync(join(REPO_ROOT, 'deny.toml'), 'utf8');
+  const about = readFileSync(join(REPO_ROOT, 'about.toml'), 'utf8');
+  for (const license of ['FTL', 'IJG', 'AGG-2.3', 'BSL-1.0', 'LLVM-exception']) {
+    assert.doesNotMatch(deny, new RegExp(escapeRegExp(license)));
+    assert.doesNotMatch(about, new RegExp(escapeRegExp(license)));
+  }
+});
+
+test('PDFium approval rejects a changed release, version, target or checksum', () => {
+  const manifest = JSON.parse(
+    readFileSync(join(REPO_ROOT, 'src-tauri', 'pdfium-checksums.json'), 'utf8'),
+  );
+  assert.equal(validatePdfiumApproval(manifest), true);
+  assert.ok(checkPdfiumPin(REPO_ROOT));
+
+  const mutations = [
+    ['release', (value) => ({ ...value, release: 'chromium/9999' }), /new PDFium version needs a new license review/],
+    ['version', (value) => ({ ...value, version: '999.0.0.0' }), /new PDFium version needs a new license review/],
+    [
+      'checksum',
+      (value) => ({
+        ...value,
+        targets: {
+          ...value.targets,
+          'aarch64-apple-darwin': {
+            ...value.targets['aarch64-apple-darwin'],
+            sha256: '0'.repeat(64),
+          },
+        },
+      }),
+      /new PDFium version or checksum needs a new license review/,
+    ],
+    [
+      'url',
+      (value) => ({
+        ...value,
+        targets: {
+          ...value.targets,
+          'aarch64-apple-darwin': {
+            ...value.targets['aarch64-apple-darwin'],
+            url: 'https://example.com/pdfium-mac-arm64.tgz',
+          },
+        },
+      }),
+      /new PDFium version or checksum needs a new license review/,
+    ],
+    [
+      'targets',
+      (value) => ({
+        ...value,
+        targets: {
+          ...value.targets,
+          'x86_64-unknown-linux-gnu': value.targets['aarch64-apple-darwin'],
+        },
+      }),
+      /new PDFium version needs a new license review/,
+    ],
+  ];
+  for (const [name, mutate, expected] of mutations) {
+    assert.throws(
+      () => validatePdfiumApproval(mutate(manifest)),
+      expected,
+      `${name} change should need review`,
+    );
+  }
+});
+
+test('bundled PDFium license files are complete, credited and keep the Rust notice separate', () => {
+  const [pdfium] = collectIncludedNativeComponents(REPO_ROOT);
+  assert.equal(pdfium.id, 'pdfium');
+  assert.equal(pdfium.licenses.length, 21);
+  assert.ok(pdfium.credits.some((credit) => /FreeType Team/.test(credit)));
+  assert.ok(pdfium.credits.some((credit) => /Independent JPEG Group/.test(credit)));
+  const notices = renderNotices({
+    nativeComponents: [pdfium],
+    rustCrates: [],
+    npmPackages: [],
+  });
+  assert.match(notices, /Redistribution and use in source and binary forms/);
+  assert.match(notices, /The FreeType Project LICENSE/);
+  assert.match(notices, /Independent JPEG Group/);
+  assert.match(notices, /Licensed under the Apache License/);
+  assert.match(notices, /PDFium is bundled only at the owner-approved pinned chromium\/8218 release/);
+  assert.match(notices, /docs\/licenses\/native\/pdfium\/licenses\/rust-library\.html/);
+  assert.doesNotMatch(notices, /Copyright notices for The Rust Standard Library/);
+  assert.doesNotMatch(notices, /GNU LESSER GENERAL PUBLIC LICENSE/);
+});
+
+test('a missing or extra PDFium archive license file fails the check', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ligpit-pdfium-'));
+  try {
+    mkdirSync(join(root, 'pkg'), { recursive: true });
+    writeFileSync(join(root, 'pkg', 'LICENSE'), 'license text\n');
+    const component = {
+      id: 'pdfium',
+      name: 'PDFium',
+      version: '161.0.8218.0',
+      license: 'BSD-3-Clause',
+      included: true,
+      packageDir: 'pkg',
+      licenseFiles: [{ path: 'LICENSE', inline: true }],
+    };
+    const collected = collectIncludedNativeComponents(root, [component]);
+    assert.equal(collected[0].licenses.length, 1);
+
+    writeFileSync(join(root, 'pkg', 'extra.txt'), 'not from the archive\n');
+    assert.throws(
+      () => collectIncludedNativeComponents(root, [component]),
+      /unlisted license files/,
+    );
+    rmSync(join(root, 'pkg', 'extra.txt'));
+    rmSync(join(root, 'pkg', 'LICENSE'));
+    assert.throws(
+      () => collectIncludedNativeComponents(root, [component]),
+      /license directory is missing|license text is missing/,
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

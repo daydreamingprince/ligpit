@@ -3,6 +3,7 @@
 pub mod commands;
 pub mod fsops;
 pub mod paths;
+pub mod pdf;
 pub mod sync;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

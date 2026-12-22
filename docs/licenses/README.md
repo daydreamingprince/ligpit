@@ -52,7 +52,8 @@ the shared per-package test list).
   package required by the policy targets (macOS arm64 and Windows x64: universal
   packages plus packages whose `os`/`cpu` match a target). This gives the same
   result on every OS instead of depending on which optional platform packages
-  are installed. It also checks the bundled font files and OFL license text, and
+  are installed. It also checks the bundled font files and OFL license text,
+  checks the pinned PDFium manifest and complete archive license set, and
   verifies that `docs/licenses/THIRD_PARTY_NOTICES.md` matches generated output.
 - `scripts/check-licenses.test.mjs` has fixture tests for denied, allowed,
   missing and font-only licenses, the approved exception pairs, and the
@@ -88,12 +89,44 @@ version.
 
 ## Bundled native code
 
-PDFium and Tesseract are not bundled yet. `scripts/check-licenses.mjs` keeps a
-registry of planned native components (PDFium, Tesseract, Leptonica and
-`tessdata_fast`) with `included = false`; they are only rendered into notices
-once a later task actually adds the binary/data and its license text file and
-sets `included = true`. The generator fails if an included component is missing
-its license text.
+### PDFium (approved 2026-12-22, pinned release only)
+
+The owner approved PDFium for the pinned `bblanchon/pdfium-binaries`
+`chromium/8218` release (version `161.0.8218.0`) on 2026-12-22, on these terms:
+
+- Only these exact archives and SHA-256 values are approved, as recorded in
+  `PDFIUM_APPROVAL` in `scripts/check-licenses.mjs` and pinned in
+  `src-tauri/pdfium-checksums.json`:
+  - `pdfium-mac-arm64.tgz` — `2252fbdd084c6691da6b53629c2c512fcbe04cd20baae1eae3c4fb573e59f18f`
+  - `pdfium-mac-x64.tgz` — `29112f4f2ea351b8285ca62dacbcbd825f184f914cbe8486b1de4a4c85013082`
+  - `pdfium-win-x64.tgz` — `b2618ee0062c49b784d42457f8ec9a7fa600f2068f3a3da29abed81966eae6ec`
+- A different PDFium release, version, target set, URL or archive checksum
+  needs a new owner review. `node scripts/check-licenses.mjs` fails when any of
+  those changes.
+- The FreeType License (FTL), the Independent JPEG Group License (IJG), the
+  Anti-Grain Geometry 2.3 license (AGG-2.3), the Boost Software License 1.0
+  (BSL-1.0) and Apache-2.0 WITH LLVM-exception are allowed only as parts of
+  PDFium. They are not added to `ALLOWED_LICENSES`, `deny.toml` or `about.toml`,
+  and tests confirm they still fail for any ordinary dependency.
+- LGPL, GPL and MPL stay blocked. The complete archive license set ships under
+  `docs/licenses/native/pdfium/` (root `LICENSE` plus `licenses/`, 21 files) and
+  is bundled with the app under `licenses/pdfium/`. Its own license and
+  third-party licenses are included in `docs/licenses/THIRD_PARTY_NOTICES.md`.
+- The 2.6 MB general Rust standard library notice
+  (`docs/licenses/native/pdfium/licenses/rust-library.html`) ships as a
+  separate file and is not inlined in `THIRD_PARTY_NOTICES.md`. It includes
+  MPL-2.0 and LGPL-3.0+ entries (`fortanix-sgx-abi`, `gmp-mpfr-sys`, `rug`)
+  that belong only to the general Rust standard library notice. No trace of
+  those crates was found in the shipped macOS arm64 or Windows x64 PDFium
+  libraries; that is recorded as "no trace found", not as proof.
+- The binary distribution credits the FreeType Team and the Independent JPEG
+  Group in `THIRD_PARTY_NOTICES.md` as their license terms request.
+
+`scripts/check-licenses.mjs` keeps a registry of native components. PDFium is
+marked `included = true` with its complete archive license file list; Tesseract,
+Leptonica and `tessdata_fast` remain `included = false` and are not bundled yet.
+The generator fails if an included component is missing a license file, has an
+unlisted license file in its archive folder, or its pinned manifest changed.
 
 ## Development tools not shipped
 

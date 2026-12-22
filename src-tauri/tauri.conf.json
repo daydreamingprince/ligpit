@@ -45,6 +45,11 @@
     "macOS": {
       "minimumSystemVersion": "13.0",
       "signingIdentity": "-"
+    },
+    "resources": {
+      "resources/pdfium/": "pdfium/",
+      "../docs/licenses/native/pdfium/": "licenses/pdfium/",
+      "../docs/licenses/THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md"
     }
   }
 }

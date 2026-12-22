@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 
@@ -74,16 +74,70 @@ export const BUNDLED_FONTS = [
   },
 ];
 
+// The owner approved PDFium on 2026-12-22 for the pinned chromium/8218 release
+// only. Change this constant only after a new owner review; the license check
+// fails when the manifest release, version, archive, URL or SHA-256 changes.
+export const PDFIUM_APPROVAL = {
+  release: 'chromium/8218',
+  version: '161.0.8218.0',
+  targets: {
+    'aarch64-apple-darwin': {
+      archive: 'pdfium-mac-arm64.tgz',
+      sha256: '2252fbdd084c6691da6b53629c2c512fcbe04cd20baae1eae3c4fb573e59f18f',
+    },
+    'x86_64-apple-darwin': {
+      archive: 'pdfium-mac-x64.tgz',
+      sha256: '29112f4f2ea351b8285ca62dacbcbd825f184f914cbe8486b1de4a4c85013082',
+    },
+    'x86_64-pc-windows-msvc': {
+      archive: 'pdfium-win-x64.tgz',
+      sha256: 'b2618ee0062c49b784d42457f8ec9a7fa600f2068f3a3da29abed81966eae6ec',
+    },
+  },
+};
+
 // Native components are only listed in notices once they are actually
-// bundled. Later tasks flip included to true and add the license text file.
+// bundled. The PDFium files are the complete license set from the pinned
+// archive; the Rust standard library notice is shipped separately.
+const PDFIUM_LICENSE_FILES = [
+  { path: 'LICENSE', spdx: 'MIT', label: 'pdfium-binaries packaging license', inline: true },
+  { path: 'licenses/pdfium.txt', spdx: 'BSD-3-Clause AND Apache-2.0', label: 'PDFium license', inline: true },
+  { path: 'licenses/abseil.txt', spdx: 'Apache-2.0', label: 'Abseil', inline: true },
+  { path: 'licenses/agg23.txt', spdx: 'AGG-2.3', label: 'Anti-Grain Geometry 2.3', inline: true },
+  { path: 'licenses/brotli.txt', spdx: 'MIT', label: 'Brotli', inline: true },
+  { path: 'licenses/dragonbox-Apache2-LLVM.txt', spdx: 'Apache-2.0 WITH LLVM-exception', label: 'Dragonbox Apache-2.0 with LLVM exception', inline: true },
+  { path: 'licenses/dragonbox-Boost.txt', spdx: 'BSL-1.0', label: 'Dragonbox Boost Software License 1.0', inline: true },
+  { path: 'licenses/fast_float.txt', spdx: 'MIT', label: 'fast_float', inline: true },
+  { path: 'licenses/freetype.txt', spdx: 'FTL', label: 'FreeType Project License', inline: true },
+  { path: 'licenses/harfbuzz.txt', spdx: 'MIT', label: 'HarfBuzz (Old MIT)', inline: true },
+  { path: 'licenses/highway.txt', spdx: 'Apache-2.0', label: 'Highway', inline: true },
+  { path: 'licenses/icu.txt', spdx: 'Unicode-3.0', label: 'ICU', inline: true },
+  { path: 'licenses/lcms.txt', spdx: 'MIT', label: 'Little CMS', inline: true },
+  { path: 'licenses/libjpeg_turbo.ijg', spdx: 'IJG', label: 'Independent JPEG Group license', inline: true },
+  { path: 'licenses/libjpeg_turbo.md', spdx: 'IJG AND BSD-3-Clause AND Zlib', label: 'libjpeg-turbo licenses', inline: true },
+  { path: 'licenses/libopenjpeg.txt', spdx: 'BSD-2-Clause', label: 'OpenJPEG', inline: true },
+  { path: 'licenses/libyuv.txt', spdx: 'BSD-3-Clause', label: 'libyuv', inline: true },
+  { path: 'licenses/llvm-libc.txt', spdx: 'Apache-2.0 WITH LLVM-exception', label: 'LLVM libc', inline: true },
+  { path: 'licenses/rust-library.html', spdx: 'Apache-2.0 OR MIT (with third-party notices)', label: 'Rust standard library copyright notices', inline: false },
+  { path: 'licenses/simdutf.txt', spdx: 'MIT', label: 'simdutf', inline: true },
+  { path: 'licenses/zlib.txt', spdx: 'Zlib', label: 'zlib', inline: true },
+];
+
 export const NATIVE_COMPONENTS = [
   {
     id: 'pdfium',
     name: 'PDFium',
-    version: 'bblanchon/pdfium-binaries chromium/8218',
+    version: '161.0.8218.0 (bblanchon/pdfium-binaries chromium/8218)',
     license: 'BSD-3-Clause',
-    included: false,
-    licenseFile: 'docs/licenses/native/PDFium-LICENSE.txt',
+    included: true,
+    packageDir: 'docs/licenses/native/pdfium',
+    licenseFiles: PDFIUM_LICENSE_FILES,
+    noticeNote:
+      'PDFium is bundled only at the owner-approved pinned chromium/8218 release. FreeType, IJG, AGG-2.3, BSL-1.0 and Apache-2.0 WITH LLVM-exception are approved only as parts of PDFium and are not on the general allowlist; LGPL, GPL and MPL remain blocked. The Rust standard library notice ships separately and includes MPL-2.0 and LGPL-3.0+ entries; no trace of those crates was found in the shipped macOS arm64 or Windows x64 libraries, recorded as no trace found rather than proof.',
+    credits: [
+      'Portions of this software are based in part on the work of the FreeType Team (https://www.freetype.org).',
+      'This software is based in part on the work of the Independent JPEG Group.',
+    ],
   },
   {
     id: 'tesseract',
@@ -459,9 +513,61 @@ function collectFonts(root) {
   return { fonts, violations };
 }
 
+function walkFiles(dir, base = dir, out = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkFiles(full, base, out);
+    } else if (entry.isFile()) {
+      out.push(relative(base, full).split('\\').join('/'));
+    }
+  }
+  return out.sort();
+}
+
 export function collectIncludedNativeComponents(root, registry = NATIVE_COMPONENTS) {
   const included = [];
   for (const component of registry.filter((entry) => entry.included)) {
+    if (Array.isArray(component.licenseFiles) && component.licenseFiles.length > 0) {
+      if (!component.packageDir) {
+        throw new Error(`${component.name} is marked included but has no license package directory`);
+      }
+      const packageRoot = join(root, component.packageDir);
+      if (!existsSync(packageRoot)) {
+        throw new Error(
+          `${component.name} is marked included but its license directory is missing at ${component.packageDir}`,
+        );
+      }
+      const actual = walkFiles(packageRoot);
+      const expected = component.licenseFiles.map((entry) => entry.path).sort();
+      const missing = expected.filter((entry) => !actual.includes(entry));
+      const extra = actual.filter((entry) => !expected.includes(entry));
+      if (missing.length > 0) {
+        throw new Error(
+          `${component.name} is marked included but its license text is missing at ${component.packageDir}/${missing[0]}`,
+        );
+      }
+      if (extra.length > 0) {
+        throw new Error(
+          `${component.name} has unlisted license files in ${component.packageDir}: ${extra.join(', ')}`,
+        );
+      }
+      const licenses = component.licenseFiles.map((entry) => {
+        const displayPath = `${component.packageDir}/${entry.path}`;
+        const raw = readFileSync(join(packageRoot, entry.path), 'utf8');
+        if (raw.trim() === '') {
+          throw new Error(`${component.name} license text is empty at ${displayPath}`);
+        }
+        return {
+          ...entry,
+          path: displayPath,
+          archivePath: entry.path,
+          licenseText: raw.replace(/\r\n/g, '\n').trim(),
+        };
+      });
+      included.push({ ...component, licenses });
+      continue;
+    }
     if (!component.licenseFile) {
       throw new Error(`${component.name} is marked included but has no licenseFile`);
     }
@@ -477,6 +583,66 @@ export function collectIncludedNativeComponents(root, registry = NATIVE_COMPONEN
     });
   }
   return included;
+}
+
+export function validatePdfiumApproval(manifest, approval = PDFIUM_APPROVAL) {
+  if (!manifest || typeof manifest !== 'object') {
+    throw new Error('PDFium manifest is missing');
+  }
+  if (manifest.release !== approval.release) {
+    throw new Error(
+      `PDFium release is "${manifest.release}", not the owner-approved "${approval.release}"; a new PDFium version needs a new license review.`,
+    );
+  }
+  if (manifest.version !== approval.version) {
+    throw new Error(
+      `PDFium version is "${manifest.version}", not the owner-approved "${approval.version}"; a new PDFium version needs a new license review.`,
+    );
+  }
+  const targets = manifest.targets && typeof manifest.targets === 'object' ? manifest.targets : {};
+  const expectedTargets = Object.keys(approval.targets).sort();
+  const actualTargets = Object.keys(targets).sort();
+  if (JSON.stringify(actualTargets) !== JSON.stringify(expectedTargets)) {
+    throw new Error(
+      `PDFium build targets changed from the owner-approved ${approval.release} set; a new PDFium version needs a new license review.`,
+    );
+  }
+  for (const target of expectedTargets) {
+    const expected = approval.targets[target];
+    const actual = targets[target] && typeof targets[target] === 'object' ? targets[target] : {};
+    const expectedUrl = `https://github.com/bblanchon/pdfium-binaries/releases/download/${approval.release}/${expected.archive}`;
+    if (
+      actual.archive !== expected.archive ||
+      actual.url !== expectedUrl ||
+      actual.sha256 !== expected.sha256
+    ) {
+      throw new Error(
+        `PDFium ${target} does not match the owner-approved ${approval.release} archive or SHA-256; a new PDFium version or checksum needs a new license review.`,
+      );
+    }
+  }
+  return true;
+}
+
+export function checkPdfiumPin(root, approval = PDFIUM_APPROVAL, registry = NATIVE_COMPONENTS) {
+  const manifestPath = join(root, 'src-tauri', 'pdfium-checksums.json');
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  } catch (error) {
+    throw new Error(`cannot read PDFium manifest ${manifestPath}: ${error.message}`);
+  }
+  validatePdfiumApproval(manifest, approval);
+  const pdfium = registry.find((component) => component.id === 'pdfium');
+  if (!pdfium || pdfium.included !== true) {
+    throw new Error('PDFium must be marked included in the native component registry');
+  }
+  if (!pdfium.version.includes(approval.version) || !pdfium.version.includes(approval.release)) {
+    throw new Error(
+      `PDFium registry version "${pdfium.version}" does not match the approved ${approval.version} (${approval.release}) pin`,
+    );
+  }
+  return manifest;
 }
 
 function parseTomlStringArray(text, key) {
@@ -743,7 +909,34 @@ export function renderNotices({
     lines.push('');
     for (const component of nativeComponents) {
       lines.push(`### ${component.name} ${component.version} — ${component.license}`, '');
-      lines.push(component.licenseText.trim(), '');
+      if (component.noticeNote) lines.push(component.noticeNote, '');
+      if (Array.isArray(component.credits) && component.credits.length > 0) {
+        lines.push('Credits:', '');
+        for (const credit of component.credits) lines.push(`- ${credit}`);
+        lines.push('');
+      }
+      if (Array.isArray(component.licenses) && component.licenses.length > 0) {
+        for (const entry of component.licenses) {
+          const spdx = entry.spdx ? ` — ${entry.spdx}` : '';
+          if (entry.inline) {
+            lines.push(
+              `#### ${entry.label} (${entry.spdx || 'see text'}) — \`${entry.path}\``,
+              '',
+              entry.licenseText.trim(),
+              '',
+            );
+          } else {
+            lines.push(
+              `#### ${entry.label}${spdx}`,
+              '',
+              `This notice ships separately at \`${entry.path}\` and is not repeated in this file.`,
+              '',
+            );
+          }
+        }
+      } else if (component.licenseText) {
+        lines.push(component.licenseText.trim(), '');
+      }
     }
   }
 
@@ -870,6 +1063,18 @@ function main() {
         reason: 'direct dependency is missing from package-lock.json',
       });
     }
+  }
+
+  try {
+    checkPdfiumPin(ROOT);
+  } catch (error) {
+    violations.push({
+      kind: 'native',
+      name: 'PDFium approval',
+      version: '',
+      license: '',
+      reason: error.message,
+    });
   }
 
   let nativeComponents = [];
