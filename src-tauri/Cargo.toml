@@ -1,0 +1,61 @@
+[package]
+name = "ligpit"
+version = "0.1.0"
+description = "Offline document filing for plain folders"
+license = "GPL-3.0-or-later"
+edition = "2021"
+rust-version = "1.94"
+
+# Dependencies are pinned here for the upcoming milestones.
+[lints.cargo]
+unused_dependencies = "allow"
+
+[lib]
+name = "ligpit_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }
+
+[dependencies]
+tauri = { version = "=2.13.1", features = [] }
+tauri-plugin-dialog = "=2.9.0"
+tauri-plugin-opener = "=2.7.3"
+tauri-plugin-notification = "=2.8.1"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
+pdfium-render = "=0.9.8"
+lopdf = "=0.48.0"
+image = "=0.25.10"
+axum = "=0.8.9"
+tokio = { version = "=1.55.0", features = ["full"] }
+qrcode = "=0.15.0"
+tempfile = "=3.27.0"
+sha2 = "=0.11.3"
+chrono = "=0.4.46"
+rand = "=0.10.5"
+thiserror = "=2.0.21"
+tracing = "=0.1.45"
+walkdir = "=3.1.1"
+kamadak-exif = "=0.6.2"
+regex = "=1.13.2"
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+tauri-plugin-autostart = "=2.7.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+objc2-foundation = "=0.3.2"
+objc2-vision = "=0.3.2"
+objc2-image-io = "=0.3.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.101.0", features = [
+  "Foundation",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage",
+  "Storage_Streams",
+] }

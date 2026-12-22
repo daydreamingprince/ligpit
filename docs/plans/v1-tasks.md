@@ -6,7 +6,7 @@
 
 **Architecture:** Tauri 2 (Rust) core with a React + TypeScript + Vite UI; plain Vault folders with hidden `.ligpit` metadata/OCR files as source of truth; disposable SQLite FTS5 index in app data; OS OCR in M1 with bundled Tesseract fallback added in M2; PDFium for render/text and lopdf for writes.
 
-**Tech Stack:** Rust 1.88+ (Tauri 2.13, rusqlite 0.44 bundled FTS5, pdfium-render 0.9.8 + PDFium chromium/8218, lopdf 0.48, image 0.25, notify 9, axum 0.8 + tokio 1.55, tesseract 0.15, tauri-plugin-dialog/opener/notification/autostart, objc2-image-io), React 19, TypeScript 7.1, Vite 8.4, Vitest 5.1, Playwright 1.66, bundled IBM Plex Sans/Mono (OFL-1.1).
+**Tech Stack:** Rust 1.94+ (Tauri 2.13, rusqlite 0.44 bundled FTS5, pdfium-render 0.9.8 + PDFium chromium/8218, lopdf 0.48, image 0.25, notify 9, axum 0.8 + tokio 1.55, tesseract 0.15, tauri-plugin-dialog/opener/notification/autostart, objc2-image-io), React 19, TypeScript 7.1, Vite 8.4, Vitest 5.1, Playwright 1.66, bundled IBM Plex Sans/Mono (OFL-1.1).
 
 **Spec:** `docs/plans/v1-architecture.md` (decisions and sources checked 2026-12-22).
 
