@@ -1,13 +1,16 @@
 //! Golden cases for deterministic filing suggestions. All documents,
 //! names, numbers and addresses below are invented for tests.
 
+mod common;
+
 use chrono::NaiveDate;
+use common::best_duration;
 use ligpit_lib::paths::{self, ShelfKind};
 use ligpit_lib::rules::{
     date_order_for_region, parse_exif_date, suggest, DateOrder, DocKind, ReminderCandidate,
     ReminderKind, ReminderSource, SuggestInput, Suggestion, MAX_TEXT_BYTES,
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn d(year: i32, month: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year, month, day).expect("test date should be valid")
@@ -1506,28 +1509,43 @@ fn sensitive_numbers_never_reach_store_item_or_filename() {
 #[test]
 fn huge_text_is_capped_and_processed_quickly() {
     let filler = "lorem ipsum dolor sit amet 0123456789 / - . O0O0 \n";
-    let mut text = filler.repeat(1_000_000 / filler.len() + 10);
-    text.push_str("\nDate: 2026-03-14\n");
-    assert!(text.len() > 1_000_000);
+    let repeated = filler.repeat(MAX_TEXT_BYTES / filler.len() + 1);
+    let at_cap = &repeated[..MAX_TEXT_BYTES];
+    let mut past_cap = String::with_capacity(MAX_TEXT_BYTES * 4 + 32);
+    for _ in 0..4 {
+        past_cap.push_str(at_cap);
+    }
+    past_cap.push_str("\nDate: 2026-03-14\n");
+    assert_eq!(at_cap.len(), MAX_TEXT_BYTES);
+    assert!(past_cap.len() > MAX_TEXT_BYTES * 4);
 
-    let started = Instant::now();
-    let got = checked_suggest(SuggestInput {
-        filename: "huge.pdf",
-        text: &text,
-        today: today(),
-        date_order: DateOrder::Dmy,
-        exif_date: None,
-        modified_date: None,
+    let small = best_duration(5, "rules at the text cap", || {
+        let started = Instant::now();
+        let got = checked_suggest(input("huge.pdf", at_cap));
+        let elapsed = started.elapsed();
+        assert_eq!(got.date, today());
+        elapsed
     });
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "huge input took too long: {elapsed:?}"
+    let large = best_duration(5, "rules past the text cap", || {
+        let started = Instant::now();
+        let got = checked_suggest(input("huge.pdf", &past_cap));
+        let elapsed = started.elapsed();
+        assert_eq!(
+            got.date,
+            today(),
+            "date past the examined cap must be ignored"
+        );
+        elapsed
+    });
+    let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-9);
+    eprintln!(
+        "capped text growth: {} bytes {small:?}, {} bytes {large:?} ({ratio:.2}x)",
+        at_cap.len(),
+        past_cap.len()
     );
-    assert_eq!(
-        got.date,
-        today(),
-        "date past the examined cap must be ignored"
+    assert!(
+        ratio < 2.5,
+        "text past the cap must cost about the same as text at the cap: at cap took {small:?}, past cap took {large:?} ({ratio:.1}x)"
     );
 
     let mut near_cap = "ACME HARDWARE\nOFFICIAL RECEIPT\n".to_string();
@@ -1822,18 +1840,48 @@ fn uppercase_and_missing_extensions_are_handled_in_the_suggested_name() {
 
 #[test]
 fn adversarial_digit_and_ocr_noise_input_stays_linear() {
-    let mut digits = "1".repeat(MAX_TEXT_BYTES * 2);
-    digits.push_str(&"O0O0-//.. 999999999 ".repeat(5000));
-    digits.push_str(&"9".repeat(MAX_TEXT_BYTES * 2));
-    let started = Instant::now();
-    let got = checked_suggest(input("noise.pdf", &digits));
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "adversarial input took too long: {:?}",
-        started.elapsed()
+    let build = |len: usize| {
+        let mut text = "1".repeat(len / 4);
+        let unit = "O0O0-//.. 999999999 ";
+        while text.len() < len {
+            text.push_str(unit);
+        }
+        text.truncate(len);
+        text
+    };
+    let small_text = build(MAX_TEXT_BYTES / 4);
+    let large_text = build(MAX_TEXT_BYTES);
+    assert_eq!(small_text.len(), MAX_TEXT_BYTES / 4);
+    assert_eq!(large_text.len(), MAX_TEXT_BYTES);
+
+    let small = best_duration(5, "rules adversarial input at 1/4 cap", || {
+        let started = Instant::now();
+        let got = checked_suggest(input("noise.pdf", &small_text));
+        let elapsed = started.elapsed();
+        assert_eq!(got.date, today());
+        assert_eq!(got.shelf, None);
+        elapsed
+    });
+    let large = best_duration(5, "rules adversarial input at cap", || {
+        let started = Instant::now();
+        let got = checked_suggest(input("noise.pdf", &large_text));
+        let elapsed = started.elapsed();
+        assert_eq!(got.date, today());
+        assert_eq!(got.shelf, None);
+        elapsed
+    });
+    let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-9);
+    eprintln!(
+        "adversarial input growth: {} bytes {small:?}, {} bytes {large:?} ({ratio:.2}x)",
+        small_text.len(),
+        large_text.len()
     );
-    assert_eq!(got.date, today());
-    assert_eq!(got.shelf, None);
+    assert!(
+        ratio < 8.0,
+        "adversarial input must stay linear: {} bytes took {small:?}, {} bytes took {large:?} ({ratio:.1}x)",
+        small_text.len(),
+        large_text.len()
+    );
 
     let unicode = "ACME HARDWARE\nOFFICIAL RECEIPT\nDate: 2026-03-14\n\
                    Item: ١٢٣٤٥٦٧٨٩ ＋ ①②③ \u{0301}\u{200d}\n";

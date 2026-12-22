@@ -4,6 +4,29 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Upper bound for waits that only guard against a hang. It returns as soon
+/// as the work is done and is not a performance limit.
+pub const WAIT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Runs `measure` `runs` times and returns the fastest run. Every run must
+/// finish inside the shared hang guard.
+pub fn best_duration(runs: usize, label: &str, mut measure: impl FnMut() -> Duration) -> Duration {
+    assert!(runs > 0, "best_duration needs at least one run");
+    let mut best = Duration::MAX;
+    for _ in 0..runs {
+        let elapsed = measure();
+        assert!(
+            elapsed < WAIT_TIMEOUT,
+            "{label} exceeded the {WAIT_TIMEOUT:?} hang guard: {elapsed:?}"
+        );
+        if elapsed < best {
+            best = elapsed;
+        }
+    }
+    best
+}
 
 pub fn temp_dir(prefix: &str) -> tempfile::TempDir {
     tempfile::Builder::new()

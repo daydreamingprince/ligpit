@@ -1,14 +1,17 @@
 //! Synthetic tests for image decoding and OS text reading.
 
+mod common;
+
 #[cfg(target_os = "macos")]
 use chrono::NaiveDate;
+use common::{best_duration, WAIT_TIMEOUT};
 use image::DynamicImage;
 use ligpit_lib::db::Db;
 use ligpit_lib::decode::{self, DecodeError};
 use ligpit_lib::metadata;
 #[cfg(debug_assertions)]
 use ligpit_lib::ocr::queue::testing as queue_testing;
-use ligpit_lib::ocr::queue::{OcrFileState, OcrQueue};
+use ligpit_lib::ocr::queue::{OcrFileState, OcrQueue, MAX_OCR_WORKERS};
 use ligpit_lib::ocr::{self, OcrEngine, OcrError, OcrLine, OcrOutcome, OcrOutput};
 #[cfg(target_os = "macos")]
 use ligpit_lib::paths::ShelfKind;
@@ -23,7 +26,7 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -594,36 +597,186 @@ fn mock_engines_cover_vision_windows_and_unavailable_branches() {
     );
 }
 
+struct GateState {
+    released: bool,
+    waiting: usize,
+}
+
 struct Gate {
-    released: Mutex<bool>,
+    state: Mutex<GateState>,
     changed: Condvar,
 }
 
 impl Gate {
     fn new() -> Arc<Self> {
         Arc::new(Self {
-            released: Mutex::new(false),
+            state: Mutex::new(GateState {
+                released: false,
+                waiting: 0,
+            }),
             changed: Condvar::new(),
         })
     }
 
     fn wait(&self) {
-        let mut released = self.released.lock().expect("gate lock");
-        while !*released {
-            released = self.changed.wait(released).expect("gate wait");
+        let mut state = self.state.lock().expect("gate lock");
+        state.waiting += 1;
+        self.changed.notify_all();
+        while !state.released {
+            state = self.changed.wait(state).expect("gate wait");
         }
+        state.waiting -= 1;
     }
 
     fn release(&self) {
-        let mut released = self.released.lock().expect("gate lock");
-        *released = true;
+        let mut state = self.state.lock().expect("gate lock");
+        state.released = true;
         self.changed.notify_all();
+    }
+
+    fn waiters(&self) -> usize {
+        self.state.lock().expect("gate lock").waiting
+    }
+
+    fn wait_for_waiters(&self, count: usize) -> bool {
+        let deadline = Instant::now() + WAIT_TIMEOUT;
+        let mut state = self.state.lock().expect("gate lock");
+        loop {
+            if state.waiting >= count {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let (next, _) = self
+                .changed
+                .wait_timeout(state, remaining)
+                .expect("gate wait");
+            state = next;
+        }
+    }
+
+    fn wait_for_extra_waiters(&self, expected: usize, grace: Duration) -> Option<usize> {
+        let deadline = Instant::now() + grace;
+        let mut state = self.state.lock().expect("gate lock");
+        loop {
+            if state.waiting > expected {
+                return Some(state.waiting);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let (next, _) = self
+                .changed
+                .wait_timeout(state, remaining)
+                .expect("gate wait");
+            state = next;
+        }
+    }
+}
+
+struct OverlapState {
+    waiting: usize,
+    met: bool,
+    failure: Option<String>,
+}
+
+struct Overlap {
+    state: Mutex<OverlapState>,
+    changed: Condvar,
+}
+
+impl Overlap {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(OverlapState {
+                waiting: 0,
+                met: false,
+                failure: None,
+            }),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn wait_for_peer(&self) -> Result<(), String> {
+        let deadline = Instant::now() + WAIT_TIMEOUT;
+        let mut state = self.state.lock().expect("overlap lock");
+        if let Some(failure) = &state.failure {
+            return Err(failure.clone());
+        }
+        if state.met {
+            return Ok(());
+        }
+        state.waiting += 1;
+        if state.waiting >= 2 {
+            state.met = true;
+            state.waiting = 0;
+            self.changed.notify_all();
+            return Ok(());
+        }
+        loop {
+            if state.met {
+                state.waiting = state.waiting.saturating_sub(1);
+                return Ok(());
+            }
+            if let Some(failure) = state.failure.clone() {
+                state.waiting = state.waiting.saturating_sub(1);
+                return Err(failure);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                let failure = format!("two OCR jobs did not overlap within {WAIT_TIMEOUT:?}");
+                state.failure = Some(failure.clone());
+                state.waiting = state.waiting.saturating_sub(1);
+                self.changed.notify_all();
+                return Err(failure);
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let (next, _) = self
+                .changed
+                .wait_timeout(state, remaining)
+                .expect("overlap wait");
+            state = next;
+        }
+    }
+
+    fn wait_until_met(&self) -> Result<(), String> {
+        let deadline = Instant::now() + WAIT_TIMEOUT;
+        let mut state = self.state.lock().expect("overlap lock");
+        loop {
+            if state.met {
+                return Ok(());
+            }
+            if let Some(failure) = &state.failure {
+                return Err(failure.clone());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                let failure = format!("two OCR jobs did not overlap within {WAIT_TIMEOUT:?}");
+                if state.failure.is_none() {
+                    state.failure = Some(failure.clone());
+                    self.changed.notify_all();
+                }
+                return Err(failure);
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let (next, _) = self
+                .changed
+                .wait_timeout(state, remaining)
+                .expect("overlap wait");
+            state = next;
+        }
     }
 }
 
 #[derive(Default)]
 struct EngineOptions {
     gate: Option<Arc<Gate>>,
+    overlap: Option<Arc<Overlap>>,
     texts: Vec<String>,
     panic_first: bool,
     fail_first: bool,
@@ -637,8 +790,8 @@ struct CountingEngine {
     calls: AtomicUsize,
     active: AtomicUsize,
     max_active: AtomicUsize,
-    delay: Duration,
     gate: Option<Arc<Gate>>,
+    overlap: Option<Arc<Overlap>>,
     panic_first: AtomicBool,
     fail_first: AtomicBool,
     unavailable: bool,
@@ -647,7 +800,6 @@ struct CountingEngine {
 fn mock_engine(
     id: &'static str,
     default_text: &str,
-    delay_ms: u64,
     options: EngineOptions,
 ) -> Arc<CountingEngine> {
     Arc::new(CountingEngine {
@@ -657,8 +809,8 @@ fn mock_engine(
         calls: AtomicUsize::new(0),
         active: AtomicUsize::new(0),
         max_active: AtomicUsize::new(0),
-        delay: Duration::from_millis(delay_ms),
         gate: options.gate,
+        overlap: options.overlap,
         panic_first: AtomicBool::new(options.panic_first),
         fail_first: AtomicBool::new(options.fail_first),
         unavailable: options.unavailable,
@@ -673,8 +825,11 @@ impl OcrEngine for CountingEngine {
         if let Some(gate) = &self.gate {
             gate.wait();
         }
-        if !self.delay.is_zero() {
-            std::thread::sleep(self.delay);
+        if let Some(overlap) = &self.overlap {
+            if overlap.wait_for_peer().is_err() {
+                self.active.fetch_sub(1, Ordering::SeqCst);
+                return Err(OcrError::Engine);
+            }
         }
         self.active.fetch_sub(1, Ordering::SeqCst);
         if self.panic_first.swap(false, Ordering::SeqCst) {
@@ -764,15 +919,44 @@ fn row(fixture: &QueueFixture, rel: &str) -> ligpit_lib::db::FileRow {
         .unwrap_or_else(|| panic!("missing row {rel}"))
 }
 
-fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if condition() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(5));
+fn enqueue_while_held(queue: &Arc<OcrQueue>, paths: Vec<PathBuf>, gate: &Gate, waiters: usize) {
+    let (sender, receiver) = mpsc::channel();
+    let enqueue_queue = Arc::clone(queue);
+    let handle = std::thread::spawn(move || {
+        enqueue_queue.enqueue(paths);
+        let _ = sender.send(());
+    });
+    if let Err(error) = receiver.recv_timeout(WAIT_TIMEOUT) {
+        gate.release();
+        let _ = handle.join();
+        panic!("enqueue must return while the engine is held: {error:?}");
     }
-    condition()
+    let held = gate.wait_for_waiters(waiters);
+    if !held {
+        let found = gate.waiters();
+        gate.release();
+        let _ = handle.join();
+        panic!(
+            "expected {waiters} OCR workers held by the gate, found {found} within {WAIT_TIMEOUT:?}"
+        );
+    }
+    handle.join().expect("enqueue thread should finish");
+}
+
+fn measure_enqueue(
+    vault: &Path,
+    db: &Arc<Db>,
+    engine: &Arc<CountingEngine>,
+    paths: &[PathBuf],
+) -> Duration {
+    let queue = OcrQueue::with_engine(vault, Arc::clone(db), trait_engine(engine)).expect("queue");
+    let batch = paths.to_vec();
+    let started = Instant::now();
+    queue.enqueue(batch);
+    let elapsed = started.elapsed();
+    queue.shutdown();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    elapsed
 }
 
 fn trait_engine(engine: &Arc<CountingEngine>) -> Arc<dyn OcrEngine + Send + Sync> {
@@ -782,18 +966,25 @@ fn trait_engine(engine: &Arc<CountingEngine>) -> Arc<dyn OcrEngine + Send + Sync
 #[test]
 fn enqueue_fifty_images_returns_quickly_and_uses_at_most_two_workers() {
     let fixture = queue_fixture("ligpit-queue-50");
+    let gate = Gate::new();
+    let overlap = Overlap::new();
     let engine = mock_engine(
         "mock",
         "Synthetic receipt 1234",
-        20,
-        EngineOptions::default(),
+        EngineOptions {
+            gate: Some(Arc::clone(&gate)),
+            overlap: Some(Arc::clone(&overlap)),
+            ..EngineOptions::default()
+        },
     );
-    let queue = OcrQueue::with_engine(
-        &fixture.vault,
-        Arc::clone(&fixture.db),
-        trait_engine(&engine),
-    )
-    .expect("queue");
+    let queue = Arc::new(
+        OcrQueue::with_engine(
+            &fixture.vault,
+            Arc::clone(&fixture.db),
+            trait_engine(&engine),
+        )
+        .expect("queue"),
+    );
     let receiver = queue.subscribe();
 
     let mut paths = Vec::new();
@@ -803,24 +994,27 @@ fn enqueue_fifty_images_returns_quickly_and_uses_at_most_two_workers() {
     }
     rebuild(&fixture);
 
-    let started = Instant::now();
-    queue.enqueue(paths);
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < Duration::from_millis(200),
-        "enqueue must return immediately, took {elapsed:?}"
+    enqueue_while_held(&queue, paths, &gate, 2);
+    let extra = gate.wait_for_extra_waiters(2, Duration::from_millis(500));
+    assert_eq!(
+        extra, None,
+        "a third OCR worker reached the gate while two were held"
     );
-
+    assert_eq!(MAX_OCR_WORKERS, 2, "the public worker limit must stay two");
+    gate.release();
+    overlap
+        .wait_until_met()
+        .expect("two OCR jobs must wait for each other at the same time");
     assert!(
-        queue.wait_until_idle(Duration::from_secs(20)),
+        queue.wait_until_idle(WAIT_TIMEOUT),
         "queue should finish 50 small jobs"
     );
     assert_eq!(engine.calls.load(Ordering::SeqCst), 50);
-    assert!(
-        engine.max_active.load(Ordering::SeqCst) <= 2,
-        "max concurrent workers must be at most 2"
+    assert_eq!(
+        engine.max_active.load(Ordering::SeqCst),
+        2,
+        "two workers must overlap and a third must never start"
     );
-    assert!(engine.max_active.load(Ordering::SeqCst) >= 2);
     let snapshot = queue.progress();
     assert_eq!(snapshot.total, 50);
     assert_eq!(snapshot.completed, 50);
@@ -855,7 +1049,6 @@ fn done_writes_readable_ocr_text_and_updates_row_and_search_together() {
     let engine = mock_engine(
         "mock",
         "Unique receipt token 5555",
-        0,
         EngineOptions::default(),
     );
     let queue = OcrQueue::with_engine(
@@ -867,7 +1060,7 @@ fn done_writes_readable_ocr_text_and_updates_row_and_search_together() {
     let receiver = queue.subscribe();
     rebuild(&fixture);
     queue.enqueue(vec![path.clone()]);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
 
     assert_eq!(fs::read(&path).expect("original"), bytes);
     let row = row(&fixture, rel);
@@ -906,14 +1099,14 @@ fn restart_resumes_queued_and_requeues_crashed_running_rows() {
         .expect("mark running"));
     assert_eq!(row(&fixture, first_rel).ocr_state, "running");
 
-    let engine = mock_engine("mock", "Resumed token 2026", 0, EngineOptions::default());
+    let engine = mock_engine("mock", "Resumed token 2026", EngineOptions::default());
     let queue = OcrQueue::with_engine(
         &fixture.vault,
         Arc::clone(&fixture.db),
         trait_engine(&engine),
     )
     .expect("queue");
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
     let rows = fixture.db.files().expect("files");
     assert_eq!(rows.len(), 2);
@@ -937,7 +1130,6 @@ fn rebuild_during_read_still_lands_on_the_right_new_row() {
     let engine = mock_engine(
         "mock",
         "Fresh reading 8080",
-        0,
         EngineOptions {
             gate: Some(Arc::clone(&gate)),
             ..EngineOptions::default()
@@ -952,9 +1144,10 @@ fn rebuild_during_read_still_lands_on_the_right_new_row() {
     rebuild(&fixture);
     let old_id = row(&fixture, rel).id;
     queue.enqueue(vec![path.clone()]);
-    assert!(wait_until(Duration::from_secs(5), || {
-        engine.calls.load(Ordering::SeqCst) >= 1
-    }));
+    assert!(
+        gate.wait_for_waiters(1),
+        "the OCR job should reach the engine"
+    );
     // Add a row that sorts before race.png so the rebuild assigns race.png a
     // different row id, as a real index rebuild may.
     write_inbox(&fixture, "aaa-filler.png", &synthetic_png(22));
@@ -962,7 +1155,7 @@ fn rebuild_during_read_still_lands_on_the_right_new_row() {
     let new_id = row(&fixture, rel).id;
     assert_ne!(old_id, new_id, "the rebuild changes the row id");
     gate.release();
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
 
     let final_row = row(&fixture, rel);
     assert_eq!(final_row.id, new_id);
@@ -987,7 +1180,6 @@ fn file_edited_while_being_read_stays_queued_and_saves_the_old_hash_reading() {
     let engine = mock_engine(
         "mock",
         "OLDREADING 1111",
-        0,
         EngineOptions {
             gate: Some(Arc::clone(&gate)),
             ..EngineOptions::default()
@@ -1001,13 +1193,14 @@ fn file_edited_while_being_read_stays_queued_and_saves_the_old_hash_reading() {
     .expect("queue");
     rebuild(&fixture);
     queue.enqueue(vec![path.clone()]);
-    assert!(wait_until(Duration::from_secs(5), || {
-        engine.calls.load(Ordering::SeqCst) >= 1
-    }));
+    assert!(
+        gate.wait_for_waiters(1),
+        "the OCR job should reach the engine"
+    );
     write_file(&path, &new_bytes);
     rebuild(&fixture);
     gate.release();
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
 
     assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
     let final_row = row(&fixture, rel);
@@ -1046,7 +1239,15 @@ fn identical_files_share_one_reading() {
     let second = write_inbox(&fixture, "copy-b.png", &bytes);
     let hash = sha256_hex(&bytes);
     rebuild(&fixture);
-    let engine = mock_engine("mock", "SHAREDTOKEN 1212", 30, EngineOptions::default());
+    let gate = Gate::new();
+    let engine = mock_engine(
+        "mock",
+        "SHAREDTOKEN 1212",
+        EngineOptions {
+            gate: Some(Arc::clone(&gate)),
+            ..EngineOptions::default()
+        },
+    );
     let queue = OcrQueue::with_engine(
         &fixture.vault,
         Arc::clone(&fixture.db),
@@ -1054,7 +1255,12 @@ fn identical_files_share_one_reading() {
     )
     .expect("queue");
     queue.enqueue(vec![first, second]);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(
+        gate.wait_for_waiters(1),
+        "one of the identical files should reach the engine"
+    );
+    gate.release();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
     let rows = fixture.db.files().expect("files");
     assert_eq!(rows.len(), 2);
@@ -1083,7 +1289,7 @@ fn cloud_placeholder_stays_queued_and_reports_waiting_without_looping() {
     let rel = "Inbox/cloud.png";
     rebuild(&fixture);
     queue_testing::mark_cloud_placeholder_for(&path);
-    let engine = mock_engine("mock", "Should not run 1234", 0, EngineOptions::default());
+    let engine = mock_engine("mock", "Should not run 1234", EngineOptions::default());
     let queue = OcrQueue::with_engine(
         &fixture.vault,
         Arc::clone(&fixture.db),
@@ -1091,10 +1297,14 @@ fn cloud_placeholder_stays_queued_and_reports_waiting_without_looping() {
     )
     .expect("queue");
     queue.enqueue(vec![path.clone()]);
-    assert!(queue.wait_until_idle(Duration::from_secs(2)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     assert_eq!(engine.calls.load(Ordering::SeqCst), 0);
     assert_eq!(row(&fixture, rel).ocr_state, "queued");
     let snapshot = queue.progress();
+    assert_eq!(snapshot.total, 1);
+    assert_eq!(snapshot.completed, 0);
+    assert_eq!(snapshot.running, 0);
+    assert_eq!(snapshot.queued, 0);
     assert_eq!(snapshot.waiting, 1);
     assert_eq!(snapshot.failed, 0);
     assert_eq!(snapshot.files[0].state, OcrFileState::Waiting);
@@ -1102,11 +1312,10 @@ fn cloud_placeholder_stays_queued_and_reports_waiting_without_looping() {
         .detail
         .as_deref()
         .is_some_and(|detail| detail.contains("waiting")));
-    assert!(queue.wait_until_idle(Duration::from_millis(100)));
 
     queue_testing::clear_cloud_placeholder_for(&path);
     queue.enqueue(vec![path]);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
     assert_eq!(row(&fixture, rel).ocr_state, "done");
 }
@@ -1124,11 +1333,11 @@ fn locked_and_corrupt_files_are_calm_and_do_not_block_the_queue() {
     let corrupt_image = write_inbox(&fx, "corrupt.jpg", b"not really a jpeg");
     let corrupt_pdf = write_inbox(&fx, "corrupt.pdf", b"%PDF-1.7 not really a pdf");
     rebuild(&fx);
-    let engine = mock_engine("mock", "GOODTOKEN 4242", 0, EngineOptions::default());
+    let engine = mock_engine("mock", "GOODTOKEN 4242", EngineOptions::default());
     let queue =
         OcrQueue::with_engine(&fx.vault, Arc::clone(&fx.db), trait_engine(&engine)).expect("queue");
     queue.enqueue(vec![good, locked, corrupt_image, corrupt_pdf]);
-    assert!(queue.wait_until_idle(Duration::from_secs(10)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
 
     assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
     assert_eq!(row(&fx, "Inbox/good.png").ocr_state, "done");
@@ -1167,7 +1376,6 @@ fn retry_failed_reprocesses_a_failed_file() {
     let engine = mock_engine(
         "mock",
         "RETRIEDTOKEN 7777",
-        0,
         EngineOptions {
             fail_first: true,
             ..EngineOptions::default()
@@ -1180,13 +1388,13 @@ fn retry_failed_reprocesses_a_failed_file() {
     )
     .expect("queue");
     queue.enqueue(vec![path]);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
     assert_eq!(row(&fixture, rel).ocr_state, "failed");
     assert_eq!(queue.progress().failed, 1);
 
     assert_eq!(queue.retry_failed().expect("retry"), 1);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
     assert_eq!(row(&fixture, rel).ocr_state, "done");
     assert_eq!(
@@ -1211,7 +1419,6 @@ fn panic_inside_a_job_becomes_failed_and_the_queue_continues() {
     let engine = mock_engine(
         "mock",
         "AFTERPANIC 8080",
-        0,
         EngineOptions {
             panic_first: true,
             ..EngineOptions::default()
@@ -1224,7 +1431,7 @@ fn panic_inside_a_job_becomes_failed_and_the_queue_continues() {
     )
     .expect("queue");
     queue.enqueue(vec![first, second]);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
     let rows = fixture.db.files().expect("files");
     let failed = rows.iter().filter(|row| row.ocr_state == "failed").count();
@@ -1251,48 +1458,54 @@ fn shutdown_cancels_promptly_and_restart_resumes_the_queued_row() {
     let engine = mock_engine(
         "mock",
         "SHOULDNOTLAND 9999",
-        0,
         EngineOptions {
             gate: Some(Arc::clone(&gate)),
             ..EngineOptions::default()
         },
     );
-    let queue = OcrQueue::with_engine(
-        &fixture.vault,
-        Arc::clone(&fixture.db),
-        trait_engine(&engine),
-    )
-    .expect("queue");
+    let queue = Arc::new(
+        OcrQueue::with_engine(
+            &fixture.vault,
+            Arc::clone(&fixture.db),
+            trait_engine(&engine),
+        )
+        .expect("queue"),
+    );
     rebuild(&fixture);
     queue.enqueue(vec![path]);
-    assert!(wait_until(Duration::from_secs(5), || {
-        engine.calls.load(Ordering::SeqCst) >= 1
-    }));
-    assert!(wait_until(Duration::from_secs(2), || {
-        row(&fixture, rel).ocr_state == "running"
-    }));
-
-    let started = Instant::now();
-    queue.shutdown();
-    let elapsed = started.elapsed();
     assert!(
-        elapsed < Duration::from_secs(1),
-        "shutdown must not wait on a running job, took {elapsed:?}"
+        gate.wait_for_waiters(1),
+        "the running OCR job should reach the engine"
     );
+    assert_eq!(row(&fixture, rel).ocr_state, "running");
+
+    let (sender, receiver) = mpsc::channel();
+    let shutdown_queue = Arc::clone(&queue);
+    let handle = std::thread::spawn(move || {
+        shutdown_queue.shutdown();
+        let _ = sender.send(());
+    });
+    if let Err(error) = receiver.recv_timeout(WAIT_TIMEOUT) {
+        gate.release();
+        let _ = handle.join();
+        panic!("shutdown must not wait on a running job: {error:?}");
+    }
+    handle.join().expect("shutdown thread should finish");
+    assert_eq!(gate.waiters(), 1, "the running job should still be held");
     assert_eq!(row(&fixture, rel).ocr_state, "queued");
     assert_eq!(queue.progress().running, 0);
     gate.release();
-    assert!(queue.wait_until_idle(Duration::from_secs(2)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     drop(queue);
 
-    let resume_engine = mock_engine("mock", "RESUMED 3131", 0, EngineOptions::default());
+    let resume_engine = mock_engine("mock", "RESUMED 3131", EngineOptions::default());
     let resumed = OcrQueue::with_engine(
         &fixture.vault,
         Arc::clone(&fixture.db),
         trait_engine(&resume_engine),
     )
     .expect("resumed queue");
-    assert!(resumed.wait_until_idle(Duration::from_secs(5)));
+    assert!(resumed.wait_until_idle(WAIT_TIMEOUT));
     assert_eq!(resume_engine.calls.load(Ordering::SeqCst), 1);
     assert_eq!(row(&fixture, rel).ocr_state, "done");
     assert_eq!(
@@ -1319,7 +1532,6 @@ fn unavailable_engine_stays_queued_and_retries_at_next_start() {
     let engine = mock_engine(
         "windows",
         "",
-        0,
         EngineOptions {
             unavailable: true,
             ..EngineOptions::default()
@@ -1333,7 +1545,7 @@ fn unavailable_engine_stays_queued_and_retries_at_next_start() {
     .expect("queue");
     let receiver = queue.subscribe();
     queue.enqueue(vec![path.clone()]);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     let current_row = row(&fixture, rel);
     assert_eq!(current_row.ocr_state, "queued");
     assert_eq!(current_row.ocr_engine, None);
@@ -1350,28 +1562,29 @@ fn unavailable_engine_stays_queued_and_retries_at_next_start() {
         final_event.detail.as_deref(),
         Some("text reading is not available")
     );
+    let snapshot = queue.progress();
+    assert_eq!(snapshot.total, 1);
+    assert_eq!(snapshot.completed, 0);
+    assert_eq!(snapshot.running, 0);
+    assert_eq!(snapshot.queued, 0);
+    assert_eq!(snapshot.waiting, 1);
+    assert_eq!(snapshot.failed, 0);
     assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
-    std::thread::sleep(Duration::from_millis(60));
-    assert_eq!(
-        engine.calls.load(Ordering::SeqCst),
-        1,
-        "unavailable must not loop"
+    let extra_events: Vec<_> = receiver.try_iter().collect();
+    assert!(
+        extra_events.is_empty(),
+        "unavailable must not loop: {extra_events:?}"
     );
     drop(queue);
 
-    let later_engine = mock_engine(
-        "windows",
-        "AVAILABLE LATER 4444",
-        0,
-        EngineOptions::default(),
-    );
+    let later_engine = mock_engine("windows", "AVAILABLE LATER 4444", EngineOptions::default());
     let later = OcrQueue::with_engine(
         &fixture.vault,
         Arc::clone(&fixture.db),
         trait_engine(&later_engine),
     )
     .expect("later queue");
-    assert!(later.wait_until_idle(Duration::from_secs(5)));
+    assert!(later.wait_until_idle(WAIT_TIMEOUT));
     assert_eq!(later_engine.calls.load(Ordering::SeqCst), 1);
     let later_row = row(&fixture, rel);
     assert_eq!(later_row.ocr_state, "done");
@@ -1627,7 +1840,6 @@ fn filing_while_reading_updates_the_new_row_by_content_hash() {
     let engine = mock_engine(
         "mock",
         "FILED READING 4321",
-        0,
         EngineOptions {
             gate: Some(Arc::clone(&gate)),
             ..EngineOptions::default()
@@ -1641,15 +1853,16 @@ fn filing_while_reading_updates_the_new_row_by_content_hash() {
     .expect("queue");
     rebuild(&fixture);
     queue.enqueue(vec![old_path.clone()]);
-    assert!(wait_until(Duration::from_secs(5), || {
-        engine.calls.load(Ordering::SeqCst) >= 1
-    }));
+    assert!(
+        gate.wait_for_waiters(1),
+        "the OCR job should reach the engine"
+    );
     fs::create_dir_all(new_path.parent().expect("parent")).expect("receipts year dir");
     fs::rename(&old_path, &new_path).expect("move file");
     rebuild(&fixture);
     assert_eq!(row(&fixture, new_rel).ocr_state, "queued");
     gate.release();
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
 
     let final_row = row(&fixture, new_rel);
     assert_eq!(final_row.sha256, hash);
@@ -1680,7 +1893,7 @@ fn unreadable_copy_never_overwrites_a_done_record() {
     let second = write_inbox(&fixture, "second.png", &bytes);
     let hash = sha256_hex(&bytes);
     rebuild(&fixture);
-    let engine = mock_engine("mock", "KEEP READING 9876", 0, EngineOptions::default());
+    let engine = mock_engine("mock", "KEEP READING 9876", EngineOptions::default());
     let queue = OcrQueue::with_engine(
         &fixture.vault,
         Arc::clone(&fixture.db),
@@ -1688,7 +1901,7 @@ fn unreadable_copy_never_overwrites_a_done_record() {
     )
     .expect("queue");
     queue.enqueue(vec![first]);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     assert_eq!(row(&fixture, "Inbox/first.png").ocr_state, "done");
     assert_eq!(row(&fixture, "Inbox/second.png").ocr_state, "done");
     assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
@@ -1696,7 +1909,7 @@ fn unreadable_copy_never_overwrites_a_done_record() {
     fs::remove_file(&second).expect("remove second copy");
     fs::create_dir(&second).expect("replace second copy with a directory");
     queue.enqueue(vec![second.clone()]);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
     let record = metadata::read_ocr_record(&fixture.vault, &hash)
         .expect("read")
@@ -1741,7 +1954,7 @@ fn composed_and_decomposed_paths_are_matched_and_read() {
         .ocr_row_by_path("Inbox/Cafe\u{301}.png")
         .expect("lookup")
         .is_some());
-    let engine = mock_engine("mock", "ACCENT READING 5555", 0, EngineOptions::default());
+    let engine = mock_engine("mock", "ACCENT READING 5555", EngineOptions::default());
     let queue = OcrQueue::with_engine(
         &fixture.vault,
         Arc::clone(&fixture.db),
@@ -1749,7 +1962,7 @@ fn composed_and_decomposed_paths_are_matched_and_read() {
     )
     .expect("queue");
     queue.enqueue(vec![first, second]);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     let rows = fixture.db.files().expect("files");
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|row| row.ocr_state == "done"));
@@ -1769,7 +1982,6 @@ fn partial_pdf_keeps_read_pages_and_can_retry() {
     let engine = mock_engine(
         "mock",
         "fallback",
-        0,
         EngineOptions {
             fail_first: true,
             texts: vec!["Scanned page 7788".to_string()],
@@ -1784,7 +1996,7 @@ fn partial_pdf_keeps_read_pages_and_can_retry() {
     .expect("queue");
     let receiver = queue.subscribe();
     queue.enqueue(vec![path.clone()]);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     let partial_row = row(&fixture, rel);
     assert_eq!(partial_row.ocr_state, "partial");
     let record = metadata::read_ocr_record(&fixture.vault, &partial_row.sha256)
@@ -1803,7 +2015,7 @@ fn partial_pdf_keeps_read_pages_and_can_retry() {
     );
 
     assert!(queue.retry_path(&path).expect("retry"));
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     let done_row = row(&fixture, rel);
     assert_eq!(done_row.ocr_state, "done");
     let final_record = metadata::read_ocr_record(&fixture.vault, &done_row.sha256)
@@ -1830,7 +2042,6 @@ fn footer_pdf_reads_the_picture_without_duplicating_short_text() {
     let engine = mock_engine(
         "mock",
         "NORTHLIGHT ELECTRIC\nScanned with ExampleScanner\nTotal amount due 2345.67",
-        0,
         EngineOptions::default(),
     );
     let queue = OcrQueue::with_engine(
@@ -1840,7 +2051,7 @@ fn footer_pdf_reads_the_picture_without_duplicating_short_text() {
     )
     .expect("queue");
     queue.enqueue(vec![path.clone()]);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
     let footer_row = row(&fixture, rel);
     assert_eq!(footer_row.ocr_state, "done");
@@ -1862,7 +2073,7 @@ fn footer_pdf_reads_the_picture_without_duplicating_short_text() {
     let logo_pdf = image_with_text_pdf([48, 710, 60, 40], &[long_text]);
     let logo_path = write_inbox(&fixture2, "invoice.pdf", &logo_pdf);
     rebuild(&fixture2);
-    let logo_engine = mock_engine("mock", "SHOULD NOT RUN 1111", 0, EngineOptions::default());
+    let logo_engine = mock_engine("mock", "SHOULD NOT RUN 1111", EngineOptions::default());
     let logo_queue = OcrQueue::with_engine(
         &fixture2.vault,
         Arc::clone(&fixture2.db),
@@ -1870,7 +2081,7 @@ fn footer_pdf_reads_the_picture_without_duplicating_short_text() {
     )
     .expect("logo queue");
     logo_queue.enqueue(vec![logo_path]);
-    assert!(logo_queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(logo_queue.wait_until_idle(WAIT_TIMEOUT));
     assert_eq!(logo_engine.calls.load(Ordering::SeqCst), 0);
     let logo_row = row(&fixture2, "Inbox/invoice.pdf");
     assert_eq!(logo_row.ocr_state, "done");
@@ -1882,26 +2093,51 @@ fn footer_pdf_reads_the_picture_without_duplicating_short_text() {
 
 #[test]
 fn enqueue_ten_thousand_paths_is_fast_and_emits_a_batch_event() {
-    let fixture = queue_fixture("ligpit-queue-perf");
-    let engine = mock_engine("mock", "unused", 0, EngineOptions::default());
-    let queue = OcrQueue::with_engine(
-        &fixture.vault,
-        Arc::clone(&fixture.db),
-        trait_engine(&engine),
-    )
-    .expect("queue");
-    let receiver = queue.subscribe();
-    let paths: Vec<PathBuf> = (0..10_000)
-        .map(|index| fixture.vault.join(format!("Inbox/missing-{index}.png")))
+    let growth = queue_fixture("ligpit-queue-perf-growth");
+    let growth_engine = mock_engine("mock", "unused", EngineOptions::default());
+    let small_paths: Vec<PathBuf> = (0..2_500)
+        .map(|index| growth.vault.join(format!("Inbox/small-{index}.png")))
         .collect();
-    let started = Instant::now();
-    queue.enqueue(paths);
-    let elapsed = started.elapsed();
-    eprintln!("enqueue 10000 paths took {elapsed:?}");
+    let large_paths: Vec<PathBuf> = (0..10_000)
+        .map(|index| growth.vault.join(format!("Inbox/large-{index}.png")))
+        .collect();
+    let small = best_duration(5, "enqueue 2500 paths", || {
+        measure_enqueue(&growth.vault, &growth.db, &growth_engine, &small_paths)
+    });
+    let large = best_duration(5, "enqueue 10000 paths", || {
+        measure_enqueue(&growth.vault, &growth.db, &growth_engine, &large_paths)
+    });
+    let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-9);
+    eprintln!("enqueue growth: 2500 paths {small:?}, 10000 paths {large:?} ({ratio:.2}x)");
     assert!(
-        elapsed < Duration::from_secs(1),
-        "enqueuing 10,000 paths took {elapsed:?}"
+        ratio < 8.0,
+        "enqueue time must grow linearly: 2500 paths took {small:?}, 10000 paths took {large:?} ({ratio:.1}x)"
     );
+
+    let fixture = queue_fixture("ligpit-queue-perf");
+    let held = write_inbox(&fixture, "held.png", &synthetic_png(200));
+    rebuild(&fixture);
+    let gate = Gate::new();
+    let engine = mock_engine(
+        "mock",
+        "unused",
+        EngineOptions {
+            gate: Some(Arc::clone(&gate)),
+            ..EngineOptions::default()
+        },
+    );
+    let queue = Arc::new(
+        OcrQueue::with_engine(
+            &fixture.vault,
+            Arc::clone(&fixture.db),
+            trait_engine(&engine),
+        )
+        .expect("queue"),
+    );
+    let receiver = queue.subscribe();
+    let mut paths = vec![held];
+    paths.extend((1..10_000).map(|index| fixture.vault.join(format!("Inbox/missing-{index}.png"))));
+    enqueue_while_held(&queue, paths, &gate, 1);
     let queued_events = receiver
         .try_iter()
         .filter(|event| event.state == OcrFileState::Queued)
@@ -1912,7 +2148,8 @@ fn enqueue_ten_thousand_paths_is_fast_and_emits_a_batch_event() {
     );
     assert_eq!(queue.progress().total, 10_000);
     queue.shutdown();
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    gate.release();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
 }
 
 #[test]
@@ -1920,7 +2157,7 @@ fn a_new_batch_after_idle_replaces_finished_entries() {
     let fixture = queue_fixture("ligpit-queue-batches");
     let first = write_inbox(&fixture, "first.png", &synthetic_png(131));
     let second = write_inbox(&fixture, "second.png", &synthetic_png(132));
-    let engine = mock_engine("mock", "BATCH TOKEN 1212", 0, EngineOptions::default());
+    let engine = mock_engine("mock", "BATCH TOKEN 1212", EngineOptions::default());
     let queue = OcrQueue::with_engine(
         &fixture.vault,
         Arc::clone(&fixture.db),
@@ -1929,12 +2166,12 @@ fn a_new_batch_after_idle_replaces_finished_entries() {
     .expect("queue");
     rebuild(&fixture);
     queue.enqueue(vec![first]);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     let first_batch = queue.progress();
     assert_eq!(first_batch.total, 1);
     assert_eq!(first_batch.completed, 1);
     queue.enqueue(vec![second.clone()]);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     let second_batch = queue.progress();
     assert_eq!(second_batch.total, 1);
     assert_eq!(second_batch.completed, 1);
@@ -1950,7 +2187,7 @@ fn resume_queued_picks_up_saved_text_without_reading_the_file() {
     let path = write_inbox(&fixture, "saved.png", &bytes);
     let rel = "Inbox/saved.png";
     let hash = sha256_hex(&bytes);
-    let engine = mock_engine("mock", "SHOULD NOT READ 0000", 0, EngineOptions::default());
+    let engine = mock_engine("mock", "SHOULD NOT READ 0000", EngineOptions::default());
     let queue = OcrQueue::with_engine(
         &fixture.vault,
         Arc::clone(&fixture.db),
@@ -1963,7 +2200,7 @@ fn resume_queued_picks_up_saved_text_without_reading_the_file() {
         .expect("save OCR text");
     queue_testing::mark_cloud_placeholder_for(&path);
     assert_eq!(queue.resume_queued().expect("resume"), 1);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     queue_testing::clear_cloud_placeholder_for(&path);
     assert_eq!(engine.calls.load(Ordering::SeqCst), 0);
     let row = row(&fixture, rel);
@@ -2405,7 +2642,7 @@ fn sha_locks_are_bounded_to_fixed_stripes() {
         paths.push(write_inbox(&fixture, &name, &synthetic_png(index)));
     }
     rebuild(&fixture);
-    let engine = mock_engine("mock", "STRIPE TOKEN 1111", 0, EngineOptions::default());
+    let engine = mock_engine("mock", "STRIPE TOKEN 1111", EngineOptions::default());
     let queue = OcrQueue::with_engine(
         &fixture.vault,
         Arc::clone(&fixture.db),
@@ -2413,7 +2650,7 @@ fn sha_locks_are_bounded_to_fixed_stripes() {
     )
     .expect("queue");
     queue.enqueue(paths);
-    assert!(queue.wait_until_idle(Duration::from_secs(10)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     assert_eq!(engine.calls.load(Ordering::SeqCst), 70);
     assert!(
         queue_testing::sha_lock_count(&queue) <= 64,
@@ -2471,7 +2708,7 @@ fn unavailable_decoding_stays_queued_then_reads_later() {
     let rel = "Inbox/photo.png";
     rebuild(&fx);
     queue.enqueue(vec![path]);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     let current_row = row(&fx, rel);
     assert_eq!(current_row.ocr_state, "queued");
     assert_eq!(current_row.ocr_engine, None);
@@ -2499,7 +2736,7 @@ fn unavailable_decoding_stays_queued_then_reads_later() {
     drop(queue);
 
     let later = OcrQueue::with_engine(&fx.vault, Arc::clone(&fx.db), engine_dyn).expect("later");
-    assert!(later.wait_until_idle(Duration::from_secs(5)));
+    assert!(later.wait_until_idle(WAIT_TIMEOUT));
     assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
     let later_row = row(&fx, rel);
     assert_eq!(later_row.ocr_state, "done");
@@ -2532,7 +2769,7 @@ fn real_heic_file_waits_for_support_and_reads_when_available() {
     let rel = "Inbox/photo.heic";
     rebuild(&fx);
     queue.enqueue(vec![path]);
-    assert!(queue.wait_until_idle(Duration::from_secs(5)));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     let current_row = row(&fx, rel);
     assert_eq!(current_row.ocr_state, "queued");
     assert_eq!(current_row.ocr_engine, None);
@@ -2563,10 +2800,10 @@ fn real_heic_file_waits_for_support_and_reads_when_available() {
     }
     drop(queue);
 
-    let later_engine = mock_engine("windows", "HEIC LATER 1234", 0, EngineOptions::default());
+    let later_engine = mock_engine("windows", "HEIC LATER 1234", EngineOptions::default());
     let later = OcrQueue::with_engine(&fx.vault, Arc::clone(&fx.db), trait_engine(&later_engine))
         .expect("later queue");
-    assert!(later.wait_until_idle(Duration::from_secs(5)));
+    assert!(later.wait_until_idle(WAIT_TIMEOUT));
     if decodes {
         assert_eq!(later_engine.calls.load(Ordering::SeqCst), 1);
         assert_eq!(row(&fx, rel).ocr_state, "done");
