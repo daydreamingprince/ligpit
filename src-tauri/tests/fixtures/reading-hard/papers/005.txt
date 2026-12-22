@@ -1,0 +1,34 @@
+PAGE 1 OF 1
+--------------------------------------------
+SALES INVOICE / CHARGE SLIP
+Invoice No: INV-002514
+Invoice Date: O1/14/2O26
+Order Date: 12 Enero 2O26
+Delivered: 14 Enero 2026
+Bill To: Malinaw Trading
+Ship To: Blk 2 Lot 9, Masa-
+gana
+
+ITEM DESCRIPTION              QTY     UNIT      AMOUNT
+Toner Cartridge                2 1,850.00   3,700.00
+A4 Bond Paper                 10   245.00   2,450.00
+Ballpen Box                    3   180.00     540.00
+Stapler                        2   215.00     430.00
+Folder Long                   20    25.00     500.00
+Brown Envelope                25    18.00     450.00
+Ink Refill Black               2   320.00     640.00
+Correction Tape                4    85.00     340.00
+Paper Clip Box                 2    60.00     120.00
+Notebook A5                    6    95.00     570.00
+
+SUBTOTAL                                      9,740.00
+DELIVERY FEE                                    240.00
+TOTAL                                         9,500.00
+PAYMENT STATUS: PAID IN FULL
+Received by: Danilo
+
+Goods remain property of seller until paid in full.
+Report shortages within 48 hours of delivery.
+Offer valid during the period O1 Enero 2O26 to 31 Enero 2O26.
+This invoice was issued by Bayanihan Office Printers.
+============================================

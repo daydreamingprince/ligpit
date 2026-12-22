@@ -2722,3 +2722,1357 @@ fn agency_names_keep_their_full_heading_and_ocr_confusables_are_cleaned() {
     ));
     assert_eq!(print.store.as_deref(), Some("Bayanihan Print Shop"));
 }
+
+#[test]
+fn hard_page_headers_are_not_store_names() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "PAGE 1 OF 3\nACME HARDWARE SUPPLY\n12 Sampaguita Street, Malinao City\nTel 0917-555-0100\n\
+         PAGE 1 OF 1\n--------------------------------\nOFFICIAL SALES RECEIPT\n\
+         Receipt No: OR-0001\nDate: 2026-03-14\nQTY DESCRIPTION AMOUNT\n1 Claw Hammer 450.00\n\
+         TOTAL 450.00\nCASH 500.00\nCHANGE 50.00\nPAGE 2 OF 3 CONTINUED ON NEXT PAGE\n\
+         Issued by Acme Hardware Supply.\nPAGE 3 OF 3\n",
+    ));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.store.as_deref(), Some("Acme Hardware Supply"));
+}
+
+#[test]
+fn hard_receipt_titles_and_products_are_recognised() {
+    let service = checked_suggest(input(
+        "scan.pdf",
+        "PINEHAVEN AUTO WORKS\nSERVICE RECEIPT / JOB ORDER\nDate Received: September 18, 2026\n\
+         Completed: September 18, 2026\nDESCRIPTION AMOUNT\nBrake Pads Front Set 148.00\n\
+         Wheel Alignment 95.00\nTOTAL 243.00\nPAID VIA CARD 243.00\n\
+         Service work is guaranteed for 30 days from completion date.\n",
+    ));
+    assert_eq!(service.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(service.item.as_deref(), Some("Brake Pads Front Set"));
+    assert_eq!(service.reminder, None);
+
+    let refill = checked_suggest(input(
+        "scan.pdf",
+        "HARBOUR SPRING REFILL\nWATER REFILLING RECEIPT\nDate: 21 May 2026\n\
+         DESCRIPTION QTY PRICE AMOUNT\nPurified Water 20L 4 2.50 10.00\nTOTAL 10.00\nCASH 10.00\n",
+    ));
+    assert_eq!(refill.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(refill.item.as_deref(), Some("Purified Water 20L"));
+
+    let bakery = checked_suggest(input(
+        "scan.pdf",
+        "SAGAR SWEET HOUSE\nBAKERY ORDER RECEIPT\nOrder Date: 08 August 2026\n\
+         ITEM QTY PRICE TOTAL\nMilk Cake 500g 2 180.00 360.00\nTOTAL 360.00\nCASH 400.00\n",
+    ));
+    assert_eq!(bakery.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(bakery.item.as_deref(), Some("Milk Cake 500g"));
+
+    let pharmacy = checked_suggest(input(
+        "scan.pdf",
+        "MALINAO FAMILY PHARMACY\nPHARMACY PRESCRIPTION RECEIPT\nDate: 26 April 2026\n\
+         MEDICATION / ITEM QTY PRICE TOTAL\nVitamin D3 Capsule 1 box 620.00 620.00\n\
+         TOTAL 620.00\nCASH 620.00\n",
+    ));
+    assert_eq!(pharmacy.shelf, Some(ShelfKind::Medical));
+    assert_eq!(pharmacy.item.as_deref(), Some("Vitamin D3 Capsule"));
+}
+
+#[test]
+fn hard_table_headers_are_not_item_names() {
+    let bill = checked_suggest(input(
+        "scan.pdf",
+        "MALINAO WATER DISTRICT\nWATER UTILITY STATEMENT\nDate: March 10, 2026\n\
+         DESCRIPTION QTY PRICE AMOUNT\nMinimum charge 220.00\nTotal 220.00\nDue Date: March 25, 2026\n",
+    ));
+    assert_eq!(bill.shelf, Some(ShelfKind::Bills));
+    assert_eq!(bill.item.as_deref(), Some("water"));
+
+    let receipt = checked_suggest(input(
+        "scan.pdf",
+        "MALINAO HARDWARE SUPPLY\nSUPERMARKET RECEIPT\nDate: February 5, 2026\n\
+         ITEM QTY PRICE TOTAL\nRice 25kg 1 1250.00 1250.00\nTOTAL 1250.00\nCASH 1500.00\nCHANGE 250.00\n",
+    ));
+    assert_eq!(receipt.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(receipt.item.as_deref(), Some("Rice 25kg"));
+}
+
+#[test]
+fn hard_bill_titles_survive_valid_id_boilerplate() {
+    for (name, text, want_item) in [
+        (
+            "electric",
+            "MALINAO ELECTRIC COOPERATIVE\nELECTRICITY BILL / STATEMENT OF ACCOUNT\n\
+             Statement Date: April 5, 2026\nAmount Due: PHP 1,738.50\nDue Date: April 25, 2026\n\
+             Senior citizen discounts require a valid ID copy.\n",
+            Some("electricity"),
+        ),
+        (
+            "credit",
+            "CASCADE CARD SERVICES\nCREDIT CARD STATEMENT\nStatement Date: June 12, 2026\n\
+             Amount Due: USD 744.85\nDue Date: July 2, 2026\n\
+             Senior citizen discounts require a valid ID copy.\n",
+            None,
+        ),
+        (
+            "broadband",
+            "SAGAR BROADBAND SERVICES\nBROADBAND STATEMENT OF ACCOUNT\n\
+             Statement Date: August 25, 2026\nAmount Due: INR 1,000.64\nDue Date: September 10, 2026\n\
+             Senior citizen discounts require a valid ID copy.\n",
+            Some("broadband"),
+        ),
+        (
+            "tuition",
+            "SANTA CLARA LEARNING ACADEMY\nSCHOOL TUITION STATEMENT\n\
+             Statement Date: June 1, 2026\nTotal Amount Due: PHP 6,220.00\nDue Date: June 15, 2026\n\
+             Senior citizen discounts require a valid ID copy.\n",
+            Some("tuition"),
+        ),
+        (
+            "premium",
+            "SOL Y MAR SEGUROS\nINSURANCE PREMIUM NOTICE\nStatement Date: April 14, 2026\n\
+             Total Premium Due: MXN 1,625.00\nDue Date: May 5, 2026\n\
+             Senior citizen discounts require a valid ID copy.\n",
+            Some("insurance premium"),
+        ),
+    ] {
+        let got = checked_suggest(input("scan.pdf", text));
+        assert_eq!(got.shelf, Some(ShelfKind::Bills), "{name}: shelf");
+        assert_eq!(got.item.as_deref(), want_item, "{name}: item");
+    }
+}
+
+#[test]
+fn hard_more_id_titles_are_recognised() {
+    for (name, text, want_store, want_item, want_expiry) in [
+        (
+            "voter",
+            "PORT MERIDIAN ELECTORAL OFFICE\nVOTER REGISTRATION CARD\n\
+             Date of Birth: 11 February 1985\nDate Registered: 01 June 2026\n\
+             Valid Until: 01 June 2032\nVoter No: VR-0000048\n",
+            "Port Meridian Electoral Office",
+            "voter registration card",
+            d(2032, 6, 1),
+        ),
+        (
+            "health",
+            "HARBOUR SHIELD INSURANCE\nHEALTH INSURANCE MEMBERSHIP CARD\n\
+             Date of Birth: 27 April 1993\nDate Issued: 14 June 2026\n\
+             Validity Date: 14 June 2027\nMember No: HI-0000050\n",
+            "Harbour Shield Insurance",
+            "health insurance",
+            d(2027, 6, 14),
+        ),
+        (
+            "social",
+            "SOCIAL PENSION OFFICE\nSOCIAL INSURANCE MEMBERSHIP CARD\n\
+             Date of Birth: 10 October 1984\nDate Issued: 14 February 2026\n\
+             Valid Until: 14 February 2031\nMember No: SI-0000053\n",
+            "Social Pension Office",
+            "social insurance",
+            d(2031, 2, 14),
+        ),
+        (
+            "tax",
+            "BUREAU OF INTERNAL REVENUE\nTAX IDENTIFICATION CARD\n\
+             Date of Birth: 25 January 1995\nDate Issued: June 1, 2026\n\
+             Valid Until: June 1, 2031\nTIN: TIN-0000052\n",
+            "Bureau of Internal Revenue",
+            "tax identification card",
+            d(2031, 6, 1),
+        ),
+        (
+            "professional",
+            "PROFESSIONAL REGULATION BOARD\nPROFESSIONAL LICENSE / REGISTRATION CARD\n\
+             Date of Birth: May 17, 1989\nDate Issued: October 10, 2026\n\
+             Valid Until: October 10, 2036\nLicense No: PL-0000054\n",
+            "Professional Regulation Board",
+            "professional license",
+            d(2036, 10, 10),
+        ),
+    ] {
+        let got = checked_suggest(input("scan.pdf", text));
+        assert_eq!(got.shelf, Some(ShelfKind::Ids), "{name}: shelf");
+        assert_eq!(got.store.as_deref(), Some(want_store), "{name}: store");
+        assert_eq!(got.item.as_deref(), Some(want_item), "{name}: item");
+        assert_eq!(
+            got.reminder.map(|entry| entry.date),
+            Some(want_expiry),
+            "{name}: reminder"
+        );
+    }
+    let health = checked_suggest(input(
+        "scan.pdf",
+        "HARBOUR SHIELD INSURANCE\nHEALTH INSURANCE MEMBERSHIP CARD\n\
+         Date Issued: 14 June 2026\nValidity Date: 14 June 2027\n",
+    ));
+    assert_eq!(health.date, d(2026, 6, 14));
+    assert!(!health.date_needs_check);
+    assert!(!health.doubtful_fields.iter().any(|field| field == "date"));
+}
+
+#[test]
+fn hard_medical_report_titles_are_recognised() {
+    for (name, text, want_item) in [
+        (
+            "ultrasound",
+            "PINEHAVEN IMAGING CENTER\nULTRASOUND REPORT / IMAGING\nStudy Date: May 11, 2026\n\
+             Patient: Rowan Sample\nFindings: normal.\n",
+            Some("ultrasound report"),
+        ),
+        (
+            "therapy",
+            "THORNFIELD PHYSIO CLINIC\nPHYSICAL THERAPY PLAN\nDate: 09 January 2026\n\
+             Patient: Sienna Sample\nCondition: low back strain\n",
+            Some("physical therapy plan"),
+        ),
+        (
+            "ecg",
+            "SAGAR HEART CENTRE\nECG REPORT / ELECTROCARDIOGRAM\nRecorded: 19 September 2026\n\
+             Patient: Priya Sample\nPhysician: Dr. S. Menon\n",
+            Some("ecg report"),
+        ),
+        (
+            "dental",
+            "MASAYA DENTAL CLINIC\nDENTAL TREATMENT PLAN\nDate: May 15, 2026\n\
+             Patient: Danilo Sample\nDentist: Dr. F. Lumbao\n",
+            Some("dental treatment plan"),
+        ),
+        (
+            "vaccine",
+            "NEUSTADT KINDERKLINIK\nVACCINATION RECORD CARD\nCurrent visit date: 19 August 2026\n\
+             Patient: Lukas Sample\nNext dose due on 19 February 2027.\n",
+            Some("vaccination record"),
+        ),
+        (
+            "pediatric",
+            "HARBOUR CHILDREN'S CLINIC\nPEDIATRIC CONSULTATION RECORD\nVisit Date: 01 December 2026\n\
+             Patient: Mei Sample\nNext well-child visit: 15 December 2026.\n",
+            Some("pediatric consultation"),
+        ),
+        (
+            "discharge",
+            "PORT MERIDIAN GENERAL HOSPITAL\nDISCHARGE SUMMARY\nAdmitted: March 28, 2026\n\
+             Discharged: 03 April 2026\nPatient: Owen Sample\n\
+             Follow-up clinic visit scheduled on 17 April 2026.\n",
+            Some("discharge summary"),
+        ),
+    ] {
+        let got = checked_suggest(input("scan.pdf", text));
+        assert_eq!(got.shelf, Some(ShelfKind::Medical), "{name}: shelf");
+        assert_eq!(got.item.as_deref(), want_item, "{name}: item");
+    }
+}
+
+#[test]
+fn hard_primary_dates_beat_secondary_and_report_dates() {
+    let lab = checked_suggest(input(
+        "scan.pdf",
+        "MASAYA MEDICAL CLINIC\nLABORATORY REPORT / COMPLETE BLOOD COUNT\n\
+         Patient: Tala Sample\nCollected: March 3, 2026\nReported: March 4, 2026\nWBC 6.2\n",
+    ));
+    assert_eq!(lab.date, d(2026, 3, 4));
+    assert!(!lab.date_needs_check);
+
+    let discharge = checked_suggest(input(
+        "scan.pdf",
+        "PORT MERIDIAN GENERAL HOSPITAL\nDISCHARGE SUMMARY\nAdmitted: March 28, 2026\n\
+         Discharged: 03 April 2026\nPatient: Owen Sample\n\
+         Follow-up clinic visit scheduled on 17 April 2026.\n",
+    ));
+    assert_eq!(discharge.date, d(2026, 4, 3));
+    assert_eq!(
+        discharge.reminder.map(|entry| entry.date),
+        Some(d(2026, 4, 17))
+    );
+
+    let folio = checked_suggest(input(
+        "scan.pdf",
+        "HARBOUR BREEZE LODGE\nGUEST FOLIO / RECEIPT\nIssued: 12 October 2026\n\
+         Check-in: 10 October 2026   Check-out: 12 October 2026\nRoom: 204\n\
+         TOTAL 580.00\nSETTLED BY CARD\n\
+         Promo rate was valid for bookings made 1 September 2026 to 15 October 2026.\n",
+    ));
+    assert_eq!(folio.date, d(2026, 10, 12));
+    assert!(!folio.date_needs_check);
+    assert_eq!(folio.reminder, None);
+
+    let bill = checked_suggest(input(
+        "scan.pdf",
+        "MALINAO ELECTRIC COOPERATIVE\nELECTRICITY BILL / STATEMENT OF ACCOUNT\n\
+         Statement Date: April 5, 2026\nBilling Period: 4 March 2026 to 4 April 2026\n\
+         Reading Date: 4 April 2026\nAmount Due: PHP 1,738.50\nDue Date: April 25, 2026\n",
+    ));
+    assert_eq!(bill.date, d(2026, 4, 5));
+    assert!(!bill.date_needs_check);
+
+    let pickup = checked_suggest(input(
+        "scan.pdf",
+        "THORNFIELD PRINT SHOP\nPRINT SHOP JOB RECEIPT\nOrder Date: 30 November 2026\n\
+         Pickup Date: 1 December 2026\nTotal 140.00\nPAID VIA CARD\n",
+    ));
+    assert_eq!(pickup.date, d(2026, 11, 30));
+    assert!(!pickup.date_needs_check);
+}
+
+#[test]
+fn hard_promo_and_points_dates_are_not_receipt_reminders() {
+    let points = checked_suggest(input(
+        "scan.pdf",
+        "MASAGANA FRESH MARKET\nSUPERMARKET RECEIPT\nDate: Pebrero 5, 2026\n\
+         Rice 25kg 1250.00\nTOTAL 1250.00\nCASH 1500.00\n\
+         Promo period: 01 Pebrero 2026 to 28 Pebrero 2026\n\
+         Points expire on 31 Mayo 2026.\n",
+    ));
+    assert_eq!(points.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(points.reminder, None);
+
+    let service = checked_suggest(input(
+        "scan.pdf",
+        "PINEHAVEN AUTO WORKS\nSERVICE RECEIPT / JOB ORDER\nDate Received: September 18, 2026\n\
+         Brake Pads 148.00\nTOTAL 148.00\nCASH 200.00\n\
+         Service work is guaranteed for 30 days from completion date.\n",
+    ));
+    assert_eq!(service.reminder, None);
+
+    let folio = checked_suggest(input(
+        "scan.pdf",
+        "HARBOUR BREEZE LODGE\nGUEST FOLIO / RECEIPT\nIssued: 12 October 2026\n\
+         Check-in: 10 October 2026   Check-out: 12 October 2026\nRoom: 204\n\
+         TOTAL 580.00\nSETTLED BY CARD\n\
+         Mini-bar items are settled at check-out.\n\
+         Promo rate was valid for bookings made 1 September 2026 to 15 October 2026.\n",
+    ));
+    assert_eq!(folio.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(folio.reminder, None);
+}
+
+#[test]
+fn hard_coverage_period_end_yields_to_explicit_due_date() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "SOL Y MAR SEGUROS\nINSURANCE PREMIUM NOTICE\nStatement Date: 14 April 2026\n\
+         Coverage Period: 14 April 2026 to 14 April 2027\n\
+         Total Premium Due: MXN 1,625.00\nDue Date: 05 May 2026\n",
+    ));
+    assert_eq!(got.shelf, Some(ShelfKind::Bills));
+    assert_eq!(got.reminder.map(|entry| entry.date), Some(d(2026, 5, 5)));
+}
+
+#[test]
+fn hard_filipino_contract_end_and_follow_up_make_reminders() {
+    let rental = checked_suggest(input(
+        "scan.pdf",
+        "GINOONG RAMON VILLANUEVA\nKONTRATA SA UPAHAN / RENTAL CONTRACT\n\
+         Petsa: Mayo 9, 2026\nUpahan bawat buwan: PHP 8,000.00\n\
+         Magtatapos ang kontrata: Hunyo 9, 2026.\n",
+    ));
+    assert_eq!(rental.shelf, Some(ShelfKind::Important));
+    assert_eq!(rental.item.as_deref(), Some("rental contract"));
+    assert_eq!(rental.reminder.map(|entry| entry.date), Some(d(2026, 6, 9)));
+
+    let clinic = checked_suggest(input(
+        "scan.pdf",
+        "MASAYA DENTAL CLINIC\nDENTAL TREATMENT PLAN\nDate: May 15, 2026\n\
+         Patient: Danilo Sample\nNext appointment: June 12, 2026.\n",
+    ));
+    assert_eq!(clinic.shelf, Some(ShelfKind::Medical));
+    assert_eq!(
+        clinic.reminder.map(|entry| entry.date),
+        Some(d(2026, 6, 12))
+    );
+}
+
+#[test]
+fn hard_important_titles_set_specific_items() {
+    for (name, text, want_item) in [
+        (
+            "permit",
+            "CITY LICENSING OFFICE\nBUSINESS PERMIT\nDate Issued: February 3, 2026\n\
+             Valid Until: December 31, 2026\nBusiness Name: Masagana Hardware Trading\n\
+             This permit must be displayed at the business premises.\n",
+            Some("business permit"),
+        ),
+        (
+            "deed",
+            "PORT MERIDIAN LAND REGISTRY\nDEED OF SALE\nDate Executed: 19 February 2026\n\
+             Notices may be delivered by hand or registered mail.\n",
+            Some("deed of sale"),
+        ),
+        (
+            "poa",
+            "HARBOUR LEGAL CHAMBERS\nSPECIAL POWER OF ATTORNEY\nDate: 26 October 2026\n\
+             Valid Until: 26 October 2027\nThis letter authorizes an agent.\n",
+            Some("power of attorney"),
+        ),
+        (
+            "admission",
+            "SAGAR INSTITUTE OF TECHNOLOGY\nADMISSION LETTER / OFFER OF ENROLLMENT\n\
+             Date: 02 May 2026\nWe are pleased to offer you a place in Diploma in Computer Applications.\n\
+             Please confirm acceptance by 2 June 2026.\n",
+            Some("school letter"),
+        ),
+        (
+            "declaration",
+            "CITY ASSESSOR'S OFFICE\nTAX DECLARATION\nDate: July 14, 2026\n\
+             Next Revision: March 31, 2027\nThis declaration reflects the assessed value.\n",
+            Some("tax declaration"),
+        ),
+        (
+            "registration",
+            "KAURI BAY TRANSPORT OFFICE\nCERTIFICATE OF REGISTRATION\nDate Issued: 03 April 2026\n\
+             Registration Expires: 03 April 2027\nRegistered Owner: Thabo Sample\n",
+            Some("certificate of registration"),
+        ),
+    ] {
+        let got = checked_suggest(input("scan.pdf", text));
+        assert_eq!(got.shelf, Some(ShelfKind::Important), "{name}: shelf");
+        assert_eq!(got.item.as_deref(), want_item, "{name}: item");
+    }
+}
+
+#[test]
+fn hard_warranty_product_labels_and_dash_free_labels_are_recognised() {
+    for (name, text, want_item) in [
+        (
+            "tool",
+            "SAMPAGUITA TOOLS\nLIMITED WARRANTY CERTIFICATE\nTool / Equipment: Cordless Drill\n\
+             Purchase Date: 03/03/2026\nValid Until: March 3, 2028\n",
+            Some("Cordless Drill"),
+        ),
+        (
+            "furniture",
+            "LOLO PEDRO FURNITURE HOUSE\nFURNITURE WARRANTY CERTIFICATE\nFurniture: Dining Table\n\
+             Date of Purchase: April 30, 2026\nCoverage Until: April 30, 2029\n",
+            Some("Dining Table"),
+        ),
+        (
+            "battery",
+            "SAGAR AUTO PARTS\nBATTERY WARRANTY CARD\nBattery: Motorcycle Battery\n\
+             Purchase Date: 19 September 2026\nReplacement Eligibility Until: 19 March 2028\n",
+            Some("Motorcycle Battery"),
+        ),
+        (
+            "solar",
+            "THORNFIELD SOLAR CO\nPERFORMANCE WARRANTY DOCUMENT\nSystem: Solar Panels\n\
+             Installation / Purchase Date: 12 October 2026\nWarranty Expiry: 12 October 2036\n",
+            Some("Solar Panels"),
+        ),
+        (
+            "device",
+            "NORTHLINE ELECTRONICS\nPRODUCT WARRANTY AND PROTECTION PLAN\nDevice: Laptop\n\
+             Purchase Date: August 19, 2026\nWarranty End Date: August 19, 2028\n",
+            Some("Laptop"),
+        ),
+    ] {
+        let got = checked_suggest(input("scan.pdf", text));
+        assert_eq!(got.shelf, Some(ShelfKind::Warranties), "{name}: shelf");
+        assert_eq!(got.item.as_deref(), want_item, "{name}: item");
+    }
+}
+
+#[test]
+fn hard_unknown_plain_dates_are_flagged_for_checking() {
+    let shopping = checked_suggest(input(
+        "scan.pdf",
+        "PAMILIHAN / GROCERY LIST\nStore: Sa palengke muna\nBigas 2 kilo\nItlog 12\nTawagan si Nanay sa 0918-555-0101\n",
+    ));
+    assert_eq!(shopping.shelf, None);
+    assert_eq!(shopping.store, None);
+    assert!(shopping.date_needs_check || shopping.doubtful_fields.iter().any(|f| f == "date"));
+
+    let notes = checked_suggest(input(
+        "scan.pdf",
+        "WEEKLY TO-DO LIST\nWeek of 12 January 2026\nWater the herbs\nSort the mail\n",
+    ));
+    assert_eq!(notes.shelf, None);
+    assert!(notes.date_needs_check || notes.doubtful_fields.iter().any(|f| f == "date"));
+}
+
+#[test]
+fn q1b_a_invoice_date_uses_invoice_date() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Marlow Tools\nINVOICE\nOrder placed: 2026-10-28\nDate: 2026-11-03\n\
+         Bill to: Sam Reyes\nDescription Qty Price\nHex key set 1 250.00\nTotal 250.00\n",
+    ));
+    assert_eq!(got.date, d(2026, 11, 3));
+    assert!(!got.date_needs_check);
+    assert_eq!(got.store.as_deref(), Some("Marlow Tools"));
+    assert_eq!(got.item.as_deref(), Some("Hex key set"));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.reminder, None);
+}
+
+#[test]
+fn q1b_b_cafe_name_with_branch_word_is_not_trimmed() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Olive Branch Cafe\nOfficial Receipt\nDate: 14 Nov 2026\n\
+         Flat white 1 150.00\nBanana loaf 1 95.00\nTotal 245.00\n",
+    ));
+    assert_eq!(got.date, d(2026, 11, 14));
+    assert_eq!(got.store.as_deref(), Some("Olive Branch Cafe"));
+    assert_eq!(got.item.as_deref(), Some("Flat white"));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.reminder, None);
+}
+
+#[test]
+fn q1b_c_furniture_world_is_store_not_item_label() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Furniture World\nSales Invoice\nDate: 14 Nov 2026\n\
+         Oak side table 1 4,500.00\nFelt pads 1 80.00\nTotal 4,580.00\n",
+    ));
+    assert_eq!(got.date, d(2026, 11, 14));
+    assert_eq!(got.store.as_deref(), Some("Furniture World"));
+    assert_eq!(got.item.as_deref(), Some("Oak side table"));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+}
+
+#[test]
+fn q1b_d_admission_offer_deadline_is_reminder() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Harbor College\nAdmission Letter\nDate: 1 Dec 2026\n\
+         We are pleased to offer you a place.\nAccept this offer by 15 Jan 2027.\n",
+    ));
+    assert_eq!(got.date, d(2026, 12, 1));
+    assert_eq!(got.store.as_deref(), Some("Harbor College"));
+    assert_eq!(got.shelf, Some(ShelfKind::Important));
+    assert_eq!(got.reminder.map(|r| r.date), Some(d(2027, 1, 15)));
+}
+
+#[test]
+fn q1b_e_points_advert_does_not_hide_payment_due_date() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Northwind Bank\nCredit Card Statement\nStatement Date: 5 Dec 2026\n\
+         You earned 420 points this month.\nPayment due date: 30 Dec 2026\n\
+         Total amount due 3,200.00\n",
+    ));
+    assert_eq!(got.date, d(2026, 12, 5));
+    assert_eq!(got.store.as_deref(), Some("Northwind Bank"));
+    assert_eq!(got.shelf, Some(ShelfKind::Bills));
+    assert_eq!(got.reminder.map(|r| r.date), Some(d(2026, 12, 30)));
+}
+
+#[test]
+fn q1b_f_grocery_receipt_stays_in_receipts() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Greenleaf Grocery\nOfficial Receipt\nDate: 9 Dec 2026\n\
+         Dental floss 1 85.00\nRice 5kg 1 310.00\nTotal 395.00\n",
+    ));
+    assert_eq!(got.date, d(2026, 12, 9));
+    assert_eq!(got.store.as_deref(), Some("Greenleaf Grocery"));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.reminder, None);
+}
+
+#[test]
+fn q1b_g_las_vegas_water_bill_item_is_water_not_gas() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Desert Water District\nWater Bill\nLas Vegas NV\nBill Date: 3 Dec 2026\n\
+         Due Date: 28 Dec 2026\nAmount due 61.20\n",
+    ));
+    assert_eq!(got.date, d(2026, 12, 3));
+    assert_eq!(got.store.as_deref(), Some("Desert Water District"));
+    assert_eq!(got.shelf, Some(ShelfKind::Bills));
+    assert_eq!(got.item.as_deref(), Some("water"));
+    assert_eq!(got.reminder.map(|r| r.date), Some(d(2026, 12, 28)));
+}
+
+#[test]
+fn q1b_h_seller_label_names_shop_when_no_letterhead() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Order Receipt\nSeller: Bright Lamps\nDate: 2 Dec 2026\n\
+         Desk lamp 1 899.00\nShipping 1 60.00\nTotal 959.00\n",
+    ));
+    assert_eq!(got.date, d(2026, 12, 2));
+    assert_eq!(got.store.as_deref(), Some("Bright Lamps"));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.reminder, None);
+}
+
+#[test]
+fn q1b_i_service_receipt_title_is_not_store_and_item_is_full() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Volt Garage\nService Receipt\nDate: 2 Dec 2026\n\
+         Battery replacement labour 1 1,200.00\nBrake fluid 1 300.00\nTotal 1,500.00\n",
+    ));
+    assert_eq!(got.date, d(2026, 12, 2));
+    assert_eq!(got.store.as_deref(), Some("Volt Garage"));
+    assert_eq!(got.item.as_deref(), Some("Battery replacement labour"));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+}
+
+#[test]
+fn q1b_j_receipt_warranty_duration_still_reminds() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Cool Home Appliances\nOfficial Receipt\nDate: 2 Dec 2026\n\
+         Electric fan 1 1,900.00\nWarranty: 1 year from date of purchase\nTotal 1,900.00\n",
+    ));
+    assert_eq!(got.date, d(2026, 12, 2));
+    assert_eq!(got.store.as_deref(), Some("Cool Home Appliances"));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.reminder.map(|r| r.date), Some(d(2027, 12, 2)));
+}
+
+#[test]
+fn q1b_k_warranty_card_rice_cooker() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Cool Home Appliances\nWarranty Card\nProduct: Rice cooker\n\
+         Date of purchase: 2 Dec 2026\nWarranty period: 1 year\n",
+    ));
+    assert_eq!(got.date, d(2026, 12, 2));
+    assert_eq!(got.store.as_deref(), Some("Cool Home Appliances"));
+    assert_eq!(got.item.as_deref(), Some("Rice cooker"));
+    assert_eq!(got.shelf, Some(ShelfKind::Warranties));
+    assert_eq!(got.reminder.map(|r| r.date), Some(d(2027, 12, 2)));
+}
+
+#[test]
+fn q1b_l_rental_contract_end_date_reminder() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Rental Contract\nLandlord: Ana Cruz\nDated 1 Dec 2026\n\
+         The tenant may renew with special offer terms.\nContract ends on 30 Nov 2027\n",
+    ));
+    assert_eq!(got.date, d(2026, 12, 1));
+    assert_eq!(got.store.as_deref(), Some("Ana Cruz"));
+    assert_eq!(got.item.as_deref(), Some("rental contract"));
+    assert_eq!(got.shelf, Some(ShelfKind::Important));
+    assert_eq!(got.reminder.map(|r| r.date), Some(d(2027, 11, 30)));
+}
+
+#[test]
+fn q1b_m_electricity_bill_with_gas_word_item_is_electricity() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Bay Power\nElectricity Bill\nStatement Date: 1 Dec 2026\nDue date: 20 Dec 2026\n\
+         Generation from natural gas 40.20\nTransmission 20.10\nTotal amount due 60.30\n",
+    ));
+    assert_eq!(got.date, d(2026, 12, 1));
+    assert_eq!(got.store.as_deref(), Some("Bay Power"));
+    assert_eq!(got.shelf, Some(ShelfKind::Bills));
+    assert_eq!(got.item.as_deref(), Some("electricity"));
+    assert_eq!(got.reminder.map(|r| r.date), Some(d(2026, 12, 20)));
+}
+
+#[test]
+fn q1b_n_parking_receipt_has_no_time_out_item() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "City Parking\nReceipt No 5521\nDate: 7 Dec 2026\n\
+         Time in 09:14\nTime out 11.30\nParking fee 60.00\nTotal 60.00\n",
+    ));
+    assert_eq!(got.date, d(2026, 12, 7));
+    assert_eq!(got.store.as_deref(), Some("City Parking"));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.item, None);
+    assert_eq!(got.reminder, None);
+}
+
+#[test]
+fn q1b_o_reward_advert_does_not_hide_pay_by_reminder() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Safe Harbor Insurance\nPremium Notice\nDate: 1 Dec 2026\n\
+         Reward members save more.\nPay by 31 Dec 2026\nAmount due 5,000.00\n",
+    ));
+    assert_eq!(got.date, d(2026, 12, 1));
+    assert_eq!(got.store.as_deref(), Some("Safe Harbor Insurance"));
+    assert_eq!(got.shelf, Some(ShelfKind::Bills));
+    assert_eq!(got.reminder.map(|r| r.date), Some(d(2026, 12, 31)));
+}
+
+#[test]
+fn q1b_p_voucher_expiry_is_not_document_date_or_reminder() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Pizza Corner\nFree drink voucher\nOffer valid until 31 Jan 2027\n",
+    ));
+    assert_eq!(got.date, today());
+    assert_eq!(got.reminder, None);
+    assert_eq!(got.shelf, None);
+    assert!(got.doubtful_fields.iter().any(|field| field == "date"));
+}
+
+#[test]
+fn q1b_q_vaccination_inside_item_line_does_not_beat_receipt_title() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Paws Vet Supply\nOfficial Receipt\nDate: 6 Dec 2026\n\
+         Dog vaccination card holder 1 120.00\nLeash 1 250.00\nTotal 370.00\n",
+    ));
+    assert_eq!(got.date, d(2026, 12, 6));
+    assert_eq!(got.store.as_deref(), Some("Paws Vet Supply"));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.reminder, None);
+}
+
+#[test]
+fn q1b_r_system_company_item_is_internet_not_one_internet() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "System One Internet\nInternet Bill\nBill Date: 1 Dec 2026\nDue Date: 21 Dec 2026\n\
+         System maintenance on Sunday\nTotal amount due 1,499.00\n",
+    ));
+    assert_eq!(got.date, d(2026, 12, 1));
+    assert_eq!(got.store.as_deref(), Some("System One Internet"));
+    assert_eq!(got.shelf, Some(ShelfKind::Bills));
+    assert_eq!(got.item.as_deref(), Some("internet"));
+    assert!(!got.doubtful_fields.iter().any(|field| field == "item"));
+    assert_eq!(got.reminder.map(|r| r.date), Some(d(2026, 12, 21)));
+}
+
+#[test]
+fn q1b_gas_word_inside_a_place_name_does_not_make_a_gas_item() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Desert Card Services\nCredit Card Statement\nLas Vegas NV\n\
+         Statement Date: 3 Dec 2026\nTotal amount due 61.20\n",
+    ));
+    assert_eq!(got.shelf, Some(ShelfKind::Bills));
+    assert_eq!(got.item, None);
+}
+
+#[test]
+fn q1b_date_label_guard_stops_at_the_end_of_its_line() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Harbor College\nADMISSION LETTER\nDate:\nDescription of visit\n1 Dec 2026\n\
+         Date: 5 Dec 2026\n",
+    ));
+    assert_eq!(got.date, d(2026, 12, 1));
+    assert!(got.date_needs_check);
+    assert_eq!(got.alt_date, Some(d(2026, 12, 5)));
+}
+
+#[test]
+fn q1b_extra_papers_hold_the_line() {
+    struct ExtraCase {
+        name: &'static str,
+        text: &'static str,
+        date: NaiveDate,
+        store: Option<&'static str>,
+        item: Option<&'static str>,
+        shelf: Option<ShelfKind>,
+        reminder: Option<NaiveDate>,
+    }
+    use ShelfKind::{Bills, Important, Receipts, Warranties};
+    let cases = [
+        ExtraCase {
+            name: "e1_points_before_card_due",
+            text: "Harbor Credit Union\nCredit Card Statement\nStatement Date: 4 Jan 2027\n\
+                   Bonus points posted this week.\nPayment due date: 29 Jan 2027\n\
+                   Total amount due 1,200.00\n",
+            date: d(2027, 1, 4),
+            store: Some("Harbor Credit Union"),
+            item: None,
+            shelf: Some(Bills),
+            reminder: Some(d(2027, 1, 29)),
+        },
+        ExtraCase {
+            name: "e2_promo_receipt_points_expiry",
+            text: "Cedar Grocery\nOfficial Receipt\nDate: 8 Jan 2027\n\
+                   Bread 1 50.00\nMilk 1 80.00\nPromo points valid until 31 Mar 2027\nTotal 130.00\n",
+            date: d(2027, 1, 8),
+            store: Some("Cedar Grocery"),
+            item: Some("Bread"),
+            shelf: Some(Receipts),
+            reminder: None,
+        },
+        ExtraCase {
+            name: "e3_coupon_offer",
+            text: "Beach Cafe\nCold drink voucher\nOffer valid until 28 Feb 2027\n",
+            date: today(),
+            store: Some("Beach Cafe"),
+            item: None,
+            shelf: None,
+            reminder: None,
+        },
+        ExtraCase {
+            name: "e4_reward_before_premium_due",
+            text: "Summit Insurance\nPremium Notice\nDate: 2 Jan 2027\n\
+                   Members earn rewards on every payment.\nPay by 27 Jan 2027\nAmount due 4,000.00\n",
+            date: d(2027, 1, 2),
+            store: Some("Summit Insurance"),
+            item: None,
+            shelf: Some(Bills),
+            reminder: Some(d(2027, 1, 27)),
+        },
+        ExtraCase {
+            name: "e5_offer_terms_before_contract_end",
+            text: "Lease Contract\nLandlord: Marta Silva\nDated 15 Jan 2027\n\
+                   Ask about our special offer terms.\nContract ends on 14 Jan 2028\n",
+            date: d(2027, 1, 15),
+            store: Some("Marta Silva"),
+            item: Some("tenancy letter"),
+            shelf: Some(Important),
+            reminder: Some(d(2028, 1, 14)),
+        },
+        ExtraCase {
+            name: "e6_receipt_with_warranty_years",
+            text: "Bright Home\nOfficial Receipt\nDate: 20 Feb 2027\n\
+                   Blender 1 2,500.00\nKettle 1 500.00\nWarranty: 2 years from purchase\nTotal 3,000.00\n",
+            date: d(2027, 2, 20),
+            store: Some("Bright Home"),
+            item: Some("Blender"),
+            shelf: Some(Receipts),
+            reminder: Some(d(2029, 2, 20)),
+        },
+        ExtraCase {
+            name: "e7_service_guarantee_is_not_warranty",
+            text: "Fixit Garage\nService Receipt\nDate: 6 Mar 2027\n\
+                   Oil change 1 900.00\nBrake check 1 200.00\n\
+                   Service work is guaranteed for 60 days from completion date.\n\
+                   Total 1,100.00\n",
+            date: d(2027, 3, 6),
+            store: Some("Fixit Garage"),
+            item: Some("Oil change"),
+            shelf: Some(Receipts),
+            reminder: None,
+        },
+        ExtraCase {
+            name: "e8_seller_without_letterhead",
+            text: "Order Receipt\nSeller: Ironwood Tools\nDate: 9 Mar 2027\n\
+                   Wrench 1 500.00\nScrewdriver 1 100.00\nTotal 600.00\n",
+            date: d(2027, 3, 9),
+            store: Some("Ironwood Tools"),
+            item: Some("Wrench"),
+            shelf: Some(Receipts),
+            reminder: None,
+        },
+        ExtraCase {
+            name: "e9_furniture_shop_and_colon_product",
+            text: "Furniture Barn\nSales Invoice\nDate: 10 Mar 2027\n\
+                   Furniture: Oak chair 1 3,000.00\nTotal 3,000.00\n",
+            date: d(2027, 3, 10),
+            store: Some("Furniture Barn"),
+            item: Some("Oak chair"),
+            shelf: Some(Receipts),
+            reminder: None,
+        },
+        ExtraCase {
+            name: "e10_system_shop_internet_bill",
+            text: "System Works\nInternet Bill\nBill Date: 12 Mar 2027\nDue Date: 30 Mar 2027\n\
+                   Total amount due 999.00\n",
+            date: d(2027, 3, 12),
+            store: Some("System Works"),
+            item: Some("internet"),
+            shelf: Some(Bills),
+            reminder: Some(d(2027, 3, 30)),
+        },
+        ExtraCase {
+            name: "e11_battery_shop_warranty",
+            text: "Battery House\nBattery Warranty Card\nBattery: 12V Battery\n\
+                   Purchase Date: 14 Mar 2027\nWarranty: 18 months\n",
+            date: d(2027, 3, 14),
+            store: Some("Battery House"),
+            item: Some("12V Battery"),
+            shelf: Some(Warranties),
+            reminder: Some(d(2028, 9, 14)),
+        },
+        ExtraCase {
+            name: "e12_vaccination_record_folder_receipt",
+            text: "Paws & Claws\nOfficial Receipt\nDate: 16 Mar 2027\n\
+                   Vaccination record folder 1 150.00\nCat toy 1 200.00\nTotal 350.00\n",
+            date: d(2027, 3, 16),
+            store: Some("Paws & Claws"),
+            item: Some("Vaccination record folder"),
+            shelf: Some(Receipts),
+            reminder: None,
+        },
+        ExtraCase {
+            name: "e13_warranty_card_item_receipt",
+            text: "Corner Shop\nOfficial Receipt\nDate: 17 Mar 2027\n\
+                   Warranty card 1 20.00\nPen 1 15.00\nTotal 35.00\n",
+            date: d(2027, 3, 17),
+            store: Some("Corner Shop"),
+            item: Some("Warranty card"),
+            shelf: Some(Receipts),
+            reminder: None,
+        },
+        ExtraCase {
+            name: "e14_passport_cover_receipt",
+            text: "Travel Store\nOfficial Receipt\nDate: 18 Mar 2027\n\
+                   Passport cover 1 250.00\nMap 1 120.00\nTotal 370.00\n",
+            date: d(2027, 3, 18),
+            store: Some("Travel Store"),
+            item: Some("Passport cover"),
+            shelf: Some(Receipts),
+            reminder: None,
+        },
+        ExtraCase {
+            name: "e15_contract_paper_receipt",
+            text: "Stationery Hub\nOfficial Receipt\nDate: 19 Mar 2027\n\
+                   Contract paper 1 80.00\nFolder 1 40.00\nTotal 120.00\n",
+            date: d(2027, 3, 19),
+            store: Some("Stationery Hub"),
+            item: Some("Contract paper"),
+            shelf: Some(Receipts),
+            reminder: None,
+        },
+        ExtraCase {
+            name: "e16_points_before_policy_cover",
+            text: "Harbor Insurance\nInsurance Policy\nDate: 5 Jan 2027\n\
+                   Members earn points on every renewal.\n\
+                   Coverage Period: 1 Jan 2027 to 31 Dec 2027\n",
+            date: d(2027, 1, 5),
+            store: Some("Harbor Insurance"),
+            item: Some("insurance policy"),
+            shelf: Some(Important),
+            reminder: Some(d(2027, 12, 31)),
+        },
+        ExtraCase {
+            name: "e17_promo_period_receipt",
+            text: "Maple Mart\nOfficial Receipt\nDate: 2 Mar 2027\n\
+                   Soap 1 60.00\nShampoo 1 90.00\nPromo Period: 1 Mar 2027 to 31 Mar 2027\nTotal 150.00\n",
+            date: d(2027, 3, 2),
+            store: Some("Maple Mart"),
+            item: Some("Soap"),
+            shelf: Some(Receipts),
+            reminder: None,
+        },
+        ExtraCase {
+            name: "e18_gaslight_credit_card",
+            text: "Gaslight Card Services\nCredit Card Statement\nGaslight ON\n\
+                   Statement Date: 4 Apr 2027\nTotal amount due 90.00\n",
+            date: d(2027, 4, 4),
+            store: Some("Gaslight Card Services"),
+            item: None,
+            shelf: Some(Bills),
+            reminder: None,
+        },
+        ExtraCase {
+            name: "e19_numbered_branch_label",
+            text: "Corner Supply\nOfficial Receipt\nStore: Acme Tools Branch 12\n\
+                   Date: 5 Apr 2027\nHammer 1 300.00\nNails 1 50.00\nTotal 350.00\n",
+            date: d(2027, 4, 5),
+            store: Some("Acme Tools"),
+            item: Some("Hammer"),
+            shelf: Some(Receipts),
+            reminder: None,
+        },
+        ExtraCase {
+            name: "e20_letterhead_beats_seller",
+            text: "Sunrise Wholesale\nOrder Receipt\nSeller: Corner Lights\n\
+                   Date: 6 Apr 2027\nLamp 1 500.00\nBulb 1 50.00\nTotal 550.00\n",
+            date: d(2027, 4, 6),
+            store: Some("Sunrise Wholesale"),
+            item: Some("Lamp"),
+            shelf: Some(Receipts),
+            reminder: None,
+        },
+    ];
+    for case in cases {
+        let got = checked_suggest(input("scan.pdf", case.text));
+        assert_eq!(got.date, case.date, "{}: date", case.name);
+        if case.item.is_none() {
+            // Some bill types leave item empty; any confident wrong item is still caught below.
+            assert_eq!(got.item.as_deref(), None, "{}: item", case.name);
+        } else {
+            assert_eq!(got.item.as_deref(), case.item, "{}: item", case.name);
+        }
+        assert_eq!(got.store.as_deref(), case.store, "{}: store", case.name);
+        assert_eq!(got.shelf, case.shelf, "{}: shelf", case.name);
+        assert_eq!(
+            got.reminder.map(|r| r.date),
+            case.reminder,
+            "{}: reminder",
+            case.name
+        );
+        let actual_ask =
+            got.date_needs_check || got.shelf.is_none() || !got.doubtful_fields.is_empty();
+        assert_eq!(actual_ask, case.shelf.is_none(), "{}: ask", case.name);
+    }
+}
+
+#[test]
+fn q1b_same_line_advert_words_do_not_hide_clear_deadlines() {
+    let due = checked_suggest(input(
+        "scan.pdf",
+        "Northwind Bank\nCredit Card Statement\nStatement Date: 5 Dec 2026\n\
+         You earned 420 points this month. Payment due date: 30 Dec 2026\n\
+         Total amount due 3,200.00\n",
+    ));
+    assert_eq!(due.reminder.map(|r| r.date), Some(d(2026, 12, 30)));
+
+    let payby = checked_suggest(input(
+        "scan.pdf",
+        "Safe Harbor Insurance\nPremium Notice\nDate: 1 Dec 2026\n\
+         Reward members save more. Pay by 31 Dec 2026\nAmount due 5,000.00\n",
+    ));
+    assert_eq!(payby.reminder.map(|r| r.date), Some(d(2026, 12, 31)));
+
+    let ends = checked_suggest(input(
+        "scan.pdf",
+        "Rental Contract\nLandlord: Ana Cruz\nDated 1 Dec 2026\n\
+         Ask about special offer terms. Contract ends on 30 Nov 2027\n",
+    ));
+    assert_eq!(ends.reminder.map(|r| r.date), Some(d(2027, 11, 30)));
+}
+
+#[test]
+fn q1c_sentence_scope_keeps_lease_and_quietens_vouchers() {
+    let s8 = checked_suggest(input(
+        "scan.pdf",
+        "Lease Agreement\nDated 15 June 2026\n\
+         Tenant receives a loyalty discount. Lease expires on 14 June 2027.\n",
+    ));
+    assert_eq!(s8.date, d(2026, 6, 15));
+    assert_eq!(s8.shelf, Some(ShelfKind::Important));
+    assert_eq!(s8.reminder.map(|r| r.date), Some(d(2027, 6, 14)));
+
+    let s2 = checked_suggest(input(
+        "scan.pdf",
+        "Lucky Mart\nOfficial Receipt\nDate: 10 Dec 2026\n\
+         Milk 1 95.00\nVoucher valid until 31 Dec 2026\nTotal 95.00\n",
+    ));
+    assert_eq!(s2.date, d(2026, 12, 10));
+    assert_eq!(s2.reminder, None);
+
+    let p = checked_suggest(input(
+        "scan.pdf",
+        "Pizza Corner\nFree drink voucher\nOffer valid until 31 Jan 2027\n",
+    ));
+    assert_eq!(p.reminder, None);
+    assert!(p.doubtful_fields.iter().any(|field| field == "date"));
+
+    let s7 = checked_suggest(input(
+        "scan.pdf",
+        "Harbor Bank Credit Card Statement\nStatement date 12 Dec 2026\n\
+         Reward points expire 31 Mar 2027\nPayment due 3 Jan 2027\n",
+    ));
+    assert_eq!(s7.date, d(2026, 12, 12));
+    assert_eq!(s7.reminder.map(|r| r.date), Some(d(2027, 1, 3)));
+
+    let s1 = checked_suggest(input(
+        "scan.pdf",
+        "Coastal Gas\nGas Bill\nBill Date: 10 Dec 2026\n\
+         Special offer inside! Pay by 5 Jan 2027\nAmount due 700.00\n",
+    ));
+    assert_eq!(s1.reminder.map(|r| r.date), Some(d(2027, 1, 5)));
+
+    let s12 = checked_suggest(input(
+        "scan.pdf",
+        "Safe Harbor Insurance\nInsurance Policy\n\
+         Policy period: 1 Dec 2026 to 1 Dec 2027\n\
+         Points and rewards available to members\n",
+    ));
+    assert_eq!(s12.date, d(2026, 12, 1));
+    assert_eq!(s12.reminder.map(|r| r.date), Some(d(2027, 12, 1)));
+}
+
+#[test]
+fn q1c_advert_sentence_scope_lines_english_and_filipino() {
+    let cases: [(&str, &str, Option<NaiveDate>); 22] = [
+        (
+            "en_points_expire",
+            "Reward points expire 31 Mar 2027.",
+            None,
+        ),
+        ("en_offer_ends", "Special offer ends 31 Jan 2027.", None),
+        (
+            "en_lease_ends",
+            "Lease ends 14 June 2027 with a loyalty discount.",
+            Some(d(2027, 6, 14)),
+        ),
+        (
+            "en_voucher_valid_until",
+            "Voucher valid until 28 Feb 2027.",
+            None,
+        ),
+        (
+            "en_offer_ends_on",
+            "Special offer ends on 31 Jan 2027.",
+            None,
+        ),
+        (
+            "en_coupon_expires",
+            "Loyalty coupon expires 15 Apr 2027.",
+            None,
+        ),
+        (
+            "en_decimal_price_offer_ends",
+            "Loyalty offer price 4.5 ends 31 Dec 2026.",
+            None,
+        ),
+        (
+            "fil_puntos_expire",
+            "Ang mga puntos ay mag-eexpire sa 31 Marso 2027.",
+            None,
+        ),
+        (
+            "fil_kupon_hanggang",
+            "Ang kupon ay may bisa hanggang 30 Abril 2027.",
+            None,
+        ),
+        (
+            "fil_alok_matatapos",
+            "Ang alok ay magtatapos sa 15 Mayo 2027.",
+            None,
+        ),
+        (
+            "fil_diskwento_expire",
+            "Ang diskwento ay mag-eexpire sa 30 Hunyo 2027.",
+            None,
+        ),
+        (
+            "en_reward_then_lease_expires",
+            "Tenant receives a loyalty discount. Lease expires on 14 June 2027.",
+            Some(d(2027, 6, 14)),
+        ),
+        (
+            "en_no_short_form_offer_expires",
+            "Membership offer No. 12 expires on 31 July 2027.",
+            None,
+        ),
+        (
+            "en_decimal_price_promo_ends",
+            "Policy promo 4.5 ends on 1 Aug 2027.",
+            None,
+        ),
+        (
+            "en_years_lease_expires",
+            "Lease with loyalty bonus lasts 2 years. Lease expires on 14 June 2027.",
+            Some(d(2027, 6, 14)),
+        ),
+        (
+            "en_contract_ends",
+            "Contract ends on 30 Nov 2027 with special loyalty terms.",
+            Some(d(2027, 11, 30)),
+        ),
+        (
+            "en_permit_valid_until",
+            "Permit valid until 31 Dec 2027 with promo conditions.",
+            Some(d(2027, 12, 31)),
+        ),
+        (
+            "fil_discount_then_lease_expires",
+            "May loyalty discount ang tenant. Ang lease ay mag-eexpire sa 14 Hunyo 2027.",
+            Some(d(2027, 6, 14)),
+        ),
+        (
+            "fil_contract_ends",
+            "Ang kontrata ay may promo. Ang kontrata ay magtatapos sa 30 Nobyembre 2027.",
+            Some(d(2027, 11, 30)),
+        ),
+        (
+            "fil_rewards_then_passport_expires",
+            "May rewards ang carrier. Ang pasaporte ay mag-eexpire sa 8 Agosto 2036.",
+            Some(d(2036, 8, 8)),
+        ),
+        (
+            "fil_policy_with_points_expires",
+            "Ang polisa ay mag-eexpire sa 1 Disyembre 2027 dahil sa loyalty points.",
+            Some(d(2027, 12, 1)),
+        ),
+        (
+            "en_points_then_valid_until_on_policy",
+            "You earned points this month. Policy valid until 31 Dec 2027.",
+            Some(d(2027, 12, 31)),
+        ),
+    ];
+    for (name, line, want_reminder) in cases {
+        let text = format!("Harbor Office\nLease Agreement\nDate: 1 Jan 2027\n{line}\n");
+        let got = checked_suggest(input("scan.pdf", &text));
+        assert_eq!(got.date, d(2027, 1, 1), "{name}: date");
+        assert_eq!(
+            got.reminder.map(|r| r.date),
+            want_reminder,
+            "{name}: reminder"
+        );
+    }
+}
+
+#[test]
+fn q1d_due_dates_beat_end_or_expiry_dates() {
+    let t5 = checked_suggest(input(
+        "scan.pdf",
+        "Skyline Mobile\nPostpaid Mobile Bill\nBill date: 12 Dec 2026\n\
+         Plan 499 promo ends 28 Feb 2027\nDue date 2 Jan 2027\nAmount due 499.00\n",
+    ));
+    assert_eq!(t5.date, d(2026, 12, 12));
+    assert_eq!(t5.reminder.map(|r| r.date), Some(d(2027, 1, 2)));
+
+    let cases: [(&str, &str, NaiveDate, NaiveDate); 12] = [
+        (
+            "en_promo_end_above_due",
+            "Coastline Power\nElectricity Bill\nBill date: 12 Dec 2026\n\
+             Promo ends 20 Feb 2027\nPayment due date: 5 Jan 2027\nAmount due 700.00\n",
+            d(2026, 12, 12),
+            d(2027, 1, 5),
+        ),
+        (
+            "en_plan_expiry_below_due",
+            "Cityline Corp\nInternet Bill\nBill date: 12 Dec 2026\n\
+             Due date: 8 Jan 2027\nPlan expires 30 Jun 2027\nAmount due 900.00\n",
+            d(2026, 12, 12),
+            d(2027, 1, 8),
+        ),
+        (
+            "en_contract_end_below_due",
+            "Harbor Telecom\nMobile Bill\nBill date: 12 Dec 2026\n\
+             Pay before 12 Jan 2027\nContract ends on 31 Mar 2027\nAmount due 550.00\n",
+            d(2026, 12, 12),
+            d(2027, 1, 12),
+        ),
+        (
+            "en_card_expiry_below_pay_by",
+            "Northpoint Card\nCredit Card Statement\nBill date: 12 Dec 2026\n\
+             Pay by 12 Jan 2027\nCard expires 31 Dec 2027\nTotal amount due 2,000.00\n",
+            d(2026, 12, 12),
+            d(2027, 1, 12),
+        ),
+        (
+            "en_offer_end_above_on_or_before",
+            "Bay Broadband\nInternet Bill\nBill date: 12 Dec 2026\n\
+             Offer ends 28 Feb 2027\nPay on or before 15 Jan 2027\nAmount due 800.00\n",
+            d(2026, 12, 12),
+            d(2027, 1, 15),
+        ),
+        (
+            "en_deadline_above_plan_promo_end",
+            "Skyline Mobile\nPostpaid Mobile Bill\nBill date: 12 Dec 2026\n\
+             Deadline: 18 Jan 2027\nPlan 499 promo ends 28 Feb 2027\nAmount due 499.00\n",
+            d(2026, 12, 12),
+            d(2027, 1, 18),
+        ),
+        (
+            "fil_promo_above_bayaran_bago",
+            "Tubig ng Bayan\nBill sa Tubig\nPetsa: 12 Disyembre 2026\n\
+             May promo hanggang 28 Pebrero 2027\nBayaran bago ang 5 Enero 2027\nKabuuan 500.00\n",
+            d(2026, 12, 12),
+            d(2027, 1, 5),
+        ),
+        (
+            "fil_dapat_bayaran_above_plan_expire",
+            "Kuryente ng Lungsod\nBill sa Kuryente\nPetsa: 12 Disyembre 2026\n\
+             Dapat bayaran sa 8 Enero 2027\nAng plano ay mag-eexpire sa 30 Hunyo 2027\nKabuuan 900.00\n",
+            d(2026, 12, 12),
+            d(2027, 1, 8),
+        ),
+        (
+            "fil_alok_above_bayaran_hanggang",
+            "Internet ng Bayan\nBill sa Internet\nPetsa: 12 Disyembre 2026\n\
+             Ang alok ay magtatapos sa 28 Pebrero 2027\nBayaran hanggang 6 Enero 2027\nKabuuan 700.00\n",
+            d(2026, 12, 12),
+            d(2027, 1, 6),
+        ),
+        (
+            "fil_takdang_petsa_above_kontrata_end",
+            "Telepono ng Bayan\nBill sa Telepono\nPetsa: 12 Disyembre 2026\n\
+             Takdang petsa: 9 Enero 2027\nAng kontrata ay magtatapos sa 31 Marso 2027\nKabuuan 600.00\n",
+            d(2026, 12, 12),
+            d(2027, 1, 9),
+        ),
+        (
+            "fil_kupon_above_bayaran_bago",
+            "Seguro ng Bahay\nPremium Notice\nPetsa: 12 Disyembre 2026\n\
+             Ang kupon ay mag-eexpire sa 15 Pebrero 2027\nBayaran bago ang 10 Enero 2027\nKabuuan 1,000.00\n",
+            d(2026, 12, 12),
+            d(2027, 1, 10),
+        ),
+        (
+            "fil_bayaran_hanggang_above_promo_end",
+            "School ng Barangay\nTuition Statement\nPetsa: 12 Disyembre 2026\n\
+             Bayaran hanggang 12 Enero 2027\nAng promo ay magtatapos sa 28 Pebrero 2027\nKabuuan 5,000.00\n",
+            d(2026, 12, 12),
+            d(2027, 1, 12),
+        ),
+    ];
+    for (name, text, want_date, want_reminder) in cases {
+        let got = checked_suggest(input("scan.pdf", text));
+        assert_eq!(got.date, want_date, "{name}: date");
+        assert_eq!(
+            got.reminder.map(|r| r.date),
+            Some(want_reminder),
+            "{name}: reminder"
+        );
+    }
+}
+
+#[test]
+fn q1d_nearest_subject_and_membership_date() {
+    let t1 = checked_suggest(input(
+        "scan.pdf",
+        "Hilltop Climbing Club\nMembership Card\nMember since 1 Oct 2026\n\
+         Membership rewards you with free classes. Valid until 30 Sep 2027\n",
+    ));
+    assert_eq!(t1.date, d(2026, 10, 1));
+    assert!(!t1.date_needs_check);
+    assert!(!t1.doubtful_fields.iter().any(|field| field == "date"));
+    assert_eq!(t1.reminder.map(|r| r.date), Some(d(2027, 9, 30)));
+
+    let t2 = checked_suggest(input(
+        "scan.pdf",
+        "Tubig ng Bayan\nBill sa Tubig\nPetsa: 15 Disyembre 2026\n\
+         May alok kami ngayon! Bayaran bago ang 9 Enero 2027\nKabuuan 320.00\n",
+    ));
+    assert_eq!(t2.date, d(2026, 12, 15));
+    assert_eq!(t2.reminder.map(|r| r.date), Some(d(2027, 1, 9)));
+
+    let t3 = checked_suggest(input(
+        "scan.pdf",
+        "City of Example\nBusiness Permit\nDate issued 4 Jan 2027\n\
+         This permit expires 31 Dec 2027. Special offer on renewals.\n",
+    ));
+    assert_eq!(t3.date, d(2027, 1, 4));
+    assert_eq!(t3.reminder.map(|r| r.date), Some(d(2027, 12, 31)));
+
+    let t4 = checked_suggest(input(
+        "scan.pdf",
+        "Lucky Mart\nOfficial Receipt\nDate: 10 Dec 2026\n\
+         Bread 1 60.00\nYou have 40 points. Points valid until 31 Dec 2027\nTotal 60.00\n",
+    ));
+    assert_eq!(t4.date, d(2026, 12, 10));
+    assert_eq!(t4.reminder, None);
+
+    let plan_promo = checked_suggest(input(
+        "scan.pdf",
+        "Skyline Mobile\nPostpaid Mobile Bill\nBill date: 12 Dec 2026\n\
+         Plan 499 promo ends 28 Feb 2027\nAmount due 499.00\n",
+    ));
+    assert_eq!(plan_promo.reminder, None);
+
+    let promo_plan_contract = checked_suggest(input(
+        "scan.pdf",
+        "Harbor Telecom\nMobile Bill\nBill date: 12 Dec 2026\n\
+         Promo plan contract ends on 30 Nov 2027\nAmount due 499.00\n",
+    ));
+    assert_eq!(
+        promo_plan_contract.reminder.map(|r| r.date),
+        Some(d(2027, 11, 30))
+    );
+
+    let promo_plan = checked_suggest(input(
+        "scan.pdf",
+        "Skyline Mobile\nPostpaid Mobile Bill\nBill date: 12 Dec 2026\n\
+         Promo plan ends 28 Feb 2027\nAmount due 499.00\n",
+    ));
+    assert_eq!(promo_plan.reminder.map(|r| r.date), Some(d(2027, 2, 28)));
+
+    let fil_plan_promo = checked_suggest(input(
+        "scan.pdf",
+        "Skyline Mobile\nBill sa Telepono\nPetsa: 12 Disyembre 2026\n\
+         Plan 499 promo ay magtatapos sa 28 Pebrero 2027\nKabuuan 499.00\n",
+    ));
+    assert_eq!(fil_plan_promo.reminder, None);
+
+    let fil_promo_plan_contract = checked_suggest(input(
+        "scan.pdf",
+        "Harbor Telecom\nBill sa Telepono\nPetsa: 12 Disyembre 2026\n\
+         Promo plano kontrata ay magtatapos sa 30 Nobyembre 2027\nKabuuan 499.00\n",
+    ));
+    assert_eq!(
+        fil_promo_plan_contract.reminder.map(|r| r.date),
+        Some(d(2027, 11, 30))
+    );
+}

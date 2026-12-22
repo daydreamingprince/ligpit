@@ -1,0 +1,101 @@
+id	split	country	lang	date_order	filename	expected_date	expected_store	expected_item	expected_drawer	expected_reminder	expected_ask
+001	working	PH	en	Mdy	IMG_3140.jpg	2026-03-14	Malinaw Hardware Supply	Claw Hammer	Receipts	-	false
+002	working	PH	fil	Mdy	scan_2210.pdf	2026-02-05	Masagana Fresh Market	Rice 25kg	Receipts	-	false
+003	working	PH	mixed	Mdy	IMG_0033.png	2026-04-22	Kapehan ni Tala	Kapeng Barako	Receipts	-	false
+004	heldback	PH	en	Mdy	scan_0042.pdf	2026-07-03	Silangan Gadget Hub	Laptop Stand	Receipts	-	false
+005	heldback	PH	fil	Mdy	IMG_0055.jpg	2026-01-14	Bayanihan Office Printers	Toner Cartridge	Receipts	-	false
+006	working	US	en	Mdy	IMG_6060.jpg	2026-09-18	Pinehaven Auto & Bike Works	Brake Pads	Receipts	-	false
+007	working	UK	en	Dmy	scan_7070.pdf	2026-11-30	Thornfield Print & Copy	Poster Print	Receipts	-	false
+008	heldback	CA	en	Mdy	IMG_8080.jpg	2026-06-14	North Pine Books & Paper	Field Notebook	Receipts	-	false
+009	working	AU	en	Dmy	scan_9090.pdf	2026-10-12	Harbour Breeze Lodge	Room 204	Receipts	-	false
+010	working	SG	en	Dmy	IMG_1010.jpg	2026-05-21	Harbour Spring Refill	Purified Water 20L	Receipts	-	false
+011	working	IN	en	Dmy	scan_1111.pdf	2026-08-08	Sagar Sweet House	Milk Cake	Receipts	-	false
+012	heldback	DE	en	Dmy	IMG_1212.jpg	2026-12-01	Schneiderei Linden	Jacket Alteration	Receipts	-	false
+013	heldback	NZ	en	Dmy	scan_1313.pdf	2026-07-19	Kauri Fuel Stop	Petrol 95	Receipts	-	false
+014	heldback	ZA	en	Dmy	IMG_1414.png	2026-02-17	Karoo Bake & Brew	Seed Loaf	Receipts	-	false
+015	working	PH	en	Mdy	IMG_1515.jpg	2026-01-20	Malinaw Appliance Center	Refrigerator	Warranties	2027-01-20	false
+016	working	PH	mixed	Mdy	scan_1616.pdf	2026-02-11	Balikbayan Electronics	Television	Warranties	2028-02-11	false
+017	heldback	PH	fil	Mdy	IMG_1717.jpg	2026-03-03	Sampaguita Tools & Hardware	Cordless Drill	Warranties	2028-03-03	false
+018	working	PH	mixed	Mdy	scan_1818.pdf	2026-04-30	Lolo Pedro Furniture House	Dining Table	Warranties	2029-04-30	false
+019	heldback	PH	fil	Mdy	IMG_1919.png	2026-05-06	Agila Home Appliances	Washing Machine	Warranties	2027-05-06	false
+020	working	US	en	Mdy	scan_2020.pdf	2026-08-19	Northline Electronics	Laptop	Warranties	2028-08-19	false
+021	working	UK	en	Dmy	IMG_2121.jpg	2026-10-12	Thornfield Solar Co	Solar Panels	Warranties	2036-10-12	false
+022	heldback	AU	en	Dmy	scan_2222.pdf	2026-11-05	Port Meridian Tool Centre	Angle Grinder	Warranties	2027-11-05	false
+023	working	IN	en	Dmy	IMG_2323.jpg	2026-09-19	Sagar Auto Parts	Motorcycle Battery	Warranties	2028-03-19	false
+024	heldback	CA	en	Mdy	scan_2424.pdf	2026-08-15	Pinehaven Furniture Loft	Sofa	Warranties	2029-08-15	false
+025	working	DE	en	Dmy	IMG_2525.jpg	2026-06-01	Neustadt Buro Technik	Printer	Warranties	2028-06-01	false
+026	heldback	SG	en	Dmy	scan_2626.pdf	2026-02-28	Harbour Air Solutions	Air Conditioner	Warranties	2027-02-28	false
+027	working	NG	en	Dmy	IMG_2727.jpg	2026-07-04	Lagos Power Works	Generator Set	Warranties	2028-07-04	false
+028	working	PH	en	Mdy	scan_2828.pdf	2026-04-05	Malinaw Electric Cooperative	Electricity	Bills	2026-04-25	false
+029	working	PH	fil	Mdy	IMG_2929.jpg	2026-03-10	Malinaw Water District	Water	Bills	2026-03-25	false
+030	heldback	PH	mixed	Mdy	scan_3030.pdf	2026-01-15	Isla Link Telecom	Internet	Bills	2026-02-05	false
+031	working	US	en	Mdy	IMG_3131.jpg	2026-06-12	Cascade Card Services	Credit Card	Bills	2026-07-02	false
+032	heldback	UK	en	Dmy	scan_3232.pdf	2026-01-15	Thornfield Gas Utility	Gas	Bills	2026-02-05	false
+033	working	AU	en	Dmy	IMG_3333.jpg	2026-09-22	Port Meridian Mobile	Postpaid Mobile	Bills	2026-10-14	false
+034	heldback	CA	en	Mdy	scan_3434.pdf	2026-05-27	Northshore Credit Union	Home Loan	Bills	2026-06-17	false
+035	working	IN	en	Dmy	IMG_3535.jpg	2026-08-25	Sagar Broadband Services	Broadband	Bills	2026-09-10	false
+036	heldback	SG	en	Dmy	scan_3636.pdf	2026-11-02	Harbour Heights Management	Condominium Dues	Bills	2026-11-17	false
+037	working	PH	en	Mdy	IMG_3737.jpg	2026-06-01	Santa Clara Learning Academy	Tuition	Bills	2026-06-15	false
+038	heldback	PH	fil	Mdy	scan_3838.pdf	2026-02-10	Malinaw Sanitation Office	Waste Collection	Bills	2026-02-28	false
+039	working	MX	en	Dmy	IMG_3939.jpg	2026-04-14	Sol y Mar Seguros	Insurance Premium	Bills	2026-05-05	false
+040	heldback	FR	en	Dmy	scan_4040.pdf	2026-03-03	Lumiere du Sud Energie	Electricity	Bills	2026-03-24	false
+041	working	JP	en	Dmy	IMG_4141.jpg	2026-11-02	Hikari Faiberu Network	Broadband	Bills	2026-11-17	false
+042	working	PH	en	Mdy	scan_4242.pdf	2026-02-10	Bureau of Travel Records	Passport	IDs	2036-02-09	false
+043	working	PH	fil	Mdy	IMG_4343.jpg	2025-08-12	Land Transport Licensing Office	Driver's License	IDs	2030-08-12	false
+044	heldback	PH	en	Mdy	scan_4444.pdf	2026-01-15	Bureau of Citizen Records	National ID	IDs	2036-01-15	false
+045	working	US	en	Mdy	IMG_4545.jpg	2026-03-22	United States Department of Travel	Passport	IDs	2036-03-21	false
+046	working	UK	en	Dmy	scan_4646.pdf	2026-01-09	Thornfield Driver Agency	Driver's License	IDs	2036-01-09	false
+047	heldback	CA	en	Mdy	IMG_4747.jpg	2026-05-11	Northshore Health Plan	Health Insurance	IDs	2027-05-11	false
+048	working	AU	en	Dmy	scan_4848.pdf	2026-06-01	Port Meridian Electoral Office	Voter Registration Card	IDs	2032-06-01	false
+049	heldback	IN	en	Dmy	IMG_4949.jpg	2026-07-19	Sagar Civil Identity Office	National ID	IDs	2036-07-19	false
+050	working	SG	en	Dmy	scan_5050.pdf	2026-06-14	Harbour Shield Insurance	Health Insurance	IDs	2027-06-14	false
+051	heldback	JP	en	Dmy	IMG_5151.jpg	2026-09-30	Minato Resident Records Office	National ID	IDs	2031-09-30	false
+052	working	PH	en	Mdy	scan_5252.pdf	2026-06-01	Bureau of Internal Revenue	Tax Identification Card	IDs	2031-06-01	false
+053	heldback	PH	fil	Mdy	IMG_5353.jpg	2026-02-14	Social Pension and Insurance Office	Social Insurance	IDs	2031-02-14	false
+054	working	PH	en	Mdy	scan_5454.pdf	2026-10-10	Professional Regulation Board	Professional License	IDs	2036-10-10	false
+055	working	PH	en	Mdy	scan_5555.pdf	2026-03-04	Masaya Medical Clinic	Complete Blood Count	Medical	-	false
+056	working	PH	fil	Mdy	IMG_5656.jpg	2026-06-07	Botika ng Barangay Masaya	Amoxicillin 500mg	Medical	-	false
+057	heldback	PH	fil	Mdy	scan_5757.pdf	2026-02-18	Ospital ng Malinaw	Medical Certificate	Medical	2026-02-25	false
+058	working	PH	mixed	Mdy	IMG_5858.jpg	2026-04-26	Malinaw Family Pharmacy	Vitamin D3 Capsule	Medical	-	false
+059	heldback	PH	en	Mdy	scan_5959.pdf	2026-05-15	Masaya Dental Clinic	Dental Cleaning	Medical	2026-06-12	false
+060	working	US	en	Mdy	IMG_6060.jpg	2026-05-11	Pinehaven Imaging Center	Ultrasound Report	Medical	-	false
+061	working	UK	en	Dmy	scan_6161.pdf	2026-01-09	Thornfield Physio Clinic	Physical Therapy Plan	Medical	2026-02-06	false
+062	heldback	CA	en	Mdy	IMG_6262.jpg	2026-09-30	Pinehaven Vision Care	Optometry Prescription	Medical	2027-09-30	false
+063	working	AU	en	Dmy	scan_6363.pdf	2026-04-03	Port Meridian General Hospital	Discharge Summary	Medical	2026-04-17	false
+064	heldback	DE	en	Dmy	IMG_6464.jpg	2026-08-19	Neustadt Kinderklinik	Vaccination Record	Medical	2027-02-19	false
+065	working	IN	en	Dmy	scan_6565.pdf	2026-09-19	Sagar Heart Centre	ECG Report	Medical	-	false
+066	heldback	SG	en	Dmy	IMG_6666.jpg	2026-12-01	Harbour Children's Clinic	Pediatric Consultation	Medical	2026-12-15	false
+067	working	NG	en	Dmy	scan_6767.pdf	2026-07-02	Lagos Community Clinic	Medical Certificate	Medical	-	false
+068	working	PH	en	Mdy	scan_6868.pdf	2026-03-01	Villa Aurora Apartments	Lease Agreement	Important	2027-02-28	false
+069	working	PH	en	Mdy	IMG_6969.jpg	2026-02-03	City Licensing Office	Business Permit	Important	2026-12-31	false
+070	heldback	PH	fil	Mdy	scan_7070.pdf	2026-01-12	Barangay Masagana	Barangay Clearance	Important	2026-04-12	false
+071	working	US	en	Mdy	IMG_7171.jpg	2026-04-05	Harbor Point Insurance Group	Insurance Policy	Important	2027-04-05	false
+072	heldback	UK	en	Dmy	scan_7272.pdf	2026-05-02	Thornfield Magistrates Office	Court Notice	Important	2026-05-26	false
+073	working	IN	en	Dmy	IMG_7373.jpg	2026-05-02	Sagar Institute of Technology	Admission Letter	Important	2026-06-02	false
+074	heldback	CA	en	Mdy	scan_7474.pdf	2026-06-23	Maple Leaf Realty Group	Employment Contract	Important	2026-07-10	false
+075	working	AU	en	Dmy	IMG_7575.jpg	2026-02-19	Port Meridian Land Registry	Deed of Sale	Important	-	false
+076	heldback	PH	en	Mdy	scan_7676.pdf	2026-07-14	City Assessor's Office	Tax Declaration	Important	2027-03-31	false
+077	working	SG	en	Dmy	IMG_7777.jpg	2026-10-26	Harbour Legal Chambers	Power of Attorney	Important	2027-10-26	false
+078	working	PH	mixed	Mdy	scan_7878.pdf	2026-05-09	Ginoong Ramon Villanueva	Rental Contract	Important	2026-06-09	false
+079	heldback	NZ	en	Dmy	IMG_7979.jpg	2026-04-03	Kauri Bay Transport Office	Certificate of Registration	Important	2027-04-03	false
+080	working	MX	en	Dmy	scan_8080.pdf	2026-11-05	Sol y Mar Assurance	Insurance Policy	Important	2027-11-05	false
+081	working	PH	fil	Mdy	IMG_8181.jpg	-	-	-	-	-	true
+082	working	PH	fil	Mdy	scan_8282.pdf	-	-	-	-	-	true
+083	heldback	PH	fil	Mdy	IMG_8383.jpg	-	-	-	-	-	true
+084	working	US	en	Mdy	scan_8484.pdf	-	-	-	-	-	true
+085	working	UK	en	Dmy	IMG_8585.jpg	-	-	-	-	-	true
+086	heldback	CA	en	Mdy	scan_8686.pdf	-	-	-	-	-	true
+087	working	AU	en	Dmy	IMG_8787.jpg	-	-	-	-	-	true
+088	working	IN	en	Dmy	scan_8888.pdf	-	-	-	-	-	true
+089	heldback	SG	en	Dmy	IMG_8989.jpg	-	-	-	-	-	true
+090	working	DE	en	Dmy	scan_9090.pdf	-	-	-	-	-	true
+091	heldback	FR	en	Dmy	IMG_9191.jpg	-	-	-	-	-	true
+092	working	JP	en	Dmy	scan_9292.pdf	-	-	-	-	-	true
+093	working	BR	en	Dmy	IMG_9393.jpg	-	-	-	-	-	true
+094	heldback	MX	en	Dmy	scan_9494.pdf	-	-	-	-	-	true
+095	working	NZ	en	Dmy	IMG_9595.jpg	-	-	-	-	-	true
+096	heldback	KE	en	Dmy	scan_9696.pdf	-	-	-	-	-	true
+097	working	IE	en	Dmy	IMG_9797.jpg	-	-	-	-	-	true
+098	heldback	NG	en	Dmy	scan_9898.pdf	-	-	-	-	-	true
+099	working	MX	en	Dmy	IMG_9999.jpg	-	-	-	-	-	true
+100	heldback	ZA	en	Dmy	scan_100.pdf	-	-	-	-	-	true
