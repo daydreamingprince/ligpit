@@ -18,7 +18,7 @@ Ligpit (Tagalog, "leeg-PEET": clearing clutter and putting things back where the
 - Offline: no internet requests at all — no accounts, telemetry, cloud, or external AI APIs. The only permitted network use is the Phone Snap local server, on the home network, and only while its modal is open. $0 to run and launch.
 - No Docker or terminal setup for users. Plain folders are the source of truth; any index must be rebuildable. Light on ordinary laptops.
 - Stack: Tauri 2 (Rust), React, TypeScript, Vite. License: GPL-3.0-or-later.
-- Dependencies must be GPL-3.0 compatible and permissive (MIT, BSD, Apache-2.0, ISC, Zlib; flag MPL-2.0), so the owner can also offer separate commercial terms later. No GPL, AGPL, or proprietary dependencies. Font licenses need owner confirmation (see Type).
+- Dependencies must be GPL-3.0 compatible and permissive (MIT, BSD, Apache-2.0, ISC, Zlib; flag MPL-2.0), so the owner can also offer separate commercial terms later. No GPL, AGPL, or proprietary dependencies. OFL-1.1 is allowed for fonts only (see Type).
 
 ## Visual identity
 
@@ -36,7 +36,7 @@ Light (default):
 | Ink | `#1F1C18` | Primary text |
 | Secondary ink | `#6E665B` | Supporting text |
 | Terracotta accent | `#B24C32` | Sparing accent and selected state |
-| Expiry | `#A66A1E` on `#F7EFE1` | Expiry label and tinted surface |
+| Expiry | `#96601B` on `#F7EFE1` | Expiry text on tinted surface |
 | Space-saved sage | `#3B6B54` | Space-saved state |
 
 Dark:
@@ -47,9 +47,10 @@ Dark:
 | Surface raised | `#201E1B` |
 | Hairline | `#302C27` |
 | Ink | `#EFECE6` |
+| Secondary ink | `#958C7F` |
 | Accent | `#D46A4E` |
-
-Dark secondary ink, expiry, and sage tokens are not specified in the brief. Do not invent them; define and contrast-check them before shipping those states in dark mode.
+| Expiry | `#C57E24` |
+| Space-saved sage | `#559B7A` |
 
 ### Contrast
 
@@ -62,7 +63,7 @@ Light theme text on surfaces:
 | Ink `#1F1C18` | 15.31:1 | 16.42:1 | 14.86:1 | Pass normal |
 | Secondary ink `#6E665B` | 5.10:1 | 5.47:1 | 4.95:1 | Pass normal |
 | Accent `#B24C32` | 4.77:1 | 5.11:1 | 4.63:1 | Pass normal |
-| Expiry `#A66A1E` | 4.03:1 | 4.32:1 | 3.91:1 | **Fails normal text** (< 4.5); passes large text only (>= 3.0) |
+| Expiry `#96601B` | 4.75:1 | 5.10:1 | 4.61:1 | Pass normal |
 | Sage `#3B6B54` | 5.55:1 | 5.95:1 | 5.38:1 | Pass normal |
 
 Dark theme text on surfaces:
@@ -70,7 +71,10 @@ Dark theme text on surfaces:
 | Text token | On base `#171614` | On raised `#201E1B` | Verdict |
 | --- | --- | --- | --- |
 | Ink `#EFECE6` | 15.34:1 | 14.10:1 | Pass normal |
+| Secondary ink `#958C7F` | 5.46:1 | 5.02:1 | Pass normal |
 | Accent `#D46A4E` | 5.14:1 | 4.73:1 | Pass normal |
+| Expiry `#C57E24` | 5.50:1 | 5.05:1 | Pass normal |
+| Sage `#559B7A` | 5.47:1 | 5.03:1 | Pass normal |
 
 Text on accent fills (button labels):
 
@@ -84,7 +88,7 @@ Light accent buttons pass normal text with `#FDFBF7`. Dark accent buttons need d
 
 Flags:
 
-- **Expiry `#A66A1E` fails normal text** on all three light surfaces (4.03:1, 4.32:1, 3.91:1). Use it only for large text (24px regular or 18.66px bold and up) or non-text indicators, or pair it with a text label. Do not change the hex; a token change needs owner approval and a fresh contrast calculation.
+- `#A66A1E` is retired as a text color and may remain only as a non-text marker color on light surfaces (4.03:1 on window, 4.32:1 on paper, 3.91:1 on expiry surface, all above 3:1).
 - Hairlines are decorative and below 3:1: light `#E4DDD0` is 1.22:1 on window and 1.31:1 on paper; dark `#302C27` is 1.30:1 on base and 1.20:1 on raised. Never make a hairline the only visible boundary of a control or state.
 - Expiry surface `#F7EFE1` on paper is 1.10:1: a tint, not a border; always pair it with text or an icon.
 
@@ -92,15 +96,16 @@ Flags:
 
 Use one readable grotesque sans plus one monospace. Set dates, sizes, shortcuts, and OCR snippets in the mono with tabular numerals (`font-variant-numeric: tabular-nums`).
 
-Openly licensed pairs, licenses verified 2026-12-22 (all SIL OFL 1.1):
+Chosen and bundled: IBM Plex Sans + IBM Plex Mono, under SIL OFL 1.1 with the license text shipped (https://github.com/IBM/plex/blob/master/LICENSE.txt). OFL-1.1 is allowed for fonts only.
+
+Alternatives considered (not chosen, not bundled; all SIL OFL 1.1, licenses verified 2026-12-22):
 
 | Sans | Monospace | License sources |
 | --- | --- | --- |
-| IBM Plex Sans | IBM Plex Mono | https://github.com/IBM/plex/blob/master/LICENSE.txt |
 | Inter | JetBrains Mono | https://github.com/rsms/inter/blob/master/LICENSE.txt and https://github.com/JetBrains/JetBrainsMono/blob/master/OFL.txt |
 | Source Sans 3 | Source Code Pro | https://github.com/adobe-fonts/source-sans/blob/release/LICENSE.md and https://github.com/adobe-fonts/source-code-pro/blob/release/LICENSE.md |
 
-Recheck notes: inspected TTFs from Google Fonts (https://github.com/google/fonts/tree/main/ofl) on 2026-12-22. IBM Plex Mono, JetBrains Mono, and Source Code Pro all have fixed-width digits (600/1000 units), so numerals stay aligned; Inter also exposes an explicit `tnum` feature. OFL 1.1 is not on the project's explicit permissive dependency list; confirm font bundling with the owner before shipping.
+Recheck notes: TTFs inspected from Google Fonts (https://github.com/google/fonts/tree/main/ofl) on 2026-12-22. IBM Plex Mono has fixed-width digits (600/1000 units), so dates, sizes, shortcuts, and OCR snippets stay aligned; Inter also exposes an explicit `tnum` feature.
 
 ## Layout: one window
 
