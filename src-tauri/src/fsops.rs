@@ -1,0 +1,1778 @@
+//! Atomic, no-clobber file copy and move operations for filing documents.
+//!
+//! A copy writes `.<name>.ligpit-partial-<random>` beside the destination,
+//! hashes while streaming, syncs, verifies by re-reading, then publishes with
+//! a no-clobber system call:
+//!
+//! - macOS: `renamex_np(..., RENAME_EXCL)`; Windows: `MoveFileExW` without
+//!   `MOVEFILE_REPLACE_EXISTING`; Linux (dev/test): `renameat2(RENAME_NOREPLACE)`.
+//!   All three fail instead of replacing an existing entry.
+//! - Where the preferred call reports that the filesystem does not support it
+//!   (for example exFAT or some network shares), publishing falls back to a
+//!   hard link, which atomically fails if the destination exists, then unlinks
+//!   the partial.
+//! - Where hard links are also unsupported, publishing reserves the destination
+//!   name with `create_new` (`O_CREAT|O_EXCL` / `CREATE_NEW`), which atomically
+//!   refuses an existing file, then writes the already verified bytes into that
+//!   exclusively created file, flushes and verifies it by re-reading. This
+//!   fallback keeps the never-overwrite guarantee, though on those filesystems
+//!   the new file becomes visible while it is being written; a crash can leave
+//!   a final-named incomplete file (recovery is covered by the later journal
+//!   work). If the destination cannot be reserved safely, the operation fails
+//!   and the source is left untouched.
+//!
+//! Same-volume moves rename the source itself with the same exclusive rename
+//! and collision loop, after hashing it and confirming it is still the same
+//! regular file. The published file is hashed again after the rename, so a
+//! file that changed around the rename gets a true published hash or a typed
+//! error rather than a stale one. Across volumes, or when the filesystem does
+//! not support the exclusive rename, moves fall back to the verified copy path.
+//!
+//! On the copy path the source is only deleted after the destination entry is
+//! flushed and the source is re-confirmed to be the same unchanged file that
+//! was copied. On Unix, partials are created with mode 0600 and published
+//! copies keep the source mode without widening group/other access while
+//! keeping the owner able to read and write. Modified timestamps, access times
+//! and (on macOS and Windows) creation times are copied where the OS allows;
+//! ACLs, owner, extended attributes, alternate streams and Windows file
+//! attributes are not copied (unless a same-volume move preserves them through
+//! a direct rename), and creation time is not preserved on platforms without a
+//! settable creation time (the shipped platforms are macOS and Windows).
+//!
+//! Destination entries that are name-surrogate reparse points (symlinks and
+//! junctions) are rejected; cloud placeholder tags such as OneDrive's are not
+//! links. Source symlinks, directories and special files are rejected.
+
+use crate::paths;
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+const BUFFER_SIZE: usize = 64 * 1024;
+const MAX_PUBLISH_ATTEMPTS: u64 = 10_000;
+
+/// Windows reparse tag for a symbolic link (`IO_REPARSE_TAG_SYMLINK`).
+pub const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+/// Windows reparse tag for a directory junction / mount point (`IO_REPARSE_TAG_MOUNT_POINT`).
+pub const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+/// The name-surrogate bit in Microsoft reparse tags (`IsReparseTagNameSurrogate`).
+pub const IO_REPARSE_TAG_NAME_SURROGATE: u32 = 0x2000_0000;
+
+/// Returns true only for name-surrogate reparse tags: symlinks and junctions
+/// (and other Windows redirections that stand in for another named entity).
+/// Cloud placeholder tags such as `IO_REPARSE_TAG_CLOUD` and
+/// `IO_REPARSE_TAG_ONEDRIVE` are not links and return false.
+pub fn is_redirect_reparse_tag(tag: u32) -> bool {
+    (tag & IO_REPARSE_TAG_NAME_SURROGATE) != 0
+}
+
+/// Fault points used by the debug-only testing hooks. Fault injection is
+/// compiled out of release builds.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaultPoint {
+    MidCopyRead,
+    BeforeVerify,
+    BeforePublish,
+    AfterReserveCreate,
+    AfterPublish,
+    DeleteSource,
+}
+
+/// Publish strategy override used by tests to exercise fallback paths.
+/// Compiled out of release behavior (release always uses `Auto`).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublishStrategy {
+    Auto,
+    ForceHardLinkFallback,
+    ForceReserveFallback,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishedFile {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Error)]
+pub enum FsError {
+    #[error("cannot read source {}: {}", path.display(), source)]
+    SourceRead {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("source is a symbolic link: {}", path.display())]
+    SourceSymlink { path: PathBuf },
+    #[error("source is not a regular file: {}", path.display())]
+    SourceNotRegular { path: PathBuf },
+    #[error("source changed while it was being opened: {}", path.display())]
+    SourceUnstable { path: PathBuf },
+    #[error("source {} changed after it was copied; kept it and published {}", path.display(), published.display())]
+    SourceChanged { path: PathBuf, published: PathBuf },
+    #[error("could not confirm source {} after publishing {}: {}", path.display(), published.display(), reason)]
+    SourceCheck {
+        path: PathBuf,
+        published: PathBuf,
+        reason: String,
+    },
+    #[error("source {} was moved to {} but could not be verified: {}", path.display(), published.display(), reason)]
+    MovePublished {
+        path: PathBuf,
+        published: PathBuf,
+        reason: String,
+    },
+    #[error("published {} but could not delete source {}: {}", published.display(), path.display(), source)]
+    SourceDelete {
+        path: PathBuf,
+        published: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("cannot write {}: {}", path.display(), source)]
+    DestinationWrite {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("cannot flush {}: {}", path.display(), source)]
+    Flush {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("verification failed for {}: {}", path.display(), reason)]
+    Verify { path: PathBuf, reason: String },
+    #[error("cannot publish {}: {}", path.display(), source)]
+    Publish {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("published {} but could not remove partial {}: {}", published.display(), path.display(), source)]
+    PartialCleanup {
+        path: PathBuf,
+        published: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("cannot sync directory {}: {}", path.display(), source)]
+    SyncDirectory {
+        path: PathBuf,
+        published: Option<PathBuf>,
+        #[source]
+        source: io::Error,
+    },
+    #[error("path is too long: {}", path.display())]
+    PathTooLong { path: PathBuf },
+    #[error("destination is a symbolic link or junction: {}", path.display())]
+    DestinationLink { path: PathBuf },
+    #[error("destination is not a directory: {}", path.display())]
+    DestinationNotDir { path: PathBuf },
+    #[error("cannot hash {}: {}", path.display(), source)]
+    Hash {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+}
+
+impl FsError {
+    /// The path the error is about. For errors after publishing or during a
+    /// move it is the source path; use [`Self::published_path`] for the
+    /// destination copy when one exists.
+    pub fn path(&self) -> &Path {
+        match self {
+            FsError::SourceRead { path, .. }
+            | FsError::SourceSymlink { path }
+            | FsError::SourceNotRegular { path }
+            | FsError::SourceUnstable { path }
+            | FsError::SourceChanged { path, .. }
+            | FsError::SourceCheck { path, .. }
+            | FsError::SourceDelete { path, .. }
+            | FsError::MovePublished { path, .. }
+            | FsError::DestinationWrite { path, .. }
+            | FsError::Flush { path, .. }
+            | FsError::Verify { path, .. }
+            | FsError::Publish { path, .. }
+            | FsError::PartialCleanup { path, .. }
+            | FsError::SyncDirectory { path, .. }
+            | FsError::PathTooLong { path }
+            | FsError::DestinationLink { path }
+            | FsError::DestinationNotDir { path }
+            | FsError::Hash { path, .. } => path,
+        }
+    }
+
+    /// Whether the source is unchanged from what was copied. Returns false
+    /// when the source changed during the operation or could not be confirmed
+    /// unchanged; when it is true the source is still present and unmodified
+    /// by this operation.
+    pub fn source_unchanged(&self) -> bool {
+        !matches!(
+            self,
+            FsError::SourceChanged { .. }
+                | FsError::SourceCheck { .. }
+                | FsError::SourceUnstable { .. }
+                | FsError::MovePublished { .. }
+        )
+    }
+
+    /// Whether an underlying OS error reported that a filename is too long.
+    pub fn is_name_too_long(&self) -> bool {
+        match self {
+            FsError::SourceRead { source, .. }
+            | FsError::DestinationWrite { source, .. }
+            | FsError::Flush { source, .. }
+            | FsError::Publish { source, .. }
+            | FsError::Hash { source, .. } => io_name_too_long(source),
+            _ => false,
+        }
+    }
+
+    /// The destination copy that exists despite the error, if any.
+    pub fn published_path(&self) -> Option<&Path> {
+        match self {
+            FsError::SourceChanged { published, .. }
+            | FsError::SourceCheck { published, .. }
+            | FsError::SourceDelete { published, .. }
+            | FsError::MovePublished { published, .. }
+            | FsError::PartialCleanup { published, .. } => Some(published),
+            FsError::SyncDirectory { published, .. } => published.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod testing {
+    use std::cell::RefCell;
+    use std::io;
+
+    pub use super::{FaultPoint, PublishStrategy};
+
+    type FaultHook = Box<dyn FnMut(FaultPoint) -> Option<io::Error>>;
+
+    thread_local! {
+        static FAULT: RefCell<Option<FaultHook>> = const { RefCell::new(None) };
+        static STRATEGY: RefCell<PublishStrategy> = const { RefCell::new(PublishStrategy::Auto) };
+    }
+
+    /// Installs a thread-local fault hook used by tests to exercise failure
+    /// paths deterministically. Only compiled in debug builds.
+    pub fn set_fault<F>(fault: F)
+    where
+        F: FnMut(FaultPoint) -> Option<io::Error> + 'static,
+    {
+        FAULT.with(|slot| *slot.borrow_mut() = Some(Box::new(fault)));
+    }
+
+    pub fn set_publish_strategy(strategy: PublishStrategy) {
+        STRATEGY.with(|slot| *slot.borrow_mut() = strategy);
+    }
+
+    pub fn clear() {
+        FAULT.with(|slot| *slot.borrow_mut() = None);
+        STRATEGY.with(|slot| *slot.borrow_mut() = PublishStrategy::Auto);
+    }
+
+    pub(crate) fn fault(point: FaultPoint) -> Result<(), io::Error> {
+        FAULT.with(|slot| {
+            let mut hook = slot.borrow_mut();
+            if let Some(hook) = hook.as_mut() {
+                if let Some(error) = hook(point) {
+                    return Err(error);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn strategy() -> PublishStrategy {
+        STRATEGY.with(|slot| *slot.borrow())
+    }
+}
+
+#[cfg(debug_assertions)]
+fn check_fault(point: FaultPoint) -> Result<(), io::Error> {
+    testing::fault(point)
+}
+
+#[cfg(not(debug_assertions))]
+#[inline(always)]
+fn check_fault(_point: FaultPoint) -> Result<(), io::Error> {
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+fn publish_strategy() -> PublishStrategy {
+    testing::strategy()
+}
+
+#[cfg(not(debug_assertions))]
+#[inline(always)]
+fn publish_strategy() -> PublishStrategy {
+    PublishStrategy::Auto
+}
+
+fn io_name_too_long(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::InvalidFilename {
+        return true;
+    }
+    io_name_too_long_os(error.raw_os_error())
+}
+
+#[cfg(unix)]
+fn io_name_too_long_os(code: Option<i32>) -> bool {
+    matches!(code, Some(36) | Some(63))
+}
+
+#[cfg(windows)]
+fn io_name_too_long_os(code: Option<i32>) -> bool {
+    code == Some(206)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn io_name_too_long_os(_code: Option<i32>) -> bool {
+    false
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+struct HashResult {
+    sha256: String,
+    bytes: u64,
+}
+
+fn hash_reader(reader: &mut impl Read) -> io::Result<HashResult> {
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; BUFFER_SIZE];
+    let mut bytes = 0u64;
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        bytes += read as u64;
+    }
+    let digest = hasher.finalize();
+    Ok(HashResult {
+        sha256: hex_digest(digest.as_slice()),
+        bytes,
+    })
+}
+
+#[cfg(unix)]
+fn set_private_new_file(file: &File) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(not(unix))]
+fn set_private_new_file(_file: &File) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_published_permissions(file: &File, source_meta: &Metadata) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let source_mode = source_meta.mode() & 0o777;
+    let final_mode = source_mode | 0o600;
+    file.set_permissions(fs::Permissions::from_mode(final_mode))
+}
+
+#[cfg(not(unix))]
+fn set_published_permissions(_file: &File, _source_meta: &Metadata) -> io::Result<()> {
+    Ok(())
+}
+
+fn create_private_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    if let Err(error) = set_private_new_file(&file) {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(file)
+}
+
+pub fn sha256_file(path: &Path) -> Result<String, FsError> {
+    let meta = fs::symlink_metadata(path).map_err(|source| FsError::Hash {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(FsError::SourceSymlink {
+            path: path.to_path_buf(),
+        });
+    }
+    if !meta.is_file() {
+        return Err(FsError::SourceNotRegular {
+            path: path.to_path_buf(),
+        });
+    }
+    let mut file = File::open(path).map_err(|source| FsError::Hash {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let handle_meta = file.metadata().map_err(|source| FsError::Hash {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if !handle_meta.is_file() {
+        return Err(FsError::SourceNotRegular {
+            path: path.to_path_buf(),
+        });
+    }
+    let result = hash_reader(&mut file).map_err(|source| FsError::Hash {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(result.sha256)
+}
+
+#[cfg(unix)]
+fn metadata_matches(original: &Metadata, current: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    current.is_file()
+        && original.dev() == current.dev()
+        && original.ino() == current.ino()
+        && original.len() == current.len()
+        && original.mtime() == current.mtime()
+        && original.mtime_nsec() == current.mtime_nsec()
+}
+
+#[cfg(windows)]
+fn metadata_matches(original: &Metadata, current: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    current.is_file()
+        && original.creation_time() == current.creation_time()
+        && original.last_write_time() == current.last_write_time()
+        && original.file_size() == current.file_size()
+        && original.file_attributes() == current.file_attributes()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn metadata_matches(original: &Metadata, current: &Metadata) -> bool {
+    current.is_file()
+        && original.len() == current.len()
+        && original.modified().ok() == current.modified().ok()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FileId {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(windows)]
+    creation_time: u64,
+    #[cfg(windows)]
+    file_attributes: u32,
+    #[cfg(not(any(unix, windows)))]
+    len: u64,
+}
+
+impl FileId {
+    #[cfg(unix)]
+    fn from_metadata(meta: &Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        }
+    }
+
+    #[cfg(windows)]
+    fn from_metadata(meta: &Metadata) -> Self {
+        use std::os::windows::fs::MetadataExt;
+        Self {
+            creation_time: meta.creation_time(),
+            file_attributes: meta.file_attributes(),
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn from_metadata(meta: &Metadata) -> Self {
+        Self { len: meta.len() }
+    }
+
+    #[cfg(unix)]
+    fn matches(&self, meta: &Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        !meta.file_type().is_symlink() && meta.dev() == self.dev && meta.ino() == self.ino
+    }
+
+    #[cfg(windows)]
+    fn matches(&self, meta: &Metadata) -> bool {
+        use std::os::windows::fs::MetadataExt;
+        !meta.file_type().is_symlink()
+            && meta.creation_time() == self.creation_time
+            && meta.file_attributes() == self.file_attributes
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn matches(&self, meta: &Metadata) -> bool {
+        !meta.file_type().is_symlink() && meta.len() == self.len
+    }
+}
+
+/// Removes only a file this operation created, verified by file identity.
+struct CreatedGuard {
+    path: PathBuf,
+    id: FileId,
+    armed: bool,
+}
+
+impl CreatedGuard {
+    fn from_new_file(path: PathBuf, file: &File) -> io::Result<Self> {
+        let meta = file.metadata()?;
+        Ok(Self {
+            path,
+            id: FileId::from_metadata(&meta),
+            armed: true,
+        })
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    fn refresh_from_file(&mut self, file: &File) {
+        if let Ok(meta) = file.metadata() {
+            self.id = FileId::from_metadata(&meta);
+        }
+    }
+
+    fn remove_now(&mut self) -> io::Result<()> {
+        if !self.armed {
+            return Ok(());
+        }
+        match fs::symlink_metadata(&self.path) {
+            Ok(meta) => {
+                if !self.id.matches(&meta) {
+                    self.armed = false;
+                    return Ok(());
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.armed = false;
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        }
+        match fs::remove_file(&self.path) {
+            Ok(()) => {
+                self.armed = false;
+                Ok(())
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.armed = false;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Drop for CreatedGuard {
+    fn drop(&mut self) {
+        let _ = self.remove_now();
+    }
+}
+
+#[cfg(windows)]
+fn windows_reparse_tag(path: &Path) -> Option<u32> {
+    use std::os::raw::c_void;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_SHARE_READ_WRITE_DELETE: u32 = 0x1 | 0x2 | 0x4;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct FileAttributeTagInfo {
+        file_attributes: u32,
+        reparse_tag: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        #[allow(non_snake_case)]
+        fn GetFileInformationByHandleEx(
+            file: *mut c_void,
+            class: i32,
+            info: *mut c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    let handle = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ_WRITE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let mut info = FileAttributeTagInfo {
+        file_attributes: 0,
+        reparse_tag: 0,
+    };
+    let size = std::mem::size_of::<FileAttributeTagInfo>() as u32;
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle.as_raw_handle(),
+            FILE_ATTRIBUTE_TAG_INFO_CLASS,
+            std::ptr::addr_of_mut!(info).cast::<c_void>(),
+            size,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    Some(info.reparse_tag)
+}
+
+#[cfg(windows)]
+fn is_link_metadata(path: &Path, meta: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        return false;
+    }
+    if let Some(tag) = windows_reparse_tag(path) {
+        return is_redirect_reparse_tag(tag);
+    }
+    // Rust's FileType::is_symlink uses the same name-surrogate tag rule.
+    meta.file_type().is_symlink()
+}
+
+#[cfg(not(windows))]
+fn is_link_metadata(_path: &Path, meta: &Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+fn validate_dest_dir(dest_dir: &Path) -> Result<(), FsError> {
+    let meta = fs::symlink_metadata(dest_dir).map_err(|_| FsError::DestinationNotDir {
+        path: dest_dir.to_path_buf(),
+    })?;
+    if is_link_metadata(dest_dir, &meta) {
+        return Err(FsError::DestinationLink {
+            path: dest_dir.to_path_buf(),
+        });
+    }
+    if !meta.is_dir() {
+        return Err(FsError::DestinationNotDir {
+            path: dest_dir.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
+fn open_source(src: &Path) -> Result<(File, Metadata), FsError> {
+    let lstat = fs::symlink_metadata(src).map_err(|source| FsError::SourceRead {
+        path: src.to_path_buf(),
+        source,
+    })?;
+    if lstat.file_type().is_symlink() {
+        return Err(FsError::SourceSymlink {
+            path: src.to_path_buf(),
+        });
+    }
+    if !lstat.is_file() {
+        return Err(FsError::SourceNotRegular {
+            path: src.to_path_buf(),
+        });
+    }
+    let file = File::open(src).map_err(|source| FsError::SourceRead {
+        path: src.to_path_buf(),
+        source,
+    })?;
+    let metadata = file.metadata().map_err(|source| FsError::SourceRead {
+        path: src.to_path_buf(),
+        source,
+    })?;
+    if !metadata.is_file() {
+        return Err(FsError::SourceNotRegular {
+            path: src.to_path_buf(),
+        });
+    }
+    if !metadata_matches(&lstat, &metadata) {
+        return Err(FsError::SourceUnstable {
+            path: src.to_path_buf(),
+        });
+    }
+    Ok((file, metadata))
+}
+
+fn component_limits(dest_dir: &Path, base: &str) -> Result<(usize, String), FsError> {
+    let dir_units = if dest_dir.is_absolute() {
+        paths::path_units(dest_dir)
+    } else {
+        std::env::current_dir()
+            .map(|cwd| paths::path_units(&cwd.join(dest_dir)))
+            .unwrap_or_else(|_| paths::path_units(dest_dir))
+    };
+    let available = paths::MAX_PATH_CHARS
+        .checked_sub(dir_units)
+        .and_then(|value| value.checked_sub(1))
+        .unwrap_or(0);
+    let max_component = paths::MAX_COMPONENT_CHARS.min(available);
+    if max_component < paths::COLLISION_RESERVE_CHARS + 1 {
+        return Err(FsError::PathTooLong {
+            path: dest_dir.join(base),
+        });
+    }
+    let base_budget = max_component - paths::COLLISION_RESERVE_CHARS;
+    let base_name = paths::numbered_component(base, 1, base_budget);
+    if base_name.is_empty() {
+        return Err(FsError::PathTooLong {
+            path: dest_dir.join(base),
+        });
+    }
+    Ok((max_component, base_name))
+}
+
+fn partial_name(base_name: &str, max_component: usize) -> Option<String> {
+    const MARKER: &str = ".ligpit-partial-";
+    let nonce: u64 = rand::random();
+    let hex = format!("{nonce:016x}");
+    // Leading dot + short name + ".ligpit-partial-" + random hex digits.
+    // Shorter random suffixes are used only when the path budget is tight.
+    for hex_len in [16usize, 12, 8, 6, 4, 2] {
+        let fixed = 1 + MARKER.len() + hex_len;
+        let Some(short_budget) = max_component.checked_sub(fixed) else {
+            continue;
+        };
+        if short_budget == 0 {
+            continue;
+        }
+        let short_budget = short_budget.min(48);
+        let short = paths::numbered_component(base_name, 1, short_budget);
+        let short = if short.is_empty() {
+            "_".to_string()
+        } else {
+            short
+        };
+        let candidate = format!(".{short}{MARKER}{}", &hex[..hex_len]);
+        if paths::path_units(Path::new(&candidate)) <= max_component
+            && candidate.len() <= paths::MAX_COMPONENT_BYTES
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn create_partial(
+    dest_dir: &Path,
+    base_name: &str,
+    max_component: usize,
+) -> Result<(File, CreatedGuard, PathBuf), FsError> {
+    for _ in 0..32 {
+        let Some(name) = partial_name(base_name, max_component) else {
+            return Err(FsError::PathTooLong {
+                path: dest_dir.join(base_name),
+            });
+        };
+        let path = dest_dir.join(name);
+        match create_private_file(&path) {
+            Ok(file) => {
+                let guard = match CreatedGuard::from_new_file(path.clone(), &file) {
+                    Ok(guard) => guard,
+                    Err(source) => {
+                        drop(file);
+                        let _ = fs::remove_file(&path);
+                        return Err(FsError::DestinationWrite {
+                            path: path.clone(),
+                            source,
+                        });
+                    }
+                };
+                return Ok((file, guard, path));
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(source) => {
+                return Err(FsError::DestinationWrite { path, source });
+            }
+        }
+    }
+    Err(FsError::DestinationWrite {
+        path: dest_dir.to_path_buf(),
+        source: io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate a unique partial name",
+        ),
+    })
+}
+
+fn times_from(meta: &Metadata) -> fs::FileTimes {
+    let mut times = fs::FileTimes::new();
+    if let Ok(accessed) = meta.accessed() {
+        times = times.set_accessed(accessed);
+    }
+    if let Ok(modified) = meta.modified() {
+        times = times.set_modified(modified);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::FileTimesExt;
+        if let Ok(created) = meta.created() {
+            times = times.set_created(created);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTimesExt;
+        if let Ok(created) = meta.created() {
+            times = times.set_created(created);
+        }
+    }
+    times
+}
+
+fn apply_times(file: &File, meta: &Metadata) {
+    let _ = file.set_times(times_from(meta));
+}
+
+fn copy_stream(
+    src: &Path,
+    src_file: &mut File,
+    partial: &mut File,
+    partial_path: &Path,
+) -> Result<(String, u64), FsError> {
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; BUFFER_SIZE];
+    let mut bytes = 0u64;
+    loop {
+        let read = src_file
+            .read(&mut buffer)
+            .map_err(|source| FsError::SourceRead {
+                path: src.to_path_buf(),
+                source,
+            })?;
+        if read == 0 {
+            break;
+        }
+        partial
+            .write_all(&buffer[..read])
+            .map_err(|source| FsError::DestinationWrite {
+                path: partial_path.to_path_buf(),
+                source,
+            })?;
+        hasher.update(&buffer[..read]);
+        bytes += read as u64;
+        check_fault(FaultPoint::MidCopyRead).map_err(|source| FsError::SourceRead {
+            path: src.to_path_buf(),
+            source,
+        })?;
+    }
+    partial.flush().map_err(|source| FsError::Flush {
+        path: partial_path.to_path_buf(),
+        source,
+    })?;
+    partial.sync_all().map_err(|source| FsError::Flush {
+        path: partial_path.to_path_buf(),
+        source,
+    })?;
+    let digest = hasher.finalize();
+    Ok((hex_digest(digest.as_slice()), bytes))
+}
+
+fn verify_file(path: &Path, expected_sha: &str, expected_bytes: u64) -> Result<(), FsError> {
+    let mut file = File::open(path).map_err(|source| FsError::Verify {
+        path: path.to_path_buf(),
+        reason: format!("cannot reopen partial: {source}"),
+    })?;
+    let result = hash_reader(&mut file).map_err(|source| FsError::Verify {
+        path: path.to_path_buf(),
+        reason: format!("cannot read partial: {source}"),
+    })?;
+    if result.bytes != expected_bytes || result.sha256 != expected_sha {
+        return Err(FsError::Verify {
+            path: path.to_path_buf(),
+            reason: format!(
+                "size or hash mismatch: expected {expected_bytes} bytes {expected_sha}, found {} bytes {}",
+                result.bytes, result.sha256
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let file = File::open(dir)?;
+        match file.sync_all() {
+            Ok(()) => Ok(()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+                ) || error.raw_os_error() == Some(9) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let result = OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(dir)
+            .and_then(|file| file.sync_all());
+        match result {
+            Ok(()) => Ok(()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::PermissionDenied
+                        | io::ErrorKind::Unsupported
+                        | io::ErrorKind::InvalidInput
+                ) || matches!(error.raw_os_error(), Some(1 | 5 | 6 | 50 | 87 | 120)) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
+enum PublishFailure {
+    Collision,
+    CrossDevice,
+    Unsupported,
+    Failed(io::Error),
+}
+
+fn path_exists_no_follow(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+#[cfg(unix)]
+fn classify_unix_rename_error(error: io::Error, to: &Path) -> Result<(), PublishFailure> {
+    let code = error.raw_os_error();
+    if code == Some(17) || path_exists_no_follow(to) {
+        return Err(PublishFailure::Collision);
+    }
+    if code == Some(18) {
+        return Err(PublishFailure::CrossDevice);
+    }
+    #[cfg(target_os = "macos")]
+    if matches!(code, Some(45) | Some(78) | Some(22)) {
+        return Err(PublishFailure::Unsupported);
+    }
+    #[cfg(target_os = "linux")]
+    if matches!(code, Some(38) | Some(22) | Some(95)) {
+        return Err(PublishFailure::Unsupported);
+    }
+    Err(PublishFailure::Failed(error))
+}
+
+#[cfg(target_os = "macos")]
+fn preferred_rename(from: &Path, to: &Path) -> Result<(), PublishFailure> {
+    use std::ffi::CString;
+    use std::os::raw::{c_char, c_int, c_uint};
+    use std::os::unix::ffi::OsStrExt;
+    const RENAME_EXCL: c_uint = 0x0000_0004;
+
+    #[link(name = "System")]
+    extern "C" {
+        fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
+    }
+
+    let from_c = CString::new(from.as_os_str().as_bytes()).map_err(|error| {
+        PublishFailure::Failed(io::Error::new(io::ErrorKind::InvalidInput, error))
+    })?;
+    let to_c = CString::new(to.as_os_str().as_bytes()).map_err(|error| {
+        PublishFailure::Failed(io::Error::new(io::ErrorKind::InvalidInput, error))
+    })?;
+    let result = unsafe { renamex_np(from_c.as_ptr(), to_c.as_ptr(), RENAME_EXCL) };
+    if result == 0 {
+        Ok(())
+    } else {
+        classify_unix_rename_error(io::Error::last_os_error(), to)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn preferred_rename(from: &Path, to: &Path) -> Result<(), PublishFailure> {
+    use std::ffi::CString;
+    use std::os::raw::{c_char, c_int, c_uint};
+    use std::os::unix::ffi::OsStrExt;
+    const AT_FDCWD: c_int = -100;
+    const RENAME_NOREPLACE: c_uint = 1;
+
+    extern "C" {
+        fn renameat2(
+            olddirfd: c_int,
+            oldpath: *const c_char,
+            newdirfd: c_int,
+            newpath: *const c_char,
+            flags: c_uint,
+        ) -> c_int;
+    }
+
+    let from_c = CString::new(from.as_os_str().as_bytes()).map_err(|error| {
+        PublishFailure::Failed(io::Error::new(io::ErrorKind::InvalidInput, error))
+    })?;
+    let to_c = CString::new(to.as_os_str().as_bytes()).map_err(|error| {
+        PublishFailure::Failed(io::Error::new(io::ErrorKind::InvalidInput, error))
+    })?;
+    let result = unsafe {
+        renameat2(
+            AT_FDCWD,
+            from_c.as_ptr(),
+            AT_FDCWD,
+            to_c.as_ptr(),
+            RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        classify_unix_rename_error(io::Error::last_os_error(), to)
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+fn preferred_rename(_from: &Path, _to: &Path) -> Result<(), PublishFailure> {
+    Err(PublishFailure::Unsupported)
+}
+
+#[cfg(windows)]
+fn preferred_rename(from: &Path, to: &Path) -> Result<(), PublishFailure> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+
+    let from_w: Vec<u16> = from
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let to_w: Vec<u16> = to
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let result = unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), 0) };
+    if result != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    let code = error.raw_os_error();
+    if code == Some(80) || code == Some(183) || path_exists_no_follow(to) {
+        return Err(PublishFailure::Collision);
+    }
+    if code == Some(17) {
+        return Err(PublishFailure::CrossDevice);
+    }
+    if matches!(code, Some(50) | Some(1) | Some(120)) {
+        return Err(PublishFailure::Unsupported);
+    }
+    Err(PublishFailure::Failed(error))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn preferred_rename(_from: &Path, _to: &Path) -> Result<(), PublishFailure> {
+    Err(PublishFailure::Unsupported)
+}
+
+fn try_hard_link(partial: &Path, to: &Path) -> Result<(), PublishFailure> {
+    match fs::hard_link(partial, to) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if error.kind() == io::ErrorKind::AlreadyExists || path_exists_no_follow(to) {
+                Err(PublishFailure::Collision)
+            } else {
+                Err(PublishFailure::Unsupported)
+            }
+        }
+    }
+}
+
+enum ReserveOutcome {
+    Published,
+    Collision,
+}
+
+fn cleanup_reserved(file: File, guard: &mut CreatedGuard) {
+    drop(file);
+    let _ = guard.remove_now();
+}
+
+fn try_reserve_publish(
+    partial: &Path,
+    candidate: &Path,
+    expected_sha: &str,
+    expected_bytes: u64,
+    source_meta: &Metadata,
+) -> Result<ReserveOutcome, FsError> {
+    let mut dest_file = match create_private_file(candidate) {
+        Ok(file) => file,
+        Err(error)
+            if error.kind() == io::ErrorKind::AlreadyExists || path_exists_no_follow(candidate) =>
+        {
+            return Ok(ReserveOutcome::Collision);
+        }
+        Err(source) => {
+            return Err(FsError::Publish {
+                path: candidate.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let meta = match dest_file.metadata() {
+        Ok(meta) => meta,
+        Err(source) => {
+            drop(dest_file);
+            let _ = fs::remove_file(candidate);
+            return Err(FsError::DestinationWrite {
+                path: candidate.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut dest_guard = CreatedGuard {
+        path: candidate.to_path_buf(),
+        id: FileId::from_metadata(&meta),
+        armed: true,
+    };
+    if let Err(source) = check_fault(FaultPoint::AfterReserveCreate) {
+        cleanup_reserved(dest_file, &mut dest_guard);
+        return Err(FsError::DestinationWrite {
+            path: candidate.to_path_buf(),
+            source,
+        });
+    }
+    let mut partial_file = match File::open(partial) {
+        Ok(file) => file,
+        Err(source) => {
+            cleanup_reserved(dest_file, &mut dest_guard);
+            return Err(FsError::Verify {
+                path: partial.to_path_buf(),
+                reason: format!("cannot reopen partial: {source}"),
+            });
+        }
+    };
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; BUFFER_SIZE];
+    let mut written = 0u64;
+    loop {
+        let read = match partial_file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(source) => {
+                cleanup_reserved(dest_file, &mut dest_guard);
+                return Err(FsError::Verify {
+                    path: partial.to_path_buf(),
+                    reason: format!("cannot read partial: {source}"),
+                });
+            }
+        };
+        if let Err(source) = dest_file.write_all(&buffer[..read]) {
+            cleanup_reserved(dest_file, &mut dest_guard);
+            return Err(FsError::DestinationWrite {
+                path: candidate.to_path_buf(),
+                source,
+            });
+        }
+        hasher.update(&buffer[..read]);
+        written += read as u64;
+    }
+    let digest = hasher.finalize();
+    if written != expected_bytes || hex_digest(digest.as_slice()) != expected_sha {
+        cleanup_reserved(dest_file, &mut dest_guard);
+        return Err(FsError::Verify {
+            path: candidate.to_path_buf(),
+            reason: "reserved copy did not match the verified partial".to_string(),
+        });
+    }
+    apply_times(&dest_file, source_meta);
+    if let Err(source) = set_published_permissions(&dest_file, source_meta) {
+        cleanup_reserved(dest_file, &mut dest_guard);
+        return Err(FsError::DestinationWrite {
+            path: candidate.to_path_buf(),
+            source,
+        });
+    }
+    dest_guard.refresh_from_file(&dest_file);
+    if let Err(source) = dest_file.flush() {
+        cleanup_reserved(dest_file, &mut dest_guard);
+        return Err(FsError::Flush {
+            path: candidate.to_path_buf(),
+            source,
+        });
+    }
+    if let Err(source) = dest_file.sync_all() {
+        cleanup_reserved(dest_file, &mut dest_guard);
+        return Err(FsError::Flush {
+            path: candidate.to_path_buf(),
+            source,
+        });
+    }
+    drop(dest_file);
+    if let Err(error) = verify_file(candidate, expected_sha, expected_bytes) {
+        let _ = dest_guard.remove_now();
+        return Err(error);
+    }
+    if let Ok(file) = OpenOptions::new().write(true).open(candidate) {
+        apply_times(&file, source_meta);
+        dest_guard.refresh_from_file(&file);
+        let _ = file.sync_all();
+    }
+    dest_guard.disarm();
+    Ok(ReserveOutcome::Published)
+}
+
+fn finish_publish(
+    dest_dir: &Path,
+    published_path: PathBuf,
+    partial_guard: &mut CreatedGuard,
+) -> Result<PathBuf, FsError> {
+    if let Err(source) = partial_guard.remove_now() {
+        return Err(FsError::PartialCleanup {
+            path: partial_guard.path.clone(),
+            published: published_path,
+            source,
+        });
+    }
+    partial_guard.disarm();
+    if let Err(source) = sync_dir(dest_dir) {
+        return Err(FsError::SyncDirectory {
+            path: dest_dir.to_path_buf(),
+            published: Some(published_path),
+            source,
+        });
+    }
+    Ok(published_path)
+}
+
+fn existing_collision_keys(dest_dir: &Path) -> Result<HashSet<String>, FsError> {
+    let entries = fs::read_dir(dest_dir).map_err(|source| FsError::DestinationWrite {
+        path: dest_dir.to_path_buf(),
+        source,
+    })?;
+    let mut used = HashSet::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| FsError::DestinationWrite {
+            path: dest_dir.to_path_buf(),
+            source,
+        })?;
+        used.insert(paths::collision_key(&entry.file_name().to_string_lossy()));
+    }
+    Ok(used)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn publish_no_clobber(
+    dest_dir: &Path,
+    base_name: &str,
+    max_component: usize,
+    partial: &Path,
+    partial_guard: &mut CreatedGuard,
+    sha256: &str,
+    bytes: u64,
+    source_meta: &Metadata,
+) -> Result<PathBuf, FsError> {
+    let mut used = existing_collision_keys(dest_dir)?;
+
+    let mut sequence = 1u64;
+    while sequence <= MAX_PUBLISH_ATTEMPTS {
+        let candidate = if sequence == 1 {
+            base_name.to_string()
+        } else {
+            paths::numbered_component(base_name, sequence, max_component)
+        };
+        if candidate.is_empty() {
+            return Err(FsError::Publish {
+                path: dest_dir.join(base_name),
+                source: io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "no room for a collision suffix",
+                ),
+            });
+        }
+        let key = paths::collision_key(&candidate);
+        if used.contains(&key) {
+            sequence += 1;
+            continue;
+        }
+        let candidate_path = dest_dir.join(&candidate);
+        if let Err(source) = check_fault(FaultPoint::BeforePublish) {
+            return Err(FsError::Publish {
+                path: candidate_path,
+                source,
+            });
+        }
+        let strategy = publish_strategy();
+        let reserve = match strategy {
+            PublishStrategy::ForceReserveFallback => true,
+            PublishStrategy::ForceHardLinkFallback => {
+                match try_hard_link(partial, &candidate_path) {
+                    Ok(()) => {
+                        return finish_publish(dest_dir, candidate_path, partial_guard);
+                    }
+                    Err(PublishFailure::Collision) => {
+                        used.insert(key);
+                        sequence += 1;
+                        continue;
+                    }
+                    Err(_) => true,
+                }
+            }
+            PublishStrategy::Auto => match preferred_rename(partial, &candidate_path) {
+                Ok(()) => {
+                    return finish_publish(dest_dir, candidate_path, partial_guard);
+                }
+                Err(PublishFailure::Collision) => {
+                    used.insert(key);
+                    sequence += 1;
+                    continue;
+                }
+                Err(PublishFailure::Unsupported) | Err(PublishFailure::CrossDevice) => {
+                    match try_hard_link(partial, &candidate_path) {
+                        Ok(()) => {
+                            return finish_publish(dest_dir, candidate_path, partial_guard);
+                        }
+                        Err(PublishFailure::Collision) => {
+                            used.insert(key);
+                            sequence += 1;
+                            continue;
+                        }
+                        Err(_) => true,
+                    }
+                }
+                Err(PublishFailure::Failed(source)) => {
+                    return Err(FsError::Publish {
+                        path: candidate_path,
+                        source,
+                    });
+                }
+            },
+        };
+        if reserve {
+            match try_reserve_publish(partial, &candidate_path, sha256, bytes, source_meta)? {
+                ReserveOutcome::Published => {
+                    return finish_publish(dest_dir, candidate_path, partial_guard);
+                }
+                ReserveOutcome::Collision => {
+                    used.insert(key);
+                    sequence += 1;
+                    continue;
+                }
+            }
+        }
+    }
+    Err(FsError::Publish {
+        path: dest_dir.join(base_name),
+        source: io::Error::new(io::ErrorKind::AlreadyExists, "too many name collisions"),
+    })
+}
+
+fn hash_regular_file(path: &Path) -> Result<HashResult, FsError> {
+    let meta = fs::symlink_metadata(path).map_err(|source| FsError::Hash {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(FsError::SourceNotRegular {
+            path: path.to_path_buf(),
+        });
+    }
+    let mut file = File::open(path).map_err(|source| FsError::Hash {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let before = file.metadata().map_err(|source| FsError::Hash {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if !before.is_file() {
+        return Err(FsError::SourceNotRegular {
+            path: path.to_path_buf(),
+        });
+    }
+    let result = hash_reader(&mut file).map_err(|source| FsError::Hash {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let after = file.metadata().map_err(|source| FsError::Hash {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if before.len() != result.bytes || !metadata_matches(&before, &after) {
+        return Err(FsError::SourceUnstable {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(result)
+}
+
+fn try_direct_move(
+    src: &Path,
+    dest_dir: &Path,
+    base_name: &str,
+    max_component: usize,
+) -> Result<Option<PublishedFile>, FsError> {
+    let (mut source_file, source_meta) = open_source(src)?;
+    let pre = hash_reader(&mut source_file).map_err(|source| FsError::SourceRead {
+        path: src.to_path_buf(),
+        source,
+    })?;
+    drop(source_file);
+    let current = match fs::symlink_metadata(src) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(FsError::SourceUnstable {
+                path: src.to_path_buf(),
+            });
+        }
+        Err(source) => {
+            return Err(FsError::SourceRead {
+                path: src.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if current.file_type().is_symlink()
+        || !current.is_file()
+        || !metadata_matches(&source_meta, &current)
+    {
+        return Err(FsError::SourceUnstable {
+            path: src.to_path_buf(),
+        });
+    }
+
+    let mut used = existing_collision_keys(dest_dir)?;
+    let mut sequence = 1u64;
+    while sequence <= MAX_PUBLISH_ATTEMPTS {
+        let candidate = if sequence == 1 {
+            base_name.to_string()
+        } else {
+            paths::numbered_component(base_name, sequence, max_component)
+        };
+        if candidate.is_empty() {
+            return Err(FsError::Publish {
+                path: dest_dir.join(base_name),
+                source: io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "no room for a collision suffix",
+                ),
+            });
+        }
+        let key = paths::collision_key(&candidate);
+        if used.contains(&key) {
+            sequence += 1;
+            continue;
+        }
+        let candidate_path = dest_dir.join(&candidate);
+        if let Err(source) = check_fault(FaultPoint::BeforePublish) {
+            return Err(FsError::Publish {
+                path: candidate_path,
+                source,
+            });
+        }
+        match preferred_rename(src, &candidate_path) {
+            Ok(()) => {
+                let actual = match hash_regular_file(&candidate_path) {
+                    Ok(hash) => hash,
+                    Err(error) => {
+                        return Err(FsError::MovePublished {
+                            path: src.to_path_buf(),
+                            published: candidate_path,
+                            reason: format!("cannot re-read published file: {error}"),
+                        });
+                    }
+                };
+                if let Err(source) = sync_dir(dest_dir) {
+                    return Err(FsError::MovePublished {
+                        path: src.to_path_buf(),
+                        published: candidate_path,
+                        reason: format!("cannot sync destination directory: {source}"),
+                    });
+                }
+                let (sha256, bytes) = if actual.sha256 == pre.sha256 && actual.bytes == pre.bytes {
+                    (pre.sha256, pre.bytes)
+                } else {
+                    (actual.sha256, actual.bytes)
+                };
+                return Ok(Some(PublishedFile {
+                    path: candidate_path,
+                    sha256,
+                    bytes,
+                }));
+            }
+            Err(PublishFailure::Collision) => {
+                used.insert(key);
+                sequence += 1;
+                continue;
+            }
+            Err(PublishFailure::CrossDevice) | Err(PublishFailure::Unsupported) => return Ok(None),
+            Err(PublishFailure::Failed(source)) => {
+                return Err(FsError::Publish {
+                    path: candidate_path,
+                    source,
+                });
+            }
+        }
+    }
+    Err(FsError::Publish {
+        path: dest_dir.join(base_name),
+        source: io::Error::new(io::ErrorKind::AlreadyExists, "too many name collisions"),
+    })
+}
+
+enum SourceStatus {
+    Same,
+    Changed,
+    Unconfirmed(String),
+}
+
+fn source_status(
+    src: &Path,
+    original: &Metadata,
+    expected_sha: &str,
+    expected_bytes: u64,
+) -> SourceStatus {
+    let current = match fs::symlink_metadata(src) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return SourceStatus::Changed,
+        Err(error) => return SourceStatus::Unconfirmed(format!("cannot stat source: {error}")),
+    };
+    if current.file_type().is_symlink()
+        || !current.is_file()
+        || !metadata_matches(original, &current)
+    {
+        return SourceStatus::Changed;
+    }
+    let mut file = match File::open(src) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return SourceStatus::Changed,
+        Err(error) => return SourceStatus::Unconfirmed(format!("cannot open source: {error}")),
+    };
+    let handle_meta = match file.metadata() {
+        Ok(meta) => meta,
+        Err(error) => {
+            return SourceStatus::Unconfirmed(format!("cannot stat source handle: {error}"));
+        }
+    };
+    if !handle_meta.is_file() || !metadata_matches(original, &handle_meta) {
+        return SourceStatus::Changed;
+    }
+    match hash_reader(&mut file) {
+        Ok(result) if result.bytes == expected_bytes && result.sha256 == expected_sha => {
+            SourceStatus::Same
+        }
+        Ok(_) => SourceStatus::Changed,
+        Err(error) => SourceStatus::Unconfirmed(format!("cannot re-read source: {error}")),
+    }
+}
+
+fn copy_or_move(
+    src: &Path,
+    dest_dir: &Path,
+    preferred_name: &str,
+    delete_source: bool,
+) -> Result<PublishedFile, FsError> {
+    let base = paths::sanitize_component(preferred_name);
+    validate_dest_dir(dest_dir)?;
+    let mut attempt_base = base;
+    let mut attempts = 0u8;
+    loop {
+        match copy_or_move_attempt(src, dest_dir, &attempt_base, delete_source) {
+            Ok(published) => return Ok(published),
+            Err(error) if error.is_name_too_long() && attempts < 5 => {
+                match paths::shorten_component(&attempt_base) {
+                    Some(shorter) => {
+                        attempt_base = shorter;
+                        attempts += 1;
+                    }
+                    None => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn copy_or_move_attempt(
+    src: &Path,
+    dest_dir: &Path,
+    base: &str,
+    delete_source: bool,
+) -> Result<PublishedFile, FsError> {
+    let (max_component, base_name) = component_limits(dest_dir, base)?;
+    if delete_source && matches!(publish_strategy(), PublishStrategy::Auto) {
+        if let Some(published) = try_direct_move(src, dest_dir, &base_name, max_component)? {
+            return Ok(published);
+        }
+    }
+    let (mut src_file, source_meta) = open_source(src)?;
+    let (mut partial_file, mut partial_guard, partial_path) =
+        create_partial(dest_dir, &base_name, max_component)?;
+
+    let (sha256, bytes) = match copy_stream(src, &mut src_file, &mut partial_file, &partial_path) {
+        Ok(result) => result,
+        Err(error) => {
+            drop(partial_file);
+            drop(src_file);
+            return Err(error);
+        }
+    };
+    drop(partial_file);
+    drop(src_file);
+
+    if let Err(source) = check_fault(FaultPoint::BeforeVerify) {
+        return Err(FsError::Verify {
+            path: partial_path,
+            reason: format!("verification aborted: {source}"),
+        });
+    }
+    verify_file(&partial_path, &sha256, bytes)?;
+
+    {
+        let file = OpenOptions::new()
+            .write(true)
+            .open(&partial_path)
+            .map_err(|source| FsError::DestinationWrite {
+                path: partial_path.clone(),
+                source,
+            })?;
+        apply_times(&file, &source_meta);
+        set_published_permissions(&file, &source_meta).map_err(|source| {
+            FsError::DestinationWrite {
+                path: partial_path.clone(),
+                source,
+            }
+        })?;
+        partial_guard.refresh_from_file(&file);
+        file.sync_all().map_err(|source| FsError::Flush {
+            path: partial_path.clone(),
+            source,
+        })?;
+    }
+
+    let published_path = publish_no_clobber(
+        dest_dir,
+        &base_name,
+        max_component,
+        &partial_path,
+        &mut partial_guard,
+        &sha256,
+        bytes,
+        &source_meta,
+    )?;
+
+    if delete_source {
+        if let Err(source) = check_fault(FaultPoint::AfterPublish) {
+            return Err(FsError::SourceCheck {
+                path: src.to_path_buf(),
+                published: published_path,
+                reason: format!("source check aborted: {source}"),
+            });
+        }
+        match source_status(src, &source_meta, &sha256, bytes) {
+            SourceStatus::Same => {}
+            SourceStatus::Changed => {
+                return Err(FsError::SourceChanged {
+                    path: src.to_path_buf(),
+                    published: published_path,
+                });
+            }
+            SourceStatus::Unconfirmed(reason) => {
+                return Err(FsError::SourceCheck {
+                    path: src.to_path_buf(),
+                    published: published_path,
+                    reason,
+                });
+            }
+        }
+        if let Err(source) = check_fault(FaultPoint::DeleteSource) {
+            return Err(FsError::SourceDelete {
+                path: src.to_path_buf(),
+                published: published_path,
+                source,
+            });
+        }
+        match fs::remove_file(src) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(FsError::SourceChanged {
+                    path: src.to_path_buf(),
+                    published: published_path,
+                });
+            }
+            Err(source) => {
+                return Err(FsError::SourceDelete {
+                    path: src.to_path_buf(),
+                    published: published_path,
+                    source,
+                });
+            }
+        }
+        if let Some(parent) = src.parent() {
+            let _ = sync_dir(parent);
+        }
+    }
+
+    Ok(PublishedFile {
+        path: published_path,
+        sha256,
+        bytes,
+    })
+}
+
+pub fn copy_into_dir(
+    src: &Path,
+    dest_dir: &Path,
+    preferred_name: &str,
+) -> Result<PublishedFile, FsError> {
+    copy_or_move(src, dest_dir, preferred_name, false)
+}
+
+pub fn move_into_dir(
+    src: &Path,
+    dest_dir: &Path,
+    preferred_name: &str,
+) -> Result<PublishedFile, FsError> {
+    copy_or_move(src, dest_dir, preferred_name, true)
+}

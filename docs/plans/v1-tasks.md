@@ -1,6 +1,6 @@
 # Ligpit v1 Implementation Tasks
 
-> **For agentic workers:** Work one task per branch/worktree. Read `docs/plans/v1-architecture.md` first; it is the spec this plan implements. Steps use checkbox (`- [ ]`) syntax for tracking. Commit only to your task branch; the coordinator merges.
+> **How to use this plan:** Work one task per branch/worktree. Read `docs/plans/v1-architecture.md` first; it is the spec this plan implements. Steps use checkbox (`- [ ]`) syntax for tracking. Commit only to your task branch; the coordinator merges.
 
 **Goal:** Ship the smallest usable offline filing slice first (drop, OCR, suggest, file, find), then everyday intake, PDF tools, and a $0 unsigned launch.
 
