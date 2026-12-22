@@ -18,6 +18,8 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Filed papers go into ordinary folders by drawer and year, with names you can read, like `Receipts/2026/2026-12-18_Fennel-and-Rye_receipt.png`. You can open them without Ligpit.
 - Undo puts a filed paper back on your desk under its old name. If the file has changed since, Ligpit leaves it alone and tells you.
 - Messy scans are read more carefully: swapped letters and numbers in dates, missing spaces and Filipino wording such as "isang taon" are understood.
+- Receipts are named after the first thing you bought, like "Hex key set", when the paper lists its items.
+- Due dates are told apart from adverts. A promo or points that expire no longer hide the day a bill is due.
 - When Ligpit isn't sure about a date or a word, it marks it so you can check. If you type a date it can't read, it waits for you to fix it before filing.
 
 **Finding**
@@ -38,6 +40,8 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 **The app itself**
 
 - Works without the internet and without an account.
+- Reading large scans and photos uses much less memory. The part that reads text closes after five quiet minutes and starts again when you need it.
+- Your search index and settings can be opened only by your own account on a Mac.
 - Light and dark, and the main steps work from the keyboard. Sounds can be turned off with M.
 - A logo: a receipt folded into an L, on a honey wood drawer.
 - An About screen with the version, the license and a few words from the maker. Its source code and support links open in your browser.
