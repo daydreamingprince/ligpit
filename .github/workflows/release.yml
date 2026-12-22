@@ -1,0 +1,312 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+# Nothing here uses a build cache, so a release is made only from the tagged commit.
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Check versions and tag
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+        run: |
+          if [ -n "$RELEASE_TAG" ]; then
+            node scripts/check-version.mjs --tag "$RELEASE_TAG"
+          else
+            node scripts/check-version.mjs
+          fi
+      - name: Require the release tag to be on main
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+            echo "Release stopped: tag commit $GITHUB_SHA is not on main." >&2
+            exit 1
+          fi
+      - name: Check the release notes
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: node scripts/release-notes.mjs --tag "$RELEASE_TAG" --out release-notes.md
+      - name: Upload release notes
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ligpit-release-notes
+          path: release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: macos
+    needs: check
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.94.0
+      - name: Confirm Apple Silicon runner
+        run: |
+          uname -m
+          if [ "$(uname -m)" != "arm64" ]; then
+            echo "Release builds must run on Apple Silicon (arm64)." >&2
+            exit 1
+          fi
+      - name: Install npm dependencies
+        run: npm ci
+      - name: Build macOS dmg
+        run: npm run tauri build -- --bundles dmg
+      - name: Check the dmg contents and the copied app
+        run: |
+          set -euo pipefail
+          DMG="$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -type f -name '*.dmg' -print -quit)"
+          if [ -z "$DMG" ]; then
+            echo "No dmg was built." >&2
+            exit 1
+          fi
+          WORK="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ligpit-dmg.XXXXXX")"
+          MOUNT="$WORK/mount"
+          COPY="$WORK/install"
+          mkdir -p "$MOUNT" "$COPY"
+          cleanup() {
+            hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
+            rm -rf "$WORK"
+          }
+          trap cleanup EXIT HUP INT TERM
+          hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$MOUNT" "$DMG" >/dev/null
+          if [ ! -d "$MOUNT/Ligpit.app" ]; then
+            echo "The dmg does not contain Ligpit.app." >&2
+            exit 1
+          fi
+          if [ ! -L "$MOUNT/Applications" ]; then
+            echo "The dmg does not have a link to Applications." >&2
+            exit 1
+          fi
+          if [ "$(readlink "$MOUNT/Applications")" != "/Applications" ]; then
+            echo "The Applications link does not point to /Applications." >&2
+            exit 1
+          fi
+          ditto "$MOUNT/Ligpit.app" "$COPY/Ligpit.app"
+          hdiutil detach "$MOUNT" >/dev/null
+          scripts/check-macos-app.sh "$COPY/Ligpit.app"
+      - name: Upload macOS dmg
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ligpit-macos-dmg
+          path: src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: windows
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.94.0
+      - name: Install npm dependencies
+        run: npm ci
+      - name: Build Windows NSIS installer
+        run: npm run tauri build -- --bundles nsis
+      - name: Install the NSIS package and run the packaged PDF check
+        shell: pwsh
+        run: |
+          function Invoke-PdfCheck {
+            param(
+              [Parameter(Mandatory = $true)][string]$Exe,
+              [switch]$ExpectFailure,
+              [string]$ExpectedError = ''
+            )
+            $out = Join-Path $env:RUNNER_TEMP ("pdf-check-" + [guid]::NewGuid().ToString('N') + ".out")
+            $err = Join-Path $env:RUNNER_TEMP ("pdf-check-" + [guid]::NewGuid().ToString('N') + ".err")
+            # Start-Process -Wait has no timeout, so run it in a job and bound the wait.
+            $job = Start-Job -ScriptBlock {
+              param($FilePath, $OutFile, $ErrFile)
+              try {
+                $proc = Start-Process -FilePath $FilePath -ArgumentList '--ligpit-pdf-self-check' -Wait -PassThru -RedirectStandardOutput $OutFile -RedirectStandardError $ErrFile
+                [pscustomobject]@{ ExitCode = $proc.ExitCode; Error = $null }
+              } catch {
+                [pscustomobject]@{ ExitCode = $null; Error = $_.Exception.Message }
+              }
+            } -ArgumentList $Exe, $out, $err
+            if (-not (Wait-Job $job -Timeout 30)) {
+              Stop-Job $job -ErrorAction SilentlyContinue
+              Remove-Job $job -Force -ErrorAction SilentlyContinue
+              throw "PDF check timed out after 30 seconds for $Exe"
+            }
+            $result = Receive-Job $job
+            Remove-Job $job -Force -ErrorAction SilentlyContinue
+            if ($result -is [array]) { $result = $result[-1] }
+            if ($null -eq $result -or $null -eq $result.ExitCode) {
+              $reason = if ($null -ne $result -and $result.Error) { $result.Error } else { 'Start-Process returned no exit code' }
+              throw "PDF check produced no exit code for ${Exe}: $reason"
+            }
+            $stdout = if (Test-Path -LiteralPath $out) { Get-Content -Raw -LiteralPath $out } else { '' }
+            $stderr = if (Test-Path -LiteralPath $err) { Get-Content -Raw -LiteralPath $err } else { '' }
+            if ($null -eq $stdout) { $stdout = '' }
+            if ($null -eq $stderr) { $stderr = '' }
+            Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+            if ($ExpectFailure) {
+              if ($result.ExitCode -eq 0) {
+                throw "PDF check unexpectedly passed for ${Exe}. stdout: $stdout stderr: $stderr"
+              }
+              if ($stdout -match 'PDF check passed') {
+                throw "Failed PDF check printed a pass line for ${Exe}. stdout: $stdout"
+              }
+              if ($ExpectedError -and -not ($stderr -match $ExpectedError)) {
+                throw "PDF check failed without '$ExpectedError' for ${Exe}. stderr: $stderr"
+              }
+            } else {
+              if ($result.ExitCode -ne 0) {
+                throw "PDF check exited $($result.ExitCode) for ${Exe}. stdout: $stdout stderr: $stderr"
+              }
+              if (-not ($stdout -match 'PDF check passed')) {
+                throw "PDF check did not print the PDF check passed line for ${Exe}. stdout: $stdout stderr: $stderr"
+              }
+            }
+            $first = ($stdout.Trim() -split '\r?\n')[0]
+            Write-Host "PDF check OK for ${Exe}: exit $($result.ExitCode) $first"
+          }
+
+          if (-not (Test-Path 'src-tauri/target/release/bundle/nsis')) { throw 'The NSIS bundle directory was not built.' }
+          $installer = Get-ChildItem -Path 'src-tauri/target/release/bundle/nsis' -Filter '*-setup.exe' -File | Select-Object -First 1
+          if ($null -eq $installer) { throw 'The NSIS installer was not built.' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'Ligpit-install'
+          if (Test-Path $installDir) { Remove-Item -Recurse -Force $installDir }
+          New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+          $install = Start-Process -FilePath $installer.FullName -ArgumentList '/S', '/NS', "/D=$installDir" -Wait -PassThru
+          if ($null -eq $install.ExitCode) { throw 'The NSIS installer returned no exit code.' }
+          if ($install.ExitCode -ne 0) { throw "The NSIS installer exited $($install.ExitCode)." }
+          $exe = Get-ChildItem -Path $installDir -Filter '*.exe' -Recurse -File | Where-Object { $_.Name -notlike 'uninstall*' } | Select-Object -First 1
+          if ($null -eq $exe) { throw 'No installed Ligpit executable was found.' }
+          $dll = Join-Path $exe.DirectoryName 'pdfium\pdfium.dll'
+          if (-not (Test-Path -LiteralPath $dll)) { throw "The installed layout is missing $dll." }
+          Invoke-PdfCheck -Exe $exe.FullName
+
+          $noLibraryDir = Join-Path $env:RUNNER_TEMP 'Ligpit-no-pdfium'
+          if (Test-Path $noLibraryDir) { Remove-Item -Recurse -Force $noLibraryDir }
+          New-Item -ItemType Directory -Force -Path $noLibraryDir | Out-Null
+          Copy-Item -Path (Join-Path $installDir '*') -Destination $noLibraryDir -Recurse -Force
+          Remove-Item -Path (Join-Path $noLibraryDir 'pdfium') -Recurse -Force
+          $relative = [IO.Path]::GetRelativePath($installDir, $exe.FullName)
+          $noLibraryExe = Join-Path $noLibraryDir $relative
+          Invoke-PdfCheck -Exe $noLibraryExe -ExpectFailure -ExpectedError 'was not found inside the app bundle'
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ligpit-windows-installer
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  prepare:
+    name: prepare
+    needs: [check, macos, windows]
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ligpit-macos-dmg
+          path: release-assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ligpit-windows-installer
+          path: release-assets
+      - name: Write and verify checksums
+        run: |
+          set -euo pipefail
+          if [ -z "$(find release-assets -maxdepth 1 -type f -name '*.dmg' -print -quit)" ]; then
+            echo "The macOS dmg is missing from the release assets." >&2
+            exit 1
+          fi
+          if [ -z "$(find release-assets -maxdepth 1 -type f -name '*-setup.exe' -print -quit)" ]; then
+            echo "The Windows installer is missing from the release assets." >&2
+            exit 1
+          fi
+          node scripts/sha256sums.mjs release-assets
+          node scripts/sha256sums.mjs --verify release-assets
+      - name: Upload release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ligpit-release
+          path: |
+            release-assets/*.dmg
+            release-assets/*-setup.exe
+            release-assets/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish draft
+    needs: prepare
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ligpit-release
+          path: release-assets
+      - name: Download release notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ligpit-release-notes
+          path: release-notes
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release create "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Ligpit $RELEASE_TAG" --notes-file release-notes/release-notes.md

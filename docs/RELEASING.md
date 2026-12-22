@@ -1,6 +1,6 @@
 # Releasing Ligpit
 
-Ligpit is in early development: the app shell exists, but there is no release yet. This page sets the rules for cutting releases.
+Ligpit is in early development: the app exists, but there is no release yet. This page sets the rules for cutting releases and explains what the release workflow does.
 
 ## Version numbers
 
@@ -41,7 +41,25 @@ The version must match in all of these:
 - `CHANGELOG.md`
 - the git tag (`vMAJOR.MINOR.PATCH`)
 
-T2 adds the version check script (`scripts/check-version.mjs`), which fails when the app version fields disagree with each other or with a tag. The release checklist below also checks the changelog.
+`scripts/check-version.mjs` fails when the app version fields disagree with each other, with a tag passed as `--tag vX.Y.Z`, or when that version is missing from `CHANGELOG.md`. The release workflow runs it before building.
+
+## What the release workflow does
+
+`.github/workflows/release.yml` runs when a tag beginning with `v` is pushed, such as `v0.1.0`, and can also be started by hand with **Run workflow** (`workflow_dispatch`) for a trial.
+
+On a tag, the first job stops the release before anything is built when:
+
+- `node scripts/check-version.mjs --tag <tag>` finds that the tag does not match every version field, or the changelog has no heading for it;
+- the tag commit is not on `main`;
+- `node scripts/release-notes.mjs --tag <tag>` finds no entry for that version in `CHANGELOG.md`, or the entry is empty.
+
+The release notes are rendered from that version's changelog entry through `scripts/changelog.mjs`. After the checks pass, the workflow builds the macOS Apple Silicon `.dmg` and the Windows per-user NSIS `-setup.exe`, and runs the same packaged checks as CI: the app copied out of the dmg must pass `scripts/check-macos-app.sh`, and the silently installed Windows package must pass its packaged PDF check and fail as expected without its bundled PDFium. A prepare job writes and verifies `SHA256SUMS.txt` with `scripts/sha256sums.mjs`.
+
+The publishing job creates a **draft** GitHub Release with the dmg, the Windows installer, `SHA256SUMS.txt` and the generated release notes. A person reviews the draft and publishes it; the workflow never publishes a release itself.
+
+A run started by hand is a trial: it runs the version check, builds both systems, runs the packaged checks and uploads the files as workflow artifacts only. It never creates a tag or a release.
+
+The workflow uses narrow permissions: read-only by default, and only the publishing job can write to release contents. It uses no signing secrets and pins every action to a full commit hash. Untrusted values such as the tag name are passed through environment variables and quoted, never pasted into shell commands.
 
 ## Release checklist
 
@@ -50,8 +68,8 @@ The maintainer does these steps after the milestone gate has passed. Nothing is 
 1. Confirm the milestone's acceptance gate is signed off and the checks on `main` pass.
 2. Pick the version from the table above, or raise PATCH for a fix.
 3. Create a short release branch from `main`. On it, set the version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` and `src-tauri/tauri.conf.json`. Move the `Unreleased` entries in `CHANGELOG.md` under the new version with today's date and leave a fresh `Unreleased` section.
-4. Run the tests, the license checks and `node scripts/check-version.mjs` on that release branch commit; commit with a short subject such as `Release vX.Y.Z` and make sure every check passes on it.
+4. Run the tests, the license checks, `node scripts/check-version.mjs --tag vX.Y.Z` and `node scripts/release-notes.mjs --tag vX.Y.Z` on that release branch commit; commit with a short subject such as `Release vX.Y.Z` and make sure every check passes on it. The changelog entry must not be empty.
 5. Open a pull request from the release branch to `main`, let the required checks pass, and merge it. Wait for the checks on `main` to pass on the merged commit.
 6. Create the annotated tag on that exact passing `main` commit and push it: `git tag -a vX.Y.Z -m "Ligpit vX.Y.Z"` then `git push origin vX.Y.Z`. Do not tag until the `main` checks pass.
-7. Let the release workflow (T34 adds it) build the macOS and Windows installers and `SHA256SUMS.txt` from the tag. Confirm all of them are attached to the GitHub Release.
-8. Write the GitHub Release notes for users, not a raw commit list: what changed, anything they need to know about their Vault or settings, how to install, and known issues. Confirm the installers and `SHA256SUMS.txt` are listed. Mark every 0.x release and every Windows build as a preview.
+7. Let the release workflow build the macOS and Windows installers from the tag. It stops before building if the tag does not match the version fields, the commit is not on `main`, or the changelog entry is missing or empty.
+8. Open the draft GitHub Release the workflow created. Its notes come from that version's `CHANGELOG.md` entry; make sure they are in plain words for users and mention anything they need to know about their Vault or settings and known issues. Confirm the draft has the Mac dmg, the Windows per-user NSIS `-setup.exe` and `SHA256SUMS.txt`. Tick the pre-release box for 0.x releases and Windows preview builds. If the text or files are wrong, fix the problem before publishing; a tag is never moved or reused. Publish the draft yourself when it is right.

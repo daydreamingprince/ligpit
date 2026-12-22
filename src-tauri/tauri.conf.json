@@ -48,6 +48,14 @@
       "hardenedRuntime": true,
       "entitlements": "Entitlements.plist"
     },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "skip"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
     "resources": {
       "resources/pdfium/": "pdfium/",
       "../docs/licenses/native/pdfium/": "licenses/pdfium/",
