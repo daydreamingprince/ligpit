@@ -1,16 +1,48 @@
 # Ligpit
 
-Ligpit (say "leeg-PEET") is a free, offline desktop app for macOS and Windows. It turns messy receipts, bills, IDs and PDFs into searchable files in plain folders you own, and helps you keep track of expiry dates.
+Ligpit will be a free, offline desktop app for macOS and Windows that files your receipts, bills, IDs and PDFs into ordinary folders you own, with no account.
 
-In Tagalog, *ligpit* means to clear away clutter and put everything back where it belongs. That is the whole idea: tidy up the pile so you can find what you need again.
+![Animated design preview of Ligpit. Four papers wait on a desk. One at a time, each is stamped with a drawer name (Warranties, Receipts, Bills, IDs) and drops into that drawer, until the screen reads "Your desk is clear."](docs/design/desk-preview.gif)
 
-## Status
+*A design preview with made-up papers, not the finished app.*
 
-Early development. There is no release yet.
+**There is nothing to download yet.** Ligpit is in early development and has no release.
+
+## The name
+
+Ligpit (say "leeg-PEET") is a Tagalog word for clearing things away and putting them back where they belong. It is what you do with the table after a meal, and what this app is meant to do with your papers.
+
+## Where it stands
+
+| Part | Today |
+| --- | --- |
+| Design | Approved. You can [try the preview](#see-the-design). |
+| App | An early shell that opens to a placeholder window. Filing does not work yet. |
+| macOS and Windows | Automated checks build and test the shell on both. It has not been tried by hand on Windows. |
+| Release | None yet. |
+
+## Planned
+
+None of these work yet.
+
+- Drop in a photo, scan or PDF. Ligpit suggests a name, a date and one of six drawers: Receipts, Warranties, Bills, IDs, Medical and Important. You check it and press Enter.
+- Search by file name or by the words on the page.
+- Reminders for things that expire or need paying.
+- Send a photo from your phone over your home Wi-Fi.
+- Shrink, merge, clean up, visually sign and black out PDFs.
+- Undo a filing, a move or a rename.
+
+To make search and reminders work, Ligpit will keep the text it reads, with your notes and dates, in a hidden `.ligpit` folder inside your folder. If that folder syncs to a cloud service, those sync too.
+
+The details are in the [UI spec](docs/design/v1-ui-spec.md), the [architecture](docs/plans/v1-architecture.md) and the [task list](docs/plans/v1-tasks.md).
+
+## See the design
+
+The [design preview](docs/design/preview/) is a set of web pages that run without the internet. Download this repository (the green **Code** button, then **Download ZIP**), unzip it, and open `docs/design/preview/index.html` in your browser. Start with the clickable app, `app.html`. Its papers are invented, and nothing you do there touches your files.
 
 ## Build from source
 
-You need Node.js 22+, Rust 1.94+, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your system.
+For developers. You need Node.js 22+, Rust 1.94+, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your system.
 
 ```sh
 npm ci
@@ -32,6 +64,14 @@ cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
+
+## How to help
+
+- Try the design preview and say where it confused you.
+- Suggest an idea or report a problem in an issue.
+- Offer to test on your computer once there is something to test.
+
+Outside code is not accepted yet; [CONTRIBUTING.md](CONTRIBUTING.md) explains why and what is welcome. Please never attach a real document to an issue. For security problems, follow [SECURITY.md](SECURITY.md). Everyone here is expected to follow the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
