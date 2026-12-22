@@ -536,6 +536,23 @@ fn untrusted_images_return_normal_errors() {
 }
 
 #[test]
+fn tiny_file_claiming_an_absurd_picture_is_refused_with_a_plain_reason() {
+    let temp = temp_dir("ligpit-decode-absurd");
+    let huge = temp.path().join("tiny-claims-huge.png");
+    write_file(&huge, &png_header(60_000, 60_000));
+    let error = decode::decode_image(&huge).expect_err("huge picture must be refused");
+    assert!(matches!(error, DecodeError::TooManyPixels));
+    assert_eq!(error.to_string(), "this image has too many pixels");
+    let reading = ocr::ocr_file_with_engine(&huge, &ocr::UnavailableEngine)
+        .expect_err("text reading must refuse the huge picture");
+    assert!(matches!(
+        reading,
+        OcrError::Decode(DecodeError::TooManyPixels)
+    ));
+    assert_eq!(reading.to_string(), "this image has too many pixels");
+}
+
+#[test]
 fn locked_pdf_needs_password_without_calling_any_engine() {
     let calls = AtomicUsize::new(0);
     let engine = synthetic_engine("mock", "Should not be read 1234", &calls);
@@ -2021,6 +2038,60 @@ fn fake_helper_permanent_error_keeps_warm_helper() {
         engine.testing_helper_pid(),
         Some(pid),
         "permanent failure should reuse the warm helper"
+    );
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn idle_helper_is_ended_and_starts_again_for_the_next_page() {
+    warm_helper_executable();
+    let engine = ligpit_lib::ocr::vision::VisionEngine::with_test_helper_and_idle(
+        env!("CARGO_BIN_EXE_ligpit"),
+        Some("answer"),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+        Duration::from_millis(200),
+    );
+    let image = decode::decode_bytes(&synthetic_png(215)).expect("synthetic image");
+    let first = engine.ocr_image(&image).expect("first fake helper answer");
+    assert!(first.text.contains("Fake helper reading 2468"));
+    let first_pid = engine.testing_helper_pid().expect("helper pid");
+    assert!(
+        wait_until_gone(first_pid, Duration::from_secs(3)),
+        "idle helper {first_pid} should exit after its idle wait"
+    );
+    assert!(engine.testing_helper_pid().is_none());
+    assert!(!engine.testing_helper_is_warm());
+
+    let second = engine.ocr_image(&image).expect("next page answer");
+    assert!(second.text.contains("Fake helper reading 2468"));
+    let second_pid = engine.testing_helper_pid().expect("replacement helper pid");
+    assert_ne!(
+        second_pid, first_pid,
+        "the next page should use a new helper"
+    );
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn idle_wait_does_not_end_a_helper_during_a_slow_reply() {
+    warm_helper_executable();
+    let engine = ligpit_lib::ocr::vision::VisionEngine::with_test_helper_and_idle(
+        env!("CARGO_BIN_EXE_ligpit"),
+        Some("slow-once"),
+        Duration::from_millis(400),
+        Duration::from_secs(2),
+        Duration::from_millis(150),
+    );
+    let outcome = ocr::ocr_bytes(&synthetic_png(216), &engine).expect("slow page retry");
+    assert!(matches!(outcome, OcrOutcome::Done(_)));
+    let pid = engine
+        .testing_helper_pid()
+        .expect("helper kept warm after reply");
+    assert!(engine.testing_helper_is_warm());
+    assert!(
+        process_alive(pid),
+        "a reply slower than the idle wait must not end the helper mid-page"
     );
 }
 

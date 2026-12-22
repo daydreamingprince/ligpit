@@ -1,7 +1,7 @@
 //! Apple Vision text recognition through `objc2-vision`.
 //!
-//! The app sends decoded, oriented pixels to one long-lived helper process and
-//! groups the observations it returns. The helper runs each Vision request
+//! The app sends decoded, oriented RGB pixels on white to one long-lived helper
+//! process and groups the observations it returns. The helper runs each Vision request
 //! inside an autorelease pool with one call at a time in that process.
 //! Observations keep their corner points so the shared grouping code can
 //! rotate them into the page's own frame before pairing columns into reading
@@ -80,12 +80,26 @@ impl VisionEngine {
         page: Duration,
     ) -> Self {
         Self {
-            helper: Arc::new(HelperService::for_tests(
+            helper: HelperService::for_tests(program.into(), fake_mode, first_answer, page),
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn with_test_helper_and_idle(
+        program: impl Into<PathBuf>,
+        fake_mode: Option<&str>,
+        first_answer: Duration,
+        page: Duration,
+        idle: Duration,
+    ) -> Self {
+        Self {
+            helper: HelperService::for_tests_with_idle(
                 program.into(),
                 fake_mode,
                 first_answer,
                 page,
-            )),
+                idle,
+            ),
         }
     }
 
@@ -125,6 +139,79 @@ pub(crate) struct RawObservation {
 
 /// Runs one Vision request in the helper process and returns raw
 /// observations.
+fn recognize_cg_image(
+    cg_image: &objc2_core_graphics::CGImage,
+) -> std::result::Result<Vec<RawObservation>, EngineFailure> {
+    with_vision_slot(|| {
+        let request = VNRecognizeTextRequest::new();
+        request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
+        request.setUsesLanguageCorrection(true);
+        request.setAutomaticallyDetectsLanguage(true);
+        unsafe {
+            request.setRevision(VNRecognizeTextRequestRevision3);
+        }
+        let request_ref: &VNRequest = &request;
+        let requests = NSArray::from_slice(&[request_ref]);
+        let options: Retained<NSDictionary<VNImageOption, AnyObject>> = NSDictionary::new();
+        let handler = unsafe {
+            VNImageRequestHandler::initWithCGImage_options(
+                VNImageRequestHandler::alloc(),
+                cg_image,
+                &options,
+            )
+        };
+        handler
+            .performRequests_error(&requests)
+            .map_err(|error| engine_failure(&error))?;
+
+        let mut raw = Vec::new();
+        if let Some(results) = request.results() {
+            for observation in results.iter() {
+                let candidates = observation.topCandidates(3);
+                let mut texts = Vec::new();
+                for index in 0..candidates.count() {
+                    let candidate = candidates.objectAtIndex(index);
+                    texts.push(candidate.string().to_string());
+                }
+                let confidence = candidates
+                    .firstObject()
+                    .map(|candidate| candidate.confidence());
+                let top_left = unsafe { observation.topLeft() };
+                let top_right = unsafe { observation.topRight() };
+                let bottom_right = unsafe { observation.bottomRight() };
+                let bottom_left = unsafe { observation.bottomLeft() };
+                let to_point = |point: objc2_core_foundation::CGPoint| OcrPoint {
+                    x: point.x as f32,
+                    y: 1.0 - point.y as f32,
+                };
+                raw.push(RawObservation {
+                    texts,
+                    confidence,
+                    corners: [
+                        to_point(top_left),
+                        to_point(top_right),
+                        to_point(bottom_right),
+                        to_point(bottom_left),
+                    ],
+                });
+            }
+        }
+        Ok(raw)
+    })
+}
+
+pub(crate) fn recognize_rgb_pixels(
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+) -> std::result::Result<Vec<RawObservation>, EngineFailure> {
+    autoreleasepool(|_| {
+        let cg_image = decode::cg_image_from_rgb_owned(width, height, pixels)
+            .ok_or_else(|| EngineFailure::new(HELPER_FAILURE_DOMAIN, helper::CODE_PIXEL_ERROR))?;
+        recognize_cg_image(&cg_image)
+    })
+}
+
 pub(crate) fn recognize_pixels(
     width: u32,
     height: u32,
@@ -133,70 +220,15 @@ pub(crate) fn recognize_pixels(
     autoreleasepool(|_| {
         let cg_image = decode::cg_image_from_pixels(width, height, pixels)
             .ok_or_else(|| EngineFailure::new(HELPER_FAILURE_DOMAIN, helper::CODE_PIXEL_ERROR))?;
-        with_vision_slot(|| {
-            let request = VNRecognizeTextRequest::new();
-            request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
-            request.setUsesLanguageCorrection(true);
-            request.setAutomaticallyDetectsLanguage(true);
-            unsafe {
-                request.setRevision(VNRecognizeTextRequestRevision3);
-            }
-            let request_ref: &VNRequest = &request;
-            let requests = NSArray::from_slice(&[request_ref]);
-            let options: Retained<NSDictionary<VNImageOption, AnyObject>> = NSDictionary::new();
-            let handler = unsafe {
-                VNImageRequestHandler::initWithCGImage_options(
-                    VNImageRequestHandler::alloc(),
-                    &cg_image,
-                    &options,
-                )
-            };
-            handler
-                .performRequests_error(&requests)
-                .map_err(|error| engine_failure(&error))?;
-
-            let mut raw = Vec::new();
-            if let Some(results) = request.results() {
-                for observation in results.iter() {
-                    let candidates = observation.topCandidates(3);
-                    let mut texts = Vec::new();
-                    for index in 0..candidates.count() {
-                        let candidate = candidates.objectAtIndex(index);
-                        texts.push(candidate.string().to_string());
-                    }
-                    let confidence = candidates
-                        .firstObject()
-                        .map(|candidate| candidate.confidence());
-                    let top_left = unsafe { observation.topLeft() };
-                    let top_right = unsafe { observation.topRight() };
-                    let bottom_right = unsafe { observation.bottomRight() };
-                    let bottom_left = unsafe { observation.bottomLeft() };
-                    let to_point = |point: objc2_core_foundation::CGPoint| OcrPoint {
-                        x: point.x as f32,
-                        y: 1.0 - point.y as f32,
-                    };
-                    raw.push(RawObservation {
-                        texts,
-                        confidence,
-                        corners: [
-                            to_point(top_left),
-                            to_point(top_right),
-                            to_point(bottom_right),
-                            to_point(bottom_left),
-                        ],
-                    });
-                }
-            }
-            Ok(raw)
-        })
+        recognize_cg_image(&cg_image)
     })
 }
 
 impl OcrEngine for VisionEngine {
     fn ocr_image(&self, image: &DynamicImage) -> Result<OcrOutput> {
         let started = Instant::now();
-        let (width, height, pixels) = decode::pixels_on_white(image).ok_or(OcrError::Engine)?;
-        let raw = self.helper.recognize(width, height, &pixels)?;
+        let (width, height, pixels) = decode::rgb_on_white(image)?;
+        let raw = self.helper.recognize(width, height, pixels.as_slice())?;
 
         let mut observations = Vec::with_capacity(raw.len());
         for item in raw {

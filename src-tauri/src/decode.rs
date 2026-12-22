@@ -17,7 +17,6 @@
 //! after decoding. Errors are normal values and never contain file names or
 //! document text.
 
-use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage};
 use std::fs::File;
@@ -180,7 +179,7 @@ fn shrink_to_long_edge(image: DynamicImage) -> Result<DynamicImage, DecodeError>
     let scale = f64::from(MAX_DECODE_LONG_EDGE_PX) / f64::from(longest);
     let target_width = ((f64::from(width) * scale).round() as u32).max(1);
     let target_height = ((f64::from(height) * scale).round() as u32).max(1);
-    Ok(image.resize_exact(target_width, target_height, FilterType::Triangle))
+    Ok(image.thumbnail_exact(target_width, target_height))
 }
 
 fn decode_standard(bytes: &[u8], format: ImageFormat) -> Result<DynamicImage, DecodeError> {
@@ -195,9 +194,10 @@ fn decode_standard(bytes: &[u8], format: ImageFormat) -> Result<DynamicImage, De
 
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     reader.limits(limits);
-    let mut image = reader.decode().map_err(|_| DecodeError::InvalidImage)?;
+    let image = reader.decode().map_err(|_| DecodeError::InvalidImage)?;
+    let mut image = shrink_to_long_edge(image)?;
     apply_orientation_value(&mut image, exif_orientation(bytes));
-    shrink_to_long_edge(image)
+    Ok(image)
 }
 
 fn decode_inner(bytes: &[u8]) -> Result<DynamicImage, DecodeError> {
@@ -244,11 +244,156 @@ pub fn decode_image(path: &Path) -> Result<DynamicImage, DecodeError> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn pixels_on_white(image: &DynamicImage) -> Option<(u32, u32, Vec<u8>)> {
+fn check_reading_dimensions(width: u32, height: u32) -> Result<(), DecodeError> {
+    validate_dimensions(u64::from(width), u64::from(height))?;
+    if width > MAX_DECODE_LONG_EDGE_PX || height > MAX_DECODE_LONG_EDGE_PX {
+        return Err(DecodeError::TooManyPixels);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+pub(crate) enum ReadingPixels<'a> {
+    Borrowed(&'a [u8]),
+    Owned(Vec<u8>),
+}
+
+#[cfg(target_os = "macos")]
+impl ReadingPixels<'_> {
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Borrowed(bytes) => bytes,
+            Self::Owned(bytes) => bytes,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn rgb_on_white<'a>(
+    image: &'a DynamicImage,
+) -> Result<(u32, u32, ReadingPixels<'a>), DecodeError> {
     let width = image.width();
     let height = image.height();
-    validate_dimensions(u64::from(width), u64::from(height)).ok()?;
-    Some((width, height, composite_on_white(image)))
+    check_reading_dimensions(width, height)?;
+    if let DynamicImage::ImageRgb8(rgb) = image {
+        return Ok((width, height, ReadingPixels::Borrowed(rgb.as_raw())));
+    }
+    Ok((
+        width,
+        height,
+        ReadingPixels::Owned(rgb_on_white_owned(image)),
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn blend_on_white(channel: u8, alpha: u8) -> u8 {
+    if alpha == 255 {
+        channel
+    } else {
+        let inverse = u32::from(255 - alpha);
+        ((u32::from(channel) * u32::from(alpha) + 255 * inverse + 127) / 255) as u8
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn rgb_on_white_owned(image: &DynamicImage) -> Vec<u8> {
+    let pixel_count = image.width() as usize * image.height() as usize;
+    let mut out = Vec::with_capacity(pixel_count * 3);
+    match image {
+        DynamicImage::ImageRgb8(rgb) => {
+            out.extend_from_slice(rgb.as_raw());
+        }
+        DynamicImage::ImageRgba8(rgba) => {
+            for chunk in rgba.as_raw().as_chunks::<4>().0 {
+                let alpha = chunk[3];
+                out.push(blend_on_white(chunk[0], alpha));
+                out.push(blend_on_white(chunk[1], alpha));
+                out.push(blend_on_white(chunk[2], alpha));
+            }
+        }
+        DynamicImage::ImageLuma8(gray) => {
+            for &luma in gray.as_raw() {
+                out.extend_from_slice(&[luma, luma, luma]);
+            }
+        }
+        DynamicImage::ImageLumaA8(luma) => {
+            for chunk in luma.as_raw().as_chunks::<2>().0 {
+                let value = blend_on_white(chunk[0], chunk[1]);
+                out.extend_from_slice(&[value, value, value]);
+            }
+        }
+        other => {
+            let rgba = other.to_rgba8();
+            for chunk in rgba.as_raw().as_chunks::<4>().0 {
+                let alpha = chunk[3];
+                out.push(blend_on_white(chunk[0], alpha));
+                out.push(blend_on_white(chunk[1], alpha));
+                out.push(blend_on_white(chunk[2], alpha));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn cg_image_from_rgb_owned(
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+) -> Option<objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>> {
+    use objc2_core_graphics::{
+        CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage,
+        CGImageAlphaInfo,
+    };
+    use std::ffi::c_void;
+
+    unsafe extern "C-unwind" fn release_buffer(
+        info: *mut std::ffi::c_void,
+        _data: std::ptr::NonNull<std::ffi::c_void>,
+        _size: usize,
+    ) {
+        if !info.is_null() {
+            drop(unsafe { Box::from_raw(info.cast::<Box<[u8]>>()) });
+        }
+    }
+
+    check_reading_dimensions(width, height).ok()?;
+    let width = width as usize;
+    let height = height as usize;
+    let row_bytes = width.checked_mul(3)?;
+    if row_bytes.checked_mul(height)? != pixels.len() {
+        return None;
+    }
+    let boxed: Box<[u8]> = pixels.into_boxed_slice();
+    let len = boxed.len();
+    let data_ptr = boxed.as_ptr().cast::<c_void>();
+    let info = Box::into_raw(Box::new(boxed)).cast::<c_void>();
+    let provider =
+        match unsafe { CGDataProvider::with_data(info, data_ptr, len, Some(release_buffer)) } {
+            Some(provider) => provider,
+            None => {
+                unsafe { drop(Box::from_raw(info.cast::<Box<[u8]>>())) };
+                return None;
+            }
+        };
+    let color_space = CGColorSpace::new_device_rgb()?;
+    let bitmap_info = CGBitmapInfo(CGImageAlphaInfo::None.0);
+    unsafe {
+        CGImage::new(
+            width,
+            height,
+            8,
+            24,
+            row_bytes,
+            Some(&color_space),
+            bitmap_info,
+            Some(&provider),
+            std::ptr::null(),
+            false,
+            CGColorRenderingIntent::RenderingIntentDefault,
+        )
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -288,51 +433,6 @@ pub(crate) fn cg_image_from_pixels(
             false,
             CGColorRenderingIntent::RenderingIntentDefault,
         )
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn composite_on_white(image: &DynamicImage) -> Vec<u8> {
-    match image {
-        DynamicImage::ImageRgb8(rgb) => {
-            let mut out = Vec::with_capacity(rgb.len() / 3 * 4);
-            for pixel in rgb.pixels() {
-                out.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
-            }
-            out
-        }
-        DynamicImage::ImageRgba8(rgba) => {
-            let mut out = Vec::with_capacity(rgba.len());
-            for pixel in rgba.pixels() {
-                let alpha = u32::from(pixel[3]);
-                if alpha == 255 {
-                    out.extend_from_slice(&pixel.0);
-                } else {
-                    let inverse = 255 - alpha;
-                    for channel in 0..3 {
-                        let blended =
-                            (u32::from(pixel[channel]) * alpha + 255 * inverse + 127) / 255;
-                        out.push(blended as u8);
-                    }
-                    out.push(255);
-                }
-            }
-            out
-        }
-        other => {
-            let rgba = other.to_rgba8();
-            let mut out = Vec::with_capacity(rgba.len());
-            for pixel in rgba.pixels() {
-                let alpha = u32::from(pixel[3]);
-                let inverse = 255 - alpha;
-                for channel in 0..3 {
-                    let blended = (u32::from(pixel[channel]) * alpha + 255 * inverse + 127) / 255;
-                    out.push(blended as u8);
-                }
-                out.push(255);
-            }
-            out
-        }
     }
 }
 
@@ -696,6 +796,66 @@ mod tests {
             bottom_right[1] > bottom_right[0] + 40 && bottom_right[1] > bottom_right[2] + 40,
             "bottom-right should be green: {bottom_right:?}"
         );
+    }
+
+    #[test]
+    fn shrink_to_long_edge_keeps_aspect_and_small_images() {
+        let wide = DynamicImage::new_rgb8(4001, 1);
+        let shrunk = shrink_to_long_edge(wide).expect("shrunk image");
+        assert_eq!((shrunk.width(), shrunk.height()), (4000, 1));
+        let small = DynamicImage::new_rgb8(3, 2);
+        let same = shrink_to_long_edge(small).expect("unchanged image");
+        assert_eq!((same.width(), same.height()), (3, 2));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rgb_on_white_borrows_rgb_and_blends_transparency_onto_white() {
+        let image =
+            DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 1, image::Rgb([12, 34, 56])));
+        let (width, height, pixels) = rgb_on_white(&image).expect("rgb pixels");
+        assert_eq!((width, height), (2, 1));
+        assert!(matches!(pixels, ReadingPixels::Borrowed(_)));
+        assert_eq!(pixels.as_slice(), &[12, 34, 56, 12, 34, 56]);
+
+        let transparent = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            1,
+            image::Rgba([0, 0, 0, 0]),
+        ));
+        let (_, _, pixels) = rgb_on_white(&transparent).expect("transparent rgb");
+        assert_eq!(pixels.as_slice(), &[255, 255, 255, 255, 255, 255]);
+
+        let half_black = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            1,
+            1,
+            image::Rgba([0, 0, 0, 128]),
+        ));
+        let (_, _, pixels) = rgb_on_white(&half_black).expect("half rgb");
+        assert_eq!(pixels.as_slice(), &[127, 127, 127]);
+
+        let luma = DynamicImage::ImageLuma8(image::GrayImage::from_pixel(1, 1, image::Luma([42])));
+        let (_, _, pixels) = rgb_on_white(&luma).expect("luma rgb");
+        assert_eq!(pixels.as_slice(), &[42, 42, 42]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rgb_on_white_refuses_absurd_dimensions_before_allocating() {
+        let too_wide = DynamicImage::new_rgb8(MAX_DECODE_LONG_EDGE_PX + 1, 1);
+        assert_eq!(
+            rgb_on_white(&too_wide).unwrap_err(),
+            DecodeError::TooManyPixels
+        );
+        let empty = DynamicImage::new_rgb8(0, 1);
+        assert_eq!(rgb_on_white(&empty).unwrap_err(), DecodeError::ZeroSize);
+        let picture = DynamicImage::new_rgb8(2, 1);
+        let (_, _, pixels) = rgb_on_white(&picture).expect("small rgb image");
+        assert_eq!(pixels.as_slice().len(), 6);
+        let owned = pixels.as_slice().to_vec();
+        assert!(cg_image_from_rgb_owned(2, 1, owned.clone()).is_some());
+        assert!(cg_image_from_rgb_owned(2, 1, vec![0u8; 5]).is_none());
+        assert!(cg_image_from_rgb_owned(2, 2, owned).is_none());
     }
 
     #[test]

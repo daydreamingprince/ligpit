@@ -1,13 +1,15 @@
 //! Process helper for Apple Vision readings.
 //!
-//! The app sends decoded, oriented RGBA pixels to one long-lived child process
-//! over stdin and receives observations or an error domain and code over
-//! stdout. A hung helper can be ended without hanging the app, and the helper
-//! exits as soon as its stdin closes, including when the app is force quit.
+//! The app sends decoded, oriented RGB pixels on white to one long-lived child
+//! process over stdin and receives observations or an error domain and code
+//! over stdout. A hung helper can be ended without hanging the app, and the
+//! helper exits as soon as its stdin closes, including when the app is force
+//! quit. An idle helper is ended after a wait so its memory returns to the
+//! system; the next page starts a new helper.
 
 use crate::decode;
 use crate::ocr::group::OcrPoint;
-use crate::ocr::vision::{recognize_pixels, RawObservation};
+use crate::ocr::vision::{recognize_pixels, recognize_rgb_pixels, RawObservation};
 use crate::ocr::{EngineFailure, OcrError, Result, HELPER_FAILURE_DOMAIN};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
@@ -16,7 +18,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Private argument that starts the OCR helper instead of the app.
 pub const HELPER_ARG: &str = "--ligpit-ocr-helper";
@@ -25,12 +27,14 @@ const FAKE_ARG_PREFIX: &str = "--ocr-helper-fake=";
 const FIRST_ANSWER_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_FIRST_ANSWER_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const PAGE_TIMEOUT: Duration = Duration::from_secs(45);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 fn next_first_answer_timeout(current: Duration) -> Duration {
     current.saturating_mul(2).min(MAX_FIRST_ANSWER_TIMEOUT)
 }
 
 const REQUEST_MAGIC: [u8; 4] = *b"LGRQ";
+const RGB_REQUEST_MAGIC: [u8; 4] = *b"LGRC";
 const RESPONSE_MAGIC: [u8; 4] = *b"LGRS";
 const REQUEST_HEADER_LEN: usize = 20;
 const MAX_PIXEL_BYTES: u64 =
@@ -46,6 +50,25 @@ const CODE_BAD_REPLY: isize = 2;
 const CODE_DIED: isize = 3;
 const CODE_SPAWN: isize = 4;
 pub(crate) const CODE_PIXEL_ERROR: isize = 5;
+
+fn expected_rgb_pixel_bytes(width: u32, height: u32) -> Option<usize> {
+    let width = u64::from(width);
+    let height = u64::from(height);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    if width > u64::from(decode::MAX_DECODE_LONG_EDGE_PX)
+        || height > u64::from(decode::MAX_DECODE_LONG_EDGE_PX)
+    {
+        return None;
+    }
+    let pixels = width.checked_mul(height)?;
+    let bytes = pixels.checked_mul(3)?;
+    if bytes > MAX_PIXEL_BYTES {
+        return None;
+    }
+    usize::try_from(bytes).ok()
+}
 
 fn expected_pixel_bytes(width: u32, height: u32) -> Option<usize> {
     let width = u64::from(width);
@@ -69,6 +92,12 @@ fn expected_pixel_bytes(width: u32, height: u32) -> Option<usize> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PixelFormat {
+    Rgba,
+    Rgb,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProtocolError {
     Invalid,
     Cut,
@@ -80,8 +109,10 @@ pub(crate) struct ReadRequest {
     pub(crate) height: u32,
     pub(crate) sequence: u32,
     pub(crate) pixels: Vec<u8>,
+    pub(crate) format: PixelFormat,
 }
 
+#[cfg(test)]
 pub(crate) fn write_request<W: Write>(
     writer: &mut W,
     width: u32,
@@ -108,6 +139,32 @@ pub(crate) fn write_request<W: Write>(
     writer.flush()
 }
 
+pub(crate) fn write_rgb_request<W: Write>(
+    writer: &mut W,
+    width: u32,
+    height: u32,
+    sequence: u32,
+    pixels: &[u8],
+) -> io::Result<()> {
+    let expected = expected_rgb_pixel_bytes(width, height)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad image size"))?;
+    if pixels.len() != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "bad pixel length",
+        ));
+    }
+    let mut header = [0u8; REQUEST_HEADER_LEN];
+    header[..4].copy_from_slice(&RGB_REQUEST_MAGIC);
+    header[4..8].copy_from_slice(&width.to_le_bytes());
+    header[8..12].copy_from_slice(&height.to_le_bytes());
+    header[12..16].copy_from_slice(&(expected as u32).to_le_bytes());
+    header[16..20].copy_from_slice(&sequence.to_le_bytes());
+    writer.write_all(&header)?;
+    writer.write_all(pixels)?;
+    writer.flush()
+}
+
 fn request_read_error(error: io::Error) -> ProtocolError {
     if error.kind() == io::ErrorKind::UnexpectedEof {
         ProtocolError::Cut
@@ -121,15 +178,23 @@ pub(crate) fn read_request<R: Read>(
 ) -> std::result::Result<ReadRequest, ProtocolError> {
     let mut header = [0u8; REQUEST_HEADER_LEN];
     reader.read_exact(&mut header).map_err(request_read_error)?;
-    if header[..4] != REQUEST_MAGIC {
+    let format = if header[..4] == REQUEST_MAGIC {
+        PixelFormat::Rgba
+    } else if header[..4] == RGB_REQUEST_MAGIC {
+        PixelFormat::Rgb
+    } else {
         return Err(ProtocolError::Invalid);
-    }
+    };
     let width = u32::from_le_bytes(header[4..8].try_into().expect("header width"));
     let height = u32::from_le_bytes(header[8..12].try_into().expect("header height"));
     let payload_len =
         u32::from_le_bytes(header[12..16].try_into().expect("header payload")) as usize;
     let sequence = u32::from_le_bytes(header[16..20].try_into().expect("header sequence"));
-    let expected = expected_pixel_bytes(width, height).ok_or(ProtocolError::Invalid)?;
+    let expected = match format {
+        PixelFormat::Rgba => expected_pixel_bytes(width, height),
+        PixelFormat::Rgb => expected_rgb_pixel_bytes(width, height),
+    }
+    .ok_or(ProtocolError::Invalid)?;
     if payload_len != expected {
         return Err(ProtocolError::Invalid);
     }
@@ -140,6 +205,7 @@ pub(crate) fn read_request<R: Read>(
         height,
         sequence,
         pixels,
+        format,
     })
 }
 
@@ -409,6 +475,7 @@ struct HelperConfig {
     args: Vec<OsString>,
     first_answer_timeout: Duration,
     page_timeout: Duration,
+    idle_timeout: Duration,
 }
 
 struct HelperChild {
@@ -422,6 +489,7 @@ struct HelperState {
     warm: bool,
     next_sequence: u32,
     first_answer_timeout: Duration,
+    last_used: Instant,
 }
 
 pub(crate) struct HelperService {
@@ -443,28 +511,50 @@ static SHARED_HELPER: OnceLock<Arc<HelperService>> = OnceLock::new();
 
 pub(crate) fn shared_service() -> Arc<HelperService> {
     Arc::clone(SHARED_HELPER.get_or_init(|| {
-        Arc::new(HelperService::new(HelperConfig {
+        HelperService::new(HelperConfig {
             program: std::env::current_exe().ok(),
             args: vec![OsString::from(HELPER_ARG)],
             first_answer_timeout: FIRST_ANSWER_TIMEOUT,
             page_timeout: PAGE_TIMEOUT,
-        }))
+            idle_timeout: IDLE_TIMEOUT,
+        })
     }))
 }
 
 impl HelperService {
-    fn new(config: HelperConfig) -> Self {
+    fn new(config: HelperConfig) -> Arc<Self> {
         let first_answer_timeout = config.first_answer_timeout;
-        Self {
+        let idle_timeout = config.idle_timeout;
+        let service = Arc::new(Self {
             config,
             state: Mutex::new(HelperState {
                 child: None,
                 warm: false,
                 next_sequence: 0,
                 first_answer_timeout,
+                last_used: Instant::now(),
             }),
             current_pid: AtomicU32::new(0),
+        });
+        if !idle_timeout.is_zero() {
+            let weak = Arc::downgrade(&service);
+            let _ = thread::Builder::new()
+                .name("ligpit-ocr-idle".to_string())
+                .spawn(move || loop {
+                    let pause = idle_timeout
+                        .min(Duration::from_secs(1))
+                        .max(Duration::from_millis(10));
+                    thread::sleep(pause);
+                    let Some(service) = weak.upgrade() else {
+                        break;
+                    };
+                    let mut state = service.lock_state();
+                    if state.child.is_some() && state.last_used.elapsed() >= idle_timeout {
+                        service.end_helper(&mut state);
+                    }
+                });
         }
+        service
     }
 
     #[cfg(debug_assertions)]
@@ -473,7 +563,24 @@ impl HelperService {
         fake_mode: Option<&str>,
         first_answer_timeout: Duration,
         page_timeout: Duration,
-    ) -> Self {
+    ) -> Arc<Self> {
+        Self::for_tests_with_idle(
+            program,
+            fake_mode,
+            first_answer_timeout,
+            page_timeout,
+            IDLE_TIMEOUT,
+        )
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn for_tests_with_idle(
+        program: PathBuf,
+        fake_mode: Option<&str>,
+        first_answer_timeout: Duration,
+        page_timeout: Duration,
+        idle_timeout: Duration,
+    ) -> Arc<Self> {
         let mut args = vec![OsString::from(HELPER_ARG)];
         if let Some(mode) = fake_mode {
             args.push(OsString::from(format!("{FAKE_ARG_PREFIX}{mode}")));
@@ -483,6 +590,7 @@ impl HelperService {
             args,
             first_answer_timeout,
             page_timeout,
+            idle_timeout,
         })
     }
 
@@ -561,6 +669,7 @@ impl HelperService {
             stdout,
         });
         state.warm = false;
+        state.last_used = Instant::now();
         Ok(())
     }
 
@@ -580,7 +689,7 @@ impl HelperService {
         let (sender, receiver) = mpsc::channel();
         thread::scope(|scope| {
             let worker = scope.spawn(move || {
-                let outcome = write_request(stdin, width, height, sequence, pixels)
+                let outcome = write_rgb_request(stdin, width, height, sequence, pixels)
                     .map_err(|_| ExchangeError::Died)
                     .and_then(|()| read_reply(stdout).map_err(ExchangeError::from));
                 let _ = sender.send(outcome);
@@ -625,7 +734,7 @@ impl HelperService {
             Some(child) => Self::exchange(child, width, height, sequence, pixels, timeout),
             None => Err(ExchangeError::Died),
         };
-        match outcome {
+        let result = match outcome {
             Ok(HelperReply::Observations(observations)) => {
                 state.warm = true;
                 state.first_answer_timeout = self.config.first_answer_timeout;
@@ -650,7 +759,9 @@ impl HelperService {
                 }
                 Err(temporary_failure(error.code()))
             }
-        }
+        };
+        state.last_used = Instant::now();
+        result
     }
 }
 
@@ -883,7 +994,18 @@ fn run_helper_server(fake: Option<FakeMode>) -> ! {
             }
             continue;
         }
-        let reply = match recognize_pixels(request.width, request.height, &request.pixels) {
+        let ReadRequest {
+            width,
+            height,
+            pixels,
+            format,
+            ..
+        } = request;
+        let recognized = match format {
+            PixelFormat::Rgb => recognize_rgb_pixels(width, height, pixels),
+            PixelFormat::Rgba => recognize_pixels(width, height, &pixels),
+        };
+        let reply = match recognized {
             Ok(observations) => HelperReply::Observations(observations),
             Err(failure) => HelperReply::Failure(failure),
         };
@@ -948,6 +1070,49 @@ mod tests {
         );
 
         assert!(write_request(&mut Vec::new(), 2, 2, 1, &[0u8; 4]).is_err());
+    }
+
+    #[test]
+    fn rgb_request_round_trip_and_bad_lengths_are_rejected() {
+        let pixels = vec![200u8; 2 * 2 * 3];
+        let mut bytes = Vec::new();
+        write_rgb_request(&mut bytes, 2, 2, 9, &pixels).expect("write rgb request");
+        let request = read_request(&mut io::Cursor::new(&bytes)).expect("read rgb request");
+        assert_eq!(request.width, 2);
+        assert_eq!(request.height, 2);
+        assert_eq!(request.sequence, 9);
+        assert_eq!(request.pixels, pixels);
+        assert_eq!(request.format, PixelFormat::Rgb);
+
+        let mut wrong = bytes.clone();
+        wrong[12..16].copy_from_slice(&5u32.to_le_bytes());
+        assert_eq!(
+            read_request(&mut io::Cursor::new(&wrong)).unwrap_err(),
+            ProtocolError::Invalid
+        );
+
+        let mut tiny_claims_huge = [0u8; REQUEST_HEADER_LEN];
+        tiny_claims_huge[..4].copy_from_slice(&RGB_REQUEST_MAGIC);
+        tiny_claims_huge[4..8].copy_from_slice(&100_000u32.to_le_bytes());
+        tiny_claims_huge[8..12].copy_from_slice(&100_000u32.to_le_bytes());
+        tiny_claims_huge[12..16].copy_from_slice(&4u32.to_le_bytes());
+        assert_eq!(
+            read_request(&mut io::Cursor::new(&tiny_claims_huge)).unwrap_err(),
+            ProtocolError::Invalid
+        );
+
+        let mut too_wide = [0u8; REQUEST_HEADER_LEN];
+        too_wide[..4].copy_from_slice(&RGB_REQUEST_MAGIC);
+        too_wide[4..8].copy_from_slice(&(crate::decode::MAX_DECODE_LONG_EDGE_PX + 1).to_le_bytes());
+        too_wide[8..12].copy_from_slice(&1u32.to_le_bytes());
+        too_wide[12..16].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(
+            read_request(&mut io::Cursor::new(&too_wide)).unwrap_err(),
+            ProtocolError::Invalid
+        );
+
+        assert!(write_rgb_request(&mut Vec::new(), 2, 2, 1, &[0u8; 3]).is_err());
+        assert!(write_rgb_request(&mut Vec::new(), 0, 2, 1, &[]).is_err());
     }
 
     #[test]
