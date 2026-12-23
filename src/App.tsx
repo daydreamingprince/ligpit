@@ -10,6 +10,7 @@ import { Pile } from './features/desk/Pile';
 import { Sentence } from './features/desk/Sentence';
 import { useSize } from './features/desk/useSize';
 import { WaitingGrid } from './features/desk/WaitingGrid';
+import { FolderNotices } from './features/recovery/FolderNotices';
 import { DropOverlay } from './features/intake/DropOverlay';
 import { KnownPapers, papersNow, placeOf } from './features/intake/KnownPapers';
 import { useHasRead } from './features/intake/useHasRead';
@@ -445,7 +446,9 @@ export default function App() {
       </main>
       {desk && (
         <>
-          <div className="ledge" />
+          <div className="ledge">
+            <FolderNotices vault={state.vaultPath} />
+          </div>
           <Drawers drawers={store.drawers()} chosen={chosen?.ready ? chosen.shelf : null} opened={opened} rise={rise} onOpen={openDrawer} got={state.mark} />
         </>
       )}

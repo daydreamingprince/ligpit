@@ -32,8 +32,11 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Papers that need a look have a tab in the waiting pile and in See all.
 - If a paper is changed outside Ligpit while it waits, Ligpit reads it again and you can file it straight away.
 - Two copies of the same receipt share the details you typed, and the second one shows them before you file it.
+- Renaming a paper leaves it in the folder it is in, also one you made yourself.
+- If something goes wrong just after a file moves, Ligpit says that it moved, and repairs its records the next time it starts.
 - The details you typed stay with their paper, also when filing fails, when you undo it, when another file is saved in its place, when reading finishes while you type, or when a drive comes back.
 - If a sync service leaves two versions of a paper's details, Ligpit keeps both.
+- If you use a newer Ligpit on another computer with the same folder, this version keeps the details the newer one saved.
 - If the name is already taken in the drawer, the paper gets the next number, and you see that name before you file it.
 - If the computer stops in the middle of filing, your paper is still there when you open Ligpit again.
 - A half-copied file left behind by a crash comes back to your desk if it is the only copy. Other leftovers are cleared a day later.
@@ -62,6 +65,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 - The first screen shows the drawers Ligpit will make in your folder.
 - Choose where your papers live. Ligpit tells you first if the folder already has files, syncs to a cloud service or can't be written to.
+- When saved names or dates in your folder need a look, for example after two computers synced, a small tag above the drawers says what happened and what to do.
 - If the folder goes missing, for example when a drive is unplugged, Ligpit says so and carries on when it's back.
 - Empty year folders that Ligpit made are removed after an Undo or a move. Folders you made are never touched.
 
@@ -79,7 +83,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - A logo: a receipt folded into an L, on a honey wood drawer.
 - An About screen with the version, the license and a few words from the maker. Its source code and support links open in your browser.
 - A What’s new screen, opened from About, that lists the changes in your version and older ones.
-- The Mac and Windows installers have Ligpit’s own look.
+- The Mac and Windows installers have Ligpit’s own look. On a Windows computer without Microsoft’s WebView2, the installer downloads it from Microsoft. Ligpit itself never goes online.
 - The website has a Get Ligpit page. It shows how to open Ligpit the first time and file your first paper.
 - The website fits a phone held sideways, is easier to tap, and shows still pictures if you ask your browser to save data.
 - The website has a Help page with answers about your papers, your folder and moving to another computer.

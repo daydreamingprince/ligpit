@@ -18,6 +18,9 @@ pub struct Settings {
     pub mute: bool,
     #[serde(default)]
     pub text_size: TextSize,
+    /// Fields written by a newer Ligpit that this version does not know.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The size of the words on screen, in percent. Always one of the steps the window offers:

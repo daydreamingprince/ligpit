@@ -1400,7 +1400,7 @@ fn crash_after_move_before_metadata_or_index_restart_fixes_index_and_undo_works(
         .state
         .move_file(id, "Bills", Some("2025-02-03"))
         .expect_err("post metadata write stops");
-    assert_eq!(error.code, "metadataFailed");
+    assert_eq!(error.code, "moveFailed");
     assert_eq!(
         find_file_with_hash(&fx.root, &sha),
         vec![vault_path(&fx.root, "Bills/2025/receipt.png")]
@@ -1438,7 +1438,7 @@ fn crash_after_move_before_metadata_or_index_restart_fixes_index_and_undo_works(
         .state
         .rename_file(id, "renamed.png")
         .expect_err("index update stops");
-    assert_eq!(error.code, "indexFailed");
+    assert_eq!(error.code, "moveFailed");
     assert_eq!(
         find_file_with_hash(&fx.root, &sha),
         vec![vault_path(&fx.root, "Receipts/2026/renamed.png")]
@@ -1468,7 +1468,7 @@ fn crash_after_move_before_metadata_or_index_restart_fixes_index_and_undo_works(
         .state
         .rename_file(id, "renamed.png")
         .expect_err("index update stops again");
-    assert_eq!(error.code, "indexFailed");
+    assert_eq!(error.code, "moveFailed");
     let Fixture {
         temp: _temp,
         app_data,
@@ -2080,7 +2080,7 @@ fn stopped_dated_move_leaves_one_whole_paper_and_restart_fixes_the_index() {
         .state
         .move_file(id, "Bills", Some("2025-02-03"))
         .expect_err("post metadata write stops");
-    assert_eq!(error.code, "metadataFailed");
+    assert_eq!(error.code, "moveFailed");
     assert_eq!(
         find_file_with_hash(&fx.root, &sha),
         vec![vault_path(&fx.root, &format!("Bills/2025/{new_name}"))]
@@ -2595,5 +2595,96 @@ fn a_queued_paper_undone_before_its_turn_is_still_read() {
     assert_eq!(
         fx.state.get_preview_text(id).expect("preview").text,
         TOKEN_A
+    );
+}
+
+#[test]
+fn renaming_to_only_the_extension_keeps_the_extension() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine, "ligpit-rename-dot-ext");
+    let (id, _, _) = import_ready(&fx, "photo.png", 83);
+    file_paper(&fx.state, id, "Receipts", "2026-03-14", "receipt.png");
+    let renamed = fx.state.rename_file(id, ".png").expect("rename");
+    assert_eq!(renamed.file.filename, "untitled.png");
+}
+
+#[test]
+fn rename_keeps_the_paper_in_its_own_folder() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine, "ligpit-rename-subfolder");
+    let folder = vault_path(&fx.root, "Receipts/2025/Car");
+    fs::create_dir_all(&folder).expect("subfolder");
+    write_file(&folder.join("garage.png"), &synthetic_png(81));
+    fx.state.rebuild_index().expect("rebuild");
+    let id = fx.state.list_shelf("Receipts").expect("shelf")[0].id;
+
+    let renamed = fx.state.rename_file(id, "tyres.png").expect("rename");
+    assert_eq!(renamed.file.path, "Receipts/2025/Car/tyres.png");
+    assert!(folder.join("tyres.png").is_file());
+
+    let undone = fx.state.undo_filing(id).expect("undo");
+    assert_eq!(undone.file.path, "Receipts/2025/Car/garage.png");
+}
+
+#[test]
+fn a_new_date_also_reaches_the_identical_copy() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine, "ligpit-twin-date");
+    let (id, _, _) = import_ready(&fx, "photo.png", 82);
+    file_paper(&fx.state, id, "Receipts", "2026-03-14", "receipt.png");
+    fs::copy(
+        vault_path(&fx.root, "Receipts/2026/receipt.png"),
+        vault_path(&fx.root, "Receipts/2026/copy.png"),
+    )
+    .expect("copy");
+    fx.state.rebuild_index().expect("rebuild");
+    let find = |name: &str| {
+        fx.state
+            .list_shelf("Receipts")
+            .expect("shelf")
+            .into_iter()
+            .find(|file| file.filename == name)
+            .expect("listed")
+    };
+    fx.state
+        .move_file(find("receipt.png").id, "Receipts", Some("2025-02-03"))
+        .expect("new date");
+    assert_eq!(find("copy.png").date.as_deref(), Some("2025-02-03"));
+}
+
+#[test]
+fn a_move_that_cannot_save_details_says_it_moved_and_lists_the_new_place() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine, "ligpit-move-details-listed");
+    let (id, _, _) = import_ready(&fx, "photo.png", 84);
+    file_paper(&fx.state, id, "Receipts", "2026-03-14", "receipt.png");
+    ligpit_lib::commands::testing::fail_next_post_move_metadata_write();
+    let error = fx
+        .state
+        .move_file(id, "Bills", Some("2025-02-03"))
+        .expect_err("details not saved");
+    assert_eq!(error.code, "moveFailed");
+    assert_eq!(
+        error.message,
+        "This file moved, but Ligpit couldn't save all its details. It will repair this when it next starts."
+    );
+    let row = fx.state.get_file(id).expect("row");
+    assert_eq!(row.path, "Bills/2025/receipt.png");
+    assert_eq!(row.shelf.as_deref(), Some("Bills"));
+    assert_eq!(row.date.as_deref(), Some("2025-02-03"));
+    let bills = fx.state.list_shelf("Bills").expect("bills");
+    assert_eq!(bills.len(), 1);
+    assert_eq!(bills[0].path, "Bills/2025/receipt.png");
+    assert!(fx
+        .state
+        .list_shelf("Receipts")
+        .expect("receipts")
+        .is_empty());
+
+    let undone = fx.state.undo_filing(id).expect("undo");
+    assert_eq!(undone.file.path, "Receipts/2026/receipt.png");
+    assert_eq!(
+        fx.state.get_file(id).expect("row after undo").path,
+        "Receipts/2026/receipt.png"
     );
 }

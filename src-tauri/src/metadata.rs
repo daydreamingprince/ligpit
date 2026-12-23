@@ -60,6 +60,9 @@ pub struct Metadata {
     pub filed_at_us: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotated_deg: Option<i32>,
+    /// Fields written by a newer Ligpit that this version does not know.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 const MAX_FUTURE_SKEW_US: i64 = 24 * 60 * 60 * 1_000_000;
@@ -119,6 +122,7 @@ impl Metadata {
             snoozed_until: None,
             filed_at_us: None,
             rotated_deg: None,
+            extra: Default::default(),
         }
     }
 
@@ -393,6 +397,18 @@ fn validate_optional_text(field: &'static str, value: Option<&str>) -> Result<()
     Ok(())
 }
 
+/// Any state a newer Ligpit saved fits this shape; this version keeps it as
+/// written and only sets the four in [`REMINDER_STATES`] itself.
+fn is_valid_state(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 32
+        && bytes[0].is_ascii_lowercase()
+        && bytes[1..]
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || *byte == b'_')
+}
+
 fn validate_metadata_fields(metadata: &Metadata) -> Result<(), MetadataError> {
     if metadata.version != METADATA_VERSION {
         return Err(MetadataError::UnsupportedVersion {
@@ -432,7 +448,7 @@ fn validate_metadata_fields(metadata: &Metadata) -> Result<(), MetadataError> {
             });
         }
     }
-    if !REMINDER_STATES.contains(&metadata.state.as_str()) {
+    if !is_valid_state(&metadata.state) {
         return Err(MetadataError::InvalidState {
             state: metadata.state.clone(),
         });
@@ -760,6 +776,12 @@ pub fn write_metadata(vault: &Path, metadata: &Metadata) -> Result<(), MetadataE
             reason: error.to_string(),
         })?;
     bytes.push(b'\n');
+    if bytes.len() as u64 > MAX_METADATA_BYTES {
+        return Err(MetadataError::TooLarge {
+            path,
+            limit: MAX_METADATA_BYTES,
+        });
+    }
     atomic_replace_file_locked(&path, &bytes)
 }
 
@@ -847,8 +869,21 @@ pub fn read_metadata(vault: &Path, sha256: &str) -> Result<Option<Metadata>, Met
         None => return Ok(None),
         Some(bytes) => bytes,
     };
-    let metadata: Metadata =
+    let value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|error| MetadataError::Corrupt {
+            path: path.clone(),
+            reason: error.to_string(),
+        })?;
+    if let Some(version) = value.get("version").and_then(serde_json::Value::as_u64) {
+        if version != u64::from(METADATA_VERSION) {
+            return Err(MetadataError::UnsupportedVersion {
+                path: path.clone(),
+                version: u32::try_from(version).unwrap_or(u32::MAX),
+            });
+        }
+    }
+    let metadata: Metadata =
+        serde_json::from_value(value).map_err(|error| MetadataError::Corrupt {
             path: path.clone(),
             reason: error.to_string(),
         })?;
@@ -908,8 +943,13 @@ pub fn migrate_metadata(
     let mut migrated = old;
     migrated.sha256 = new_sha256.to_string();
     migrated.last_known_rel_path = new_rel_path.to_string();
-    if let Some(rotation) = existing.and_then(|record| record.rotated_deg) {
-        migrated.rotated_deg = Some(rotation);
+    if let Some(existing) = existing {
+        if let Some(rotation) = existing.rotated_deg {
+            migrated.rotated_deg = Some(rotation);
+        }
+        for (key, value) in existing.extra {
+            migrated.extra.entry(key).or_insert(value);
+        }
     }
     write_metadata(vault, &migrated)?;
     // Keep the earlier record so putting the earlier paper back restores its details.

@@ -9,8 +9,8 @@ describe('command refusals', () => {
   });
 
   it('says nothing changed when the details could not be saved first', () => {
-    expect(refusal('metadataFailed', 'renamed')).toBe('This file couldn’t be renamed, so it’s unchanged.');
-    expect(refusal('metadataFailed', 'moved')).toBe('This file couldn’t be moved, so it’s unchanged.');
+    expect(refusal('metadataFailed', 'renamed')).toBe('This file couldn’t be renamed, so it’s unchanged. Ligpit couldn’t save its details.');
+    expect(refusal('metadataFailed', 'moved')).toBe('This file couldn’t be moved, so it’s unchanged. Ligpit couldn’t save its details.');
   });
 
   it('knows a file that moved back before something failed', () => {
@@ -23,5 +23,15 @@ describe('command refusals', () => {
     expect(movedButNotChecked('moveFailed', message)).toBe(true);
     expect(refusal('moveFailed', 'moved', message)).toBe(message);
     expect(refusal('moveFailed', 'moved')).toContain('unchanged');
+  });
+
+  it('says a failed detail save changes nothing unless the paper was turned', () => {
+    expect(refusal('metadataFailed', 'moved')).toBe(
+      'This file couldn’t be moved, so it’s unchanged. Ligpit couldn’t save its details.',
+    );
+    expect(refusal('metadataFailed', 'renamed')).toBe(
+      'This file couldn’t be renamed, so it’s unchanged. Ligpit couldn’t save its details.',
+    );
+    expect(refusal('metadataFailed', 'turned')).toBe('This turn couldn’t be saved. Your file is unchanged.');
   });
 });

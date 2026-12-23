@@ -67,7 +67,7 @@ describe('the keys card matches the code', () => {
       // Listed on the card.
       'App.tsx', 'KeysButton.tsx', 'Preview.tsx', 'textSize.ts', 'TextSizeButton.tsx', 'Search.tsx', 'Sentence.tsx', 'ShelfView.tsx', 'WaitingGrid.tsx', 'useLayer.ts',
       // Their own screens, with Esc and Tab only, where the card does not open.
-      'AboutScreen.tsx', 'WhatsNew.tsx',
+      'AboutScreen.tsx', 'WhatsNew.tsx', 'FolderNotices.tsx',
       // Only stops a held key from acting twice.
       'FiledSentence.tsx',
       // Only wakes the sound device.

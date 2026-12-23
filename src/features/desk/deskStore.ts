@@ -884,13 +884,6 @@ export class DeskStore {
         if (generation !== this.generation) return 'desk';
         const code = errorCode(error);
         const message = (error as { message?: string }).message;
-        if (code === 'indexFailed') {
-          // The file has moved; only the index is behind.
-          this.refreshWaiting();
-          this.say(NOTES.indexError, shelf, 12000);
-          void this.settle(shelf, 1);
-          return 'drawer';
-        }
         if (movedButNotChecked(code, message)) {
           // The file has moved; only a later check is behind. Do not put it back in Inbox.
           this.refreshWaiting();
@@ -992,13 +985,13 @@ export class DeskStore {
         if (generation !== this.generation) return 'drawer';
         const code = errorCode(error);
         const message = (error as { message?: string }).message;
-        if (code === 'indexFailed' || movedButNotChecked(code, message)) {
-          // The file is back; only the index or a later step is behind.
+        if (movedButNotChecked(code, message)) {
+          // The file is back; only a later step is behind. Other failures come before anything moves.
           this.returning.delete(id);
-          this.say(code === 'indexFailed' ? NOTES.indexError : message!, shelf, 12000);
+          this.say(message!, shelf, 12000);
           this.touch(id);
           void this.settle(shelf, -1);
-          if (code !== 'indexFailed') void this.reload();
+          void this.reload();
           return 'desk';
         }
         this.leaveInDrawer(id);
@@ -1099,10 +1092,10 @@ export class DeskStore {
     } catch (error) {
       const code = errorCode(error);
       const message = (error as { message?: string }).message;
-      if (code === 'indexFailed' || movedButNotChecked(code, message)) {
+      if (movedButNotChecked(code, message)) {
         this.touch(id);
-        this.say(code === 'indexFailed' ? NOTES.indexError : message!, undefined, 12000);
-        if (code !== 'indexFailed') void this.reload();
+        this.say(message!, undefined, 12000);
+        void this.reload();
       } else if (code === 'undoUnavailable') this.say(NOTES.undoRefused, undefined, 20_000);
       else {
         // It may work later, unless something newer has taken its place.

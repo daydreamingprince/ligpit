@@ -25,9 +25,9 @@ another site.
   tried by hand.** Automated checks build and test it on Windows, but nobody
   has yet clicked through the installer and warnings on a real Windows PC.
 - **Windows WebView2:** Ligpit uses Microsoft Edge WebView2, which comes with
-  Windows 11 and is often already present on updated Windows 10. The installer
-  does not download or install WebView2. If Ligpit will not open and WebView2
-  is missing, install the Microsoft Edge WebView2 Runtime from Microsoft first.
+  Windows 11 and is often already present on updated Windows 10. If it is
+  missing, the installer downloads it from Microsoft, so that one time it needs
+  the internet. Ligpit itself never goes online.
 - **Reading on Windows:** Ligpit reads photos and scans with Windows' own text
   recognition, which needs a language that supports it to be installed. iPhone
   HEIC photos also need **HEIF Image Extensions** from the Microsoft Store, and
