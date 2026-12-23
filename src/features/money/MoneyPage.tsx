@@ -4,6 +4,7 @@ import type { MoneyPaper } from '../../lib/ipc';
 import { Behind } from './Behind';
 import { useMoney } from './moneyStore';
 import { Questions, questions } from './Questions';
+import { Thread } from './Thread';
 import { Receipt, type Answered } from './Receipt';
 import { addMonths, blocks, counted, monthName, shopOf, type Line } from './totals';
 import { Year } from './Year';
@@ -159,7 +160,11 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
                 <Receipt data={data} month={month} way={way} hidden={hidden} chosen={chosen} answered={answered.filter((a) => data.papers.some((p) => p.id === a.id && p.date?.startsWith(month) && p.moneyDirection === way))}
                   waiting={waiting}
                   onLine={(l) => (chosen === l.key ? close() : setChosen(l.key))}
-                  onQuestions={() => page.current?.querySelector<HTMLElement>('.ask button.secondary, .ask button.ask-code')?.focus()}
+                  onQuestions={() => {
+                    // In a narrow window an open paper covers the questions, so it is put away first.
+                    setChosen(null);
+                    setTimeout(() => page.current?.querySelector<HTMLElement>('.ask button.secondary, .ask button.ask-code')?.focus());
+                  }}
                   onUndoCurrency={(id) => {
                     void setCurrency(id, null);
                     setAnswered((list) => list.filter((a) => a.id !== id));
@@ -174,6 +179,7 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
               <div className="money-paper">
                 {line && <Behind line={line} hidden={hidden} onLook={onLook} onClose={close} />}
               </div>
+              {line && <Thread of={line.key} />}
             </div>
           )}
           <p className="money-keys">

@@ -55,7 +55,7 @@ export function Receipt(props: Props) {
 
   return (
     <div className="rc-lift">
-      <article className="rc" aria-label={`${way === 'in' ? 'Money in' : 'Spending'}, ${monthName(month)}`}>
+      <article className="rc" role="article" aria-label={`${way === 'in' ? 'Money in' : 'Spending'}, ${monthName(month)}`}>
         <header className="rc-head">
           <svg viewBox="13 8 81 91" width="30" height="34" aria-hidden="true"><path fill="currentColor" fillRule="evenodd" d={MARK} /></svg>
           <p className="rc-brand">Ligpit</p>
@@ -141,7 +141,7 @@ export function Receipt(props: Props) {
         )}
         <hr />
         <footer className="rc-foot">
-          <p className="rc-dim">{here.length === 1 ? 'Made from 1 paper in your folder.' : `Made from ${here.length} papers in your folder.`}</p>
+          {here.length > 0 && <p className="rc-dim">{here.length === 1 ? 'Made from 1 paper in your folder.' : `Made from ${here.length} papers in your folder.`}</p>}
           <p className="rc-row"><span>Ligpit</span><span>0.00</span></p>
           <button type="button" className="rc-link" onClick={onAbout}>About Ligpit and support</button>
         </footer>

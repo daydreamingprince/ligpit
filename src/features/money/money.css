@@ -46,9 +46,16 @@
   .money-asks { grid-column: 2; grid-row: 1; }
   .money-paper { grid-column: 2; grid-row: 2; position: static; }
   /* With a paper out, it takes the top of the side, where it can be seen. */
-  .money-desk.looking .money-asks { grid-row: 2; }
-  .money-desk.looking .money-paper { grid-row: 1; margin-bottom: 20px; }
+  .money-desk.looking .money-asks { display: none; }
+  .money-desk.looking .money-paper { grid-row: 1 / span 2; position: sticky; top: 12px; }
+  .money-desk:not(.looking, .asking) { grid-template-columns: minmax(340px, 400px); }
 }
+.money-desk { position: relative; }
+/* A thread from the chosen line to its paper, where the two sit side by side. */
+.money-thread { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; fill: var(--color-accent); }
+.money-thread path { fill: none; stroke: var(--color-accent); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.top [data-money][aria-pressed='true'] { background: var(--color-paper); color: var(--color-ink); box-shadow: inset 0 0 0 1px var(--color-control-border); }
+.behind-picture.hidden { filter: blur(7px); }
 .side-title { font-size: 12px; font-weight: var(--weight-semibold); color: var(--color-ink-secondary); margin-bottom: 10px; }
 
 /* ----- the receipt ----- */
@@ -116,10 +123,10 @@
 .year-strips { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 6px; list-style: none; margin: 0; padding: 0; align-items: start; }
 .year-strips button { display: flex; flex-direction: column; align-items: center; width: 100%; padding: 0 0 6px; border-radius: 6px; font: 11px var(--font-mono); }
 .year-strips button:hover { background: var(--color-paper); }
-.year-rail { display: block; align-self: stretch; height: 316px; border-top: 8px solid var(--color-kraft); border-radius: 3px; padding: 0 5px; }
-.year-strip { display: block; background: var(--color-sheet) repeating-linear-gradient(transparent 0 8px, rgb(35 31 26 / 0.2) 8px 9px); box-shadow: var(--shadow-low);
+.year-rail { display: block; align-self: stretch; height: 318px; border-top: 10px solid var(--color-wood); border-radius: 3px; padding: 0 5px; filter: drop-shadow(0 2px 3px rgb(60 45 20 / 0.22)); }
+.year-strip { display: block; background: var(--color-sheet) repeating-linear-gradient(transparent 0 8px, rgb(35 31 26 / 0.2) 8px 9px); 
   clip-path: polygon(0 0, 100% 0, 100% calc(100% - 5px), 83% 100%, 66% calc(100% - 5px), 50% 100%, 33% calc(100% - 5px), 16% 100%, 0 calc(100% - 5px)); }
-.year-strip.none { opacity: 0.45; }
+.year-strip.none { visibility: hidden; }
 .year-strips b { font-size: 12px; font-weight: var(--weight-medium); }
 .year-amount { max-width: 100%; overflow-wrap: anywhere; text-align: center; color: var(--color-ink-secondary); }
 .year table { width: 100%; max-width: 520px; margin: 0 auto; border-collapse: collapse; background: var(--color-paper); box-shadow: var(--shadow-low); }

@@ -20,7 +20,7 @@ function Sheet({ paper, hidden, large, onLook }: { paper: MoneyPaper; hidden: bo
     <li>
       <button type="button" className={`behind-paper${large ? ' large' : ''}`} onClick={() => onLook(paper.id)}
         aria-label={`Look closer at ${shopOf(paper)}, ${dayOf(paper)}, ${hidden ? 'amount hidden' : amount}`}>
-        <span className="behind-picture">
+        <span className={`behind-picture${hidden ? ' hidden' : ''}`}>
           {file && <PageCanvas file={file} maxPx={large ? 720 : 240} width={large ? 250 : 46} height={large ? 300 : 60} />}
         </span>
         <span className="behind-words">
