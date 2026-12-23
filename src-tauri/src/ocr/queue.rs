@@ -247,6 +247,29 @@ fn cached_reading_any(vault: &Path, sha256: &str) -> Option<Reading> {
     cached_reading(Some(record), stored_rotation)
 }
 
+fn saved_text_reading(vault: &Path, sha256: &str) -> Option<Reading> {
+    let (record, rotation) = metadata::read_ocr_record_with_rotation(vault, sha256)
+        .ok()
+        .flatten()?;
+    let (state, state_name) = match record.state.as_str() {
+        "done" => (OcrFileState::Done, "done"),
+        "partial" => (OcrFileState::Partial, "partial"),
+        _ => return None,
+    };
+    if ocr::alnum_count(&record.text) == 0 {
+        return None;
+    }
+    Some(Reading {
+        state,
+        state_name,
+        engine: record.engine,
+        text: record.text,
+        detail: None,
+        rotation,
+        fresh: false,
+    })
+}
+
 struct State {
     queue: VecDeque<Job>,
     cancelled: bool,
@@ -564,13 +587,15 @@ fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) -> 
     }
     // Never overwrite an existing good reading with a failure from another
     // copy of the same content.
-    let reading = if reading.state_name == "failed" {
-        match cached_reading_any(&inner.vault, sha256) {
-            Some(cached) => cached,
-            None => reading.clone(),
-        }
-    } else {
-        reading.clone()
+    let reading = match reading.state_name {
+        "failed" => saved_text_reading(&inner.vault, sha256)
+            .or_else(|| cached_reading_any(&inner.vault, sha256))
+            .unwrap_or_else(|| reading.clone()),
+        "partial" => match saved_text_reading(&inner.vault, sha256) {
+            Some(saved) if ocr::alnum_count(&saved.text) > ocr::alnum_count(&reading.text) => saved,
+            _ => reading.clone(),
+        },
+        _ => reading.clone(),
     };
     let reading = fit_reading_for_save(&reading);
     if inner.is_cancelled() {
@@ -734,15 +759,6 @@ fn handle_job_panic(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<Strin
     }
 }
 
-fn rotate_image(image: image::DynamicImage, degrees: i32) -> image::DynamicImage {
-    match degrees.rem_euclid(360) {
-        90 => image.rotate90(),
-        180 => image.rotate180(),
-        270 => image.rotate270(),
-        _ => image,
-    }
-}
-
 fn engine_with_retry<E: OcrEngine + ?Sized>(
     engine: &E,
     image: &image::DynamicImage,
@@ -760,195 +776,6 @@ fn engine_with_retry<E: OcrEngine + ?Sized>(
     }
 }
 
-fn ocr_pdf_rotated<E: OcrEngine + ?Sized>(
-    bytes: &[u8],
-    engine: &E,
-    degrees: i32,
-    cancelled: &dyn Fn() -> bool,
-) -> ocr::Result<ocr::OcrBytesResult> {
-    let started = Instant::now();
-    let mut reader = crate::pdf::PdfSession::start_for_reading()?;
-    match reader.open(bytes)? {
-        crate::pdf::PdfOpen::NeedsPassword => {
-            return Ok(ocr::OcrBytesResult {
-                outcome: ocr::OcrOutcome::NeedsPassword,
-                partial: false,
-            })
-        }
-        crate::pdf::PdfOpen::Invalid => return Err(crate::pdf::PdfError::Invalid.into()),
-        crate::pdf::PdfOpen::Ok(info) if info.pages == 0 => {
-            return Ok(ocr::OcrBytesResult {
-                outcome: ocr::OcrOutcome::NoText,
-                partial: false,
-            })
-        }
-        crate::pdf::PdfOpen::Ok(_) => {}
-    }
-    let pages = match reader.extract_pages() {
-        Ok(pages) => pages,
-        Err(crate::pdf::PdfError::NeedsPassword) => {
-            return Ok(ocr::OcrBytesResult {
-                outcome: ocr::OcrOutcome::NeedsPassword,
-                partial: false,
-            })
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let mut sections: Vec<String> = Vec::new();
-    let mut lines: Vec<ocr::OcrLine> = Vec::new();
-    let mut used_text_layer = false;
-    let mut engine_ids: Vec<String> = Vec::new();
-    let mut failed_pages = 0usize;
-    let mut saw_unavailable = false;
-    let mut last_page_error: Option<OcrError> = None;
-    for (index, page_text) in pages.iter().enumerate() {
-        if cancelled() {
-            return Err(OcrError::Cancelled);
-        }
-        let own_text_alnum = ocr::alnum_count(page_text);
-        let has_text = own_text_alnum >= ocr::MIN_TEXT_ALNUM;
-        let mut needs_ocr = !has_text;
-        if has_text && own_text_alnum < ocr::PDF_OCR_IMAGE_MAX_TEXT_ALNUM {
-            match reader.page_image_coverage(index) {
-                Ok(coverage) => {
-                    if coverage >= ocr::PDF_OCR_IMAGE_MIN_COVERAGE {
-                        needs_ocr = true;
-                    }
-                }
-                Err(crate::pdf::PdfError::TimedOut) => {
-                    return Err(crate::pdf::PdfError::TimedOut.into())
-                }
-                Err(_) => {}
-            }
-        }
-        let own_trimmed = page_text.trim();
-        let own_lines: Vec<ocr::OcrLine> = if has_text {
-            used_text_layer = true;
-            own_trimmed
-                .lines()
-                .map(str::trim_end)
-                .filter(|line| !line.trim().is_empty())
-                .map(|line| ocr::OcrLine {
-                    text: line.to_string(),
-                    bbox: None,
-                    confidence: None,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        if !needs_ocr {
-            if !own_trimmed.is_empty() {
-                sections.push(own_trimmed.to_string());
-                lines.extend(own_lines);
-            }
-            continue;
-        }
-        let image = match reader.render_page(index, ocr::PDF_RENDER_DPI) {
-            Ok(image) => rotate_image(image, degrees),
-            Err(crate::pdf::PdfError::NeedsPassword) => {
-                return Ok(ocr::OcrBytesResult {
-                    outcome: ocr::OcrOutcome::NeedsPassword,
-                    partial: false,
-                })
-            }
-            Err(crate::pdf::PdfError::TimedOut) => {
-                return Err(crate::pdf::PdfError::TimedOut.into())
-            }
-            Err(error) => {
-                failed_pages += 1;
-                last_page_error = Some(error.into());
-                if has_text && !own_trimmed.is_empty() {
-                    sections.push(own_trimmed.to_string());
-                    lines.extend(own_lines);
-                }
-                continue;
-            }
-        };
-        if cancelled() {
-            return Err(OcrError::Cancelled);
-        }
-        match engine_with_retry(engine, &image, cancelled) {
-            Ok(output) => {
-                let engine_id = output.engine.trim();
-                if !engine_id.is_empty() && !engine_ids.iter().any(|id| id == engine_id) {
-                    engine_ids.push(engine_id.to_string());
-                }
-                let ocr_text = output.text.trim().to_string();
-                if !ocr_text.is_empty() {
-                    sections.push(ocr_text);
-                }
-                lines.extend(output.lines);
-            }
-            Err(OcrError::Cancelled) => return Err(OcrError::Cancelled),
-            Err(OcrError::Unavailable) => {
-                failed_pages += 1;
-                saw_unavailable = true;
-                if has_text && !own_trimmed.is_empty() {
-                    sections.push(own_trimmed.to_string());
-                    lines.extend(own_lines);
-                }
-            }
-            Err(error) => {
-                failed_pages += 1;
-                last_page_error = Some(error);
-                if has_text && !own_trimmed.is_empty() {
-                    sections.push(own_trimmed.to_string());
-                    lines.extend(own_lines);
-                }
-            }
-        }
-    }
-    let mut combined_engines: Vec<String> = Vec::new();
-    if used_text_layer {
-        combined_engines.push("pdf_text".to_string());
-    }
-    for id in engine_ids {
-        if !combined_engines.iter().any(|existing| existing == &id) {
-            combined_engines.push(id);
-        }
-    }
-    let engine_id = if combined_engines.is_empty() {
-        "none".to_string()
-    } else {
-        combined_engines.join("+")
-    };
-    let text = sections.join("\n");
-    let has_usable_text = ocr::alnum_count(&text) >= ocr::MIN_TEXT_ALNUM;
-    if failed_pages > 0 {
-        if has_usable_text {
-            return Ok(ocr::OcrBytesResult {
-                outcome: ocr::OcrOutcome::Done(ocr::OcrOutput {
-                    text,
-                    lines,
-                    engine: engine_id,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                }),
-                partial: true,
-            });
-        }
-        if saw_unavailable && last_page_error.is_none() {
-            return Err(OcrError::Unavailable);
-        }
-        return Err(last_page_error.unwrap_or(OcrError::Engine));
-    }
-    if !has_usable_text {
-        return Ok(ocr::OcrBytesResult {
-            outcome: ocr::OcrOutcome::NoText,
-            partial: false,
-        });
-    }
-    Ok(ocr::OcrBytesResult {
-        outcome: ocr::OcrOutcome::Done(ocr::OcrOutput {
-            text,
-            lines,
-            engine: engine_id,
-            duration_ms: started.elapsed().as_millis() as u64,
-        }),
-        partial: false,
-    })
-}
-
 fn ocr_bytes_rotated<E: OcrEngine + ?Sized>(
     bytes: &[u8],
     engine: &E,
@@ -964,13 +791,13 @@ fn ocr_bytes_rotated<E: OcrEngine + ?Sized>(
     }
     let prefix = &bytes[..bytes.len().min(1024)];
     if prefix.windows(5).any(|window| window == b"%PDF-") {
-        return ocr_pdf_rotated(bytes, engine, normalized, cancelled);
+        return ocr::ocr_pdf(bytes, engine, cancelled, Instant::now(), normalized);
     }
     let image = crate::decode::decode_bytes(bytes)?;
     if cancelled() {
         return Err(OcrError::Cancelled);
     }
-    let rotated = rotate_image(image, normalized);
+    let rotated = ocr::rotate_image(image, normalized);
     let output = engine_with_retry(engine, &rotated, cancelled)?;
     if ocr::alnum_count(&output.text) < ocr::MIN_TEXT_ALNUM {
         return Ok(ocr::OcrBytesResult {

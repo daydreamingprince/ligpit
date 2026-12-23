@@ -40,6 +40,8 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - If something goes wrong just after a file moves, Ligpit says that it moved, and repairs its records the next time it starts.
 - The details you typed stay with their paper, also when filing fails, when you undo it, when another file is saved in its place, when reading finishes while you type, or when a drive comes back.
 - If a sync service leaves two versions of a paper's details, Ligpit keeps both.
+- Words already read from a paper are kept if reading it again fails. A turned PDF scan keeps its typed text too.
+- If a paper's saved details can't be read for a moment, its name and dates stay as they were.
 - If you use a newer Ligpit on another computer with the same folder, this version keeps the details the newer one saved.
 - If the name is already taken in the drawer, the paper gets the next number, and you see that name before you file it.
 - If the computer stops in the middle of filing, your paper is still there when you open Ligpit again.

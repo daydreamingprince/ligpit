@@ -495,6 +495,81 @@ fn pdf_reading_whose_helper_died_is_tried_again_by_itself() {
     assert_eq!(pdf::testing::active_sessions(), 0);
 }
 
+struct KillsHelperOnce {
+    calls: AtomicUsize,
+}
+
+impl OcrEngine for KillsHelperOnce {
+    fn ocr_image(&self, _image: &DynamicImage) -> ligpit_lib::ocr::Result<OcrOutput> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call == 0 {
+            assert!(
+                kill_helper(pdf::testing::last_session_pid()),
+                "kill pdf helper"
+            );
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let text = format!("PAGEREAD{call} 4545");
+        Ok(OcrOutput {
+            text: text.clone(),
+            lines: vec![OcrLine {
+                text,
+                bbox: None,
+                confidence: Some(0.9),
+            }],
+            engine: "mock".to_string(),
+            duration_ms: 1,
+        })
+    }
+}
+
+fn two_blank_pages_pdf() -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let pages: Vec<lopdf::ObjectId> = (0..2)
+        .map(|_| {
+            let content = doc.add_object(Stream::new(dictionary! {}, Vec::new()));
+            doc.add_object(dictionary! {
+                "Type" => "Page",
+                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+                "Contents" => content,
+            })
+        })
+        .collect();
+    let pages_id = doc.add_object(dictionary! {
+        "Type" => "Pages",
+        "Kids" => pages.iter().map(|id| Object::Reference(*id)).collect::<Vec<_>>(),
+        "Count" => 2,
+    });
+    for page in &pages {
+        set_parent(&mut doc, *page, pages_id);
+    }
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save_pdf(&mut doc)
+}
+
+#[test]
+fn a_helper_crash_partway_reads_every_page_again() {
+    let _serial = serial();
+    let _guard = TestGuard;
+    let (_temp, vault_root, db) = queue_fixture("ligpit-pdf-crash-midway");
+    let path = vault_root.join("Inbox").join("two.pdf");
+    write_file(&path, &two_blank_pages_pdf());
+    vault::rebuild_index(&vault_root, &db).expect("rebuild");
+    let engine = Arc::new(KillsHelperOnce {
+        calls: AtomicUsize::new(0),
+    });
+    let queue = OcrQueue::with_engine(
+        &vault_root,
+        Arc::clone(&db),
+        Arc::clone(&engine) as Arc<dyn OcrEngine + Send + Sync>,
+    )
+    .expect("queue");
+    assert!(queue.wait_until_idle(Duration::from_secs(30)));
+    assert_eq!(row_for(&db, "Inbox/two.pdf").ocr_state, "done");
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 3);
+}
+
 fn kill_helper(pid: u32) -> bool {
     #[cfg(windows)]
     let status = std::process::Command::new("taskkill")

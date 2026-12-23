@@ -28,7 +28,7 @@ import {
   capturePage, makeLog, makeSteps, readOcrRecord, safeName, sha256, sha256File, sleep, waitFor,
 } from './real-app-support.mjs';
 import {
-  desktopEnv, helperArgv, helperEnv,
+  desktopEnv, helperArgv, helperEnv, notRead,
 } from './windows-helper-call.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -47,6 +47,10 @@ const exeArg = process.argv[2];
 const artifactArg = process.argv[3];
 if (!exeArg) {
   console.error('usage: node scripts/windows-app-check.mjs <installed-exe> <artifact-dir>');
+  process.exit(2);
+}
+if (!process.env.CI && !process.argv.includes('--wipe-this-pc')) {
+  console.error('This check deletes Ligpit settings on this PC and closes Ligpit. Add --wipe-this-pc to run it.');
   process.exit(2);
 }
 const EXE = resolve(exeArg);
@@ -1896,6 +1900,7 @@ async function closingWhileReadingScenario(ctx, known) {
       return { name: item.name, index, state: record?.state ?? 'queued', engine: record?.engine ?? null };
     });
     log(`reading states after restart: ${JSON.stringify(recordSummary)}`);
+    assert.deepEqual(notRead(recordSummary), [], 'every interrupted paper should be read after the restart');
     await snap(page, 'closing-02-restarted');
     await restarted.closeWindow('close restarted reading window');
     await waitForNoOwnedProcesses('closing while reading restart');

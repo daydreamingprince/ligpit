@@ -236,6 +236,24 @@ fn inner_links_are_skipped_and_reported_while_other_files_index() {
 }
 
 #[test]
+fn an_empty_year_folder_behind_a_linked_drawer_is_never_removed() {
+    let temp = temp_dir("ligpit-linked-drawer-year");
+    let root = temp.path().join("Vault");
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(&root).expect("vault folder");
+    fs::create_dir_all(outside.join("2026")).expect("outside year");
+    write_file(&outside.join("2026").join(".DS_Store"), b"x");
+    make_dir_link(&outside, &root.join("Receipts")).expect("linked drawer");
+
+    assert!(!vault::remove_created_year_dir_if_empty(
+        &root,
+        "Receipts/2026"
+    ));
+
+    assert!(outside.join("2026").join(".DS_Store").is_file());
+}
+
+#[test]
 fn a_file_shaped_year_entry_is_skipped_and_reported() {
     let temp = temp_dir("ligpit-vault-year-file");
     let root = temp.path().join("Vault");

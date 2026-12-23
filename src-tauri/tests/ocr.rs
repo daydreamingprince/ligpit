@@ -3302,6 +3302,26 @@ fn read_rotated_paper_twice(
 }
 
 #[test]
+fn a_turned_scan_keeps_its_typed_stamp() {
+    let bytes = image_with_text_pdf([0, 0, 612, 792], &["Invoice 4471 Total 82.50"]);
+    let (fixture, path, rel) = rotated_reading_fixture("ligpit-turn-stamp", "stamp.pdf", &bytes);
+    let engine = mock_engine("mock", "SCANNEDWORDS 9090", EngineOptions::default());
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    queue.enqueue(vec![path]);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    let record = metadata::read_ocr_record(&fixture.vault, &row(&fixture, &rel).sha256)
+        .expect("read")
+        .expect("record");
+    assert!(record.text.contains("SCANNEDWORDS"));
+    assert!(record.text.contains("4471"));
+}
+
+#[test]
 fn turned_paper_end_states_are_not_read_again_on_restart() {
     let locked_bytes = fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3366,6 +3386,85 @@ fn turned_paper_end_states_are_not_read_again_on_restart() {
         },
     );
     read_rotated_paper_twice(&fixture, &path, &rel, &engine, "failed", 1);
+}
+
+#[test]
+fn a_failed_reread_keeps_partial_text() {
+    let fixture = queue_fixture("ligpit-queue-keep-partial");
+    let bytes = synthetic_png(231);
+    let path = write_inbox(&fixture, "long.png", &bytes);
+    let hash = sha256_hex(&bytes);
+    metadata::write_ocr_record_with_rotation(
+        &fixture.vault,
+        &hash,
+        &metadata::OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "partial".to_string(),
+            text: "NINEPAGES 9999".to_string(),
+        },
+        None,
+    )
+    .expect("record");
+    rebuild(&fixture);
+    let engine = mock_engine(
+        "mock",
+        "unused",
+        EngineOptions {
+            vision_failure_code: Some(13),
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    queue.reread_path(&path);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    let record = metadata::read_ocr_record(&fixture.vault, &hash)
+        .expect("read")
+        .expect("record");
+    assert_eq!(record.state, "partial");
+    assert!(record.text.contains("NINEPAGES"));
+    assert_eq!(
+        search::search(&fixture.db, "NINEPAGES")
+            .expect("search")
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_partial_reread_does_not_replace_a_full_reading() {
+    let fixture = queue_fixture("ligpit-queue-keep-done");
+    let bytes = mixed_small_pdf("Typed first page 1234");
+    let path = write_inbox(&fixture, "two.pdf", &bytes);
+    let hash = sha256_hex(&bytes);
+    rebuild(&fixture);
+    let good = mock_engine("mock", "SCANNEDSECOND 5678", EngineOptions::default());
+    let queue = OcrQueue::with_engine(&fixture.vault, Arc::clone(&fixture.db), trait_engine(&good))
+        .expect("queue");
+    queue.enqueue(vec![path.clone()]);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    drop(queue);
+    let bad = mock_engine(
+        "mock",
+        "unused",
+        EngineOptions {
+            vision_failure_code: Some(13),
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(&fixture.vault, Arc::clone(&fixture.db), trait_engine(&bad))
+        .expect("queue");
+    queue.reread_path(&path);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    let record = metadata::read_ocr_record(&fixture.vault, &hash)
+        .expect("read")
+        .expect("record");
+    assert_eq!(record.state, "done");
+    assert!(record.text.contains("SCANNEDSECOND"));
 }
 
 #[test]

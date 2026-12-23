@@ -37,6 +37,8 @@ jobs:
         run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
       - name: Check Rust licenses
         run: cargo deny --manifest-path src-tauri/Cargo.toml check licenses
+      - name: Check Rust sources
+        run: cargo deny --manifest-path src-tauri/Cargo.toml check sources
 
   advisories:
     name: cargo-deny-advisories

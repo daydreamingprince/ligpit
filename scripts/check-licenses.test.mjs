@@ -10,6 +10,7 @@ import {
   PDFIUM_APPROVAL,
   checkPdfiumPin,
   collectIncludedNativeComponents,
+  foreignNpmSources,
   isBundledFontPackage,
   isPackageRequiredForPolicy,
   renderNotices,
@@ -441,6 +442,43 @@ test('a missing or extra PDFium archive license file fails the check', () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('npm packages from anywhere but the registry fail', () => {
+  const lock = {
+    packages: {
+      '': { name: 'app' },
+      'node_modules/ok': { resolved: 'https://registry.npmjs.org/ok/-/ok-1.0.0.tgz' },
+      'node_modules/git': { resolved: 'git+ssh://git@example.invalid/x/y.git#abc' },
+      'node_modules/url': { resolved: 'https://registry.npmjs.org.example.invalid/z.tgz' },
+      'node_modules/link': { link: true, resolved: '../elsewhere' },
+    },
+  };
+  assert.deepEqual(
+    foreignNpmSources(lock).map((found) => found.key),
+    ['node_modules/git', 'node_modules/url', 'node_modules/link'],
+  );
+});
+
+test('the committed lockfile uses only the npm registry', () => {
+  const lock = JSON.parse(readFileSync(join(REPO_ROOT, 'package-lock.json'), 'utf8'));
+  assert.deepEqual(foreignNpmSources(lock), []);
+});
+
+test('Rust dependencies may only come from crates.io', () => {
+  const deny = readFileSync(join(REPO_ROOT, 'deny.toml'), 'utf8');
+  const sources = deny.split(/^\[sources\]\s*$/m)[1] ?? '';
+  assert.match(sources, /^unknown-registry = "deny"$/m);
+  assert.match(sources, /^unknown-git = "deny"$/m);
+  assert.match(
+    sources,
+    /^allow-registry = \["https:\/\/github\.com\/rust-lang\/crates\.io-index"\]$/m,
+  );
+  const licenses = readFileSync(
+    join(REPO_ROOT, '.github', 'workflows', 'licenses.yml'),
+    'utf8',
+  );
+  assert.match(licenses, /cargo deny --manifest-path src-tauri\/Cargo\.toml check sources/);
 });
 
 test('notices name the WebView2 bootstrapper when the installer embeds it', () => {

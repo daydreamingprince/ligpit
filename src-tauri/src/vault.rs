@@ -579,6 +579,11 @@ pub fn remove_created_year_dir_if_empty(vault: &Path, rel_path: &str) -> bool {
         return false;
     }
     let path = paths::filing_dir_for_rel(vault, rel_path);
+    match path.parent().map(fsops::entry_kind_no_follow) {
+        Some(Ok(Some(EntryKind::Dir))) => {}
+        Some(Ok(None)) => return true,
+        _ => return false,
+    }
     match fsops::entry_kind_no_follow(&path) {
         Ok(None) => true,
         Ok(Some(EntryKind::Dir)) => {
@@ -1415,6 +1420,13 @@ fn load_metadata_records(
                 };
                 issues.push(issue.clone());
                 recovery.push(issue);
+                if matches!(error, MetadataError::Io { .. }) {
+                    // Keep what the index already knows; leave the old stamp so it is read again.
+                    if let Some(known) = cache.and_then(|cache| cache.metadata.get(stem)) {
+                        records.insert(stem.to_string(), known.clone());
+                    }
+                    continue;
+                }
                 if let Some((mtime, size)) = fingerprint {
                     let old = cache.and_then(|cache| cache.stamps.get(stem));
                     let mut stamp = stamps

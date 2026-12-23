@@ -390,6 +390,15 @@ export function isPackageRequiredForPolicy(entry, targets = NPM_TARGET_PLATFORMS
   );
 }
 
+export const NPM_REGISTRY = 'https://registry.npmjs.org/';
+
+export function foreignNpmSources(lock) {
+  return Object.entries(lock.packages ?? {})
+    .filter(([key, entry]) => key !== '' && !entry.inBundle)
+    .filter(([, entry]) => !String(entry.resolved ?? '').startsWith(NPM_REGISTRY))
+    .map(([key, entry]) => ({ key, resolved: entry.resolved ?? '(none)' }));
+}
+
 function readNpmLockPackages(root) {
   const lockPath = join(root, 'package-lock.json');
   const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
@@ -1080,6 +1089,15 @@ function main() {
     ...Object.keys(packageJson.devDependencies ?? {}),
   ];
   const lock = JSON.parse(readFileSync(join(ROOT, 'package-lock.json'), 'utf8'));
+  for (const { key, resolved } of foreignNpmSources(lock)) {
+    violations.push({
+      kind: 'npm',
+      name: key,
+      version: '',
+      license: '(source)',
+      reason: `comes from ${resolved}, not the npm registry`,
+    });
+  }
   const lockNames = new Set(
     Object.entries(lock.packages ?? {})
       .filter(([key]) => key !== '')

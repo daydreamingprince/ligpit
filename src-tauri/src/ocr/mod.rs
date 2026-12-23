@@ -333,11 +333,21 @@ fn lines_text(lines: &[OcrLine]) -> String {
         .join("\n")
 }
 
+fn rotate_image(image: DynamicImage, degrees: i32) -> DynamicImage {
+    match degrees.rem_euclid(360) {
+        90 => image.rotate90(),
+        180 => image.rotate180(),
+        270 => image.rotate270(),
+        _ => image,
+    }
+}
+
 fn ocr_pdf<E: OcrEngine + ?Sized>(
     bytes: &[u8],
     engine: &E,
     cancelled: &dyn Fn() -> bool,
     started: Instant,
+    degrees: i32,
 ) -> Result<OcrBytesResult> {
     let mut reader = pdf::PdfSession::start_for_reading()?;
     match reader.open(bytes)? {
@@ -391,7 +401,9 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
                         needs_ocr = true;
                     }
                 }
-                Err(PdfError::TimedOut) => return Err(PdfError::TimedOut.into()),
+                Err(error @ (PdfError::TimedOut | PdfError::HelperLost)) => {
+                    return Err(error.into())
+                }
                 Err(_) => {}
             }
         }
@@ -412,14 +424,14 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
         }
 
         let image = match reader.render_page(index, PDF_RENDER_DPI) {
-            Ok(image) => image,
+            Ok(image) => rotate_image(image, degrees),
             Err(PdfError::NeedsPassword) => {
                 return Ok(OcrBytesResult {
                     outcome: OcrOutcome::NeedsPassword,
                     partial: false,
                 })
             }
-            Err(PdfError::TimedOut) => return Err(PdfError::TimedOut.into()),
+            Err(error @ (PdfError::TimedOut | PdfError::HelperLost)) => return Err(error.into()),
             Err(error) => {
                 failed_pages += 1;
                 last_page_error = Some(error.into());
@@ -542,7 +554,7 @@ pub(crate) fn ocr_bytes_cancellable<E: OcrEngine + ?Sized>(
     }
     let started = Instant::now();
     if looks_like_pdf(bytes) {
-        return ocr_pdf(bytes, engine, cancelled, started);
+        return ocr_pdf(bytes, engine, cancelled, started, 0);
     }
     let image = decode::decode_bytes(bytes)?;
     if cancelled() {

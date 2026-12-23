@@ -14,6 +14,7 @@ import {
   helperArgv,
   helperEnv,
   helperRequest,
+  notRead,
 } from './windows-helper-call.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -133,4 +134,19 @@ test('round 4 checks require single-instance second start, reading count progres
   assert.match(check, /foreground-window/, 'second-start check observes the first window in front');
   assert.match(check, /Reading your files/, 'closing-while-reading waits for the reading count');
   assert.match(check, /second start behaviour:/, 'second-start check states which behaviour it saw');
+});
+
+test('a paper that failed to read does not count as read', () => {
+  const records = [{ state: 'done' }, { state: 'no_text' }, { state: 'failed' }, null];
+  assert.deepEqual(notRead(records), [{ state: 'failed' }, null]);
+});
+
+test('the Windows check refuses to wipe a PC that is not a CI runner', () => {
+  const result = spawnSync(
+    process.execPath,
+    [join(ROOT, 'scripts', 'windows-app-check.mjs'), 'no-such.exe'],
+    { encoding: 'utf8', env: { ...process.env, CI: '' } },
+  );
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--wipe-this-pc/);
 });

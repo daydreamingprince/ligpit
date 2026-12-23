@@ -56,3 +56,7 @@ export function desktopRequest({ desktopPath, windowPath, processId = 0 } = {}) 
 export function desktopEnv(baseEnv, options) {
   return withRequestEnv(baseEnv, DESKTOP_REQUEST_ENV, desktopRequest(options));
 }
+
+export function notRead(records) {
+  return records.filter((record) => !['done', 'partial', 'no_text'].includes(record?.state));
+}

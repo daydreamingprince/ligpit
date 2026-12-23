@@ -23,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -31,6 +32,8 @@ jobs:
         run: node scripts/check-version.test.mjs
       - name: Test changelog parser
         run: node --test scripts/changelog.test.mjs
+      - name: Check the What's new page is current
+        run: node site/changelog.mjs --check
       - name: Test release scripts and the Get page links
         run: node --test scripts/release-checks.test.mjs scripts/release-notes.test.mjs scripts/get-page.test.mjs
       - name: Check versions

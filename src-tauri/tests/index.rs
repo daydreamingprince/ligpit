@@ -341,6 +341,39 @@ fn reconcile_queues_a_turned_page_whose_saved_text_is_sideways() {
     assert_eq!(record.text, "SIDEWAYS OLD WORDS");
 }
 
+#[cfg(unix)]
+#[test]
+fn reconcile_keeps_details_when_the_record_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = fixture("ligpit-index-record-locked");
+    let rel = "Receipts/2026/2026-03-14_acme.pdf";
+    let document = fixture.vault.join(rel);
+    write_file(&document, b"synthetic receipt bytes");
+    let hash = hash_file(&document);
+    metadata::write_metadata(&fixture.vault, &metadata_for(&hash, rel)).expect("metadata");
+    let db = open_db(&fixture);
+    vault::rebuild_index(&fixture.vault, &db).expect("rebuild");
+    assert_eq!(db.reminders().expect("reminders").len(), 1);
+
+    let record = metadata::metadata_path(&fixture.vault, &hash);
+    // A newer time makes the cached stamp miss; no read permission makes the read fail.
+    fs::File::options()
+        .write(true)
+        .open(&record)
+        .expect("open record")
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        .expect("touch");
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o000)).expect("deny");
+    let result = vault::reconcile_index(&fixture.vault, &db);
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).expect("restore");
+    result.expect("reconcile");
+
+    let rows = db.files().expect("files");
+    assert_eq!(rows[0].store_text.as_deref(), Some("Acme Hardware"));
+    assert_eq!(rows[0].due_date.as_deref(), Some("2026-04-01"));
+    assert_eq!(db.reminders().expect("reminders").len(), 1);
+}
+
 #[test]
 fn edited_file_migrates_metadata_only_when_old_hash_is_gone_and_never_reuses_ocr() {
     let migrate_fixture = fixture("ligpit-index-migrate");

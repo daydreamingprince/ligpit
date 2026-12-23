@@ -22,3 +22,11 @@ test('no published page says approval is pending', () => {
     assert.doesNotMatch(readFileSync(join(site, page), 'utf8'), /approval:?\s+pending/i, page);
   }
 });
+
+test('CI checks the What\'s new page is current', () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const ci = readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
+  const versionJob = ci.slice(ci.indexOf('  version:'), ci.indexOf('  macos:'));
+  assert.match(versionJob, /node site\/changelog\.mjs --check/);
+  assert.match(versionJob, /fetch-depth: 0/);
+});
