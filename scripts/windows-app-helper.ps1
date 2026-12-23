@@ -18,6 +18,64 @@ function Write-Json($Value) {
   Write-Output ($Value | ConvertTo-Json -Compress -Depth 6)
 }
 
+$script:WebViewPolicySubKey = 'Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+$script:WebViewPolicyValue = 'ligpit.exe'
+
+function Get-PolicyRoot([string]$Hive) {
+  if ($Hive -eq 'HKLM') { return [Microsoft.Win32.Registry]::LocalMachine }
+  return [Microsoft.Win32.Registry]::CurrentUser
+}
+
+function Read-WebViewPolicy([string]$Hive) {
+  $root = Get-PolicyRoot $Hive
+  $key = $root.OpenSubKey($script:WebViewPolicySubKey, $false)
+  if ($null -eq $key) {
+    return [ordered]@{ keyExisted = $false; valueExisted = $false; value = $null; kind = $null }
+  }
+  try {
+    $value = $key.GetValue($script:WebViewPolicyValue, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    if ($null -eq $value) {
+      return [ordered]@{ keyExisted = $true; valueExisted = $false; value = $null; kind = $null }
+    }
+    return [ordered]@{
+      keyExisted = $true
+      valueExisted = $true
+      value = [string]$value
+      kind = [string]$key.GetValueKind($script:WebViewPolicyValue)
+    }
+  } finally {
+    $key.Close()
+  }
+}
+
+function Set-WebViewPolicyValue([string]$Hive, [string]$Arguments) {
+  $root = Get-PolicyRoot $Hive
+  $key = $root.OpenSubKey($script:WebViewPolicySubKey, $true)
+  if ($null -eq $key) { $key = $root.CreateSubKey($script:WebViewPolicySubKey) }
+  if ($null -eq $key) { throw "could not open or create WebView2 policy key for $Hive" }
+  try {
+    $key.SetValue($script:WebViewPolicyValue, $Arguments, [Microsoft.Win32.RegistryValueKind]::String)
+  } finally {
+    $key.Close()
+  }
+}
+
+function Remove-WebViewPolicyValue([string]$Hive, [bool]$RemoveEmptyKey) {
+  $root = Get-PolicyRoot $Hive
+  $key = $root.OpenSubKey($script:WebViewPolicySubKey, $true)
+  if ($null -eq $key) { return }
+  try {
+    $key.DeleteValue($script:WebViewPolicyValue, $false)
+    if ($RemoveEmptyKey -and $key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0) {
+      $key.Close()
+      $key = $null
+      $root.DeleteSubKey($script:WebViewPolicySubKey, $false)
+    }
+  } finally {
+    if ($null -ne $key) { $key.Close() }
+  }
+}
+
 try {
   switch ($Action) {
     'known-paths' {
@@ -196,6 +254,7 @@ try {
         if ($name -ieq 'ligpit.exe') { $isOurs = $true }
         if ($name -ieq 'msedgewebview2.exe') { $isOurs = $true }
         if ($cmd -and $cmd.Contains('--ligpit-ocr-helper')) { $isOurs = $true }
+        if ($cmd -and $cmd.Contains('--ligpit-pdf-helper')) { $isOurs = $true }
         if ($cmd -and $cmd.Contains('windows-app-helper.ps1')) { $isOurs = $true }
         if ($isOurs) {
           $title = ''
@@ -211,6 +270,141 @@ try {
         }
       }
       Write-Json ([ordered]@{ processes = $rows })
+    }
+
+    'elevation' {
+      $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+      $principal = [System.Security.Principal.WindowsPrincipal]::new($identity)
+      $isAdmin = $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+      $groups = (& whoami /groups) -join "`n"
+      $integrity = (($groups -split "`r?`n") | Where-Object { $_ -match 'S-1-16-' } | Select-Object -First 1)
+      Write-Json ([ordered]@{
+        user = [string]$identity.Name
+        isAdmin = [bool]$isAdmin
+        integrity = $(if ($integrity) { $integrity.Trim() } else { '' })
+        whoami = ((& whoami) | Out-String).Trim()
+      })
+    }
+
+    'webview2-version' {
+      $root = 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application'
+      $versions = @()
+      if ([IO.Directory]::Exists($root)) {
+        $versions = @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { $_.Name })
+      }
+      $running = @()
+      try {
+        foreach ($p in Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'") {
+          if ($p.ExecutablePath) { $running += [string]$p.ExecutablePath }
+        }
+      } catch { }
+      Write-Json ([ordered]@{ installRoot = $root; versions = @($versions); runningPaths = @($running | Select-Object -Unique) })
+    }
+
+    'port-listeners' {
+      $port = [int]$Arg1
+      $listeners = @()
+      try {
+        foreach ($connection in Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
+          $listeners += [ordered]@{
+            address = [string]$connection.LocalAddress
+            port = [int]$connection.LocalPort
+            pid = [int]$connection.OwningProcess
+          }
+        }
+      } catch { }
+      if ($listeners.Count -eq 0) {
+        try {
+          $needle = ':' + $port
+          foreach ($line in (& netstat -ano -p tcp 2>$null)) {
+            if ($line -match '^\s*TCP\s+(\S+):(\d+)\s+(\S+):(\d+)\s+LISTENING\s+(\d+)\s*$') {
+              $address = $Matches[1]
+              $localPort = [int]$Matches[2]
+              $owningPid = [int]$Matches[5]
+              if ($localPort -eq $port) {
+                $listeners += [ordered]@{ address = [string]$address; port = $localPort; pid = $owningPid }
+              }
+            }
+          }
+        } catch { }
+      }
+      Write-Json ([ordered]@{ listeners = $listeners })
+    }
+
+    'webview-policy-get' {
+      Write-Json ([ordered]@{
+        HKLM = Read-WebViewPolicy 'HKLM'
+        HKCU = Read-WebViewPolicy 'HKCU'
+      })
+    }
+
+    'webview-policy-set' {
+      $results = [ordered]@{}
+      foreach ($hive in @('HKLM', 'HKCU')) {
+        try {
+          Set-WebViewPolicyValue $hive $Arg1
+          $results[$hive] = [ordered]@{ ok = $true }
+        } catch {
+          $results[$hive] = [ordered]@{ ok = $false; error = $_.Exception.Message }
+        }
+      }
+      Write-Json $results
+    }
+
+    'webview-policy-clear' {
+      $results = [ordered]@{}
+      foreach ($hive in @('HKLM', 'HKCU')) {
+        try {
+          Remove-WebViewPolicyValue $hive $false
+          $results[$hive] = [ordered]@{ ok = $true }
+        } catch {
+          $results[$hive] = [ordered]@{ ok = $false; error = $_.Exception.Message }
+        }
+      }
+      Write-Json $results
+    }
+
+    'webview-policy-restore' {
+      $state = Get-Content -LiteralPath $Arg1 -Raw -Encoding UTF8 | ConvertFrom-Json
+      $results = [ordered]@{}
+      foreach ($hive in @('HKLM', 'HKCU')) {
+        try {
+          $prop = $state.PSObject.Properties[$hive]
+          if ($null -ne $prop) { $saved = $prop.Value } else { $saved = $null }
+          $root = Get-PolicyRoot $hive
+          $key = $root.OpenSubKey($script:WebViewPolicySubKey, $true)
+          $removeKey = $false
+          if ($null -ne $key) {
+            try {
+              if ($null -ne $saved -and $saved.valueExisted) {
+                $kind = [Microsoft.Win32.RegistryValueKind]::String
+                if ($saved.kind) {
+                  try { $kind = [Microsoft.Win32.RegistryValueKind][string]$saved.kind } catch { }
+                }
+                $key.SetValue($script:WebViewPolicyValue, [string]$saved.value, $kind)
+              } else {
+                $key.DeleteValue($script:WebViewPolicyValue, $false)
+                if ($null -ne $saved -and -not $saved.keyExisted) { $removeKey = $true }
+              }
+            } finally {
+              $key.Close()
+              $key = $null
+            }
+            if ($removeKey) {
+              $probe = $root.OpenSubKey($script:WebViewPolicySubKey, $false)
+              if ($null -ne $probe) {
+                $empty = ($probe.ValueCount -eq 0 -and $probe.SubKeyCount -eq 0)
+                $probe.Close()
+                if ($empty) { $root.DeleteSubKey($script:WebViewPolicySubKey, $false) }
+              }
+            }
+          }
+          $results[$hive] = [ordered]@{ ok = $true }
+        } catch {
+          $results[$hive] = [ordered]@{ ok = $false; error = $_.Exception.Message }
+        }
+      }
+      Write-Json $results
     }
 
     default {

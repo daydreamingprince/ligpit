@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 // Runs the installed Windows app through its real WebView2 window.
 //
-// The window is reached with the documented WebView2 environment variable
-// WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=<port> and
-// Playwright's connectOverCDP, which is already the pinned browser-test client.
-// The app itself gains no port, flag or dependency. tauri-driver was not used:
-// it would add another installed Cargo tool and an msedgedriver that must
-// exactly match the runner's WebView2 version.
+// The window is reached with a WebView2 debugging port and Playwright's
+// connectOverCDP, which is already the pinned browser-test client. A short
+// probe tries, in order: WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS, the HKLM (and
+// HKCU) WebView2 AdditionalBrowserArguments policy for ligpit.exe, and the app
+// started without administrator rights with the environment variable. Elevated
+// WebView2 hosts ignore WEBVIEW2_* environment overrides and HKCU policy, and
+// honor HKLM policy (Microsoft Learn, "Develop secure WebView2 apps" and
+// WebView2 IDL CreateCoreWebView2EnvironmentWithOptions). The shipped app gains
+// no port, flag or dependency. tauri-driver was not used: it would add another
+// Cargo tool plus an msedgedriver that must match the runner's WebView2 version.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -26,8 +30,10 @@ import {
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HELPER = join(REPO_ROOT, 'scripts', 'windows-app-helper.ps1');
+const DESKTOP_SHOT = join(REPO_ROOT, 'scripts', 'windows-desktop-shot.ps1');
 const RECEIPT_FIXTURE = join(REPO_ROOT, 'src-tauri', 'tests', 'fixtures', 'receipt.png');
 const PWSH = process.env.LIGPIT_PWSH || 'pwsh';
+const WINDOWS_POWERSHELL = process.env.LIGPIT_WINDOWS_POWERSHELL || 'powershell.exe';
 const TOTAL_BUDGET_MS = 175_000;
 const STEP_TIMEOUT_MS = 35_000;
 
@@ -49,7 +55,13 @@ const FAILURES = [];
 const LAUNCHED_PIDS = new Set();
 const WORK_ROOT = mkdtempSync(join(process.env.RUNNER_TEMP || os.tmpdir(), 'ligpit-windows-real-'));
 const DOCUMENTS_STATE = join(WORK_ROOT, 'documents-original.json');
+const POLICY_STATE = join(WORK_ROOT, 'webview-policy-original.json');
 let documentsChanged = false;
+let policyStateSaved = false;
+let LAUNCH_PLAN = null;
+let ORIGINAL_POLICY = null;
+let probeLogLines = [];
+let desktopShotError = null;
 
 function ps(action, ...args) {
   const result = spawnSync(
@@ -80,6 +92,123 @@ function writeArtifact(name, content) {
 function asArray(value) {
   if (Array.isArray(value)) return value;
   return value == null ? [] : [value];
+}
+
+function probeLog(line) {
+  probeLogLines.push(line);
+  log(`[probe] ${line}`);
+}
+
+function writeProbeArtifact() {
+  writeArtifact('probe.txt', `${probeLogLines.join('\n')}\n`);
+}
+
+function captureDesktop(name, pid) {
+  const target = join(ARTIFACTS, name.endsWith('.png') ? name : `${name}.png`);
+  const shells = [WINDOWS_POWERSHELL, PWSH].filter((value, index, all) => value && all.indexOf(value) === index);
+  const errors = [];
+  for (const shell of shells) {
+    const result = spawnSync(
+      shell,
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', DESKTOP_SHOT, target, String(pid || 0)],
+      { encoding: 'utf8', windowsHide: true, timeout: 15_000 },
+    );
+    if (result.error) {
+      errors.push(`${shell}: ${result.error.message}`);
+      continue;
+    }
+    if (result.status !== 0) {
+      errors.push(`${shell} exited ${result.status}: ${(result.stderr || result.stdout || '').trim()}`);
+      continue;
+    }
+    try {
+      const lines = (result.stdout || '').trim().split(/\r?\n/).filter(Boolean);
+      const info = JSON.parse(lines.at(-1) || '{}');
+      if (!info.ok || !existsSync(target)) throw new Error(`not written: ${JSON.stringify(info)}`);
+      return info;
+    } catch (error) {
+      errors.push(`${shell}: ${error.message}`);
+    }
+  }
+  throw new Error(`desktop screenshot failed with ${shells.join(' and ')}: ${errors.join('; ')}`);
+}
+
+function webviewArgs(port) {
+  return `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1 --remote-allow-origins=*`;
+}
+
+function baseEnv() {
+  const env = { ...process.env };
+  delete env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS;
+  return env;
+}
+
+function envWithWebViewArgs(port) {
+  return { ...baseEnv(), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: webviewArgs(port) };
+}
+
+function processSnapshot() {
+  return asArray(psJson('processes', INSTALL_DIR).processes);
+}
+
+function appFamily(snapshot, rootPid) {
+  const owned = new Set([rootPid]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const item of snapshot) {
+      if (!owned.has(item.pid) && owned.has(item.parent)) {
+        owned.add(item.pid);
+        changed = true;
+      }
+    }
+  }
+  return snapshot.filter((item) => owned.has(item.pid));
+}
+
+function msEdgeArgumentCheck(snapshot, rootPid, port) {
+  const family = appFamily(snapshot, rootPid);
+  const edges = family.filter((item) => (item.name || '').toLowerCase() === 'msedgewebview2.exe');
+  const needle = `--remote-debugging-port=${port}`;
+  const matching = edges.filter((item) => (item.command || '').includes(needle));
+  return {
+    argPresent: matching.length > 0,
+    matchingCommands: matching.map((item) => item.command),
+    edgeCommands: edges.map((item) => item.command),
+  };
+}
+
+function pdfHelperProcesses(snapshot = processSnapshot()) {
+  return snapshot.filter((item) => (item.command || '').includes('--ligpit-pdf-helper'));
+}
+
+function isMainLigpitProcess(item) {
+  if ((item.name || '').toLowerCase() !== 'ligpit.exe') return false;
+  const command = (item.command || '').toLowerCase();
+  if (command.includes('--ligpit-pdf-helper') || command.includes('--ligpit-ocr-helper')) return false;
+  if (item.path && item.path.toLowerCase() === EXE.toLowerCase()) return true;
+  return command.includes(EXE.toLowerCase());
+}
+
+async function portListeners(port) {
+  return asArray(psJson('port-listeners', String(port)).listeners);
+}
+
+async function ensurePortFree(port) {
+  const listeners = await portListeners(port);
+  if (listeners.length > 0) throw new Error(`port ${port} on 127.0.0.1 is already in use: ${JSON.stringify(listeners)}`);
+}
+
+async function waitPidGone(pid, timeoutMs) {
+  try {
+    await waitFor(`process ${pid} to exit`, timeoutMs, () => {
+      const info = psJson('process-info', String(pid));
+      return !info.alive;
+    }, 250);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function removeQuietly(target) {
@@ -200,12 +329,12 @@ async function waitForNoOwnedProcesses(label) {
     return left.length === 0 ? [] : left;
   };
   try {
-    await waitFor(`no Ligpit or WebView2 process left after ${label}`, 7000, async () => {
+    await waitFor(`no Ligpit, PDF helper, or WebView2 process left after ${label}`, 7000, async () => {
       const left = await check();
       if (left.length) return false;
       return true;
     }, 600);
-    log(`no leftover processes after ${label}`);
+    log(`no leftover Ligpit, PDF helper, or WebView2 processes after ${label}`);
   } catch (error) {
     const left = await check();
     log(`LEFTOVER PROCESSES after ${label}: ${JSON.stringify(left, null, 2)}`);
@@ -266,37 +395,359 @@ function holdFile(file) {
   };
 }
 
+async function launchLimitedProcess(port, label) {
+  const before = new Set(processSnapshot().filter(isMainLigpitProcess).map((item) => item.pid));
+  const launcher = spawn('runas.exe', ['/trustlevel:0x20000', EXE], {
+    env: envWithWebViewArgs(port),
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  let stdout = '';
+  let stderr = '';
+  launcher.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
+  launcher.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  let pid = null;
+  try {
+    pid = await waitFor(`limited-rights app process for ${label}`, 8000, () => {
+      const found = processSnapshot()
+        .filter(isMainLigpitProcess)
+        .find((item) => !before.has(item.pid) && !LAUNCHED_PIDS.has(item.pid));
+      return found ? found.pid : null;
+    }, 300);
+  } catch (error) {
+    try {
+      if (launcher.exitCode === null) spawnSync('taskkill', ['/PID', String(launcher.pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
+    } catch {
+      // best effort
+    }
+    throw new Error(`${error.message}; runas exit=${launcher.exitCode} stdout=${JSON.stringify(stdout.trim())} stderr=${JSON.stringify(stderr.trim())}`);
+  }
+  LAUNCHED_PIDS.add(pid);
+  log(`[${label}] started limited-rights app pid=${pid} debugging-port=${port} via runas /trustlevel:0x20000`);
+  return { pid, launcher, stdout: () => stdout.trim(), stderr: () => stderr.trim() };
+}
+
+async function launchProbeRegular(mode, port) {
+  const logPath = join(ARTIFACTS, `probe-${mode}-app.log`);
+  const fd = openSync(logPath, 'a');
+  const env = mode === 'registry' ? baseEnv() : envWithWebViewArgs(port);
+  const child = spawn(EXE, [], {
+    env,
+    stdio: ['ignore', fd, fd],
+    windowsHide: false,
+  });
+  closeSync(fd);
+  if (child.pid) LAUNCHED_PIDS.add(child.pid);
+  probeLog(`way ${mode}: started pid=${child.pid} port=${port} envSet=${mode === 'env' ? webviewArgs(port) : '(deleted)'}`);
+  return { pid: child.pid, child, launcher: null, mode, port };
+}
+
+async function closeLaunchedApp(launch, label) {
+  if (!launch) return;
+  if (launch.pid) {
+    try {
+      const info = psJson('close-window', String(launch.pid));
+      probeLog(`${label}: close window pid=${launch.pid} -> ${JSON.stringify(info)}`);
+    } catch (error) {
+      probeLog(`${label}: close window call failed: ${error.message}`);
+    }
+    if (launch.child) {
+      const exited = await waitForChildExit(launch.child, 9000);
+      if (!exited) {
+        spawnSync('taskkill', ['/PID', String(launch.pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
+        await waitForChildExit(launch.child, 2000);
+      }
+    } else {
+      const exited = await waitPidGone(launch.pid, 7000);
+      if (!exited) {
+        spawnSync('taskkill', ['/PID', String(launch.pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
+        await waitPidGone(launch.pid, 2000);
+      }
+    }
+  }
+  if (launch.launcher && launch.launcher.exitCode === null) {
+    probeLog(`${label}: runas launcher still running pid=${launch.launcher.pid}; ending it`);
+    spawnSync('taskkill', ['/PID', String(launch.launcher.pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
+  }
+  try {
+    await waitForNoOwnedProcesses(label);
+  } catch (error) {
+    probeLog(`${label}: leftover process failure: ${error.message}`);
+    throw error;
+  }
+}
+
+async function probePortAndArguments(port, pid, timeoutMs = 4000) {
+  const started = Date.now();
+  let opened = false;
+  let openedMs = null;
+  let version = null;
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/json/version`, {
+        signal: AbortSignal.timeout(450),
+      });
+      if (response.ok) {
+        const data = await response.json().catch(() => ({}));
+        opened = true;
+        openedMs = Date.now() - started;
+        version = data.Browser ?? data['User-Agent'] ?? null;
+        break;
+      }
+    } catch {
+      // keep polling until four seconds have passed
+    }
+    await sleep(120);
+  }
+  const snapshot = processSnapshot();
+  const argument = msEdgeArgumentCheck(snapshot, pid, port);
+  let listeners = [];
+  if (opened) {
+    try {
+      listeners = await portListeners(port);
+    } catch (error) {
+      probeLog(`could not read listeners for port ${port}: ${error.message}`);
+    }
+  }
+  return {
+    opened,
+    openedMs,
+    version,
+    argPresent: argument.argPresent,
+    matchingCommands: argument.matchingCommands,
+    listeners,
+  };
+}
+
+async function restoreWebPolicy(label) {
+  if (!policyStateSaved) return;
+  try {
+    const restored = psJson('webview-policy-restore', POLICY_STATE);
+    log(`[probe] WebView2 policy restore (${label}): ${JSON.stringify(restored)}`);
+    const after = psJson('webview-policy-get');
+    log(`[probe] WebView2 policy after restore: ${JSON.stringify(after)}`);
+    const originalHadValue = Boolean(ORIGINAL_POLICY?.HKLM?.valueExisted || ORIGINAL_POLICY?.HKCU?.valueExisted);
+    if (!originalHadValue) {
+      const stillSet = ['HKLM', 'HKCU'].some((hive) => after[hive] && after[hive].valueExisted);
+      if (stillSet) throw new Error(`the test ligpit.exe WebView2 policy is still set: ${JSON.stringify(after)}`);
+    }
+  } catch (error) {
+    log(`[probe] WebView2 policy restore failed: ${error.message}`);
+    FAILURES.push({ name: 'restore WebView2 policy', error });
+  }
+}
+
+async function runProbe() {
+  const probeStarted = Date.now();
+  const probeDeadline = probeStarted + 30_000;
+  probeLogLines = [];
+  const elevation = psJson('elevation');
+  const webview = psJson('webview2-version');
+  probeLog(`process elevation: ${JSON.stringify(elevation)}`);
+  probeLog(`WebView2 installed versions: ${JSON.stringify(asArray(webview.versions))}; running paths: ${JSON.stringify(asArray(webview.runningPaths))}`);
+  probeLog(`exe: ${EXE}; node user: ${process.env.USERNAME || ''}`);
+  const original = psJson('webview-policy-get');
+  ORIGINAL_POLICY = original;
+  writeFileSync(POLICY_STATE, JSON.stringify(original), 'utf8');
+  policyStateSaved = true;
+  writeArtifact('webview-policy-original.json', `${JSON.stringify(original, null, 2)}\n`);
+  probeLog(`WebView2 policy before probe: ${JSON.stringify(original)}`);
+  if (original.HKLM?.valueExisted || original.HKCU?.valueExisted) {
+    probeLog('an existing ligpit.exe WebView2 policy was found; it will be restored after the check');
+  }
+  const cleared = psJson('webview-policy-clear');
+  probeLog(`clear WebView2 policy before probe: ${JSON.stringify(cleared)}`);
+  const ways = [];
+
+  // Way 1: documented environment variable.
+  {
+    const port = await freePort();
+    let launch = null;
+    let check = { opened: false, openedMs: null, version: null, argPresent: false, listeners: [] };
+    let launchError = null;
+    try {
+      launch = await launchProbeRegular('env', port);
+      check = await probePortAndArguments(port, launch.pid);
+      probeLog(`way 1 (environment variable): port=${port} openedWithin4s=${check.opened} openedMs=${check.openedMs} argumentInMsEdgeCommandLine=${check.argPresent} listeners=${JSON.stringify(check.listeners)}`);
+      if (check.version) probeLog(`way 1 WebView2 browser version: ${check.version}`);
+      if (!check.argPresent) probeLog('way 1 msedgewebview2.exe command line had no --remote-debugging-port');
+      try {
+        const windowInfo = psJson('process-info', String(launch.pid));
+        probeLog(`way 1 app window while open: ${JSON.stringify(windowInfo)}`);
+        await sleep(600);
+        const info = captureDesktop('desktop-app-open.png', launch.pid);
+        probeLog(`desktop screenshot saved with app open: ${JSON.stringify(info)}`);
+      } catch (error) {
+        desktopShotError = error.message;
+        probeLog(`desktop screenshot failed: ${error.message}`);
+      }
+    } catch (error) {
+      launchError = error.message;
+      probeLog(`way 1 launch/check error: ${error.message}`);
+    } finally {
+      if (launch) {
+        try {
+          await closeLaunchedApp(launch, 'probe-way-1');
+        } catch (error) {
+          probeLog(`way 1 cleanup error: ${error.message}`);
+        }
+      }
+    }
+    const loopbackOnly = check.listeners.length > 0 && check.listeners.every((item) => item.address === '127.0.0.1');
+    const worked = check.opened && check.argPresent && loopbackOnly;
+    probeLog(`way 1 result: worked=${worked}${launchError ? ` error=${launchError}` : ''}; elapsed=${Date.now() - probeStarted} ms`);
+    ways.push({ way: 'environment variable', worked, portOpened: check.opened, argumentInCommandLine: check.argPresent, listeners: check.listeners });
+    if (worked) {
+      LAUNCH_PLAN = { mode: 'env' };
+      probeLog('CHOSEN WAY: environment variable (WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS)');
+      writeProbeArtifact();
+      return;
+    }
+  }
+
+  // Way 2: machine (and current-user) WebView2 policy registry value.
+  {
+    const port = await freePort();
+    await ensurePortFree(port);
+    probeLog(`way 2 (registry policy): free 127.0.0.1 port ${port} checked; arguments=${webviewArgs(port)}`);
+    const setResult = psJson('webview-policy-set', webviewArgs(port));
+    probeLog(`way 2 registry policy set: ${JSON.stringify(setResult)}`);
+    const anySet = setResult.HKLM?.ok || setResult.HKCU?.ok;
+    let launch = null;
+    let check = { opened: false, openedMs: null, version: null, argPresent: false, listeners: [] };
+    let launchError = null;
+    try {
+      if (!anySet) throw new Error(`could not write HKLM or HKCU WebView2 policy: ${JSON.stringify(setResult)}`);
+      launch = await launchProbeRegular('registry', port);
+      check = await probePortAndArguments(port, launch.pid);
+      probeLog(`way 2 (registry policy): port=${port} openedWithin4s=${check.opened} openedMs=${check.openedMs} argumentInMsEdgeCommandLine=${check.argPresent} listeners=${JSON.stringify(check.listeners)}`);
+      if (check.version) probeLog(`way 2 WebView2 browser version: ${check.version}`);
+      if (!check.argPresent) probeLog('way 2 msedgewebview2.exe command line had no --remote-debugging-port');
+    } catch (error) {
+      launchError = error.message;
+      probeLog(`way 2 launch/check error: ${error.message}`);
+    } finally {
+      if (launch) {
+        try {
+          await closeLaunchedApp(launch, 'probe-way-2');
+        } catch (error) {
+          probeLog(`way 2 cleanup error: ${error.message}`);
+        }
+      }
+    }
+    const loopbackOnly = check.listeners.length > 0 && check.listeners.every((item) => item.address === '127.0.0.1');
+    const worked = check.opened && check.argPresent && loopbackOnly;
+    probeLog(`way 2 result: worked=${worked}${launchError ? ` error=${launchError}` : ''}; elapsed=${Date.now() - probeStarted} ms`);
+    ways.push({ way: 'registry policy', worked, portOpened: check.opened, argumentInCommandLine: check.argPresent, listeners: check.listeners });
+    if (worked) {
+      LAUNCH_PLAN = { mode: 'registry', fixedPort: port };
+      probeLog(`CHOSEN WAY: registry policy HKLM/HKCU AdditionalBrowserArguments for ligpit.exe with fixed 127.0.0.1 port ${port}`);
+      writeProbeArtifact();
+      return;
+    }
+    await restoreWebPolicy('after failed way 2');
+  }
+
+  // Way 3: start without administrator rights, then the environment variable works.
+  {
+    if (Date.now() > probeDeadline - 5000) {
+      probeLog(`way 3 skipped: the 30 s probe budget is nearly spent (elapsed=${Date.now() - probeStarted} ms)`);
+      ways.push({ way: 'limited rights environment', worked: false, skipped: 'probe time budget' });
+    } else {
+    const port = await freePort();
+    let launch = null;
+    let check = { opened: false, openedMs: null, version: null, argPresent: false, listeners: [] };
+    let launchError = null;
+    try {
+      launch = await launchLimitedProcess(port, 'probe-way-3');
+      probeLog(`way 3 (limited rights + environment variable): started pid=${launch.pid} port=${port} runas stdout=${JSON.stringify(launch.stdout())} stderr=${JSON.stringify(launch.stderr())}`);
+      const remaining = Math.max(1000, Math.min(4000, probeDeadline - Date.now() - 2000));
+      check = await probePortAndArguments(port, launch.pid, remaining);
+      probeLog(`way 3 (limited rights + environment variable): port=${port} openedWithin4s=${check.opened} openedMs=${check.openedMs} argumentInMsEdgeCommandLine=${check.argPresent} listeners=${JSON.stringify(check.listeners)}`);
+      if (check.version) probeLog(`way 3 WebView2 browser version: ${check.version}`);
+      if (!check.argPresent) probeLog('way 3 msedgewebview2.exe command line had no --remote-debugging-port');
+    } catch (error) {
+      launchError = error.message;
+      probeLog(`way 3 launch/check error: ${error.message}`);
+    } finally {
+      if (launch) {
+        try {
+          await closeLaunchedApp({ pid: launch.pid, child: null, launcher: launch.launcher }, 'probe-way-3');
+        } catch (error) {
+          probeLog(`way 3 cleanup error: ${error.message}`);
+        }
+      }
+    }
+    const loopbackOnly = check.listeners.length > 0 && check.listeners.every((item) => item.address === '127.0.0.1');
+    const worked = check.opened && check.argPresent && loopbackOnly;
+    probeLog(`way 3 result: worked=${worked}${launchError ? ` error=${launchError}` : ''}; elapsed=${Date.now() - probeStarted} ms`);
+    ways.push({ way: 'limited rights environment', worked, portOpened: check.opened, argumentInCommandLine: check.argPresent, listeners: check.listeners });
+    if (worked) {
+      LAUNCH_PLAN = { mode: 'limited-env' };
+      probeLog('CHOSEN WAY: app started with limited rights via runas /trustlevel:0x20000 and WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS');
+      writeProbeArtifact();
+      return;
+    }
+    }
+  }
+
+  const elapsed = Date.now() - probeStarted;
+  probeLog(`NO DEBUGGING WAY WORKED after ${elapsed} ms; ways=${JSON.stringify(ways)}`);
+  writeProbeArtifact();
+  throw new Error(`None of the three WebView2 debugging ways worked in ${elapsed} ms: ${JSON.stringify(ways)}`);
+}
+
 class AppSession {
   constructor(name) {
     this.name = name;
     this.child = null;
+    this.launcher = null;
     this.browser = null;
     this.page = null;
     this.port = null;
+    this.mode = null;
     this.closed = false;
   }
 
-  async start({ connect = true } = {}) {
-    this.port = await freePort();
+  async start({ connect = true, allowBusyPort = false } = {}) {
+    const mode = LAUNCH_PLAN?.mode ?? 'env';
+    let port;
+    if (mode === 'registry') {
+      if (!LAUNCH_PLAN?.fixedPort) throw new Error('registry launch selected without a fixed port');
+      port = LAUNCH_PLAN.fixedPort;
+      if (!allowBusyPort) await ensurePortFree(port);
+    } else {
+      port = await freePort();
+    }
+    this.mode = mode;
+    this.port = port;
     const logPath = join(ARTIFACTS, `${safeName(this.name)}-app.log`);
-    const fd = openSync(logPath, 'a');
-    const args = `--remote-debugging-port=${this.port} --remote-allow-origins=*`;
-    this.child = spawn(EXE, [], {
-      env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: args },
-      stdio: ['ignore', fd, fd],
-      windowsHide: false,
-    });
-    closeSync(fd);
-    this.pid = this.child.pid;
-    if (this.pid) LAUNCHED_PIDS.add(this.pid);
-    log(`[${this.name}] started installed app pid=${this.pid} debugging-port=${this.port}`);
-    this.child.on('exit', (code, signal) => {
-      log(`[${this.name}] process exited code=${code} signal=${signal}`);
-    });
+    if (mode === 'limited-env') {
+      const launch = await launchLimitedProcess(port, this.name);
+      this.pid = launch.pid;
+      this.child = null;
+      this.launcher = launch.launcher;
+      log(`[${this.name}] runas stdout=${JSON.stringify(launch.stdout())} stderr=${JSON.stringify(launch.stderr())}`);
+    } else {
+      const fd = openSync(logPath, 'a');
+      const env = mode === 'registry' ? baseEnv() : envWithWebViewArgs(port);
+      this.child = spawn(EXE, [], {
+        env,
+        stdio: ['ignore', fd, fd],
+        windowsHide: false,
+      });
+      closeSync(fd);
+      this.pid = this.child.pid;
+      if (this.pid) LAUNCHED_PIDS.add(this.pid);
+      log(`[${this.name}] started installed app pid=${this.pid} debugging-port=${port} mode=${mode}`);
+      this.child.on('exit', (code, signal) => {
+        log(`[${this.name}] process exited code=${code} signal=${signal}`);
+      });
+    }
     if (!connect) return null;
     try {
-      await waitFor(`WebView2 debugging port ${this.port}`, 20_000, async () => {
-        if (this.child.exitCode !== null) throw new Error(`app exited early with code ${this.child.exitCode}`);
+      await waitFor(`WebView2 debugging port ${this.port}`, 15_000, async () => {
+        if (this.child && this.child.exitCode !== null) throw new Error(`app exited early with code ${this.child.exitCode}`);
         try {
           const response = await fetch(`http://127.0.0.1:${this.port}/json/version`, { signal: AbortSignal.timeout(1000) });
           return response.ok;
@@ -353,6 +804,9 @@ class AppSession {
   }
 
   async dumpLaunchFailure() {
+    if (this.mode === 'limited-env') {
+      log(`[${this.name}] limited-rights launch pid=${this.pid}; if it never appeared, check the runas log lines above`);
+    }
     try {
       const data = psJson('processes', INSTALL_DIR);
       writeArtifact(`FAIL-${safeName(this.name)}-processes.json`, JSON.stringify(data, null, 2));
@@ -374,35 +828,65 @@ class AppSession {
   }
 
   forceKill() {
-    if (!this.pid) return;
-    log(`[${this.name}] force killing process tree pid=${this.pid}`);
-    try {
-      spawnSync('taskkill', ['/PID', String(this.pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
-    } catch {
-      // best effort
+    if (this.pid) {
+      log(`[${this.name}] force killing process tree pid=${this.pid}`);
+      try {
+        spawnSync('taskkill', ['/PID', String(this.pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
+      } catch {
+        // best effort
+      }
+    }
+    if (this.launcher && this.launcher.exitCode === null) {
+      try {
+        spawnSync('taskkill', ['/PID', String(this.launcher.pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
+      } catch {
+        // best effort
+      }
     }
     this.closed = true;
   }
 
   async closeWindow(label = 'close window') {
-    if (!this.child) return;
-    if (this.child.exitCode !== null) {
+    if (!this.pid) return;
+    if (this.child && this.child.exitCode !== null) {
       await this.disconnect();
       this.closed = true;
       return;
     }
+    if (!this.child) {
+      const info = psJson('process-info', String(this.pid));
+      if (!info.alive) {
+        await this.disconnect();
+        this.closed = true;
+        return;
+      }
+    }
     const info = psJson('close-window', String(this.pid));
     log(`[${this.name}] ${label}: ${JSON.stringify(info)}`);
-    const exited = await waitForChildExit(this.child, 9000);
+    let exited;
+    if (this.child) {
+      exited = await waitForChildExit(this.child, 9000);
+    } else {
+      exited = await waitPidGone(this.pid, 7000);
+    }
     if (!exited) {
       await this.disconnect();
       this.forceKill();
-      await waitForChildExit(this.child, 3000);
+      if (this.child) await waitForChildExit(this.child, 3000);
+      else await waitPidGone(this.pid, 2000);
       throw new Error(`app pid ${this.pid} did not exit after closing its window`);
+    }
+    if (this.launcher && this.launcher.exitCode === null) {
+      log(`[${this.name}] ending leftover runas launcher pid=${this.launcher.pid}`);
+      try {
+        spawnSync('taskkill', ['/PID', String(this.launcher.pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
+      } catch {
+        // best effort
+      }
     }
     await this.disconnect();
     this.closed = true;
-    log(`[${this.name}] exited after ${label} with code ${this.child.exitCode}`);
+    log(`[${this.name}] exited after ${label}${this.child ? ` with code ${this.child.exitCode}` : ' (limited-rights pid gone)'}`);
   }
 }
 
@@ -1115,25 +1599,32 @@ async function secondStartScenario(ctx, known) {
   });
 
   await steps.step('start a second copy while the first is open', async () => {
-    second = await ctx.launch('second-copy', { connect: false });
+    second = await ctx.launch('second-copy', { connect: false, allowBusyPort: true });
     await sleep(4500);
     const info = psJson('process-info', String(second.pid));
     log(`second copy process info after 4.5 s: ${JSON.stringify(info)}`);
     let secondConnected = false;
     if (info.alive) {
-      secondConnected = await second.tryConnectCdp(2500);
-      log(`second copy CDP connected=${secondConnected}`);
-      if (secondConnected) {
-        await expect(second.page.locator('.win')).toBeVisible({ timeout: 10_000 });
-        log(`second window URL: ${second.page.url()}`);
-        await snap(second.page, 'second-02-second-window');
-      } else {
-        const pages = [];
-        for (const context of first.browser.contexts()) {
-          for (const page of context.pages()) pages.push({ url: page.url(), closed: page.isClosed() });
-        }
-        log(`first CDP pages after second start: ${JSON.stringify(pages)}`);
+      if (LAUNCH_PLAN?.mode === 'registry') {
+        log(`second copy uses the shared registry policy port ${LAUNCH_PLAN.fixedPort}; not opening a second CDP target on the first window's port`);
         assert.ok(info.title === 'Ligpit' || info.responding, `second copy should show a responsive Ligpit window or exit; got ${JSON.stringify(info)}`);
+        const snapshot = processSnapshot();
+        log(`processes with both copies open: ${JSON.stringify(snapshot.map((item) => ({ pid: item.pid, parent: item.parent, name: item.name, title: item.title })))}`);
+      } else {
+        secondConnected = await second.tryConnectCdp(2500);
+        log(`second copy CDP connected=${secondConnected}`);
+        if (secondConnected) {
+          await expect(second.page.locator('.win')).toBeVisible({ timeout: 10_000 });
+          log(`second window URL: ${second.page.url()}`);
+          await snap(second.page, 'second-02-second-window');
+        } else {
+          const pages = [];
+          for (const context of first.browser.contexts()) {
+            for (const page of context.pages()) pages.push({ url: page.url(), closed: page.isClosed() });
+          }
+          log(`first CDP pages after second start: ${JSON.stringify(pages)}`);
+          assert.ok(info.title === 'Ligpit' || info.responding, `second copy should show a responsive Ligpit window or exit; got ${JSON.stringify(info)}`);
+        }
       }
     } else {
       log('second copy exited by itself (single-instance behaviour); checking the first window still works');
@@ -1181,13 +1672,15 @@ async function secondStartScenario(ctx, known) {
 async function closingWhileReadingScenario(ctx, known) {
   const vaultRoot = join(WORK_ROOT, 'Reading Vault Café');
   const files = [];
-  for (let index = 1; index <= 8; index += 1) {
+  const pdfBytes = twoPageReceiptPdf();
+  files.push({ name: 'aa-reading-paper.pdf', bytes: pdfBytes });
+  for (let index = 1; index <= 12; index += 1) {
     const bytes = readingTestPng(3000, 4000, index * 17);
     files.push({ name: `scan-${index}.png`, bytes });
   }
   const generated = Date.now();
   seedVault(known, vaultRoot, files);
-  log(`generated ${files.length} invented 3000x4000 reading pages in ${Date.now() - generated} ms`);
+  log(`generated ${files.length} invented reading papers (one two-page PDF and twelve 3000x4000 pages) in ${Date.now() - generated} ms`);
   const inbox = join(vaultRoot, 'Inbox');
 
   let app = null;
@@ -1195,45 +1688,65 @@ async function closingWhileReadingScenario(ctx, known) {
   const pageRef = { current: null };
   const steps = await stepRunner(pageRef);
 
-  await steps.step('catch the Windows reader reading a paper, then close the window', async () => {
+  await steps.step('keep a PDF helper alive, catch a paper being read, then close the window', async () => {
     app = await ctx.launch('reading-close');
     const page = app.page;
     pageRef.current = page;
     await waitDesk(page);
-    await expect(page.locator('.sheet-wrap.is-reading')).toBeVisible({ timeout: 10_000 });
+    await selectPaperMatching(page, /Marmalade/i, 'the PDF paper', log);
+    const helpers = await waitFor('the PDF helper process while the PDF paper is on the desk', 15_000, () => {
+      const found = pdfHelperProcesses();
+      return found.length ? found : null;
+    }, 400);
+    log(`PDF helper process alive before close: ${JSON.stringify(helpers.map((item) => ({ pid: item.pid, parent: item.parent, command: item.command })))}`);
+    await page.locator('.win').focus();
+    let readingVisible = false;
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      if (await page.locator('.sheet-wrap.is-reading').count()) {
+        readingVisible = true;
+        break;
+      }
+      await page.keyboard.press(attempt % 2 === 0 ? 'j' : 'k');
+      await sleep(200);
+    }
+    if (!readingVisible) await expect(page.locator('.sheet-wrap.is-reading')).toBeVisible({ timeout: 5000 });
     const readingText = await page.locator('.reading-now').innerText().catch(() => '');
-    log(`window while reading: ${JSON.stringify(readingText)}`);
+    const helpersNow = pdfHelperProcesses();
+    assert.ok(helpersNow.length > 0, 'the PDF helper process should still be alive before closing while reading');
+    log(`window while reading: ${JSON.stringify(readingText)}; PDF helpers=${helpersNow.length}`);
     await snap(page, 'closing-01-while-reading');
     const closeStarted = Date.now();
     await app.closeWindow('close window while reading');
     log(`window close while reading exited in ${Date.now() - closeStarted} ms`);
     await waitForNoOwnedProcesses('closing while reading');
+    const helpersAfter = pdfHelperProcesses();
+    assert.equal(helpersAfter.length, 0, `PDF helper processes left after close: ${JSON.stringify(helpersAfter.map((item) => item.command))}`);
     for (const item of files) {
       assertFileBytes(join(inbox, item.name), item.bytes, `${item.name} after closing during reading`);
     }
     assertNoPartials(vaultRoot);
   });
 
-  await steps.step('start again and finish reading the paper that was interrupted', async () => {
+  await steps.step('start again and finish reading the papers that were interrupted', async () => {
     restarted = await ctx.launch('reading-restart');
     const page = restarted.page;
     pageRef.current = page;
     await waitDesk(page);
-    await waitFor('at least one interrupted paper finishes reading after restart', 40_000, () => {
-      const records = files
-        .map((item) => readOcrRecord(vaultRoot, sha256(item.bytes)))
-        .filter((record) => record && ['done', 'partial', 'no_text', 'failed'].includes(record.state));
-      return records.length > 0 ? records[0] : null;
+    await waitFor('all interrupted PNG papers finish reading after restart', 40_000, () => {
+      const records = files.slice(1).map((item) => readOcrRecord(vaultRoot, sha256(item.bytes)));
+      return records.every((record) => record && ['done', 'partial', 'no_text', 'failed'].includes(record.state));
     }, 500);
-    await expect(page.locator('.sheet-wrap.is-reading')).toHaveCount(0, { timeout: 40_000 });
+    const helperAfterRestart = pdfHelperProcesses();
+    log(`PDF helpers after restart with the PDF on the desk: ${JSON.stringify(helperAfterRestart.map((item) => ({ pid: item.pid, command: item.command })))}`);
     const recordSummary = files.map((item, index) => {
       const record = readOcrRecord(vaultRoot, sha256(item.bytes));
       return { name: item.name, index, state: record?.state ?? 'queued', engine: record?.engine ?? null };
     });
     log(`reading states after restart: ${JSON.stringify(recordSummary)}`);
-    await snap(page, 'closing-03-restarted');
+    await snap(page, 'closing-02-restarted');
     await restarted.closeWindow('close restarted reading window');
     await waitForNoOwnedProcesses('closing while reading restart');
+    assert.equal(pdfHelperProcesses().length, 0, 'no PDF helper should remain after closing the restarted window');
     assertNoPartials(vaultRoot);
   }, 55_000);
 }
@@ -1247,6 +1760,8 @@ async function main() {
   const known = psJson('known-paths');
   log(`known folders: ${JSON.stringify(known)}`);
   try {
+    await runProbe();
+    log(`probe finished; using launch plan ${JSON.stringify(LAUNCH_PLAN)} in ${((Date.now() - startedAt) / 1000).toFixed(1)} s from start`);
     await runScenario('visit', (ctx) => visitScenario(ctx, known));
     await runScenario('paths', (ctx) => pathsScenario(ctx, known));
     await runScenario('long-root', (ctx) => longRootScenario(ctx, known));
@@ -1254,6 +1769,7 @@ async function main() {
     await runScenario('second-start', (ctx) => secondStartScenario(ctx, known));
     await runScenario('closing-while-reading', (ctx) => closingWhileReadingScenario(ctx, known));
   } finally {
+    await restoreWebPolicy('main finally');
     if (documentsChanged) {
       try {
         ps('restore-documents', DOCUMENTS_STATE);
@@ -1280,6 +1796,9 @@ try {
   FAILURES.push({ name: 'final leftovers', error });
 }
 
+if (!existsSync(join(ARTIFACTS, 'desktop-app-open.png'))) {
+  FAILURES.push({ name: 'desktop screenshot', error: new Error(desktopShotError || 'desktop-app-open.png was not saved') });
+}
 if (fatal) FAILURES.push({ name: 'fatal', error: fatal });
 if (FAILURES.length) {
   log(`RESULT: FAIL (${FAILURES.length} problem(s))`);
