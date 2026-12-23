@@ -120,3 +120,15 @@ test('search shows at most 30 results, moves with arrows and opens one', async (
   // Search was opened from the top bar button, so focus goes back to that button.
   await expect(searchButton).toBeFocused();
 });
+
+test('the text of a paper opened from search has the searched words marked and in view', async ({ page }) => {
+  await openApp(page, { inbox: [{ id: 1, key: 'warranty' }] });
+  await expect(page.locator('.sentence')).toContainText('hedge trimmer');
+  await pressKey(page, `${await modKey(page)}+k`);
+  await page.getByRole('combobox', { name: 'Search names and words' }).fill('records');
+  await expect(page.getByRole('option')).toHaveCount(1);
+  await pressKey(page, 'Enter');
+  await page.locator('.preview').getByRole('button', { name: 'Show the text' }).click();
+  await expect(page.locator('.preview-text mark')).toHaveText('records');
+  await expect(page.locator('.preview-text mark')).toBeInViewport();
+});

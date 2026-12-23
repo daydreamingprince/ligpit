@@ -1,0 +1,72 @@
+/* An open drawer: the same honey wood as the front, seen from above. Papers lie on its
+   floor, and every word sits on paper, never on the grain. */
+.shelfview.shelfview { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.shelfview .viewhead h1 { border-left: 5px solid var(--c); padding-left: var(--space-2); line-height: 1.2; }
+
+.shelfview .tray { position: relative; isolation: isolate; overflow: hidden; flex: 1; min-height: 0; display: flex; margin: var(--space-1) var(--space-4) 0; padding: 12px 14px 18px; background: var(--color-wood); border-radius: var(--radius-lg); box-shadow: inset 0 1.5px 0 var(--color-wood-shine), inset 0 -4px 0 rgb(0 0 0 / 0.18), var(--shadow-low); animation: pull-out var(--duration-base) var(--ease-out); }
+@keyframes pull-out { from { opacity: 0; transform: translateY(14px); } }
+/* The floor sits below the rim: shaded along the back and sides, lit at the front edge. */
+.shelfview .tray-floor { flex: 1; min-width: 0; min-height: 0; display: flex; background: var(--color-desk); border-radius: var(--radius-sm); box-shadow: inset 0 9px 14px -8px rgb(40 20 0 / 0.55), inset 6px 0 10px -8px rgb(40 20 0 / 0.5), inset -6px 0 10px -8px rgb(40 20 0 / 0.5), 0 1px 0 var(--color-wood-shine), 0 -1px 0 rgb(0 0 0 / 0.3); }
+
+.shelfview .shelf-body { flex: 1; min-width: 0; min-height: 0; display: flex; gap: var(--space-4); padding: var(--space-3); }
+
+/* The index: one long card at the side of the drawer, a tab for each year. */
+.shelfview .shelf-index { width: 256px; flex: none; min-height: 0; display: flex; flex-direction: column; background: var(--color-paper); border-radius: var(--radius-md); box-shadow: var(--shadow-low); overflow: hidden; }
+.shelfview .shelf-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--space-1) var(--space-1); scrollbar-width: thin; }
+.shelfview .shelf-list h2 { position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; align-items: center; padding: var(--space-2) var(--space-2) 4px; margin-bottom: 2px; font-size: var(--text-sm); font-weight: var(--weight-semibold); background: var(--color-paper); border-bottom: 2px solid var(--c); }
+.shelfview .shelf-list h2 span { font-size: var(--text-xs); color: var(--color-ink-secondary); }
+.shelfview .shelf-row { display: flex; align-items: center; gap: var(--space-2); padding: 6px var(--space-2); border-radius: var(--radius-md); cursor: pointer; scroll-margin-top: 2.5rem; }
+.shelfview .shelf-row:hover { background: var(--color-window); }
+.shelfview .shelf-row:active { background: var(--color-desk); }
+.shelfview .shelf-row > span:last-child { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.shelfview .shelf-row b { font-weight: var(--weight-regular); }
+.shelfview .shelf-row small { font-size: var(--text-xs); color: var(--color-ink-secondary); }
+.shelfview .shelf-row[aria-selected='true'] { background: var(--color-desk); box-shadow: inset 3px 0 0 var(--color-accent); }
+.shelfview .shelf-row[aria-selected='true'] b { font-weight: var(--weight-semibold); }
+.shelfview .shelf-row:focus-visible { outline-offset: -2px; }
+.shelfview .shelf-at { flex: none; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px var(--space-2); padding: 6px var(--space-3); border-top: 1px solid var(--color-hairline); font-size: var(--text-xs); color: var(--color-ink-secondary); }
+
+.shelfview .shelf-paper { flex: 1; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; cursor: zoom-in; overflow: hidden; border-radius: var(--radius-md); }
+.shelfview .shelf-paper .page { box-shadow: var(--shadow-sheet); rotate: -0.6deg; }
+.shelfview .shelf-paper:hover .page { rotate: 0deg; }
+.shelfview .shelf-paper:active .page { scale: 0.985; }
+
+.shelfview .shelf-empty { margin: auto; max-width: min(380px, calc(100% - 2 * var(--space-4))); padding: var(--space-6) var(--space-7); text-align: center; color: var(--color-ink-secondary); background: var(--color-paper); border-radius: 3px; box-shadow: var(--shadow-sheet); rotate: -0.6deg; }
+.shelfview .shelf-empty h2 { color: var(--color-ink); font-size: var(--text-xl); margin-bottom: var(--space-2); line-height: var(--leading-tight); }
+
+/* The sentence about the chosen paper, written on its own slip. */
+.shelfview .shelf-body .filed-scroll { background: var(--color-paper); border-radius: 3px; box-shadow: var(--shadow-low); padding: var(--space-4); }
+
+/* Going to another drawer: the paper drops out of this one. */
+.shelfview .shelf-paper .page, .shelfview .shelf-row { transition: transform var(--duration-drop) var(--ease-drop), opacity var(--duration-drop) var(--ease-drop), rotate var(--duration-fast) var(--ease-out), scale var(--duration-press) var(--ease-out); }
+.shelfview .shelf-paper.leaving .page { transform: translateY(45%) scale(0.35) rotate(3deg); opacity: 0; }
+.shelfview .shelf-row.leaving { transform: translateX(-24px); opacity: 0; }
+
+/* The list fills its index card; global.css still gives it a width of its own. */
+.shelfview .shelf-index .shelf-list { width: auto; flex: 1; }
+@media (max-height: 700px) { .shelfview .shelf-at span + span { display: none; } }
+
+@media (max-width: 1080px) {
+  .shelfview .shelf-index { width: 208px; }
+  .shelfview .tray { margin-inline: var(--space-3); padding: var(--space-2) var(--space-2) var(--space-3); }
+  .shelfview .shelf-body { gap: var(--space-3); padding: var(--space-2); }
+}
+
+.shelfview .shelf-body .filed-link:active { text-decoration-thickness: 2px; }
+
+/* Very large text. A rem here follows the reader's text size, so this comes in only when
+   the window holds few words across: the list and the sentence share the drawer, and the
+   picture waits behind "Look closer". */
+.shelfview.shelfview { container: drawer / size; }
+@container drawer (max-width: 40rem) {
+  .shelfview .viewhead { min-height: 0; }
+  .shelfview .tray { margin: 0 var(--space-1); padding: 6px; }
+  .shelfview .shelf-body { gap: 6px; padding: 4px; }
+  .shelfview .shelf-paper, .shelfview .shelf-row .page, .shelfview .shelf-at { display: none; }
+  .shelfview .shelf-index { width: 42%; }
+  .shelfview .shelf-list h2 { padding-block: 0; }
+  .shelfview .shelf-row { padding-block: 2px; line-height: 1.3; }
+  .shelfview .filed { flex: 1; width: auto; min-width: 0; }
+  .shelfview .filed .sentence { font-size: 1rem; line-height: 1.55; }
+  .shelfview .filed-acts { margin-top: var(--space-3); gap: var(--space-2); }
+}

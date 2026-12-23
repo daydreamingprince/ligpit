@@ -666,3 +666,99 @@ fn workflows_are_read_only_and_pin_every_action() {
         );
     }
 }
+
+#[test]
+fn advisories_are_checked_on_push_and_weekly_with_a_reviewed_exception() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("repo root");
+    let workflow = fs::read_to_string(repo.join(".github/workflows/licenses.yml"))
+        .expect("licenses workflow should be readable");
+    assert!(
+        workflow.contains("schedule:"),
+        "licenses workflow should have a weekly schedule"
+    );
+    let cron = workflow
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("- cron:"))
+        .expect("schedule should have a cron line")
+        .trim()
+        .trim_matches(['\'', '"']);
+    let fields: Vec<&str> = cron.split_whitespace().collect();
+    assert_eq!(fields.len(), 5, "cron should have five fields: {cron}");
+    assert_ne!(fields[4], "*", "the schedule should be weekly, not daily");
+    assert!(
+        workflow.contains("\npush:\n") || workflow.contains("\n  push:\n"),
+        "licenses workflow should run on push"
+    );
+    assert!(
+        !workflow.contains("branches:"),
+        "advisory checks should run on every push, not only selected branches"
+    );
+    assert!(
+        workflow.contains("check advisories"),
+        "cargo deny should check advisories"
+    );
+    assert!(workflow.contains("permissions:\n  contents: read"));
+    let deny = fs::read_to_string(repo.join("deny.toml")).expect("deny.toml should be readable");
+    assert!(
+        deny.contains("[advisories]"),
+        "deny.toml should configure advisories"
+    );
+    let advisory_line = deny
+        .lines()
+        .find(|line| line.contains("RUSTSEC-2026-0543"))
+        .expect("the unmaintained chrono advisory should be recorded");
+    assert!(
+        advisory_line.contains("reason") && deny.contains("2027-06-23"),
+        "an ignored advisory needs a reason and the date to look again: {advisory_line}"
+    );
+}
+
+#[test]
+fn unused_direct_dependencies_are_removed_and_test_only_ones_are_dev_dependencies() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("repo root");
+    let cargo = fs::read_to_string(repo.join("src-tauri/Cargo.toml")).expect("Cargo.toml");
+    let deps_section = cargo
+        .split("\n[dependencies]\n")
+        .nth(1)
+        .expect("dependencies section")
+        .split("\n[dev-dependencies]\n")
+        .next()
+        .expect("end of dependencies section")
+        .split("\n[target.")
+        .next()
+        .expect("end of dependencies section");
+    for name in ["axum", "tokio", "qrcode", "tracing", "walkdir"] {
+        assert!(
+            !deps_section
+                .lines()
+                .any(|line| line.starts_with(&format!("{name} "))
+                    || line.starts_with(&format!("{name}="))),
+            "{name} is not used by the app and should not be a direct dependency"
+        );
+    }
+    assert!(
+        !deps_section
+            .lines()
+            .any(|line| line.starts_with("tempfile ")),
+        "tempfile is only used by tests and belongs in dev-dependencies"
+    );
+    assert!(
+        cargo.contains("\n[dev-dependencies]\ntempfile ="),
+        "tempfile should remain available to tests as a dev-dependency"
+    );
+    let package = fs::read_to_string(repo.join("package.json")).expect("package.json");
+    for name in [
+        "@tauri-apps/plugin-autostart",
+        "@tauri-apps/plugin-notification",
+        "@tauri-apps/plugin-opener",
+    ] {
+        assert!(
+            !package.contains(name),
+            "{name} has no JavaScript caller in the app"
+        );
+    }
+}

@@ -33,3 +33,10 @@ exceptions = [
     { crate = "dtoa-short", allow = ["MPL-2.0"] },
     { crate = "selectors", allow = ["MPL-2.0"] },
 ]
+
+[advisories]
+ignore = [
+    # A notice that nobody maintains chrono any more, not a known security hole.
+    # Ligpit and lopdf both use it. Look again by 2027-06-23, or move to jiff or time.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no fixed release; review again 2027-06-23" },
+]

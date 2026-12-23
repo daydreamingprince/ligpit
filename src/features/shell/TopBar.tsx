@@ -1,5 +1,6 @@
 import type { AboutLink } from '../../lib/ipc';
 import { AboutName } from '../about/AboutName';
+import { KeysButton } from '../keys/KeysButton';
 import { Icon } from './Icon';
 import { isMac, shortcut } from './platform';
 import { PLACES, type Place } from './places';
@@ -66,6 +67,7 @@ export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, p
             <Icon name={mute ? 'off' : 'on'} />
             <span className="wide">{mute ? 'Sound off' : 'Sound on'}</span> <kbd>M</kbd>
           </button>
+          <KeysButton mac={mac} />
         </>
       )}
     </header>

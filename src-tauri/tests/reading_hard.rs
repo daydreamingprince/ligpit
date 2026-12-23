@@ -8,13 +8,13 @@
 mod common;
 
 use chrono::NaiveDate;
-use common::best_duration;
+use common::best_cpu_duration;
 use ligpit_lib::paths::ShelfKind;
 use ligpit_lib::rules::{suggest, DateOrder, SuggestInput, Suggestion};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn today() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 12, 22).expect("today should be valid")
@@ -815,10 +815,8 @@ fn hard_papers_stay_fast() {
         .iter()
         .max_by_key(|paper| paper.text.len())
         .expect("papers exist");
-    let elapsed = best_duration(5, "longest hard paper", || {
-        let started = Instant::now();
+    let elapsed = best_cpu_duration(2, "longest hard paper", || {
         let _ = run_paper(longest);
-        started.elapsed()
     });
     println!(
         "perf longest hard paper ({} bytes): {elapsed:?}",

@@ -194,9 +194,10 @@ pub(crate) struct VaultSession {
 
 impl VaultSession {
     /// Stops the reading queue and progress thread without waiting for a long
-    /// reading to return. The index connection closes when this session drops.
-    pub(crate) fn close(&self) {
+    /// reading to return.
+    pub(crate) fn stop_reading(&self) {
         self.queue.close();
+        crate::pdf::worker::end_cached_document();
         let handle = self
             .progress_thread
             .lock()
@@ -205,6 +206,11 @@ impl VaultSession {
         if let Some(handle) = handle {
             let _ = handle.join();
         }
+    }
+
+    /// Stops background reading and closes the index connection.
+    pub(crate) fn close(&self) {
+        self.stop_reading();
         self.db.close();
     }
 }
@@ -252,6 +258,7 @@ pub(crate) struct FilingUndoRecord {
     pub(crate) sha256: String,
     pub(crate) previous_row: crate::db::FileRow,
     pub(crate) previous_metadata: Option<crate::metadata::Metadata>,
+    pub(crate) written_metadata: Option<crate::metadata::Metadata>,
     pub(crate) year_dir_rel: String,
     pub(crate) filing_completed: bool,
 }
@@ -438,6 +445,7 @@ impl AppState {
         match self.open_session(root.clone(), true) {
             Ok((session, mut status)) => {
                 status.vault = Some(root_text);
+                let session_created_year_dirs = vault_mod::read_created_year_dirs(&session.root);
                 *self
                     .inner
                     .lock()
@@ -447,7 +455,7 @@ impl AppState {
                     last_filed: HashMap::new(),
                     undo_records: HashMap::new(),
                     next_filing_seq: 1,
-                    session_created_year_dirs: HashSet::new(),
+                    session_created_year_dirs,
                 };
             }
             Err(error) => {
@@ -491,6 +499,12 @@ impl AppState {
     ) -> Result<(VaultSession, VaultStatus), CommandError> {
         let layout: VaultLayout =
             vault_mod::create_vault(&root).map_err(|_| CommandError::vault_unavailable())?;
+        {
+            let _storage = self.lock_storage();
+            vault_mod::recover_move_journals(&layout.root);
+            crate::leftovers::cleanup_vault_work_files(&layout.root);
+            let _ = vault_mod::prepare_created_year_dirs(&layout.root);
+        }
         let db = Db::open_with_status(&self.app_data_dir)
             .map_err(|_| CommandError::new("indexFailed", "The index couldn't be opened."))?
             .0;
@@ -511,9 +525,6 @@ impl AppState {
             OcrQueue::with_engine(&root, Arc::clone(&db), Arc::clone(&self.engine))
                 .map_err(|_| CommandError::new("readingFailed", "Text reading couldn't start."))?,
         );
-        queue
-            .resume_queued()
-            .map_err(|_| CommandError::new("readingFailed", "Text reading couldn't start."))?;
         let waiting_details = Arc::new(Mutex::new(HashMap::new()));
         let progress_thread = spawn_progress_forwarder(
             queue.subscribe(),
@@ -550,6 +561,12 @@ impl AppState {
         match fsops::entry_kind_no_follow(&root) {
             Ok(Some(EntryKind::Dir)) => {}
             _ => return Err(CommandError::vault_missing()),
+        }
+        {
+            let _storage = self.lock_storage();
+            vault_mod::recover_move_journals(&root);
+            crate::leftovers::cleanup_vault_work_files(&root);
+            let _ = vault_mod::prepare_created_year_dirs(&root);
         }
         let db = Db::open_with_status(&self.app_data_dir)
             .map_err(|_| CommandError::new("indexFailed", "The index couldn't be opened."))?
@@ -635,11 +652,17 @@ impl AppState {
                     code: Some("vaultMissing".to_string()),
                     message: Some(VAULT_MISSING_MESSAGE.to_string()),
                 };
-                let mut inner = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                inner.status = missing.clone();
+                let session = {
+                    let mut inner = self
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    inner.status = missing.clone();
+                    inner.session.clone()
+                };
+                if let Some(session) = session {
+                    session.stop_reading();
+                }
                 missing
             }
             VaultState::Missing => {
@@ -663,12 +686,15 @@ impl AppState {
                 match self.open_existing_session(root.clone()) {
                     Ok((session, mut ready)) => {
                         ready.vault = Some(root_text);
+                        let session_created_year_dirs =
+                            vault_mod::read_created_year_dirs(&session.root);
                         let mut inner = self
                             .inner
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
                         inner.session = Some(Arc::new(session));
                         inner.status = ready.clone();
+                        inner.session_created_year_dirs = session_created_year_dirs;
                         ready
                     }
                     Err(error) => {
@@ -800,12 +826,15 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub(crate) fn mark_session_created_year_dir(&self, rel_path: &str) {
-        self.inner
+    pub(crate) fn mark_session_created_year_dir(&self, session: &VaultSession, rel_path: &str) {
+        let mut inner = self
+            .inner
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .session_created_year_dirs
-            .insert(rel_path.to_string());
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner.session_created_year_dirs.insert(rel_path.to_string()) {
+            let _ =
+                vault_mod::write_created_year_dirs(&session.root, &inner.session_created_year_dirs);
+        }
     }
 
     pub(crate) fn is_session_created_year_dir(&self, rel_path: &str) -> bool {
@@ -816,12 +845,15 @@ impl AppState {
             .contains(rel_path)
     }
 
-    pub(crate) fn forget_session_created_year_dir(&self, rel_path: &str) {
-        self.inner
+    pub(crate) fn forget_session_created_year_dir(&self, session: &VaultSession, rel_path: &str) {
+        let mut inner = self
+            .inner
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .session_created_year_dirs
-            .remove(rel_path);
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner.session_created_year_dirs.remove(rel_path) {
+            let _ =
+                vault_mod::write_created_year_dirs(&session.root, &inner.session_created_year_dirs);
+        }
     }
 
     pub(crate) fn record_filing(&self, mut record: FilingUndoRecord) {

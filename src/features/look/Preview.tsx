@@ -2,16 +2,21 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
   errorCode, getFile, getPageCount, getPreviewText, onOcrProgress, readAgain, rotateFile, type FileView, type PreviewText,
 } from '../../lib/ipc';
-import { PageCanvas } from '../desk/PageCanvas';
+import { isGone, PageCanvas } from '../desk/PageCanvas';
 import { safeName } from '../desk/format';
 import { loadPage, pageKey } from '../desk/pageImages';
 import { useSize } from '../desk/useSize';
 import { isMac } from '../shell/platform';
 import { refusal, type Deed } from './refusals';
 import { useLayer } from './useLayer';
+import { nameFor } from './names';
+import { titleParts } from './snippet';
 import './actions.css';
+import './search.css';
 
 const ZOOM = [1, 1.5, 2, 3];
+/** The most pixels the engine will draw along a page's longest side. */
+const MOST_PX = 3500;
 
 function noText(state: PreviewText['state']) {
   if (state === 'queued' || state === 'running' || state === 'waiting') return 'Still reading this one. The text will show here when it’s ready.';
@@ -24,6 +29,8 @@ interface Props {
   id: number;
   /** Open with the words Ligpit read beside the page. */
   withText?: boolean;
+  /** The words searched for, when search led here. They are marked in the text. */
+  query?: string;
   onClose: () => void;
   /** The paper was turned or is being read again. */
   onChanged?: (file: FileView) => void;
@@ -39,7 +46,7 @@ function TurnIcon({ left }: { left?: boolean }) {
   );
 }
 
-export function Preview({ id, withText, onClose, onChanged }: Props) {
+export function Preview({ id, withText, query, onClose, onChanged }: Props) {
   const [file, setFile] = useState<FileView | null>(null);
   const [gone, setGone] = useState(false);
   const [pages, setPages] = useState(1);
@@ -58,6 +65,23 @@ export function Preview({ id, withText, onClose, onChanged }: Props) {
   const stage = useRef<HTMLDivElement>(null);
   const words = useRef<HTMLPreElement>(null);
   const { width, height } = useSize(stage, 700, 500);
+  // A very long receipt fitted to the window is too thin to read, so it takes a readable
+  // width instead and the page scrolls.
+  // Holds how many times taller than wide such a page is, and 0 for any other.
+  const [long, setLong] = useState(0);
+  useEffect(() => {
+    const box = sheet.current?.querySelector<HTMLElement>('.page');
+    if (!box || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      if (box.dataset.drawn !== 'true' || !box.offsetWidth) return;
+      const ratio = box.offsetHeight / box.offsetWidth;
+      setLong(ratio > 2.6 ? Math.round(ratio * 10) / 10 : 0);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [file, page, width, height]);
 
   useEffect(() => {
     let live = true;
@@ -109,6 +133,22 @@ export function Preview({ id, withText, onClose, onChanged }: Props) {
     if (withText && text?.text) words.current?.focus();
   }, [withText, text]);
 
+  const scale = ZOOM[zoom]!;
+  const shownWidth = (long ? Math.min(380, width - 32) : width - 32) * scale;
+  // The engine's limit is on the longest side, so a tall page must ask by its height to be
+  // sharp across. Ordinary pages keep the two usual sizes.
+  const usual = scale > 1.5 ? 3200 : 1800;
+  const maxPx = long
+    ? Math.min(MOST_PX, Math.max(usual, Math.ceil((shownWidth * (window.devicePixelRatio || 1) * long) / 100) * 100))
+    : usual;
+
+  useEffect(() => {
+    const box = words.current;
+    const first = box?.querySelector('mark');
+    // Only the text scrolls, never the window around it.
+    if (box && first) box.scrollTop += first.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight / 3;
+  }, [text, showText, query]);
+
   const inTurn = (work: () => Promise<void>) => (line.current = line.current.then(work, work));
 
   const rotate = (clockwise: boolean) => {
@@ -129,7 +169,7 @@ export function Preview({ id, withText, onClose, onChanged }: Props) {
       try {
         const result = await rotateFile(id, clockwise);
         // Have the turned picture ready, so the page does not blink.
-        await loadPage(page ? `${pageKey(result)}#${page}` : pageKey(result), id, ZOOM[zoom]! > 1.5 ? 3200 : 1800, true, page);
+        await loadPage(page ? `${pageKey(result)}#${page}` : pageKey(result), id, maxPx, true, page);
         setFile(result);
         setVersion((v) => v + 1);
         onChanged?.(result);
@@ -179,6 +219,7 @@ export function Preview({ id, withText, onClose, onChanged }: Props) {
     else if (event.key === '0') setZoom(0);
   };
   const layer = useLayer(keys);
+  const locked = file?.ocrState === 'needsPassword';
 
   // A focused button that becomes disabled drops focus to the page; keep keys in the preview.
   useEffect(() => {
@@ -206,9 +247,10 @@ export function Preview({ id, withText, onClose, onChanged }: Props) {
     else navigator.clipboard.writeText(text!.text).then(() => setSaid('Text copied.'), all);
   };
 
-  const scale = ZOOM[zoom]!;
-  const folder = safeName(file?.path.split('/').slice(0, -1).join('/') ?? '');
-  const shownName = file ? safeName(file.filename) : '';
+  const inside = safeName(file?.path.split('/').slice(0, -1).join('/') ?? '');
+  // "Inbox" is the folder's name on disk. The app calls a paper there one on your desk.
+  const folder = inside === 'Inbox' ? 'On your desk' : inside;
+  const shownName = safeName(file?.filename ?? nameFor(id) ?? '');
   const state = file?.ocrState;
   const now = asking || state === 'queued' ? 'Waiting to be read…' : state === 'running' ? 'Reading the text…' : '';
   const canRead = !!file && !now && !['needsPassword', 'unsupported', 'waiting'].includes(file.ocrState);
@@ -217,8 +259,8 @@ export function Preview({ id, withText, onClose, onChanged }: Props) {
   const readProblem = problem?.deed === 'read again' && <p className="preview-no in-text" role="alert">{problem.text}</p>;
 
   return (
-    <div className="preview" role="dialog" aria-modal="true" aria-label={file ? shownName : 'Preview'} {...layer}>
-      <header className="preview-head">
+    <div className="preview" role="dialog" aria-modal="true" aria-label={shownName || 'Preview'} {...layer}>
+      <header className={`preview-head${gone ? ' gone' : ''}`}>
         <div className="preview-name">
           <h1>{shownName}</h1>
           <p className="mono">
@@ -226,20 +268,28 @@ export function Preview({ id, withText, onClose, onChanged }: Props) {
             <span className="preview-now" role="status">{now && !showText && ` · ${now}`}</span>
           </p>
         </div>
-        <button type="button" className="tb" disabled={page === 0} onClick={() => turn(-1)}>Previous page</button>
-        <span className="mono" aria-live="polite">Page {page + 1} of {pages}</span>
-        <button type="button" className="tb" disabled={page >= pages - 1} onClick={() => turn(1)}>Next page</button>
-        <button type="button" className="tb" disabled={zoom === 0} onClick={() => bigger(-1)} aria-label="Zoom out">−</button>
-        <span className="mono">{scale * 100}%</span>
-        <button type="button" className="tb" disabled={zoom === ZOOM.length - 1} onClick={() => bigger(1)} aria-label="Zoom in">+</button>
-        <span className="preview-turns">
-          <button type="button" className="tb" disabled={!file} onClick={() => rotate(false)}><TurnIcon left />Turn left</button>
-          <button type="button" className="tb" disabled={!file} onClick={() => rotate(true)}><TurnIcon />Turn right</button>
-        </span>
-        <button type="button" className="tb" aria-expanded={showText} onClick={() => setShowText(!showText)}>
-          {showText ? 'Hide the text' : 'Show the text'}
-        </button>
-        <button type="button" className="secondary" onClick={onClose}>Close <kbd>Esc</kbd></button>
+        {!gone && !locked && (
+          <div className="preview-tools">
+            {pages > 1 && (
+              <>
+                <button type="button" className="tb" disabled={page === 0} onClick={() => turn(-1)}>Previous page</button>
+                <span className="mono" aria-live="polite">Page {page + 1} of {pages}</span>
+                <button type="button" className="tb" disabled={page >= pages - 1} onClick={() => turn(1)}>Next page</button>
+              </>
+            )}
+            <button type="button" className="tb" disabled={zoom === 0} onClick={() => bigger(-1)} aria-label="Zoom out">−</button>
+            <span className="mono">{scale * 100}%</span>
+            <button type="button" className="tb" disabled={zoom === ZOOM.length - 1} onClick={() => bigger(1)} aria-label="Zoom in">+</button>
+            <span className="preview-turns">
+              <button type="button" className="tb" disabled={!file} onClick={() => rotate(false)}><TurnIcon left />Turn left</button>
+              <button type="button" className="tb" disabled={!file} onClick={() => rotate(true)}><TurnIcon />Turn right</button>
+            </span>
+            <button type="button" className="tb" aria-expanded={showText} onClick={() => setShowText(!showText)}>
+              {showText ? 'Hide the text' : 'Show the text'}
+            </button>
+          </div>
+        )}
+        <button type="button" className="secondary preview-close" onClick={onClose}>Close <kbd>Esc</kbd></button>
       </header>
       {problem?.deed === 'turned' && (
         <p className="preview-no" role="alert">
@@ -250,14 +300,22 @@ export function Preview({ id, withText, onClose, onChanged }: Props) {
       <div className="preview-body">
         <div className="preview-stage" ref={stage} tabIndex={0} role="region" aria-label="Page">
           {gone ? (
-            <p>This file isn’t here any more. It may have been moved or renamed.</p>
+            <div className="preview-gone">
+              <p>This file isn’t here any more. It may have been moved or renamed.</p>
+              <p>Look in your Ligpit folder, or close this and search for it.</p>
+            </div>
+          ) : locked ? (
+            <div className="preview-gone">
+              <p>This PDF needs its password, so Ligpit can’t show or read it.</p>
+              <p>Open it in your PDF app. To see it here, save a copy without a password and add that.</p>
+            </div>
           ) : file && (
             <div ref={sheet} className={`preview-turn${turned.moving ? ' moving' : ''}`} style={{ rotate: `${turned.by}deg`, scale: `${turned.scale}` }}>
-              <PageCanvas file={file} page={page} maxPx={scale > 1.5 ? 3200 : 1800} width={Math.max(80, (width - 32) * scale)} height={Math.max(80, (height - 32) * scale)} first />
+              <PageCanvas file={file} page={page} onMissing={(code) => isGone(code) && setGone(true)} maxPx={maxPx} width={Math.max(80, shownWidth)} height={long ? 1e5 : Math.max(80, (height - 32) * scale)} first />
             </div>
           )}
         </div>
-        {showText && (
+        {showText && !gone && !locked && (
           <aside className="preview-text" aria-label="Text">
             <div className="preview-text-head">
               <h2>Text</h2>
@@ -266,7 +324,9 @@ export function Preview({ id, withText, onClose, onChanged }: Props) {
             {now && <p className="preview-now" role="status">{now}</p>}
             {!text ? null : text.text ? (
               <>
-                <pre ref={words} tabIndex={0} className="mono">{text.text}</pre>
+                <pre ref={words} tabIndex={0} className="mono">
+                  {query ? titleParts(text.text, query).map((part, i) => (part.marked ? <mark key={i}>{part.text}</mark> : part.text)) : text.text}
+                </pre>
                 {readProblem}
                 {readButton('filed-link')}
               </>

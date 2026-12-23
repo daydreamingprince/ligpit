@@ -28,7 +28,12 @@ const CAPTION: Record<string, string> = {
   heicUnavailable: 'HEIC photo',
   tooLarge: 'Too large to show',
   pdfUnavailable: PDF_UNAVAILABLE,
+  fileMissing: 'File not found',
+  notFound: 'File not found',
 };
+
+/** The file itself is not there, so an older picture of it would mislead. */
+export const isGone = (code: string | null) => code === 'fileMissing' || code === 'notFound';
 
 function fit(ratio: number, width: number, height: number) {
   return width / height > ratio ? { width: height * ratio, height } : { width, height: width / ratio };
@@ -55,6 +60,7 @@ export function PageCanvas({ file, maxPx, width, height, first, crop, className,
     const show = ({ bitmap, code }: PageResult) => {
       const target = canvas.current;
       if (!bitmap || !target) {
+        if (isGone(code)) setDrawn(false);
         setMissing(code);
         report(code);
         return;
@@ -79,7 +85,7 @@ export function PageCanvas({ file, maxPx, width, height, first, crop, className,
       if (!standIn) setDrawn(false);
       const load = () =>
         void loadPage(key, file.id, maxPx, first, page).then((result) => {
-          if (live && (result.bitmap || !standIn)) show(result);
+          if (live && (result.bitmap || !standIn || isGone(result.code))) show(result);
         });
       // Thumbnails far down a long list are not rendered until they come near.
       if (first || typeof IntersectionObserver === 'undefined') load();

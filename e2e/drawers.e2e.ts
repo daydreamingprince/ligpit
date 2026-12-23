@@ -76,7 +76,9 @@ test('a drawer opens by keyboard, moves through its papers and opens an empty dr
 
   await pressKey(page, 'Enter');
   await expect(page.getByRole('dialog')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Previous page' })).toBeVisible();
+  // One page, so there are no pages to move through.
+  await expect(page.getByRole('button', { name: 'Zoom in' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Previous page' })).toHaveCount(0);
   await pressKey(page, 'Escape');
   await expect(page.getByRole('dialog')).toBeHidden();
   await expect(rows.nth(1)).toBeFocused();
@@ -181,4 +183,34 @@ test('no drawer opens by itself during quick filing, focus changes, resizing and
   await page.locator('[data-shelf="Important"]').click();
   await expect(page.getByRole('heading', { name: 'Important', exact: true })).toBeVisible();
   await expect(page.getByText('1 paper')).toBeVisible();
+});
+
+test('a full drawer is grouped by year, and Page Down, End and Home move far', async ({ page }) => {
+  await openApp(page, { shelves: [[400, null], [0, null], [0, null], [0, null], [0, null], [0, null]] });
+  await page.locator('[data-shelf="Receipts"]').click();
+  const list = page.getByRole('listbox', { name: 'Papers in Receipts' });
+  await expect(list.getByRole('option')).toHaveCount(400);
+  await expect(list.getByRole('group', { name: '2026' })).toBeVisible();
+  const at = page.locator('.shelf-at');
+  await expect(at).toContainText('1 of 400');
+  await pressKey(page, 'PageDown');
+  await expect(at).toContainText('11 of 400');
+  await pressKey(page, 'End');
+  await expect(at).toContainText('400 of 400');
+  await expect(list.getByRole('option').last()).toBeFocused();
+  await expect(list.getByRole('option').last()).toBeInViewport();
+  await pressKey(page, 'Home');
+  await expect(at).toContainText('1 of 400');
+  await expect(list.getByRole('option').first()).toBeInViewport();
+});
+
+test('at twice the text size an open drawer still shows rows and the whole sentence', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await openApp(page, { shelves: SHELF_COUNTS });
+  await page.addStyleTag({ content: 'html { font-size: 200% }' });
+  await page.locator('[data-shelf="Warranties"]').click();
+  await expect(page.getByRole('option').first().locator('small')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('.filed .chip')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('.shelf-paper')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Look closer', exact: true })).toBeVisible();
 });

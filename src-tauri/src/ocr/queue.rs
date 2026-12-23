@@ -208,6 +208,26 @@ fn saved_rotation(vault: &Path, sha256: &str) -> i32 {
         .unwrap_or(0)
 }
 
+fn existing_ocr_hashes(vault: &Path) -> HashSet<String> {
+    let mut hashes = HashSet::new();
+    let Ok(entries) = std::fs::read_dir(metadata::ocr_dir(vault)) else {
+        return hashes;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(stem) = name.strip_suffix(".txt") else {
+            continue;
+        };
+        if metadata::is_valid_sha256(stem) {
+            hashes.insert(stem.to_string());
+        }
+    }
+    hashes
+}
+
 /// A saved reading is only reused when it was made in the page's current
 /// direction.
 fn cached_reading_current(vault: &Path, sha256: &str) -> Option<Reading> {
@@ -239,6 +259,8 @@ struct State {
     sha_stripes: Vec<Arc<Mutex<()>>>,
     force_paths: HashSet<PathBuf>,
     rerun_after: HashSet<PathBuf>,
+    /// True once a reading has run since unused memory was last released.
+    memory_dirty: bool,
 }
 
 impl State {
@@ -257,6 +279,7 @@ impl State {
                 .collect(),
             force_paths: HashSet::new(),
             rerun_after: HashSet::new(),
+            memory_dirty: false,
         }
     }
 }
@@ -268,6 +291,8 @@ struct Inner {
     engine: Arc<dyn OcrEngine + Send + Sync>,
     state: Mutex<State>,
     changed: Condvar,
+    #[cfg(debug_assertions)]
+    pressure_relief_calls: std::sync::atomic::AtomicUsize,
 }
 
 fn lock_state(inner: &Inner) -> MutexGuard<'_, State> {
@@ -709,7 +734,8 @@ fn ocr_pdf_rotated<E: OcrEngine + ?Sized>(
     cancelled: &dyn Fn() -> bool,
 ) -> ocr::Result<ocr::OcrBytesResult> {
     let started = Instant::now();
-    match crate::pdf::open(bytes)? {
+    let mut reader = crate::pdf::PdfSession::start_for_reading()?;
+    match reader.open(bytes)? {
         crate::pdf::PdfOpen::NeedsPassword => {
             return Ok(ocr::OcrBytesResult {
                 outcome: ocr::OcrOutcome::NeedsPassword,
@@ -725,7 +751,7 @@ fn ocr_pdf_rotated<E: OcrEngine + ?Sized>(
         }
         crate::pdf::PdfOpen::Ok(_) => {}
     }
-    let pages = match crate::pdf::extract_pages(bytes) {
+    let pages = match reader.extract_pages() {
         Ok(pages) => pages,
         Err(crate::pdf::PdfError::NeedsPassword) => {
             return Ok(ocr::OcrBytesResult {
@@ -750,10 +776,16 @@ fn ocr_pdf_rotated<E: OcrEngine + ?Sized>(
         let has_text = own_text_alnum >= ocr::MIN_TEXT_ALNUM;
         let mut needs_ocr = !has_text;
         if has_text && own_text_alnum < ocr::PDF_OCR_IMAGE_MAX_TEXT_ALNUM {
-            if let Ok(coverage) = crate::pdf::page_image_coverage(bytes, index) {
-                if coverage >= ocr::PDF_OCR_IMAGE_MIN_COVERAGE {
-                    needs_ocr = true;
+            match reader.page_image_coverage(index) {
+                Ok(coverage) => {
+                    if coverage >= ocr::PDF_OCR_IMAGE_MIN_COVERAGE {
+                        needs_ocr = true;
+                    }
                 }
+                Err(crate::pdf::PdfError::TimedOut) => {
+                    return Err(crate::pdf::PdfError::TimedOut.into())
+                }
+                Err(_) => {}
             }
         }
         let own_trimmed = page_text.trim();
@@ -779,13 +811,16 @@ fn ocr_pdf_rotated<E: OcrEngine + ?Sized>(
             }
             continue;
         }
-        let image = match crate::pdf::render_page(bytes, index, ocr::PDF_RENDER_DPI) {
+        let image = match reader.render_page(index, ocr::PDF_RENDER_DPI) {
             Ok(image) => rotate_image(image, degrees),
             Err(crate::pdf::PdfError::NeedsPassword) => {
                 return Ok(ocr::OcrBytesResult {
                     outcome: ocr::OcrOutcome::NeedsPassword,
                     partial: false,
                 })
+            }
+            Err(crate::pdf::PdfError::TimedOut) => {
+                return Err(crate::pdf::PdfError::TimedOut.into())
             }
             Err(error) => {
                 failed_pages += 1;
@@ -984,11 +1019,22 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     let reading = if let Some(cached) = cached {
         Ok(cached)
     } else {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ocr_bytes_rotated(&bytes, inner.engine.as_ref(), rotation, &|| {
-                inner.is_cancelled()
-            })
-        })) {
+        let attempt = || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ocr_bytes_rotated(&bytes, inner.engine.as_ref(), rotation, &|| {
+                    inner.is_cancelled()
+                })
+            }))
+        };
+        let mut outcome = attempt();
+        if matches!(
+            outcome,
+            Ok(Err(OcrError::Pdf(crate::pdf::PdfError::TimedOut)))
+        ) && !inner.is_cancelled()
+        {
+            outcome = attempt();
+        }
+        match outcome {
             Ok(Ok(result)) => {
                 if inner.is_cancelled() {
                     Err(OcrError::Cancelled)
@@ -1047,6 +1093,22 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     needs_rerun
 }
 
+/// Returns freed picture buffers to the system once the reading queue is
+/// empty. Large buffers are kept for reuse while reading and released here,
+/// never per page.
+fn release_unused_memory(inner: &Inner) {
+    crate::memory::release_picture_memory();
+    #[cfg(debug_assertions)]
+    {
+        inner
+            .pressure_relief_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _ = inner;
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = inner;
+}
+
 fn worker_loop(inner: Arc<Inner>) {
     loop {
         let job = {
@@ -1057,6 +1119,7 @@ fn worker_loop(inner: Arc<Inner>) {
                 }
                 if let Some(job) = state.queue.pop_front() {
                     state.active += 1;
+                    state.memory_dirty = true;
                     break job;
                 }
                 state = match inner.changed.wait(state) {
@@ -1073,13 +1136,13 @@ fn worker_loop(inner: Arc<Inner>) {
             Ok(rerun) => needs_rerun = rerun,
             Err(_) => handle_job_panic(&inner, &job, &observed_hash),
         }
-        let rerun = {
+        let (rerun, release_memory) = {
             let mut state = lock_state(&inner);
             state.active = state.active.saturating_sub(1);
             state.scheduled_paths.remove(&job.path);
             let after_turn = state.rerun_after.remove(&job.path);
             let rerun = (needs_rerun || after_turn) && !state.cancelled;
-            if rerun && state.scheduled_paths.insert(job.path.clone()) {
+            let rerun = if rerun && state.scheduled_paths.insert(job.path.clone()) {
                 if let Some(entry) = state.known.get_mut(&job.path) {
                     let old_state = entry.state;
                     entry.state = OcrFileState::Queued;
@@ -1103,15 +1166,21 @@ fn worker_loop(inner: Arc<Inner>) {
                     path: job.path.clone(),
                     rel_path: job.rel_path.clone(),
                 });
-                drop(state);
-                inner.changed.notify_all();
                 true
             } else {
-                drop(state);
-                inner.changed.notify_all();
                 false
+            };
+            let release_memory = state.active == 0 && state.queue.is_empty() && state.memory_dirty;
+            if release_memory {
+                state.memory_dirty = false;
             }
+            drop(state);
+            (rerun, release_memory)
         };
+        if release_memory {
+            release_unused_memory(&inner);
+        }
+        inner.changed.notify_all();
         let _ = rerun;
     }
 }
@@ -1142,6 +1211,8 @@ impl OcrQueue {
             engine,
             state: Mutex::new(State::new()),
             changed: Condvar::new(),
+            #[cfg(debug_assertions)]
+            pressure_relief_calls: std::sync::atomic::AtomicUsize::new(0),
         });
         let queue = Self { inner };
         for index in 0..MAX_OCR_WORKERS {
@@ -1192,30 +1263,33 @@ impl OcrQueue {
             return Ok(0);
         };
         let rows = rows?;
+        let saved_ocr_hashes = existing_ocr_hashes(&self.inner.vault);
         let mut jobs = Vec::new();
         let mut resolved: Vec<(PathBuf, String, Reading)> = Vec::new();
         for row in rows {
             let path = self.inner.vault.join(&row.vault_rel_path);
-            if let Some(reading) = cached_reading_current(&self.inner.vault, &row.sha256) {
-                let search_text = if reading.state_name == "done" {
-                    reading.text.as_str()
-                } else {
-                    ""
-                };
-                let Some(updated) = self.inner.with_db(|db| {
-                    db.complete_ocr_hash(
-                        &row.sha256,
-                        reading.state_name,
-                        reading.engine.as_deref(),
-                        search_text,
-                    )
-                }) else {
-                    return Ok(0);
-                };
-                let updated = updated?;
-                if updated > 0 {
-                    resolved.push((path, row.vault_rel_path, reading));
-                    continue;
+            if saved_ocr_hashes.contains(&row.sha256) {
+                if let Some(reading) = cached_reading_current(&self.inner.vault, &row.sha256) {
+                    let search_text = if reading.state_name == "done" {
+                        reading.text.as_str()
+                    } else {
+                        ""
+                    };
+                    let Some(updated) = self.inner.with_db(|db| {
+                        db.complete_ocr_hash(
+                            &row.sha256,
+                            reading.state_name,
+                            reading.engine.as_deref(),
+                            search_text,
+                        )
+                    }) else {
+                        return Ok(0);
+                    };
+                    let updated = updated?;
+                    if updated > 0 {
+                        resolved.push((path, row.vault_rel_path, reading));
+                        continue;
+                    }
                 }
             }
             jobs.push(Job {
@@ -1405,6 +1479,11 @@ impl OcrQueue {
 
     /// Waits until no job is running or pending, up to `timeout`.
     pub fn wait_until_idle(&self, timeout: Duration) -> bool {
+        #[cfg(debug_assertions)]
+        if testing::idle_wait_is_forbidden() {
+            testing::record_forbidden_idle_wait();
+            return false;
+        }
         let deadline = Instant::now() + timeout;
         let mut state = lock_state(&self.inner);
         loop {
@@ -1484,7 +1563,43 @@ pub mod testing {
     use super::{lock_state, OcrQueue};
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
     use std::sync::{Mutex, OnceLock};
+
+    pub fn pressure_relief_calls(queue: &OcrQueue) -> usize {
+        queue.inner.pressure_relief_calls.load(Ordering::SeqCst)
+    }
+
+    pub fn reset_pressure_relief_calls(queue: &OcrQueue) {
+        queue.inner.pressure_relief_calls.store(0, Ordering::SeqCst);
+    }
+
+    thread_local! {
+        static FORBID_IDLE_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static FORBIDDEN_IDLE_WAITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Test hook: makes an idle wait on this thread record itself and fail
+    /// fast, so a command waiting for the reader is caught before any timeout.
+    pub fn forbid_idle_wait(forbid: bool) {
+        FORBID_IDLE_WAIT.with(|flag| flag.set(forbid));
+    }
+
+    pub fn reset_forbidden_idle_waits() {
+        FORBIDDEN_IDLE_WAITS.with(|count| count.set(0));
+    }
+
+    pub fn forbidden_idle_waits() -> usize {
+        FORBIDDEN_IDLE_WAITS.with(|count| count.get())
+    }
+
+    pub(super) fn idle_wait_is_forbidden() -> bool {
+        FORBID_IDLE_WAIT.with(|flag| flag.get())
+    }
+
+    pub(super) fn record_forbidden_idle_wait() {
+        FORBIDDEN_IDLE_WAITS.with(|count| count.set(count.get() + 1));
+    }
 
     fn placeholders() -> &'static Mutex<HashSet<PathBuf>> {
         static PLACEHOLDERS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();

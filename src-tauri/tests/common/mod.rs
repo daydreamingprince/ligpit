@@ -4,25 +4,215 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Upper bound for waits that only guard against a hang. It returns as soon
 /// as the work is done and is not a performance limit.
 pub const WAIT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Runs `measure` `runs` times and returns the fastest run. Every run must
-/// finish inside the shared hang guard.
-pub fn best_duration(runs: usize, label: &str, mut measure: impl FnMut() -> Duration) -> Duration {
-    assert!(runs > 0, "best_duration needs at least one run");
+#[cfg(target_os = "macos")]
+fn thread_cpu_time() -> Duration {
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: i64,
+        tv_nsec: i64,
+    }
+    extern "C" {
+        fn clock_gettime(clk_id: i32, tp: *mut Timespec) -> i32;
+    }
+    let mut now = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let ok = unsafe { clock_gettime(16, &mut now) } == 0;
+    if ok && now.tv_sec >= 0 && now.tv_nsec >= 0 {
+        Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+    } else {
+        Duration::ZERO
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn thread_cpu_time() -> Duration {
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: i64,
+        tv_nsec: i64,
+    }
+    extern "C" {
+        fn clock_gettime(clk_id: i32, tp: *mut Timespec) -> i32;
+    }
+    let mut now = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let ok = unsafe { clock_gettime(3, &mut now) } == 0;
+    if ok && now.tv_sec >= 0 && now.tv_nsec >= 0 {
+        Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+    } else {
+        Duration::ZERO
+    }
+}
+
+#[cfg(windows)]
+fn thread_cpu_time() -> Duration {
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn GetThreadTimes(
+            thread: *mut std::ffi::c_void,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+    let mut creation = FileTime { low: 0, high: 0 };
+    let mut exit = FileTime { low: 0, high: 0 };
+    let mut kernel = FileTime { low: 0, high: 0 };
+    let mut user = FileTime { low: 0, high: 0 };
+    let ok = unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    } != 0;
+    if !ok {
+        return Duration::ZERO;
+    }
+    let ticks = |time: &FileTime| (u64::from(time.high) << 32) | u64::from(time.low);
+    let total = ticks(&kernel).saturating_add(ticks(&user));
+    Duration::from_nanos(total.saturating_mul(100))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn thread_cpu_time() -> Duration {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
+}
+
+/// Work measured with a coarse CPU clock (Windows moves in 15.625 ms steps)
+/// must span at least this many clock steps so the quantization error is
+/// small and never reads as zero.
+const MIN_CLOCK_STEPS: u32 = 10;
+
+/// Finds a clock's real smallest positive step by watching it advance while
+/// the thread does a little busy work. No system name is involved.
+#[doc(hidden)]
+pub fn detect_clock_step_with_clock(mut now: impl FnMut() -> Duration) -> Duration {
+    let started = Instant::now();
+    let mut previous = now();
+    let mut smallest = Duration::MAX;
+    let mut positives = 0u32;
+    while positives < 6 && started.elapsed() < Duration::from_secs(2) {
+        let mut spin = 0u64;
+        for _ in 0..256 {
+            spin = std::hint::black_box(spin.wrapping_mul(6364136223846793005).wrapping_add(1));
+        }
+        let current = now();
+        if current > previous {
+            let delta = current - previous;
+            if delta < smallest {
+                smallest = delta;
+            }
+            positives += 1;
+            previous = current;
+        }
+    }
+    if smallest == Duration::MAX || smallest.is_zero() {
+        Duration::from_nanos(1)
+    } else {
+        smallest
+    }
+}
+
+fn clock_step() -> Duration {
+    static STEP: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *STEP.get_or_init(|| detect_clock_step_with_clock(thread_cpu_time))
+}
+
+/// The least CPU time a measurement should span on this machine's clock.
+pub fn min_cpu_span() -> Duration {
+    clock_step().saturating_mul(MIN_CLOCK_STEPS)
+}
+
+/// Runs `measure` as a repeatable operation until the thread CPU clock has
+/// advanced by at least [`MIN_CLOCK_STEPS`] clock steps, then returns the last
+/// value, the average CPU time per run, and the number of runs. The injected
+/// clock exists so the coarse-clock behaviour can be tested without Windows.
+#[doc(hidden)]
+pub fn measure_with_clock<T>(
+    label: &str,
+    step: Duration,
+    mut now: impl FnMut() -> Duration,
+    mut measure: impl FnMut() -> T,
+) -> (T, Duration, usize) {
+    let target = step.saturating_mul(MIN_CLOCK_STEPS);
+    let wall_started = Instant::now();
+    let cpu_started = now();
+    let mut last = measure();
+    let mut runs = 1usize;
+    loop {
+        let cpu_elapsed = now().saturating_sub(cpu_started);
+        let wall = wall_started.elapsed();
+        assert!(
+            wall < WAIT_TIMEOUT && cpu_elapsed < WAIT_TIMEOUT,
+            "{label} exceeded the {WAIT_TIMEOUT:?} hang guard: wall {wall:?}, cpu {cpu_elapsed:?}"
+        );
+        if cpu_elapsed >= target {
+            let divisor = u32::try_from(runs).expect("measurement runs fit in u32");
+            return (last, cpu_elapsed / divisor, runs);
+        }
+        last = measure();
+        runs += 1;
+    }
+}
+
+/// Measures one state-changing operation without repeating it. On a coarse
+/// clock a short reading is only a lower bound; callers that need an honest
+/// short measurement must combine independent operations until the total
+/// spans at least [`min_cpu_span`] and divide by their count.
+pub fn cpu_duration_once<T>(label: &str, measure: impl FnOnce() -> T) -> (T, Duration) {
+    let wall_started = Instant::now();
+    let cpu_started = thread_cpu_time();
+    let value = measure();
+    let cpu_elapsed = thread_cpu_time().saturating_sub(cpu_started);
+    let wall = wall_started.elapsed();
+    assert!(
+        wall < WAIT_TIMEOUT && cpu_elapsed < WAIT_TIMEOUT,
+        "{label} exceeded the {WAIT_TIMEOUT:?} hang guard: wall {wall:?}, cpu {cpu_elapsed:?}"
+    );
+    (value, cpu_elapsed)
+}
+
+/// Runs a repeatable operation until its CPU time spans enough clock steps,
+/// returning its last value and its average CPU time per run.
+pub fn cpu_duration<T>(label: &str, measure: impl FnMut() -> T) -> (T, Duration) {
+    let (value, average, _runs) = measure_with_clock(label, clock_step(), thread_cpu_time, measure);
+    (value, average)
+}
+
+/// Runs `measure` `runs` times and returns the least average thread CPU time
+/// it took. CPU time does not grow when the computer is busy with other work,
+/// and short work is repeated until it spans enough clock steps. The wall
+/// clock is only a hang guard.
+pub fn best_cpu_duration(runs: usize, label: &str, mut measure: impl FnMut()) -> Duration {
+    assert!(runs > 0, "best_cpu_duration needs at least one run");
+    let step = clock_step();
     let mut best = Duration::MAX;
     for _ in 0..runs {
-        let elapsed = measure();
-        assert!(
-            elapsed < WAIT_TIMEOUT,
-            "{label} exceeded the {WAIT_TIMEOUT:?} hang guard: {elapsed:?}"
-        );
-        if elapsed < best {
-            best = elapsed;
+        let ((), average, _repeats) =
+            measure_with_clock(label, step, thread_cpu_time, &mut measure);
+        if average < best {
+            best = average;
         }
     }
     best

@@ -1,11 +1,12 @@
 // Local preview of site/public with the _headers rules applied. Usage: node site/serve.mjs [port]
 import { createServer } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const root = fileURLToPath(new URL('./public', import.meta.url));
-const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
+const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.xml': 'application/atom+xml; charset=utf-8' };
 const rules = [];
 for (const line of (await readFile(path.join(root, '_headers'), 'utf8')).split('\n')) {
   if (!line.trim() || line.trim().startsWith('#')) continue;
@@ -40,6 +41,10 @@ createServer(async (req, res) => {
     else if (await isFile(path.join(file, 'index.html'))) return redirect(pathname + '/');
   }
   if (path.basename(file) === '_headers' || !(await isFile(file))) { file = path.join(root, '404.html'); status = 404; }
-  res.writeHead(status, { ...headersFor(pathname), 'content-type': types[path.extname(file)] || 'application/octet-stream' });
-  res.end(await readFile(file));
+  // text is compressed, as the host would, so downloads can be measured here
+  let body = await readFile(file);
+  const squeeze = /\.(html|css|js|svg|txt|xml)$/.test(file) && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+  if (squeeze) body = gzipSync(body);
+  res.writeHead(status, { ...headersFor(pathname), 'content-type': types[path.extname(file)] || 'application/octet-stream', ...(squeeze && { 'content-encoding': 'gzip' }) });
+  res.end(body);
 }).listen(Number(process.argv[2]) || 8788, '127.0.0.1', function () { console.log(`http://localhost:${this.address().port}/`); });

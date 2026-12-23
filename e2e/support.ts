@@ -25,6 +25,7 @@ export interface Setup {
   recent?: Scenario['recent'];
   /** Puts the pretend codes in the QR view. */
   codes?: boolean;
+  stores?: Scenario['stores'];
   whatsNew?: 'real' | 'three' | 'long' | 'empty' | 'unreadable';
 }
 

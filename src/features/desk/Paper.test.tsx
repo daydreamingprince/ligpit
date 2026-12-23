@@ -30,3 +30,22 @@ describe('a paper still being read', () => {
     expect(screen.queryByText(/Reading this page|Waiting for its turn/)).not.toBeInTheDocument();
   });
 });
+
+describe('a slow page', () => {
+  const later = /taking longer than most/;
+  const show = (props: { preparing?: boolean; queued?: number }) => {
+    vi.useFakeTimers();
+    render(<Paper paper={model('reading')} next={null} pageCount={undefined} {...props} />);
+    act(() => void vi.advanceTimersByTime(21_000));
+  };
+
+  it('gets a second line, counting only what the engine has queued', () => {
+    show({ queued: 3 });
+    expect(screen.getByText('This page is taking longer than most. 3 more are waiting their turn.')).toBeInTheDocument();
+  });
+
+  it('leaves it out while the note about the text reader is showing', () => {
+    show({ preparing: true });
+    expect(screen.queryByText(later)).not.toBeInTheDocument();
+  });
+});

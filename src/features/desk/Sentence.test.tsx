@@ -153,6 +153,14 @@ describe('what goes to the engine', () => {
     expect(editsForEngine(buildPaper(paper.view, paper.suggestion, edits, false), edits)).toEqual({ shelf: 'Warranties', store: 'Quay Lane' });
   });
 
+  it('does not send a past suggestion date when the person left the reminder alone', () => {
+    const paper = fake(1, 'warranty');
+    paper.suggestion.reminder!.isPast = true;
+    expect(editsForEngine(buildPaper(paper.view, paper.suggestion, {}, false), {})).toEqual({ shelf: 'Warranties' });
+    const edits = { remind: '' };
+    expect(editsForEngine(buildPaper(paper.view, paper.suggestion, edits, false), edits)).toEqual({ shelf: 'Warranties', dueDate: '' });
+  });
+
   it('sends the file name when the person named the paper', () => {
     const paper = fake(1, 'noText');
     const edits = { name: 'Garden wall', shelf: 'Important' as const };
@@ -176,6 +184,8 @@ describe('dates and names', () => {
 
   it('keeps a camera, scanner or arbitrary name as it is without its extension', () => {
     expect(titleFromFilename('IMG_4801.jpg')).toBe('IMG_4801');
+    expect(titleFromFilename('statement-november.pdf')).toBe('statement november');
+    expect(titleFromFilename('scan-2026-12-01.pdf')).toBe('scan-2026-12-01');
     expect(titleFromFilename('scan 7.pdf')).toBe('scan 7');
     expect(titleFromFilename('PXL_20261212_101112.png')).toBe('PXL_20261212_101112');
     expect(titleFromFilename('Screenshot 2026-12-01 at 10.11.12.png')).toBe('Screenshot 2026-12-01 at 10.11.12');

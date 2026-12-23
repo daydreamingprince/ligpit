@@ -75,6 +75,13 @@ pub fn filing_dir(vault: impl AsRef<Path>, shelf: ShelfKind, year: i32) -> PathB
     shelf_dir(vault, shelf).join(year.to_string())
 }
 
+/// A shelf/year folder from its validated relative path `Shelf/Year`.
+pub(crate) fn filing_dir_for_rel(vault: &Path, rel_path: &str) -> PathBuf {
+    rel_path
+        .split('/')
+        .fold(vault.to_path_buf(), |path, part| path.join(part))
+}
+
 fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }

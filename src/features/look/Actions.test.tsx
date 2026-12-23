@@ -1,13 +1,18 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { clearMocks } from '@tauri-apps/api/mocks';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../../App';
 import { installFakeCore } from '../../dev/fakeCore';
 import { fake } from '../../dev/papers';
 
+beforeEach(() => {
+  // These tests are about actions and order, not the 300 ms leave animation.
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+});
 afterEach(() => {
   cleanup();
   clearMocks();
+  vi.unstubAllGlobals();
 });
 
 const press = (key: string, extra: Partial<KeyboardEventInit> = {}) =>
@@ -47,7 +52,7 @@ describe('a paper in an open drawer', () => {
     await waitFor(() => expect(slip()).toHaveTextContent('Renamed.'));
     expect(core.called('rename_file')).toEqual([{ id: 1, name: expect.stringMatching(/^(\d{4}-\d{2}-\d{2}_)?Hedge cutter cover$/) }]);
     expect(word('Name')).toHaveTextContent('Hedge cutter cover');
-    expect(screen.getByRole('option')).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole('option')).toHaveFocus());
     await press('z', { metaKey: true });
     await waitFor(() => expect(slip()).toHaveTextContent('Name put back.'));
     expect(word('Name').textContent).toBe(before);
@@ -88,7 +93,7 @@ describe('a paper in an open drawer', () => {
     await waitFor(() => expect(screen.getByRole('option')).toHaveFocus());
     await click(within(slip() as HTMLElement).getByRole('button', { name: /Undo/ }));
     await screen.findByText('2 papers');
-    expect(slip()).toHaveTextContent('Moved back.');
+    await waitFor(() => expect(slip()).toHaveTextContent('Moved back.'));
   });
 
   it('never moves or opens twice from a held key', async () => {
@@ -135,7 +140,7 @@ describe('turning and reading again', () => {
     await act(async () => release());
     await waitFor(() => expect(document.querySelector<HTMLElement>('.preview-turn')!.style.rotate).toBe('0deg'));
     await click(button('Turn left'));
-    expect(core.called('rotate_file')).toEqual([{ id: 1, clockwise: true }, { id: 1, clockwise: false }]);
+    await waitFor(() => expect(core.called('rotate_file')).toEqual([{ id: 1, clockwise: true }, { id: 1, clockwise: false }]));
     core.fail('rotate_file', 'metadataFailed');
     await click(button('Turn right'));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('This turn couldn’t be saved. Your file is unchanged.'));
@@ -153,7 +158,7 @@ describe('turning and reading again', () => {
     expect(document.querySelector('pre')!.textContent).toBe(before);
     expect(screen.queryByRole('button', { name: 'Try reading again' })).toBeNull();
     await act(async () => release());
-    expect(core.called('read_again')).toEqual([{ id: 1 }]);
+    await waitFor(() => expect(core.called('read_again')).toEqual([{ id: 1 }]));
     await waitFor(() => expect(button('Try reading again')).toBeInTheDocument());
   });
 

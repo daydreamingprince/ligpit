@@ -1,7 +1,7 @@
 // What one waiting paper says: its sentence, title, file name and state line.
 import type { FileEdits, FileView, MoneyDirection, Shelf, SuggestionView } from '../../lib/ipc';
 import { formatDecimal, placesOf, toDecimal, toMinor } from '../money/money';
-import { capitalize, fileNameFor, formatDate, safeName, slug } from './format';
+import { capitalize, fileNameFor, formatDate, safeName, slug, titleFromFilename } from './format';
 import { MESSAGES, PLACEHOLDER, STATE_LINE, split, type MessageKey, type Slot } from './messages';
 
 /** What the person changed. `undefined` means "use the suggestion"; dates are ISO. */
@@ -183,8 +183,8 @@ export function buildPaper(
   }
 
   let title: string;
-  if (reading || !known) title = stem(file.filename);
-  else if (named) title = edits.name || (suggestedStem === 'paper' ? stem(file.filename) : suggestedStem.replaceAll('-', ' '));
+  if (reading || !known) title = titleFromFilename(file.filename);
+  else if (named) title = edits.name || (suggestedStem === 'paper' ? titleFromFilename(file.filename) : suggestedStem.replaceAll('-', ' '));
   else {
     const word = kind === 'receipt' || kind === 'warranty' || kind === 'bill' ? kind : '';
     const head = capitalize(word ? [item, word].filter(Boolean).join(' ') : item || 'Paper');
@@ -247,7 +247,6 @@ export function editsForEngine(paper: Paper, edits: Edits): FileEdits {
   const named = paper.keys[0] !== undefined && split(paper.keys[0]).some((part) => part.slot === 'name');
   if (named && paper.filename !== paper.suggestion.filename) out.filename = paper.filename;
   if (edits.remind !== undefined) out.dueDate = edits.remind;
-  else if (paper.suggestion.reminder?.isPast) out.dueDate = '';
   // As above: only what the person changed about the money.
   if (paper.money) {
     if (edits.amount !== undefined || edits.currency !== undefined) {

@@ -11,6 +11,8 @@ import { Sentence } from './features/desk/Sentence';
 import { useSize } from './features/desk/useSize';
 import { WaitingGrid } from './features/desk/WaitingGrid';
 import { DropOverlay } from './features/intake/DropOverlay';
+import { KnownPapers, placeOf } from './features/intake/KnownPapers';
+import { useHasRead } from './features/intake/useHasRead';
 import { FirstRun } from './features/setup/FirstRun';
 import { FolderProblem } from './features/setup/FolderProblem';
 import { SyncNote } from './features/setup/SyncNote';
@@ -55,6 +57,8 @@ function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id
   const at = papers.findIndex((paper) => paper.id === state.currentId);
   const next = papers.slice(at + 1).find((p) => stateOf(p.file, false) !== 'reading')?.file ?? null;
   const closeMenu = useCallback(() => store.openMenu(false), [store]);
+  const hasRead = useHasRead(store, state.progress);
+  const preparing = state.slowRead && !hasRead && isMac();
 
   if (!current) return <EmptyDesk filed={state.filed} onChoose={onChoose} />;
   if (state.view === 'all') {
@@ -80,13 +84,13 @@ function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id
   return (
     <div className="desk" ref={desk}>
       <Pile papers={papers} currentId={state.currentId} reading={reading} height={height} onSelect={store.select} onSeeAll={store.showGrid} />
-      <Paper paper={current} next={next} pageCount={state.pages[current.id]} onLookCloser={onPreview} />
+      <Paper paper={current} next={next} pageCount={state.pages[current.id]} onLookCloser={onPreview} preparing={preparing} queued={state.progress?.queued ?? 0} onChanged={store.turned} />
       <Sentence
         paper={current}
         edits={state.edits[current.id] ?? {}}
         menuOpen={state.menuOpen}
         nudge={state.nudge}
-        slowRead={state.slowRead && isMac()}
+        slowRead={preparing}
         alone={papers.every((p) => stateOf(p.file, false) === 'reading')}
         onEdit={(patch) => store.edit(current.id, patch)}
         onRestore={(previous) => store.restore(current.id, previous)}
@@ -107,7 +111,7 @@ export default function App() {
   const [searching, setSearching] = useState(false);
   const [recent, setRecent] = useState<Recent[]>([]);
   const lastQuery = useRef('');
-  const [preview, setPreview] = useState<{ id: number; withText?: boolean } | null>(null);
+  const [preview, setPreview] = useState<{ id: number; withText?: boolean; query?: string } | null>(null);
   const [opened, setOpened] = useState<Shelf | null>(null);
   const drawerOpener = useRef<HTMLElement | null>(null);
   const look = useCallback((id: number, withText?: boolean) => setPreview({ id, withText }), []);
@@ -120,7 +124,8 @@ export default function App() {
     const opener = drawerOpener.current;
     drawerOpener.current = null;
     setOpened(null);
-    if (opener?.isConnected) opener.focus();
+    // The body is what had the keyboard when nothing did, so it is no place to go back to.
+    if (opener && opener !== document.body && opener.isConnected) opener.focus();
     else focusDesk();
   }, []);
   const openAboutLink = useCallback((link: AboutLink) => openLink(link), []);
@@ -222,6 +227,17 @@ export default function App() {
     setSearching(true);
   }, []);
 
+  // A number that has just chosen from a list of drawers. Pressed again at once, it is the same
+  // choice made twice, not a wish to go and look in that drawer.
+  const listed = useRef({ key: '', at: 0 });
+  useEffect(() => {
+    const note = (event: KeyboardEvent) => {
+      if (document.querySelector('[role="menu"]')) listed.current = { key: event.key, at: Date.now() };
+    };
+    window.addEventListener('keydown', note, true);
+    return () => window.removeEventListener('keydown', note, true);
+  }, []);
+
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       if (event.key === 'Enter' && event.repeat) {
@@ -268,9 +284,14 @@ export default function App() {
         if (key === 'Escape' && place === 'coming') leave();
         return;
       }
+      // The number on a drawer's front. A held key opens nothing twice.
+      const twice = key === listed.current.key && Date.now() - listed.current.at < 1000;
+      const drawer = /^[1-6]$/.test(key) && !twice ? SHELVES[Number(key) - 1]! : null;
       // With a drawer open, the waiting paper is left exactly as it is.
       if (opened) {
         if (key === 'Escape') backToDesk();
+        // Escape still returns to where the first drawer was opened from.
+        else if (drawer && drawer !== opened && !event.repeat) setOpened(drawer);
         return;
       }
       if (key === 'Escape') {
@@ -282,6 +303,11 @@ export default function App() {
       }
       const control = event.target instanceof Element && event.target.closest('button, a');
       if ((key === 'Enter' || key === ' ') && control) return;
+      // With no paper in front of you to choose a drawer for, the number opens it, as a click does.
+      if (drawer && (live.view === 'all' || live.currentId === null)) {
+        if (!event.repeat) openDrawer(drawer);
+        return;
+      }
       if (live.view !== 'desk') return;
       if (key === 'j' || key === 'ArrowDown' || key === 'ArrowRight') {
         event.preventDefault();
@@ -304,7 +330,7 @@ export default function App() {
     };
     window.addEventListener('keydown', keys);
     return () => window.removeEventListener('keydown', keys);
-  }, [store, search, choose, look, opened, backToDesk, place, go, leave]);
+  }, [store, search, choose, look, opened, backToDesk, openDrawer, place, go, leave]);
 
   useEffect(() => {
     const front = () => void store.checkFolder();
@@ -341,6 +367,16 @@ export default function App() {
               {state.notice.lines.map((line) => (
                 <p key={line}>{line}</p>
               ))}
+              <KnownPapers
+                papers={state.notice.known ?? []}
+                onShow={(paper) => {
+                  if (!placeOf(paper.at).waiting) return look(paper.id!);
+                  setOpened(null);
+                  store.showDesk();
+                  store.select(paper.id!);
+                  focusDesk();
+                }}
+              />
               {names && <p className="mono names">{state.notice.names.join(', ')}</p>}
             </div>
             {state.notice.names.length > 0 && (
@@ -419,11 +455,11 @@ export default function App() {
           last={lastQuery.current}
           onQuery={(query) => (lastQuery.current = query)}
           indexing={!!state.progress && state.progress.running + state.progress.queued > 0}
-          onOpen={look}
+          onOpen={(id) => setPreview({ id, query: lastQuery.current })}
           onClose={() => setSearching(false)}
         />
       )}
-      {desk && preview && <Preview key={preview.id} onChanged={store.turned} id={preview.id} withText={preview.withText} onClose={() => setPreview(null)} />}
+      {desk && preview && <Preview key={preview.id} onChanged={store.turned} id={preview.id} withText={preview.withText} query={preview.query} onClose={() => setPreview(null)} />}
       <DropOverlay visible={dropping && desk} />
       <div className="sr" aria-live="polite">
         <span key={state.announcement.id}>{state.announcement.text}</span>

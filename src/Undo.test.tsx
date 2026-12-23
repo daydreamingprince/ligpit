@@ -40,13 +40,13 @@ describe('undo', () => {
     await press('Enter');
     await screen.findByText('Your desk is clear.');
     await undo();
-    expect(onDesk()).toMatch(/Water bill/);
+    await waitFor(() => expect(onDesk()).toMatch(/Water bill/));
     await undo();
     await undo();
-    expect(core.called('undo_filing')).toEqual([{ id: 3 }, { id: 2 }, { id: 1 }]);
-    expect(pile()).toEqual(before);
+    await waitFor(() => expect(core.called('undo_filing')).toEqual([{ id: 3 }, { id: 2 }, { id: 1 }]));
+    await waitFor(() => expect(pile()).toEqual(before));
     expect(onDesk()).toMatch(/warranty/);
-    expect([count('Warranties'), count('Receipts'), count('Bills')]).toEqual(['0', '0', '0']);
+    await waitFor(() => expect([count('Warranties'), count('Receipts'), count('Bills')]).toEqual(['0', '0', '0']));
     await waitFor(() => expect(slip()).toHaveTextContent('Put back on your desk.'));
     await undo();
     expect(core.called('undo_filing')).toHaveLength(3);
@@ -65,7 +65,7 @@ describe('undo', () => {
     expect(screen.getByRole('textbox', { name: 'Store or issuer' })).toHaveTextContent('Harbour Tools');
     expect(screen.getByRole('button', { name: 'Drawer: Medical. Change' })).toBeInTheDocument();
     await press('Enter');
-    expect(core.filed.at(-1)!.edits).toEqual({ shelf: 'Medical', store: 'Harbour Tools' });
+    await waitFor(() => expect(core.filed.at(-1)!.edits).toEqual({ shelf: 'Medical', store: 'Harbour Tools' }));
   });
 
   it('waits for a filing that has not finished, and returns the paper at once', async () => {
@@ -112,8 +112,8 @@ describe('undo', () => {
     expect(count('Receipts')).toBe('1');
     core.fail('undo_filing', null);
     await undo();
-    expect(core.called('undo_filing').at(-1)).toEqual({ id: 1 });
-    expect(pile()).toHaveLength(2);
+    await waitFor(() => expect(core.called('undo_filing').at(-1)).toEqual({ id: 1 }));
+    await waitFor(() => expect(pile()).toHaveLength(2));
   });
 
   it('leaves Cmd and Ctrl+Z to the word being typed', async () => {
@@ -143,7 +143,7 @@ describe('undo', () => {
     expect(document.activeElement).not.toBe(button);
     expect(fireEvent.mouseDown(button)).toBe(false);
     await act(async () => fireEvent.click(button));
-    expect(pile()).toHaveLength(3);
+    await waitFor(() => expect(pile()).toHaveLength(3));
     expect(document.querySelector('.slip button')).toBeNull();
   });
 

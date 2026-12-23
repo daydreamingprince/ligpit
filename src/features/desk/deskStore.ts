@@ -27,6 +27,8 @@ export interface Slip {
 export interface Notice {
   lines: string[];
   names: string[];
+  /** Files that are already in the folder, and where. */
+  known?: { name: string; id: number | null; at: string }[];
 }
 
 export interface Filed {
@@ -297,6 +299,12 @@ export class DeskStore {
     this.ask();
   }
 
+  /** Shared details may have changed: ask about every waiting paper again. */
+  private refreshWaiting() {
+    for (const file of this.state.files) this.stale.add(file.id);
+    this.gather();
+  }
+
   private ask() {
     while (this.asking.size < 4 && this.askQueue.length) {
       const id = this.askQueue.shift()!;
@@ -347,7 +355,7 @@ export class DeskStore {
     this.set({ progress, files });
     this.watchSlowReading(progress);
     if (unknown) void this.reload();
-    else if (changed) this.gather();
+    else if (changed) this.refreshWaiting();
   };
 
   private watchSlowReading(progress: OcrProgress) {
@@ -516,6 +524,7 @@ export class DeskStore {
           filed: [...this.state.filed],
           slip: filing.undone ? this.state.slip : { id: ++this.counter, message: `Filed in ${shelf}.`, shelf, ms: 8000, undo: true },
         });
+        this.refreshWaiting();
         void this.settle(shelf, 1);
         return 'drawer';
       },
@@ -524,6 +533,7 @@ export class DeskStore {
         const code = errorCode(error);
         if (code === 'indexFailed') {
           // The file has moved; only the index is behind.
+          this.refreshWaiting();
           this.say(NOTES.indexError, shelf, 12000);
           void this.settle(shelf, 1);
           return 'drawer';
@@ -540,6 +550,7 @@ export class DeskStore {
           filed: this.state.filed.filter((f) => f !== filing),
           mark: null,
         });
+        this.refreshWaiting();
         if (code === 'vaultChanged') void this.reload();
         else if (code === 'vaultMissing') this.set({ phase: 'missing' });
         else if (code === 'fileMissing' || code === 'notFound') {
@@ -630,8 +641,7 @@ export class DeskStore {
     this.returning.delete(file.id);
     this.set({ files: withPaper(this.state.files, file) });
     // Its name may have changed, so ask what it is again.
-    this.stale.add(file.id);
-    this.gather();
+    this.refreshWaiting();
     this.say(restoredName === 'changed' ? `Put back as ${safeName(file.filename)}, because the old name was taken.` : NOTES.putBack, shelf);
   }
 
@@ -661,7 +671,7 @@ export class DeskStore {
     );
     if (files.some((f) => f.id === file.id)) this.stale.add(file.id);
     this.set({ files, touched: { n: this.state.touched.n + 1, id: file.id } });
-    this.gather();
+    this.refreshWaiting();
   };
 
   offerUndo = (undo: () => boolean) => {
@@ -679,6 +689,7 @@ export class DeskStore {
       if (filing.file.id === file.id) Object.assign(filing, { moved: true, shelf, title: titleFromFilename(file.filename) });
     }
     this.set({ filed: [...this.state.filed], touched: { n: this.state.touched.n + 1, id: file.id } });
+    this.refreshWaiting();
     await this.settle(shelf, 0);
   }
 
@@ -769,7 +780,14 @@ export function noticeFor(results: ImportedFile[]): Notice | null {
   if (indexLater?.message) lines.push(indexLater.message);
   if (!lines.length) return null;
   const many = refused.length + known.length > 1;
-  return { lines: lines.slice(0, 3), names: many ? [...refused, ...known].map((r) => r.sourceName) : [] };
+  const found = known.flatMap((r) => {
+    const at = r.duplicateOf ?? r.path;
+    return at ? [{ name: r.sourceName, id: r.id, at }] : [];
+  });
+  return {
+    lines: lines.slice(0, 3), names: many ? [...refused, ...known].map((r) => r.sourceName) : [],
+    ...(found.length ? { known: found } : {}),
+  };
 }
 
 export const createDeskStore = () => new DeskStore();

@@ -19,7 +19,16 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Undo puts a filed paper back on your desk under its old name. If the file has changed since, Ligpit leaves it alone and tells you.
 - Messy scans are read more carefully: swapped letters and numbers in dates, missing spaces and Filipino wording such as "isang taon" are understood.
 - Receipts are named after the first thing you bought, like "Hex key set", when the paper lists its items.
+- The shop is told apart from titles like "Sales Invoice", and quantities and currency signs are left out of item names.
 - Due dates are told apart from adverts. A promo or points that expire no longer hide the day a bill is due.
+- The first photo after installing or updating can take a few minutes on a Mac. Ligpit now says why, and that you can file by hand while you wait.
+- A locked PDF, a damaged file, a page with no words or a file type Ligpit can't read is marked on the paper itself, with a next step.
+- Drop a file you already have, and Ligpit tells you where it is and can show it.
+- Papers that need a look have a tab in the waiting pile and in See all.
+- If a paper is changed outside Ligpit while it waits, Ligpit reads it again and you can file it straight away.
+- Two copies of the same receipt share the details you typed, and the second one shows them before you file it.
+- If the computer stops in the middle of filing, your paper is still there when you open Ligpit again.
+- A half-copied file left behind by a crash comes back to your desk if it is the only copy. Other leftovers are cleared a day later.
 - When Ligpit isn't sure about a date or a word, it marks it so you can check. If you type a date it can't read, it waits for you to fix it before filing.
 
 **Finding**
@@ -27,8 +36,11 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Search by file name or by the words inside a paper, with Cmd+K on a Mac or Ctrl+K on Windows.
 - Search shows the papers you filed last, before you type anything.
 - Papers still waiting keep their own file name in search, like `IMG_4801`.
-- A large preview of any paper, with zoom, pages and the text Ligpit read.
-- Open a drawer to see its papers by year.
+- A large preview of any paper, with zoom, pages and the text Ligpit read. Long receipts open at a size you can read.
+- A PDF that gets stuck no longer holds up your other papers. Ligpit tries it twice, then says it couldn't be read.
+- The words you searched for are marked in file names and in the text.
+- If a file was moved or deleted outside Ligpit, or a PDF is locked, Ligpit says so and tells you what to do.
+- Open a drawer by clicking it or pressing 1 to 6. Inside, each year has its own tab, and Page Up, Page Down, Home and End move faster through a long list.
 - Fix a paper after filing it: change its name, date or drawer right in the sentence, with Undo.
 - Turn a sideways page left or right. Your file isn't changed; Ligpit remembers the turn and reads the page again.
 - Ask Ligpit to read a paper again, or show it in Finder or Explorer.
@@ -37,13 +49,14 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 - Choose where your papers live. Ligpit tells you first if the folder already has files, syncs to a cloud service or can't be written to.
 - If the folder goes missing, for example when a drive is unplugged, Ligpit says so and carries on when it's back.
+- Empty year folders that Ligpit made are removed after an Undo or a move. Folders you made are never touched.
 
 **The app itself**
 
 - Works without the internet and without an account.
 - Reading large scans and photos uses much less memory. The part that reads text closes after five quiet minutes and starts again when you need it.
 - Your search index and settings can be opened only by your own account on a Mac.
-- Light and dark, and the main steps work from the keyboard. Sounds can be turned off with M.
+- Light and dark, and the main steps work from the keyboard. Press ? to see the keys that work where you are. Sounds can be turned off with M.
 - Close a search, a drawer or the large preview, and the keyboard is back where you were.
 - A logo: a receipt folded into an L, on a honey wood drawer.
 - An About screen with the version, the license and a few words from the maker. Its source code and support links open in your browser.
@@ -59,5 +72,6 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Built with Tauri 2, Rust, React and TypeScript. The window has five narrow permissions and cannot open files by itself or load anything from the internet.
 - Licensed under GPL-3.0-or-later. Bundled fonts and libraries are listed with their licenses in `docs/licenses/`.
 - Every change is built and tested on macOS and Windows before it is added.
+- Known security notices for the Rust libraries are checked on every push and once a week.
 
 [Unreleased]: https://github.com/daydreamingprince/ligpit/commits/main

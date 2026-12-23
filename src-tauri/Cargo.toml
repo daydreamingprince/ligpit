@@ -28,19 +28,16 @@ rusqlite = { version = "=0.44.0", features = ["bundled"] }
 pdfium-render = "=0.9.8"
 lopdf = "=0.48.0"
 image = "=0.25.10"
-axum = "=0.8.9"
-tokio = { version = "=1.55.0", features = ["full"] }
-qrcode = "=0.15.0"
-tempfile = "=3.27.0"
 sha2 = "=0.11.3"
 chrono = "=0.4.46"
 rand = "=0.10.5"
 thiserror = "=2.0.21"
-tracing = "=0.1.45"
 unicode-normalization = "=0.1.26"
-walkdir = "=3.1.1"
 kamadak-exif = "=0.6.2"
 regex = "=1.13.2"
+
+[dev-dependencies]
+tempfile = "=3.27.0"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 tauri-plugin-autostart = "=2.7.0"

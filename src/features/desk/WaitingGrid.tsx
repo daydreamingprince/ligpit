@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { SmallPaper } from '../intake/SmallPaper';
 import { Icon } from '../shell/Icon';
 import { PageCanvas, PDF_UNAVAILABLE } from './PageCanvas';
 import { useMissing } from './useMissing';
@@ -15,11 +16,14 @@ interface Props {
   onOpen: (id: number) => void;
 }
 
+/** The paper last moved to, so a visit to a drawer does not lose the place. */
+let lastPlace: number | null = null;
+
 export function WaitingGrid({ papers, currentId, filter, reading, onFilter, onBack, onOpen }: Props) {
   const list = useRef<HTMLUListElement>(null);
   const look = papers.filter((paper) => paper.needsLook);
   const shown = filter === 'look' ? look : papers;
-  const [focused, setFocused] = useState(currentId);
+  const [focused, setFocused] = useState(lastPlace ?? currentId);
   const { missing, remember } = useMissing();
   const active = shown.some((p) => p.id === focused) ? focused : shown[0]?.id;
 
@@ -31,11 +35,22 @@ export function WaitingGrid({ papers, currentId, filter, reading, onFilter, onBa
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat && active !== undefined && active !== null) onOpen(active);
+      if (!event.repeat && active !== undefined && active !== null) {
+        lastPlace = null;
+        onOpen(active);
+      }
       return;
     }
     const items = [...list.current!.children] as HTMLElement[];
     const columns = Math.max(1, items.filter((item) => item.offsetTop === items[0]!.offsetTop).length);
+    const edge = event.key === 'Home' ? 0 : event.key === 'End' ? shown.length - 1 : null;
+    if (edge !== null && shown[edge]) {
+      event.preventDefault();
+      event.stopPropagation();
+      setFocused(shown[edge].id);
+      items[edge]!.focus();
+      return;
+    }
     const by = ({ ArrowDown: columns, j: columns, ArrowUp: -columns, k: -columns, ArrowRight: 1, ArrowLeft: -1 } as Record<string, number>)[event.key];
     if (!by) return;
     event.preventDefault();
@@ -72,22 +87,31 @@ export function WaitingGrid({ papers, currentId, filter, reading, onFilter, onBa
           return (
             <li
               key={paper.id}
+              className={paper.needsLook ? 'look-at' : undefined}
               role="option"
               aria-selected={paper.id === currentId}
               tabIndex={paper.id === active ? 0 : -1}
               aria-label={`${paper.title}, ${note}`}
               title={paper.title}
-              onFocus={() => setFocused(paper.id)}
-              onClick={() => onOpen(paper.id)}
+              onFocus={() => {
+                lastPlace = paper.id;
+                setFocused(paper.id);
+              }}
+              onClick={() => {
+                lastPlace = null;
+                onOpen(paper.id);
+              }}
             >
               <span className="thumb">
-                <PageCanvas
-                  file={paper.file}
-                  maxPx={240}
-                  width={112}
-                  height={104}
-                  onMissing={(code) => remember(paper.id, code)}
-                />
+                <SmallPaper paper={paper}>
+                  <PageCanvas
+                    file={paper.file}
+                    maxPx={240}
+                    width={112}
+                    height={104}
+                    onMissing={(code) => remember(paper.id, code)}
+                  />
+                </SmallPaper>
               </span>
               <b>{paper.title}</b>
               {unavailable ? (

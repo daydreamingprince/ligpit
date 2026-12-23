@@ -1,10 +1,11 @@
+import { RubberStamp } from '../intake/RubberStamp';
 import type { Filed } from './deskStore';
 import { PageCanvas } from './PageCanvas';
 
 /** Three blank papers, to show what belongs here. Only a picture. */
 function Waiting() {
   return (
-    <div className="blanks" aria-hidden="true">
+    <div className="blanks still-life" aria-hidden="true">
       <span className="blank slim t1">
         <i /><i /><i /><i /><i /><i />
       </span>
@@ -15,6 +16,7 @@ function Waiting() {
       <span className="blank card t4">
         <i /><i /><i />
       </span>
+      <RubberStamp className="rests" />
     </div>
   );
 }
@@ -36,13 +38,14 @@ export function EmptyDesk({ filed, onChoose }: { filed: Filed[]; onChoose: () =>
   const count = filed.length;
   return (
     <div className="clear">
-      <div className="fan">
+      <div className="fan still-life">
         {filed.slice(-5).map((paper, i) => (
           <figure key={paper.file.id} className={`t${(i % 4) + 1} p-${paper.shelf.toLowerCase()}`}>
             <PageCanvas file={paper.file} maxPx={360} width={150} height={150} />
             <figcaption>{paper.shelf}</figcaption>
           </figure>
         ))}
+        <RubberStamp className="rests" />
       </div>
       <h1>Your desk is clear.</h1>
       <p>

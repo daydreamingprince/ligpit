@@ -3,8 +3,10 @@ import { getFile, search, type FileView, type SearchResult, type Shelf } from '.
 import { PageCanvas, PDF_UNAVAILABLE } from '../desk/PageCanvas';
 import { useMissing } from '../desk/useMissing';
 import { formatDate, titleFromFilename } from '../desk/format';
-import { snippetParts } from './snippet';
+import { snippetParts, titleParts } from './snippet';
 import { useLayer } from './useLayer';
+import { rememberName } from './names';
+import './search.css';
 
 const WAIT_MS = 120;
 
@@ -67,6 +69,7 @@ export function Search({ recent, last, onQuery, indexing, onOpen, onClose, revis
         .catch(() => null)
         .then((results) => {
           if (!live) return;
+          results?.forEach((r) => rememberName(r.id, r.filename));
           setAnswer({ query: asked, results });
           setActive(0);
         });
@@ -116,7 +119,9 @@ export function Search({ recent, last, onQuery, indexing, onOpen, onClose, revis
       >
         <i aria-hidden="true" />
         <Thumb id={r.id} revision={revision} onMissing={remember} />
-        <span className="hit-title">{title}</span>
+        <span className="hit-title">
+          {titleParts(title, asked).map((part, i) => (part.marked ? <mark key={i}>{part.text}</mark> : part.text))}
+        </span>
         <span className="hit-place mono">{where}</span>
         {snippet && (
           <span className="hit-words">
@@ -168,12 +173,17 @@ export function Search({ recent, last, onQuery, indexing, onOpen, onClose, revis
           {asked && group('Names', names, 0)}
           {asked && group('Words inside', words, names.length)}
         </div>
-        <p className="search-state" role="status">
+        <p className={`search-state${!rows.length ? ' alone' : ''}`} role="status">
           {!asked ? 'Type a name, a store or any word on the page.'
           : !current ? ''
           : !current.results ? 'Search isn’t ready. Your files are unchanged. Try again in a moment.'
           : !rows.length ? `No files match “${asked}”. Try fewer words, or part of a name.`
           : `${rows.length === 1 ? '1 file' : `${rows.length} files`}. Arrows to move, Enter to look.`}
+        </p>
+        <p className="search-keys" aria-hidden="true">
+          <span><kbd>↑</kbd> <kbd>↓</kbd> Move</span>
+          <span><kbd>↵</kbd> Look</span>
+          <span><kbd>Esc</kbd> Close</span>
         </p>
       </div>
     </div>

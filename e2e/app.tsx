@@ -38,6 +38,7 @@ const scenario: Scenario = {
   nameTaken: setup.nameTaken,
   recent: setup.recent,
   qr: setup.codes ? sampleCodes() : undefined,
+  stores: setup.stores,
   pageImage: (paper, maxPx) => drawPaper(paper, maxPx),
 };
 

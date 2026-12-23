@@ -740,6 +740,12 @@ function collectRustNotices(root) {
   for (const pkg of metadata.packages) {
     for (const id of licenseIdsInExpression(pkg.license)) accepted.add(id);
   }
+  const rootPackage = metadata.packages.find((pkg) => pkg.name === 'ligpit');
+  const devDirect = new Set(
+    (rootPackage?.dependencies ?? [])
+      .filter((dep) => dep.kind === 'dev')
+      .map((dep) => dep.name),
+  );
 
   const tempDir = mkdtempSync(join(tmpdir(), 'ligpit-about-'));
   try {
@@ -831,7 +837,7 @@ function collectRustNotices(root) {
     });
 
     const missingDirect = rootDependencies.filter(
-      (name) => !crates.some((crate) => crate.name === name),
+      (name) => !devDirect.has(name) && !crates.some((crate) => crate.name === name),
     );
     if (missingDirect.length > 0) {
       throw new Error(

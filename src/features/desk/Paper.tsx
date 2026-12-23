@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FileView } from '../../lib/ipc';
+import { Condition, TroubleStep, troubleOf } from '../intake/Condition';
+import { RubberStamp } from '../intake/RubberStamp';
+import { NOTES } from './messages';
 import { loadPage, pageKey } from './pageImages';
 import { PageCanvas } from './PageCanvas';
 import type { Paper as Model } from './paperModel';
@@ -14,30 +17,51 @@ interface Props {
   pageCount: number | undefined;
   /** Opens the large preview. Until it exists the paper is only a picture. */
   onLookCloser?: (id: number) => void;
+  /** The text reader is still getting ready: the note beside the paper says so. */
+  preparing?: boolean;
+  /** Papers the engine has queued behind this one. */
+  queued?: number;
+  /** A paper is being read again, at the person's request. */
+  onChanged?: (file: FileView) => void;
+}
+
+/** After this long, one more line says the page is slow. */
+const LATER_S = 20;
+
+/** Counts the seconds this paper has been waited for. */
+function useSeconds(running: boolean, id: number) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    setSeconds(0);
+    if (!running) return;
+    const started = Date.now();
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [running, id]);
+  return seconds;
 }
 
 /**
  * Under a page that is still being read: what is happening, and a count of seconds that keeps
- * moving, because the first reading after installing can take more than a minute.
+ * moving, because the first reading after installing can take minutes.
  */
-function Reading({ queued }: { queued: boolean }) {
-  const [seconds, setSeconds] = useState(0);
-  useEffect(() => {
-    const started = Date.now();
-    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
-    return () => clearInterval(timer);
-  }, []);
+function Reading({ waiting, seconds }: { waiting: boolean; seconds: number }) {
   const time = seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
   return (
     <figcaption className="reading-now">
       <b aria-hidden="true" />
-      {queued ? 'Waiting for its turn' : 'Reading this page'}
+      {waiting ? 'Waiting for its turn' : 'Reading this page'}
       {seconds >= 3 && <span className="mono"> {time}</span>}
     </figcaption>
   );
 }
 
-export function Paper({ paper, next, pageCount, onLookCloser }: Props) {
+function slowLine(queued: number) {
+  if (!queued) return NOTES.slowRead;
+  return queued === 1 ? NOTES['slowRead.one'] : NOTES['slowRead.more'].replace('{n}', String(queued));
+}
+
+export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued = 0, onChanged }: Props) {
   const stage = useRef<HTMLDivElement>(null);
   const { width, height } = useSize(stage, 500, 500);
   const pages = pageCount && pageCount > 1 ? pageCount : 0;
@@ -47,9 +71,21 @@ export function Paper({ paper, next, pageCount, onLookCloser }: Props) {
   }, [next]);
 
   const reading = paper.state === 'reading';
+  const inQueue = paper.file.ocrState === 'queued';
+  const seconds = useSeconds(reading, paper.id);
+  const later = reading && !inQueue && !preparing && seconds >= LATER_S;
+  const trouble = troubleOf(paper.state);
+  const mark = reading ? (
+    <>
+      <span className="scan" aria-hidden="true" />
+      <RubberStamp className="waits" />
+    </>
+  ) : (
+    trouble && <Condition trouble={trouble} ext={paper.file.ext} />
+  );
 
   const picture = (
-    <PageCanvas file={paper.file} maxPx={DESK_PX} width={Math.max(40, width - 28)} height={Math.max(40, height - 22 - (pages ? 26 : 0) - (reading ? 28 : 0))} first />
+    <PageCanvas file={paper.file} maxPx={DESK_PX} width={Math.max(40, width - 28)} height={Math.max(40, height - 22 - (pages ? 26 : 0) - (reading ? 28 : 0) - (later ? 24 : 0) - (trouble ? 42 : 0))} first />
   );
 
   return (
@@ -58,15 +94,17 @@ export function Paper({ paper, next, pageCount, onLookCloser }: Props) {
         {onLookCloser ? (
           <button type="button" className="sheet" data-keep-focus aria-label={`Look closer at ${paper.title}`} onClick={() => onLookCloser(paper.id)}>
             {picture}
-            {reading && <span className="scan" aria-hidden="true" />}
+            {mark}
           </button>
         ) : (
           <div className="sheet" role="img" aria-label={paper.title}>
             {picture}
-            {reading && <span className="scan" aria-hidden="true" />}
+            {mark}
           </div>
         )}
-        {reading && <Reading queued={paper.file.ocrState === 'queued'} />}
+        {reading && <Reading waiting={inQueue} seconds={seconds} />}
+        {later && <p className="later">{slowLine(queued)}</p>}
+        {trouble && <TroubleStep key={paper.id} trouble={trouble} id={paper.id} onChanged={onChanged} />}
         {pages > 0 && !reading && <figcaption className="mono">Page 1 of {pages}</figcaption>}
       </figure>
     </div>
