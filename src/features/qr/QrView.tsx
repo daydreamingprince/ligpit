@@ -41,6 +41,9 @@ export function QrView({ onClose, onAddFiles }: Props) {
   const found = find(state.records, query);
   const chosen = found.find((r) => r.sha256 === chosenId) ?? (query ? found[0] : KINDS.flatMap((k) => found.filter((r) => r.kind === k))[0]) ?? null;
 
+  const chosenNow = useRef(chosen?.sha256);
+  chosenNow.current = chosen?.sha256;
+
   useEffect(() => {
     root.current?.focus();
     void store.load();
@@ -141,7 +144,8 @@ export function QrView({ onClose, onAddFiles }: Props) {
       return setChoice(set);
     }
     const opened = await store.open(record.sha256);
-    if (field.current?.value !== query) return;
+    // The person may have typed on, or moved to another code, while the picture was read.
+    if (field.current?.value !== query || chosenNow.current !== record.sha256) return;
     if (opened === 'failed' || !opened.codes.length) return focusIn('.qr-say button');
     if (opened.codes.length > 1) return focusIn('.qr-which button');
     show(record);

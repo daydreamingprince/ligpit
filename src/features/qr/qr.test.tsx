@@ -87,6 +87,24 @@ describe('the QR view', () => {
     await waitFor(() => expect(document.activeElement).toBe(input));
   });
 
+  it('never fills the screen with a row that was left while its picture was still being read', async () => {
+    open([SAMPLE_QR.store, SAMPLE_QR.wifi]);
+    const core = (window as unknown as { __TAURI_INTERNALS__: { invoke: (...args: unknown[]) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const invoke = core.invoke;
+    let release = () => {};
+    const gate = new Promise<void>((done) => (release = done));
+    core.invoke = async (...args) => {
+      if (args[0] === 'qr_open') await gate;
+      return invoke(...args);
+    };
+    const row = await screen.findByRole('button', { name: /Corner Store Sample/ });
+    row.focus();
+    press('Enter');
+    press('ArrowDown');
+    await act(async () => release());
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('opens the chosen row with Enter', async () => {
     open();
     await type('kuya');
