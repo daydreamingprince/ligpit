@@ -1,0 +1,1822 @@
+[
+  {
+    "id": "M1",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "LUNTIAN FRESH MART\nBrgy. Maligaya, Sample City\nTIN 000-111-222-SAMPLE\nRice 5kg            285.00\nCooking oil 2x96    192.00\nCanned tuna 4x40    160.00\nTOTAL             ₱ 637.00\nCASH              ₱1,000.00\nSUKLI             ₱  363.00\nSalamat po!",
+    "expected": {
+      "amount_minor": 63700,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (637.00; PHP; money out; receipt)"
+    }
+  },
+  {
+    "id": "M2",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "BOTIKA SINAG\nOfficial Receipt  No. SAMPLE-2201\nAmlodipine 5mg x30          300.00\nSC Discount Sale\nLess VAT (12%)               32.14\nVAT-Exempt Sale             267.86\nLess SC Discount 20%         53.57\nAMOUNT DUE              PHP 214.29\nSC/OSCA ID: SAMPLE-0000\nSignature: ________",
+    "expected": {
+      "amount_minor": 21429,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (214.29; PHP; money out; receipt)"
+    }
+  },
+  {
+    "id": "M3",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "KAINAN SA TABING DAGAT\nTable 7    Pax 4    PWD 1\n2 Sinigang na hipon      640.00\n1 Plain rice platter     150.00\n1 Crispy pata            480.00\nGross                  1,270.00\nLess VAT (PWD share)      34.02\nLess PWD 20%              56.70\nTOTAL DUE            P 1,179.28\nCash                   1,200.00\nChange                    20.72",
+    "expected": {
+      "amount_minor": 117928,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1179.28; PHP; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M4",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "BAHAY KUBO GRILL\nInihaw na liempo         450.00\nKare-kare                380.00\nEnsalada at inumin       290.00\nSubtotal               1,120.00\nService Charge 10%       112.00\nTOTAL               Php 1,232.00\nVATable Sales          1,000.00\nVAT 12%                  120.00\nVAT-Exempt Sales           0.00",
+    "expected": {
+      "amount_minor": 123200,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1232.00; PHP; money out; receipt)"
+    }
+  },
+  {
+    "id": "M5",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "Carinderia ni Aling Nena\nadobo          120\n2 rice, sabaw   65\ntotal          185\nbayad          200\nsukli           15",
+    "expected": {
+      "amount_minor": 18500,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (185.00; PHP; money out; receipt) | corrected key: explicit correction (currency ask)"
+    }
+  },
+  {
+    "id": "M6",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "GCash\nExpress Send\nSent to  JU** D. S.\n0900 000 1234\nAmount              3,500.00\nTotal Amount Sent  ₱3,500.00\nRef No. 1002 334 556677\nDec 4, 2026 6:12 PM",
+    "expected": {
+      "amount_minor": 350000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (3500.00; PHP; money out; receipt)"
+    }
+  },
+  {
+    "id": "M7",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "TINDAHAN ONLINE KO\nPayment successful\nYou paid with GCash\nPHP 899.00\nMerchant: Sample Gadget Stall\nBalance after: PHP 12,450.75\nRef 9988776655443",
+    "expected": {
+      "amount_minor": 89900,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (899.00; PHP; money out; receipt)"
+    }
+  },
+  {
+    "id": "M8",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "MUEBLES DE NARRA WORKSHOP\nACKNOWLEDGMENT RECEIPT\nReceived from: A. Halimbawa\nItem: Dining set (6 seats)\nContract price      ₱18,500.00\nPartial payment     ₱ 5,000.00\nBalance on delivery ₱13,500.00\nReceived by: ______",
+    "expected": {
+      "amount_minor": 500000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (5000.00; PHP; money out; receipt)"
+    }
+  },
+  {
+    "id": "M9",
+    "country": "Philippines",
+    "kind": "bill",
+    "text": "ILAW ELECTRIC SERVICE\nStatement of Account   Acct SAMPLE-55-0192\nCurrent Charges             1,845.20\nPrevious Balance (arrears)  1,990.40\nLate payment surcharge         37.00\nTOTAL AMOUNT DUE        PHP 3,872.60\nDue: Immediately (arrears) / 18 Dec 2026\nDisconnection notice for unpaid arrears",
+    "expected": {
+      "amount_minor": 387260,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (3872.60; PHP; money out; bill)"
+    }
+  },
+  {
+    "id": "M10",
+    "country": "Philippines",
+    "kind": "bill",
+    "text": "TUBIG BAYAN WATER CO.\nBilling month: November 2026\nConsumption 26 cu.m\nTotal Amount Due        742.50\nDue date: 12/20/2026\nAmount after due date   779.63\nMeter No. 00779912",
+    "expected": {
+      "amount_minor": 74250,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (742.50; PHP; money out; bill) | corrected key: explicit correction (currency ask)"
+    }
+  },
+  {
+    "id": "M11",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "PANADERYA MASARAP\n3 Ube loaf @165         495.00\nVATable Sales           441.96\nVAT Amount               53.04\nVAT-Exempt                0.00\nZero-Rated                0.00\nTOTAL                   495.00\nLoyalty card 6001 2233 4455\nPoints earned 49   Points balance 1,250",
+    "expected": {
+      "amount_minor": 49500,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (495.00; PHP; money out; receipt) | corrected key: explicit correction (currency ask)"
+    }
+  },
+  {
+    "id": "M12",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "SHINE AUTO CARE\nChange oil labor       1,200.00\nOil filter               350.00\nTOTAL                 1550.00\nTENDERED              2000.00\nCHANGE                 450.00\nCall us 0900-555-2026\nOdometer 45210",
+    "expected": {
+      "amount_minor": 155000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1550.00; PHP; money out; receipt) | corrected key: explicit correction (currency ask)"
+    }
+  },
+  {
+    "id": "M13",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "PALENGKE PLUS SUPERMARKET\nGrocery A            1,200.25\nGrocery B            1,250.50\nTOTAL\n                   ₱2,450.75\nDebit Card **** **** **** 4821\nAPPR CODE 004512",
+    "expected": {
+      "amount_minor": 245075,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (2450.75; PHP; money out; receipt)"
+    }
+  },
+  {
+    "id": "M14",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "SARI-SARI NI KUYA DODONG\n2xSoftdrinks120.00    240.00\n3xSkyflakes40.00      120.00\nTOTAL360.00\nCASH500.00\nSUKLI140.00",
+    "expected": {
+      "amount_minor": 36000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (360.00; PHP; money out; receipt) | corrected key: explicit correction (currency ask)"
+    }
+  },
+  {
+    "id": "M15",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "HARDWARE NG BAYAN\nPlywood 1/4           650.00\nNails & glue          435.00\nTOTAL               1,O85.OO\nCASH                1,1OO.OO\nCHANGE                 15.OO",
+    "expected": {
+      "amount_minor": 108500,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1085.00; PHP; money out; receipt) | corrected key: explicit correction (currency ask)"
+    }
+  },
+  {
+    "id": "M16",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "KLINIKA ASUL\nConsultation          800.00\nLaboratory            450.00\nTOTAL                 125000\nCASH                 1,500.00\nCHANGE                 250.00",
+    "expected": {
+      "amount_minor": 125000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1250.00; PHP; money out; receipt) | corrected key: explicit correction (currency ask)"
+    }
+  },
+  {
+    "id": "M17",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "EATERY (faded thermal print)\nulam          9500\nrice          3O\nT0TAL        1 5\ncash\nsalamat",
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (none; ask; money out; receipt) | corrected key keeps ask currency"
+    }
+  },
+  {
+    "id": "M18",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "ST. SAMPLE ACADEMY FOUNDATION\nOFFICIAL RECEIPT\nReceived the sum of FIFTEEN THOUSAND PESOS ONLY\n(₱15,000.00)\nas 2nd of 4 tuition instalments\nTotal school fee 60,000.00\nDate: 05 Dec 2026",
+    "expected": {
+      "amount_minor": 1500000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (15000.00; PHP; money out; receipt)"
+    }
+  },
+  {
+    "id": "M19",
+    "country": "Philippines",
+    "kind": "bill",
+    "text": "BAHAY APPLIANCE FINANCING\nInstalment Notice  4 of 12\nLoan principal        25,000.00\nPaid to date           6,249.99\nOutstanding balance   18,750.01\nAMOUNT DUE THIS MONTH  P2,083.33\nDue 15 Dec 2026",
+    "expected": {
+      "amount_minor": 208333,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (2083.33; PHP; money out; bill) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M20",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "TAHANAN NG PAG-ASA FOUNDATION\nOfficial Donation Receipt\nDonor: B. Halimbawa\nAmount: Five Hundred Pesos Only (PHP 500.00)\nTIN 000-222-333-SAMPLE\nMaraming salamat sa inyong tulong",
+    "expected": {
+      "amount_minor": 50000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (500.00; PHP; money out; donation)"
+    }
+  },
+  {
+    "id": "M21",
+    "country": "Philippines",
+    "kind": "payslip",
+    "text": "SAMPLE TRADING CORP.  PAYSLIP\nPeriod: 1-15 Dec 2026   Emp No 00451\nBasic pay            24,000.00\nAllowance             1,500.00\nGROSS PAY            25,500.00\nSSS                   1,125.00\nPhilHealth              450.00\nPag-IBIG                200.00\nWithholding tax       1,039.60\nTOTAL DEDUCTIONS      2,814.60\nNET PAY          PHP 22,685.40",
+    "expected": {
+      "amount_minor": 2268540,
+      "currency": "PHP",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (22685.40; PHP; money in; payslip)"
+    }
+  },
+  {
+    "id": "M22",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "BANGKO HALIMBAWA\nCASH DEPOSIT SLIP\nAccount name: C. Sample (own savings)\nAccount no 0012-3456-78\n1000 x 8 pcs\nTOTAL DEPOSIT   PHP 8,000.00\nTeller validation: 07DEC26",
+    "expected": {
+      "amount_minor": 800000,
+      "currency": "PHP",
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (8000.00; PHP; no money moved; bank slip)"
+    }
+  },
+  {
+    "id": "M23",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "LAMIG APPLIANCES  WARRANTY CARD\nModel: AC-SAMPLE 1.0HP\nSerial SN-00112233445\nDate of purchase: 02 Dec 2026\nPrice paid: ₱12,990.00\n1 year parts, 5 years compressor\nHotline (02) 8000-1234",
+    "expected": {
+      "amount_minor": 1299000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (12990.00; PHP; money out; warranty)"
+    }
+  },
+  {
+    "id": "M24",
+    "country": "Philippines",
+    "kind": "other",
+    "text": "KAPE TAYO  MENU\nBarako        ₱ 85\nLatte         ₱140\nTuron          ₱45\nSilog meals  ₱165\nAll prices VAT inclusive",
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (none; ask; no money moved; menu) | corrected key keeps ask currency"
+    }
+  },
+  {
+    "id": "M25",
+    "country": "Philippines",
+    "kind": "quotation",
+    "text": "GAWANG BUBONG ROOFING\nQUOTATION  (valid 15 days)\nMaterials              28,000.00\nLabor                  12,600.00\nHauling                 5,000.00\nTOTAL QUOTATION     Php 45,600.00\n50% down payment required to start: 22,800.00",
+    "expected": {
+      "amount_minor": 4560000,
+      "currency": "PHP",
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (45600.00; PHP; no money moved; quotation)"
+    }
+  },
+  {
+    "id": "M26",
+    "country": "Philippines",
+    "kind": "refund",
+    "text": "ZAPATERIA MARIKIT\nREFUND SLIP\nReturned: Sandals size 7\nTOTAL REFUND     -349.00\nRefunded in cash  ₱349.00\nVAT reversed     -37.39",
+    "expected": {
+      "amount_minor": 34900,
+      "currency": "PHP",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (349.00; PHP; money in; refund)"
+    }
+  },
+  {
+    "id": "M27",
+    "country": "Philippines",
+    "kind": "bill",
+    "text": "LINKNET MOBILE\nYour bill  Dec 2026\nMonthly plan            999.00\nLoyalty rebate         -999.00\nTOTAL AMOUNT DUE    PHP 0.00\nNo payment needed\nMobile 0900 111 2222",
+    "expected": {
+      "amount_minor": 0,
+      "currency": "PHP",
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (0.00; PHP; no money moved; bill)"
+    }
+  },
+  {
+    "id": "M28",
+    "country": "Philippines",
+    "kind": "other",
+    "text": "REGALO CORNER\nGIFT RECEIPT\n1 x Scented candle set\n1 x Photo frame\nExchange within 30 days\nTrans# 00045-1299",
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (none; ask; no money moved; gift receipt) | corrected key keeps ask currency"
+    }
+  },
+  {
+    "id": "M29",
+    "country": "Philippines",
+    "kind": "bill",
+    "text": "HOMEOWNERS ASSOCIATION OF SAMPLE VILLAGE\nStatement: Dues 4th quarter\nAssociation dues        1,500.00\nGarbage fee               180.00\nKabuuang babayaran      1,680.00\nPakibayaran bago 31 Dec",
+    "expected": {
+      "amount_minor": 168000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1680.00; PHP; money out; bill) | corrected key: explicit correction (currency ask)"
+    }
+  },
+  {
+    "id": "M30",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "PALIPARAN DUTY FREE SHOP (Manila)\nChocolate gift box      US$58.00\nTOTAL                   US$58.00\nPeso equivalent        ₱3,393.00\nRate 1 USD = 58.50\nPaid: USD CASH          58.00",
+    "expected": {
+      "amount_minor": 5800,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (58.00; USD; money out; receipt)"
+    }
+  },
+  {
+    "id": "M31",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "SAMPLE MONEY CHANGER & GIFT SHOP\nItem: Souvenir shirt set   USD 40.00\nRate                       58.50\nAMOUNT CHARGED IN PESOS  ₱2,340.00\nPaid by GCash            ₱2,340.00",
+    "expected": {
+      "amount_minor": 234000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (2340.00; PHP; money out; receipt)"
+    }
+  },
+  {
+    "id": "M32",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "SINEHAN SAMPLE CINEMA\n2 tickets @390.00\nTOTAL 780.00\nSeat H7 H8   Screen 3\nBooking 2026120988\nBrgy. San Isidro",
+    "expected": {
+      "amount_minor": 78000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (780.00; PHP; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M33",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "GUPIT AT GANDA SALON\nRebond package      4,200.00\nGCash  2,000.00\nCash   2,200.00\nTOTAL PAID          4,200.00",
+    "expected": {
+      "amount_minor": 420000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (4200.00; PHP; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M34",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "7-SAMPLE CONVENIENCE\nSIOPAO 3@89.00   267.00\nTOTAL (3)        267.00\nCASH             500.00\nCHANGE           233.00\nMEMBER 09000001234 PTS 2.67",
+    "expected": {
+      "amount_minor": 26700,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (267.00; PHP; money out; receipt) | corrected key: explicit correction (currency ask)"
+    }
+  },
+  {
+    "id": "M35",
+    "country": "Philippines",
+    "kind": "receipt",
+    "text": "PAUPAHAN NI GNG. REYES-SAMPLE\nRESIBO NG UPA\nNatanggap kay D. Halimbawa\nhalagang anim na libo't limang daang piso\nP6,500.00  para sa Disyembre 2026",
+    "expected": {
+      "amount_minor": 650000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (6500.00; PHP; money out; receipt)"
+    }
+  },
+  {
+    "id": "M36",
+    "country": "United States",
+    "kind": "receipt",
+    "text": "MAPLE STREET MARKET\nAustin, TX 78700   (512) 555-0142\n2 @ 12.95 Coffee beans   25.90\nOlive oil                14.00\nSUBTOTAL                 39.90\nTAX 8.25%                 3.29\nTOTAL                   $43.19\nVISA ****1111",
+    "expected": {
+      "amount_minor": 4319,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (43.19; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M37",
+    "country": "United States",
+    "kind": "receipt",
+    "text": "THE COPPER SPOON DINER\nPortland, OR\nFood            44.20\nTax              3.92\nAmount          48.12\nTip:        [handwritten] 10.28\nTotal:      [handwritten] 58.40\nx  J. Sample\nCUSTOMER COPY",
+    "expected": {
+      "amount_minor": 5840,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (58.40; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M38",
+    "country": "United States",
+    "kind": "receipt",
+    "text": "BLUE HARBOR CAFE  Seattle, WA\nSubtotal        28.90\nTax              2.76\nTOTAL          $31.66\nSuggested tip (not included):\n18% = 5.20   20% = 5.78   22% = 6.36\nThank you!",
+    "expected": {
+      "amount_minor": 3166,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (31.66; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M39",
+    "country": "United States",
+    "kind": "receipt",
+    "text": "CLIP JOINT BARBERS  Denver, CO\nCut & shave      62.00\nTip              ______\nTotal            ______\nAMOUNT          $62.00\ntip 13 paid cash - total 75.00 (handwritten)",
+    "expected": {
+      "amount_minor": 7500,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (75.00; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M40",
+    "country": "United States",
+    "kind": "receipt",
+    "text": "PINEWOOD OUTFITTERS  Boise, ID\nJacket               79.79\nTax                   6.58\nTOTAL                86.37\nSTORE CREDIT        -50.00\nDEBIT TENDER         36.37\nRemaining store credit 0.00",
+    "expected": {
+      "amount_minor": 8637,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (86.37; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M41",
+    "country": "United States",
+    "kind": "other",
+    "text": "GADGET BARN  Columbus, OH\nSTORE CREDIT ISSUED\nReturn: USB hub\nCredit amount     $24.99\nNo cash refund. Card 6006 4912 3456 7890\nExpires never",
+    "expected": {
+      "amount_minor": 2499,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (24.99; USD; no money moved; store credit) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M42",
+    "country": "United States",
+    "kind": "refund",
+    "text": "HOMESTEAD SUPPLY  Tulsa, OK\n*** RETURN ***\nGarden hose        -29.98\nTax                 -2.47\nTOTAL              -32.45\nREFUND TO MASTERCARD ****2222",
+    "expected": {
+      "amount_minor": 3245,
+      "currency": null,
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (32.45; USD; money in; refund) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M43",
+    "country": "United States",
+    "kind": "bill",
+    "text": "CEDAR FLATS APARTMENTS\nResident Statement - Dec 2026, Madison, WI\nRent                  1,200.00\nWater/sewer              84.00\nTOTAL DUE            $1,284.00\nDue 12/05/2026. Late fee $50 after 12/08.",
+    "expected": {
+      "amount_minor": 128400,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1284.00; USD; money out; bill) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M44",
+    "country": "United States",
+    "kind": "bill",
+    "text": "SUMMIT SAMPLE CARD  Statement\nWilmington, DE\nPrevious balance      $1,980.00\nPayments              -1,980.00\nNew charges            2,316.48\nNEW BALANCE           $2,316.48\nMINIMUM PAYMENT DUE      $46.00\nCredit limit           $8,000\nRewards points          12,450",
+    "expected": {
+      "amount_minor": 231648,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (2316.48; USD; money out; statement) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M45",
+    "country": "United States",
+    "kind": "bill",
+    "text": "LAKESIDE DENTAL  Payment Plan, Reno NV\nTreatment total        $900.00\nDown payment            300.00\n4 instalments of        150.00\nPAY THIS AMOUNT        $150.00\nRemaining after this   $450.00",
+    "expected": {
+      "amount_minor": 15000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (150.00; USD; money out; bill) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M46",
+    "country": "United States",
+    "kind": "receipt",
+    "text": "EVERGREEN CABIN RENTALS, Asheville NC\nDEPOSIT RECEIPT\nBooking total          1,450.00\nDeposit received today  $200.00\nBalance due at check-in 1,250.00",
+    "expected": {
+      "amount_minor": 20000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (200.00; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M47",
+    "country": "United States",
+    "kind": "quotation",
+    "text": "RIDGELINE ROOFING  Omaha, NE\nESTIMATE #SAMPLE-88\nMaterials          9,200.00\nLabor              2,647.50\nESTIMATE TOTAL   $11,847.50\nThis is not a bill.",
+    "expected": {
+      "amount_minor": 1184750,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (11847.50; USD; no money moved; quotation) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M48",
+    "country": "United States",
+    "kind": "receipt",
+    "text": "PAGE TURNER BOOKS  Ann Arbor, MI\nBefore discount      19.80\nMember 10% off       -1.98\nYou pay             $17.82\nYou saved $1.98\nRewards #4417 000 992",
+    "expected": {
+      "amount_minor": 1782,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (17.82; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M49",
+    "country": "United States",
+    "kind": "receipt",
+    "text": "QUICKFILL FUEL  Fargo, ND\nPUMP 04\nGALLONS 18.175\nPRICE/GAL $3.549\nFUEL TOTAL $ 64.50\nCARD ************3333\nAUTH 071224",
+    "expected": {
+      "amount_minor": 6450,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (64.50; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M50",
+    "country": "United States",
+    "kind": "receipt",
+    "text": "FARM STAND  Ithaca, NY\n3@3.25 cider     9.75\nTOTAL 975\nCASH 10.00\nCHANGE 0.25",
+    "expected": {
+      "amount_minor": 975,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (9.75; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M51",
+    "country": "United States",
+    "kind": "receipt",
+    "text": "RIVERBEND FOOD PANTRY\nToledo, OH   EIN 00-0000000\nThank you for your gift of forty dollars ($40.00)\nreceived 12/10/2026. No goods or services\nwere provided in exchange.",
+    "expected": {
+      "amount_minor": 4000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (40.00; USD; money out; donation) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M52",
+    "country": "United States",
+    "kind": "payslip",
+    "text": "NORTHFIELD LOGISTICS  Earnings Statement\nGross Pay            2,400.00\nFederal Tax            288.00\nSocial Security        148.80\nMedicare                34.80\nState Tax               82.25\nNET PAY             $1,846.15\nYTD Gross           57,600.00\nMemphis, TN",
+    "expected": {
+      "amount_minor": 184615,
+      "currency": null,
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1846.15; USD; money in; payslip) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M53",
+    "country": "United States",
+    "kind": "receipt",
+    "text": "SUNNY SCOOPS  Tampa, FL\nSundae             25.00\nFree birthday     -25.00\nTOTAL             $0.00\nThank you",
+    "expected": {
+      "amount_minor": 0,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (0.00; USD; no money moved; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M54",
+    "country": "United States",
+    "kind": "other",
+    "text": "MERCANTILE & CO.  Boston, MA\nGIFT RECEIPT\nITEM 004412  WOOL SCARF\nReturn by 01/31/2027\nRC# 2X6R-7721-0045",
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (none; ask; no money moved; gift receipt) | corrected key keeps ask currency"
+    }
+  },
+  {
+    "id": "M55",
+    "country": "United States",
+    "kind": "other",
+    "text": "SPARKLE CLEANERS  Price List  Dayton, OH\nShirt          $3.50\nSuit (2 pc)   $16.00\nDress         $12.00\nComforter     $28.00",
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (none; ask; no money moved; price list) | corrected key keeps ask currency"
+    }
+  },
+  {
+    "id": "M56",
+    "country": "United Kingdom",
+    "kind": "receipt",
+    "text": "THE ALMOND OVEN  Leeds LS1\nCake order         27.60\nNet 23.00  VAT 20% 4.60\nTOTAL             £27.60\nCONTACTLESS **** 5555",
+    "expected": {
+      "amount_minor": 2760,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (27.60; GBP; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M57",
+    "country": "United Kingdom",
+    "kind": "receipt",
+    "text": "THE CROOKED LANTERN, York\nFood & drink            48.40\nOptional service 12.5%   6.05\nTOTAL TO PAY           £54.45\nPaid by card £54.45",
+    "expected": {
+      "amount_minor": 5445,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (54.45; GBP; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M58",
+    "country": "United Kingdom",
+    "kind": "bill",
+    "text": "BRIGHTWATT ENERGY\nYour statement, Bristol\nCharges this month       £96.10\nBalance brought forward  £16.24\nTotal to pay            £112.34\nPay by 19 December 2026\nAccount 8800 1234 56",
+    "expected": {
+      "amount_minor": 11234,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (112.34; GBP; money out; bill) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M59",
+    "country": "United Kingdom",
+    "kind": "bill",
+    "text": "SAMPLE BOROUGH CARD SERVICES  (UK)\nStatement date 1 December 2026\nStatement balance       £1,284.00\nMinimum payment            £35.00\nPaying only the minimum costs more.\nYour Direct Debit of the minimum will be\ncollected on 21 Dec.",
+    "expected": {
+      "amount_minor": 128400,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1284.00; GBP; money out; statement) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M60",
+    "country": "United Kingdom",
+    "kind": "refund",
+    "text": "HARLOW & FINCH  Norwich\nREFUND\nTeapot             18.99-\nREFUND TOTAL      -£18.99\nTo your card ending 6666",
+    "expected": {
+      "amount_minor": 1899,
+      "currency": null,
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (18.99; GBP; money in; refund) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M61",
+    "country": "United Kingdom",
+    "kind": "receipt",
+    "text": "CORNER PANTRY  Bath\nSandwich meal      10.00\nLoyalty saving     -1.60\nTOTAL               8.40\nCASH               10.00\nCHANGE              1.60\nPoints balance    1,842\nVAT No GB000000000",
+    "expected": {
+      "amount_minor": 840,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (8.40; GBP; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M62",
+    "country": "United Kingdom",
+    "kind": "quotation",
+    "text": "FENCEPOST GARDENS, Exeter\nQUOTE\nNet            £533.33\nVAT            £106.67\nQuote total    £640.00\nValid 30 days",
+    "expected": {
+      "amount_minor": 64000,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (640.00; GBP; no money moved; quotation) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M63",
+    "country": "United Kingdom",
+    "kind": "receipt",
+    "text": "HEDGEHOG HAVEN CHARITY (Reg. SAMPLE)\nThank you for your donation of\nTWO HUNDRED AND FIFTY POUNDS  £250.00\nWith Gift Aid this is worth £312.50",
+    "expected": {
+      "amount_minor": 25000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (250.00; GBP; money out; donation) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M64",
+    "country": "United Kingdom",
+    "kind": "receipt",
+    "text": "OAKFIELD ELECTRICALS  Guarantee Certificate\nWashing machine  Model WM-SAMPLE\nPurchased 03/12/2026 in Derby\nPurchase price  £329.00\nGuarantee 2 years",
+    "expected": {
+      "amount_minor": 32900,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (329.00; GBP; money out; warranty) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M65",
+    "country": "United Kingdom",
+    "kind": "payslip",
+    "text": "KESTREL DESIGN LTD  Payslip  Dec 2026\nGross pay        2,500.00\nIncome tax         290.50\nNational Insurance 116.20\nPension             50.13\nNET PAY         £2,043.17\nTax code 1257L",
+    "expected": {
+      "amount_minor": 204317,
+      "currency": null,
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (2043.17; GBP; money in; payslip) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M66",
+    "country": "Germany",
+    "kind": "receipt",
+    "text": "BAUMARKT SAMPLE  Köln\nNetto            40,00\nMwSt 19%          7,60\nBrutto           47,60\nSUMME EUR        47,60\nBar              50,00\nRückgeld          2,40",
+    "expected": {
+      "amount_minor": 4760,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (47.60; EUR; money out; receipt)"
+    }
+  },
+  {
+    "id": "M67",
+    "country": "Germany",
+    "kind": "bill",
+    "text": "TISCHLEREI BEISPIEL GmbH, Bremen\nRECHNUNG Nr. 2026-SAMPLE\nNetto               1.037,45 €\nUSt. 19 %             197,11 €\nRechnungsbetrag     1.234,56 €\nZahlbar bis 22.12.2026",
+    "expected": {
+      "amount_minor": 123456,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1234.56; EUR; money out; bill)"
+    }
+  },
+  {
+    "id": "M68",
+    "country": "Germany",
+    "kind": "bill",
+    "text": "FENSTERBAU MUSTER  Ulm\nSCHLUSSRECHNUNG\nAuftragssumme brutto    2.450,00 €\nabzgl. Anzahlung       -1.000,00 €\nZahlbetrag              1.450,00 €",
+    "expected": {
+      "amount_minor": 145000,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1450.00; EUR; money out; bill)"
+    }
+  },
+  {
+    "id": "M69",
+    "country": "France",
+    "kind": "receipt",
+    "text": "BRASSERIE DU SAMPLE  Lyon\n3 menus          86,40\nTotal HT         72,00\nTVA 20%          14,40\nTOTAL TTC        86,40 €\nCB **** 7777",
+    "expected": {
+      "amount_minor": 8640,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (86.40; EUR; money out; receipt)"
+    }
+  },
+  {
+    "id": "M70",
+    "country": "France",
+    "kind": "bill",
+    "text": "ATELIER EXEMPLE  Nantes\nFACTURE\nTotal TTC           1 589,00 €\nAcompte versé         500,00 €\nReste à payer       1 089,00 €\nÉchéance 30/12/2026",
+    "expected": {
+      "amount_minor": 108900,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1089.00; EUR; money out; bill)"
+    }
+  },
+  {
+    "id": "M71",
+    "country": "France",
+    "kind": "refund",
+    "text": "BOUTIQUE LILAS  Paris\nAVOIR - REMBOURSEMENT\nArticle retourné    -39,90\nTOTAL REMBOURSÉ     39,90 € (carte)",
+    "expected": {
+      "amount_minor": 3990,
+      "currency": "EUR",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (39.90; EUR; money in; refund)"
+    }
+  },
+  {
+    "id": "M72",
+    "country": "Spain",
+    "kind": "receipt",
+    "text": "BAR EL EJEMPLO  Sevilla\nBase imponible   11,18\nIVA 10%           1,12\nTOTAL            12,30 €\nEfectivo         20,00\nCambio            7,70",
+    "expected": {
+      "amount_minor": 1230,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (12.30; EUR; money out; receipt)"
+    }
+  },
+  {
+    "id": "M73",
+    "country": "Spain",
+    "kind": "payslip",
+    "text": "NÓMINA  Muestra S.L.  Madrid\nTotal devengado        2.600,00\nIRPF                    -364,00\nSeg. Social              -90,20\nLÍQUIDO A PERCIBIR     2.145,80 €",
+    "expected": {
+      "amount_minor": 214580,
+      "currency": "EUR",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (2145.80; EUR; money in; payslip)"
+    }
+  },
+  {
+    "id": "M74",
+    "country": "Italy",
+    "kind": "receipt",
+    "text": "TRATTORIA CAMPIONE  Bologna\nCoperto x2           4,00\nPiatti              50,00\nTOTALE EURO         54,00\ndi cui IVA           4,91",
+    "expected": {
+      "amount_minor": 5400,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (54.00; EUR; money out; receipt)"
+    }
+  },
+  {
+    "id": "M75",
+    "country": "Netherlands",
+    "kind": "receipt",
+    "text": "SUPER VOORBEELD  Utrecht\nMelk              2,49\nKaas              4,96\nTOTAAL            7,45\nPINNEN            7,45\nBonuskaart 2620 0000 1111",
+    "expected": {
+      "amount_minor": 745,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (7.45; EUR; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M76",
+    "country": "Finland",
+    "kind": "bill",
+    "text": "ESIMERKKI OY  Tampere\nLASKU\nVeroton              995,16\nALV 24%              238,84\nMaksettava         1 234,00 EUR\nEräpäivä 18.12.2026",
+    "expected": {
+      "amount_minor": 123400,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1234.00; EUR; money out; bill)"
+    }
+  },
+  {
+    "id": "M77",
+    "country": "Austria",
+    "kind": "receipt",
+    "text": "PAPIERHAUS MUSTER  Graz\nKalender          19,90\nNetto 16,58  USt 20% 3,32\nGesamt EUR\n              19,90",
+    "expected": {
+      "amount_minor": 1990,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (19.90; EUR; money out; receipt)"
+    }
+  },
+  {
+    "id": "M78",
+    "country": "Portugal",
+    "kind": "receipt",
+    "text": "ASSOCIAÇÃO EXEMPLO  Porto\nRECIBO DE DONATIVO\nRecebemos a quantia de trezentos e\ncinquenta euros (350,00 €)",
+    "expected": {
+      "amount_minor": 35000,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (350.00; EUR; money out; donation)"
+    }
+  },
+  {
+    "id": "M79",
+    "country": "Belgium",
+    "kind": "other",
+    "text": "COIFFURE MODÈLE  Liège - Tarifs\nCoupe dame       38,00 €\nCoupe homme      24,00 €\nColoration       55,00 €",
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (none; ask; no money moved; price list) | corrected key keeps ask currency"
+    }
+  },
+  {
+    "id": "M80",
+    "country": "Germany",
+    "kind": "receipt",
+    "text": "KIOSK BEISPIEL  Kassel\nZeitung           3,20\nWasser            1,55\nPfand             0,25\nSUMME             5,00\ngegeben          10,00\nzurück            5,00",
+    "expected": {
+      "amount_minor": 500,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (5.00; EUR; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M81",
+    "country": "Switzerland",
+    "kind": "receipt",
+    "text": "BEISPIEL APOTHEKE  Bern\nTotal CHF            48.90\nexkl. MWST 45.24  MWST 8.1% 3.66\nTWINT                48.90",
+    "expected": {
+      "amount_minor": 4890,
+      "currency": "CHF",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (48.90; CHF; money out; receipt)"
+    }
+  },
+  {
+    "id": "M82",
+    "country": "Switzerland",
+    "kind": "bill",
+    "text": "MUSTER TREUHAND AG, Zürich\nRECHNUNG\nTotal CHF            1'250.00\nZahlbar innert 30 Tagen\nReferenz 00 00000 00001 23456",
+    "expected": {
+      "amount_minor": 125000,
+      "currency": "CHF",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1250.00; CHF; money out; bill)"
+    }
+  },
+  {
+    "id": "M83",
+    "country": "Sweden",
+    "kind": "receipt",
+    "text": "EXEMPEL BOKHANDEL  Göteborg\nNetto         279,20\nMoms 25%       69,80\nATT BETALA    349,00 kr\nKortköp       349,00",
+    "expected": {
+      "amount_minor": 34900,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (349.00; SEK; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M84",
+    "country": "Denmark",
+    "kind": "receipt",
+    "text": "EKSEMPEL CYKLER  Aarhus\nCVR 00000000\nCykelservice      1.249,00\nHeraf moms 25%      249,80\nI ALT kr.         1.249,00\nDankort",
+    "expected": {
+      "amount_minor": 124900,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1249.00; DKK; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M85",
+    "country": "Norway",
+    "kind": "receipt",
+    "text": "FJELLBUTIKKEN EKSEMPEL  Tromsø\nOrg.nr 000 000 000 MVA\nGrunnlag      413,20\nMVA 25%       103,30\nÅ BETALE  kr  516,50\nBankAxept",
+    "expected": {
+      "amount_minor": 51650,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (516.50; NOK; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M86",
+    "country": "Sweden",
+    "kind": "receipt",
+    "text": "CAFÉ  (no address printed)\n2 x kaffe      90\n2 x bulle     130\nTOTAL      220 kr\nTack! Takk!",
+    "expected": {
+      "amount_minor": 22000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (220.00; ask; money out; receipt) | original key amount 220.00 restored for ask currency | corrected key keeps ask currency"
+    }
+  },
+  {
+    "id": "M87",
+    "country": "Japan",
+    "kind": "receipt",
+    "text": "サンプル文具店  東京都\nノート           ¥1,500\n万年筆インク      ¥1,480\nレジ袋等         ¥298\n合計             ¥3,278\n(内消費税10%     ¥298)\nお預り           ¥5,000\nお釣り           ¥1,722",
+    "expected": {
+      "amount_minor": 3278,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (3278; JPY; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M88",
+    "country": "Japan",
+    "kind": "receipt",
+    "text": "コンビニみほん 大阪府\nお弁当      598\nお茶        482\n合計      1,080\n内税(8%)     80\nポイント残高 2,345P",
+    "expected": {
+      "amount_minor": 1080,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1080; JPY; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M89",
+    "country": "Japan",
+    "kind": "receipt",
+    "text": "領収書\n山田 見本 様\n金 45,800円也\n但 カメラ代として\n内消費税 4,163円\n見本カメラ 京都府",
+    "expected": {
+      "amount_minor": 45800,
+      "currency": "JPY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (45800; JPY; money out; receipt)"
+    }
+  },
+  {
+    "id": "M90",
+    "country": "Japan",
+    "kind": "bill",
+    "text": "みほん電力  ご請求書\n2026年12月分\n電気料金          7,655円\n消費税              765円\nご請求金額        8,420円\nお支払期限 12月28日",
+    "expected": {
+      "amount_minor": 8420,
+      "currency": "JPY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (8420; JPY; money out; bill)"
+    }
+  },
+  {
+    "id": "M91",
+    "country": "South Korea",
+    "kind": "receipt",
+    "text": "샘플분식  서울\n김밥            4,500\n비빔밥          8,000\n과세물품가액    11,364\n부가세           1,136\n합계           12,500원\n카드 ****-8888",
+    "expected": {
+      "amount_minor": 12500,
+      "currency": "KRW",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (12500; KRW; money out; receipt)"
+    }
+  },
+  {
+    "id": "M92",
+    "country": "South Korea",
+    "kind": "receipt",
+    "text": "예시마트  부산\n사업자번호 000-00-00000\n운동화        ₩39,900\n결제금액      ₩39,900\n포인트 적립 399점",
+    "expected": {
+      "amount_minor": 39900,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (39900; KRW; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M93",
+    "country": "South Korea",
+    "kind": "refund",
+    "text": "샘플서점  대구\n환불 영수증\n도서 반품      -15,000\n환불금액       15,000원",
+    "expected": {
+      "amount_minor": 15000,
+      "currency": "KRW",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (15000; KRW; money in; refund)"
+    }
+  },
+  {
+    "id": "M94",
+    "country": "Japan",
+    "kind": "other",
+    "text": "お食事処みほん  お品書き\n天ぷら定食   1,200円\n刺身定食     1,500円\nうどん         650円\n(税込)",
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (none; ask; no money moved; menu) | corrected key keeps ask currency"
+    }
+  },
+  {
+    "id": "M95",
+    "country": "India",
+    "kind": "bill",
+    "text": "NAMUNA FURNITURE PVT LTD, Pune\nTAX INVOICE   GSTIN 00SAMPLE0000X0Z0\nTaxable value        1,04,624.00\nCGST @9%                9,416.00\nSGST @9%                9,416.00\n(tax rounded to rupee)\nGRAND TOTAL        ₹ 1,23,456.00",
+    "expected": {
+      "amount_minor": 12345600,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (123456.00; INR; money out; bill)"
+    }
+  },
+  {
+    "id": "M96",
+    "country": "India",
+    "kind": "receipt",
+    "text": "UDAHARAN SWEETS, Jaipur\nKaju katli       500.00\nCGST 9%           45.00\nSGST 9%           45.00\nTotal Rs.        590.00\nUPI paid",
+    "expected": {
+      "amount_minor": 59000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (590.00; INR; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M97",
+    "country": "India",
+    "kind": "receipt",
+    "text": "SAMPLE MOTORS SERVICE  Chennai\nService charges   2,000.00\nCGST                180.00\nSGST                180.00\nNET PAYABLE    INR 2,360.00\nRupees Two Thousand Three Hundred Sixty Only",
+    "expected": {
+      "amount_minor": 236000,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (2360.00; INR; money out; receipt)"
+    }
+  },
+  {
+    "id": "M98",
+    "country": "India",
+    "kind": "receipt",
+    "text": "NAMUNA VIDYALAYA, Delhi\nFEE RECEIPT\nReceived Rupees One Lakh Fifty Thousand only\nRs. 1,50,000/-\nMode: NEFT",
+    "expected": {
+      "amount_minor": 15000000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (150000.00; INR; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M99",
+    "country": "India",
+    "kind": "bill",
+    "text": "NAMUNA VIDYUT BOARD (electricity)\nConsumer No 000123456789\nNet bill amount       1,847.00\nPayable after due date 1,900.00\nDue date 20-12-2026\nAmounts in ₹",
+    "expected": {
+      "amount_minor": 184700,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1847.00; INR; money out; bill)"
+    }
+  },
+  {
+    "id": "M100",
+    "country": "India",
+    "kind": "refund",
+    "text": "SAMPLEKART  Credit Note, Bengaluru\nGSTIN 00SAMPLE0000X0Z0\nRefund to source\nTotal refund ₹499.00",
+    "expected": {
+      "amount_minor": 49900,
+      "currency": "INR",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (499.00; INR; money in; refund)"
+    }
+  },
+  {
+    "id": "M101",
+    "country": "India",
+    "kind": "receipt",
+    "text": "SEVA SAMPLE TRUST, Surat\nDonation receipt u/s 80G (sample)\nAmount Rs 5,100.00\n(Five thousand one hundred rupees only)",
+    "expected": {
+      "amount_minor": 510000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (5100.00; INR; money out; donation) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M102",
+    "country": "India",
+    "kind": "receipt",
+    "text": "UDAHARAN MEDICALS, Kochi\nTab strip        450.00\nSyrup            275.00\nTOTAL            725.00\nGST included\nPoints: 7,250",
+    "expected": {
+      "amount_minor": 72500,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (725.00; INR; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M103",
+    "country": "Singapore",
+    "kind": "receipt",
+    "text": "SAMPLE KOPITIAM\n12 Example Road, Singapore 000012\nGST Reg No. 00-0000000-X\nSubtotal      20.00\nGST 9%         1.80\nTOTAL        $21.80\nNETS",
+    "expected": {
+      "amount_minor": 2180,
+      "currency": "SGD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (21.80; SGD; money out; receipt)"
+    }
+  },
+  {
+    "id": "M104",
+    "country": "Singapore",
+    "kind": "receipt",
+    "text": "NOODLE HOUSE\n2 x set meal     88.00\nTOTAL          $ 88.00\nTHANK YOU",
+    "expected": {
+      "amount_minor": 8800,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (88.00; ask; money out; receipt) | original key amount 88.00 restored for ask currency | corrected key keeps ask currency"
+    }
+  },
+  {
+    "id": "M105",
+    "country": "Hong Kong",
+    "kind": "receipt",
+    "text": "範例茶樓 SAMPLE TEA HOUSE\nKowloon, Hong Kong\nFood            $353.00\n10% service      $35.00\nTotal 總計      $388.00\nOctopus",
+    "expected": {
+      "amount_minor": 38800,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (388.00; HKD; money out; receipt) | corrected key: governing rule: shared $ with a city asks for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M106",
+    "country": "Hong Kong",
+    "kind": "receipt",
+    "text": "GADGET STALL\nUSB cable set\n$129.00\nNO REFUND",
+    "expected": {
+      "amount_minor": 12900,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (129.00; ask; money out; receipt) | original key amount 129.00 restored for ask currency | corrected key keeps ask currency"
+    }
+  },
+  {
+    "id": "M107",
+    "country": "Australia",
+    "kind": "receipt",
+    "text": "BANKSIA HARDWARE  Fremantle WA\nABN 00 000 000 000\nTAX INVOICE\nTotal         $66.00\nGST incl.      $6.00\nEFTPOS",
+    "expected": {
+      "amount_minor": 6600,
+      "currency": "AUD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (66.00; AUD; money out; receipt)"
+    }
+  },
+  {
+    "id": "M108",
+    "country": "Australia",
+    "kind": "bill",
+    "text": "SOUTHERN SAMPLE WATER, Hobart TAS\nABN 00 000 000 000\nAmount due      $248.75\nDue date 15 Jan 2027\nBPAY Biller 00000 Ref 1234 5678 90",
+    "expected": {
+      "amount_minor": 24875,
+      "currency": "AUD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (248.75; AUD; money out; bill)"
+    }
+  },
+  {
+    "id": "M109",
+    "country": "Canada",
+    "kind": "receipt",
+    "text": "BOREAL BOOKS  Ottawa, ON K0A 0A0\nSubtotal        39.99\nHST 13%          5.20\nTOTAL          $45.19\nINTERAC",
+    "expected": {
+      "amount_minor": 4519,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (45.19; CAD; money out; receipt)"
+    }
+  },
+  {
+    "id": "M110",
+    "country": "Canada",
+    "kind": "receipt",
+    "text": "ÉRABLE SPORTS  Montréal QC\nSous-total     100.00\nTPS 5%           5.00\nTVQ 9,975%       9.98\nTOTAL          114,98 $\nInterac",
+    "expected": {
+      "amount_minor": 11498,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (114.98; CAD; money out; receipt)"
+    }
+  },
+  {
+    "id": "M111",
+    "country": "Mexico",
+    "kind": "receipt",
+    "text": "FERRETERÍA EJEMPLO  Puebla, Pue.\nRFC XAXX010101000\nSubtotal      $650.00\nIVA 16%       $104.00\nTOTAL         $754.00\n(Setecientos cincuenta y cuatro pesos 00/100 M.N.)",
+    "expected": {
+      "amount_minor": 75400,
+      "currency": "MXN",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (754.00; MXN; money out; receipt)"
+    }
+  },
+  {
+    "id": "M112",
+    "country": "Mexico",
+    "kind": "receipt",
+    "text": "TAQUERÍA LA MUESTRA, Guadalajara, Jal. México\nConsumo        $200.00\nPropina         $30.00 (a mano)\nTOTAL          $230.00",
+    "expected": {
+      "amount_minor": 23000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (230.00; MXN; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+    }
+  },
+  {
+    "id": "M113",
+    "country": "Mexico",
+    "kind": "receipt",
+    "text": "TIENDA\nrefrescos    $60.00\nTOTAL        $60.00\ngracias",
+    "expected": {
+      "amount_minor": 6000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (60.00; ask; money out; receipt) | original key amount 60.00 restored for ask currency | corrected key keeps ask currency"
+    }
+  },
+  {
+    "id": "M114",
+    "country": "Australia",
+    "kind": "quotation",
+    "text": "HANDY HELPERS\nQUOTE - paint two rooms\nTotal quoted   $1,500.00\nCall 0400 000 000",
+    "expected": {
+      "amount_minor": 150000,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1500.00; ask; no money moved; quotation) | original key amount 1500.00 restored for ask currency | corrected key keeps ask currency"
+    }
+  },
+  {
+    "id": "M115",
+    "country": "Kuwait",
+    "kind": "receipt",
+    "text": "NAMOUTHAJ MARKET, Salmiya, Kuwait\nItems            10.500\nDelivery          2.250\nTOTAL     KD     12.750\nKNET",
+    "expected": {
+      "amount_minor": 12750,
+      "currency": "KWD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (12.750; KWD; money out; receipt)"
+    }
+  },
+  {
+    "id": "M116",
+    "country": "Bahrain",
+    "kind": "receipt",
+    "text": "SAMPLE CAFE  Manama, Kingdom of Bahrain\nSubtotal        3.818\nVAT 10%         0.382\nTOTAL       BD  4.200",
+    "expected": {
+      "amount_minor": 4200,
+      "currency": "BHD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (4.200; BHD; money out; receipt)"
+    }
+  },
+  {
+    "id": "M117",
+    "country": "Oman",
+    "kind": "bill",
+    "text": "EXAMPLE TELECOM  Muscat, Oman\nMonthly charges   22.000\nVAT 5%             1.100\nAmount due   OMR  23.100",
+    "expected": {
+      "amount_minor": 23100,
+      "currency": "OMR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (23.100; OMR; money out; bill)"
+    }
+  },
+  {
+    "id": "M118",
+    "country": "United Arab Emirates",
+    "kind": "receipt",
+    "text": "SAMPLE PERFUMES  Dubai, U.A.E.\nTRN 000000000000000\nTAX INVOICE\nAmount         150.00\nVAT 5%           7.50\nTotal AED      157.50",
+    "expected": {
+      "amount_minor": 15750,
+      "currency": "AED",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (157.50; AED; money out; receipt)"
+    }
+  },
+  {
+    "id": "M119",
+    "country": "Saudi Arabia",
+    "kind": "receipt",
+    "text": "مكتبة المثال  الرياض\nSAMPLE STATIONERY, Riyadh\nSubtotal        300.00\nVAT 15%          45.00\nTOTAL SAR       345.00\nالإجمالي 345.00 ريال",
+    "expected": {
+      "amount_minor": 34500,
+      "currency": "SAR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (345.00; SAR; money out; receipt)"
+    }
+  },
+  {
+    "id": "M120",
+    "country": "Qatar",
+    "kind": "receipt",
+    "text": "EXAMPLE PHARMACY  Doha, Qatar\nTotal        QR 89.00\nCard ****9999",
+    "expected": {
+      "amount_minor": 8900,
+      "currency": "QAR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (89.00; QAR; money out; receipt)"
+    }
+  },
+  {
+    "id": "M121",
+    "country": "Brazil",
+    "kind": "receipt",
+    "text": "LOJA EXEMPLO  Curitiba - PR\nCNPJ 00.000.000/0000-00\nVentilador de teto\nVALOR TOTAL R$     1.299,90\nCartão crédito 3x de R$ 433,30",
+    "expected": {
+      "amount_minor": 129990,
+      "currency": "BRL",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (1299.90; BRL; money out; receipt)"
+    }
+  },
+  {
+    "id": "M122",
+    "country": "Indonesia",
+    "kind": "receipt",
+    "text": "TOKO CONTOH  Bandung\nKemeja        Rp 90.000\nCelana        Rp 99.000\nTOTAL        Rp 189.000\nTUNAI        Rp 200.000\nKEMBALI      Rp  11.000",
+    "expected": {
+      "amount_minor": 18900000,
+      "currency": "IDR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (189000; IDR; money out; receipt)"
+    }
+  },
+  {
+    "id": "M123",
+    "country": "Thailand",
+    "kind": "receipt",
+    "text": "ร้านตัวอย่าง  Chiang Mai, Thailand\nSubtotal     100.00\nVAT 7%         7.00\nTOTAL    THB 107.00",
+    "expected": {
+      "amount_minor": 10700,
+      "currency": "THB",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (107.00; THB; money out; receipt)"
+    }
+  },
+  {
+    "id": "M124",
+    "country": "Vietnam",
+    "kind": "receipt",
+    "text": "QUÁN MẪU  Đà Nẵng\nPhở bò x2       120.000\nCà phê x5       125.000\nTỔNG CỘNG     245.000 đ",
+    "expected": {
+      "amount_minor": 245000,
+      "currency": "VND",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (245000; VND; money out; receipt)"
+    }
+  },
+  {
+    "id": "M125",
+    "country": "South Africa",
+    "kind": "receipt",
+    "text": "SAMPLE BRAAI SUPPLIES, Durban\nVAT No 0000000000\nCharcoal & tongs\nTOTAL        R450.00\nVAT 15% incl. R58.70",
+    "expected": {
+      "amount_minor": 45000,
+      "currency": "ZAR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (450.00; ZAR; money out; receipt)"
+    }
+  },
+  {
+    "id": "M126",
+    "country": "New Zealand",
+    "kind": "receipt",
+    "text": "KOWHAI CRAFTS, Nelson, New Zealand\nGST No 00-000-000\n3 @ $29.99        $89.97\nTOTAL NZD         $89.97\nincl GST          $11.74",
+    "expected": {
+      "amount_minor": 8997,
+      "currency": "NZD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (89.97; NZD; money out; receipt)"
+    }
+  },
+  {
+    "id": "M127",
+    "country": "Poland",
+    "kind": "receipt",
+    "text": "SKLEP PRZYKŁAD  Gdańsk\nNIP 000-000-00-00\nPARAGON FISKALNY\nPTU A 23%          29,32\nSUMA PLN          156,80",
+    "expected": {
+      "amount_minor": 15680,
+      "currency": "PLN",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (156.80; PLN; money out; receipt)"
+    }
+  },
+  {
+    "id": "M128",
+    "country": "Czech Republic",
+    "kind": "receipt",
+    "text": "VZOROVÁ RESTAURACE  Brno\nCelkem k úhradě     890,00 Kč\nHotově            1 000,00 Kč\nVráceno             110,00 Kč",
+    "expected": {
+      "amount_minor": 89000,
+      "currency": "CZK",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (890.00; CZK; money out; receipt)"
+    }
+  },
+  {
+    "id": "M129",
+    "country": "Nigeria",
+    "kind": "receipt",
+    "text": "EXAMPLE FOODS LTD  Ibadan, Nigeria\nMeal             2,500.00\nTakeaway pack      250.00\nTOTAL          ₦2,750.00",
+    "expected": {
+      "amount_minor": 275000,
+      "currency": "NGN",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (2750.00; NGN; money out; receipt)"
+    }
+  },
+  {
+    "id": "M130",
+    "country": "China",
+    "kind": "receipt",
+    "text": "示例超市  上海市\n大米            68.00\n食用油          60.00\n合计 人民币    ¥128.00\n微信支付",
+    "expected": {
+      "amount_minor": 12800,
+      "currency": "CNY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "original answer key (128.00; CNY; money out; receipt)"
+    }
+  }
+]

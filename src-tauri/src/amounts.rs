@@ -1,0 +1,3736 @@
+//! Reading the total, currency and direction from OCR paper text.
+//!
+//! Amounts are always whole minor units in `i64` plus an ISO 4217 code; no
+//! floating point arithmetic is used. Every rule is deterministic and local.
+//!
+//! The local minor-unit table follows the active ISO 4217 currency list from
+//! the ISO 4217 maintenance agency (SIX Financial Information,
+//! <https://www.six-group.com/en/products-services/financial-information/data-standards.html>),
+//! checked on 2026-12-22. Codes with no minor unit (precious metals and
+//! special drawing rights) are omitted because they are not payable totals in
+//! minor units.
+
+use std::collections::HashSet;
+use std::sync::LazyLock;
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
+
+/// The most OCR text examined, matching the filing rules so a huge or hostile
+/// document cannot slow down reading.
+pub const MAX_TEXT_BYTES: usize = 64 * 1024;
+
+const MAX_LINES: usize = 512;
+const MAX_TOKENS_PER_LINE: usize = 256;
+const MAX_AMOUNT_INPUT_BYTES: usize = 256;
+
+/// Active ISO 4217 currency codes and their minor-unit exponents, checked
+/// against the ISO 4217 list on 2026-12-22.
+const ISO_4217_MINOR_UNITS: &[(&str, u8)] = &[
+    ("AED", 2),
+    ("AFN", 2),
+    ("ALL", 2),
+    ("AMD", 2),
+    ("ANG", 2),
+    ("AOA", 2),
+    ("ARS", 2),
+    ("AUD", 2),
+    ("AWG", 2),
+    ("AZN", 2),
+    ("BAM", 2),
+    ("BBD", 2),
+    ("BDT", 2),
+    ("BGN", 2),
+    ("BHD", 3),
+    ("BIF", 0),
+    ("BMD", 2),
+    ("BND", 2),
+    ("BOB", 2),
+    ("BOV", 2),
+    ("BRL", 2),
+    ("BSD", 2),
+    ("BTN", 2),
+    ("BWP", 2),
+    ("BYN", 2),
+    ("BZD", 2),
+    ("CAD", 2),
+    ("CDF", 2),
+    ("CHE", 2),
+    ("CHF", 2),
+    ("CHW", 2),
+    ("CLF", 4),
+    ("CLP", 0),
+    ("CNY", 2),
+    ("COP", 2),
+    ("COU", 2),
+    ("CRC", 2),
+    ("CUP", 2),
+    ("CVE", 2),
+    ("CZK", 2),
+    ("DJF", 0),
+    ("DKK", 2),
+    ("DOP", 2),
+    ("DZD", 2),
+    ("EGP", 2),
+    ("ERN", 2),
+    ("ETB", 2),
+    ("EUR", 2),
+    ("FJD", 2),
+    ("FKP", 2),
+    ("GBP", 2),
+    ("GEL", 2),
+    ("GHS", 2),
+    ("GIP", 2),
+    ("GMD", 2),
+    ("GNF", 0),
+    ("GTQ", 2),
+    ("GYD", 2),
+    ("HKD", 2),
+    ("HNL", 2),
+    ("HTG", 2),
+    ("HUF", 2),
+    ("IDR", 2),
+    ("ILS", 2),
+    ("INR", 2),
+    ("IQD", 3),
+    ("IRR", 2),
+    ("ISK", 0),
+    ("JMD", 2),
+    ("JOD", 3),
+    ("JPY", 0),
+    ("KES", 2),
+    ("KGS", 2),
+    ("KHR", 2),
+    ("KMF", 0),
+    ("KPW", 2),
+    ("KRW", 0),
+    ("KWD", 3),
+    ("KYD", 2),
+    ("KZT", 2),
+    ("LAK", 2),
+    ("LBP", 2),
+    ("LKR", 2),
+    ("LRD", 2),
+    ("LSL", 2),
+    ("LYD", 3),
+    ("MAD", 2),
+    ("MDL", 2),
+    ("MGA", 2),
+    ("MKD", 2),
+    ("MMK", 2),
+    ("MNT", 2),
+    ("MOP", 2),
+    ("MRU", 2),
+    ("MUR", 2),
+    ("MVR", 2),
+    ("MWK", 2),
+    ("MXN", 2),
+    ("MXV", 2),
+    ("MYR", 2),
+    ("MZN", 2),
+    ("NAD", 2),
+    ("NGN", 2),
+    ("NIO", 2),
+    ("NOK", 2),
+    ("NPR", 2),
+    ("NZD", 2),
+    ("OMR", 3),
+    ("PAB", 2),
+    ("PEN", 2),
+    ("PGK", 2),
+    ("PHP", 2),
+    ("PKR", 2),
+    ("PLN", 2),
+    ("PYG", 0),
+    ("QAR", 2),
+    ("RON", 2),
+    ("RSD", 2),
+    ("RUB", 2),
+    ("RWF", 0),
+    ("SAR", 2),
+    ("SBD", 2),
+    ("SCR", 2),
+    ("SDG", 2),
+    ("SEK", 2),
+    ("SGD", 2),
+    ("SHP", 2),
+    ("SLE", 2),
+    ("SOS", 2),
+    ("SRD", 2),
+    ("SSP", 2),
+    ("STN", 2),
+    ("SVC", 2),
+    ("SYP", 2),
+    ("SZL", 2),
+    ("THB", 2),
+    ("TJS", 2),
+    ("TMT", 2),
+    ("TND", 3),
+    ("TOP", 2),
+    ("TRY", 2),
+    ("TTD", 2),
+    ("TWD", 2),
+    ("TZS", 2),
+    ("UAH", 2),
+    ("UGX", 0),
+    ("USD", 2),
+    ("USN", 2),
+    ("UYI", 0),
+    ("UYU", 2),
+    ("UYW", 4),
+    ("UZS", 2),
+    ("VES", 2),
+    ("VND", 0),
+    ("VUV", 0),
+    ("WST", 2),
+    ("XAF", 0),
+    ("XCD", 2),
+    ("XCG", 2),
+    ("XOF", 0),
+    ("XPF", 0),
+    ("YER", 2),
+    ("ZAR", 2),
+    ("ZMW", 2),
+    ("ZWG", 2),
+];
+
+/// Returns the number of decimal places for an active ISO 4217 currency code,
+/// or `None` when the code is not in the local table.
+pub fn decimal_places(currency: &str) -> Option<u8> {
+    let code = currency.trim();
+    if code.len() != 3 || !code.chars().all(|ch| ch.is_ascii_alphabetic()) {
+        return None;
+    }
+    let upper = code.to_ascii_uppercase();
+    ISO_4217_MINOR_UNITS
+        .binary_search_by(|(known, _)| known.cmp(&upper.as_str()))
+        .ok()
+        .map(|index| ISO_4217_MINOR_UNITS[index].1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParsedAmount {
+    pub minor_units: i64,
+    pub needs_check: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmountError {
+    Empty,
+    Invalid,
+    UnknownCurrency,
+    AmbiguousSeparator,
+    Overflow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentKind {
+    Receipt,
+    Bill,
+    Invoice,
+    PaymentScreenshot,
+    Payslip,
+    Refund,
+    Quotation,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoneyDirection {
+    Out,
+    In,
+    NotPayment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CurrencyChoices<'a> {
+    pub shop_currency: Option<&'a str>,
+    pub usual_currency: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrencyChoice {
+    pub currency: Option<String>,
+    pub is_guess: bool,
+    pub needs_check: bool,
+    pub reason: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReadContext<'a> {
+    /// An explicit currency already known by the caller, if any.
+    pub currency: Option<&'a str>,
+    /// The person's last currency for this shop and usual currency.
+    pub choices: CurrencyChoices<'a>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AmountReading {
+    pub total_minor: Option<i64>,
+    pub currency: Option<String>,
+    pub money_direction: Option<MoneyDirection>,
+    pub amount_needs_check: bool,
+    pub currency_is_guess: bool,
+    /// Short internal reason code for tests only; never contains document text
+    /// and must never be logged with document text.
+    pub reason: &'static str,
+}
+
+fn cap_text(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SepStyle {
+    Unknown,
+    DotDecimal,
+    CommaDecimal,
+}
+
+/// Parses a single amount string into whole minor units for `currency`.
+///
+/// Spaces, apostrophes and commas or dots can group thousands. A decimal part
+/// shorter than the currency's exponent is padded and marked `needs_check`.
+/// A lone separator followed by three digits is ambiguous unless the currency
+/// settles it: `1.234` is exact for a 3-decimal currency, `1,234` is grouping
+/// for a 0-decimal currency, and the rest are errors or resolved by
+/// [`read_total`] from the rest of the paper.
+pub fn parse_minor(text: &str, currency: &str) -> Result<ParsedAmount, AmountError> {
+    let code = currency.to_ascii_uppercase();
+    let exponent = decimal_places(&code).ok_or(AmountError::UnknownCurrency)?;
+    parse_with_style(text, &code, exponent, SepStyle::Unknown)
+}
+
+fn parse_with_style(
+    text: &str,
+    currency: &str,
+    exponent: u8,
+    style: SepStyle,
+) -> Result<ParsedAmount, AmountError> {
+    if text.len() > MAX_AMOUNT_INPUT_BYTES {
+        return Err(AmountError::Overflow);
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(AmountError::Empty);
+    }
+    let mut body = trimmed;
+    let mut negative = false;
+    if let Some(inner) = body.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        negative = true;
+        body = inner.trim();
+    }
+    if let Some(rest) = body.strip_prefix('-').or_else(|| body.strip_prefix('−')) {
+        negative = true;
+        body = rest.trim_start();
+    } else if let Some(rest) = body.strip_prefix('+') {
+        body = rest.trim_start();
+    }
+    if body.is_empty() {
+        return Err(AmountError::Invalid);
+    }
+    let mut trailing_dash_check = false;
+    if let Some(rest) = body.strip_suffix("/-") {
+        body = rest;
+    } else if let Some(rest) = body.strip_suffix(",-").or_else(|| body.strip_suffix(".-")) {
+        body = rest;
+    } else if body.ends_with('-')
+        && body[..body.len() - 1]
+            .chars()
+            .last()
+            .map(|ch| ch.is_ascii_digit())
+            .unwrap_or(false)
+    {
+        body = &body[..body.len() - 1];
+        trailing_dash_check = true;
+    }
+    let body = body.trim();
+    if body.is_empty() {
+        return Err(AmountError::Invalid);
+    }
+
+    // Normalize OCR digit lookalikes and apostrophe grouping to spaces.
+    let mut normalized = String::with_capacity(body.len());
+    for ch in body.chars() {
+        match ch {
+            '0'..='9' | '.' | ',' => normalized.push(ch),
+            '\'' | '’' | ' ' | '\u{00a0}' | '\u{202f}' | '\u{2009}' => normalized.push(' '),
+            'O' | 'o' => normalized.push('0'),
+            'l' | 'I' | '|' => normalized.push('1'),
+            _ => return Err(AmountError::Invalid),
+        }
+    }
+    let normalized = normalized.trim();
+    if normalized.is_empty() || !normalized.chars().any(|ch| ch.is_ascii_digit()) {
+        return Err(AmountError::Invalid);
+    }
+
+    let dot_positions: Vec<usize> = normalized
+        .char_indices()
+        .filter_map(|(index, ch)| (ch == '.').then_some(index))
+        .collect();
+    let comma_positions: Vec<usize> = normalized
+        .char_indices()
+        .filter_map(|(index, ch)| (ch == ',').then_some(index))
+        .collect();
+
+    let (integer_digits, fraction_digits, short_decimal) = if dot_positions.is_empty()
+        && comma_positions.is_empty()
+    {
+        let digits = grouped_integer_digits(normalized)?;
+        (digits, String::new(), false)
+    } else if !dot_positions.is_empty() && !comma_positions.is_empty() {
+        let last_dot = *dot_positions.last().unwrap_or(&0);
+        let last_comma = *comma_positions.last().unwrap_or(&0);
+        let (decimal_pos, decimal_char) = if last_dot > last_comma {
+            (last_dot, '.')
+        } else {
+            (last_comma, ',')
+        };
+        let integer_part = &normalized[..decimal_pos];
+        let fraction_part = &normalized[decimal_pos + decimal_char.len_utf8()..];
+        if integer_part.contains(decimal_char) || fraction_part.is_empty() {
+            return Err(AmountError::Invalid);
+        }
+        if !fraction_part.chars().all(|ch| ch.is_ascii_digit()) {
+            return Err(AmountError::Invalid);
+        }
+        let digits = grouped_integer_digits(integer_part)?;
+        let (fraction, short) = scale_fraction(fraction_part, exponent)?;
+        let frac_ok = !fraction_part.is_empty();
+        if !frac_ok {
+            return Err(AmountError::Invalid);
+        }
+        (digits, fraction, short)
+    } else {
+        let (positions, separator) = if !dot_positions.is_empty() {
+            (dot_positions, '.')
+        } else {
+            (comma_positions, ',')
+        };
+        if positions.len() >= 2 {
+            // Multiple separators of one kind must be grouping; a decimal
+            // separator cannot repeat.
+            let digits = grouped_integer_digits(normalized)?;
+            (digits, String::new(), false)
+        } else {
+            let sep_pos = positions[0];
+            let integer_part = &normalized[..sep_pos];
+            let fraction_part = &normalized[sep_pos + 1..];
+            if fraction_part.is_empty() || !fraction_part.chars().all(|ch| ch.is_ascii_digit()) {
+                return Err(AmountError::Invalid);
+            }
+            let tail_len = fraction_part.len();
+            if tail_len == 3 {
+                // A single separator with exactly three trailing digits can
+                // be grouping or a decimal part. Use the style/currency rule.
+                if exponent == 0 || (separator == '.' && currency == "IDR") {
+                    let full_digits = grouped_integer_digits(normalized)?;
+                    (full_digits, String::new(), false)
+                } else if separator == '.' && exponent == 3 && style == SepStyle::Unknown {
+                    let digits = grouped_integer_digits(integer_part)?;
+                    let (fraction, short) = scale_fraction(fraction_part, exponent)?;
+                    (digits, fraction, short)
+                } else {
+                    match style {
+                        SepStyle::CommaDecimal if separator == '.' => {
+                            let digits = grouped_integer_digits(normalized)?;
+                            (digits, String::new(), false)
+                        }
+                        SepStyle::DotDecimal if separator == ',' => {
+                            let digits = grouped_integer_digits(normalized)?;
+                            (digits, String::new(), false)
+                        }
+                        _ if separator == '.' && exponent >= 3 => {
+                            let digits = grouped_integer_digits(integer_part)?;
+                            let (fraction, short) = scale_fraction(fraction_part, exponent)?;
+                            (digits, fraction, short)
+                        }
+                        _ if separator == ','
+                            && exponent >= 3
+                            && style == SepStyle::CommaDecimal =>
+                        {
+                            let digits = grouped_integer_digits(integer_part)?;
+                            let (fraction, short) = scale_fraction(fraction_part, exponent)?;
+                            (digits, fraction, short)
+                        }
+                        _ => return Err(AmountError::AmbiguousSeparator),
+                    }
+                }
+            } else {
+                let digits = grouped_integer_digits(integer_part)?;
+                let (fraction, short) = scale_fraction(fraction_part, exponent)?;
+                (digits, fraction, short)
+            }
+        }
+    };
+
+    let minor_units = build_minor(&integer_digits, &fraction_digits, exponent, negative)?;
+    Ok(ParsedAmount {
+        minor_units,
+        needs_check: short_decimal || trailing_dash_check,
+    })
+}
+
+fn scale_fraction(fraction_part: &str, exponent: u8) -> Result<(String, bool), AmountError> {
+    if exponent == 0 {
+        return Err(AmountError::Invalid);
+    }
+    let count = fraction_part.len();
+    if count > usize::from(exponent) {
+        return Err(AmountError::Invalid);
+    }
+    let mut fraction = fraction_part.to_string();
+    let short = count < usize::from(exponent);
+    while fraction.len() < usize::from(exponent) {
+        fraction.push('0');
+    }
+    Ok((fraction, short))
+}
+
+fn grouped_integer_digits(raw: &str) -> Result<String, AmountError> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok("0".to_string());
+    }
+    // Spaces/apostrophes are grouping only. If dot and comma are both present
+    // in an integer part, reject the mix as ambiguous formatting.
+    let has_dot = raw.contains('.');
+    let has_comma = raw.contains(',');
+    if has_dot && has_comma {
+        return Err(AmountError::Invalid);
+    }
+    let mut groups: Vec<&str> = Vec::new();
+    let mut start = 0usize;
+    for (index, ch) in raw.char_indices() {
+        if ch.is_ascii_digit() {
+            continue;
+        }
+        if matches!(
+            ch,
+            '.' | ',' | '\'' | '’' | ' ' | '\u{00a0}' | '\u{202f}' | '\u{2009}'
+        ) {
+            let group = &raw[start..index];
+            if group.is_empty() || !group.chars().all(|c| c.is_ascii_digit()) {
+                return Err(AmountError::Invalid);
+            }
+            groups.push(group);
+            start = index + ch.len_utf8();
+        } else {
+            return Err(AmountError::Invalid);
+        }
+    }
+    let last = &raw[start..];
+    if last.is_empty() || !last.chars().all(|c| c.is_ascii_digit()) {
+        return Err(AmountError::Invalid);
+    }
+    groups.push(last);
+    if groups.len() == 1 {
+        let digits = groups[0];
+        if digits.len() > 32 {
+            return Err(AmountError::Overflow);
+        }
+        return Ok(digits.to_string());
+    }
+    let lengths: Vec<usize> = groups.iter().map(|group| group.len()).collect();
+    let standard = (1..=3).contains(&lengths[0]) && lengths[1..].iter().all(|len| *len == 3);
+    let indian = lengths.len() >= 3
+        && (1..=2).contains(&lengths[0])
+        && lengths[1..lengths.len() - 1].iter().all(|len| *len == 2)
+        && lengths[lengths.len() - 1] == 3;
+    if !standard && !indian {
+        return Err(AmountError::Invalid);
+    }
+    let mut digits = String::new();
+    for group in groups {
+        digits.push_str(group);
+    }
+    if digits.len() > 32 {
+        return Err(AmountError::Overflow);
+    }
+    Ok(digits)
+}
+
+fn build_minor(
+    integer_digits: &str,
+    fraction_digits: &str,
+    exponent: u8,
+    negative: bool,
+) -> Result<i64, AmountError> {
+    let mut value: i64 = 0;
+    for ch in integer_digits.chars() {
+        let digit = ch.to_digit(10).ok_or(AmountError::Invalid)? as i64;
+        value = value
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(digit))
+            .ok_or(AmountError::Overflow)?;
+    }
+    let mut scale: i64 = 1;
+    for _ in 0..exponent {
+        scale = scale.checked_mul(10).ok_or(AmountError::Overflow)?;
+    }
+    value = value.checked_mul(scale).ok_or(AmountError::Overflow)?;
+    if !fraction_digits.is_empty() {
+        let mut frac: i64 = 0;
+        for ch in fraction_digits.chars() {
+            let digit = ch.to_digit(10).ok_or(AmountError::Invalid)? as i64;
+            frac = frac
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(digit))
+                .ok_or(AmountError::Overflow)?;
+        }
+        value = value.checked_add(frac).ok_or(AmountError::Overflow)?;
+    }
+    if negative {
+        value = value.checked_neg().ok_or(AmountError::Overflow)?;
+    }
+    Ok(value)
+}
+
+fn normalize_currency_code(raw: &str) -> Option<String> {
+    let code = raw.trim();
+    if code.len() == 3 && code.chars().all(|ch| ch.is_ascii_alphabetic()) {
+        let upper = code.to_ascii_uppercase();
+        if decimal_places(&upper).is_some() {
+            return Some(upper);
+        }
+    }
+    None
+}
+
+const AMBIGUOUS_CODE_WORDS: &[&str] = &[
+    "ALL", "ANG", "BAM", "BOB", "COP", "CUP", "ETB", "GEL", "LAK", "MAD", "MOP", "PEN", "RON",
+    "SOS", "TOP", "TRY",
+];
+
+fn is_ambiguous_code_word(code: &str) -> bool {
+    AMBIGUOUS_CODE_WORDS.contains(&code)
+}
+
+fn clean_code_token(token: &str) -> &str {
+    token.trim_matches(|ch: char| !ch.is_alphanumeric())
+}
+
+fn explicit_code_in_token_strict(token: &str) -> Option<(String, bool)> {
+    let cleaned = clean_code_token(token);
+    if cleaned.len() == 3 && cleaned.chars().all(|ch| ch.is_ascii_alphabetic()) {
+        let upper = cleaned.to_ascii_uppercase();
+        if decimal_places(&upper).is_some() {
+            return Some((upper, false));
+        }
+    }
+    if cleaned.len() > 3 {
+        let bytes = cleaned.as_bytes();
+        if bytes[0].is_ascii_alphabetic()
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2].is_ascii_alphabetic()
+        {
+            if let Ok(prefix) = std::str::from_utf8(&bytes[..3]) {
+                let upper = prefix.to_ascii_uppercase();
+                if decimal_places(&upper).is_some() {
+                    let rest = &cleaned[3..];
+                    let mut rest_chars = rest.chars();
+                    if let Some(first) = rest_chars.next() {
+                        let starts_amount = if first.is_ascii_digit() {
+                            true
+                        } else if matches!(first, '-' | '−' | '+' | '(') {
+                            rest_chars
+                                .next()
+                                .map(|ch| ch.is_ascii_digit())
+                                .unwrap_or(false)
+                        } else {
+                            false
+                        };
+                        if starts_amount {
+                            return Some((upper, true));
+                        }
+                    }
+                }
+            }
+        }
+        let n = cleaned.len();
+        if n > 3 {
+            let start = n - 3;
+            if let Ok(suffix) = std::str::from_utf8(&bytes[start..]) {
+                if suffix.chars().all(|ch| ch.is_ascii_alphabetic()) {
+                    let upper = suffix.to_ascii_uppercase();
+                    if decimal_places(&upper).is_some() {
+                        let before = &cleaned[..start];
+                        if before
+                            .chars()
+                            .last()
+                            .map(|ch| ch.is_ascii_digit() || matches!(ch, '.' | ','))
+                            .unwrap_or(false)
+                        {
+                            return Some((upper, true));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn token_is_amountish(token: &str) -> bool {
+    extract_amount_token(token)
+        .map(|raw| raw.numeric.chars().any(|ch| ch.is_ascii_digit()))
+        .unwrap_or(false)
+}
+
+fn neighbor_is_amount(tokens: &[String], index: usize, forward: bool) -> bool {
+    let mut cursor = index as isize;
+    loop {
+        cursor += if forward { 1 } else { -1 };
+        if cursor < 0 || cursor as usize >= tokens.len() {
+            return false;
+        }
+        let token = &tokens[cursor as usize];
+        if !token.chars().any(|ch| ch.is_alphanumeric()) {
+            continue;
+        }
+        return token_is_amountish(token);
+    }
+}
+
+fn is_currency_symbol_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '₱' | '€'
+            | '£'
+            | '₹'
+            | '₩'
+            | '฿'
+            | '₫'
+            | '₴'
+            | '₪'
+            | '₺'
+            | '₽'
+            | '₦'
+            | '₵'
+            | '₡'
+            | '₲'
+            | '₭'
+            | '₮'
+            | '₸'
+            | '₼'
+            | '₾'
+            | '৳'
+            | '¥'
+            | '￥'
+            | '$'
+    )
+}
+
+fn ambiguous_code_placement(
+    tokens: &[String],
+    index: usize,
+    cleaned: &str,
+    spans: &[Span],
+) -> bool {
+    if cleaned.is_empty() || cleaned != cleaned.to_ascii_uppercase() {
+        return false;
+    }
+    let next_amount = neighbor_is_amount(tokens, index, true);
+    let prev_amount = neighbor_is_amount(tokens, index, false);
+    if next_amount {
+        let mut cursor = index as isize - 1;
+        while cursor >= 0 {
+            let token = &tokens[cursor as usize];
+            if !token.chars().any(|ch| ch.is_alphanumeric()) {
+                cursor -= 1;
+                continue;
+            }
+            let prev_index = cursor as usize;
+            return spans.iter().any(|span| {
+                span.start <= prev_index
+                    && prev_index <= span.end
+                    && span.kind != LabelKind::Excluded
+            });
+        }
+        return true;
+    }
+    if prev_amount {
+        let mut cursor = index + 1;
+        while cursor < tokens.len() {
+            let token = &tokens[cursor];
+            if !token.chars().any(|ch| ch.is_alphanumeric()) {
+                cursor += 1;
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+    false
+}
+
+#[derive(Clone, Debug)]
+enum NearMarker {
+    Resolved { code: String, reason: &'static str },
+    AmbiguousDollar,
+    AmbiguousYen,
+    AmbiguousP,
+    AmbiguousShared { codes: &'static [&'static str] },
+}
+
+fn shared_money_word_codes(
+    lower_token: &str,
+    cleaned_lower: &str,
+) -> Option<&'static [&'static str]> {
+    if lower_token == "kr" || cleaned_lower == "kr" {
+        return Some(KR_CODES);
+    }
+    let kr_suffix = lower_token.ends_with("kr")
+        && lower_token.len() > 2
+        && lower_token[..lower_token.len() - 2]
+            .chars()
+            .last()
+            .map(|ch| ch.is_ascii_digit() || matches!(ch, '.' | ','))
+            .unwrap_or(false);
+    let kr_prefix = lower_token.starts_with("kr") && token_tail_starts_digit(lower_token, 2);
+    if kr_suffix || kr_prefix {
+        return Some(KR_CODES);
+    }
+    match cleaned_lower {
+        "rs" | "rupee" | "rupees" => Some(RS_CODES),
+        "pound" | "pounds" => Some(POUND_CODES),
+        "krona" | "kronor" | "krone" | "kroner" | "kronur" => Some(KR_CODES),
+        "peso" | "pesos" => Some(PESO_CODES),
+        "dinar" | "dinars" => Some(DINAR_CODES),
+        "dirham" | "dirhams" => Some(DIRHAM_CODES),
+        "riyal" | "riyals" | "rial" | "rials" => Some(RIYAL_CODES),
+        "franc" | "francs" => Some(FRANC_CODES),
+        "shilling" | "shillings" => Some(SHILLING_CODES),
+        "won" => Some(WON_CODES),
+        "yuan" | "yuans" => Some(YUAN_CODES),
+        "yen" | "yens" => Some(YEN_CODES),
+        _ => None,
+    }
+}
+
+fn token_tail_starts_digit(token: &str, offset: usize) -> bool {
+    token[offset..]
+        .chars()
+        .next()
+        .map(|ch| ch.is_ascii_digit())
+        .unwrap_or(false)
+}
+
+fn shared_word_placement(tokens: &[String], index: usize, spans: &[Span]) -> bool {
+    let next_amount = neighbor_is_amount(tokens, index, true);
+    let prev_amount = neighbor_is_amount(tokens, index, false);
+    if next_amount {
+        let mut cursor = index as isize - 1;
+        while cursor >= 0 {
+            let token = &tokens[cursor as usize];
+            if !token.chars().any(|ch| ch.is_alphanumeric()) {
+                cursor -= 1;
+                continue;
+            }
+            let prev_index = cursor as usize;
+            let prev_is_label = spans.iter().any(|span| {
+                span.start <= prev_index
+                    && prev_index <= span.end
+                    && span.kind != LabelKind::Excluded
+            });
+            if !prev_is_label {
+                return false;
+            }
+            break;
+        }
+        let mut amount_cursor = index as isize + 1;
+        while (amount_cursor as usize) < tokens.len() {
+            let token = &tokens[amount_cursor as usize];
+            if token.chars().any(|ch| ch.is_alphanumeric()) {
+                break;
+            }
+            amount_cursor += 1;
+        }
+        let mut after = amount_cursor + 1;
+        while (after as usize) < tokens.len() {
+            let token = &tokens[after as usize];
+            if token.chars().any(|ch| ch.is_alphanumeric()) {
+                return false;
+            }
+            after += 1;
+        }
+        return true;
+    }
+    if prev_amount {
+        let mut cursor = index + 1;
+        while cursor < tokens.len() {
+            if tokens[cursor].chars().any(|ch| ch.is_alphanumeric()) {
+                return false;
+            }
+            cursor += 1;
+        }
+        return true;
+    }
+    false
+}
+
+fn line_near_markers(tokens: &[String], spans: &[Span], adjacent_amount: bool) -> Vec<NearMarker> {
+    let amountish: Vec<bool> = tokens
+        .iter()
+        .map(|token| token_is_amountish(token))
+        .collect();
+    let neighbor_amount = |index: usize, forward: bool| -> bool {
+        let mut cursor = index as isize;
+        loop {
+            cursor += if forward { 1 } else { -1 };
+            if cursor < 0 || cursor as usize >= tokens.len() {
+                return false;
+            }
+            let token = &tokens[cursor as usize];
+            if !token.chars().any(|ch| ch.is_alphanumeric()) {
+                continue;
+            }
+            return amountish[cursor as usize];
+        }
+    };
+    let mut markers = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let self_amount = amountish[index];
+        let next_amount = neighbor_amount(index, true);
+        let prev_amount = neighbor_amount(index, false);
+        let near_amount = self_amount || next_amount || prev_amount || adjacent_amount;
+        if !near_amount {
+            continue;
+        }
+        let token_upper = token.to_ascii_uppercase();
+        let mut skip_dollar = false;
+        for (prefix, code) in PREFIXED_DOLLARS {
+            if token_upper.contains(prefix) {
+                markers.push(NearMarker::Resolved {
+                    code: (*code).to_string(),
+                    reason: "near_money_symbol",
+                });
+                skip_dollar = true;
+                break;
+            }
+        }
+        if !skip_dollar {
+            for (symbol, code) in CLEAR_SYMBOLS {
+                if token.contains(symbol) {
+                    markers.push(NearMarker::Resolved {
+                        code: (*code).to_string(),
+                        reason: "near_money_symbol",
+                    });
+                    skip_dollar = true;
+                    break;
+                }
+            }
+        }
+        for (symbol, codes) in SHARED_SYMBOLS {
+            if token.contains(symbol) {
+                markers.push(NearMarker::AmbiguousShared { codes });
+                break;
+            }
+        }
+        if !skip_dollar
+            && token.starts_with('P')
+            && token.len() > 1
+            && self_amount
+            && token[1..]
+                .chars()
+                .next()
+                .map(|ch| ch.is_ascii_digit() || matches!(ch, 'l' | 'I' | 'O' | 'o'))
+                .unwrap_or(false)
+        {
+            markers.push(NearMarker::Resolved {
+                code: "PHP".to_string(),
+                reason: "near_money_symbol",
+            });
+        }
+        let lower_token = token.to_ascii_lowercase();
+        let cleaned_lower = clean_code_token(token).to_ascii_lowercase();
+        let rs_attached = (lower_token.starts_with("rs.")
+            && token_tail_starts_digit(&lower_token, 3))
+            || (lower_token.starts_with("rs")
+                && !lower_token.starts_with("rs.")
+                && token_tail_starts_digit(&lower_token, 2));
+        if rs_attached {
+            markers.push(NearMarker::AmbiguousShared { codes: RS_CODES });
+        } else if let Some(codes) = shared_money_word_codes(&lower_token, &cleaned_lower) {
+            if shared_word_placement(tokens, index, spans) {
+                markers.push(NearMarker::AmbiguousShared { codes });
+            }
+        }
+        let rp_attached = lower_token.starts_with("rp")
+            && token.len() > 2
+            && token[2..]
+                .chars()
+                .next()
+                .map(|ch| ch.is_ascii_digit())
+                .unwrap_or(false);
+        if (lower_token == "rp" || rp_attached) && (self_amount || next_amount || prev_amount) {
+            markers.push(NearMarker::Resolved {
+                code: "IDR".to_string(),
+                reason: "near_money_symbol",
+            });
+        }
+        let rm_attached = lower_token.starts_with("rm")
+            && token.len() > 2
+            && token[2..]
+                .chars()
+                .next()
+                .map(|ch| ch.is_ascii_digit())
+                .unwrap_or(false);
+        if (lower_token == "rm" || rm_attached) && (self_amount || next_amount || prev_amount) {
+            markers.push(NearMarker::Resolved {
+                code: "MYR".to_string(),
+                reason: "near_money_symbol",
+            });
+        }
+        let word_alias = match lower_token.as_str() {
+            "euro" | "euros" => Some("EUR"),
+            "rupiah" => Some("IDR"),
+            "ringgit" => Some("MYR"),
+            "baht" => Some("THB"),
+            _ => None,
+        };
+        if let Some(code) = word_alias {
+            if next_amount || prev_amount {
+                markers.push(NearMarker::Resolved {
+                    code: code.to_string(),
+                    reason: "near_money_word",
+                });
+            }
+        }
+        if let Some((code, attached)) = explicit_code_in_token_strict(token) {
+            let cleaned = clean_code_token(token);
+            let accepted = if attached {
+                !is_ambiguous_code_word(&code)
+            } else if is_ambiguous_code_word(&code) {
+                ambiguous_code_placement(tokens, index, cleaned, spans)
+                    && (next_amount || prev_amount)
+            } else {
+                next_amount || prev_amount
+            };
+            if accepted {
+                markers.push(NearMarker::Resolved {
+                    code,
+                    reason: "near_money_code",
+                });
+            }
+        }
+        if !skip_dollar && token.contains('$') {
+            markers.push(NearMarker::AmbiguousDollar);
+        }
+        if token.contains('¥') || token.contains('￥') {
+            markers.push(NearMarker::AmbiguousYen);
+        }
+        if token == "P" && (next_amount || adjacent_amount) && !token.contains('$') {
+            markers.push(NearMarker::AmbiguousP);
+        }
+    }
+    markers
+}
+
+fn standalone_code_line(tokens: &[String]) -> Option<(String, bool)> {
+    let meaningful: Vec<&String> = tokens
+        .iter()
+        .filter(|token| token.chars().any(|ch| ch.is_alphanumeric()))
+        .collect();
+    if meaningful.len() != 1 {
+        return None;
+    }
+    let cleaned = clean_code_token(meaningful[0]);
+    if cleaned.len() != 3 || !cleaned.chars().all(|ch| ch.is_ascii_alphabetic()) {
+        return None;
+    }
+    let upper = cleaned.to_ascii_uppercase();
+    decimal_places(&upper)?;
+    Some((upper.clone(), is_ambiguous_code_word(&upper)))
+}
+
+fn line_index_has_amount(info: &LineInfo) -> bool {
+    info.amounts
+        .iter()
+        .any(|amount| amount.raw.numeric.chars().any(|ch| ch.is_ascii_digit()))
+}
+
+fn all_text_markers(infos: &[LineInfo], skip: &[usize]) -> Vec<NearMarker> {
+    let mut markers = Vec::new();
+    for (index, info) in infos.iter().enumerate() {
+        if skip.binary_search(&index).is_ok() {
+            continue;
+        }
+        markers.extend(line_near_markers(&info.tokens, &info.spans, false));
+    }
+    if !markers
+        .iter()
+        .any(|marker| matches!(marker, NearMarker::Resolved { .. }))
+    {
+        for index in 0..infos.len() {
+            if skip.binary_search(&index).is_ok() {
+                continue;
+            }
+            if let Some((code, ambiguous)) = standalone_code_line(&infos[index].tokens) {
+                if ambiguous {
+                    continue;
+                }
+                let adjacent_amount = (index > 0 && line_index_has_amount(&infos[index - 1]))
+                    || (index + 1 < infos.len() && line_index_has_amount(&infos[index + 1]));
+                if adjacent_amount {
+                    markers.push(NearMarker::Resolved {
+                        code,
+                        reason: "near_money_code",
+                    });
+                }
+            }
+        }
+    }
+    markers
+}
+
+fn chosen_money_lines(infos: &[LineInfo]) -> Vec<usize> {
+    let (labeled, _) = collect_candidates(infos);
+    if labeled.is_empty() {
+        return Vec::new();
+    }
+    let max_priority = labeled
+        .iter()
+        .map(|candidate| candidate.kind.priority())
+        .max()
+        .unwrap_or(0);
+    let mut lines: Vec<usize> = labeled
+        .iter()
+        .filter(|candidate| candidate.kind.priority() == max_priority)
+        .map(|candidate| candidate.line_index)
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    lines
+}
+
+const PREFIXED_DOLLARS: &[(&str, &str)] = &[
+    ("USD$", "USD"),
+    ("US$", "USD"),
+    ("HKD$", "HKD"),
+    ("HK$", "HKD"),
+    ("SGD$", "SGD"),
+    ("SG$", "SGD"),
+    ("S$", "SGD"),
+    ("AUD$", "AUD"),
+    ("AU$", "AUD"),
+    ("CAD$", "CAD"),
+    ("CA$", "CAD"),
+    ("C$", "CAD"),
+    ("NZD$", "NZD"),
+    ("NZ$", "NZD"),
+    ("MXN$", "MXN"),
+    ("MX$", "MXN"),
+    ("NT$", "TWD"),
+    ("R$", "BRL"),
+    ("A$", "AUD"),
+];
+
+const CLEAR_SYMBOLS: &[(&str, &str)] = &[
+    ("₱", "PHP"),
+    ("€", "EUR"),
+    ("₹", "INR"),
+    ("฿", "THB"),
+    ("₫", "VND"),
+    ("₴", "UAH"),
+    ("₪", "ILS"),
+    ("₺", "TRY"),
+    ("₽", "RUB"),
+    ("₦", "NGN"),
+    ("₵", "GHS"),
+    ("₡", "CRC"),
+    ("₲", "PYG"),
+    ("₭", "LAK"),
+    ("₮", "MNT"),
+    ("₸", "KZT"),
+    ("₼", "AZN"),
+    ("₾", "GEL"),
+    ("৳", "BDT"),
+    ("円", "JPY"),
+];
+const RS_CODES: &[&str] = &["INR", "PKR", "LKR", "NPR", "MUR", "SCR"];
+const POUND_CODES: &[&str] = &[
+    "GBP", "EGP", "LBP", "SYP", "SDG", "SSP", "GIP", "FKP", "SHP",
+];
+const KR_CODES: &[&str] = &["SEK", "NOK", "DKK", "ISK"];
+const PESO_CODES: &[&str] = &["PHP", "MXN", "ARS", "CLP", "COP", "CUP", "DOP", "UYU"];
+const DINAR_CODES: &[&str] = &["BHD", "DZD", "IQD", "JOD", "KWD", "LYD", "RSD", "TND"];
+const DIRHAM_CODES: &[&str] = &["AED", "MAD"];
+const RIYAL_CODES: &[&str] = &["QAR", "SAR", "YER", "OMR", "IRR"];
+const FRANC_CODES: &[&str] = &[
+    "CHF", "BIF", "CDF", "DJF", "GNF", "KMF", "RWF", "XAF", "XOF", "XPF",
+];
+const SHILLING_CODES: &[&str] = &["KES", "TZS", "UGX", "SOS"];
+const WON_CODES: &[&str] = &["KRW", "KPW"];
+const YUAN_CODES: &[&str] = &["CNY", "TWD"];
+const YEN_CODES: &[&str] = &["JPY", "CNY"];
+const DOLLAR_CODES: &[&str] = &[
+    "USD", "CAD", "AUD", "NZD", "SGD", "HKD", "MXN", "TWD", "ARS", "CLP", "COP", "CUP", "DOP",
+    "UYU", "BBD", "BSD", "BZD", "BMD", "BND", "KYD", "FJD", "GYD", "JMD", "LRD", "NAD", "SBD",
+    "SRD", "TTD", "XCD",
+];
+const SHARED_SYMBOLS: &[(&str, &[&str])] = &[("£", POUND_CODES), ("₩", WON_CODES), ("₨", RS_CODES)];
+
+fn phrase_in_words(words: &[String], word_set: &HashSet<&str>, phrase: &str) -> bool {
+    let parts: Vec<&str> = phrase.split_whitespace().collect();
+    if parts.is_empty() || !parts.iter().all(|part| word_set.contains(part)) {
+        return false;
+    }
+    parts.len() == 1 || words_contain(words, &parts)
+}
+
+const COUNTRY_CLUES: &[(&str, &[&str])] = &[
+    ("PHP", &["philippines", "pilipinas"]),
+    ("USD", &["united states", "usa"]),
+    (
+        "GBP",
+        &[
+            "united kingdom",
+            "uk",
+            "england",
+            "great britain",
+            "britain",
+        ],
+    ),
+    (
+        "EUR",
+        &[
+            "germany",
+            "deutschland",
+            "france",
+            "spain",
+            "espana",
+            "italy",
+            "italia",
+            "portugal",
+            "netherlands",
+            "nederland",
+            "holland",
+            "belgium",
+            "austria",
+            "ireland",
+            "finland",
+            "greece",
+            "slovakia",
+            "slovenia",
+            "estonia",
+            "latvia",
+            "lithuania",
+        ],
+    ),
+    ("CAD", &["canada"]),
+    ("AUD", &["australia"]),
+    ("NZD", &["new zealand"]),
+    ("SGD", &["singapore"]),
+    ("HKD", &["hong kong"]),
+    ("JPY", &["japan", "nippon"]),
+    ("CNY", &["china", "prc"]),
+    ("KRW", &["south korea", "korea", "republic of korea"]),
+    ("THB", &["thailand"]),
+    ("AED", &["united arab emirates", "uae"]),
+    ("SAR", &["saudi arabia"]),
+    ("BHD", &["bahrain"]),
+    ("KWD", &["kuwait"]),
+    ("INR", &["india"]),
+    ("MXN", &["mexico"]),
+    ("CHF", &["switzerland", "schweiz", "suisse", "svizzera"]),
+    ("IDR", &["indonesia"]),
+    ("MYR", &["malaysia"]),
+    ("VND", &["vietnam", "viet nam"]),
+    ("BRL", &["brazil", "brasil"]),
+    ("ARS", &["argentina"]),
+    ("CLP", &["chile"]),
+    ("COP", &["colombia"]),
+    ("PEN", &["peru"]),
+    ("ZAR", &["south africa"]),
+    ("NGN", &["nigeria"]),
+    ("KES", &["kenya"]),
+    ("EGP", &["egypt"]),
+    ("ILS", &["israel"]),
+    ("TRY", &["turkey", "turkiye"]),
+    ("RUB", &["russia"]),
+    ("PLN", &["poland"]),
+    ("CZK", &["czech", "czechia"]),
+    ("HUF", &["hungary"]),
+    ("RON", &["romania"]),
+    ("SEK", &["sweden"]),
+    ("NOK", &["norway"]),
+    ("DKK", &["denmark"]),
+    ("TWD", &["taiwan"]),
+    ("PKR", &["pakistan"]),
+    ("BDT", &["bangladesh"]),
+    ("LKR", &["sri lanka"]),
+    ("NPR", &["nepal"]),
+    ("KHR", &["cambodia"]),
+    ("LAK", &["laos"]),
+    ("MMK", &["myanmar"]),
+    ("MNT", &["mongolia"]),
+    ("KZT", &["kazakhstan"]),
+    ("UZS", &["uzbekistan"]),
+    ("MUR", &["mauritius"]),
+    ("SCR", &["seychelles"]),
+    ("LBP", &["lebanon"]),
+    ("SYP", &["syria"]),
+    ("SDG", &["sudan"]),
+    ("SSP", &["south sudan"]),
+    ("GIP", &["gibraltar"]),
+    ("FKP", &["falkland islands"]),
+    ("SHP", &["saint helena"]),
+    ("ISK", &["iceland"]),
+    ("DZD", &["algeria"]),
+    ("IQD", &["iraq"]),
+    ("JOD", &["jordan"]),
+    ("LYD", &["libya"]),
+    ("RSD", &["serbia"]),
+    ("TND", &["tunisia"]),
+    ("MAD", &["morocco"]),
+    ("QAR", &["qatar"]),
+    ("OMR", &["oman"]),
+    ("YER", &["yemen"]),
+    ("IRR", &["iran"]),
+    ("CUP", &["cuba"]),
+    ("DOP", &["dominican republic"]),
+    ("UYU", &["uruguay"]),
+    ("KPW", &["north korea"]),
+    ("BIF", &["burundi"]),
+    ("CDF", &["democratic republic of the congo", "dr congo"]),
+    ("DJF", &["djibouti"]),
+    ("GNF", &["guinea"]),
+    ("KMF", &["comoros"]),
+    ("RWF", &["rwanda"]),
+    (
+        "XAF",
+        &[
+            "central african republic",
+            "cameroon",
+            "chad",
+            "equatorial guinea",
+            "gabon",
+        ],
+    ),
+    (
+        "XOF",
+        &[
+            "benin",
+            "burkina faso",
+            "ivory coast",
+            "cote d ivoire",
+            "mali",
+            "niger",
+            "senegal",
+            "togo",
+            "guinea bissau",
+        ],
+    ),
+    (
+        "XPF",
+        &["french polynesia", "new caledonia", "wallis and futuna"],
+    ),
+    ("TZS", &["tanzania"]),
+    ("UGX", &["uganda"]),
+    ("SOS", &["somalia"]),
+];
+
+const ADDRESS_CLUES: &[(&str, &[&str])] = &[
+    (
+        "PHP",
+        &[
+            "quezon", "manila", "cebu", "davao", "makati", "pasig", "taguig", "batangas", "iloilo",
+            "bacolod", "baguio", "pampanga", "barangay", "brgy", "luzon", "visayas", "mindanao",
+        ],
+    ),
+    (
+        "USD",
+        &[
+            "austin",
+            "dallas",
+            "houston",
+            "portland",
+            "seattle",
+            "chicago",
+            "new york",
+            "california",
+            "texas",
+            "oregon",
+            "washington",
+            "florida",
+            "illinois",
+            "boston",
+            "denver",
+            "phoenix",
+            "atlanta",
+            "miami",
+            "las vegas",
+            "san francisco",
+            "los angeles",
+            "zip code",
+        ],
+    ),
+    (
+        "GBP",
+        &[
+            "london",
+            "manchester",
+            "birmingham",
+            "liverpool",
+            "leeds",
+            "glasgow",
+            "edinburgh",
+            "cardiff",
+            "belfast",
+        ],
+    ),
+    (
+        "CAD",
+        &[
+            "toronto",
+            "vancouver",
+            "montreal",
+            "ottawa",
+            "calgary",
+            "edmonton",
+            "winnipeg",
+            "quebec",
+            "ontario",
+            "british columbia",
+            "alberta",
+        ],
+    ),
+    (
+        "AUD",
+        &[
+            "sydney",
+            "melbourne",
+            "brisbane",
+            "perth",
+            "adelaide",
+            "canberra",
+            "hobart",
+            "darwin",
+            "nsw",
+            "queensland",
+        ],
+    ),
+    (
+        "NZD",
+        &[
+            "auckland",
+            "wellington",
+            "christchurch",
+            "hamilton",
+            "dunedin",
+        ],
+    ),
+    (
+        "JPY",
+        &[
+            "tokyo", "osaka", "kyoto", "yokohama", "nagoya", "sapporo", "fukuoka", "ginza",
+            "shinjuku",
+        ],
+    ),
+    (
+        "CNY",
+        &[
+            "beijing",
+            "shanghai",
+            "shenzhen",
+            "guangzhou",
+            "chengdu",
+            "hangzhou",
+        ],
+    ),
+    ("KRW", &["seoul", "busan", "incheon", "daegu"]),
+    ("THB", &["bangkok", "chiang mai", "phuket", "pattaya"]),
+    ("AED", &["dubai", "abu dhabi", "sharjah"]),
+    ("SAR", &["riyadh", "jeddah", "dammam", "mecca"]),
+    ("BHD", &["manama", "muharraq"]),
+    ("KWD", &["kuwait city", "hawalli", "salmiya"]),
+    (
+        "INR",
+        &[
+            "mumbai",
+            "pune",
+            "delhi",
+            "new delhi",
+            "bengaluru",
+            "bangalore",
+            "chennai",
+            "kolkata",
+            "hyderabad",
+            "ahmedabad",
+            "jaipur",
+        ],
+    ),
+    (
+        "MXN",
+        &[
+            "ciudad de mexico",
+            "mexico city",
+            "monterrey",
+            "guadalajara",
+            "puebla",
+            "tijuana",
+        ],
+    ),
+    ("CHF", &["zurich", "geneva", "basel", "bern", "lausanne"]),
+    (
+        "EUR",
+        &[
+            "berlin",
+            "munchen",
+            "munich",
+            "hamburg",
+            "frankfurt",
+            "cologne",
+            "paris",
+            "lyon",
+            "marseille",
+            "toulouse",
+            "madrid",
+            "barcelona",
+            "valencia",
+            "sevilla",
+            "roma",
+            "rome",
+            "milano",
+            "milan",
+            "napoli",
+            "turin",
+            "lisboa",
+            "lisbon",
+            "porto",
+            "amsterdam",
+            "rotterdam",
+            "utrecht",
+            "eindhoven",
+            "bruxelles",
+            "brussels",
+        ],
+    ),
+    (
+        "IDR",
+        &[
+            "jakarta", "surabaya", "bandung", "medan", "semarang", "bali", "denpasar",
+        ],
+    ),
+    (
+        "MYR",
+        &[
+            "kuala lumpur",
+            "penang",
+            "george town",
+            "johor",
+            "shah alam",
+            "ipoh",
+        ],
+    ),
+    (
+        "VND",
+        &[
+            "ho chi minh",
+            "saigon",
+            "ha noi",
+            "hanoi",
+            "da nang",
+            "hue",
+            "can tho",
+        ],
+    ),
+    ("BRL", &["sao paulo", "rio de janeiro", "brasilia"]),
+    (
+        "SEK",
+        &["stockholm", "uppsala", "gothenburg", "goteborg", "malmo"],
+    ),
+    ("NOK", &["oslo", "bergen", "trondheim", "stavanger"]),
+    ("DKK", &["copenhagen", "kobenhavn", "aarhus", "odense"]),
+    ("ISK", &["reykjavik", "akureyri"]),
+    (
+        "PKR",
+        &["karachi", "lahore", "islamabad", "faisalabad", "rawalpindi"],
+    ),
+    ("LKR", &["colombo", "kandy", "galle", "jaffna"]),
+    ("NPR", &["kathmandu", "pokhara"]),
+    ("MUR", &["port louis"]),
+    ("EGP", &["cairo", "alexandria", "giza", "luxor"]),
+    ("LBP", &["beirut"]),
+    ("SYP", &["damascus", "aleppo"]),
+    ("SDG", &["khartoum"]),
+    ("SSP", &["juba"]),
+    ("DZD", &["algiers", "oran"]),
+    ("IQD", &["baghdad", "basra", "erbil"]),
+    ("JOD", &["amman", "aqaba"]),
+    ("LYD", &["tripoli", "benghazi"]),
+    ("RSD", &["belgrade", "novi sad"]),
+    ("TND", &["tunis", "sfax"]),
+    ("MAD", &["casablanca", "marrakesh", "rabat", "fez"]),
+    ("QAR", &["doha"]),
+    ("OMR", &["muscat", "salalah"]),
+    ("YER", &["sanaa", "aden"]),
+    ("IRR", &["tehran", "isfahan", "shiraz"]),
+    ("CUP", &["havana"]),
+    ("DOP", &["santo domingo"]),
+    ("UYU", &["montevideo"]),
+    ("ARS", &["buenos aires", "cordoba", "rosario"]),
+    ("CLP", &["santiago", "valparaiso"]),
+    ("COP", &["bogota", "medellin", "cali"]),
+    ("KPW", &["pyongyang"]),
+    ("TWD", &["taipei", "kaohsiung"]),
+    ("KES", &["nairobi", "mombasa"]),
+    ("TZS", &["dar es salaam", "arusha", "zanzibar"]),
+    ("UGX", &["kampala", "entebbe"]),
+    ("SOS", &["mogadishu"]),
+];
+
+const TAX_CLUES: &[(&str, &[&str])] = &[
+    ("PHP", &["vat reg tin", "vat registered tin"]),
+    ("USD", &["sales tax"]),
+    ("INR", &["gstin"]),
+    ("SGD", &["gst reg", "gst registration", "uen"]),
+    ("AUD", &["abn"]),
+    ("CAD", &["hst", "gsthst", "gst hst"]),
+    ("MXN", &["rfc"]),
+    (
+        "EUR",
+        &[
+            "mwst",
+            "ust",
+            "tva",
+            "btw",
+            "partita iva",
+            "codice fiscale",
+            "siret",
+            "siren",
+            "nipc",
+            "nif",
+            "cif",
+        ],
+    ),
+    ("IDR", &["ppn", "npwp"]),
+    ("MYR", &["sst"]),
+    ("AED", &["trn"]),
+];
+
+fn has_tin_identifier(text: &str) -> bool {
+    for line in text.lines().take(MAX_LINES) {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        for (index, token) in tokens.iter().enumerate() {
+            let cleaned = token.trim_matches(|ch: char| !ch.is_alphanumeric());
+            if cleaned == "TIN" {
+                if let Some(next) = tokens.get(index + 1) {
+                    let digits = next.chars().filter(|ch| ch.is_ascii_digit()).count();
+                    if digits >= 6 {
+                        return true;
+                    }
+                }
+            } else if cleaned.starts_with("TIN:") {
+                let digits = cleaned.chars().filter(|ch| ch.is_ascii_digit()).count();
+                if digits >= 6 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn has_us_state_code(original: &str) -> bool {
+    const STATES: &[&str] = &[
+        "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID", "IL", "IN",
+        "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH",
+        "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT",
+        "VT", "VA", "WA", "WV", "WI", "WY",
+    ];
+    let chars: Vec<char> = original.chars().collect();
+    let mut index = 0usize;
+    while index < chars.len() {
+        if chars[index] == ',' {
+            let mut cursor = index + 1;
+            while cursor < chars.len() && chars[cursor].is_whitespace() {
+                cursor += 1;
+            }
+            if cursor + 1 < chars.len()
+                && chars[cursor].is_ascii_uppercase()
+                && chars[cursor + 1].is_ascii_uppercase()
+            {
+                let after = chars.get(cursor + 2).copied();
+                if after
+                    .map(|ch| !ch.is_ascii_alphabetic() && ch != '.')
+                    .unwrap_or(true)
+                {
+                    let code: String = chars[cursor..cursor + 2].iter().collect();
+                    if STATES.contains(&code.as_str()) {
+                        return true;
+                    }
+                }
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
+const WEAK_TAX_PHRASES: &[&str] = &["trn", "cif", "ust", "uen", "btw"];
+
+fn has_trn_15_digits(text: &str) -> bool {
+    for line in text.lines().take(MAX_LINES) {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        for (index, token) in tokens.iter().enumerate() {
+            let normalized = normalize_label_token(token);
+            if normalized != "trn" {
+                continue;
+            }
+            for next in tokens.iter().skip(index + 1) {
+                let digits: String = next.chars().filter(|ch| ch.is_ascii_digit()).collect();
+                if digits.len() == 15 {
+                    return true;
+                }
+                if digits.chars().any(|ch| ch.is_ascii_digit()) {
+                    break;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[derive(Clone, Debug)]
+struct CurrencyClue {
+    code: String,
+    reason: &'static str,
+    weak: bool,
+}
+
+fn clue_has_address_shape(text: &str, phrase: &str) -> bool {
+    let parts: Vec<String> = phrase
+        .split_whitespace()
+        .map(normalize_label_token)
+        .collect();
+    if parts.is_empty() {
+        return false;
+    }
+    for line in text
+        .lines()
+        .take(MAX_LINES)
+        .filter(|line| !line.trim().is_empty())
+        .take(5)
+    {
+        let raw_tokens: Vec<&str> = line.split_whitespace().collect();
+        let has_postcode = raw_tokens.iter().any(|token| {
+            let cleaned = token.trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+            if !cleaned.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+                return false;
+            }
+            let digits = cleaned.chars().filter(|ch| ch.is_ascii_digit()).count();
+            let alpha = cleaned
+                .chars()
+                .filter(|ch| ch.is_ascii_alphabetic())
+                .count();
+            ((4..=6).contains(&digits) && alpha == 0)
+                || (digits >= 1 && alpha >= 1 && cleaned.len() >= 3 && cleaned.len() <= 7)
+        });
+        let pairs: Vec<(&str, String)> = raw_tokens
+            .iter()
+            .map(|token| (*token, normalize_label_token(token)))
+            .filter(|(_, normalized)| !normalized.is_empty())
+            .collect();
+        if pairs.len() < parts.len() {
+            continue;
+        }
+        for start in 0..=pairs.len() - parts.len() {
+            if !parts
+                .iter()
+                .enumerate()
+                .all(|(offset, part)| pairs[start + offset].1 == *part)
+            {
+                continue;
+            }
+            let end = start + parts.len();
+            if pairs[start].0.starts_with(',')
+                || (start > 0 && pairs[start - 1].0.ends_with(','))
+                || pairs[end - 1].0.ends_with(',')
+                || (end < pairs.len() && pairs[end].0.starts_with(','))
+            {
+                return true;
+            }
+            if has_postcode {
+                return true;
+            }
+            if pairs.len() == parts.len() {
+                return true;
+            }
+            if end < pairs.len() && pairs[end].1 == "city" {
+                return true;
+            }
+            if end < pairs.len() {
+                let next = pairs[end].0;
+                let next_core = next.trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+                if next_core.len() >= 2
+                    && next_core.len() <= 3
+                    && next_core.chars().all(|ch| ch.is_ascii_uppercase())
+                {
+                    return true;
+                }
+            }
+            if end == pairs.len()
+                && !line.contains(':')
+                && !line.chars().any(|ch| ch.is_ascii_digit())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn clue_currency(text: &str, words: &[String]) -> Option<CurrencyClue> {
+    let word_set: HashSet<&str> = words.iter().map(String::as_str).collect();
+    let mut weak_clue: Option<CurrencyClue> = None;
+    for &(code, phrases) in COUNTRY_CLUES {
+        for phrase in phrases {
+            if phrase_in_words(words, &word_set, phrase) {
+                let strong = clue_has_address_shape(text, phrase);
+                let clue = CurrencyClue {
+                    code: code.to_string(),
+                    reason: "country_clue",
+                    weak: !strong,
+                };
+                if strong {
+                    return Some(clue);
+                }
+                weak_clue.get_or_insert(clue);
+            }
+        }
+    }
+    for &(code, phrases) in ADDRESS_CLUES {
+        for phrase in phrases {
+            if phrase_in_words(words, &word_set, phrase) {
+                let strong = clue_has_address_shape(text, phrase);
+                let clue = CurrencyClue {
+                    code: code.to_string(),
+                    reason: "address_clue",
+                    weak: !strong,
+                };
+                if strong {
+                    return Some(clue);
+                }
+                weak_clue.get_or_insert(clue);
+            }
+        }
+    }
+    if has_us_state_code(text) {
+        return Some(CurrencyClue {
+            code: "USD".to_string(),
+            reason: "address_clue",
+            weak: false,
+        });
+    }
+    for &(code, phrases) in TAX_CLUES {
+        for phrase in phrases {
+            if !phrase_in_words(words, &word_set, phrase) {
+                continue;
+            }
+            let weak = WEAK_TAX_PHRASES.contains(phrase);
+            if *phrase == "trn" && !has_trn_15_digits(text) {
+                continue;
+            }
+            let clue = CurrencyClue {
+                code: code.to_string(),
+                reason: "tax_clue",
+                weak,
+            };
+            if !weak {
+                return Some(clue);
+            }
+            weak_clue.get_or_insert(clue);
+        }
+    }
+    if has_tin_identifier(text) {
+        return Some(CurrencyClue {
+            code: "PHP".to_string(),
+            reason: "tax_clue",
+            weak: false,
+        });
+    }
+    weak_clue
+}
+
+fn is_dollar_currency(code: &str) -> bool {
+    DOLLAR_CODES.contains(&code)
+}
+
+fn resolved_marker_choice(markers: &[NearMarker]) -> Option<CurrencyChoice> {
+    let mut resolved: Vec<(&str, &'static str)> = Vec::new();
+    for marker in markers {
+        if let NearMarker::Resolved { code, reason } = marker {
+            resolved.push((code.as_str(), *reason));
+        }
+    }
+    if resolved.is_empty() {
+        return None;
+    }
+    let first_code = resolved[0].0.to_string();
+    let first_reason = resolved[0].1;
+    let mut distinct: Vec<&str> = resolved.iter().map(|(code, _)| *code).collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    Some(CurrencyChoice {
+        currency: Some(first_code),
+        is_guess: false,
+        needs_check: distinct.len() > 1,
+        reason: first_reason,
+    })
+}
+
+fn resolve_near_markers(
+    markers: &[NearMarker],
+    clue: Option<&CurrencyClue>,
+) -> Option<CurrencyChoice> {
+    if let Some(choice) = resolved_marker_choice(markers) {
+        return Some(choice);
+    }
+    let has_dollar = markers
+        .iter()
+        .any(|marker| matches!(marker, NearMarker::AmbiguousDollar));
+    let has_yen = markers
+        .iter()
+        .any(|marker| matches!(marker, NearMarker::AmbiguousYen));
+    let has_p = markers
+        .iter()
+        .any(|marker| matches!(marker, NearMarker::AmbiguousP));
+    let shared_groups: Vec<&[&str]> = markers
+        .iter()
+        .filter_map(|marker| match marker {
+            NearMarker::AmbiguousShared { codes } => Some(*codes),
+            _ => None,
+        })
+        .collect();
+    let has_shared = !shared_groups.is_empty();
+    if let Some(clue) = clue {
+        if clue.weak && markers.is_empty() {
+            return None;
+        }
+        let code = &clue.code;
+        let reason = clue.reason;
+        if has_yen {
+            if YEN_CODES.contains(&code.as_str()) {
+                return Some(CurrencyChoice {
+                    currency: Some(code.clone()),
+                    is_guess: false,
+                    needs_check: false,
+                    reason,
+                });
+            }
+            return Some(CurrencyChoice {
+                currency: None,
+                is_guess: false,
+                needs_check: true,
+                reason: "ambiguous_symbol_yen",
+            });
+        }
+        if has_p && code.as_str() == "PHP" && !has_dollar && !has_shared {
+            return Some(CurrencyChoice {
+                currency: Some("PHP".to_string()),
+                is_guess: false,
+                needs_check: false,
+                reason: "near_money_symbol",
+            });
+        }
+        if !has_dollar && !has_p && !has_shared {
+            return Some(CurrencyChoice {
+                currency: Some(code.clone()),
+                is_guess: false,
+                needs_check: false,
+                reason,
+            });
+        }
+        let mut matched = false;
+        let mut blocked = false;
+        if has_dollar {
+            if is_dollar_currency(code) {
+                matched = true;
+            } else {
+                blocked = true;
+            }
+        }
+        if has_p {
+            if code.as_str() == "PHP" && !has_dollar {
+                matched = true;
+            } else {
+                blocked = true;
+            }
+        }
+        if has_shared {
+            if shared_groups
+                .iter()
+                .any(|codes| codes.contains(&code.as_str()))
+            {
+                matched = true;
+            } else {
+                blocked = true;
+            }
+        }
+        if matched && !blocked {
+            return Some(CurrencyChoice {
+                currency: Some(code.clone()),
+                is_guess: false,
+                needs_check: false,
+                reason,
+            });
+        }
+        return None;
+    }
+    if has_yen {
+        return Some(CurrencyChoice {
+            currency: None,
+            is_guess: false,
+            needs_check: true,
+            reason: "ambiguous_symbol_yen",
+        });
+    }
+    None
+}
+
+/// Resolves the currency from page clues and the person's saved choices.
+///
+/// It stores nothing. A currency code or symbol beside the chosen money line
+/// wins first. A clear country, address or tax clue settles a bare dollar,
+/// yen or an unmarked total. The shop and usual choices are always guesses.
+pub fn resolve_currency(clues: &str, choices: CurrencyChoices<'_>) -> CurrencyChoice {
+    let text = cap_text(clues, MAX_TEXT_BYTES);
+    let infos = build_line_infos(text);
+    let chosen = chosen_money_lines(&infos);
+    let mut markers: Vec<NearMarker> = Vec::new();
+    if !chosen.is_empty() {
+        for &index in &chosen {
+            if let Some(info) = infos.get(index) {
+                markers.extend(line_near_markers(&info.tokens, &info.spans, false));
+            }
+        }
+        if markers.is_empty() {
+            for &index in &chosen {
+                let Some(chosen_info) = infos.get(index) else {
+                    continue;
+                };
+                if !line_index_has_amount(chosen_info) {
+                    continue;
+                }
+                for offset in [-2isize, -1, 1, 2] {
+                    let near = index as isize + offset;
+                    if near < 0 || near as usize >= infos.len() {
+                        continue;
+                    }
+                    let near_index = near as usize;
+                    if chosen.contains(&near_index) {
+                        continue;
+                    }
+                    let near_info = &infos[near_index];
+                    if near_info.amounts.is_empty() {
+                        if let Some((code, ambiguous)) = standalone_code_line(&near_info.tokens) {
+                            if !ambiguous {
+                                markers.push(NearMarker::Resolved {
+                                    code,
+                                    reason: "near_money_code",
+                                });
+                            }
+                        }
+                        if markers.is_empty() {
+                            markers.extend(line_near_markers(
+                                &near_info.tokens,
+                                &near_info.spans,
+                                true,
+                            ));
+                        }
+                    }
+                    if !markers.is_empty() {
+                        break;
+                    }
+                }
+                if !markers.is_empty() {
+                    break;
+                }
+            }
+        }
+    } else {
+        markers = all_text_markers(&infos, &[]);
+    }
+    if let Some(choice) = resolved_marker_choice(&markers) {
+        return choice;
+    }
+    let words = whole_text_words(text);
+    let clue = clue_currency(text, &words);
+    if let Some(choice) = resolve_near_markers(&markers, clue.as_ref()) {
+        return choice;
+    }
+    if markers.is_empty() && !chosen.is_empty() && chosen.len() < infos.len() {
+        markers = all_text_markers(&infos, &chosen);
+        if let Some(choice) = resolve_near_markers(&markers, clue.as_ref()) {
+            return choice;
+        }
+    }
+    let has_dollar = markers
+        .iter()
+        .any(|marker| matches!(marker, NearMarker::AmbiguousDollar));
+    let has_yen = markers
+        .iter()
+        .any(|marker| matches!(marker, NearMarker::AmbiguousYen));
+    let has_p = markers
+        .iter()
+        .any(|marker| matches!(marker, NearMarker::AmbiguousP));
+    let has_shared = markers
+        .iter()
+        .any(|marker| matches!(marker, NearMarker::AmbiguousShared { .. }));
+    if let Some(code) = choices.shop_currency.and_then(normalize_currency_code) {
+        if !has_dollar || is_dollar_currency(&code) {
+            return CurrencyChoice {
+                currency: Some(code),
+                is_guess: true,
+                needs_check: false,
+                reason: if has_dollar {
+                    "dollar_shop_guess"
+                } else {
+                    "shop_guess"
+                },
+            };
+        }
+    }
+    if let Some(code) = choices.usual_currency.and_then(normalize_currency_code) {
+        if !has_dollar || is_dollar_currency(&code) {
+            return CurrencyChoice {
+                currency: Some(code),
+                is_guess: true,
+                needs_check: false,
+                reason: if has_dollar {
+                    "dollar_usual_guess"
+                } else {
+                    "usual_guess"
+                },
+            };
+        }
+    }
+    if let Some(weak) = clue.as_ref().filter(|clue| clue.weak) {
+        let no_conflicting_marker = if has_yen {
+            YEN_CODES.contains(&weak.code.as_str())
+        } else if has_p {
+            weak.code == "PHP" && !has_dollar && !has_shared
+        } else if has_dollar {
+            is_dollar_currency(&weak.code) && !has_p && !has_shared
+        } else {
+            !has_shared
+        };
+        if no_conflicting_marker {
+            return CurrencyChoice {
+                currency: Some(weak.code.clone()),
+                is_guess: true,
+                needs_check: false,
+                reason: weak.reason,
+            };
+        }
+    }
+    CurrencyChoice {
+        currency: None,
+        is_guess: false,
+        needs_check: true,
+        reason: if has_yen {
+            "ambiguous_symbol_yen"
+        } else if has_p {
+            "ambiguous_symbol_p"
+        } else if has_dollar {
+            "ambiguous_symbol_dollar"
+        } else if has_shared {
+            "ambiguous_shared_money"
+        } else {
+            "currency_unknown"
+        },
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LabelKind {
+    Excluded,
+    NetPay,
+    TotalCharged,
+    AmountDue,
+    Total,
+    AmountPaid,
+    Received,
+    StatementBalance,
+    Payment,
+    Balance,
+    Amount,
+}
+
+impl LabelKind {
+    fn priority_for(self, kind: DocumentKind) -> u8 {
+        if self == LabelKind::NetPay && kind != DocumentKind::Payslip {
+            90
+        } else {
+            self.priority()
+        }
+    }
+
+    fn priority(self) -> u8 {
+        match self {
+            LabelKind::Excluded => 0,
+            LabelKind::NetPay => 100,
+            LabelKind::TotalCharged => 98,
+            LabelKind::AmountDue => 96,
+            LabelKind::Total => 95,
+            LabelKind::AmountPaid => 94,
+            LabelKind::Received => 94,
+            LabelKind::StatementBalance => 92,
+            LabelKind::Payment => 72,
+            LabelKind::Balance => 68,
+            LabelKind::Amount => 60,
+        }
+    }
+
+    fn reason(self) -> &'static str {
+        match self {
+            LabelKind::Excluded => "excluded",
+            LabelKind::NetPay => "net_pay",
+            LabelKind::TotalCharged => "total_charged",
+            LabelKind::AmountDue => "amount_due",
+            LabelKind::Total => "total_label",
+            LabelKind::AmountPaid => "amount_paid",
+            LabelKind::Received => "amount_received",
+            LabelKind::StatementBalance => "statement_balance",
+            LabelKind::Payment => "payment_label",
+            LabelKind::Balance => "balance_label",
+            LabelKind::Amount => "amount_label",
+        }
+    }
+}
+
+const EXCLUSION_PHRASES: &[&[&str]] = &[
+    &["subtotal"],
+    &["sub", "total"],
+    &["tax"],
+    &["taxes"],
+    &["sales", "tax"],
+    &["service", "tax"],
+    &["gst"],
+    &["hst"],
+    &["vat"],
+    &["vatable"],
+    &["vatable", "sales"],
+    &["vat", "amount"],
+    &["mwst"],
+    &["steuern"],
+    &["steuer"],
+    &["iva"],
+    &["impuesto"],
+    &["buwis"],
+    &["tax", "amount"],
+    &["discount"],
+    &["discounts"],
+    &["diskuwento"],
+    &["promo"],
+    &["promotion"],
+    &["cash"],
+    &["cash", "given"],
+    &["cash", "tendered"],
+    &["amount", "tendered"],
+    &["tendered"],
+    &["bar"],
+    &["efectivo"],
+    &["kontant"],
+    &["change"],
+    &["sukli"],
+    &["wechselgeld"],
+    &["cambio"],
+    &["change", "due"],
+    &["cash", "back"],
+    &["tip"],
+    &["tips"],
+    &["gratuity"],
+    &["service", "charge"],
+    &["service", "fee"],
+    &["minimum"],
+    &["minimum", "due"],
+    &["minimum", "amount", "due"],
+    &["minimum", "payment"],
+    &["minimum", "payment", "due"],
+    &["min", "due"],
+    &["min", "amount", "due"],
+    &["previous", "balance"],
+    &["prior", "balance"],
+    &["balance", "after", "payment"],
+    &["balance", "after"],
+    &["remaining", "balance"],
+    &["natitirang", "balanse"],
+    &["available", "credit"],
+    &["credit", "limit"],
+    &["available", "limit"],
+    &["available", "balance"],
+    &["points"],
+    &["reward"],
+    &["rewards"],
+    &["miles"],
+    &["gross"],
+    &["gross", "pay"],
+    &["gross", "salary"],
+    &["total", "earnings"],
+    &["gross", "earnings"],
+    &["bruttolohn"],
+    &["brutto"],
+    &["salaire", "brut"],
+    &["deduction"],
+    &["deductions"],
+    &["total", "deductions"],
+    &["kaltas"],
+    &["mga", "kaltas"],
+    &["prelevements"],
+    &["prelevement"],
+    &["fee"],
+    &["fees"],
+    &["fee", "amount"],
+    &["qty"],
+    &["quantity"],
+    &["items"],
+    &["item", "count"],
+    &["total", "items"],
+    &["total", "quantity"],
+    &["total", "qty"],
+    &["amount", "after", "due", "date"],
+    &["after", "due", "date"],
+    &["amount", "after", "due"],
+    &["if", "paid", "after"],
+    &["payments"],
+    &["purchases"],
+    &["purchase"],
+    &["current", "charges"],
+    &["current", "charge"],
+    &["total", "debited"],
+    &["debited"],
+    &["quotation"],
+    &["quote"],
+    &["refund"],
+    &["refunds"],
+    &["credit", "note"],
+    &["credit", "memo"],
+    &["return", "receipt"],
+    &["gutschrift"],
+    &["total", "savings"],
+    &["total", "saved"],
+    &["total", "discount"],
+    &["total", "discounts"],
+    &["total", "tax"],
+    &["total", "taxes"],
+    &["total", "vat"],
+    &["tax", "total"],
+    &["taxes", "total"],
+    &["vat", "total"],
+    &["total", "ht"],
+    &["montant", "ht"],
+    &["hors", "taxes"],
+    &["hors", "taxe"],
+    &["discount", "total"],
+    &["discounts", "total"],
+    &["total", "points"],
+    &["savings"],
+    &["saved"],
+    &["you", "saved"],
+    &["you", "save"],
+    &["deposit"],
+    &["deposit", "paid"],
+    &["down", "payment"],
+    &["instalment"],
+    &["instalments"],
+    &["installment"],
+    &["installments"],
+    &["monthly", "instalment"],
+    &["monthly", "installment"],
+    &["gegeben"],
+    &["ruckgeld"],
+    &["rueckgeld"],
+    &["especes"],
+    &["rendu"],
+    &["monnaie"],
+    &["tva"],
+    &["propina"],
+    &["pourboire"],
+    &["mancia"],
+    &["gorjeta"],
+    &["contanti"],
+    &["resto"],
+    &["dinheiro"],
+    &["troco"],
+    &["btw"],
+    &["contant"],
+    &["wisselgeld"],
+    &["ppn"],
+    &["tunai"],
+    &["kembalian"],
+    &["diskon"],
+    &["potongan"],
+    &["cukai"],
+    &["baki"],
+    &["diskaun"],
+    &["tam", "tinh"],
+    &["thue"],
+    &["tien", "mat"],
+    &["tien", "thua"],
+    &["tien", "thoi"],
+    &["小計"],
+    &["税込"],
+    &["税別"],
+    &["消費税"],
+    &["現金"],
+    &["お釣り"],
+    &["おつり"],
+    &["釣銭"],
+    &["sous", "total"],
+    &["zwischensumme"],
+    &["delsum"],
+    &["delsumma"],
+    &["moms"],
+    &["mva"],
+    &["ust"],
+    &["subtotale"],
+    &["subtotaal"],
+    &["vaxel"],
+    &["veksel"],
+    &["vekslepenger"],
+    &["byttepenger"],
+];
+
+const LABEL_PHRASES: &[(&[&str], LabelKind)] = &[
+    (&["net", "pay"], LabelKind::NetPay),
+    (&["net", "salary"], LabelKind::NetPay),
+    (&["net", "pay", "paid"], LabelKind::NetPay),
+    (&["take", "home", "pay"], LabelKind::NetPay),
+    (&["netong", "sahod"], LabelKind::NetPay),
+    (&["liquido", "a", "percibir"], LabelKind::NetPay),
+    (&["netto"], LabelKind::NetPay),
+    (&["total", "amount", "due"], LabelKind::AmountDue),
+    (&["total", "due"], LabelKind::AmountDue),
+    (&["amount", "due"], LabelKind::AmountDue),
+    (&["amount", "payable"], LabelKind::AmountDue),
+    (&["total", "payable"], LabelKind::AmountDue),
+    (&["balance", "due"], LabelKind::AmountDue),
+    (&["total", "na", "babayaran"], LabelKind::AmountDue),
+    (&["kabuuang", "bayarin"], LabelKind::AmountDue),
+    (&["halagang", "babayaran"], LabelKind::AmountDue),
+    (&["net", "a", "payer"], LabelKind::AmountDue),
+    (&["montant", "a", "payer"], LabelKind::AmountDue),
+    (&["importe", "a", "pagar"], LabelKind::AmountDue),
+    (&["total", "a", "pagar"], LabelKind::AmountDue),
+    (&["total", "charged"], LabelKind::TotalCharged),
+    (&["amount", "charged"], LabelKind::TotalCharged),
+    (&["grand", "total"], LabelKind::Total),
+    (&["total", "amount"], LabelKind::Total),
+    (&["total", "ttc"], LabelKind::Total),
+    (&["montant", "ttc"], LabelKind::Total),
+    (&["total", "purchase"], LabelKind::Total),
+    (&["total", "purchases"], LabelKind::Total),
+    (&["invoice", "total"], LabelKind::Total),
+    (&["importe", "total"], LabelKind::Total),
+    (&["montant", "total"], LabelKind::Total),
+    (&["kabuuang", "halaga"], LabelKind::Total),
+    (&["kabuuan"], LabelKind::Total),
+    (&["gesamt"], LabelKind::Total),
+    (&["summe"], LabelKind::Total),
+    (&["endbetrag"], LabelKind::Total),
+    (&["totale"], LabelKind::Total),
+    (&["totaal"], LabelKind::Total),
+    (&["jumlah"], LabelKind::Total),
+    (&["tong", "cong"], LabelKind::Total),
+    (&["gesamtbetrag"], LabelKind::Total),
+    (&["rechnungsbetrag"], LabelKind::Total),
+    (&["zahlbetrag"], LabelKind::Total),
+    (&["slutsumma"], LabelKind::Total),
+    (&["totalbelopp"], LabelKind::Total),
+    (&["totalbelop"], LabelKind::Total),
+    (&["totalsum"], LabelKind::Total),
+    (&["totalt"], LabelKind::Total),
+    (&["samtals"], LabelKind::Total),
+    (&["summa"], LabelKind::Total),
+    (&["suma"], LabelKind::Total),
+    (&["soma"], LabelKind::Total),
+    (&["somma"], LabelKind::Total),
+    (&["sum"], LabelKind::Total),
+    (&["somme"], LabelKind::Total),
+    (&["importo", "totale"], LabelKind::Total),
+    (&["totaalbedrag"], LabelKind::Total),
+    (&["totaal", "te", "betalen"], LabelKind::AmountDue),
+    (&["jumlah", "total"], LabelKind::Total),
+    (&["jumlah", "bayar"], LabelKind::Total),
+    (&["total", "bayar"], LabelKind::Total),
+    (&["total", "belanja"], LabelKind::Total),
+    (&["tong", "tien"], LabelKind::Total),
+    (&["合計金額"], LabelKind::Total),
+    (&["税込合計"], LabelKind::Total),
+    (&["totale", "da", "pagare"], LabelKind::AmountDue),
+    (&["da", "pagare"], LabelKind::AmountDue),
+    (&["att", "betala"], LabelKind::AmountDue),
+    (&["a", "betala"], LabelKind::AmountDue),
+    (&["att", "betale"], LabelKind::AmountDue),
+    (&["a", "betale"], LabelKind::AmountDue),
+    (&["at", "betale"], LabelKind::AmountDue),
+    (&["i", "alt"], LabelKind::Total),
+    (&["zu", "zahlen"], LabelKind::AmountDue),
+    (&["zu", "bezahlen"], LabelKind::AmountDue),
+    (&["a", "payer"], LabelKind::AmountDue),
+    (&["a", "pagar"], LabelKind::AmountDue),
+    (&["te", "betalen"], LabelKind::AmountDue),
+    (&["harus", "dibayar"], LabelKind::AmountDue),
+    (&["perlu", "dibayar"], LabelKind::AmountDue),
+    (&["tong", "thanh", "toan"], LabelKind::AmountDue),
+    (&["お支払い金額"], LabelKind::AmountDue),
+    (&["お支払金額"], LabelKind::AmountDue),
+    (&["請求金額"], LabelKind::AmountDue),
+    (&["領収金額"], LabelKind::AmountDue),
+    (&["ご請求額"], LabelKind::AmountDue),
+    (&["お支払い額"], LabelKind::AmountDue),
+    (&["total", "to", "pay"], LabelKind::AmountDue),
+    (&["amount", "to", "pay"], LabelKind::AmountDue),
+    (&["合計"], LabelKind::Total),
+    (&["お会計"], LabelKind::Total),
+    (&["total"], LabelKind::Total),
+    (&["amount", "paid"], LabelKind::AmountPaid),
+    (&["total", "paid"], LabelKind::AmountPaid),
+    (&["paid", "total"], LabelKind::AmountPaid),
+    (&["amount", "sent"], LabelKind::AmountPaid),
+    (&["you", "sent"], LabelKind::AmountPaid),
+    (&["bayad", "na"], LabelKind::AmountPaid),
+    (&["sent"], LabelKind::AmountPaid),
+    (&["paid"], LabelKind::AmountPaid),
+    (&["bayad"], LabelKind::AmountPaid),
+    (&["you", "received"], LabelKind::Received),
+    (&["you", "got"], LabelKind::Received),
+    (&["amount", "received"], LabelKind::Received),
+    (&["money", "received"], LabelKind::Received),
+    (&["received", "from"], LabelKind::Received),
+    (&["received"], LabelKind::Received),
+    (&["statement", "balance"], LabelKind::StatementBalance),
+    (&["new", "balance"], LabelKind::StatementBalance),
+    (&["total", "balance"], LabelKind::StatementBalance),
+    (&["outstanding", "balance"], LabelKind::StatementBalance),
+    (&["payment"], LabelKind::Payment),
+    (&["balance"], LabelKind::Balance),
+    (&["amount"], LabelKind::Amount),
+];
+
+static SORTED_LABEL_PHRASES: LazyLock<Vec<(&'static [&'static str], LabelKind)>> =
+    LazyLock::new(|| {
+        let mut phrases: Vec<_> = LABEL_PHRASES.to_vec();
+        phrases.sort_by_key(|phrase| std::cmp::Reverse(phrase.0.len()));
+        phrases
+    });
+
+#[derive(Clone, Debug)]
+struct RawAmount {
+    numeric: String,
+    negative: bool,
+    had_sep: bool,
+    has_currency: bool,
+    trailing_dash_check: bool,
+}
+
+fn is_ocr_zero(ch: char) -> bool {
+    matches!(ch, 'O' | 'o')
+}
+
+fn is_ocr_one(ch: char) -> bool {
+    matches!(ch, 'l' | 'I' | '|')
+}
+
+fn currency_symbol_prefixes() -> &'static [&'static str] {
+    &[
+        "₱", "US$", "USD$", "S$", "SGD$", "HK$", "HKD$", "A$", "AU$", "AUD$", "C$", "CA$", "CAD$",
+        "NZ$", "NZD$", "MX$", "MXN$", "NT$", "R$", "€", "£", "¥", "￥", "₹", "₩", "฿", "₫", "₴",
+        "₪", "₺", "₽", "₦", "₵", "₡", "₲", "₭", "₮", "₸", "₼", "₾", "৳", "$", "PHP", "USD", "EUR",
+        "GBP", "JPY", "CNY", "INR", "KRW", "THB", "SGD", "HKD", "AUD", "CAD", "CHF", "KWD", "BHD",
+        "AED", "SAR", "MXN", "NZD", "TWD", "IDR", "MYR", "VND", "Rs.", "Rs", "Rp", "RM", "kr",
+        "Kr", "円",
+    ]
+}
+
+fn strip_leading_currency<'a>(
+    mut s: &'a str,
+    negative: &mut bool,
+    has_currency: &mut bool,
+) -> &'a str {
+    loop {
+        if s.starts_with('(') && s.ends_with(')') {
+            *negative = true;
+            s = &s[1..];
+            continue;
+        }
+        let mut changed = false;
+        for symbol in currency_symbol_prefixes() {
+            if let Some(rest) = s.strip_prefix(symbol) {
+                *has_currency = true;
+                s = rest;
+                changed = true;
+                break;
+            }
+        }
+        if changed {
+            continue;
+        }
+        if s.len() >= 4 {
+            let bytes = s.as_bytes();
+            let starts_alpha = bytes[0].is_ascii_alphabetic()
+                && bytes[1].is_ascii_alphabetic()
+                && bytes[2].is_ascii_alphabetic();
+            if starts_alpha {
+                if let Ok(code) = std::str::from_utf8(&bytes[..3]) {
+                    if decimal_places(code).is_some() {
+                        let rest = &s[3..];
+                        if rest
+                            .chars()
+                            .next()
+                            .map(|ch| {
+                                ch.is_ascii_digit()
+                                    || matches!(
+                                        ch,
+                                        '-' | '−' | '+' | '.' | ',' | 'l' | 'I' | 'O' | 'o'
+                                    )
+                            })
+                            .unwrap_or(false)
+                        {
+                            *has_currency = true;
+                            s = rest;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(rest) = s.strip_prefix('P') {
+            if rest
+                .chars()
+                .next()
+                .map(|ch| ch.is_ascii_digit() || is_ocr_one(ch) || is_ocr_zero(ch))
+                .unwrap_or(false)
+            {
+                *has_currency = true;
+                s = rest;
+                continue;
+            }
+        }
+        if let Some(rest) = s
+            .strip_prefix('-')
+            .or_else(|| s.strip_prefix('−'))
+            .or_else(|| s.strip_prefix('–'))
+        {
+            *negative = true;
+            s = rest;
+            continue;
+        }
+        if let Some(rest) = s.strip_prefix('+') {
+            s = rest;
+            continue;
+        }
+        break;
+    }
+    s
+}
+
+fn strip_trailing_currency<'a>(mut s: &'a str, has_currency: &mut bool) -> &'a str {
+    loop {
+        if let Some(rest) = s.strip_suffix(')') {
+            s = rest;
+            continue;
+        }
+        let mut changed = false;
+        for symbol in currency_symbol_prefixes() {
+            if let Some(rest) = s.strip_suffix(symbol) {
+                *has_currency = true;
+                s = rest;
+                changed = true;
+                break;
+            }
+        }
+        if changed {
+            continue;
+        }
+        if let Some(rest) = s.strip_suffix(':').or_else(|| s.strip_suffix(';')) {
+            s = rest;
+            continue;
+        }
+        if s.len() >= 4 {
+            let bytes = s.as_bytes();
+            let n = bytes.len();
+            if bytes[n - 3].is_ascii_alphabetic()
+                && bytes[n - 2].is_ascii_alphabetic()
+                && bytes[n - 1].is_ascii_alphabetic()
+            {
+                if let Ok(code) = std::str::from_utf8(&bytes[n - 3..]) {
+                    if decimal_places(code).is_some() {
+                        let prev = &s[..n - 3];
+                        if prev
+                            .chars()
+                            .last()
+                            .map(|ch| {
+                                ch.is_ascii_digit()
+                                    || matches!(ch, '.' | ',' | '\'' | ' ' | 'l' | 'I' | 'O' | 'o')
+                            })
+                            .unwrap_or(false)
+                        {
+                            *has_currency = true;
+                            s = prev;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        break;
+    }
+    s
+}
+fn extract_amount_token(token: &str) -> Option<RawAmount> {
+    let mut s = token.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let mut negative = false;
+    let mut has_currency = false;
+    s = strip_leading_currency(s, &mut negative, &mut has_currency);
+    s = strip_trailing_currency(s, &mut has_currency);
+    s = strip_leading_currency(s, &mut negative, &mut has_currency);
+    let mut trailing_dash_check = false;
+    if let Some(rest) = s.strip_suffix("/-") {
+        s = rest;
+    } else if let Some(rest) = s.strip_suffix(",-").or_else(|| s.strip_suffix(".-")) {
+        s = rest;
+    } else if s.ends_with('-')
+        && s[..s.len() - 1]
+            .chars()
+            .last()
+            .map(|ch| ch.is_ascii_digit())
+            .unwrap_or(false)
+    {
+        s = &s[..s.len() - 1];
+        trailing_dash_check = true;
+    }
+    if s.is_empty() {
+        return None;
+    }
+    let mut numeric = String::with_capacity(s.len());
+    let mut has_real_digit = false;
+    for ch in s.chars() {
+        if ch.is_ascii_digit() {
+            numeric.push(ch);
+            has_real_digit = true;
+        } else if matches!(ch, '.' | ',') {
+            numeric.push(ch);
+        } else if matches!(ch, '\'' | '’' | ' ' | '\u{00a0}' | '\u{202f}' | '\u{2009}') {
+            numeric.push(' ');
+        } else if is_ocr_zero(ch) {
+            numeric.push('0');
+        } else if is_ocr_one(ch) {
+            numeric.push('1');
+        } else {
+            return None;
+        }
+    }
+    if !numeric.chars().any(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let had_sep = numeric.contains(['.', ',', ' ']);
+    if !has_real_digit && !had_sep {
+        return None;
+    }
+    Some(RawAmount {
+        numeric,
+        negative,
+        had_sep,
+        has_currency,
+        trailing_dash_check,
+    })
+}
+
+fn normalize_label_token(token: &str) -> String {
+    let mut out = String::with_capacity(token.len());
+    for ch in token.chars() {
+        if ch.is_ascii() {
+            let mapped = match ch.to_ascii_lowercase() {
+                '0' => 'o',
+                '1' => 'l',
+                other => other,
+            };
+            if mapped.is_ascii_alphanumeric() {
+                out.push(mapped);
+            }
+            continue;
+        }
+        for lower in ch.to_lowercase() {
+            for part in lower.to_string().nfd() {
+                if is_combining_mark(part) {
+                    continue;
+                }
+                let mapped = match part {
+                    '0' => 'o',
+                    '1' => 'l',
+                    other => other,
+                };
+                if mapped.is_alphanumeric() {
+                    out.push(mapped);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    start: usize,
+    end: usize,
+    kind: LabelKind,
+}
+
+#[derive(Clone, Debug)]
+struct AmountToken {
+    token_index: usize,
+    raw: RawAmount,
+}
+
+#[derive(Clone, Debug)]
+struct LabeledCandidate {
+    raw: RawAmount,
+    kind: LabelKind,
+    line_index: usize,
+    token_index: usize,
+}
+
+#[derive(Clone, Debug)]
+struct LineInfo {
+    tokens: Vec<String>,
+    spans: Vec<Span>,
+    amounts: Vec<AmountToken>,
+    label_only: bool,
+    amount_only: bool,
+}
+
+fn tokenize_line(line: &str) -> Vec<String> {
+    let mut raw_tokens: Vec<(usize, usize)> = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut previous: Option<char> = None;
+    for (index, ch) in line.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(token_start) = start.take() {
+                raw_tokens.push((token_start, index));
+            }
+            previous = None;
+            continue;
+        }
+        if let Some(prev) = previous {
+            let starts_money = ch.is_ascii_digit() || is_currency_symbol_char(ch);
+            let p_plus_digit = matches!(ch, 'P' | 'p')
+                && line[index + ch.len_utf8()..]
+                    .chars()
+                    .next()
+                    .map(|next| next.is_ascii_digit())
+                    .unwrap_or(false);
+            let after_label =
+                matches!(prev, ':' | ';') || (!prev.is_ascii() && !is_currency_symbol_char(prev));
+            if (starts_money || p_plus_digit) && after_label {
+                if let Some(token_start) = start.replace(index) {
+                    raw_tokens.push((token_start, index));
+                }
+            }
+        }
+        if start.is_none() {
+            start = Some(index);
+        }
+        previous = Some(ch);
+    }
+    if let Some(token_start) = start {
+        raw_tokens.push((token_start, line.len()));
+    }
+
+    let mut merged: Vec<String> = Vec::new();
+    let mut index = 0usize;
+    while index < raw_tokens.len() {
+        let (token_start, mut token_end) = raw_tokens[index];
+        let mut text = line[token_start..token_end].to_string();
+        while index + 1 < raw_tokens.len() {
+            let (next_start, next_end) = raw_tokens[index + 1];
+            let gap = &line[token_end..next_start];
+            if !is_single_space_gap(gap)
+                || !merge_left_ok(&text)
+                || !merge_right_ok(&line[next_start..next_end])
+            {
+                break;
+            }
+            text.push(' ');
+            text.push_str(&line[next_start..next_end]);
+            token_end = next_end;
+            index += 1;
+        }
+        merged.push(text);
+        index += 1;
+    }
+    merged.truncate(MAX_TOKENS_PER_LINE);
+    merged
+}
+
+fn is_single_space_gap(gap: &str) -> bool {
+    gap == " " || gap == "\u{00a0}" || gap == "\u{202f}" || gap == "\u{2009}"
+}
+
+fn merge_left_ok(text: &str) -> bool {
+    let Some(raw) = extract_amount_token(text) else {
+        return false;
+    };
+    if raw.negative {
+        return false;
+    }
+    if raw.numeric.contains(['.', ',']) {
+        return false;
+    }
+    let digits = raw.numeric.chars().filter(|ch| ch.is_ascii_digit()).count();
+    digits > 0
+        && digits <= 12
+        && raw
+            .numeric
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ch == ' ')
+}
+
+fn merge_right_ok(text: &str) -> bool {
+    let Some(raw) = extract_amount_token(text) else {
+        return false;
+    };
+    if raw.negative {
+        return false;
+    }
+    let numeric = raw.numeric.as_str();
+    if numeric.contains('.') {
+        return false;
+    }
+    let bytes = numeric.as_bytes();
+    if bytes.len() < 3 {
+        return false;
+    }
+    if !bytes[0].is_ascii_digit() || !bytes[1].is_ascii_digit() || !bytes[2].is_ascii_digit() {
+        return false;
+    }
+    if bytes.len() == 3 {
+        return true;
+    }
+    matches!(bytes[3], b',' | b' ' | b'\'')
+}
+
+fn is_bare_count_token(token: &str) -> bool {
+    let trimmed = token.trim_matches(|ch| ch == '(' || ch == ')');
+    !trimmed.is_empty() && trimmed.chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn count_unit_indices(tokens: &[String]) -> Vec<usize> {
+    let mut ignored = Vec::new();
+    for index in 0..tokens.len().saturating_sub(1) {
+        if !is_bare_count_token(&tokens[index]) {
+            continue;
+        }
+        let next = normalize_label_token(&tokens[index + 1]);
+        if matches!(
+            next.as_str(),
+            "item" | "items" | "pc" | "pcs" | "piece" | "pieces"
+        ) {
+            ignored.push(index);
+            ignored.push(index + 1);
+        }
+    }
+    ignored
+}
+
+fn find_spans(tokens: &[String]) -> Vec<Span> {
+    let ignored_count_tokens = count_unit_indices(tokens);
+    let mut filtered: Vec<(usize, String)> = Vec::new();
+    let mut paren_depth = 0usize;
+    let mut in_incl_tail = false;
+    for (index, token) in tokens.iter().enumerate() {
+        if ignored_count_tokens.contains(&index) {
+            continue;
+        }
+        let opens = token.chars().filter(|ch| *ch == '(').count();
+        let closes = token.chars().filter(|ch| *ch == ')').count();
+        let inside_parens = paren_depth > 0 || opens > 0;
+        paren_depth = paren_depth.saturating_add(opens).saturating_sub(closes);
+        let normalized = normalize_label_token(token);
+        if normalized.is_empty() {
+            continue;
+        }
+        if in_incl_tail {
+            if token.chars().any(|ch| ch.is_ascii_digit()) || extract_amount_token(token).is_some()
+            {
+                in_incl_tail = false;
+            } else {
+                continue;
+            }
+        }
+        if normalized.starts_with("incl") {
+            in_incl_tail = true;
+            continue;
+        }
+        if inside_parens && extract_amount_token(token).is_none() {
+            continue;
+        }
+        filtered.push((index, normalized));
+    }
+    if filtered.is_empty() {
+        return Vec::new();
+    }
+    let mut excluded = vec![false; filtered.len()];
+    let mut spans = Vec::new();
+    for phrase in EXCLUSION_PHRASES {
+        let len = phrase.len();
+        if len == 0 || filtered.len() < len {
+            continue;
+        }
+        for start in 0..=filtered.len() - len {
+            if (*phrase == ["purchase"] || *phrase == ["purchases"])
+                && start > 0
+                && filtered[start - 1].1 == "total"
+            {
+                continue;
+            }
+            if phrase
+                .iter()
+                .enumerate()
+                .all(|(offset, word)| filtered[start + offset].1 == *word)
+            {
+                for offset in 0..len {
+                    excluded[start + offset] = true;
+                }
+                spans.push(Span {
+                    start: filtered[start].0,
+                    end: filtered[start + len - 1].0,
+                    kind: LabelKind::Excluded,
+                });
+            }
+        }
+    }
+    let mut claimed = vec![false; filtered.len()];
+    for (phrase, kind) in SORTED_LABEL_PHRASES.iter() {
+        let len = phrase.len();
+        if len == 0 || filtered.len() < len {
+            continue;
+        }
+        for start in 0..=filtered.len() - len {
+            let matches = phrase.iter().enumerate().all(|(offset, word)| {
+                filtered[start + offset].1 == *word
+                    && !excluded[start + offset]
+                    && !claimed[start + offset]
+            });
+            if matches {
+                for offset in 0..len {
+                    claimed[start + offset] = true;
+                }
+                spans.push(Span {
+                    start: filtered[start].0,
+                    end: filtered[start + len - 1].0,
+                    kind: *kind,
+                });
+            }
+        }
+    }
+    spans.sort_by_key(|span| (span.start, span.end));
+    spans
+}
+
+fn build_line_infos(text: &str) -> Vec<LineInfo> {
+    let mut infos = Vec::new();
+    for line in text.lines().take(MAX_LINES) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let tokens = tokenize_line(line);
+        if tokens.is_empty() {
+            continue;
+        }
+        let spans = find_spans(&tokens);
+        let ignored_count_tokens = count_unit_indices(&tokens);
+        let mut amounts = Vec::new();
+        for (token_index, token) in tokens.iter().enumerate() {
+            if ignored_count_tokens.contains(&token_index) {
+                continue;
+            }
+            if let Some(raw) = extract_amount_token(token) {
+                amounts.push(AmountToken { token_index, raw });
+            }
+        }
+        let label_only = !spans.is_empty() && amounts.is_empty();
+        let amount_only = spans.is_empty() && !amounts.is_empty();
+        infos.push(LineInfo {
+            tokens,
+            spans,
+            amounts,
+            label_only,
+            amount_only,
+        });
+    }
+    infos
+}
+
+fn nearest_span(spans: &[Span], token_index: usize) -> Option<LabelKind> {
+    let mut best_before: Option<Span> = None;
+    let mut best_after: Option<Span> = None;
+    for span in spans {
+        if span.end < token_index {
+            if best_before.map(|best| span.end > best.end).unwrap_or(true) {
+                best_before = Some(*span);
+            }
+        } else if span.start > token_index
+            && best_after
+                .map(|best| span.start < best.start)
+                .unwrap_or(true)
+        {
+            best_after = Some(*span);
+        }
+    }
+    best_before.or(best_after).map(|span| span.kind)
+}
+
+fn best_span_kind(spans: &[Span]) -> LabelKind {
+    let mut best = LabelKind::Excluded;
+    for span in spans {
+        if span.kind.priority() > best.priority() {
+            best = span.kind;
+        }
+    }
+    best
+}
+
+fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmount>) {
+    let mut labeled = Vec::new();
+    let mut unlabeled = Vec::new();
+    for (line_index, info) in infos.iter().enumerate() {
+        if !info.spans.is_empty() && !info.amounts.is_empty() {
+            for amount in &info.amounts {
+                if let Some(kind) = nearest_span(&info.spans, amount.token_index) {
+                    if kind != LabelKind::Excluded {
+                        labeled.push(LabeledCandidate {
+                            raw: amount.raw.clone(),
+                            kind,
+                            line_index,
+                            token_index: amount.token_index,
+                        });
+                    }
+                } else {
+                    unlabeled.push(amount.raw.clone());
+                }
+            }
+        } else if info.spans.is_empty() && !info.amounts.is_empty() {
+            for amount in &info.amounts {
+                unlabeled.push(amount.raw.clone());
+            }
+        }
+    }
+
+    let mut index = 0usize;
+    while index < infos.len() {
+        if infos[index].label_only {
+            let label_start = index;
+            let mut label_end = index;
+            while label_end < infos.len() && infos[label_end].label_only {
+                label_end += 1;
+            }
+            let amount_start = label_end;
+            let mut amount_end = label_end;
+            while amount_end < infos.len() && infos[amount_end].amount_only {
+                amount_end += 1;
+            }
+            let label_count = label_end - label_start;
+            let amount_count = amount_end - amount_start;
+            if amount_count > 0 && label_count == amount_count {
+                for offset in 0..label_count {
+                    let label_line = &infos[label_start + offset];
+                    let amount_line = &infos[amount_start + offset];
+                    let spans = &label_line.spans;
+                    let amounts = &amount_line.amounts;
+                    if spans.len() == amounts.len() {
+                        for (span, amount) in spans.iter().zip(amounts.iter()) {
+                            if span.kind != LabelKind::Excluded {
+                                labeled.push(LabeledCandidate {
+                                    raw: amount.raw.clone(),
+                                    kind: span.kind,
+                                    line_index: amount_start + offset,
+                                    token_index: amount.token_index,
+                                });
+                            }
+                        }
+                    } else if amounts.len() == 1 && !spans.is_empty() {
+                        let kind = best_span_kind(spans);
+                        if kind != LabelKind::Excluded {
+                            labeled.push(LabeledCandidate {
+                                raw: amounts[0].raw.clone(),
+                                kind,
+                                line_index: amount_start + offset,
+                                token_index: amounts[0].token_index,
+                            });
+                        }
+                    }
+                }
+            }
+            index = amount_end.max(index + 1);
+        } else {
+            index += 1;
+        }
+    }
+    (labeled, unlabeled)
+}
+
+fn detect_style(infos: &[LineInfo], exponent: u8) -> SepStyle {
+    let mut dot_decimal = 0usize;
+    let mut comma_decimal = 0usize;
+    for info in infos {
+        for amount in &info.amounts {
+            let raw = amount.raw.numeric.as_str();
+            let dots: Vec<usize> = raw
+                .char_indices()
+                .filter_map(|(index, ch)| (ch == '.').then_some(index))
+                .collect();
+            let commas: Vec<usize> = raw
+                .char_indices()
+                .filter_map(|(index, ch)| (ch == ',').then_some(index))
+                .collect();
+            if !dots.is_empty() && !commas.is_empty() {
+                if dots[dots.len() - 1] > commas[commas.len() - 1] {
+                    dot_decimal += 1;
+                } else {
+                    comma_decimal += 1;
+                }
+                continue;
+            }
+            let (positions, sep) = if !dots.is_empty() {
+                (dots, '.')
+            } else if !commas.is_empty() {
+                (commas, ',')
+            } else {
+                continue;
+            };
+            if positions.len() == 1 {
+                let tail = raw.len() - positions[0] - 1;
+                match tail {
+                    1 | 2 | 4 => {
+                        if sep == '.' {
+                            dot_decimal += 1;
+                        } else {
+                            comma_decimal += 1;
+                        }
+                    }
+                    3 if exponent == 3 && sep == '.' => dot_decimal += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    if dot_decimal > comma_decimal {
+        SepStyle::DotDecimal
+    } else if comma_decimal > dot_decimal {
+        SepStyle::CommaDecimal
+    } else {
+        SepStyle::Unknown
+    }
+}
+
+fn whole_text_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    for line in text.lines().take(MAX_LINES) {
+        for token in line.split_whitespace() {
+            let normalized = normalize_label_token(token);
+            if !normalized.is_empty() {
+                words.push(normalized);
+            }
+        }
+    }
+    words
+}
+
+fn words_contain(words: &[String], phrase: &[&str]) -> bool {
+    if phrase.is_empty() || words.len() < phrase.len() {
+        return false;
+    }
+    for start in 0..=words.len() - phrase.len() {
+        if phrase
+            .iter()
+            .enumerate()
+            .all(|(offset, word)| words[start + offset] == *word)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_any_phrase(words: &[String], phrases: &[&[&str]]) -> bool {
+    phrases.iter().any(|phrase| words_contain(words, phrase))
+}
+
+const CREDIT_NOTE_PHRASES: &[&[&str]] = &[
+    &["credit", "note"],
+    &["credit", "memo"],
+    &["refund", "receipt"],
+    &["return", "receipt"],
+    &["credit", "adjustment"],
+    &["gutschrift"],
+];
+
+fn has_refund_heading(text: &str) -> bool {
+    for line in text
+        .lines()
+        .take(MAX_LINES)
+        .filter(|line| !line.trim().is_empty())
+        .take(5)
+    {
+        let words: Vec<String> = line
+            .split_whitespace()
+            .map(normalize_label_token)
+            .filter(|word| !word.is_empty())
+            .collect();
+        if words.len() == 1 && words[0] == "refund" {
+            return true;
+        }
+    }
+    false
+}
+
+const QUOTATION_PHRASES: &[&[&str]] = &[&["not", "an", "invoice"], &["pro", "forma"]];
+
+const QUOTATION_WORDS: &[&[&str]] = &[
+    &["quotation"],
+    &["quotations"],
+    &["quote"],
+    &["quotes"],
+    &["estimate"],
+    &["estimates"],
+];
+
+fn has_quotation_heading(text: &str) -> bool {
+    for line in text
+        .lines()
+        .take(MAX_LINES)
+        .filter(|line| !line.trim().is_empty())
+        .take(5)
+    {
+        let Some(first) = line.split_whitespace().next() else {
+            continue;
+        };
+        let normalized = normalize_label_token(first);
+        if matches!(
+            normalized.as_str(),
+            "quotation" | "quotations" | "quote" | "quotes" | "estimate" | "estimates"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_money_label(text: &str) -> bool {
+    text.lines().take(MAX_LINES).any(|line| {
+        let tokens = tokenize_line(line);
+        find_spans(&tokens)
+            .iter()
+            .any(|span| span.kind != LabelKind::Excluded)
+    })
+}
+
+const PENDING_PHRASES: &[&[&str]] = &[
+    &["payment", "request"],
+    &["request", "money"],
+    &["waiting", "for", "payment"],
+    &["not", "yet", "paid"],
+    &["pending", "payment"],
+];
+
+fn direction_for(
+    kind: DocumentKind,
+    words: &[String],
+    chosen_kind: Option<LabelKind>,
+) -> MoneyDirection {
+    match kind {
+        DocumentKind::Payslip => MoneyDirection::In,
+        DocumentKind::Refund => MoneyDirection::In,
+        DocumentKind::Quotation | DocumentKind::Other => MoneyDirection::NotPayment,
+        DocumentKind::PaymentScreenshot => {
+            if matches!(chosen_kind, Some(LabelKind::Received))
+                || has_any_phrase(
+                    words,
+                    &[
+                        &["you", "received"],
+                        &["amount", "received"],
+                        &["money", "received"],
+                        &["received", "from"],
+                        &["cash", "in"],
+                    ],
+                )
+            {
+                MoneyDirection::In
+            } else {
+                MoneyDirection::Out
+            }
+        }
+        DocumentKind::Receipt | DocumentKind::Bill | DocumentKind::Invoice => MoneyDirection::Out,
+    }
+}
+
+fn amount_has_credit_marker(info: &LineInfo, token_index: usize) -> bool {
+    for token in info.tokens.iter().skip(token_index + 1) {
+        if !token.chars().any(|ch| ch.is_alphanumeric()) {
+            continue;
+        }
+        let normalized = normalize_label_token(token);
+        return matches!(normalized.as_str(), "cr" | "cr.");
+    }
+    false
+}
+
+fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -> AmountReading {
+    let text = cap_text(text, MAX_TEXT_BYTES);
+    let currency_choice = if let Some(code) = context.currency.and_then(normalize_currency_code) {
+        CurrencyChoice {
+            currency: Some(code),
+            is_guess: false,
+            needs_check: false,
+            reason: "context_currency",
+        }
+    } else {
+        resolve_currency(text, context.choices)
+    };
+    let currency = currency_choice.currency.clone();
+    let currency_is_guess = currency_choice.is_guess;
+    let currency_needs_check = currency_choice.needs_check;
+    if kind == DocumentKind::Other {
+        return AmountReading {
+            total_minor: None,
+            currency,
+            money_direction: Some(MoneyDirection::NotPayment),
+            amount_needs_check: false,
+            currency_is_guess,
+            reason: "no_amount",
+        };
+    }
+    let words = whole_text_words(text);
+
+    if kind == DocumentKind::Refund
+        || has_any_phrase(&words, CREDIT_NOTE_PHRASES)
+        || has_refund_heading(text)
+    {
+        return AmountReading {
+            total_minor: None,
+            currency,
+            money_direction: Some(MoneyDirection::In),
+            amount_needs_check: true,
+            currency_is_guess,
+            reason: "credit_note",
+        };
+    }
+    let stray_quotation_with_total =
+        has_any_phrase(&words, QUOTATION_WORDS) && has_money_label(text);
+    if kind == DocumentKind::Quotation
+        || has_quotation_heading(text)
+        || has_any_phrase(&words, QUOTATION_PHRASES)
+    {
+        return AmountReading {
+            total_minor: None,
+            currency,
+            money_direction: Some(MoneyDirection::NotPayment),
+            amount_needs_check: false,
+            currency_is_guess,
+            reason: "not_payment",
+        };
+    }
+    if has_any_phrase(&words, PENDING_PHRASES) {
+        return AmountReading {
+            total_minor: None,
+            currency,
+            money_direction: Some(MoneyDirection::NotPayment),
+            amount_needs_check: true,
+            currency_is_guess,
+            reason: "not_payment_pending",
+        };
+    }
+    let has_instalments = has_any_phrase(
+        &words,
+        &[
+            &["instalment"],
+            &["instalments"],
+            &["installment"],
+            &["installments"],
+        ],
+    );
+    let has_contract_price = has_any_phrase(&words, &[&["contract", "price"], &["total", "price"]]);
+    if has_instalments && has_contract_price {
+        return AmountReading {
+            total_minor: None,
+            currency,
+            money_direction: Some(direction_for(kind, &words, None)),
+            amount_needs_check: true,
+            currency_is_guess,
+            reason: "instalment_contract",
+        };
+    }
+    if currency.is_none() {
+        let has_amount = text.lines().take(MAX_LINES).any(|line| {
+            tokenize_line(line)
+                .iter()
+                .any(|token| extract_amount_token(token).is_some())
+        });
+        if has_amount {
+            return AmountReading {
+                total_minor: None,
+                currency: None,
+                money_direction: Some(direction_for(kind, &words, None)),
+                amount_needs_check: true,
+                currency_is_guess,
+                reason: "currency_unknown",
+            };
+        }
+        return AmountReading {
+            total_minor: None,
+            currency: None,
+            money_direction: Some(direction_for(kind, &words, None)),
+            amount_needs_check: true,
+            currency_is_guess,
+            reason: "no_amount",
+        };
+    }
+
+    let infos = build_line_infos(text);
+    let (labeled, unlabeled) = collect_candidates(&infos);
+    let direction = direction_for(kind, &words, None);
+
+    if labeled.is_empty() && unlabeled.is_empty() {
+        return AmountReading {
+            total_minor: None,
+            currency,
+            money_direction: Some(direction),
+            amount_needs_check: true,
+            currency_is_guess,
+            reason: "no_amount",
+        };
+    }
+    let Some(code) = currency.as_deref() else {
+        return AmountReading {
+            total_minor: None,
+            currency: None,
+            money_direction: Some(direction),
+            amount_needs_check: true,
+            currency_is_guess,
+            reason: "currency_unknown",
+        };
+    };
+    let Some(exponent) = decimal_places(code) else {
+        return AmountReading {
+            total_minor: None,
+            currency: None,
+            money_direction: Some(direction),
+            amount_needs_check: true,
+            currency_is_guess,
+            reason: "currency_unknown",
+        };
+    };
+    let style = detect_style(&infos, exponent);
+
+    if !labeled.is_empty() {
+        let max_priority = labeled
+            .iter()
+            .map(|candidate| candidate.kind.priority_for(kind))
+            .max()
+            .unwrap_or(0);
+        let best: Vec<&LabeledCandidate> = labeled
+            .iter()
+            .filter(|candidate| candidate.kind.priority_for(kind) == max_priority)
+            .collect();
+        if best.iter().any(|candidate| candidate.raw.negative) {
+            return AmountReading {
+                total_minor: None,
+                currency,
+                money_direction: Some(MoneyDirection::In),
+                amount_needs_check: true,
+                currency_is_guess,
+                reason: "negative_amount",
+            };
+        }
+        let mut parsed = Vec::new();
+        let mut had_error = false;
+        let mut error_kind: Option<AmountError> = None;
+        for candidate in &best {
+            match parse_with_style(&candidate.raw.numeric, code, exponent, style) {
+                Ok(amount) => parsed.push((amount, candidate.kind)),
+                Err(err) => {
+                    had_error = true;
+                    error_kind = Some(err);
+                }
+            }
+        }
+        if had_error && parsed.is_empty() {
+            let reason = match error_kind {
+                Some(AmountError::AmbiguousSeparator) => "ambiguous_separator",
+                _ => "invalid_amount",
+            };
+            return AmountReading {
+                total_minor: None,
+                currency,
+                money_direction: Some(direction),
+                amount_needs_check: true,
+                currency_is_guess,
+                reason,
+            };
+        }
+        if had_error {
+            return AmountReading {
+                total_minor: None,
+                currency,
+                money_direction: Some(direction),
+                amount_needs_check: true,
+                currency_is_guess,
+                reason: "ambiguous_candidates",
+            };
+        }
+        if parsed.is_empty() {
+            return AmountReading {
+                total_minor: None,
+                currency,
+                money_direction: Some(direction),
+                amount_needs_check: true,
+                currency_is_guess,
+                reason: "invalid_amount",
+            };
+        }
+        let first_value = parsed[0].0.minor_units;
+        if parsed
+            .iter()
+            .any(|(amount, _)| amount.minor_units != first_value)
+        {
+            return AmountReading {
+                total_minor: None,
+                currency,
+                money_direction: Some(direction),
+                amount_needs_check: true,
+                currency_is_guess,
+                reason: "ambiguous_candidates",
+            };
+        }
+        let (parsed_amount, chosen_kind) = parsed[0];
+        let trailing_dash_check = best
+            .iter()
+            .any(|candidate| candidate.raw.trailing_dash_check);
+        let credit_marker = best.iter().any(|candidate| {
+            infos
+                .get(candidate.line_index)
+                .map(|info| amount_has_credit_marker(info, candidate.token_index))
+                .unwrap_or(false)
+        });
+        let chosen_direction = if credit_marker {
+            MoneyDirection::In
+        } else {
+            direction_for(kind, &words, Some(chosen_kind))
+        };
+        return AmountReading {
+            total_minor: Some(parsed_amount.minor_units),
+            currency,
+            money_direction: Some(chosen_direction),
+            amount_needs_check: parsed_amount.needs_check
+                || trailing_dash_check
+                || currency_needs_check
+                || stray_quotation_with_total
+                || credit_marker,
+            currency_is_guess,
+            reason: chosen_kind.reason(),
+        };
+    }
+
+    let has_money_label = infos.iter().any(|info| {
+        info.spans
+            .iter()
+            .any(|span| span.kind != LabelKind::Excluded)
+    });
+    let last_money_label_line = infos.iter().rposition(|info| {
+        info.spans
+            .iter()
+            .any(|span| span.kind != LabelKind::Excluded)
+    });
+    let amount_on_or_after_last_label = last_money_label_line
+        .map(|line| {
+            !infos[line].amounts.is_empty()
+                || infos[line + 1..]
+                    .iter()
+                    .any(|info| !info.amounts.is_empty())
+        })
+        .unwrap_or(false);
+    let has_currency_amount = infos
+        .iter()
+        .any(|info| info.amounts.iter().any(|amount| amount.raw.has_currency));
+    let allow_unlabeled = if has_money_label {
+        amount_on_or_after_last_label
+    } else {
+        has_currency_amount
+    };
+    if !allow_unlabeled {
+        return AmountReading {
+            total_minor: None,
+            currency,
+            money_direction: Some(direction),
+            amount_needs_check: true,
+            currency_is_guess,
+            reason: "no_amount",
+        };
+    }
+    let mut parsed_unlabeled: Vec<ParsedAmount> = Vec::new();
+    for raw in &unlabeled {
+        if raw.negative || (!raw.had_sep && !raw.has_currency) {
+            continue;
+        }
+        if let Ok(amount) = parse_with_style(&raw.numeric, code, exponent, style) {
+            parsed_unlabeled.push(amount);
+        }
+    }
+    if parsed_unlabeled.is_empty() {
+        return AmountReading {
+            total_minor: None,
+            currency,
+            money_direction: Some(direction),
+            amount_needs_check: true,
+            currency_is_guess,
+            reason: "no_amount",
+        };
+    }
+    let first_value = parsed_unlabeled[0].minor_units;
+    if parsed_unlabeled
+        .iter()
+        .any(|amount| amount.minor_units != first_value)
+    {
+        return AmountReading {
+            total_minor: None,
+            currency,
+            money_direction: Some(direction),
+            amount_needs_check: true,
+            currency_is_guess,
+            reason: "no_total_label",
+        };
+    }
+    AmountReading {
+        total_minor: Some(first_value),
+        currency,
+        money_direction: Some(direction),
+        amount_needs_check: true,
+        currency_is_guess,
+        reason: "unlabeled_amount",
+    }
+}
+
+/// Reads the total actually paid or owed from OCR text.
+///
+/// Subtotal, tax, cash given, change, tip, minimum due, balance after payment,
+/// discount, points and excluded labels are never chosen. Labels and amounts
+/// may be on different lines or in split OCR columns. Reflexive and credit
+/// papers stay empty and marked for now. Ties and ambiguity are marked rather
+/// than guessed, and no amount is invented when none is present.
+pub fn read_total(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -> AmountReading {
+    read_total_inner(text, kind, context)
+}

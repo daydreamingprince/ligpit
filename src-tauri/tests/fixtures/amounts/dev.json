@@ -1,0 +1,2547 @@
+[
+  {
+    "id": "ph-01-coffee-receipt",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "KUBO COFFEE\n123 Mabini Street, Barangay San Roque\nQuezon City, Philippines\nVAT Reg TIN 000-000-000-000\n\nIced Latte        145.00\nCheese Pandesal    40.00\nTOTAL            ₱185.00\nCash             ₱200.00\nChange            ₱15.00\nSalamat po!",
+    "choices": {},
+    "expected": {
+      "amount_minor": 18500,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total line with peso sign is the paid amount, not cash or change"
+    }
+  },
+  {
+    "id": "ph-02-sari-receipt",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPAGUITA CORNER STORE\nTOTAL PHP 1,234.50\nCash 1,500.00\nSukli 265.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123450,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "PHP code and total on the same line"
+    }
+  },
+  {
+    "id": "ph-04-hardware-cash",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "ILAW HARDWARE\nClaw Hammer       420.00\nNails 1kg         180.00\nSUBTOTAL          600.00\nTOTAL ₱600.00\nCASH GIVEN      1,000.00\nCHANGE            400.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 60000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "cash given and change are excluded"
+    }
+  },
+  {
+    "id": "ph-05-filipino-total",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "TINDAHAN NI ATE ROSA\nKABUUANG HALAGA   ₱650.00\nBayad na          ₱650.00\nSalamat sa pagbili!",
+    "choices": {},
+    "expected": {
+      "amount_minor": 65000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Filipino total and paid labels mean the same total"
+    }
+  },
+  {
+    "id": "ph-07-service-charge",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "ALON RESTO\nManila, Philippines\nSubtotal            500.00\nService Charge       50.00\nTOTAL               550.00\nCash              1,000.00\nChange              450.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 55000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total includes service charge; only total label is chosen"
+    }
+  },
+  {
+    "id": "ph-08-discount",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPAGUITA CORNER STORE\nManila, Philippines\nSubtotal            800.00\nDiscount            100.00\nTOTAL               700.00\nCash                800.00\nChange              100.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 70000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "discount is excluded and discounted total is chosen"
+    }
+  },
+  {
+    "id": "ph-10-ocr-total-o",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "KUBO COFFEE\nT0TAL ₱1,2O5.50\nCash ₱1,500.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 120550,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "O/0 OCR swaps in label and amount"
+    }
+  },
+  {
+    "id": "ph-11-ocr-l-to-one",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "ILAW HARDWARE\nQuezon City, Philippines\nTOTAL P l,250.00\nCash P 2,000.00\nChange P 750.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 125000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "l/1 OCR swap in amount and P symbol on a Philippine paper"
+    }
+  },
+  {
+    "id": "ph-13-columns-labels-then-values",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "ALON GROCERY\nQuezon City, Philippines\nSUBTOTAL\nVAT\nTOTAL\n900.00\n108.00\n1,008.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 100800,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "OCR put labels and value columns in separate blocks"
+    }
+  },
+  {
+    "id": "ph-14-row-columns",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPAGUITA CORNER STORE\nTOTAL          CASH\n₱750.00         ₱1,000.00\nCHANGE          ₱250.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 75000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "split columns across two lines pair labels with matching values"
+    }
+  },
+  {
+    "id": "ph-16-total-due-code",
+    "country": "PH",
+    "kind": "invoice",
+    "text": "MALAYA TRADING\nTotal Due PHP 2,100.00\nAmount Paid PHP 2,100.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 210000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "explicit PHP code settles the currency"
+    }
+  },
+  {
+    "id": "ph-17-comma-thousands-settled",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "BAYANIHAN GROCERS\nRice 5kg           450.00\nOil                120.50\nTOTAL          ₱1,234\nCash             1,500.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123400,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "other dot-decimal amounts settle comma as thousands in 1,234"
+    }
+  },
+  {
+    "id": "ph-19-ambiguous-comma-alone",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPAGUITA CORNER STORE\nTOTAL 1,234\nPHP",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "1,234 alone is ambiguous, left empty and marked"
+    }
+  },
+  {
+    "id": "ph-20-negative-total",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPAGUITA CORNER STORE\nTOTAL ₱-250.00\nReturned item",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "PHP",
+      "direction": "in",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "negative amount stays empty and marked"
+    }
+  },
+  {
+    "id": "ph-22-refund-receipt",
+    "country": "PH",
+    "kind": "refund",
+    "text": "KUBO COFFEE\nREFUND RECEIPT\nRefund Amount ₱320.00\nCash refunded",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "PHP",
+      "direction": "in",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "refund paper is money in and left empty for now"
+    }
+  },
+  {
+    "id": "ph-23-warranty-no-amount",
+    "country": "PH",
+    "kind": "other",
+    "text": "WARRANTY CARD\nProduct: Electric Fan\nModel: EF-2026\nSerial: 000000\nValid for 12 months\nKeep this card for service",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "no amount and not a payment"
+    }
+  },
+  {
+    "id": "ph-25-gcash-sent",
+    "country": "PH",
+    "kind": "payment_screenshot",
+    "text": "GCash\nYou sent ₱1,500.00 to Ate Joy\nReference No. 000000000\nDate: 2026-03-14\nSuccessfully sent",
+    "choices": {},
+    "expected": {
+      "amount_minor": 150000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "payment screenshot shows money sent"
+    }
+  },
+  {
+    "id": "ph-26-gcash-received",
+    "country": "PH",
+    "kind": "payment_screenshot",
+    "text": "GCash\nYou received ₱2,300.00 from Kuya Ben\nReference No. 000000001\nDate: 2026-03-15",
+    "choices": {},
+    "expected": {
+      "amount_minor": 230000,
+      "currency": "PHP",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "payment screenshot shows money received"
+    }
+  },
+  {
+    "id": "ph-28-payment-fee",
+    "country": "PH",
+    "kind": "payment_screenshot",
+    "text": "GCash\nSent ₱1,250.00\nFee ₱20.00\nTotal debited ₱1,270.00\nReference No. 000000002",
+    "choices": {},
+    "expected": {
+      "amount_minor": 125000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "amount sent is the transfer; fee is separate"
+    }
+  },
+  {
+    "id": "ph-29-payment-paid",
+    "country": "PH",
+    "kind": "payment_screenshot",
+    "text": "Payment successful\nTotal paid ₱3,200.00\nMerchant: ALON RESTO\nRef: 000000003",
+    "choices": {},
+    "expected": {
+      "amount_minor": 320000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total paid is the payment amount"
+    }
+  },
+  {
+    "id": "ph-31-electric-bill",
+    "country": "PH",
+    "kind": "bill",
+    "text": "ILAW ELECTRIC COOPERATIVE\nStatement of Account\nCurrent Charges      2,500.00\nVAT                   300.00\nTOTAL AMOUNT DUE   ₱2,800.00\nDue Date: 2026-04-03",
+    "choices": {},
+    "expected": {
+      "amount_minor": 280000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "bill total amount due chosen over current charges and tax"
+    }
+  },
+  {
+    "id": "ph-32-water-bill-after-due",
+    "country": "PH",
+    "kind": "bill",
+    "text": "ALON WATER DISTRICT\nBill Date: 2026-03-01\nTotal Amount Due          ₱1,100.00\nAmount After Due Date     ₱1,155.00\nPlease pay before 2026-03-20",
+    "choices": {},
+    "expected": {
+      "amount_minor": 110000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "the amount due is chosen over the larger after-due-date amount"
+    }
+  },
+  {
+    "id": "ph-34-card-total-vs-min",
+    "country": "PH",
+    "kind": "bill",
+    "text": "HARBORLINE BANK\nStatement Period: March 2026\nTotal Amount Due    ₱8,765.43\nMinimum Due         ₱500.00\nDue Date: 2026-04-10",
+    "choices": {},
+    "expected": {
+      "amount_minor": 876543,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "full bill amount distinct from minimum due"
+    }
+  },
+  {
+    "id": "ph-35-card-balance-after",
+    "country": "PH",
+    "kind": "bill",
+    "text": "HARBORLINE BANK\nManila, Philippines\nStatement Balance       3,400.00\nMinimum Payment Due       340.00\nBalance After Payment       0.00\nAvailable Credit       20,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 340000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "statement balance is the full bill amount; balance after payment and credit limit excluded"
+    }
+  },
+  {
+    "id": "ph-37-payslip-filipino",
+    "country": "PH",
+    "kind": "payslip",
+    "text": "MALAYA TRADING\nSahod: Marso 2026\nGross Pay              25,000.00\nMga Kaltas              9,399.50\nNetong Sahod PHP       15,600.50\nTake Home Pay           15,600.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1560050,
+      "currency": "PHP",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Filipino net pay label with explicit PHP code"
+    }
+  },
+  {
+    "id": "ph-38-payslip-take-home",
+    "country": "PH",
+    "kind": "payslip",
+    "text": "MALAYA TRADING\nManila, Philippines\nGross Pay           25,000.00\nTotal Deductions     3,000.00\nTake Home Pay       22,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2200000,
+      "currency": "PHP",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "take home pay is selected over gross pay and deductions"
+    }
+  },
+  {
+    "id": "ph-40-invoice-p",
+    "country": "PH",
+    "kind": "invoice",
+    "text": "MALAYA TRADING\nCebu City, Philippines\nAmount Payable       P 5,500.00\nPayment Terms: 30 days",
+    "choices": {},
+    "expected": {
+      "amount_minor": 550000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "P before a number with a Philippine address clue"
+    }
+  },
+  {
+    "id": "ph-41-official-receipt",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "OFFICIAL RECEIPT\nMALAYA TRADING\nAmount Paid ₱1,875.25\nReceived from: Juan Dela Cruz (invented name)\nCashier: Ana",
+    "choices": {},
+    "expected": {
+      "amount_minor": 187525,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "amount paid line is the total"
+    }
+  },
+  {
+    "id": "ph-43-restaurant-tip",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "ALON RESTO\nManila, Philippines\nFood                1,200.00\nService Charge        120.00\nTip                   100.00\nTOTAL               1,420.00\nCash                1,500.00\nChange                 80.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 142000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "tip and service charge lines are not the total label"
+    }
+  },
+  {
+    "id": "ph-44-columns-mixed",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPAGUITA CORNER STORE\nManila, Philippines\nITEM            AMOUNT\nBread            120.00\nMilk             180.00\nSUBTOTAL         300.00\nTOTAL            300.00\nPAYMENT          300.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 30000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "item amounts and subtotal are not chosen over total"
+    }
+  },
+  {
+    "id": "us-01-coffee",
+    "country": "US",
+    "kind": "receipt",
+    "text": "MAPLE CORNER CAFE\nPortland, OR 97201\nLatte                 5.25\nMuffin                3.00\nSales Tax             0.50\nTOTAL                $8.75\nCash                 $10.00\nChange                 $1.25",
+    "choices": {},
+    "expected": {
+      "amount_minor": 875,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "dollar sign with US address and Sales Tax settles USD; total chosen"
+    }
+  },
+  {
+    "id": "us-02-grocery",
+    "country": "US",
+    "kind": "receipt",
+    "text": "MAPLE CORNER MARKET\nPortland, OR 97201\nSUBTOTAL            $42.00\nSALES TAX            $3.15\nTOTAL               $45.15\nCASH GIVEN          $50.00\nCHANGE               $4.85",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4515,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "$ with US grocery tax words settles USD; total chosen over subtotal/tax/cash"
+    }
+  },
+  {
+    "id": "us-04-card-statement",
+    "country": "US",
+    "kind": "bill",
+    "text": "HARBORLINE CARD SERVICES\nP.O. Box 0000, Dallas, TX\nStatement Balance        $1,234.50\nMinimum Payment Due          $35.00\nPayment Due Date: 2026-04-12",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123450,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "full statement balance chosen over minimum payment due"
+    }
+  },
+  {
+    "id": "us-05-invoice",
+    "country": "US",
+    "kind": "invoice",
+    "text": "RIVERBEND SUPPLY LLC\nInvoice No. INV-0001\nSubtotal               $2,250.00\nSales Tax                $250.00\nTOTAL DUE              $2,500.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 250000,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Sales Tax and US-style address/tax settle USD; total due chosen"
+    }
+  },
+  {
+    "id": "us-07-payment-screenshot",
+    "country": "US",
+    "kind": "payment_screenshot",
+    "text": "Bank Transfer\nYou sent $120.00\nTo: MAPLE CORNER MARKET\nConfirmation: 000000004\nStatus: Completed",
+    "choices": {
+      "usual_currency": "USD"
+    },
+    "expected": {
+      "amount_minor": 12000,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "you sent is money out; $ with usual USD fallback guess if no clue"
+    }
+  },
+  {
+    "id": "us-08-refund-note",
+    "country": "US",
+    "kind": "refund",
+    "text": "MAPLE CORNER MARKET\nCREDIT MEMO\nRefund Amount $80.00\nOriginal receipt required",
+    "choices": {
+      "usual_currency": "USD"
+    },
+    "expected": {
+      "amount_minor": null,
+      "currency": "USD",
+      "direction": "in",
+      "needs_check": true,
+      "currency_is_guess": true,
+      "why": "credit memo stays empty and marked; fallback USD is a guess"
+    }
+  },
+  {
+    "id": "us-10-dollar-shop-beats-usual",
+    "country": "US",
+    "kind": "receipt",
+    "text": "CORNER SHOP\nTOTAL $18.00\nCash $20.00",
+    "choices": {
+      "shop_currency": "USD",
+      "usual_currency": "PHP"
+    },
+    "expected": {
+      "amount_minor": 1800,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "$ alone uses last shop currency before usual currency, marked guess"
+    }
+  },
+  {
+    "id": "jp-01-receipt-yen",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "SAKURA MART\nTokyo, Japan\nTOTAL ¥1,280\nCash ¥2,000\nChange ¥720",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1280,
+      "currency": "JPY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "¥ on a Japan paper is JPY, 0 decimal places"
+    }
+  },
+  {
+    "id": "jp-03-bill",
+    "country": "JP",
+    "kind": "bill",
+    "text": "NIPPON UTILITY (invented)\nTokyo, Japan\nTotal Amount Due ¥12,345\nPrevious Balance ¥10,000\nMinimum Due ¥1,000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12345,
+      "currency": "JPY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "¥ needs a clue; Japan clue settles JPY; full bill amount chosen"
+    }
+  },
+  {
+    "id": "jp-04-receipt-no-clue-yen",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "SAKURA MART\nTOTAL ¥ 980\nCash ¥ 1,000",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "¥ without Japan or China clue is ambiguous, left empty and marked"
+    }
+  },
+  {
+    "id": "jp-06-payslip",
+    "country": "JP",
+    "kind": "payslip",
+    "text": "SAKURA WORKS\nTokyo, Japan\nGross Pay JPY 300,000\nNet Pay JPY 245,000\nDeductions JPY 55,000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 245000,
+      "currency": "JPY",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "net pay chosen over gross pay and deductions, 0 decimals"
+    }
+  },
+  {
+    "id": "sg-01-gst-receipt",
+    "country": "SG",
+    "kind": "receipt",
+    "text": "ORCHARD CORNER CAFE\n1 Fictional Road, Singapore 000000\nGST Reg No: M00000000X\nTOTAL $18.50\nCash $20.00\nChange $1.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1850,
+      "currency": "SGD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "$ with Singapore address and GST clue settles SGD"
+    }
+  },
+  {
+    "id": "sg-03-bill-gst",
+    "country": "SG",
+    "kind": "bill",
+    "text": "HARBORLINE UTILITIES\nGST Reg No: M00000000X\nTotal Amount Due $120.00\nMinimum Payment Due $20.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12000,
+      "currency": "SGD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Singapore GST registration settles $ as SGD; total over minimum"
+    }
+  },
+  {
+    "id": "sg-04-dollar-shop-choice",
+    "country": "SG",
+    "kind": "receipt",
+    "text": "ORCHARD CORNER CAFE\nTOTAL $24.00\nCash $30.00",
+    "choices": {
+      "shop_currency": "SGD",
+      "usual_currency": "USD"
+    },
+    "expected": {
+      "amount_minor": 2400,
+      "currency": "SGD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "$ alone with last shop choice SGD guess"
+    }
+  },
+  {
+    "id": "uk-01-receipt",
+    "country": "GB",
+    "kind": "receipt",
+    "text": "THAMES CORNER SHOP\nLondon, United Kingdom\nTOTAL £12.40\nCash £20.00\nChange £7.60",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1240,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "£ is a clear GBP symbol"
+    }
+  },
+  {
+    "id": "uk-02-utility-bill",
+    "country": "GB",
+    "kind": "bill",
+    "text": "NORTHLIGHT ENERGY\nTotal Amount Due £86.75\nPayment Due Date: 2026-04-05",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "Shared pound sign has no country, tax or address clue, so ask."
+    }
+  },
+  {
+    "id": "uk-04-invoice",
+    "country": "GB",
+    "kind": "invoice",
+    "text": "THAMES WORKS LTD\nInvoice No. 0002\nSubtotal GBP 1,200.00\nVAT GBP 240.00\nTotal GBP 1,440.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 144000,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "explicit GBP code and total chosen over subtotal/VAT"
+    }
+  },
+  {
+    "id": "de-01-receipt-comma-decimals",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "BERLIN CORNER MARKT\nKaffeestrasse 1, Berlin\nZwischensumme        1.000,00\nMwSt 19%             190,00\nTOTAL                1.234,50 €\nBar                  1.500,00 €\nWechselgeld            265,50 €",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123450,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "1.234,50 with € parses as 1234.50; German labels total vs subtotal/tax/cash/change"
+    }
+  },
+  {
+    "id": "fr-01-bill",
+    "country": "FR",
+    "kind": "bill",
+    "text": "LUMIERE ELECTRICITE\nTotal à payer: 89,90 €\nÉchéance: 2026-04-01",
+    "choices": {},
+    "expected": {
+      "amount_minor": 8990,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "French-accented label plus €; comma decimal"
+    }
+  },
+  {
+    "id": "fr-02-payslip",
+    "country": "FR",
+    "kind": "payslip",
+    "text": "ATELIER LUMIERE\nSalaire brut        EUR 3.000,00\nNet Pay             EUR 2.345,67\nPrélèvements          654,33",
+    "choices": {},
+    "expected": {
+      "amount_minor": 234567,
+      "currency": "EUR",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "EUR code with dot thousands and comma decimals; net pay chosen"
+    }
+  },
+  {
+    "id": "de-04-ambiguous-dot-settled",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "BERLIN CORNER MARKT\nArtikel 12,50 €\nArtikel 7,50 €\nTOTAL 1.234 €",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123400,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "comma decimals elsewhere settle the lone dot as thousands"
+    }
+  },
+  {
+    "id": "de-05-ambiguous-dot-alone",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "BERLIN CORNER MARKT\nTOTAL 1.234\nEUR",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "1.234 alone with EUR is ambiguous, left empty and marked"
+    }
+  },
+  {
+    "id": "kw-01-receipt",
+    "country": "KW",
+    "kind": "receipt",
+    "text": "KUWAIT CORNER MARKET\n0.500 KWD Water\nTOTAL 1.234 KWD\nCash 2.000 KWD\nChange 0.766 KWD",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1234,
+      "currency": "KWD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "KWD has 3 decimals; other 3-decimal amounts settle 1.234 as decimal"
+    }
+  },
+  {
+    "id": "kw-02-receipt-code-before",
+    "country": "KW",
+    "kind": "receipt",
+    "text": "KUWAIT CORNER MARKET\nTOTAL KWD 12.345\nCash KWD 20.000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12345,
+      "currency": "KWD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "explicit KWD code and 3-decimal amount"
+    }
+  },
+  {
+    "id": "kw-04-comma-thousands",
+    "country": "KW",
+    "kind": "bill",
+    "text": "KUWAIT UTILITY\nPrevious Balance 900.000 KWD\nTotal Amount Due 1,234.000 KWD\nMinimum Due 100.000 KWD",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1234000,
+      "currency": "KWD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "comma thousands with dot decimals settles 1,234.000 KWD"
+    }
+  },
+  {
+    "id": "bh-01-receipt",
+    "country": "BH",
+    "kind": "receipt",
+    "text": "MANAMA CORNER SHOP\nTOTAL BHD 4.250\nCash BHD 5.000\nChange BHD 0.750",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4250,
+      "currency": "BHD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "BHD has 3 decimal places"
+    }
+  },
+  {
+    "id": "in-01-receipt-indian-grouping",
+    "country": "IN",
+    "kind": "receipt",
+    "text": "MUMBAI CORNER STORE\nTOTAL ₹1,23,456.78\nCash ₹1,50,000.00\nChange ₹26,543.22",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12345678,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Indian grouping 1,23,456.78 parsed with ₹ as INR"
+    }
+  },
+  {
+    "id": "in-02-invoice-indian-grouping",
+    "country": "IN",
+    "kind": "invoice",
+    "text": "MUMBAI SUPPLIES PVT LTD\nGSTIN: 00AAAAA0000A0Z0\nSubtotal INR 45,67,890.00\nGST INR 8,22,220.20\nInvoice Total INR 53,90,110.20",
+    "choices": {},
+    "expected": {
+      "amount_minor": 539011020,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Indian grouping with explicit INR code, total over subtotal/GST"
+    }
+  },
+  {
+    "id": "in-04-bill",
+    "country": "IN",
+    "kind": "bill",
+    "text": "MUMBAI POWER\nTotal Amount Due INR 2,500.00\nMinimum Due INR 250.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 250000,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "full bill amount vs minimum due, explicit INR"
+    }
+  },
+  {
+    "id": "ca-01-receipt-hst",
+    "country": "CA",
+    "kind": "receipt",
+    "text": "MAPLE LEAF CORNER STORE\nToronto, ON\nHST 13% included\nTOTAL $14.99\nCash $20.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1499,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "$ with Toronto address and HST clue settles CAD"
+    }
+  },
+  {
+    "id": "ca-03-dollar-shop-choice",
+    "country": "CA",
+    "kind": "receipt",
+    "text": "MAPLE LEAF CORNER STORE\nTOTAL $42.00\nCash $50.00",
+    "choices": {
+      "shop_currency": "CAD",
+      "usual_currency": "USD"
+    },
+    "expected": {
+      "amount_minor": 4200,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "$ alone with last shop choice CAD guess"
+    }
+  },
+  {
+    "id": "au-01-receipt-abn",
+    "country": "AU",
+    "kind": "receipt",
+    "text": "SYDNEY CORNER CAFE\nSydney NSW\nABN 00 000 000 000\nGST included\nTOTAL $23.50\nCash $30.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2350,
+      "currency": "AUD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "$ with Australian ABN/address clue settles AUD"
+    }
+  },
+  {
+    "id": "au-03-dollar-usual",
+    "country": "AU",
+    "kind": "receipt",
+    "text": "HARBOR CORNER CAFE\nTOTAL $16.00\nCash $20.00",
+    "choices": {
+      "usual_currency": "AUD"
+    },
+    "expected": {
+      "amount_minor": 1600,
+      "currency": "AUD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "$ alone falls back to usual currency AUD marked guess"
+    }
+  },
+  {
+    "id": "kr-01-receipt-won",
+    "country": "KR",
+    "kind": "receipt",
+    "text": "SEOUL CORNER STORE\nTOTAL ₩15,000\nCash ₩20,000\nChange ₩5,000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 15000,
+      "currency": "KRW",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "₩ is a clear KRW symbol; KRW has 0 decimals"
+    }
+  },
+  {
+    "id": "ae-01-receipt",
+    "country": "AE",
+    "kind": "receipt",
+    "text": "DUBAI CORNER MARKET\nTOTAL AED 45.75\nCash AED 50.00\nChange AED 4.25",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4575,
+      "currency": "AED",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "explicit AED code, 2 decimals"
+    }
+  },
+  {
+    "id": "ae-02-invoice",
+    "country": "AE",
+    "kind": "invoice",
+    "text": "DUBAI SUPPLIES LLC\nInvoice Total AED 1,500.00\nTRN 000000000000000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 150000,
+      "currency": "AED",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "explicit AED code, invoice total"
+    }
+  },
+  {
+    "id": "mx-02-invoice",
+    "country": "MX",
+    "kind": "invoice",
+    "text": "MONTERREY SUPPLIES\nInvoice Total MXN 1,200.00\nIVA incluido",
+    "choices": {},
+    "expected": {
+      "amount_minor": 120000,
+      "currency": "MXN",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "explicit MXN code"
+    }
+  },
+  {
+    "id": "th-01-receipt-baht",
+    "country": "TH",
+    "kind": "receipt",
+    "text": "BANGKOK CORNER STORE\nTOTAL ฿250.00\nCash ฿300.00\nChange ฿50.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 25000,
+      "currency": "THB",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "฿ clear THB symbol"
+    }
+  },
+  {
+    "id": "sa-01-invoice",
+    "country": "SA",
+    "kind": "invoice",
+    "text": "RIYADH SUPPLIES\nInvoice Total SAR 750.00\nVAT included",
+    "choices": {},
+    "expected": {
+      "amount_minor": 75000,
+      "currency": "SAR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "explicit SAR code, 2 decimals"
+    }
+  },
+  {
+    "id": "ch-01-receipt-apostrophe",
+    "country": "CH",
+    "kind": "receipt",
+    "text": "ZURICH CORNER SHOP\nTOTAL CHF 1'234.50\nCash CHF 1,500.00\nChange CHF 265.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123450,
+      "currency": "CHF",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "apostrophe thousands separator in CHF amount"
+    }
+  },
+  {
+    "id": "hk-01-receipt",
+    "country": "HK",
+    "kind": "receipt",
+    "text": "HONG KONG CORNER STORE\nTOTAL HK$88.00\nCash HK$100.00\nChange HK$12.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 8800,
+      "currency": "HKD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "HK$ is an explicit HKD symbol"
+    }
+  },
+  {
+    "id": "us-11-warranty-no-amount",
+    "country": "US",
+    "kind": "other",
+    "text": "LIMITED WARRANTY\nProduct: Desk Lamp\nModel: DL-2026\nSerial: 000000\nValid for 24 months",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "warranty card has no amount and is not a payment"
+    }
+  },
+  {
+    "id": "us-13-columns-split",
+    "country": "US",
+    "kind": "receipt",
+    "text": "MAPLE CORNER CAFE\nSUBTOTAL\nTAX\nTOTAL\nCASH\nCHANGE\n8.40\n0.90\n9.30\n10.00\n0.70",
+    "choices": {
+      "usual_currency": "USD"
+    },
+    "expected": {
+      "amount_minor": 930,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "split columns pair labels and values in order"
+    }
+  },
+  {
+    "id": "us-14-ocr-swap",
+    "country": "US",
+    "kind": "receipt",
+    "text": "MAPLE CORNER CAFE\nT0TAL $1O.5O\nCash $20.00",
+    "choices": {
+      "usual_currency": "USD"
+    },
+    "expected": {
+      "amount_minor": 1050,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "O/0 swaps in label and amount"
+    }
+  },
+  {
+    "id": "us-16-refund-negative",
+    "country": "US",
+    "kind": "receipt",
+    "text": "MAPLE CORNER MARKET\nRETURN RECEIPT\nTOTAL -$15.00\nRefund to card",
+    "choices": {
+      "usual_currency": "USD"
+    },
+    "expected": {
+      "amount_minor": null,
+      "currency": "USD",
+      "direction": "in",
+      "needs_check": true,
+      "currency_is_guess": true,
+      "why": "negative total stays empty and marked"
+    }
+  },
+  {
+    "id": "jp-07-label-diff-line",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "SAKURA MART\nTokyo, Japan\nTOTAL\n¥2,480\nCash\n¥3,000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2480,
+      "currency": "JPY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "label and amount on separate lines, Japan clue settles ¥"
+    }
+  },
+  {
+    "id": "sg-07-refund",
+    "country": "SG",
+    "kind": "refund",
+    "text": "ORCHARD CORNER CAFE\nREFUND RECEIPT\nRefund Amount S$6.50\nCash refunded",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "SGD",
+      "direction": "in",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "refund receipt empty and marked"
+    }
+  },
+  {
+    "id": "de-07-payslip-net",
+    "country": "DE",
+    "kind": "payslip",
+    "text": "BERLIN CORNER MARKT\nBruttolohn        EUR 3.500,00\nNetto / Net Pay   EUR 2.400,00\nSteuern           EUR 1.100,00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 240000,
+      "currency": "EUR",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "net pay label chosen over gross and tax"
+    }
+  },
+  {
+    "id": "fr-03-columns",
+    "country": "FR",
+    "kind": "receipt",
+    "text": "BOULANGERIE LUMIERE\nTOTAL\nCASH\nCHANGE\n12,50 €\n20,00 €\n7,50 €",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1250,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "French receipt with split columns and comma decimals"
+    }
+  },
+  {
+    "id": "uk-05-payment",
+    "country": "GB",
+    "kind": "payment_screenshot",
+    "text": "Bank App\nYou sent £45.00\nTo: THAMES CORNER SHOP\nStatus: Completed",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "Shared pound sign has no country, tax or address clue, so ask."
+    }
+  },
+  {
+    "id": "in-05-label-diff-line",
+    "country": "IN",
+    "kind": "receipt",
+    "text": "MUMBAI CORNER STORE\nTOTAL\n₹1,234.50\nCash\n₹2,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123450,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "label and amount on separate lines with ₹ clear INR"
+    }
+  },
+  {
+    "id": "kr-03-payslip",
+    "country": "KR",
+    "kind": "payslip",
+    "text": "SEOUL WORKS\nGross Pay KRW 4,000,000\nNet Pay KRW 3,200,000\nDeductions KRW 800,000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 3200000,
+      "currency": "KRW",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "net pay selected for KRW payslip"
+    }
+  },
+  {
+    "id": "mx-03-dollar-usual-guess",
+    "country": "MX",
+    "kind": "receipt",
+    "text": "TIENDA ESQUINA\nTOTAL $95.00\nEfectivo $100.00",
+    "choices": {
+      "usual_currency": "MXN"
+    },
+    "expected": {
+      "amount_minor": 9500,
+      "currency": "MXN",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "$ alone with no clues falls back to usual MXN marked guess"
+    }
+  },
+  {
+    "id": "ca-04-bill-minimum",
+    "country": "CA",
+    "kind": "bill",
+    "text": "MAPLE LEAF CARD\nToronto, ON\nStatement Balance $2,100.00\nMinimum Payment $50.00\nBalance After Payment $0.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 210000,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "$ with Toronto clue settles CAD; statement balance over minimum"
+    }
+  },
+  {
+    "id": "ch-02-dollar-no-clue",
+    "country": "CH",
+    "kind": "receipt",
+    "text": "ZURICH SHOP\nTOTAL $15.00\nCash $20.00",
+    "choices": {
+      "usual_currency": "USD"
+    },
+    "expected": {
+      "amount_minor": 1500,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "$ alone with usual USD guess in a country that does not use $"
+    }
+  },
+  {
+    "id": "th-03-payment",
+    "country": "TH",
+    "kind": "payment_screenshot",
+    "text": "Wallet\nYou received ฿500.00\nFrom: Bangkok Corner Store\nStatus: Successful",
+    "choices": {},
+    "expected": {
+      "amount_minor": 50000,
+      "currency": "THB",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "money received with ฿ clear THB"
+    }
+  },
+  {
+    "id": "us-17-payment-received",
+    "country": "US",
+    "kind": "payment_screenshot",
+    "text": "Bank App\nYou received $240.00\nFrom: RIVERBEND SUPPLY LLC\nStatus: Completed",
+    "choices": {
+      "usual_currency": "USD"
+    },
+    "expected": {
+      "amount_minor": 24000,
+      "currency": "USD",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "money received; $ with no page clue uses usual USD guess"
+    }
+  },
+  {
+    "id": "us-18-card-total-vs-min",
+    "country": "US",
+    "kind": "bill",
+    "text": "HARBORLINE CARD SERVICES\nTotal Amount Due $4,321.00\nMinimum Payment Due $40.00\nPayment Due Date: 2026-04-12",
+    "choices": {
+      "usual_currency": "USD"
+    },
+    "expected": {
+      "amount_minor": 432100,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "full bill total vs minimum due; $ with no clue uses usual USD guess"
+    }
+  },
+  {
+    "id": "de-09-refund-credit",
+    "country": "DE",
+    "kind": "refund",
+    "text": "BERLIN CORNER MARKT\nGUTSCHRIFT / CREDIT NOTE\nBetrag: 25,00 €\nRückerstattung",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "EUR",
+      "direction": "in",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "credit note stays empty and marked"
+    }
+  },
+  {
+    "id": "uk-07-no-amount",
+    "country": "GB",
+    "kind": "other",
+    "text": "APPOINTMENT SLIP\nClinic: Thames Health (invented)\nDate: 2026-04-02\nTime: 10:30\nPlease bring this slip",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "appointment slip has no amount and is not a payment"
+    }
+  },
+  {
+    "id": "new-open-01-top-up-ph",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "MOBILE LOAD HUB\nQuezon City, Philippines\nVAT REG TIN 000-111-222-000\nTOP UP 50.00\nLOAD 100.00\nTOTAL 150.00\nCASH 200.00\nCHANGE 50.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 15000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Manila clue chooses PHP; TOP UP is an ordinary phrase, not the TOP code."
+    }
+  },
+  {
+    "id": "new-open-02-cup-saucer-us",
+    "country": "US",
+    "kind": "receipt",
+    "text": "CUP & SAUCER CAFE\nPortland, OR 97201\nLARGE CUP 4.50\nTOTAL $4.50\nCARD $4.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 450,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Texas/Oregon clue and dollar choose USD; CUP is a size word beside a price, not a currency code."
+    }
+  },
+  {
+    "id": "new-open-03-all-night-us",
+    "country": "US",
+    "kind": "receipt",
+    "text": "ALL NIGHT DINER\nAustin, TX 78701\nALL SALES FINAL\nEGGS 6.00\nTOTAL $6.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 600,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Texas clue chooses USD; ALL is an ordinary word."
+    }
+  },
+  {
+    "id": "new-open-04-mad-hatter-uk",
+    "country": "GB",
+    "kind": "receipt",
+    "text": "MAD HATTER TEA ROOM\nLondon, United Kingdom\nPOT OF TEA 4.20\nTOTAL £4.20\nCARD £4.20",
+    "choices": {},
+    "expected": {
+      "amount_minor": 420,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Pound sign and London choose GBP; MAD is part of the shop name."
+    }
+  },
+  {
+    "id": "new-open-05-pen-ink-sg",
+    "country": "SG",
+    "kind": "receipt",
+    "text": "PEN & INK STATIONERY\nSingapore 238800\nGST REG 200012345\nNOTEBOOK 3.50\nTOTAL $3.50\nCARD $3.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 350,
+      "currency": "SGD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Singapore address and GST clue choose SGD; PEN is a shop name word."
+    }
+  },
+  {
+    "id": "new-open-06-sari-store-ph",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SARI STORE\nCebu City\nRICE 25.00\nTOTAL P 25.00\nCASH P 50.00\nCHANGE P 25.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2500,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Cebu clue and peso P choose PHP; SARI is a word and SAR is not a code here."
+    }
+  },
+  {
+    "id": "new-open-07-cop-shop-us",
+    "country": "US",
+    "kind": "receipt",
+    "text": "COP SHOP CAFE\nSeattle, WA 98101\nCOFFEE 3.00\nTOTAL $3.00\nCARD $3.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 300,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Washington state clue chooses USD; COP is an ordinary shop name word."
+    }
+  },
+  {
+    "id": "new-open-08-mop-bucket-au",
+    "country": "AU",
+    "kind": "receipt",
+    "text": "MOP & BUCKET SUPPLY\nSydney NSW\nABN 00 000 000 000\nBUCKET 12.00\nTOTAL $12.00\nCARD $12.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1200,
+      "currency": "AUD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Sydney and ABN clues choose AUD; MOP is an ordinary word."
+    }
+  },
+  {
+    "id": "new-open-09-gel-nail-ph",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "GEL NAIL BAR\nManila, Philippines\nMANICURE 350.00\nTOTAL ₱350.00\nCASH ₱500.00\nCHANGE ₱150.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 35000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Peso sign and Manila clue choose PHP; GEL is an ordinary word."
+    }
+  },
+  {
+    "id": "new-open-10-try-cycle-nz",
+    "country": "NZ",
+    "kind": "receipt",
+    "text": "TRY CYCLE WORKS\nAuckland, New Zealand\nTUNE UP 45.00\nTOTAL $45.00\nCARD $45.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4500,
+      "currency": "NZD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Auckland and New Zealand clues choose NZD; TRY is an ordinary word."
+    }
+  },
+  {
+    "id": "new-open-11-hotel-two-currency-ph",
+    "country": "PH",
+    "kind": "bill",
+    "text": "PEARL HOTEL\nMakati City, Philippines\nRoom USD 80.00\nRate 1 USD = 56.20 PHP\nTOTAL PHP 4,496.00\nCARD PHP 4,496.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 449600,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "The total line carries PHP; USD only appears on the room and exchange-rate lines."
+    }
+  },
+  {
+    "id": "new-open-12-euro-trip-hk",
+    "country": "HK",
+    "kind": "receipt",
+    "text": "EURO TRIP STORE\nParis, France\nItem EUR 20.00\nRate 1 EUR = 7.80 HKD\nTOTAL HKD 156.00\nCARD HKD 156.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 15600,
+      "currency": "HKD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "The total line puts the total in HKD even though EUR appears earlier and Paris is a country clue."
+    }
+  },
+  {
+    "id": "new-open-13-cross-border-ca",
+    "country": "CA",
+    "kind": "receipt",
+    "text": "CROSS BORDER BOOKS\nToronto, ON\nBook CAD 15.00\nRate 1 CAD = 0.72 USD\nTOTAL USD 10.80\nCARD USD 10.80",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1080,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "The total line says USD; CAD only appears on the item and exchange-rate lines."
+    }
+  },
+  {
+    "id": "new-open-14-import-goods-ph",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "IMPORT GOODS\nManila, Philippines\nItem USD 50.00\nExchange rate 1 USD = 56.00 PHP\nTOTAL PHP 2,800.00\nCASH PHP 3,000.00\nCHANGE PHP 200.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 280000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "The total line says PHP; the item and rate lines mention USD."
+    }
+  },
+  {
+    "id": "new-open-15-bangkok-imports-th",
+    "country": "TH",
+    "kind": "receipt",
+    "text": "BANGKOK IMPORTS\nBangkok, Thailand\nGoods USD 10.00\n1 USD = 35.00 THB\nTOTAL THB 350.00\nCARD THB 350.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 35000,
+      "currency": "THB",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "The total line says THB; USD is only on the goods and rate lines."
+    }
+  },
+  {
+    "id": "new-open-16-tip-us",
+    "country": "US",
+    "kind": "receipt",
+    "text": "HARBOR GRILL\nPortland, OR 97201\nSubtotal $30.00\nTax $2.40\nTip $6.00\nTotal $38.40",
+    "choices": {},
+    "expected": {
+      "amount_minor": 3840,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Tip, tax and subtotal are excluded; the total line wins and the Oregon clue chooses USD."
+    }
+  },
+  {
+    "id": "new-open-17-total-charged-us",
+    "country": "US",
+    "kind": "receipt",
+    "text": "RIVER CAFE\nSeattle, WA 98101\nSubtotal $20.00\nTotal $20.00\nTip $4.00\nTotal charged $24.00\nCARD $24.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2400,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total charged after the tip is the final total; the earlier pre-tip total and tip are not chosen."
+    }
+  },
+  {
+    "id": "new-open-18-deposit-hotel-ph",
+    "country": "PH",
+    "kind": "bill",
+    "text": "PALM INN\nManila, Philippines\nRoom 2,000.00\nDeposit paid 500.00\nBalance due 1,500.00\nCARD 1,500.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 150000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Balance due is the amount still owed after the deposit; Manila clue chooses PHP."
+    }
+  },
+  {
+    "id": "new-open-19-deposit-rental-ca",
+    "country": "CA",
+    "kind": "receipt",
+    "text": "NORTHGATE RENTAL\nToronto, ON\nRent 1,200.00\nDeposit 600.00\nTOTAL DUE 1,800.00\nCARD 1,800.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 180000,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "TOTAL DUE is chosen over the deposit line; the Toronto clue chooses CAD."
+    }
+  },
+  {
+    "id": "new-open-20-instalment-furniture-ph",
+    "country": "PH",
+    "kind": "invoice",
+    "text": "MALAYA FURNITURE\nManila, Philippines\nSofa 3,000.00\nInstalment 1 of 3 1,000.00\nTOTAL 3,000.00\nCARD 3,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 300000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "The single instalment is not the total; the total line is 3,000.00 in PHP."
+    }
+  },
+  {
+    "id": "new-open-21-total-savings-ca",
+    "country": "CA",
+    "kind": "receipt",
+    "text": "MAPLE MART\nVancouver, BC\nMilk $4.00\nBread $3.00\nTOTAL $7.00\nTOTAL SAVINGS $2.00\nCARD $7.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 700,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "TOTAL SAVINGS is excluded; TOTAL is 7.00 and the BC clue chooses CAD."
+    }
+  },
+  {
+    "id": "new-open-22-loyalty-points-ph",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "KUBO COFFEE\nManila, Philippines\nLatte 150.00\nTOTAL ₱150.00\nLoyalty points 320\nPoints earned 32\nCARD ₱150.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 15000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Loyalty points are not money; the peso total is 150.00 in PHP."
+    }
+  },
+  {
+    "id": "new-open-23-item-counts-ph",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "ALON GROCERY\nQuezon City, Philippines\nEggs 120.00\nRice 250.00\nTOTAL ITEMS 2\nTOTAL QTY 2\nTOTAL 370.00\nCASH 500.00\nCHANGE 130.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 37000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Item counts are excluded; the money total is 370.00 in PHP."
+    }
+  },
+  {
+    "id": "new-open-24-cut-total-ph",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "PINE MART Makati City\nRICE 275.00\nTOTAL",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "The total line is cut off; the single item price must not be offered as the total."
+    }
+  },
+  {
+    "id": "new-open-25-cut-total-subtotal-ph",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "KAPE CORNER\nCebu City\nCoffee 80.00\nSUBTOTAL 80.00\nTOTAL",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "A cut-off total stays empty even when an item and subtotal are present."
+    }
+  },
+  {
+    "id": "new-open-26-phone-near-total-ph",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "KUBO HARDWARE\nManila, Philippines\nTOTAL\n0917 555 0199\n2,450.00\nCASH 3,000.00\nCHANGE 550.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 245000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "A phone number sits between the total label and its amount, so the amount is marked for checking."
+    }
+  },
+  {
+    "id": "new-open-27-ref-near-total-ph",
+    "country": "PH",
+    "kind": "payment_screenshot",
+    "text": "MadeUpPay\nSent via Express Send\nAmount 500.00\nRef No. 0000-1111-2222\nTotal Amount Sent P515.00\nDec 12, 2026 4:15 PM",
+    "choices": {},
+    "expected": {
+      "amount_minor": 51500,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "The reference number is not an amount; attached P before the sent total is the Philippine peso."
+    }
+  },
+  {
+    "id": "new-open-28-german-gesamt-de",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "BLUMENLADEN SONNE\nMünchen\nBlumen 12,50\nGesamt EUR 12,50\nBAR 20,00\nRückgeld 7,50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1250,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "German Gesamt is the total; BAR and Rückgeld are excluded and EUR is explicit."
+    }
+  },
+  {
+    "id": "new-open-29-french-boulangerie-fr",
+    "country": "FR",
+    "kind": "receipt",
+    "text": "BOULANGERIE LUMIERE\nParis\nCroissant 1,20\nTotal EUR 3,60\nEspèces 5,00\nRendu 1,40",
+    "choices": {},
+    "expected": {
+      "amount_minor": 360,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "French total and EUR are read; cash and change are excluded."
+    }
+  },
+  {
+    "id": "new-open-30-spanish-tienda-es",
+    "country": "ES",
+    "kind": "receipt",
+    "text": "TIENDA SOL\nMadrid\nPan 2,50\nIVA incluido\nTOTAL EUR 2,50\nEfectivo 5,00\nCambio 2,50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 250,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Spanish total is 2.50 EUR; IVA, cash and change are excluded."
+    }
+  },
+  {
+    "id": "new-open-31-italian-caffe-it",
+    "country": "IT",
+    "kind": "receipt",
+    "text": "CAFFE ROMA\nRoma\nCaffe 1,20\nTotale EUR 1,20\nContanti 2,00\nResto 0,80",
+    "choices": {},
+    "expected": {
+      "amount_minor": 120,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Italian Totale is the total; cash and change are excluded and EUR is explicit."
+    }
+  },
+  {
+    "id": "new-open-32-portuguese-padaria-pt",
+    "country": "PT",
+    "kind": "receipt",
+    "text": "PADARIA LISBOA\nLisboa\nPao 1,50\nTotal EUR 1,50\nDinheiro 2,00\nTroco 0,50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 150,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Portuguese total is 1.50 EUR; cash and change are excluded."
+    }
+  },
+  {
+    "id": "new-open-33-dutch-brood-nl",
+    "country": "NL",
+    "kind": "receipt",
+    "text": "BROODJES AMSTERDAM\nAmsterdam\nBrood 2,80\nTotaal EUR 2,80\nContant 5,00\nWisselgeld 2,20",
+    "choices": {},
+    "expected": {
+      "amount_minor": 280,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Dutch Totaal is the total; cash and change are excluded and EUR is explicit."
+    }
+  },
+  {
+    "id": "new-open-34-indonesian-warung-id",
+    "country": "ID",
+    "kind": "receipt",
+    "text": "WARUNG KOPI\nJakarta\nKopi 25.000,00\nTotal IDR 25.000,00\nTunai 50.000,00\nKembalian 25.000,00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2500000,
+      "currency": "IDR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Indonesian total is 25,000.00 IDR; cash and change are excluded."
+    }
+  },
+  {
+    "id": "new-open-35-malay-kedai-my",
+    "country": "MY",
+    "kind": "receipt",
+    "text": "KEDAI RUNCI\nKuala Lumpur\nRoti 5.00\nJumlah MYR 5.00\nTunai 10.00\nBaki 5.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 500,
+      "currency": "MYR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Malay Jumlah is the total; cash and change are excluded and MYR is explicit."
+    }
+  },
+  {
+    "id": "new-open-36-vietnamese-tiem-vn",
+    "country": "VN",
+    "kind": "receipt",
+    "text": "TIEM BANH SAIGON\nHo Chi Minh City\nBanh 20.000\nTong cong VND 20.000\nTien mat 50.000\nTien thua 30.000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 20000,
+      "currency": "VND",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Vietnamese Tong cong is the total; cash and change are excluded and VND is explicit."
+    }
+  },
+  {
+    "id": "new-open-37-japanese-sakura-jp",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "SAKURA MART\nTokyo, Japan\nおにぎり 150\n小計 150\n合計 ¥300\n現金 ¥500\nお釣り ¥200",
+    "choices": {},
+    "expected": {
+      "amount_minor": 300,
+      "currency": "JPY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Japanese 合計 is the total; subtotal, cash and change are excluded and Tokyo chooses JPY."
+    }
+  },
+  {
+    "id": "new-open-38-filipino-sari-ph",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SARI-SARI STORE\nCebu City\nMGA BILI 120.00\nKABUUAN 120.00\nSUKLI 0.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Filipino KABUUAN is the total; SARI-SARI is a shop name word and Cebu clue chooses PHP."
+    }
+  },
+  {
+    "id": "new-open-39-no-clue-shop-guess",
+    "country": "US",
+    "kind": "receipt",
+    "text": "HARBOR KIOSK\nTOTAL $12.00",
+    "choices": {
+      "shop_currency": "SGD",
+      "usual_currency": "USD"
+    },
+    "expected": {
+      "amount_minor": 1200,
+      "currency": "SGD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "No country clue; the dollar total uses the saved shop currency and marks it as a guess."
+    }
+  },
+  {
+    "id": "new-open-40-no-clue-usual-guess",
+    "country": "US",
+    "kind": "receipt",
+    "text": "BLUE BIRD CAFE\nTOTAL $25.00",
+    "choices": {
+      "usual_currency": "CAD"
+    },
+    "expected": {
+      "amount_minor": 2500,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "No country clue; the dollar total falls back to the usual currency and marks it as a guess."
+    }
+  },
+  {
+    "id": "new-open-41-no-clue-unknown",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SUNRISE KIOSK\nTOTAL $8.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "No country clue and no saved currency; a bare dollar asks instead of guessing."
+    }
+  },
+  {
+    "id": "new-open-42-no-symbol-usual-guess",
+    "country": "US",
+    "kind": "receipt",
+    "text": "BLUE BIRD CAFE\nTOTAL 25.00",
+    "choices": {
+      "usual_currency": "USD"
+    },
+    "expected": {
+      "amount_minor": 2500,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "No country clue or symbol; the usual currency is used and marked as a guess."
+    }
+  },
+  {
+    "id": "new-open-43-paris-country-no-symbol",
+    "country": "FR",
+    "kind": "receipt",
+    "text": "BOULANGERIE PARIS\nParis\nTOTAL 12,50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1250,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Paris is a clear country clue, so the unmarked total is EUR without being a guess."
+    }
+  },
+  {
+    "id": "new-open-44-gstin-tax-clue",
+    "country": "IN",
+    "kind": "invoice",
+    "text": "SAMPLE TRADERS PUNE\nGSTIN 00AAAAA0000A0Z0\nGrand Total Rs. 1,25,000.00\nRupees one lakh twenty five thousand ONLY",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12500000,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Indian grouping and GSTIN/Pune clues choose INR; Rs. is the rupee marker near the total."
+    }
+  },
+  {
+    "id": "new-open-45-singapore-address-no-symbol",
+    "country": "SG",
+    "kind": "receipt",
+    "text": "ORCHARD ROAD MART\n12 Orchard Rd Singapore 238800\nGST REG 200012345\nTOTAL 14.30",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1430,
+      "currency": "SGD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Singapore address and GST registration clues choose SGD without a guess."
+    }
+  },
+  {
+    "id": "new-open-46-cup-item-ph",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "CUP & LID SHOP\nQuezon City\nSTRAW CUP 95.00\nTOTAL 95.00\nCASH 100.00\nCHANGE 5.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 9500,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "CUP is an item word after STRAW, not a currency; Quezon City clue chooses PHP."
+    }
+  },
+  {
+    "id": "new-open-47-indonesian-no-code",
+    "country": "ID",
+    "kind": "receipt",
+    "text": "KEDAI KOPI\nJakarta\nKopi 18.000,00\nJumlah 18.000,00\nTunai 20.000,00\nKembalian 2.000,00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1800000,
+      "currency": "IDR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Jakarta is a clear country/address clue for IDR; Jumlah is the total and cash/change are excluded."
+    }
+  },
+  {
+    "id": "new-open-48-toronto-country-no-symbol",
+    "country": "CA",
+    "kind": "receipt",
+    "text": "MAPLE LEAF SHOP\nToronto, ON\nTOTAL 12.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1200,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Toronto is a clear country clue for CAD; total needs no symbol."
+    }
+  },
+  {
+    "id": "supplied-01-all-caps-us",
+    "country": "US",
+    "kind": "receipt",
+    "text": "JUNIPER DINER\nAustin, TX 78701\nALL SALES FINAL\n2 COFFEE 7.00\nTAX 0.58\nTOTAL $7.58",
+    "choices": {},
+    "expected": {
+      "amount_minor": 758,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Texas clue chooses USD; ALL SALES FINAL is not a currency."
+    }
+  },
+  {
+    "id": "supplied-02-cup-top-ph",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "KAPE NI LOLA\nQuezon City\nLARGE CUP 120.00\nTOP UP 30.00\nTOTAL 150.00\nCASH 200.00\nCHANGE 50.00\nVAT REG TIN 000-111-222-000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 15000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Quezon City clue chooses PHP; CUP and TOP are ordinary words here."
+    }
+  },
+  {
+    "id": "supplied-03-try-ph",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SARI STORE Manila\nTRY OUR NEW ENSAYMADA\nHALO HALO 85.00\nAMOUNT DUE 85.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 8500,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Manila clue chooses PHP; SARI and TRY are not currency codes."
+    }
+  },
+  {
+    "id": "supplied-04-total-items",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "PINE MART\nMakati City\nRICE 5KG 275.00\nSOAP 45.50\nTOTAL ITEMS 2\nTOTAL QTY 2\nTOTAL 320.50\nVATABLE SALES 286.16\nVAT 12% 34.34\nCASH 500.00\nCHANGE 179.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 32050,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Item counts are excluded; the money total is 320.50 in PHP."
+    }
+  },
+  {
+    "id": "supplied-05-total-savings",
+    "country": "GB",
+    "kind": "receipt",
+    "text": "Harbor Foods London\nBread £1.40\nMilk £1.55\nTOTAL £2.95\nTOTAL SAVINGS £12.00\nCARD £2.95",
+    "choices": {},
+    "expected": {
+      "amount_minor": 295,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "TOTAL SAVINGS is excluded; the pound total is 2.95 GBP."
+    }
+  },
+  {
+    "id": "supplied-06-tip-lines",
+    "country": "US",
+    "kind": "receipt",
+    "text": "Blue Fern Bistro\nPortland, OR 97201\nSubtotal $42.00\nTax $0.00\nTotal $42.00\nTip $8.40\nTotal charged $50.40",
+    "choices": {},
+    "expected": {
+      "amount_minor": 5040,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total charged after the tip is the final total; the Oregon clue chooses USD."
+    }
+  },
+  {
+    "id": "supplied-07-bill-arrears",
+    "country": "PH",
+    "kind": "bill",
+    "text": "NORTHLIGHT ELECTRIC\nCebu City Philippines\nPrevious balance 1,204.10\nPayment received -1,204.10\nCurrent charges 2,310.75\nTOTAL AMOUNT DUE 2,310.75\nAfter due date pay 2,426.29",
+    "choices": {},
+    "expected": {
+      "amount_minor": 231075,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total amount due is chosen; previous balance, payment, charges and after-due-date amounts are excluded."
+    }
+  },
+  {
+    "id": "supplied-08-card",
+    "country": "PH",
+    "kind": "bill",
+    "text": "STATEMENT\nTotal Amount Due PHP 18,450.22\nMinimum Amount Due PHP 922.51\nCredit limit PHP 100,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1845022,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total amount due and the peso code are read; minimum and credit limit are excluded."
+    }
+  },
+  {
+    "id": "supplied-09-ewallet",
+    "country": "PH",
+    "kind": "payment_screenshot",
+    "text": "Sent via MadeUpPay\nExpress Send\nAmount 500.00\nTotal Amount Sent P515.00\nRef No. 9012 345 678901\nDec 12, 2026 4:15 PM",
+    "choices": {},
+    "expected": {
+      "amount_minor": 51500,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "The reference number is not money; attached P before the sent total is the Philippine peso."
+    }
+  },
+  {
+    "id": "supplied-10-german",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "Bäckerei Muster\nBerlin\nBrot 3,20\nSumme EUR 1.203,20\nGegeben EUR 1.300,00\nRückgeld EUR 96,80\nMwSt 7% 78,71",
+    "choices": {},
+    "expected": {
+      "amount_minor": 120320,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "German Summe is the total; given, change and VAT are excluded and EUR is explicit."
+    }
+  },
+  {
+    "id": "supplied-11-cut-total",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "PINE MART Makati City\nRICE 275.00\nSUBTOTAL 320.50\nCASH 500.00\nCHANGE 179.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "There is no total line; item, subtotal, cash and change must not become the total."
+    }
+  },
+  {
+    "id": "supplied-12-two-codes",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "HOTEL SAMPAGUITA Manila\nRoom USD 100.00\nRate 1 USD = 56.20 PHP\nTOTAL PHP 5,620.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 562000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "The currency on the total line is PHP; USD only appears on the room and rate lines."
+    }
+  },
+  {
+    "id": "supplied-13-phone-near-total",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "TINDAHAN Pasig City\nKABUUAN\n0917 555 0101\n1,250.00\nSUKLI 0.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 125000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "A phone number sits between the total label and amount; mark the amount for checking."
+    }
+  },
+  {
+    "id": "supplied-14-no-amount",
+    "country": "US",
+    "kind": "other",
+    "text": "CERTIFICATE OF GOOD STANDING\nIssued 12 March 2026\nNo. 20260312\nTotal members 45",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "A certificate has no payable total even though it contains the word total."
+    }
+  },
+  {
+    "id": "supplied-15-singapore",
+    "country": "SG",
+    "kind": "receipt",
+    "text": "MAPLE KOPITIAM\n12 Orchard Rd Singapore 238800\nGST REG 200012345\nTOTAL $14.30",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1430,
+      "currency": "SGD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Singapore address and GST clue choose SGD for the dollar total."
+    }
+  },
+  {
+    "id": "supplied-16-indian",
+    "country": "IN",
+    "kind": "invoice",
+    "text": "Sample Traders Pune\nGSTIN 00AAAAA0000A0Z0\nGrand Total Rs. 1,25,000.00\nRupees one lakh twenty five thousand ONLY",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12500000,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "GSTIN and Pune clues choose INR; Rs. near the total marks rupees and Indian grouping is read."
+    }
+  },
+  {
+    "id": "new-open-49-rs-lahore-pkr",
+    "country": "PK",
+    "kind": "receipt",
+    "text": "SHAALIMAR BOOKS\nLahore, Pakistan\nReceipt\nNotebook 1,250.00\nTotal Rs 1,250.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 125000,
+      "currency": "PKR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Shared Rs uses the Lahore Pakistan address clue for PKR."
+    }
+  },
+  {
+    "id": "new-open-50-rs-colombo-lkr",
+    "country": "LK",
+    "kind": "invoice",
+    "text": "CEYLON SPICE HOUSE\nColombo, Sri Lanka\nInvoice\nSpices 900.00\nTotal Rs. 900.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 90000,
+      "currency": "LKR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Shared Rs uses the Colombo Sri Lanka address clue for LKR."
+    }
+  },
+  {
+    "id": "new-open-51-rs-bare-usual-guess",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "CITY STATIONERS\nReceipt\nPens 480.00\nTotal Rs 480",
+    "choices": {
+      "usual_currency": "INR"
+    },
+    "expected": {
+      "amount_minor": 48000,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "Shared Rs with no country clue falls back to the usual currency as a marked guess."
+    }
+  },
+  {
+    "id": "new-open-52-rs-bare-asks",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "CORNER STATIONERS\nReceipt\nTotal Rs 480",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "Shared Rs with no country or saved currency clue asks instead of deciding INR."
+    }
+  },
+  {
+    "id": "new-open-53-egp-pounds",
+    "country": "EG",
+    "kind": "receipt",
+    "text": "CAIRO LANTERN\nCairo, Egypt\nReceipt\nLamp 320.00\nTotal 320 pounds",
+    "choices": {},
+    "expected": {
+      "amount_minor": 32000,
+      "currency": "EGP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Shared pounds uses the Cairo Egypt clue for EGP instead of GBP."
+    }
+  },
+  {
+    "id": "new-open-54-gbp-pound-sign",
+    "country": "GB",
+    "kind": "receipt",
+    "text": "MEADOW SEEDS\nLeeds, United Kingdom\nVAT No GB 000 0000 00\nReceipt\nSeeds 15.20\nTotal £15.20",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1520,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Shared pound sign uses the Leeds United Kingdom clue for GBP."
+    }
+  },
+  {
+    "id": "new-open-55-pound-sign-usual-guess",
+    "country": "US",
+    "kind": "receipt",
+    "text": "HARBOR KIOSK\nReceipt\nTotal £15.20",
+    "choices": {
+      "usual_currency": "USD"
+    },
+    "expected": {
+      "amount_minor": 1520,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "Shared pound sign with no clue and a saved usual USD is a marked guess."
+    }
+  },
+  {
+    "id": "new-open-56-totalt-stockholm-sek",
+    "country": "SE",
+    "kind": "receipt",
+    "text": "NORDLYS LAMPOR\nStockholm\nKvitto\nLampor 249,00\nTotalt 249,00 kr",
+    "choices": {},
+    "expected": {
+      "amount_minor": 24900,
+      "currency": "SEK",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Swedish Totalt is the total and shared kr uses Stockholm for SEK."
+    }
+  },
+  {
+    "id": "new-open-57-totalt-bergen-nok",
+    "country": "NO",
+    "kind": "receipt",
+    "text": "BERGEN KAFFEBAR\nBergen, Norway\nKvittering\nKaffe 89,00\nTotalt kr 89,00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 8900,
+      "currency": "NOK",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Norwegian Totalt and shared kr use Bergen Norway for NOK."
+    }
+  },
+  {
+    "id": "new-open-58-ialt-copenhagen-dkk",
+    "country": "DK",
+    "kind": "receipt",
+    "text": "KOBENHAVN BAGERI\nCopenhagen, Denmark\nKvittering\nBrod 120,50\nI alt kr 120,50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12050,
+      "currency": "DKK",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Danish I alt is the total and shared kr uses Copenhagen for DKK."
+    }
+  },
+  {
+    "id": "new-open-59-totalt-reykjavik-isk",
+    "country": "IS",
+    "kind": "receipt",
+    "text": "REYKJAVIK BOOKS\nReykjavik, Iceland\nKvittering\nBook 2.500\nTotalt 2.500 kr",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2500,
+      "currency": "ISK",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Icelandic Totalt and shared kr use Reykjavik for ISK with no minor units."
+    }
+  },
+  {
+    "id": "new-open-60-pesos-mexico-mxn",
+    "country": "MX",
+    "kind": "receipt",
+    "text": "MERCADO SOL\nGuadalajara, Mexico\nTicket\nTotal 230 pesos",
+    "choices": {},
+    "expected": {
+      "amount_minor": 23000,
+      "currency": "MXN",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Shared pesos uses the Guadalajara Mexico clue for MXN."
+    }
+  },
+  {
+    "id": "new-open-61-dinars-kuwait-kwd",
+    "country": "KW",
+    "kind": "receipt",
+    "text": "SOUK MOBILE\nKuwait City\nReceipt\nCase 12.750\nTotal 12.750 dinars",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12750,
+      "currency": "KWD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Shared dinars uses Kuwait City for KWD with three decimal places."
+    }
+  }
+]

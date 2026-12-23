@@ -1,0 +1,1885 @@
+//! Tests for reading totals and currencies from invented papers and hostile text.
+
+use ligpit_lib::amounts::{
+    decimal_places, parse_minor, read_total, resolve_currency, AmountError, AmountReading,
+    CurrencyChoice, CurrencyChoices, DocumentKind, MoneyDirection, ParsedAmount, ReadContext,
+    MAX_TEXT_BYTES,
+};
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Deserialize)]
+struct Paper {
+    id: String,
+    country: String,
+    kind: String,
+    text: String,
+    #[serde(default)]
+    choices: ChoicesFixture,
+    expected: Expected,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ChoicesFixture {
+    shop_currency: Option<String>,
+    usual_currency: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Expected {
+    amount_minor: Option<i64>,
+    currency: Option<String>,
+    direction: String,
+    needs_check: bool,
+    currency_is_guess: bool,
+    why: String,
+}
+
+const DEV_JSON: &str = include_str!("fixtures/amounts/dev.json");
+const HELDOUT_JSON: &str = include_str!("fixtures/amounts/heldout.json");
+const MONEY_EXAM_JSON: &str = include_str!("fixtures/amounts/money_exam.json");
+
+fn papers(json: &str) -> Vec<Paper> {
+    serde_json::from_str(json).expect("amount fixtures should be valid JSON")
+}
+
+fn doc_kind(kind: &str) -> DocumentKind {
+    match kind {
+        "receipt" => DocumentKind::Receipt,
+        "bill" => DocumentKind::Bill,
+        "invoice" => DocumentKind::Invoice,
+        "payment_screenshot" => DocumentKind::PaymentScreenshot,
+        "payslip" => DocumentKind::Payslip,
+        "refund" => DocumentKind::Refund,
+        "quotation" => DocumentKind::Quotation,
+        "other" => DocumentKind::Other,
+        other => panic!("unknown fixture kind {other}"),
+    }
+}
+
+fn direction(value: &str) -> MoneyDirection {
+    match value {
+        "out" => MoneyDirection::Out,
+        "in" => MoneyDirection::In,
+        "not_payment" => MoneyDirection::NotPayment,
+        other => panic!("unknown fixture direction {other}"),
+    }
+}
+
+fn choices(paper: &Paper) -> CurrencyChoices<'_> {
+    CurrencyChoices {
+        shop_currency: paper.choices.shop_currency.as_deref(),
+        usual_currency: paper.choices.usual_currency.as_deref(),
+    }
+}
+
+fn read_paper(paper: &Paper) -> (AmountReading, CurrencyChoice) {
+    let choice = resolve_currency(&paper.text, choices(paper));
+    let context = ReadContext {
+        currency: None,
+        choices: choices(paper),
+    };
+    let reading = read_total(&paper.text, doc_kind(&paper.kind), &context);
+    (reading, choice)
+}
+
+#[test]
+fn fixture_set_has_enough_invented_papers() {
+    let dev = papers(DEV_JSON);
+    let heldout = papers(HELDOUT_JSON);
+    let all: Vec<&Paper> = dev.iter().chain(heldout.iter()).collect();
+    assert!(
+        all.len() >= 100,
+        "need at least 100 papers, got {}",
+        all.len()
+    );
+    assert!(
+        heldout.len() * 3 >= all.len(),
+        "held-out set should be about a third: {} of {}",
+        heldout.len(),
+        all.len()
+    );
+    let ph = all.iter().filter(|paper| paper.country == "PH").count();
+    assert!(ph >= 35, "need at least 35 Philippine papers, got {ph}");
+    let countries: HashSet<&str> = all.iter().map(|paper| paper.country.as_str()).collect();
+    assert!(
+        countries.len() >= 11,
+        "need Philippines plus at least ten countries, got {countries:?}"
+    );
+    let kinds: HashSet<&str> = all.iter().map(|paper| paper.kind.as_str()).collect();
+    for kind in [
+        "receipt",
+        "bill",
+        "invoice",
+        "payment_screenshot",
+        "payslip",
+        "refund",
+        "quotation",
+        "other",
+    ] {
+        assert!(kinds.contains(kind), "missing paper kind {kind}");
+    }
+    let ids: HashSet<&str> = all.iter().map(|paper| paper.id.as_str()).collect();
+    assert_eq!(ids.len(), all.len(), "fixture ids should be unique");
+    for paper in &all {
+        assert!(
+            !paper.expected.why.trim().is_empty(),
+            "{} must have a written reason",
+            paper.id
+        );
+    }
+    assert_eq!(dev.len() + heldout.len(), all.len());
+}
+
+#[test]
+fn dev_papers_match_written_answers() {
+    let dev = papers(DEV_JSON);
+    let mut failures = Vec::new();
+    for paper in &dev {
+        let (reading, choice) = read_paper(paper);
+        let expected_direction = direction(&paper.expected.direction);
+        let mut problems = Vec::new();
+        if reading.total_minor != paper.expected.amount_minor {
+            problems.push(format!(
+                "amount got {:?} want {:?}",
+                reading.total_minor, paper.expected.amount_minor
+            ));
+        }
+        if reading.currency != paper.expected.currency {
+            problems.push(format!(
+                "currency got {:?} want {:?}",
+                reading.currency, paper.expected.currency
+            ));
+        }
+        if reading.money_direction != Some(expected_direction) {
+            problems.push(format!(
+                "direction got {:?} want {:?}",
+                reading.money_direction, expected_direction
+            ));
+        }
+        if reading.amount_needs_check != paper.expected.needs_check {
+            problems.push(format!(
+                "needs_check got {} want {}",
+                reading.amount_needs_check, paper.expected.needs_check
+            ));
+        }
+        if reading.currency_is_guess != paper.expected.currency_is_guess {
+            problems.push(format!(
+                "currency_is_guess got {} want {}",
+                reading.currency_is_guess, paper.expected.currency_is_guess
+            ));
+        }
+        if reading.reason.trim().is_empty() || reading.reason.contains(char::is_whitespace) {
+            problems.push(format!(
+                "reason should be a short code, got {:?}",
+                reading.reason
+            ));
+        }
+        if choice.currency != paper.expected.currency {
+            problems.push(format!(
+                "resolved currency got {:?} want {:?}",
+                choice.currency, paper.expected.currency
+            ));
+        }
+        if choice.is_guess != paper.expected.currency_is_guess {
+            problems.push(format!(
+                "resolved guess got {} want {}",
+                choice.is_guess, paper.expected.currency_is_guess
+            ));
+        }
+        if !problems.is_empty() {
+            failures.push(format!(
+                "{} ({}): {} — expected: {}",
+                paper.id,
+                paper.country,
+                problems.join("; "),
+                paper.expected.why
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} dev papers differed:\n{}",
+        failures.len(),
+        dev.len(),
+        failures.join("\n")
+    );
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Scores {
+    right: usize,
+    asked: usize,
+    empty: usize,
+    wrong_confident: usize,
+}
+
+impl Scores {
+    fn record(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Right => self.right += 1,
+            Outcome::Asked => self.asked += 1,
+            Outcome::Empty => self.empty += 1,
+            Outcome::WrongConfident => self.wrong_confident += 1,
+        }
+    }
+    fn total(&self) -> usize {
+        self.right + self.asked + self.empty + self.wrong_confident
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Right,
+    Asked,
+    Empty,
+    WrongConfident,
+}
+
+fn score_amount(
+    actual_minor: Option<i64>,
+    actual_check: bool,
+    expected_minor: Option<i64>,
+    expected_check: bool,
+) -> Outcome {
+    let values_match = actual_minor == expected_minor;
+    if values_match && actual_check == expected_check {
+        return Outcome::Right;
+    }
+    if values_match {
+        return if actual_check {
+            Outcome::Asked
+        } else {
+            Outcome::WrongConfident
+        };
+    }
+    if actual_minor.is_some() {
+        if actual_check {
+            Outcome::Asked
+        } else {
+            Outcome::WrongConfident
+        }
+    } else if actual_check {
+        Outcome::Asked
+    } else {
+        Outcome::Empty
+    }
+}
+
+fn score_currency(
+    actual: Option<&str>,
+    actual_guess: bool,
+    actual_check: bool,
+    expected: Option<&str>,
+    expected_guess: bool,
+) -> Outcome {
+    if actual == expected && actual_guess == expected_guess {
+        return Outcome::Right;
+    }
+    if actual == expected {
+        return if actual_guess {
+            Outcome::Asked
+        } else {
+            Outcome::WrongConfident
+        };
+    }
+    match actual {
+        Some(_) => {
+            if actual_guess || actual_check {
+                Outcome::Asked
+            } else {
+                Outcome::WrongConfident
+            }
+        }
+        None => {
+            if actual_check {
+                Outcome::Asked
+            } else {
+                Outcome::Empty
+            }
+        }
+    }
+}
+
+#[test]
+fn dev_scores_are_reported_as_totals() {
+    let dev = papers(DEV_JSON);
+    let mut amount_scores = Scores::default();
+    let mut currency_scores = Scores::default();
+    let mut direction_matches = 0usize;
+    for paper in &dev {
+        let (reading, choice) = read_paper(paper);
+        amount_scores.record(score_amount(
+            reading.total_minor,
+            reading.amount_needs_check,
+            paper.expected.amount_minor,
+            paper.expected.needs_check,
+        ));
+        currency_scores.record(score_currency(
+            reading.currency.as_deref(),
+            reading.currency_is_guess,
+            choice.needs_check,
+            paper.expected.currency.as_deref(),
+            paper.expected.currency_is_guess,
+        ));
+        if reading.money_direction == Some(direction(&paper.expected.direction)) {
+            direction_matches += 1;
+        }
+    }
+    println!(
+        "DEV amount: right={} asked={} empty={} wrong_confident={}",
+        amount_scores.right,
+        amount_scores.asked,
+        amount_scores.empty,
+        amount_scores.wrong_confident
+    );
+    println!(
+        "DEV currency: right={} asked={} empty={} wrong_confident={}",
+        currency_scores.right,
+        currency_scores.asked,
+        currency_scores.empty,
+        currency_scores.wrong_confident
+    );
+    println!("DEV direction matched {}/{}", direction_matches, dev.len());
+    assert_eq!(amount_scores.total(), dev.len());
+    assert_eq!(currency_scores.total(), dev.len());
+}
+
+#[test]
+fn heldout_scores_are_reported_only_as_totals() {
+    // This test never prints per-paper held-out details and does not assert a
+    // target score, so the held-out set cannot be used to tune the rules.
+    let heldout = papers(HELDOUT_JSON);
+    let mut amount_scores = Scores::default();
+    let mut currency_scores = Scores::default();
+    let mut direction_matches = 0usize;
+    for paper in &heldout {
+        let (reading, choice) = read_paper(paper);
+        amount_scores.record(score_amount(
+            reading.total_minor,
+            reading.amount_needs_check,
+            paper.expected.amount_minor,
+            paper.expected.needs_check,
+        ));
+        currency_scores.record(score_currency(
+            reading.currency.as_deref(),
+            reading.currency_is_guess,
+            choice.needs_check,
+            paper.expected.currency.as_deref(),
+            paper.expected.currency_is_guess,
+        ));
+        if reading.money_direction == Some(direction(&paper.expected.direction)) {
+            direction_matches += 1;
+        }
+    }
+    assert_eq!(amount_scores.total(), heldout.len());
+    assert_eq!(currency_scores.total(), heldout.len());
+    println!(
+        "HELDOUT amount: right={} asked={} empty={} wrong_confident={}",
+        amount_scores.right,
+        amount_scores.asked,
+        amount_scores.empty,
+        amount_scores.wrong_confident
+    );
+    println!(
+        "HELDOUT currency: right={} asked={} empty={} wrong_confident={}",
+        currency_scores.right,
+        currency_scores.asked,
+        currency_scores.empty,
+        currency_scores.wrong_confident
+    );
+    println!(
+        "HELDOUT direction matched {}/{}",
+        direction_matches,
+        heldout.len()
+    );
+}
+
+#[test]
+fn iso_table_covers_common_and_exotic_currencies() {
+    for (code, places) in [
+        ("PHP", 2),
+        ("USD", 2),
+        ("EUR", 2),
+        ("SGD", 2),
+        ("INR", 2),
+        ("GBP", 2),
+        ("CAD", 2),
+        ("AUD", 2),
+        ("CHF", 2),
+        ("MXN", 2),
+        ("AED", 2),
+        ("SAR", 2),
+        ("THB", 2),
+        ("JPY", 0),
+        ("KRW", 0),
+        ("VND", 0),
+        ("XOF", 0),
+        ("KWD", 3),
+        ("BHD", 3),
+        ("JOD", 3),
+        ("OMR", 3),
+        ("TND", 3),
+        ("CLF", 4),
+        ("UYW", 4),
+    ] {
+        assert_eq!(
+            decimal_places(code),
+            Some(places),
+            "wrong places for {code}"
+        );
+        assert_eq!(
+            decimal_places(&code.to_lowercase()),
+            Some(places),
+            "codes should be case-insensitive"
+        );
+    }
+    assert_eq!(decimal_places("ZZZ"), None);
+    assert_eq!(decimal_places(""), None);
+    // A sample of the rest of the active ISO 4217 list, not just the headline few.
+    for code in [
+        "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AWG", "AZN", "BAM", "BBD", "BDT", "BGN", "BIF",
+        "BMD", "BND", "BOB", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD", "CDF", "CNY", "COP", "CRC",
+        "CUP", "CVE", "CZK", "DJF", "DKK", "DOP", "DZD", "EGP", "ETB", "FJD", "FKP", "GEL", "GHS",
+        "GIP", "GMD", "GNF", "GTQ", "GYD", "HKD", "HNL", "HTG", "HUF", "IDR", "ILS", "IQD", "IRR",
+        "ISK", "JMD", "KES", "KGS", "KHR", "KMF", "KPW", "KYD", "KZT", "LAK", "LBP", "LKR", "LRD",
+        "LSL", "LYD", "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP", "MRU", "MUR", "MVR", "MWK",
+        "MYR", "MZN", "NAD", "NGN", "NIO", "NOK", "NPR", "NZD", "PAB", "PEN", "PGK", "PKR", "PLN",
+        "PYG", "QAR", "RON", "RSD", "RUB", "RWF", "SBD", "SCR", "SDG", "SEK", "SHP", "SLE", "SOS",
+        "SRD", "SSP", "STN", "SVC", "SYP", "SZL", "TJS", "TMT", "TOP", "TRY", "TTD", "TWD", "TZS",
+        "UAH", "UGX", "UYU", "UZS", "VES", "VUV", "WST", "XAF", "XCD", "XPF", "YER", "ZAR", "ZMW",
+    ] {
+        assert!(
+            decimal_places(code).is_some(),
+            "missing active currency {code}"
+        );
+    }
+}
+
+#[test]
+fn parse_minor_reads_grouping_and_decimal_styles() {
+    let cases = [
+        ("1,234.50", "PHP", 123450, false),
+        ("1.234,50", "PHP", 123450, false),
+        ("1,234.50", "USD", 123450, false),
+        ("1.234,50", "EUR", 123450, false),
+        ("1 234.50", "PHP", 123450, false),
+        ("1\u{00a0}234.50", "PHP", 123450, false),
+        ("1'234.50", "CHF", 123450, false),
+        ("1\u{2019}234.50", "CHF", 123450, false),
+        ("1,23,456.78", "INR", 12345678, false),
+        ("12,34,567.89", "INR", 123456789, false),
+        ("1,234", "JPY", 1234, false),
+        ("1.234", "KWD", 1234, false),
+        ("12.345", "KWD", 12345, false),
+        ("1,234.567", "BHD", 1234567, false),
+        ("590.5", "USD", 59050, true),
+        ("590.50", "USD", 59050, false),
+        ("0.5", "EUR", 50, true),
+        ("0", "JPY", 0, false),
+        ("42", "JPY", 42, false),
+        ("42", "KWD", 42000, false),
+        ("12.5", "KWD", 12500, true),
+        ("1.2", "CLF", 12000, true),
+        ("1,2O5.5O", "PHP", 120550, false),
+        ("l,250.00", "PHP", 125000, false),
+        ("-1,234.50", "PHP", -123450, false),
+        ("(1,234.50)", "USD", -123450, false),
+    ];
+    for (text, currency, minor, check) in cases {
+        let got = parse_minor(text, currency)
+            .unwrap_or_else(|err| panic!("parse_minor({text:?}, {currency:?}) failed: {err:?}"));
+        assert_eq!(
+            got,
+            ParsedAmount {
+                minor_units: minor,
+                needs_check: check
+            },
+            "case {text:?} {currency}"
+        );
+    }
+}
+
+#[test]
+fn parse_minor_rejects_ambiguity_overflow_and_junk() {
+    assert_eq!(
+        parse_minor("1.234", "PHP"),
+        Err(AmountError::AmbiguousSeparator)
+    );
+    assert_eq!(
+        parse_minor("1,234", "PHP"),
+        Err(AmountError::AmbiguousSeparator)
+    );
+    assert_eq!(
+        parse_minor("1.234", "EUR"),
+        Err(AmountError::AmbiguousSeparator)
+    );
+    assert_eq!(
+        parse_minor("1,234", "KWD"),
+        Err(AmountError::AmbiguousSeparator)
+    );
+    assert_eq!(parse_minor("", "PHP"), Err(AmountError::Empty));
+    assert_eq!(parse_minor("   ", "PHP"), Err(AmountError::Empty));
+    assert_eq!(parse_minor("abc", "PHP"), Err(AmountError::Invalid));
+    assert_eq!(parse_minor("12.34.56", "PHP"), Err(AmountError::Invalid));
+    assert_eq!(parse_minor("1,234,56", "PHP"), Err(AmountError::Invalid));
+    assert_eq!(
+        parse_minor("1,234.50", "ZZZ"),
+        Err(AmountError::UnknownCurrency)
+    );
+    assert_eq!(parse_minor("12.34", "JPY"), Err(AmountError::Invalid));
+    let huge = "9".repeat(100);
+    assert_eq!(parse_minor(&huge, "USD"), Err(AmountError::Overflow));
+    let huge_decimal = format!("{}.99", "9".repeat(30));
+    assert_eq!(
+        parse_minor(&huge_decimal, "USD"),
+        Err(AmountError::Overflow)
+    );
+    let negative_overflow = format!("-{}", "9".repeat(100));
+    assert_eq!(
+        parse_minor(&negative_overflow, "USD"),
+        Err(AmountError::Overflow)
+    );
+}
+
+#[test]
+fn resolve_currency_prefers_code_and_clear_symbols() {
+    let none = CurrencyChoices::default();
+    for (text, want) in [
+        ("Invoice Total PHP 1,200.00", "PHP"),
+        ("TOTAL USD 12.00", "USD"),
+        ("Total EUR 4.500,00", "EUR"),
+        ("TOTAL KWD 12.345", "KWD"),
+        ("TOTAL ₱185.00", "PHP"),
+        ("TOTAL €12,50", "EUR"),
+        ("TOTAL ₹1,23,456.78", "INR"),
+        ("TOTAL ฿250.00", "THB"),
+        ("TOTAL S$1,250.00", "SGD"),
+        ("TOTAL HK$88.00", "HKD"),
+        ("TOTAL US$25.00", "USD"),
+        ("Quezon City, Philippines\nTOTAL P 899.50", "PHP"),
+        ("TOTAL P 100.00", "PHP"), // no Philippine clue: should not decide; see below override
+    ] {
+        let got = resolve_currency(text, none);
+        if text == "TOTAL P 100.00" {
+            assert_eq!(got.currency, None, "bare P needs a Philippine clue");
+            continue;
+        }
+        assert_eq!(got.currency.as_deref(), Some(want), "text {text:?}");
+        assert!(!got.is_guess, "clear clue should not be a guess: {text:?}");
+    }
+    let yen_jp = resolve_currency("Tokyo, Japan\nTOTAL ¥1,280", none);
+    assert_eq!(yen_jp.currency.as_deref(), Some("JPY"));
+    let yen_cn = resolve_currency("Shanghai, China\nTOTAL ¥1,280", none);
+    assert_eq!(yen_cn.currency.as_deref(), Some("CNY"));
+    let yen_unknown = resolve_currency("TOTAL ¥1,280", none);
+    assert_eq!(yen_unknown.currency, None);
+    assert!(yen_unknown.needs_check);
+    let pound_uk = resolve_currency("Leeds, United Kingdom\nTOTAL £12.40", none);
+    assert_eq!(pound_uk.currency.as_deref(), Some("GBP"));
+    let pound_eg = resolve_currency("Cairo, Egypt\nTOTAL £320.00", none);
+    assert_eq!(pound_eg.currency.as_deref(), Some("EGP"));
+    let pound_unknown = resolve_currency("TOTAL £12.40", none);
+    assert_eq!(pound_unknown.currency, None);
+    assert!(pound_unknown.needs_check);
+    let won_kr = resolve_currency("Seoul, South Korea\nTOTAL ₩15,000", none);
+    assert_eq!(won_kr.currency.as_deref(), Some("KRW"));
+    let won_unknown = resolve_currency("TOTAL ₩15,000", none);
+    assert_eq!(won_unknown.currency, None);
+    assert!(won_unknown.needs_check);
+}
+
+#[test]
+fn resolve_currency_handles_dollar_clues_and_guesses() {
+    let none = CurrencyChoices::default();
+    for (text, want) in [
+        ("Portland, OR 97201\nSales Tax\nTOTAL $8.75", "USD"),
+        ("Toronto, ON\nHST included\nTOTAL $14.99", "CAD"),
+        ("Sydney NSW\nABN 00 000 000 000\nTOTAL $23.50", "AUD"),
+        ("Auckland, New Zealand\nGST included\nTOTAL $32.00", "NZD"),
+        ("Singapore\nGST Reg No: M00000000X\nTOTAL $18.50", "SGD"),
+        (
+            "Ciudad de Mexico\nRFC: XAXX000000000\nIVA incluido\nTOTAL $450.00",
+            "MXN",
+        ),
+        ("Hong Kong\nTOTAL $88.00", "HKD"),
+    ] {
+        let got = resolve_currency(text, none);
+        assert_eq!(got.currency.as_deref(), Some(want), "text {text:?}");
+        assert!(!got.is_guess, "clue resolution is not a guess: {text:?}");
+    }
+    let shop = resolve_currency(
+        "CORNER SHOP\nTOTAL $18.00",
+        CurrencyChoices {
+            shop_currency: Some("SGD"),
+            usual_currency: Some("USD"),
+        },
+    );
+    assert_eq!(shop.currency.as_deref(), Some("SGD"));
+    assert!(shop.is_guess);
+    let usual = resolve_currency(
+        "CORNER SHOP\nTOTAL $18.00",
+        CurrencyChoices {
+            shop_currency: None,
+            usual_currency: Some("AUD"),
+        },
+    );
+    assert_eq!(usual.currency.as_deref(), Some("AUD"));
+    assert!(usual.is_guess);
+    let unknown = resolve_currency("CORNER SHOP\nTOTAL $18.00", none);
+    assert_eq!(unknown.currency, None);
+    assert!(unknown.needs_check);
+    let no_symbol = resolve_currency(
+        "CORNER SHOP\nTOTAL 18.00",
+        CurrencyChoices {
+            shop_currency: None,
+            usual_currency: Some("USD"),
+        },
+    );
+    assert_eq!(no_symbol.currency.as_deref(), Some("USD"));
+    assert!(no_symbol.is_guess);
+    let country_without_symbol =
+        resolve_currency("Singapore\nGST Reg No: M00000000X\nTOTAL 18.00", none);
+    assert_eq!(country_without_symbol.currency.as_deref(), Some("SGD"));
+    assert!(!country_without_symbol.is_guess);
+}
+
+#[test]
+fn read_total_returns_internal_reason_codes() {
+    let none = ReadContext::default();
+    let cases = [
+        (
+            "KUBO COFFEE\nTOTAL ₱185.00\nCash ₱200.00",
+            DocumentKind::Receipt,
+            Some(18500),
+            Some("PHP"),
+            Some(MoneyDirection::Out),
+            false,
+            "total_label",
+        ),
+        (
+            "ILAW ELECTRIC\nTotal Amount Due ₱2,800.00\nMinimum Due ₱500.00",
+            DocumentKind::Bill,
+            Some(280000),
+            Some("PHP"),
+            Some(MoneyDirection::Out),
+            false,
+            "amount_due",
+        ),
+        (
+            "MALAYA TRADING\nAmount Paid ₱1,875.25",
+            DocumentKind::Receipt,
+            Some(187525),
+            Some("PHP"),
+            Some(MoneyDirection::Out),
+            false,
+            "amount_paid",
+        ),
+        (
+            "HARBORLINE BANK\nStatement Balance ₱3,400.00\nMinimum Payment Due ₱340.00",
+            DocumentKind::Bill,
+            Some(340000),
+            Some("PHP"),
+            Some(MoneyDirection::Out),
+            false,
+            "statement_balance",
+        ),
+        (
+            "MALAYA TRADING\nGross Pay ₱32,000.00\nTotal Deductions ₱3,549.25\nNet Pay ₱28,450.75",
+            DocumentKind::Payslip,
+            Some(2845075),
+            Some("PHP"),
+            Some(MoneyDirection::In),
+            false,
+            "net_pay",
+        ),
+        (
+            "SAMPAGUITA CORNER STORE\nCREDIT NOTE\nAmount ₱500.00",
+            DocumentKind::Receipt,
+            None,
+            Some("PHP"),
+            Some(MoneyDirection::In),
+            true,
+            "credit_note",
+        ),
+        (
+            "SAMPAGUITA CORNER STORE\nTOTAL ₱-250.00",
+            DocumentKind::Receipt,
+            None,
+            Some("PHP"),
+            Some(MoneyDirection::In),
+            true,
+            "negative_amount",
+        ),
+        (
+            "SAMPAGUITA CORNER STORE\nTOTAL 1.234\n₱",
+            DocumentKind::Receipt,
+            None,
+            Some("PHP"),
+            Some(MoneyDirection::Out),
+            true,
+            "ambiguous_separator",
+        ),
+        (
+            "SAMPAGUITA CORNER STORE\nTOTAL ¥ 980",
+            DocumentKind::Receipt,
+            None,
+            None,
+            Some(MoneyDirection::Out),
+            true,
+            "currency_unknown",
+        ),
+        (
+            "WARRANTY CARD\nProduct: Lamp\nValid for 12 months",
+            DocumentKind::Other,
+            None,
+            None,
+            Some(MoneyDirection::NotPayment),
+            false,
+            "no_amount",
+        ),
+        (
+            "MALAYA TRADING\nQUOTATION - NOT AN INVOICE\nTotal Quote ₱5,000.00",
+            DocumentKind::Quotation,
+            None,
+            Some("PHP"),
+            Some(MoneyDirection::NotPayment),
+            false,
+            "not_payment",
+        ),
+        (
+            "GCash\nPayment request ₱400.00\nNot yet paid",
+            DocumentKind::PaymentScreenshot,
+            None,
+            Some("PHP"),
+            Some(MoneyDirection::NotPayment),
+            true,
+            "not_payment_pending",
+        ),
+    ];
+    for (text, kind, amount, currency, dir, check, reason) in cases {
+        let got = read_total(text, kind, &none);
+        assert_eq!(got.total_minor, amount, "amount for {text:?}");
+        assert_eq!(got.currency.as_deref(), currency, "currency for {text:?}");
+        assert_eq!(got.money_direction, dir, "direction for {text:?}");
+        assert_eq!(got.amount_needs_check, check, "check for {text:?}");
+        assert_eq!(got.reason, reason, "reason for {text:?}");
+    }
+}
+
+#[test]
+fn read_total_marks_equally_good_candidates_and_never_invents() {
+    let ctx = ReadContext {
+        currency: None,
+        choices: CurrencyChoices {
+            shop_currency: None,
+            usual_currency: Some("PHP"),
+        },
+    };
+    let tied = read_total(
+        "SAMPAGUITA CORNER STORE\nTOTAL ₱500.00\nTOTAL ₱700.00",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(tied.total_minor, None);
+    assert!(tied.amount_needs_check);
+    assert_eq!(tied.reason, "ambiguous_candidates");
+
+    let serials = read_total(
+        "WARRANTY CARD\nModel: EF-2026\nSerial: 000000\nDate: 2026-03-14\nPhone: 000-000-0000",
+        DocumentKind::Other,
+        &ReadContext::default(),
+    );
+    assert_eq!(serials.total_minor, None);
+    assert_eq!(serials.money_direction, Some(MoneyDirection::NotPayment));
+
+    let zero_noise = read_total(
+        "SAMPAGUITA CORNER STORE\nRef No. 000123\nDate: 2026-03-14\nTIME 10:30",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(zero_noise.total_minor, None);
+    assert_eq!(zero_noise.reason, "no_amount");
+}
+
+#[test]
+fn read_total_never_uses_points_minimum_only_or_balance_after_payment() {
+    let ctx = ReadContext::default();
+    let with_points = read_total(
+        "SAMPAGUITA CORNER STORE\nTOTAL ₱500.00\nPoints 250\nRewards 50",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(with_points.total_minor, Some(50000));
+    assert_eq!(with_points.reason, "total_label");
+
+    let minimum_only = read_total(
+        "HARBORLINE BANK\nMinimum Amount Due ₱500.00\nPayment Due Date: 2026-04-15",
+        DocumentKind::Bill,
+        &ctx,
+    );
+    assert_eq!(minimum_only.total_minor, None);
+    assert_ne!(minimum_only.reason, "amount_due");
+
+    let balance_after_only = read_total(
+        "HARBORLINE BANK\nBalance After Payment ₱0.00\nPrevious Balance ₱500.00\nAvailable Credit ₱10,000.00",
+        DocumentKind::Bill,
+        &ctx,
+    );
+    assert_eq!(balance_after_only.total_minor, None);
+
+    let discount_only = read_total(
+        "SAMPAGUITA CORNER STORE\nDiscount ₱100.00",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(discount_only.total_minor, None);
+}
+
+#[test]
+fn read_total_honors_an_explicit_context_currency() {
+    let ctx = ReadContext {
+        currency: Some("php"),
+        choices: CurrencyChoices {
+            shop_currency: None,
+            usual_currency: Some("USD"),
+        },
+    };
+    let got = read_total("CORNER SHOP\nTOTAL $10.00", DocumentKind::Receipt, &ctx);
+    assert_eq!(got.total_minor, Some(1000));
+    assert_eq!(got.currency.as_deref(), Some("PHP"));
+    assert!(!got.currency_is_guess);
+}
+
+#[test]
+fn read_total_handles_filipino_mixed_ocr_and_columns() {
+    let ctx = ReadContext::default();
+    let cases = [
+        ("TINDAHAN NI ATE ROSA\nKABUUANG HALAGA ₱650.00\nBayad na ₱650.00", 65000, "PHP", "total_label"),
+        ("ALON GROCERY\nQuezon City, Philippines\nSUBTOTAL\nVAT\nTOTAL\n900.00\n108.00\n1,008.00", 100800, "PHP", "total_label"),
+        ("SAMPAGUITA CORNER STORE\nManila, Philippines\nTOTAL          CASH\n₱750.00         ₱1,000.00\nCHANGE          ₱250.00", 75000, "PHP", "total_label"),
+        ("KUBO COFFEE\nT0TAL ₱1,2O5.50\nCash ₱1,500.00", 120550, "PHP", "total_label"),
+        ("ILAW HARDWARE\nQuezon City, Philippines\nTOTAL P l,250.00", 125000, "PHP", "total_label"),
+        ("KUBO COFFEE\nTOTAL ₱590.5", 59050, "PHP", "total_label"),
+    ];
+    for (text, amount, currency, reason) in cases {
+        let got = read_total(text, DocumentKind::Receipt, &ctx);
+        assert_eq!(got.total_minor, Some(amount), "amount for {text:?}");
+        assert_eq!(
+            got.currency.as_deref(),
+            Some(currency),
+            "currency for {text:?}"
+        );
+        assert_eq!(got.reason, reason, "reason for {text:?}");
+    }
+    let short = read_total("KUBO COFFEE\nTOTAL ₱590.5", DocumentKind::Receipt, &ctx);
+    assert!(short.amount_needs_check);
+}
+
+#[test]
+fn read_total_keeps_refunds_and_negative_amounts_empty() {
+    let none = ReadContext::default();
+    for (text, kind, currency, guess) in [
+        (
+            "KUBO COFFEE\nREFUND RECEIPT\nRefund Amount ₱320.00",
+            DocumentKind::Refund,
+            "PHP",
+            false,
+        ),
+        (
+            "MAPLE CORNER MARKET\nCREDIT MEMO\nRefund Amount $80.00",
+            DocumentKind::Refund,
+            "USD",
+            true,
+        ),
+        (
+            "SAMPAGUITA CORNER STORE\nTOTAL ₱-250.00",
+            DocumentKind::Receipt,
+            "PHP",
+            false,
+        ),
+    ] {
+        let ctx = ReadContext {
+            currency: None,
+            choices: CurrencyChoices {
+                shop_currency: None,
+                usual_currency: Some("USD"),
+            },
+        };
+        let got = read_total(text, kind, &ctx);
+        assert_eq!(got.total_minor, None, "refund must be empty: {text:?}");
+        assert_eq!(
+            got.money_direction,
+            Some(MoneyDirection::In),
+            "direction for {text:?}"
+        );
+        assert_eq!(
+            got.currency.as_deref(),
+            Some(currency),
+            "currency for {text:?}"
+        );
+        assert_eq!(got.currency_is_guess, guess, "guess for {text:?}");
+        assert!(got.amount_needs_check, "refund must be marked: {text:?}");
+        let _ = none;
+    }
+}
+
+fn lcg_next(state: &mut u64) -> u32 {
+    *state = state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    (*state >> 32) as u32
+}
+
+#[test]
+fn random_and_hostile_text_never_panics_or_runs_away() {
+    let alphabet: Vec<&str> = vec![
+        "TOTAL",
+        "total",
+        "SUB",
+        "TAX",
+        "VAT",
+        "CASH",
+        "CHANGE",
+        "MINIMUM",
+        "DUE",
+        "NET",
+        "PAY",
+        "Kabuuang",
+        "Halaga",
+        "Sukli",
+        "Kaltas",
+        "₱",
+        "PHP",
+        "$",
+        "USD",
+        "€",
+        "EUR",
+        "¥",
+        "JPY",
+        "£",
+        "₹",
+        "KWD",
+        "BHD",
+        "1",
+        "0",
+        "O",
+        "l",
+        "9",
+        "1,234.50",
+        "1.234,50",
+        "590.5",
+        "1.234",
+        "1,23,456.78",
+        "T0TAL",
+        "-",
+        "+",
+        "(",
+        ")",
+        ".",
+        ",",
+        "'",
+        " ",
+        "\t",
+        "\n",
+        "\r\n",
+        "%",
+        "é",
+        "ñ",
+        "—",
+        "😀",
+        "\0",
+        "\u{FFFD}",
+        "99999999999999999999999999",
+    ];
+    let mut state = 0x1234_5678_9abc_def0u64;
+    let currencies = ["PHP", "USD", "EUR", "JPY", "KWD", "BHD", "INR", "ZZZ", ""];
+    let kinds = [
+        DocumentKind::Receipt,
+        DocumentKind::Bill,
+        DocumentKind::Invoice,
+        DocumentKind::PaymentScreenshot,
+        DocumentKind::Payslip,
+        DocumentKind::Refund,
+        DocumentKind::Quotation,
+        DocumentKind::Other,
+    ];
+    for _ in 0..250 {
+        let mut text = String::new();
+        let pieces = 20 + (lcg_next(&mut state) % 80) as usize;
+        for _ in 0..pieces {
+            text.push_str(alphabet[(lcg_next(&mut state) as usize) % alphabet.len()]);
+        }
+        let currency = currencies[(lcg_next(&mut state) as usize) % currencies.len()];
+        let _ = parse_minor(&text, currency);
+        let kind = kinds[(lcg_next(&mut state) as usize) % kinds.len()];
+        let ctx = ReadContext {
+            currency: None,
+            choices: CurrencyChoices {
+                shop_currency: Some(currency),
+                usual_currency: Some("PHP"),
+            },
+        };
+        let _ = read_total(&text, kind, &ctx);
+        let _ = resolve_currency(&text, ctx.choices);
+    }
+
+    let start = Instant::now();
+    let huge_digits = "9".repeat(200_000);
+    assert!(matches!(
+        parse_minor(&huge_digits, "USD"),
+        Err(AmountError::Overflow)
+    ));
+    let huge_text = format!(
+        "{}{}",
+        "TOTAL 1,234.50\n".repeat(MAX_TEXT_BYTES / 8),
+        "9".repeat(500_000)
+    );
+    let ctx = ReadContext::default();
+    for kind in kinds {
+        let _ = read_total(&huge_text, kind, &ctx);
+        let _ = resolve_currency(&huge_text, CurrencyChoices::default());
+    }
+    let separators = "1,".repeat(200_000);
+    let _ = parse_minor(&separators, "PHP");
+    let _ = read_total(&separators, DocumentKind::Receipt, &ctx);
+    let overflow_text = format!("TOTAL ₱{}.99", "9".repeat(10_000));
+    let overflow = read_total(&overflow_text, DocumentKind::Receipt, &ctx);
+    assert_eq!(overflow.total_minor, None);
+    assert!(overflow.amount_needs_check);
+    let weird = "TOTAL ₱1.2.3,4,5\n".repeat(20_000);
+    let _ = read_total(&weird, DocumentKind::Bill, &ctx);
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "hostile input took too long: {elapsed:?}"
+    );
+}
+
+#[test]
+fn ordinary_words_that_are_codes_need_currency_placement() {
+    let none = CurrencyChoices::default();
+    for (text, want) in [
+        (
+            "SARI STORE Manila\nTRY OUR NEW ENSAYMADA\nHALO HALO 85.00\nAMOUNT DUE 85.00",
+            "PHP",
+        ),
+        (
+            "CUP & SAUCER CAFE\nPortland, OR 97201\nLARGE CUP 4.50\nTOTAL $4.50",
+            "USD",
+        ),
+        ("TOP UP SHOP\nQuezon City\nTOP UP 30.00\nTOTAL 30.00", "PHP"),
+        (
+            "ALL NIGHT DINER\nAustin, TX 78701\nALL SALES FINAL\nEGGS 6.00\nTOTAL $6.00",
+            "USD",
+        ),
+    ] {
+        let got = resolve_currency(text, none);
+        assert_eq!(got.currency.as_deref(), Some(want), "text {text:?}");
+        assert!(!got.is_guess, "clue should not be a guess: {text:?}");
+    }
+    let code_inside_word =
+        resolve_currency("SARI STORE\nCebu City\nRICE 25.00\nTOTAL P 25.00", none);
+    assert_eq!(code_inside_word.currency.as_deref(), Some("PHP"));
+    assert!(!code_inside_word.needs_check);
+}
+
+#[test]
+fn currency_on_the_total_line_decides() {
+    let none = CurrencyChoices::default();
+    let hotel = resolve_currency(
+        "HOTEL SAMPAGUITA Manila\nRoom USD 100.00\nRate 1 USD = 56.20 PHP\nTOTAL PHP 5,620.00",
+        none,
+    );
+    assert_eq!(hotel.currency.as_deref(), Some("PHP"));
+    assert_eq!(hotel.reason, "near_money_code");
+    assert!(!hotel.is_guess);
+    let item = resolve_currency(
+        "IMPORT GOODS\nCebu City\nItem USD 50.00\nTOTAL 2,800.00",
+        none,
+    );
+    assert_eq!(item.currency.as_deref(), Some("PHP"));
+    assert_eq!(item.reason, "address_clue");
+    assert!(!item.is_guess);
+}
+
+#[test]
+fn currency_reason_codes_name_the_clue() {
+    let none = CurrencyChoices::default();
+    let code = resolve_currency("TOTAL PHP 100.00", none);
+    assert_eq!(code.reason, "near_money_code");
+    let symbol = resolve_currency("TOTAL €10,00", none);
+    assert_eq!(symbol.reason, "near_money_symbol");
+    let country = resolve_currency("Philippines\nTOTAL 100.00", none);
+    assert_eq!(country.currency.as_deref(), Some("PHP"));
+    assert_eq!(country.reason, "country_clue");
+    let address = resolve_currency("Quezon City\nTOTAL 100.00", none);
+    assert_eq!(address.currency.as_deref(), Some("PHP"));
+    assert_eq!(address.reason, "address_clue");
+    let tax = resolve_currency("GSTIN 00AAAAA0000A0Z0\nTOTAL 1,000.00", none);
+    assert_eq!(tax.currency.as_deref(), Some("INR"));
+    assert_eq!(tax.reason, "tax_clue");
+
+    let usual = resolve_currency(
+        "SHOP\nTOTAL 10.00",
+        CurrencyChoices {
+            shop_currency: None,
+            usual_currency: Some("USD"),
+        },
+    );
+    assert_eq!(usual.currency.as_deref(), Some("USD"));
+    assert!(usual.is_guess);
+    assert_eq!(usual.reason, "usual_guess");
+    let settled = resolve_currency(
+        "Paris\nTOTAL 12,50",
+        CurrencyChoices {
+            shop_currency: None,
+            usual_currency: Some("USD"),
+        },
+    );
+    assert_eq!(settled.currency.as_deref(), Some("EUR"));
+    assert!(!settled.is_guess);
+    assert_eq!(settled.reason, "address_clue");
+    let non_dollar_country = resolve_currency(
+        "Zurich\nTOTAL $15.00",
+        CurrencyChoices {
+            shop_currency: None,
+            usual_currency: Some("USD"),
+        },
+    );
+    assert_eq!(non_dollar_country.currency.as_deref(), Some("USD"));
+    assert!(non_dollar_country.is_guess);
+    assert_eq!(non_dollar_country.reason, "dollar_usual_guess");
+}
+
+#[test]
+fn cut_off_totals_stay_empty_and_phone_lines_ask() {
+    let ctx = ReadContext::default();
+    let cut = read_total(
+        "PINE MART Makati City\nRICE 275.00\nTOTAL",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(cut.total_minor, None);
+    assert!(cut.amount_needs_check);
+    let cut_subtotal = read_total(
+        "PINE MART Makati City\nRICE 275.00\nSUBTOTAL 320.50\nCASH 500.00\nCHANGE 179.50",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(cut_subtotal.total_minor, None);
+    assert!(cut_subtotal.amount_needs_check);
+    let phone = read_total(
+        "TINDAHAN Pasig City\nKABUUAN\n0917 555 0101\n1,250.00\nSUKLI 0.00",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(phone.total_minor, Some(125000));
+    assert!(phone.amount_needs_check);
+    assert_eq!(phone.currency.as_deref(), Some("PHP"));
+    let german = read_total(
+        "Bäckerei Muster\nBerlin\nBrot 3,20\nSumme EUR 1.203,20\nGegeben EUR 1.300,00\nRückgeld EUR 96,80",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(german.total_minor, Some(120320));
+    assert_eq!(german.currency.as_deref(), Some("EUR"));
+}
+
+#[test]
+fn currency_aliases_near_money_are_read() {
+    let none = CurrencyChoices::default();
+    for (text, want, reason) in [
+        ("TOTAL Rp 25.000,00", "IDR", "near_money_symbol"),
+        ("TOTAL RM 5.00", "MYR", "near_money_symbol"),
+        ("TOTAL 300円", "JPY", "near_money_symbol"),
+        ("TOTAL 12 euros", "EUR", "near_money_word"),
+    ] {
+        let got = resolve_currency(text, none);
+        assert_eq!(got.currency.as_deref(), Some(want), "text {text:?}");
+        assert_eq!(got.reason, reason, "text {text:?}");
+        assert!(!got.is_guess);
+    }
+    let rs = read_total(
+        "SAMPLE TRADERS\nPune, India\nGrand Total Rs.1,25,000.00",
+        DocumentKind::Invoice,
+        &ReadContext::default(),
+    );
+    assert_eq!(rs.total_minor, Some(12500000));
+    assert_eq!(rs.currency.as_deref(), Some("INR"));
+    let yen = read_total(
+        "SAKURA MART\n小計 150\n合計300円\n現金500円",
+        DocumentKind::Receipt,
+        &ReadContext::default(),
+    );
+    assert_eq!(yen.total_minor, Some(300));
+    assert_eq!(yen.currency.as_deref(), Some("JPY"));
+}
+
+#[test]
+fn shared_rupee_word_uses_country_shop_or_usual() {
+    let none = CurrencyChoices::default();
+    let pk = resolve_currency(
+        "LAHORE BOOKS\nLahore, Pakistan\nReceipt\nNotebook 1,250.00\nTotal Rs 1,250.00",
+        none,
+    );
+    assert_eq!(pk.currency.as_deref(), Some("PKR"));
+    assert!(!pk.is_guess);
+    let lk = resolve_currency("COLOMBO TEA\nColombo, Sri Lanka\nTotal Rs. 900.00", none);
+    assert_eq!(lk.currency.as_deref(), Some("LKR"));
+    assert!(!lk.is_guess);
+    let bare = resolve_currency("STATIONERS\nTotal Rs 480", none);
+    assert_eq!(bare.currency, None);
+    assert!(bare.needs_check);
+    assert!(!bare.is_guess);
+    let guessed = resolve_currency(
+        "STATIONERS\nTotal Rs 480",
+        CurrencyChoices {
+            shop_currency: None,
+            usual_currency: Some("INR"),
+        },
+    );
+    assert_eq!(guessed.currency.as_deref(), Some("INR"));
+    assert!(guessed.is_guess);
+    let read = read_total(
+        "STATIONERS\nTotal Rs 480",
+        DocumentKind::Receipt,
+        &ReadContext::default(),
+    );
+    assert_eq!(read.total_minor, None);
+    assert!(read.amount_needs_check);
+}
+
+#[test]
+fn shared_pound_and_won_signs_need_country_clues() {
+    let none = CurrencyChoices::default();
+    let eg = resolve_currency("ALEXANDRIA SHOP\nAlexandria, Egypt\nTotal 320 pounds", none);
+    assert_eq!(eg.currency.as_deref(), Some("EGP"));
+    assert!(!eg.is_guess);
+    let uk = resolve_currency(
+        "MANCHESTER SHOP\nManchester, United Kingdom\nTotal £15.20",
+        none,
+    );
+    assert_eq!(uk.currency.as_deref(), Some("GBP"));
+    assert!(!uk.is_guess);
+    let bare_pound = resolve_currency("SHOP\nTOTAL £15.20", none);
+    assert_eq!(bare_pound.currency, None);
+    assert!(bare_pound.needs_check);
+    let kr = resolve_currency("SEOUL SHOP\nSeoul, South Korea\nTotal ₩15,000", none);
+    assert_eq!(kr.currency.as_deref(), Some("KRW"));
+    assert!(!kr.is_guess);
+    let bare_won_sign = resolve_currency("SHOP\nTOTAL ₩15,000", none);
+    assert_eq!(bare_won_sign.currency, None);
+    assert!(bare_won_sign.needs_check);
+}
+
+#[test]
+fn shared_money_words_resolve_by_place_or_ask() {
+    let none = CurrencyChoices::default();
+    for (text, want) in [
+        ("TOTAL 100 pesos\nMexico City, Mexico", "MXN"),
+        ("TOTAL 100 dinars\nKuwait City", "KWD"),
+        ("TOTAL 100 dirhams\nDubai, United Arab Emirates", "AED"),
+        ("TOTAL 100 riyals\nRiyadh, Saudi Arabia", "SAR"),
+        ("TOTAL 100 francs\nGeneva, Switzerland", "CHF"),
+        ("TOTAL 100 shillings\nNairobi, Kenya", "KES"),
+        ("TOTAL 100 won\nSeoul, South Korea", "KRW"),
+        ("TOTAL 100 yuan\nShanghai, China", "CNY"),
+    ] {
+        let got = resolve_currency(text, none);
+        assert_eq!(got.currency.as_deref(), Some(want), "text {text:?}");
+        assert!(!got.is_guess, "place clue is not a guess: {text:?}");
+    }
+    for text in [
+        "TOTAL 100 pesos",
+        "TOTAL 100 dinars",
+        "TOTAL 100 dirhams",
+        "TOTAL 100 riyals",
+        "TOTAL 100 francs",
+        "TOTAL 100 shillings",
+        "TOTAL 100 won",
+        "TOTAL 100 yuan",
+        "TOTAL 100 yen",
+        "TOTAL 100 kr",
+    ] {
+        let got = resolve_currency(text, none);
+        assert_eq!(got.currency, None, "bare shared word should ask: {text:?}");
+        assert!(got.needs_check, "bare shared word must be marked: {text:?}");
+        assert!(!got.is_guess, "bare shared word must not guess: {text:?}");
+    }
+}
+
+#[test]
+fn foreign_total_words_are_recognized_without_subtotal_or_tax_words() {
+    let ctx = ReadContext::default();
+    let se = read_total(
+        "NORDIC STORE\nUppsala, Sweden\nKvitto\nTotalt 249,00 kr",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(se.total_minor, Some(24900));
+    assert_eq!(se.currency.as_deref(), Some("SEK"));
+    assert_eq!(se.reason, "total_label");
+    let no = read_total(
+        "FJORD SHOP\nOslo, Norway\nKvittering\nTotalt kr 89,00",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(no.total_minor, Some(8900));
+    assert_eq!(no.currency.as_deref(), Some("NOK"));
+    let de = read_total(
+        "BLUMEN LADEN\nFrankfurt, Germany\nRechnung\nGesamtbetrag 1.234,56 EUR",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(de.total_minor, Some(123456));
+    assert_eq!(de.currency.as_deref(), Some("EUR"));
+    let de_lines = read_total(
+        "BLUMEN LADEN\nFrankfurt, Germany\nGesamtbetrag 100,00 EUR\nZwischensumme 80,00 EUR\nMwSt 10,00 EUR\nBAR 150,00 EUR",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(de_lines.total_minor, Some(10000));
+}
+
+#[test]
+fn missing_amount_is_marked_for_check() {
+    let ctx = ReadContext::default();
+    let no_total = read_total(
+        "KAFE\nOslo, Norway\nKvittering\nTakk",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(no_total.total_minor, None);
+    assert!(no_total.amount_needs_check);
+    let no_total_de = read_total(
+        "LADEN\nBerlin, Germany\nRechnung\nKein Betrag",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(no_total_de.total_minor, None);
+    assert!(no_total_de.amount_needs_check);
+    let cut = read_total(
+        "HARDWARE\nDavao City\nOfficial Receipt\nNails 45.00\nHammer 320.00\nTOTA",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(cut.total_minor, None);
+    assert!(cut.amount_needs_check);
+}
+
+#[test]
+fn a1_netto_does_not_beat_summe_outside_a_payslip() {
+    let got = read_total(
+        "Netto 10,00\nMwSt 19% 1,90\nSumme 11,90 €",
+        DocumentKind::Receipt,
+        &ReadContext::default(),
+    );
+    assert_eq!(got.total_minor, Some(1190));
+    assert_eq!(got.currency.as_deref(), Some("EUR"));
+    assert!(!got.amount_needs_check);
+}
+
+#[test]
+fn a1_german_payslip_netto_still_wins_and_is_money_in() {
+    let got = read_total(
+        "MUSTER GMBH\nNetto 2.100,00 €\nBrutto 2.800,00 €",
+        DocumentKind::Payslip,
+        &ReadContext::default(),
+    );
+    assert_eq!(got.total_minor, Some(210000));
+    assert_eq!(got.money_direction, Some(MoneyDirection::In));
+}
+
+#[test]
+fn a2_bracketed_and_incl_tails_and_total_purchase_still_label_the_total() {
+    let ctx = ReadContext {
+        currency: Some("PHP"),
+        choices: CurrencyChoices::default(),
+    };
+    for text in [
+        "COFFEE 100.00\nVAT 12.00\nTOTAL (VAT INC) 112.00",
+        "COFFEE 100.00\nVAT 12.00\nTOTAL incl. VAT 112.00",
+        "COFFEE 100.00\nVAT 12.00\nTOTAL PURCHASE 112.00",
+        "COFFEE 100.00\nVAT 12.00\nTOTAL PURCHASES 112.00",
+    ] {
+        let got = read_total(text, DocumentKind::Receipt, &ctx);
+        assert_eq!(got.total_minor, Some(11200), "text {text:?}");
+        assert!(!got.amount_needs_check, "text {text:?}");
+        assert_eq!(got.money_direction, Some(MoneyDirection::Out));
+    }
+}
+
+#[test]
+fn a3_space_does_not_join_a_count_and_a_dot_decimal_price() {
+    let ctx = ReadContext {
+        currency: Some("PHP"),
+        choices: CurrencyChoices::default(),
+    };
+    let ambiguous = read_total("TOTAL 3 150.00", DocumentKind::Receipt, &ctx);
+    assert_eq!(ambiguous.total_minor, None);
+    assert!(ambiguous.amount_needs_check);
+}
+
+#[test]
+fn a3_comma_decimal_space_grouping_still_joins() {
+    let got = read_total(
+        "TOTAL 1 250,00 €",
+        DocumentKind::Receipt,
+        &ReadContext::default(),
+    );
+    assert_eq!(got.total_minor, Some(125000));
+    assert_eq!(got.currency.as_deref(), Some("EUR"));
+    assert!(!got.amount_needs_check);
+}
+
+#[test]
+fn a4_a_bare_count_before_items_is_not_the_total() {
+    let ctx = ReadContext {
+        currency: Some("PHP"),
+        choices: CurrencyChoices::default(),
+    };
+    let got = read_total("TOTAL 2 ITEMS 350.00", DocumentKind::Receipt, &ctx);
+    assert_eq!(got.total_minor, Some(35000));
+    assert!(!got.amount_needs_check);
+    assert_eq!(got.money_direction, Some(MoneyDirection::Out));
+}
+
+#[test]
+fn a5_a_bracket_is_negative_only_when_it_closes_around_the_figure() {
+    let ctx = ReadContext {
+        currency: Some("PHP"),
+        choices: CurrencyChoices::default(),
+    };
+    let got = read_total("TOTAL (3 ITEMS) 350.00", DocumentKind::Receipt, &ctx);
+    assert_eq!(got.total_minor, Some(35000));
+    assert!(!got.amount_needs_check);
+    assert_eq!(got.money_direction, Some(MoneyDirection::Out));
+}
+
+#[test]
+fn a6_reversed_tax_and_discount_total_pairs_are_excluded() {
+    let ctx = ReadContext {
+        currency: Some("PHP"),
+        choices: CurrencyChoices::default(),
+    };
+    for text in [
+        "TAX TOTAL 1.20\nAMOUNT PAID 11.20",
+        "VAT TOTAL 1.20\nAMOUNT PAID 11.20",
+        "DISCOUNT TOTAL 1.20\nAMOUNT PAID 11.20",
+    ] {
+        let got = read_total(text, DocumentKind::Receipt, &ctx);
+        assert_eq!(got.total_minor, Some(1120), "text {text:?}");
+        assert!(!got.amount_needs_check, "text {text:?}");
+    }
+}
+
+#[test]
+fn a6_total_tax_in_the_usual_order_is_still_excluded() {
+    let ctx = ReadContext {
+        currency: Some("PHP"),
+        choices: CurrencyChoices::default(),
+    };
+    let got = read_total("TOTAL TAX 1.20", DocumentKind::Receipt, &ctx);
+    assert_eq!(got.total_minor, None);
+    assert!(got.amount_needs_check);
+}
+
+#[test]
+fn a7_instalment_paper_with_a_larger_contract_price_stays_empty_and_marked() {
+    let ctx = ReadContext {
+        currency: Some("PHP"),
+        choices: CurrencyChoices::default(),
+    };
+    for text in [
+        "TOTAL CONTRACT PRICE 60,000.00\nINSTALLMENT PAYMENT 5,000.00",
+        "TOTAL PRICE 60,000.00\nINSTALMENT PAYMENT 5,000.00",
+    ] {
+        let got = read_total(text, DocumentKind::Receipt, &ctx);
+        assert_eq!(got.total_minor, None, "text {text:?}");
+        assert!(got.amount_needs_check, "text {text:?}");
+        assert_eq!(got.money_direction, Some(MoneyDirection::Out));
+    }
+}
+
+#[test]
+fn a8_quote_inside_a_sentence_is_not_a_quotation_heading() {
+    let ctx = ReadContext {
+        currency: Some("PHP"),
+        choices: CurrencyChoices::default(),
+    };
+    let got = read_total(
+        "AMOUNT DUE 1,200.00\nPlease quote your account number",
+        DocumentKind::Bill,
+        &ctx,
+    );
+    assert_eq!(got.total_minor, Some(120000));
+    assert_eq!(got.money_direction, Some(MoneyDirection::Out));
+    assert!(got.amount_needs_check);
+}
+
+#[test]
+fn a8_quotation_heading_still_means_not_a_payment() {
+    let ctx = ReadContext {
+        currency: Some("PHP"),
+        choices: CurrencyChoices::default(),
+    };
+    for text in [
+        "QUOTATION No. 14\nTOTAL 1,200.00",
+        "ESTIMATE #SAMPLE-88\nTOTAL 1,200.00",
+        "QUOTE - paint two rooms\nTOTAL 1,200.00",
+    ] {
+        let got = read_total(text, DocumentKind::Bill, &ctx);
+        assert_eq!(got.total_minor, None, "text {text:?}");
+        assert_eq!(
+            got.money_direction,
+            Some(MoneyDirection::NotPayment),
+            "text {text:?}"
+        );
+        assert!(!got.amount_needs_check, "text {text:?}");
+    }
+}
+
+#[test]
+fn a9_cr_after_the_chosen_figure_is_money_in_and_marked() {
+    let ctx = ReadContext {
+        currency: Some("PHP"),
+        choices: CurrencyChoices::default(),
+    };
+    let got = read_total("AMOUNT DUE 120.00 CR", DocumentKind::Bill, &ctx);
+    assert_eq!(got.total_minor, Some(12000));
+    assert_eq!(got.money_direction, Some(MoneyDirection::In));
+    assert!(got.amount_needs_check);
+}
+
+#[test]
+fn a10_refund_heading_counts_as_a_credit() {
+    let ctx = ReadContext {
+        currency: Some("PHP"),
+        choices: CurrencyChoices::default(),
+    };
+    let got = read_total("REFUND\nTOTAL 500.00", DocumentKind::Receipt, &ctx);
+    assert_eq!(got.total_minor, None);
+    assert_eq!(got.money_direction, Some(MoneyDirection::In));
+    assert!(got.amount_needs_check);
+    assert_eq!(got.reason, "credit_note");
+}
+
+#[test]
+fn a11_received_on_a_receipt_or_bill_stays_money_out() {
+    let ctx = ReadContext::default();
+    for kind in [DocumentKind::Receipt, DocumentKind::Bill] {
+        let got = read_total("AMOUNT RECEIVED PHP 1,500.00", kind, &ctx);
+        assert_eq!(got.total_minor, Some(150000));
+        assert_eq!(got.currency.as_deref(), Some("PHP"));
+        assert_eq!(got.money_direction, Some(MoneyDirection::Out));
+        assert!(!got.amount_needs_check);
+    }
+}
+
+#[test]
+fn a12_dollar_sign_never_guesses_a_non_dollar_usual_currency() {
+    let choices = CurrencyChoices {
+        shop_currency: None,
+        usual_currency: Some("PHP"),
+    };
+    let got = resolve_currency("TOTAL $45.00", choices);
+    assert_eq!(got.currency, None);
+    assert!(got.needs_check);
+    assert!(!got.is_guess);
+    let read = read_total(
+        "TOTAL $45.00",
+        DocumentKind::Receipt,
+        &ReadContext {
+            currency: None,
+            choices,
+        },
+    );
+    assert_eq!(read.total_minor, None);
+    assert_eq!(read.currency, None);
+    assert!(read.amount_needs_check);
+}
+
+#[test]
+fn a12_dollar_sign_still_guesses_a_dollar_usual_or_shop_currency() {
+    let usual_usd = resolve_currency(
+        "TOTAL $45.00",
+        CurrencyChoices {
+            shop_currency: None,
+            usual_currency: Some("USD"),
+        },
+    );
+    assert_eq!(usual_usd.currency.as_deref(), Some("USD"));
+    assert!(usual_usd.is_guess);
+    let shop_php_usual_usd = resolve_currency(
+        "TOTAL $45.00",
+        CurrencyChoices {
+            shop_currency: Some("PHP"),
+            usual_currency: Some("USD"),
+        },
+    );
+    assert_eq!(shop_php_usual_usd.currency.as_deref(), Some("USD"));
+    assert!(shop_php_usual_usd.is_guess);
+}
+
+#[test]
+fn a13_colon_before_p_plus_digits_splits_the_label_and_figure() {
+    let ctx = ReadContext {
+        currency: Some("PHP"),
+        choices: CurrencyChoices::default(),
+    };
+    let got = read_total("COFFEE P100.00\nTOTAL:P150.00", DocumentKind::Receipt, &ctx);
+    assert_eq!(got.total_minor, Some(15000));
+    assert_eq!(got.money_direction, Some(MoneyDirection::Out));
+    assert!(!got.amount_needs_check);
+}
+
+#[test]
+fn smaller_rp_three_digit_grouping_is_read_as_idr() {
+    for (text, minor) in [
+        ("TOTAL Rp 50.000", 5_000_000),
+        ("TOTAL Rp150.000", 15_000_000),
+    ] {
+        let got = read_total(text, DocumentKind::Receipt, &ReadContext::default());
+        assert_eq!(got.total_minor, Some(minor), "text {text:?}");
+        assert_eq!(got.currency.as_deref(), Some("IDR"), "text {text:?}");
+        assert!(!got.amount_needs_check, "text {text:?}");
+    }
+    assert_eq!(
+        parse_minor("50.000", "IDR"),
+        Ok(ParsedAmount {
+            minor_units: 5_000_000,
+            needs_check: false,
+        })
+    );
+    assert_eq!(
+        parse_minor("1.234", "PHP"),
+        Err(AmountError::AmbiguousSeparator)
+    );
+}
+
+#[test]
+fn smaller_dash_zero_fill_and_trailing_dash_amounts_are_read() {
+    let euro = read_total(
+        "TOTAL 12,- €",
+        DocumentKind::Receipt,
+        &ReadContext::default(),
+    );
+    assert_eq!(euro.total_minor, Some(1200));
+    assert_eq!(euro.currency.as_deref(), Some("EUR"));
+    assert!(!euro.amount_needs_check);
+
+    let php_ctx = ReadContext {
+        currency: Some("PHP"),
+        choices: CurrencyChoices::default(),
+    };
+    let trailing = read_total("TOTAL 120.00-", DocumentKind::Receipt, &php_ctx);
+    assert_eq!(trailing.total_minor, Some(12000));
+    assert!(trailing.amount_needs_check);
+}
+
+#[test]
+fn smaller_total_ht_is_excluded_and_total_ttc_is_the_total() {
+    let got = read_total(
+        "3 menus 86,40\nTotal HT 72,00\nTVA 20% 14,40\nTOTAL TTC 86,40 €",
+        DocumentKind::Receipt,
+        &ReadContext::default(),
+    );
+    assert_eq!(got.total_minor, Some(8640));
+    assert_eq!(got.currency.as_deref(), Some("EUR"));
+    assert!(!got.amount_needs_check);
+}
+
+#[test]
+fn next3_two_currency_markers_on_the_total_line_mark_the_reading() {
+    let got = read_total(
+        "TOTAL US$10.00\nTOTAL S$10.00",
+        DocumentKind::Receipt,
+        &ReadContext::default(),
+    );
+    assert_eq!(got.total_minor, Some(1000));
+    assert_eq!(got.currency.as_deref(), Some("USD"));
+    assert!(got.amount_needs_check);
+}
+
+#[test]
+fn next2_short_tax_codes_are_guesses_and_co_dot_is_not_a_state() {
+    let usual_php = CurrencyChoices {
+        shop_currency: None,
+        usual_currency: Some("PHP"),
+    };
+    for text in [
+        "SHOP\nTRN: 000451\nTOTAL 50.00",
+        "ABC TRADING, CO.\nTOTAL 9.99",
+        "SHOP\nCIF 000\nTOTAL 10.00",
+        "SHOP\nUST 000\nTOTAL 10.00",
+        "SHOP\nUEN 000\nTOTAL 10.00",
+        "SHOP\nBTW 000\nTOTAL 10.00",
+    ] {
+        let got = resolve_currency(text, usual_php);
+        assert_eq!(got.currency.as_deref(), Some("PHP"), "text {text:?}");
+        assert!(got.is_guess, "usual choice stays a guess: {text:?}");
+    }
+    let short_trn = resolve_currency("SHOP\nTRN: 000451\nTOTAL 50.00", CurrencyChoices::default());
+    assert_eq!(short_trn.currency, None);
+    assert!(short_trn.needs_check);
+    let valid_trn = resolve_currency(
+        "SHOP\nTRN: 000000000000000\nTOTAL 50.00",
+        CurrencyChoices::default(),
+    );
+    assert_eq!(valid_trn.currency.as_deref(), Some("AED"));
+    assert!(valid_trn.is_guess);
+}
+
+#[test]
+fn next1_country_words_alone_are_guesses_and_do_not_beat_usual_choice() {
+    let usual_php = CurrencyChoices {
+        shop_currency: None,
+        usual_currency: Some("PHP"),
+    };
+    for text in [
+        "DELI CORNER\nTURKEY SANDWICH 180.00\nTOTAL 180.00",
+        "SERVED BY: JORDAN\nTOTAL 180.00",
+        "China Bowl\nTOTAL 180.00",
+        "Paris Bakery\nTOTAL 180.00",
+        "DELI CORNER\nCHAD 180.00\nTOTAL 180.00",
+        "DELI CORNER\nMALI 180.00\nTOTAL 180.00",
+    ] {
+        let got = resolve_currency(text, usual_php);
+        assert_eq!(got.currency.as_deref(), Some("PHP"), "text {text:?}");
+        assert!(got.is_guess, "usual choice stays a guess: {text:?}");
+    }
+    let turkey_alone = resolve_currency(
+        "DELI CORNER\nTURKEY SANDWICH 180.00\nTOTAL 180.00",
+        CurrencyChoices::default(),
+    );
+    assert_eq!(turkey_alone.currency.as_deref(), Some("TRY"));
+    assert!(turkey_alone.is_guess);
+    let address = resolve_currency(
+        "123 MAIN ST, AUSTIN, TX 78701\nTOTAL 180.00",
+        CurrencyChoices::default(),
+    );
+    assert_eq!(address.currency.as_deref(), Some("USD"));
+    assert!(!address.is_guess);
+}
+
+#[test]
+fn spanish_payslip_takes_liquido_a_percibir_as_net_pay() {
+    let ctx = ReadContext {
+        currency: Some("EUR"),
+        choices: CurrencyChoices::default(),
+    };
+    let got = read_total(
+        "NÓMINA  Muestra S.L.  Madrid\nTotal devengado        2.600,00\nIRPF                    -364,00\nSeg. Social              -90,20\nLÍQUIDO A PERCIBIR     2.145,80 €",
+        DocumentKind::Payslip,
+        &ctx,
+    );
+    assert_eq!(got.total_minor, Some(214580));
+    assert_eq!(got.currency.as_deref(), Some("EUR"));
+    assert_eq!(got.money_direction, Some(MoneyDirection::In));
+    assert!(!got.amount_needs_check);
+}
+
+#[test]
+fn money_exam_fixture_keeps_owner_corrections() {
+    let exam = papers(MONEY_EXAM_JSON);
+    assert_eq!(exam.len(), 130);
+    let ids: HashSet<&str> = exam.iter().map(|paper| paper.id.as_str()).collect();
+    assert_eq!(ids.len(), exam.len(), "money exam ids should be unique");
+    for number in 1..=130 {
+        let id = format!("M{number}");
+        assert!(ids.contains(id.as_str()), "missing money exam paper {id}");
+    }
+    for paper in &exam {
+        assert!(!paper.text.trim().is_empty(), "{} has no text", paper.id);
+        assert!(
+            !paper.expected.why.trim().is_empty(),
+            "{} has no reason",
+            paper.id
+        );
+        let _ = doc_kind(&paper.kind);
+        let _ = direction(&paper.expected.direction);
+        assert!(
+            !paper.text.contains("http://") && !paper.text.contains("https://"),
+            "{} should be an invented local paper",
+            paper.id
+        );
+    }
+    let by_id: HashMap<&str, &Paper> = exam
+        .iter()
+        .map(|paper| (paper.id.as_str(), paper))
+        .collect();
+    for id in [
+        "M5", "M10", "M11", "M12", "M14", "M15", "M16", "M29", "M34", "M3", "M19", "M33", "M32",
+        "M37", "M40", "M50", "M75", "M80", "M88", "M102", "M36", "M38", "M56", "M59", "M83", "M87",
+        "M92", "M96", "M98", "M101", "M105", "M112",
+    ] {
+        assert_eq!(
+            by_id[id].expected.currency, None,
+            "{id} should ask for the currency and not guess it"
+        );
+    }
+    assert_eq!(by_id["M35"].expected.currency.as_deref(), Some("PHP"));
+    assert_eq!(by_id["M67"].expected.currency.as_deref(), Some("EUR"));
+    assert_eq!(by_id["M77"].expected.currency.as_deref(), Some("EUR"));
+    assert_eq!(by_id["M89"].expected.currency.as_deref(), Some("JPY"));
+    assert_eq!(by_id["M91"].expected.currency.as_deref(), Some("KRW"));
+    assert_eq!(by_id["M95"].expected.currency.as_deref(), Some("INR"));
+    assert_eq!(by_id["M122"].expected.currency.as_deref(), Some("IDR"));
+}
+
+#[test]
+fn money_exam_scores_are_reported_as_totals() {
+    let exam = papers(MONEY_EXAM_JSON);
+    let mut amount_scores = Scores::default();
+    let mut currency_scores = Scores::default();
+    let mut direction_matches = 0usize;
+    for paper in &exam {
+        let (reading, choice) = read_paper(paper);
+        amount_scores.record(score_amount(
+            reading.total_minor,
+            reading.amount_needs_check,
+            paper.expected.amount_minor,
+            paper.expected.needs_check,
+        ));
+        if paper.expected.amount_minor.is_none() && paper.expected.direction == "not_payment" {
+            // A menu, price list or gift receipt with no payable amount should not
+            // be required to ask for a currency.
+        } else {
+            currency_scores.record(score_currency(
+                reading.currency.as_deref(),
+                reading.currency_is_guess,
+                choice.needs_check,
+                paper.expected.currency.as_deref(),
+                paper.expected.currency_is_guess,
+            ));
+        }
+        if reading.money_direction == Some(direction(&paper.expected.direction)) {
+            direction_matches += 1;
+        }
+    }
+    println!(
+        "MONEY amount: right={} asked={} empty={} wrong_confident={}",
+        amount_scores.right,
+        amount_scores.asked,
+        amount_scores.empty,
+        amount_scores.wrong_confident
+    );
+    println!(
+        "MONEY currency: right={} asked={} empty={} wrong_confident={} (of {} scored)",
+        currency_scores.right,
+        currency_scores.asked,
+        currency_scores.empty,
+        currency_scores.wrong_confident,
+        currency_scores.total()
+    );
+    println!(
+        "MONEY direction matched {}/{}",
+        direction_matches,
+        exam.len()
+    );
+    assert_eq!(amount_scores.total(), exam.len());
+    assert_eq!(direction_matches, 126);
+    assert_eq!(currency_scores.total(), 124);
+}

@@ -1,5 +1,6 @@
 //! Ligpit application library.
 
+pub mod amounts;
 pub mod clock;
 pub mod commands;
 pub mod db;
