@@ -1,0 +1,177 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { clearMocks } from '@tauri-apps/api/mocks';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SAMPLE_POSTER, SAMPLE_QR, sampleCodes, type FakeQr } from '../../dev/fakeQr';
+import { installFakeCore } from '../../dev/fakeCore';
+import { addressParts, alike, find, sentence, visible } from './model';
+import { QrView } from './QrView';
+
+// jsdom has no canvas; the pictures are looked at in the browser visits.
+beforeEach(() => void vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null));
+
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
+
+const records = () => sampleCodes().map((code) => code.record);
+const said = (code: FakeQr) => sentence(code.record).map((part) => (Array.isArray(part) ? part[0] : part)).join('');
+
+function open(qr: FakeQr[] = sampleCodes()) {
+  const core = installFakeCore({ qr });
+  const onClose = vi.fn();
+  const onAddFiles = vi.fn();
+  render(<QrView onClose={onClose} onAddFiles={onAddFiles} />);
+  return { core, onClose, onAddFiles };
+}
+
+const field = () => screen.findByRole('searchbox', { name: 'Find a code by name, app or kind' });
+const press = (key: string) => fireEvent.keyDown(document.activeElement ?? document.body, { key });
+async function type(text: string) {
+  const input = await field();
+  input.focus();
+  fireEvent.change(input, { target: { value: text } });
+  return input;
+}
+
+describe('the sentence', () => {
+  it('says what each kind is', () => {
+    expect(said(SAMPLE_QR.titaPay)).toBe('This is Tita Sample’s payment code for Sample Pay.');
+    expect(said(SAMPLE_QR.store)).toBe('This is Corner Store Sample’s payment code for Sample Pay, set to PHP 150.00.');
+    expect(said(SAMPLE_QR.wifi)).toBe('This is the Wi-Fi code for Home Sample.');
+    expect(said(SAMPLE_QR.ticket)).toBe('This is a ticket or pass for Sample Ferry.');
+    expect(said(SAMPLE_QR.link)).toBe('This is a link from Sample School.');
+    expect(said(SAMPLE_QR.contact)).toBe('This is Kuya Example’s contact card.');
+    expect(said(SAMPLE_QR.event)).toBe('This is an event code for Sample Reunion.');
+    expect(said(SAMPLE_QR.login)).toBe('This is a login code for Sample Mail.');
+    expect(sentence({ ...SAMPLE_QR.blurry.record, person_label: null })).toEqual(['Ligpit can’t tell what this code is.']);
+  });
+});
+
+describe('finding', () => {
+  it('matches name, app, kind and masked digits, and knows codes that look alike', () => {
+    expect(find(records(), 'tita').map((r) => r.sha256)).toEqual(['tita-pay', 'tita-bank']);
+    expect(find(records(), 'tita bank').map((r) => r.sha256)).toEqual(['tita-bank']);
+    expect(find(records(), '7719').map((r) => r.sha256)).toEqual(['tita-bank']);
+    expect(find(records(), 'wi-fi').map((r) => r.sha256)).toEqual(['home-wifi']);
+    expect(alike(records(), SAMPLE_QR.titaPay.record)).toHaveLength(2);
+  });
+
+  it('marks the true site of an address and writes out hidden characters', () => {
+    expect(addressParts(SAMPLE_QR.trick.codes[0]!.link!)).toEqual(['http://courier.example@', 'parcel.invalid', '/track/sample']);
+    expect(visible('a\u202eb c')).toBe('a%E2%80%AEb%20c');
+  });
+});
+
+describe('the QR view', () => {
+  it('opens the code on the whole screen from a name and Enter, and Esc goes back', async () => {
+    const { onClose } = open();
+    const input = await type('corner');
+    press('Enter');
+    const full = await screen.findByRole('dialog', { name: 'Corner Store Sample · Sample Pay' });
+    expect(within(full).getByText('Fixed amount PHP 150.00')).toBeTruthy();
+    press('Escape');
+    expect(screen.queryByRole('dialog', { name: 'Corner Store Sample · Sample Pay' })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    press('Escape');
+    expect((input as HTMLInputElement).value).toBe('');
+    press('Escape');
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('puts the person in the search field as soon as the view opens', async () => {
+    open();
+    const input = await field();
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it('opens the chosen row with Enter', async () => {
+    open();
+    await type('kuya');
+    press('ArrowDown');
+    await waitFor(() => expect(document.activeElement?.className).toContain('qr-row'));
+    press('Enter');
+    await screen.findByRole('dialog', { name: 'Kuya Example' });
+  });
+
+  it('asks which one when two codes look alike, and arrows swap them', async () => {
+    open();
+    await type('tita');
+    press('Enter');
+    await screen.findByRole('dialog', { name: 'Tita Sample has 2 codes. Which one?' });
+    press('2');
+    await screen.findByRole('dialog', { name: 'Tita Sample · Example Bank' });
+    press('ArrowRight');
+    await screen.findByRole('dialog', { name: 'Tita Sample · Sample Pay' });
+  });
+
+  it('does not draw or open a login code before the warning is answered', async () => {
+    const { core } = open();
+    await type('sample mail');
+    press('Enter');
+    expect(screen.getByText(/Anyone who scans this/)).toBeTruthy();
+    const button = screen.getByRole('button', { name: 'Show it anyway' });
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    expect(screen.queryByRole('dialog', { name: 'Sample Mail' })).toBeNull();
+    expect(core.called('qr_image').map((a) => a.sha256)).not.toContain('mail-login');
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+    await screen.findByRole('dialog', { name: 'Sample Mail' });
+  });
+
+  it('shows only labels and masked details, even if a record carries more', async () => {
+    const secret = 'made-up-password-123';
+    const wifi = structuredClone(SAMPLE_QR.wifi);
+    Object.assign(wifi.record, { password: secret, payload: `WIFI:P:${secret};;` });
+    Object.assign(wifi.codes[0]!, { secret });
+    open([wifi]);
+    await type('home');
+    await screen.findByText(/Ligpit does not write it down/);
+    expect(document.body.innerHTML).not.toContain(secret);
+    expect(find([wifi.record], secret)).toEqual([]);
+    expect(JSON.stringify(sampleCodes())).not.toMatch(/password|secret=|WIFI:|otpauth/i);
+  });
+
+  it('shows a link in full and opens it only when asked, without sending the address', async () => {
+    const { core } = open();
+    await type('school');
+    await screen.findByText(/The full address/);
+    expect(document.querySelector('.qr-url')!.textContent).toBe('https://forms.school.example/enroll/2027?section=sample-b&ref=poster');
+    expect(core.called('qr_open_link')).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Open this link' }));
+    await screen.findByText('Opened in your browser.');
+    expect(core.called('qr_open_link')).toEqual([{ sha256: 'school', code: 0 }]);
+  });
+
+  it('lets one of several codes on a paper be picked', async () => {
+    open([SAMPLE_POSTER]);
+    await type('canteen');
+    fireEvent.click(await screen.findByRole('button', { name: '2 Canteen Guest' }));
+    expect(screen.getByText(/Ligpit does not write it down/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show the code' }));
+    await screen.findByRole('dialog', { name: 'Canteen Guest' });
+  });
+
+  it('says when a code cannot be read, and saves a kind and name typed by hand', async () => {
+    const { core } = open([structuredClone(SAMPLE_QR.blurry)]);
+    await screen.findByText('Ligpit could not read the code in this picture.');
+    fireEvent.click(screen.getByRole('button', { name: 'Name it myself' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Payment' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'Lola Sample' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+    expect(core.called('qr_set_labels')).toEqual([{ sha256: 'blurry', kind: 'payment', personLabel: 'Lola Sample', appLabel: null }]);
+    expect(await screen.findByRole('button', { name: /Lola Sample/ })).toBeTruthy();
+  });
+
+  it('says there are no codes yet and offers to add files', async () => {
+    const { onAddFiles } = open([]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Add files' }));
+    expect(onAddFiles).toHaveBeenCalledOnce();
+  });
+
+  it('says when the list cannot be read', async () => {
+    installFakeCore({ qr: sampleCodes(), failures: { qr_list: 'indexFailed' } });
+    render(<QrView onClose={() => {}} onAddFiles={() => {}} />);
+    await screen.findByRole('button', { name: 'Try again' });
+  });
+});

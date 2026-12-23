@@ -23,6 +23,8 @@ export interface Setup {
   folders?: Scenario['folders'];
   nameTaken?: boolean;
   recent?: Scenario['recent'];
+  /** Puts the pretend codes in the QR view. */
+  codes?: boolean;
   whatsNew?: 'real' | 'three' | 'long' | 'empty' | 'unreadable';
 }
 

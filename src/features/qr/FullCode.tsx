@@ -1,0 +1,34 @@
+import { useEffect, useRef } from 'react';
+import { CodePicture } from './CodePicture';
+import type { QrStore } from './qrStore';
+import type { QrBox } from './types';
+
+export const FULL_PX = 1600;
+
+interface Props {
+  store: QrStore;
+  sha256: string;
+  crop?: QrBox;
+  name: string;
+  /** Another code under the same name is one arrow key away. */
+  others: boolean;
+  marks: string[];
+  onClose: () => void;
+}
+
+/** White in both themes, so a phone can read it. Nothing moves and nothing covers the code. */
+export function FullCode({ store, sha256, crop, name, others, marks, onClose }: Props) {
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => root.current?.focus(), []);
+  return (
+    <div className="qr-full" role="dialog" aria-modal="true" aria-label={name} tabIndex={-1} ref={root}>
+      <button type="button" className="qr-full-close" onClick={onClose}>
+        Close <kbd>Esc</kbd>
+      </button>
+      <CodePicture store={store} sha256={sha256} crop={crop} maxPx={FULL_PX} />
+      <p className="qr-full-name">{name}</p>
+      {marks.length > 0 && <p className="qr-full-more">{marks.join(' · ')}</p>}
+      {others && <p className="qr-full-more">← → shows the other one</p>}
+    </div>
+  );
+}

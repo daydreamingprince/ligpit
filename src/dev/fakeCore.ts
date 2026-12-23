@@ -8,6 +8,7 @@ import { buildPaper } from '../features/desk/paperModel';
 import { moneyDemo, type MoneyDemo } from './moneyDemo';
 import { fake, type FakePaper } from './papers';
 import { fakeReminders, type FakeReminders } from '../features/reminders/fake';
+import { qrHandlers, type FakeQr } from './fakeQr';
 
 export interface Scenario {
   status?: Partial<VaultStatus>;
@@ -31,6 +32,8 @@ export interface Scenario {
   /** Amounts on filed papers, for the Money page. */
   money?: MoneyDemo;
   reminders?: FakeReminders;
+  /** Codes in the QR view. */
+  qr?: FakeQr[];
 }
 
 export interface FakeCore {
@@ -492,6 +495,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         .map((id) => moved.get(id)!.current);
     },
     open_link: () => null,
+    ...qrHandlers(scenario.qr ?? []),
     import_paths: (a) => {
       if (scenario.dropped) return scenario.dropped;
       return (a.paths as string[]).map((path, i): ImportedFile => {

@@ -1,6 +1,9 @@
 // The Money page: what the filed papers say was paid, month by month.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MoneyPaper } from '../../lib/ipc';
+import type { Slip as Message } from '../desk/deskStore';
+import { PlaceHead } from '../shell/PlaceHead';
+import { Slip } from '../shell/Slip';
 import { Behind } from './Behind';
 import { useMoney } from './moneyStore';
 import { Questions, questions } from './Questions';
@@ -47,6 +50,22 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
   const [chosen, setChosen] = useState<string | null>(null);
   const [answered, setAnswered] = useState<Answered[]>([]);
   const page = useRef<HTMLDivElement>(null);
+  const [said, setSaid] = useState<Message | null>(null);
+  /** How to take back each answer given here, the latest last. */
+  const answers = useRef<(() => void)[]>([]);
+  const hush = useCallback(() => setSaid(null), []);
+  const told = (message: string, back?: () => void) => {
+    if (back) answers.current.push(back);
+    setSaid((old) => ({ id: (old?.id ?? 0) + 1, message, ms: 8000, undo: !!back }));
+    onAnnounce?.(message);
+  };
+  const undo = () => {
+    const back = answers.current.pop();
+    if (!back) return;
+    back();
+    told('Taken back.');
+    page.current?.focus();
+  };
   const month = picked ?? data?.today.slice(0, 7) ?? null;
   const year = month?.slice(0, 4) ?? '';
 
@@ -102,6 +121,18 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
     return () => window.removeEventListener('keydown', keys);
   });
 
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => {
+      if (covered || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.key.toLowerCase() !== 'z') return;
+      if ((event.target as HTMLElement).matches?.('input, textarea, [contenteditable]')) return;
+      // Here Undo means the last answer on this page, never a filing behind it.
+      event.preventDefault();
+      if (!event.repeat) undo();
+    };
+    window.addEventListener('keydown', keys, true);
+    return () => window.removeEventListener('keydown', keys, true);
+  });
+
   const line = chosen && month ? lineFor(data, month, way, chosen) : null;
   const asked = data && month ? questions(data, month, way) : null;
   const waiting = asked ? asked.currency.length + asked.doubles.length : 0;
@@ -109,7 +140,10 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
   const answerCurrency = (paper: MoneyPaper, currency: string) => {
     void setCurrency(paper.id, currency);
     setAnswered((list) => [...list.filter((a) => a.id !== paper.id), { id: paper.id, name: shopOf(paper), currency }]);
-    onAnnounce?.(`${shopOf(paper)} now counts in ${currency}.`);
+    told(`${shopOf(paper)} now counts in ${currency}.`, () => {
+      void setCurrency(paper.id, null);
+      setAnswered((list) => list.filter((a) => a.id !== paper.id));
+    });
     page.current?.focus();
   };
   const seg = <T extends string>(label: string, value: T, options: [T, string, string][], set: (v: T) => void) => (
@@ -122,8 +156,15 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
 
   return (
     <div className="money" ref={page} tabIndex={-1} aria-label="Money" role="region">
-      <div className="money-bar">
-        <h1>Money</h1>
+      <PlaceHead
+        title="Money"
+        onBack={onBack}
+        actions={
+          <button type="button" className="tb" aria-pressed={hidden} aria-keyshortcuts="h" onClick={() => setHidden(!hidden)}>
+            Hide amounts <kbd>H</kbd>
+          </button>
+        }
+      >
         <div className="money-when">
           <button type="button" className="tb" aria-label={view === 'year' ? 'Year before' : 'Month before'} onClick={() => step(-1)}>←</button>
           <span aria-live="polite">{month ? (view === 'year' ? year : monthName(month)) : ''}</span>
@@ -131,12 +172,7 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
         </div>
         {seg('View', view, [['month', 'Month', ''], ['year', 'Year', 'y']], (v) => { setView(v); setChosen(null); })}
         {seg('Direction', way, [['out', 'Spending', ''], ['in', 'Money in', 'i']], flip)}
-        <span className="grow" />
-        <button type="button" className="tb" aria-pressed={hidden} aria-keyshortcuts="h" onClick={() => setHidden(!hidden)}>
-          Hide amounts <kbd>H</kbd>
-        </button>
-        <button type="button" className="tb" onClick={onBack}>Back to desk <kbd>Esc</kbd></button>
-      </div>
+      </PlaceHead>
       {problem && (
         <p className="money-problem" role="alert">
           {problem} <button type="button" className="secondary" onClick={() => void load()}>Try again</button>
@@ -152,7 +188,7 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
                 <Questions data={data} month={month} way={way} hidden={hidden} onCurrency={answerCurrency} onLook={onLook}
                   onDouble={(d, decision) => {
                     void decide(d, decision);
-                    onAnnounce?.(decision === 'same' ? 'Counted once.' : 'Kept as separate payments.');
+                    told(decision === 'same' ? 'Counted once.' : 'Kept as separate payments.', () => void decide(d, null));
                     page.current?.focus();
                   }} />
               </div>
@@ -188,6 +224,7 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
         </div>
       )}
       <div className="money-lip" aria-hidden="true" />
+      <Slip slip={said} onDone={hush} onUndo={undo} />
     </div>
   );
 }

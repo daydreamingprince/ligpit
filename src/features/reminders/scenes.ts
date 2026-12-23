@@ -26,7 +26,7 @@ async function press(label: RegExp) {
     await wait(100);
   }
 }
-const list = async () => press(/^Coming Up$/);
+const list = async () => { await wait(100); document.querySelector<HTMLElement>('[data-place="coming"]')?.click(); };
 
 export function reminderScenes(base: Scene['scenario']): Record<string, Scene> {
   const scene = (title: string, reminders: FakeReminders, after?: Scene['after'], empty?: boolean): Scene => ({

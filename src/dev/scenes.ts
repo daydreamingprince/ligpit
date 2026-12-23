@@ -5,6 +5,7 @@ import { formatMoney, formatNumber } from '../features/money/money';
 import { moneyDemo } from './moneyDemo';
 import { fake, many } from './papers';
 import { reminderScenes } from '../features/reminders/scenes';
+import { sampleCodes } from './fakeQr';
 import { longVersion, threeVersions } from './whatsNewSamples';
 
 const SHELVES: Scenario['shelves'] = [
@@ -46,7 +47,7 @@ const openWhatsNew = async () => {
 const news = (title: string, whatsNew?: Scene['whatsNew']): Scene => ({ title, scenario: desk('warranty'), after: openWhatsNew, whatsNew });
 
 // The Money page and the amount in the filing sentence.
-const openMoney = () => document.querySelector<HTMLButtonElement>('[data-money]')?.click();
+const openMoney = () => document.querySelector<HTMLButtonElement>('[data-place="money"]')?.click();
 const moneyPage = (title: string, money = moneyDemo(), after?: () => void): Scene => ({
   title,
   scenario: { ...desk('warranty'), money },
@@ -145,3 +146,8 @@ export const SCENES: Record<string, Scene> = {
   turned: { title: 'A page just turned', scenario: desk('warranty'), after: async (core) => (await import('../features/look/drawerScenes')).turned(core) },
   'reading-again': { title: 'Reading again', scenario: desk('warranty'), after: async (core) => (await import('../features/look/drawerScenes')).again(core) },
 };
+
+// QR codes (version 0.2).
+const openCodes = () => document.querySelector<HTMLButtonElement>('.codes-entry')?.click();
+SCENES.qr = { title: 'QR codes', scenario: { ...desk('warranty'), qr: sampleCodes() }, after: openCodes };
+SCENES['qr-empty'] = { title: 'QR codes, none yet', scenario: desk('warranty'), after: openCodes };
