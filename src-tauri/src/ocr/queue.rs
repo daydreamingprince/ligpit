@@ -208,6 +208,26 @@ fn saved_rotation(vault: &Path, sha256: &str) -> i32 {
         .unwrap_or(0)
 }
 
+fn existing_ocr_hashes(vault: &Path) -> HashSet<String> {
+    let mut hashes = HashSet::new();
+    let Ok(entries) = std::fs::read_dir(metadata::ocr_dir(vault)) else {
+        return hashes;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(stem) = name.strip_suffix(".txt") else {
+            continue;
+        };
+        if metadata::is_valid_sha256(stem) {
+            hashes.insert(stem.to_string());
+        }
+    }
+    hashes
+}
+
 /// A saved reading is only reused when it was made in the page's current
 /// direction.
 fn cached_reading_current(vault: &Path, sha256: &str) -> Option<Reading> {
@@ -1192,30 +1212,33 @@ impl OcrQueue {
             return Ok(0);
         };
         let rows = rows?;
+        let saved_ocr_hashes = existing_ocr_hashes(&self.inner.vault);
         let mut jobs = Vec::new();
         let mut resolved: Vec<(PathBuf, String, Reading)> = Vec::new();
         for row in rows {
             let path = self.inner.vault.join(&row.vault_rel_path);
-            if let Some(reading) = cached_reading_current(&self.inner.vault, &row.sha256) {
-                let search_text = if reading.state_name == "done" {
-                    reading.text.as_str()
-                } else {
-                    ""
-                };
-                let Some(updated) = self.inner.with_db(|db| {
-                    db.complete_ocr_hash(
-                        &row.sha256,
-                        reading.state_name,
-                        reading.engine.as_deref(),
-                        search_text,
-                    )
-                }) else {
-                    return Ok(0);
-                };
-                let updated = updated?;
-                if updated > 0 {
-                    resolved.push((path, row.vault_rel_path, reading));
-                    continue;
+            if saved_ocr_hashes.contains(&row.sha256) {
+                if let Some(reading) = cached_reading_current(&self.inner.vault, &row.sha256) {
+                    let search_text = if reading.state_name == "done" {
+                        reading.text.as_str()
+                    } else {
+                        ""
+                    };
+                    let Some(updated) = self.inner.with_db(|db| {
+                        db.complete_ocr_hash(
+                            &row.sha256,
+                            reading.state_name,
+                            reading.engine.as_deref(),
+                            search_text,
+                        )
+                    }) else {
+                        return Ok(0);
+                    };
+                    let updated = updated?;
+                    if updated > 0 {
+                        resolved.push((path, row.vault_rel_path, reading));
+                        continue;
+                    }
                 }
             }
             jobs.push(Job {

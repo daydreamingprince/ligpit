@@ -194,8 +194,8 @@ pub(crate) struct VaultSession {
 
 impl VaultSession {
     /// Stops the reading queue and progress thread without waiting for a long
-    /// reading to return. The index connection closes when this session drops.
-    pub(crate) fn close(&self) {
+    /// reading to return.
+    pub(crate) fn stop_reading(&self) {
         self.queue.close();
         let handle = self
             .progress_thread
@@ -205,6 +205,11 @@ impl VaultSession {
         if let Some(handle) = handle {
             let _ = handle.join();
         }
+    }
+
+    /// Stops background reading and closes the index connection.
+    pub(crate) fn close(&self) {
+        self.stop_reading();
         self.db.close();
     }
 }
@@ -252,6 +257,7 @@ pub(crate) struct FilingUndoRecord {
     pub(crate) sha256: String,
     pub(crate) previous_row: crate::db::FileRow,
     pub(crate) previous_metadata: Option<crate::metadata::Metadata>,
+    pub(crate) written_metadata: Option<crate::metadata::Metadata>,
     pub(crate) year_dir_rel: String,
     pub(crate) filing_completed: bool,
 }
@@ -491,6 +497,10 @@ impl AppState {
     ) -> Result<(VaultSession, VaultStatus), CommandError> {
         let layout: VaultLayout =
             vault_mod::create_vault(&root).map_err(|_| CommandError::vault_unavailable())?;
+        {
+            let _storage = self.lock_storage();
+            vault_mod::recover_move_journals(&layout.root);
+        }
         let db = Db::open_with_status(&self.app_data_dir)
             .map_err(|_| CommandError::new("indexFailed", "The index couldn't be opened."))?
             .0;
@@ -511,9 +521,6 @@ impl AppState {
             OcrQueue::with_engine(&root, Arc::clone(&db), Arc::clone(&self.engine))
                 .map_err(|_| CommandError::new("readingFailed", "Text reading couldn't start."))?,
         );
-        queue
-            .resume_queued()
-            .map_err(|_| CommandError::new("readingFailed", "Text reading couldn't start."))?;
         let waiting_details = Arc::new(Mutex::new(HashMap::new()));
         let progress_thread = spawn_progress_forwarder(
             queue.subscribe(),
@@ -550,6 +557,10 @@ impl AppState {
         match fsops::entry_kind_no_follow(&root) {
             Ok(Some(EntryKind::Dir)) => {}
             _ => return Err(CommandError::vault_missing()),
+        }
+        {
+            let _storage = self.lock_storage();
+            vault_mod::recover_move_journals(&root);
         }
         let db = Db::open_with_status(&self.app_data_dir)
             .map_err(|_| CommandError::new("indexFailed", "The index couldn't be opened."))?
@@ -635,11 +646,17 @@ impl AppState {
                     code: Some("vaultMissing".to_string()),
                     message: Some(VAULT_MISSING_MESSAGE.to_string()),
                 };
-                let mut inner = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                inner.status = missing.clone();
+                let session = {
+                    let mut inner = self
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    inner.status = missing.clone();
+                    inner.session.clone()
+                };
+                if let Some(session) = session {
+                    session.stop_reading();
+                }
                 missing
             }
             VaultState::Missing => {

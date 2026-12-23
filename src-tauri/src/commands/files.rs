@@ -8,7 +8,10 @@ use crate::intake::{self, ImportStatus, ImportedFile};
 use crate::metadata::{self, Metadata};
 use crate::paths::{self, ShelfKind};
 use crate::pdf::{self, PdfError, PdfOpen};
-use crate::rules::{self, ReminderKind, ReminderSource, SuggestInput, Suggestion};
+use crate::rules::{
+    self, DocKind, ReminderCandidate, ReminderKind, ReminderSource, SuggestInput, Suggestion,
+};
+use crate::vault;
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat};
@@ -411,7 +414,7 @@ fn modified_date_from_ms(mtime_ms: i64) -> Option<NaiveDate> {
         .map(|time| time.date_naive())
 }
 
-fn suggestion_for_row(session: &VaultSession, row: &FileRow) -> Suggestion {
+fn raw_suggestion_for_row(session: &VaultSession, row: &FileRow) -> Suggestion {
     let filename = basename(&row.vault_rel_path);
     let text = metadata::read_ocr_record(&session.root, &row.sha256)
         .ok()
@@ -438,6 +441,59 @@ fn suggestion_for_row(session: &VaultSession, row: &FileRow) -> Suggestion {
         exif_date,
         modified_date,
     })
+}
+
+fn suggestion_for_row(session: &VaultSession, row: &FileRow) -> Suggestion {
+    let mut suggestion = raw_suggestion_for_row(session, row);
+    let saved = metadata::read_metadata(&session.root, &row.sha256)
+        .ok()
+        .flatten();
+    let Some(saved) = saved.filter(Metadata::has_filed_details) else {
+        return suggestion;
+    };
+    let saved_date = saved
+        .date
+        .as_deref()
+        .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+        .is_some();
+    let details = resolve_filing_details(Some(&saved), &suggestion, &PreparedEdits::default());
+    let filename =
+        filename_for_details(&details, suggestion.doc_kind, basename(&row.vault_rel_path));
+    let today = Local::now().date_naive();
+    let reminder = match details.due_date.as_deref() {
+        Some(value) => NaiveDate::parse_from_str(value, "%Y-%m-%d")
+            .ok()
+            .map(|date| {
+                let (kind, source) = match &suggestion.reminder {
+                    Some(existing) => (existing.kind, existing.source),
+                    None => (
+                        reminder_kind_for_doc_kind(suggestion.doc_kind),
+                        ReminderSource::ExplicitDate,
+                    ),
+                };
+                ReminderCandidate {
+                    date,
+                    kind,
+                    source,
+                    is_past: date < today,
+                }
+            }),
+        None => None,
+    };
+    suggestion.date = details.date;
+    suggestion.store = details.store;
+    suggestion.item = details.item;
+    suggestion.filename = filename;
+    suggestion.reminder = reminder;
+    if saved_date {
+        suggestion.date_needs_check = false;
+        suggestion.alt_date = None;
+        suggestion.doubtful_fields.retain(|field| field != "date");
+    }
+    suggestion
+        .doubtful_fields
+        .retain(|field| field != "store" && field != "item");
+    suggestion
 }
 
 fn suggestion_view(suggestion: Suggestion) -> SuggestionView {
@@ -472,11 +528,177 @@ fn suggestion_view(suggestion: Suggestion) -> SuggestionView {
     }
 }
 
-fn edit_optional(edit: Option<&str>, fallback: Option<String>) -> Option<String> {
-    match edit {
-        Some(value) if value.trim().is_empty() => None,
-        Some(value) => Some(value.trim().to_string()),
-        None => fallback,
+#[derive(Default)]
+struct PreparedEdits {
+    date: Option<String>,
+    store: Option<Option<String>>,
+    item: Option<Option<String>>,
+    due_date: Option<Option<String>>,
+    reminder_note: Option<Option<String>>,
+}
+
+impl PreparedEdits {
+    fn has_any(&self) -> bool {
+        self.date.is_some()
+            || self.store.is_some()
+            || self.item.is_some()
+            || self.due_date.is_some()
+            || self.reminder_note.is_some()
+    }
+}
+
+fn prepare_edits(edits: &FileEdits) -> Result<PreparedEdits, CommandError> {
+    let date = match edits.date.as_deref().map(str::trim) {
+        Some(value) if !value.is_empty() => Some(format_date(parse_chosen_date(value)?)),
+        _ => None,
+    };
+    let due_date = match edits.due_date.as_deref() {
+        None => None,
+        Some(value) if value.trim().is_empty() => Some(None),
+        Some(value) => Some(Some(format_date(parse_chosen_date(value)?))),
+    };
+    let store = edits.store.as_deref().map(|value| {
+        if value.trim().is_empty() {
+            None
+        } else {
+            Some(value.trim().to_string())
+        }
+    });
+    let item = edits.item.as_deref().map(|value| {
+        if value.trim().is_empty() {
+            None
+        } else {
+            Some(value.trim().to_string())
+        }
+    });
+    let reminder_note = edits.reminder_note.as_deref().map(|value| {
+        if value.trim().is_empty() {
+            None
+        } else {
+            Some(value.trim().to_string())
+        }
+    });
+    Ok(PreparedEdits {
+        date,
+        store,
+        item,
+        due_date,
+        reminder_note,
+    })
+}
+
+struct FilingDetails {
+    date: NaiveDate,
+    store: Option<String>,
+    item: Option<String>,
+    due_date: Option<String>,
+    reminder_note: Option<String>,
+    state: String,
+}
+
+fn resolve_filing_details(
+    saved: Option<&Metadata>,
+    suggestion: &Suggestion,
+    prepared: &PreparedEdits,
+) -> FilingDetails {
+    let saved_details = saved.is_some_and(Metadata::has_filed_details);
+    let date = prepared
+        .date
+        .as_deref()
+        .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+        .or_else(|| {
+            saved
+                .and_then(|record| record.date.as_deref())
+                .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+        })
+        .unwrap_or(suggestion.date);
+    let store = match &prepared.store {
+        Some(value) => value.clone(),
+        None if saved_details => saved.and_then(|record| record.store.clone()),
+        None => suggestion.store.clone(),
+    };
+    let item = match &prepared.item {
+        Some(value) => value.clone(),
+        None if saved_details => saved.and_then(|record| record.item.clone()),
+        None => suggestion.item.clone(),
+    };
+    let due_date = match &prepared.due_date {
+        Some(value) => value.clone(),
+        None if saved_details => saved.and_then(|record| record.due_date.clone()),
+        None => suggestion
+            .reminder
+            .as_ref()
+            .filter(|reminder| !reminder.is_past)
+            .map(|reminder| format_date(reminder.date)),
+    };
+    let reminder_note = match &prepared.reminder_note {
+        Some(value) => value.clone(),
+        None if saved_details => saved.and_then(|record| record.reminder_note.clone()),
+        None => None,
+    };
+    let base_state = saved
+        .map(|record| record.state.clone())
+        .unwrap_or_else(|| "none".to_string());
+    let state = if due_date.is_some() && base_state == "none" {
+        "pending".to_string()
+    } else if due_date.is_none() && base_state == "pending" {
+        "none".to_string()
+    } else {
+        base_state
+    };
+    FilingDetails {
+        date,
+        store,
+        item,
+        due_date,
+        reminder_note,
+        state,
+    }
+}
+
+fn filename_for_details(
+    details: &FilingDetails,
+    doc_kind: DocKind,
+    original_filename: &str,
+) -> String {
+    rules::filename_for(
+        details.date,
+        details.store.as_deref(),
+        details.item.as_deref(),
+        doc_kind,
+        original_filename,
+    )
+}
+
+fn reminder_kind_for_doc_kind(doc_kind: DocKind) -> ReminderKind {
+    match doc_kind {
+        DocKind::Warranty => ReminderKind::Warranty,
+        DocKind::Bill => ReminderKind::Bill,
+        DocKind::Id => ReminderKind::Id,
+        _ => ReminderKind::Other,
+    }
+}
+
+fn apply_prepared_edits(record: &mut Metadata, prepared: &PreparedEdits) {
+    if let Some(date) = &prepared.date {
+        record.date = Some(date.clone());
+    }
+    if let Some(store) = &prepared.store {
+        record.store = store.clone();
+    }
+    if let Some(item) = &prepared.item {
+        record.item = item.clone();
+    }
+    if let Some(due_date) = &prepared.due_date {
+        record.due_date = due_date.clone();
+    }
+    if let Some(reminder_note) = &prepared.reminder_note {
+        record.reminder_note = reminder_note.clone();
+    }
+    if record.due_date.is_some() && record.state == "none" {
+        record.state = "pending".to_string();
+    } else if record.due_date.is_none() && record.state == "pending" {
+        record.state = "none".to_string();
     }
 }
 
@@ -920,17 +1142,10 @@ impl AppState {
         let session = self.session()?;
         let mut rows: Vec<FileRow> = session
             .db
-            .files()
+            .files_for_inbox()
             .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?
             .into_iter()
-            .filter(|row| {
-                metadata::is_valid_rel_path(&row.vault_rel_path)
-                    && row
-                        .vault_rel_path
-                        .split('/')
-                        .next()
-                        .is_some_and(|first| first.eq_ignore_ascii_case("Inbox"))
-            })
+            .filter(|row| metadata::is_valid_rel_path(&row.vault_rel_path))
             .collect();
         rows.sort_by_key(|row| row.id);
         Ok(file_views(&session, &rows))
@@ -948,6 +1163,122 @@ impl AppState {
         let row = resolve_row(&session, id)?;
         ensure_row_path_inside_vault(&session, &row)?;
         Ok(suggestion_view(suggestion_for_row(&session, &row)))
+    }
+
+    fn ingest_changed_inbox_file(
+        &self,
+        session: &VaultSession,
+        row: &FileRow,
+        source_path: &Path,
+        actual_sha: &str,
+        edits: &FileEdits,
+    ) -> Result<(bool, bool), CommandError> {
+        let prepared = prepare_edits(edits)?;
+        let _content_gate = self.acquire_content_gate(actual_sha);
+        let meta = fs::symlink_metadata(source_path).map_err(|_| {
+            CommandError::new(
+                "fileChanged",
+                "This file changed again while it was being taken in.",
+            )
+        })?;
+        if !meta.is_file() {
+            return Err(CommandError::new(
+                "fileChanged",
+                "This file changed again while it was being taken in.",
+            ));
+        }
+        let bytes = meta.len() as i64;
+        let mtime_ms = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or(0);
+        let ext = Path::new(&row.vault_rel_path)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let old_holder = session
+            .db
+            .has_other_row_with_sha(&row.sha256, row.id)
+            .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?
+            || vault::another_file_has_hash(
+                &session.root,
+                &row.vault_rel_path,
+                row.bytes.max(0) as u64,
+                &row.sha256,
+            );
+        let old_metadata = metadata::read_metadata(&session.root, &row.sha256).map_err(|_| {
+            CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+        })?;
+        let existing_new = metadata::read_metadata(&session.root, actual_sha).map_err(|_| {
+            CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+        })?;
+        let shared_existing = existing_new
+            .as_ref()
+            .is_some_and(Metadata::has_filed_details);
+        let (record, write_metadata) =
+            if let Some(mut existing) = existing_new.clone().filter(Metadata::has_filed_details) {
+                apply_prepared_edits(&mut existing, &prepared);
+                let changed = prepared.has_any();
+                (existing, changed)
+            } else {
+                let mut record = old_metadata
+                    .clone()
+                    .unwrap_or_else(|| Metadata::new(actual_sha, row.vault_rel_path.clone()));
+                record.sha256 = actual_sha.to_string();
+                record.last_known_rel_path = row.vault_rel_path.clone();
+                if let Some(rotation) = existing_new
+                    .as_ref()
+                    .and_then(|existing| existing.rotated_deg)
+                {
+                    record.rotated_deg = Some(rotation);
+                }
+                apply_prepared_edits(&mut record, &prepared);
+                let write =
+                    old_metadata.is_some() || record.has_user_values() || existing_new.is_some();
+                (record, write)
+            };
+        {
+            let _rotation = metadata::lock_rotation_gate();
+            if write_metadata {
+                metadata::write_metadata(&session.root, &record).map_err(|_| {
+                    CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+                })?;
+            }
+            if old_metadata.is_some() && !old_holder {
+                metadata::remove_metadata(&session.root, &row.sha256).map_err(|_| {
+                    CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+                })?;
+            }
+        }
+        let changed = session
+            .db
+            .replace_inbox_content(
+                row.id,
+                &row.sha256,
+                actual_sha,
+                bytes,
+                mtime_ms,
+                &ext,
+                &row.vault_rel_path,
+                &record,
+            )
+            .map_err(|error| {
+                CommandError::from_db(error, "This file's index entry couldn't be updated.")
+            })?;
+        if !changed {
+            return Err(CommandError::not_found());
+        }
+        session
+            .db
+            .update_shared_metadata_fields(actual_sha, row.id, &record)
+            .map_err(|error| {
+                CommandError::from_db(error, "This file's index entry couldn't be updated.")
+            })?;
+        session.queue.reread_path(source_path);
+        Ok((shared_existing, shared_existing && prepared.has_any()))
     }
 
     pub fn file_file(&self, id: i64, edits: FileEdits) -> Result<FileResult, CommandError> {
@@ -981,14 +1312,33 @@ impl AppState {
 
         let previous_row = row.clone();
         let source_path = existing_vault_file(&session, &row.vault_rel_path)?;
-        let suggestion = suggestion_for_row(&session, &row);
-
-        let chosen_date = match edits.date.as_deref().map(str::trim) {
-            None | Some("") => suggestion.date,
-            Some(value) => parse_chosen_date(value)?,
-        };
-        let store = edit_optional(edits.store.as_deref(), suggestion.store.clone());
-        let item = edit_optional(edits.item.as_deref(), suggestion.item.clone());
+        if fsops::is_cloud_placeholder(&source_path).unwrap_or(false) {
+            return Err(CommandError::new(
+                "notDownloaded",
+                "This file isn't downloaded yet. Download it and try again.",
+            ));
+        }
+        let actual_sha =
+            fsops::sha256_file(&source_path).map_err(|error| map_move_error(&error))?;
+        if actual_sha != row.sha256 {
+            let (shared_existing, changed_shared) =
+                self.ingest_changed_inbox_file(&session, &row, &source_path, &actual_sha, &edits)?;
+            let message = if changed_shared {
+                "This file changed and matches another paper. The details you changed are saved for both papers. Press File again to file it."
+            } else if shared_existing {
+                "This file changed and matches another paper that already has saved details. Press File again to file it."
+            } else {
+                "This file changed, so it was read again. Press File again."
+            };
+            return Err(CommandError::new("fileChanged", message));
+        }
+        let prepared = prepare_edits(&edits)?;
+        let previous_metadata =
+            metadata::read_metadata(&session.root, &row.sha256).map_err(|_| {
+                CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+            })?;
+        let suggestion = raw_suggestion_for_row(&session, &row);
+        let details = resolve_filing_details(previous_metadata.as_ref(), &suggestion, &prepared);
         let original_filename = basename(&row.vault_rel_path).to_string();
         let original_ext = Path::new(&original_filename)
             .extension()
@@ -997,86 +1347,79 @@ impl AppState {
             .to_ascii_lowercase();
         let preferred_name = match edits.filename.as_deref().map(str::trim) {
             Some(value) if !value.is_empty() => normalize_requested_filename(value, &original_ext),
-            _ => rules::filename_for(
-                chosen_date,
-                store.as_deref(),
-                item.as_deref(),
-                suggestion.doc_kind,
-                &original_filename,
-            ),
+            _ => filename_for_details(&details, suggestion.doc_kind, &original_filename),
         };
 
-        let previous_metadata =
-            metadata::read_metadata(&session.root, &row.sha256).map_err(|_| {
-                CommandError::new("metadataFailed", "This file's details couldn't be saved.")
-            })?;
         let mut metadata_record = previous_metadata
             .clone()
             .unwrap_or_else(|| Metadata::new(row.sha256.clone(), row.vault_rel_path.clone()));
 
-        let due_date = match edits.due_date.as_deref().map(str::trim) {
-            Some("") => None,
-            Some(value) => Some(format_date(parse_chosen_date(value)?)),
-            None => metadata_record.due_date.clone().or_else(|| {
-                suggestion
-                    .reminder
-                    .map(|reminder| format_date(reminder.date))
-            }),
-        };
-        let reminder_note = match edits.reminder_note.as_deref() {
-            Some(value) if value.trim().is_empty() => None,
-            Some(value) => Some(value.trim().to_string()),
-            None => metadata_record.reminder_note.clone(),
-        };
-
-        let state = if due_date.is_some() && metadata_record.state == "none" {
-            "pending".to_string()
-        } else if due_date.is_none() && metadata_record.state == "pending" {
-            "none".to_string()
-        } else {
-            metadata_record.state.clone()
-        };
-        let date_text = format_date(chosen_date);
-
         metadata_record.last_known_rel_path = row.vault_rel_path.clone();
-        metadata_record.store = store.clone();
-        metadata_record.item = item.clone();
-        metadata_record.date = Some(date_text.clone());
-        metadata_record.due_date = due_date.clone();
-        metadata_record.reminder_note = reminder_note.clone();
-        metadata_record.state = state.clone();
+        metadata_record.store = details.store.clone();
+        metadata_record.item = details.item.clone();
+        metadata_record.date = Some(format_date(details.date));
+        metadata_record.due_date = details.due_date.clone();
+        metadata_record.reminder_note = details.reminder_note.clone();
+        metadata_record.state = details.state.clone();
         metadata::write_metadata(&session.root, &metadata_record).map_err(|_| {
             CommandError::new("metadataFailed", "This file's details couldn't be saved.")
         })?;
 
-        let year = chosen_date.year();
+        let year = details.date.year();
         let year_dir_rel = format!("{}/{}", shelf.folder_name(), year);
-        let (published, filed_at_us) = {
+        let move_result = (|| -> Result<fsops::PublishedFile, CommandError> {
             let _storage = self.lock_storage();
             let year_path = paths::filing_dir(&session.root, shelf, year);
             let year_existed = matches!(
                 fsops::entry_kind_no_follow(&year_path),
                 Ok(Some(EntryKind::Dir))
             );
-            let filing_dir =
-                fsops::ensure_filing_dir(&session.root, shelf, year).map_err(|_| {
-                    CommandError::new(
+            let filing_dir = match fsops::ensure_filing_dir(&session.root, shelf, year) {
+                Ok(dir) => dir,
+                Err(_) => {
+                    let _ = restore_previous_metadata(
+                        &session,
+                        &row.sha256,
+                        previous_metadata.as_ref(),
+                    );
+                    return Err(CommandError::new(
                         "moveFailed",
                         "This file couldn't be moved and is still in Inbox.",
-                    )
-                })?;
-            let published = fsops::move_into_dir(&source_path, &filing_dir, &preferred_name)
-                .map_err(|_| {
-                    CommandError::new(
-                        "moveFailed",
-                        "This file couldn't be moved and is still in Inbox.",
-                    )
-                })?;
+                    ));
+                }
+            };
             if !year_existed {
                 self.mark_session_created_year_dir(&year_dir_rel);
             }
-            (published, self.next_filed_at_us())
-        };
+            match fsops::move_into_dir(&source_path, &filing_dir, &preferred_name) {
+                Ok(published) => Ok(published),
+                Err(error) => {
+                    let source_still_there = matches!(
+                        fsops::entry_kind_no_follow(&source_path),
+                        Ok(Some(EntryKind::File))
+                    );
+                    if let Some(published_path) = error.published_path() {
+                        if source_still_there
+                            && !matches!(error, fsops::FsError::PublishedChanged { .. })
+                        {
+                            let _ = fsops::discard_published_file(published_path, &row.sha256);
+                        }
+                    }
+                    remove_empty_created_year_dir(&session, self, &year_dir_rel);
+                    let _ = restore_previous_metadata(
+                        &session,
+                        &row.sha256,
+                        previous_metadata.as_ref(),
+                    );
+                    Err(CommandError::new(
+                        "moveFailed",
+                        "This file couldn't be moved and is still in Inbox.",
+                    ))
+                }
+            }
+        })();
+        let published = move_result?;
+        let filed_at_us = self.next_filed_at_us();
         let new_rel_path = published
             .path
             .strip_prefix(&session.root)
@@ -1094,6 +1437,19 @@ impl AppState {
                 )
             });
         let filed_filename = basename(&new_rel_path).to_string();
+        if published.sha256 != row.sha256 {
+            if let Some(parent) = source_path.parent() {
+                let _ = fsops::move_into_dir(&published.path, parent, &original_filename);
+            }
+            remove_empty_created_year_dir(&session, self, &year_dir_rel);
+            let _ = restore_previous_metadata(&session, &row.sha256, previous_metadata.as_ref());
+            return Err(CommandError::new(
+                "fileChanged",
+                "This file changed while it was being filed. Nothing was filed.",
+            ));
+        }
+        metadata_record.last_known_rel_path = new_rel_path.clone();
+        metadata_record.filed_at_us = Some(filed_at_us);
         self.record_filing(super::FilingUndoRecord {
             id,
             sequence: 0,
@@ -1105,6 +1461,7 @@ impl AppState {
             sha256: row.sha256.clone(),
             previous_row,
             previous_metadata,
+            written_metadata: Some(metadata_record.clone()),
             year_dir_rel,
             filing_completed: false,
         });
@@ -1115,8 +1472,6 @@ impl AppState {
                 "This file's details couldn't be saved.",
             ));
         }
-        metadata_record.last_known_rel_path = new_rel_path.clone();
-        metadata_record.filed_at_us = Some(filed_at_us);
         metadata::write_metadata(&session.root, &metadata_record).map_err(|_| {
             CommandError::new("metadataFailed", "This file's details couldn't be saved.")
         })?;
@@ -1125,12 +1480,12 @@ impl AppState {
         updated.vault_rel_path = new_rel_path.clone();
         updated.shelf = Some(shelf.folder_name().to_string());
         updated.year = Some(year);
-        updated.date_text = Some(date_text);
-        updated.store_text = store;
-        updated.item_text = item;
-        updated.due_date = due_date;
-        updated.reminder_note = reminder_note;
-        updated.state = Some(state);
+        updated.date_text = metadata_record.date.clone();
+        updated.store_text = metadata_record.store.clone();
+        updated.item_text = metadata_record.item.clone();
+        updated.due_date = metadata_record.due_date.clone();
+        updated.reminder_note = metadata_record.reminder_note.clone();
+        updated.state = Some(metadata_record.state.clone());
         updated.snoozed_until = metadata_record.snoozed_until.clone();
         updated.filed_at_us = Some(filed_at_us);
 
@@ -1149,6 +1504,12 @@ impl AppState {
                 "This file's index entry couldn't be updated.",
             ));
         }
+        session
+            .db
+            .update_shared_metadata_fields(&row.sha256, id, &metadata_record)
+            .map_err(|error| {
+                CommandError::from_db(error, "This file's index entry couldn't be updated.")
+            })?;
         let fresh = session.db.file_by_id(id).ok().flatten().unwrap_or(updated);
         let view = file_view(&session, &fresh);
         self.mark_filing_completed(id, shelf.folder_name(), &view.filename);
@@ -1332,18 +1693,20 @@ impl AppState {
                         Ok(Some(EntryKind::File))
                     );
                     if let Some(published_path) = error.published_path() {
-                        if source_still_there {
-                            let _ = fsops::discard_published_file(published_path, &row.sha256);
-                        } else if matches!(
-                            fsops::entry_kind_no_follow(published_path),
-                            Ok(Some(EntryKind::File))
-                        ) {
-                            if let Some(parent) = source_path.parent() {
-                                let _ = fsops::move_into_dir(
-                                    published_path,
-                                    parent,
-                                    &original_filename,
-                                );
+                        if !matches!(error, fsops::FsError::PublishedChanged { .. }) {
+                            if source_still_there {
+                                let _ = fsops::discard_published_file(published_path, &row.sha256);
+                            } else if matches!(
+                                fsops::entry_kind_no_follow(published_path),
+                                Ok(Some(EntryKind::File))
+                            ) {
+                                if let Some(parent) = source_path.parent() {
+                                    let _ = fsops::move_into_dir(
+                                        published_path,
+                                        parent,
+                                        &original_filename,
+                                    );
+                                }
                             }
                         }
                     }
@@ -1388,6 +1751,7 @@ impl AppState {
             ));
         }
 
+        metadata_record.last_known_rel_path = new_rel_path.clone();
         self.record_filing(super::FilingUndoRecord {
             id,
             sequence: 0,
@@ -1399,6 +1763,7 @@ impl AppState {
             sha256: row.sha256.clone(),
             previous_row: row.clone(),
             previous_metadata: previous_metadata.clone(),
+            written_metadata: Some(metadata_record.clone()),
             year_dir_rel: target_dir_rel.clone(),
             filing_completed: false,
         });
@@ -1409,7 +1774,6 @@ impl AppState {
                 "This file's details couldn't be saved.",
             ));
         }
-        metadata_record.last_known_rel_path = new_rel_path.clone();
         metadata::write_metadata(&session.root, &metadata_record).map_err(|_| {
             CommandError::new("metadataFailed", "This file's details couldn't be saved.")
         })?;
@@ -1666,40 +2030,107 @@ impl AppState {
         .to_string();
         self.finish_undo_record(id, &record.shelf, &record.filed_filename);
 
-        match &record.previous_metadata {
-            Some(previous) => {
-                let mut restored_metadata = previous.clone();
-                restored_metadata.last_known_rel_path = restored_rel_path.clone();
-                let current_rotation = metadata::read_metadata(&session.root, &record.sha256)
-                    .ok()
-                    .flatten()
-                    .and_then(|current| current.rotated_deg);
-                if current_rotation.is_some() {
-                    restored_metadata.rotated_deg = current_rotation;
+        let other_holder = session
+            .db
+            .has_other_row_with_sha(&record.sha256, id)
+            .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
+        let shared_restore = if other_holder {
+            let current = metadata::read_metadata(&session.root, &record.sha256).map_err(|_| {
+                CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+            })?;
+            let unchanged = record
+                .written_metadata
+                .as_ref()
+                .is_some_and(|written| current.as_ref() == Some(written));
+            if unchanged {
+                let restored = match &record.previous_metadata {
+                    Some(previous) => {
+                        metadata::write_metadata(&session.root, previous).map_err(|_| {
+                            CommandError::new(
+                                "metadataFailed",
+                                "This file's details couldn't be saved.",
+                            )
+                        })?;
+                        previous.clone()
+                    }
+                    None => {
+                        metadata::remove_metadata(&session.root, &record.sha256).map_err(|_| {
+                            CommandError::new(
+                                "metadataFailed",
+                                "This file's details couldn't be saved.",
+                            )
+                        })?;
+                        Metadata::new(&record.sha256, &restored_rel_path)
+                    }
+                };
+                session
+                    .db
+                    .update_shared_metadata_fields(&record.sha256, id, &restored)
+                    .map_err(|error| {
+                        CommandError::from_db(error, "This file's index entry couldn't be updated.")
+                    })?;
+                Some(restored)
+            } else {
+                Some(current.unwrap_or_else(|| Metadata::new(&record.sha256, &restored_rel_path)))
+            }
+        } else {
+            match &record.previous_metadata {
+                Some(previous) => {
+                    let mut restored_metadata = previous.clone();
+                    restored_metadata.last_known_rel_path = restored_rel_path.clone();
+                    let current_rotation = metadata::read_metadata(&session.root, &record.sha256)
+                        .ok()
+                        .flatten()
+                        .and_then(|current| current.rotated_deg);
+                    if current_rotation.is_some() {
+                        restored_metadata.rotated_deg = current_rotation;
+                    }
+                    metadata::write_metadata(&session.root, &restored_metadata).map_err(|_| {
+                        CommandError::new(
+                            "metadataFailed",
+                            "This file's details couldn't be saved.",
+                        )
+                    })?;
                 }
-                metadata::write_metadata(&session.root, &restored_metadata).map_err(|_| {
-                    CommandError::new("metadataFailed", "This file's details couldn't be saved.")
-                })?;
+                None => {
+                    metadata::remove_metadata(&session.root, &record.sha256).map_err(|_| {
+                        CommandError::new(
+                            "metadataFailed",
+                            "This file's details couldn't be saved.",
+                        )
+                    })?;
+                }
             }
-            None => {
-                metadata::remove_metadata(&session.root, &record.sha256).map_err(|_| {
-                    CommandError::new("metadataFailed", "This file's details couldn't be saved.")
-                })?;
-            }
-        }
+            None
+        };
 
         let mut restored_row = row.clone();
         restored_row.vault_rel_path = restored_rel_path;
         restored_row.shelf = record.previous_row.shelf.clone();
         restored_row.year = record.previous_row.year;
-        restored_row.date_text = record.previous_row.date_text.clone();
-        restored_row.store_text = record.previous_row.store_text.clone();
-        restored_row.item_text = record.previous_row.item_text.clone();
-        restored_row.due_date = record.previous_row.due_date.clone();
-        restored_row.reminder_note = record.previous_row.reminder_note.clone();
-        restored_row.state = record.previous_row.state.clone();
-        restored_row.snoozed_until = record.previous_row.snoozed_until.clone();
-        restored_row.filed_at_us = record.previous_row.filed_at_us;
+        if let Some(restored) = &shared_restore {
+            restored_row.date_text = restored.date.clone();
+            restored_row.store_text = restored.store.clone();
+            restored_row.item_text = restored.item.clone();
+            restored_row.due_date = restored.due_date.clone();
+            restored_row.reminder_note = restored.reminder_note.clone();
+            restored_row.state = Some(restored.state.clone());
+            restored_row.snoozed_until = restored.snoozed_until.clone();
+            restored_row.filed_at_us = if record.previous_row.shelf.is_some() {
+                restored.filed_at_us
+            } else {
+                None
+            };
+        } else {
+            restored_row.date_text = record.previous_row.date_text.clone();
+            restored_row.store_text = record.previous_row.store_text.clone();
+            restored_row.item_text = record.previous_row.item_text.clone();
+            restored_row.due_date = record.previous_row.due_date.clone();
+            restored_row.reminder_note = record.previous_row.reminder_note.clone();
+            restored_row.state = record.previous_row.state.clone();
+            restored_row.snoozed_until = record.previous_row.snoozed_until.clone();
+            restored_row.filed_at_us = record.previous_row.filed_at_us;
+        }
 
         if super::take_fail_next_index_update() {
             return Err(CommandError::new(
@@ -1920,16 +2351,18 @@ impl AppState {
                 .filter(|row| row.shelf.as_deref() == Some(name.as_str()))
                 .collect();
             shelf_rows.sort_by(|left, right| {
-                (
-                    right.year.unwrap_or(0),
-                    right.date_text.clone().unwrap_or_default(),
-                    right.vault_rel_path.clone(),
-                )
-                    .cmp(&(
-                        left.year.unwrap_or(0),
-                        left.date_text.clone().unwrap_or_default(),
-                        left.vault_rel_path.clone(),
-                    ))
+                right
+                    .year
+                    .unwrap_or(0)
+                    .cmp(&left.year.unwrap_or(0))
+                    .then_with(|| {
+                        right
+                            .date_text
+                            .as_deref()
+                            .unwrap_or("")
+                            .cmp(left.date_text.as_deref().unwrap_or(""))
+                    })
+                    .then_with(|| right.vault_rel_path.cmp(&left.vault_rel_path))
             });
             let last_filed_title = last_filed
                 .get(&name)
@@ -1998,30 +2431,24 @@ impl AppState {
         let name = chosen.folder_name();
         let mut rows: Vec<FileRow> = session
             .db
-            .files()
+            .files_for_shelf(name)
             .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?
             .into_iter()
-            .filter(|row| {
-                metadata::is_valid_rel_path(&row.vault_rel_path)
-                    && (row.shelf.as_deref() == Some(name)
-                        || row
-                            .vault_rel_path
-                            .split('/')
-                            .next()
-                            .is_some_and(|first| first.eq_ignore_ascii_case(name)))
-            })
+            .filter(|row| metadata::is_valid_rel_path(&row.vault_rel_path))
             .collect();
         rows.sort_by(|left, right| {
-            (
-                right.year.unwrap_or(0),
-                right.date_text.clone().unwrap_or_default(),
-                left.vault_rel_path.clone(),
-            )
-                .cmp(&(
-                    left.year.unwrap_or(0),
-                    left.date_text.clone().unwrap_or_default(),
-                    right.vault_rel_path.clone(),
-                ))
+            right
+                .year
+                .unwrap_or(0)
+                .cmp(&left.year.unwrap_or(0))
+                .then_with(|| {
+                    right
+                        .date_text
+                        .as_deref()
+                        .unwrap_or("")
+                        .cmp(left.date_text.as_deref().unwrap_or(""))
+                })
+                .then_with(|| left.vault_rel_path.cmp(&right.vault_rel_path))
         });
         Ok(file_views(&session, &rows))
     }

@@ -131,6 +131,11 @@ impl Metadata {
 
     /// Whether this record holds anything the person entered or changed.
     pub fn has_user_values(&self) -> bool {
+        self.has_filed_details() || self.rotated_deg.is_some()
+    }
+
+    /// Whether this record holds details saved by filing, not just a turn.
+    pub fn has_filed_details(&self) -> bool {
         self.store.is_some()
             || self.item.is_some()
             || self.date.is_some()
@@ -138,7 +143,7 @@ impl Metadata {
             || self.reminder_note.is_some()
             || self.snoozed_until.is_some()
             || self.state != "none"
-            || self.rotated_deg.is_some()
+            || self.filed_at_us.is_some()
     }
 }
 
@@ -538,12 +543,14 @@ fn replace_file(temp: &Path, dest: &Path) -> io::Result<()> {
         extern "system" {
             fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
         }
-        let from: Vec<u16> = temp
+        let from = fsops::windows_extended_path(temp);
+        let to = fsops::windows_extended_path(dest);
+        let from: Vec<u16> = from
             .as_os_str()
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
-        let to: Vec<u16> = dest
+        let to: Vec<u16> = to
             .as_os_str()
             .encode_wide()
             .chain(std::iter::once(0))
@@ -750,16 +757,18 @@ pub fn migrate_metadata(
         write_metadata(vault, &updated)?;
         return Ok(updated);
     }
-    if let Some(existing) = read_metadata(vault, new_sha256)? {
-        if existing.has_user_values() {
-            return Err(MetadataError::AlreadyExists {
-                path: metadata_path(vault, new_sha256),
-            });
-        }
+    let existing = read_metadata(vault, new_sha256)?;
+    if existing.as_ref().is_some_and(Metadata::has_filed_details) {
+        return Err(MetadataError::AlreadyExists {
+            path: metadata_path(vault, new_sha256),
+        });
     }
     let mut migrated = old;
     migrated.sha256 = new_sha256.to_string();
     migrated.last_known_rel_path = new_rel_path.to_string();
+    if let Some(rotation) = existing.and_then(|record| record.rotated_deg) {
+        migrated.rotated_deg = Some(rotation);
+    }
     write_metadata(vault, &migrated)?;
     match fs::remove_file(&old_path) {
         Ok(()) => {}
@@ -954,29 +963,37 @@ pub fn read_ocr_record_with_rotation(
             engine = validate_engine(Some(value))?;
             rest = after;
             saw_header = true;
-            if let Some((line2, after2)) = split_header_line(rest) {
-                if let Some(value) = line2.strip_prefix("state:") {
-                    let trimmed = value.trim();
-                    if !OCR_STATES.contains(&trimmed) {
-                        return Err(MetadataError::InvalidState {
-                            state: trimmed.to_string(),
+            let Some((line2, after2)) = split_header_line(rest) else {
+                return Err(MetadataError::InvalidField {
+                    field: "state",
+                    reason: "header is missing a state line".to_string(),
+                });
+            };
+            let Some(value) = line2.strip_prefix("state:") else {
+                return Err(MetadataError::InvalidField {
+                    field: "state",
+                    reason: "header is missing a state line".to_string(),
+                });
+            };
+            let trimmed = value.trim();
+            if !OCR_STATES.contains(&trimmed) {
+                return Err(MetadataError::InvalidState {
+                    state: trimmed.to_string(),
+                });
+            }
+            state = Some(trimmed.to_string());
+            rest = after2;
+            if let Some((line3, after3)) = split_header_line(rest) {
+                if let Some(value) = line3.strip_prefix("rotation:") {
+                    let parsed = value.trim().parse::<i32>().ok();
+                    if !matches!(parsed, Some(0 | 90 | 180 | 270)) {
+                        return Err(MetadataError::InvalidField {
+                            field: "rotation",
+                            reason: "expected 0, 90, 180 or 270".to_string(),
                         });
                     }
-                    state = Some(trimmed.to_string());
-                    rest = after2;
-                    if let Some((line3, after3)) = split_header_line(rest) {
-                        if let Some(value) = line3.strip_prefix("rotation:") {
-                            let parsed = value.trim().parse::<i32>().ok();
-                            if !matches!(parsed, Some(0 | 90 | 180 | 270)) {
-                                return Err(MetadataError::InvalidField {
-                                    field: "rotation",
-                                    reason: "expected 0, 90, 180 or 270".to_string(),
-                                });
-                            }
-                            rotation = parsed;
-                            rest = after3;
-                        }
-                    }
+                    rotation = parsed;
+                    rest = after3;
                 }
             }
         }
@@ -1005,4 +1022,22 @@ pub fn read_ocr_record_with_rotation(
 
 pub fn read_ocr_text(vault: &Path, sha256: &str) -> Result<Option<String>, MetadataError> {
     Ok(read_ocr_record(vault, sha256)?.map(|record| record.text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temporary_sibling_names_fit_one_component() {
+        let long = Path::new("Vault/.ligpit/metadata").join(format!("{}.json", "a".repeat(251)));
+        for _ in 0..32 {
+            let temp = temp_sibling(&long);
+            assert_eq!(temp.parent(), long.parent());
+            let name = temp.file_name().expect("temporary name").to_string_lossy();
+            assert!(name.len() <= 255);
+            assert!(name.encode_utf16().count() <= 255);
+            assert!(name.starts_with(".ligpit-tmp-"));
+        }
+    }
 }

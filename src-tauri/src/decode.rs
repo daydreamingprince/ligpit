@@ -536,7 +536,8 @@ fn decode_heic(bytes: &[u8]) -> Result<DynamicImage, DecodeError> {
         }
         validate_dimensions(width as u64, height as u64)?;
         let orientation = property_i64(&properties, unsafe { kCGImagePropertyOrientation })
-            .map(|value| value.clamp(1, 8) as u8);
+            .filter(|value| (1..=8).contains(value))
+            .map(|value| value as u8);
 
         let raw_longest = width.max(height) as u64;
         let cg_image = if raw_longest > u64::from(MAX_DECODE_LONG_EDGE_PX) {

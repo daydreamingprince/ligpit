@@ -24,6 +24,9 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - A locked PDF, a damaged file, a page with no words or a file type Ligpit can't read is marked on the paper itself, with a next step.
 - Drop a file you already have, and Ligpit tells you where it is and can show it.
 - Papers that need a look have a tab in the waiting pile and in See all.
+- If a paper is changed outside Ligpit while it waits, Ligpit reads it again and you can file it straight away.
+- Two copies of the same receipt share the details you typed, and the second one shows them before you file it.
+- If the computer stops in the middle of filing, your paper is still there when you open Ligpit again.
 - When Ligpit isn't sure about a date or a word, it marks it so you can check. If you type a date it can't read, it waits for you to fix it before filing.
 
 **Finding**

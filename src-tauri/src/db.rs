@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS files (
@@ -37,7 +37,80 @@ CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
   file_id UNINDEXED, name, ocr_text,
   tokenize = 'unicode61 remove_diacritics 2'
 );
+CREATE TABLE IF NOT EXISTS record_stamps (
+  sha256 TEXT PRIMARY KEY,
+  metadata_mtime_ns INTEGER, metadata_size INTEGER, metadata_valid INTEGER NOT NULL DEFAULT 1,
+  metadata_rel_path TEXT, metadata_has_rotation INTEGER NOT NULL DEFAULT 0,
+  ocr_mtime_ns INTEGER, ocr_size INTEGER, ocr_valid INTEGER NOT NULL DEFAULT 1
+);
 "#;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecordStamp {
+    pub sha256: String,
+    pub metadata_mtime_ns: Option<i64>,
+    pub metadata_size: Option<i64>,
+    pub metadata_valid: bool,
+    pub metadata_rel_path: Option<String>,
+    pub metadata_has_rotation: bool,
+    pub ocr_mtime_ns: Option<i64>,
+    pub ocr_size: Option<i64>,
+    pub ocr_valid: bool,
+}
+
+impl RecordStamp {
+    pub(crate) fn empty(sha256: &str) -> Self {
+        Self {
+            sha256: sha256.to_string(),
+            metadata_mtime_ns: None,
+            metadata_size: None,
+            metadata_valid: true,
+            metadata_rel_path: None,
+            metadata_has_rotation: false,
+            ocr_mtime_ns: None,
+            ocr_size: None,
+            ocr_valid: true,
+        }
+    }
+}
+
+pub(crate) fn write_record_stamps(
+    conn: &Connection,
+    stamps: &[RecordStamp],
+) -> Result<(), rusqlite::Error> {
+    if stamps.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO record_stamps (
+            sha256, metadata_mtime_ns, metadata_size, metadata_valid,
+            metadata_rel_path, metadata_has_rotation, ocr_mtime_ns, ocr_size, ocr_valid
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(sha256) DO UPDATE SET
+            metadata_mtime_ns = excluded.metadata_mtime_ns,
+            metadata_size = excluded.metadata_size,
+            metadata_valid = excluded.metadata_valid,
+            metadata_rel_path = excluded.metadata_rel_path,
+            metadata_has_rotation = excluded.metadata_has_rotation,
+            ocr_mtime_ns = excluded.ocr_mtime_ns,
+            ocr_size = excluded.ocr_size,
+            ocr_valid = excluded.ocr_valid",
+    )?;
+    for stamp in stamps {
+        stmt.execute(params![
+            stamp.sha256,
+            stamp.metadata_mtime_ns,
+            stamp.metadata_size,
+            i64::from(stamp.metadata_valid),
+            stamp.metadata_rel_path,
+            i64::from(stamp.metadata_has_rotation),
+            stamp.ocr_mtime_ns,
+            stamp.ocr_size,
+            i64::from(stamp.ocr_valid),
+        ])?;
+    }
+    Ok(())
+}
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -193,6 +266,23 @@ fn migrate(conn: &mut Connection) -> Result<(), DbError> {
                 return Err(DbError::Sqlite(error));
             }
         }
+        if version < 3 {
+            if let Err(error) = tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS record_stamps (
+                  sha256 TEXT PRIMARY KEY,
+                  metadata_mtime_ns INTEGER, metadata_size INTEGER, metadata_valid INTEGER NOT NULL DEFAULT 1,
+                  metadata_rel_path TEXT, metadata_has_rotation INTEGER NOT NULL DEFAULT 0,
+                  ocr_mtime_ns INTEGER, ocr_size INTEGER, ocr_valid INTEGER NOT NULL DEFAULT 1
+                );",
+            ) {
+                if looks_like_wrong_schema(&error) {
+                    return Err(DbError::WrongSchema {
+                        detail: error.to_string(),
+                    });
+                }
+                return Err(DbError::Sqlite(error));
+            }
+        }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
     }
@@ -265,12 +355,30 @@ fn should_set_aside(error: &DbError) -> bool {
     }
 }
 
+fn verify_fts_integrity(conn: &Connection) -> Result<(), DbError> {
+    match conn.execute(
+        "INSERT INTO files_fts(files_fts) VALUES('integrity-check')",
+        [],
+    ) {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            if looks_like_wrong_schema(&error) {
+                return Err(DbError::WrongSchema {
+                    detail: error.to_string(),
+                });
+            }
+            Err(DbError::Sqlite(error))
+        }
+    }
+}
+
 fn open_connection(path: &Path) -> Result<Connection, DbError> {
     let mut conn = Connection::open(path)?;
     let _ = fsops::set_private_file_permissions(path);
     configure(&conn)?;
     migrate(&mut conn)?;
     verify_schema(&conn)?;
+    verify_fts_integrity(&conn)?;
     Ok(conn)
 }
 
@@ -566,6 +674,81 @@ impl Db {
         Ok(true)
     }
 
+    /// Stores new content for an Inbox row after the file changed outside
+    /// Ligpit, keeping the saved fields and clearing the old search text.
+    #[allow(clippy::too_many_arguments)]
+    pub fn replace_inbox_content(
+        &self,
+        id: i64,
+        old_sha: &str,
+        new_sha: &str,
+        bytes: i64,
+        mtime_ms: i64,
+        ext: &str,
+        rel_path: &str,
+        record: &crate::metadata::Metadata,
+    ) -> Result<bool, DbError> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        let changed = tx.execute(
+            "UPDATE files SET
+                sha256 = ?2, bytes = ?3, mtime_ms = ?4, ext = ?5,
+                date_text = ?6, store_text = ?7, item_text = ?8,
+                due_date = ?9, reminder_note = ?10, state = ?11,
+                snoozed_until = ?12, rotated_deg = ?13,
+                ocr_state = 'queued', ocr_engine = NULL
+             WHERE id = ?1",
+            params![
+                id,
+                new_sha,
+                bytes,
+                mtime_ms,
+                ext,
+                record.date,
+                record.store,
+                record.item,
+                record.due_date,
+                record.reminder_note,
+                record.state,
+                record.snoozed_until,
+                record.rotated_deg.unwrap_or(0),
+            ],
+        )?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        tx.execute("DELETE FROM files_fts WHERE rowid = ?1", [id])?;
+        let name = crate::search::index_text(basename(rel_path));
+        tx.execute(
+            "INSERT INTO files_fts (rowid, file_id, name, ocr_text) VALUES (?1, ?1, ?2, '')",
+            params![id, name],
+        )?;
+        let other_old: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM files WHERE sha256 = ?1 AND id != ?2",
+            params![old_sha, id],
+            |row| row.get(0),
+        )?;
+        if other_old == 0 {
+            tx.execute("DELETE FROM reminders WHERE sha256 = ?1", [old_sha])?;
+        }
+        tx.execute("DELETE FROM reminders WHERE sha256 = ?1", [new_sha])?;
+        if let Some(due_date) = record.due_date.as_deref() {
+            tx.execute(
+                "INSERT OR IGNORE INTO reminders (sha256, due_date, note, state, snoozed_until)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    new_sha,
+                    due_date,
+                    record.reminder_note,
+                    record.state,
+                    record.snoozed_until,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn reminders(&self) -> Result<Vec<ReminderRow>, DbError> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
@@ -587,6 +770,130 @@ impl Db {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    pub(crate) fn record_stamps(
+        &self,
+    ) -> Result<std::collections::HashMap<String, RecordStamp>, DbError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT sha256, metadata_mtime_ns, metadata_size, metadata_valid,
+                    metadata_rel_path, metadata_has_rotation, ocr_mtime_ns, ocr_size, ocr_valid
+             FROM record_stamps",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(RecordStamp {
+                sha256: row.get(0)?,
+                metadata_mtime_ns: row.get(1)?,
+                metadata_size: row.get(2)?,
+                metadata_valid: row.get::<_, i64>(3)? != 0,
+                metadata_rel_path: row.get(4)?,
+                metadata_has_rotation: row.get::<_, i64>(5)? != 0,
+                ocr_mtime_ns: row.get(6)?,
+                ocr_size: row.get(7)?,
+                ocr_valid: row.get::<_, i64>(8)? != 0,
+            })
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let stamp = row?;
+            out.insert(stamp.sha256.clone(), stamp);
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn fts_ocr_by_id(&self) -> Result<std::collections::HashMap<i64, String>, DbError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare("SELECT rowid, ocr_text FROM files_fts")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (id, text) = row?;
+            out.insert(id, text);
+        }
+        Ok(out)
+    }
+
+    pub fn files_for_shelf(&self, shelf: &str) -> Result<Vec<FileRow>, DbError> {
+        let conn = self.lock_conn()?;
+        let sql = format!(
+            "SELECT {FILE_ROW_COLUMNS} FROM files
+             WHERE shelf = ?1
+                OR lower(CASE WHEN instr(vault_rel_path, '/') > 0
+                    THEN substr(vault_rel_path, 1, instr(vault_rel_path, '/') - 1)
+                    ELSE vault_rel_path END) = lower(?1)
+             ORDER BY vault_rel_path"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([shelf], file_row_from_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn files_for_inbox(&self) -> Result<Vec<FileRow>, DbError> {
+        let conn = self.lock_conn()?;
+        let sql = format!(
+            "SELECT {FILE_ROW_COLUMNS} FROM files
+             WHERE lower(CASE WHEN instr(vault_rel_path, '/') > 0
+                    THEN substr(vault_rel_path, 1, instr(vault_rel_path, '/') - 1)
+                    ELSE vault_rel_path END) = 'inbox'
+             ORDER BY vault_rel_path"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], file_row_from_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn has_other_row_with_sha(&self, sha256: &str, excluding_id: i64) -> Result<bool, DbError> {
+        let conn = self.lock_conn()?;
+        let exists: i64 = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM files WHERE sha256 = ?1 AND id != ?2)",
+            params![sha256, excluding_id],
+            |row| row.get(0),
+        )?;
+        Ok(exists != 0)
+    }
+
+    /// Copies the shared content record's saved details to every other row with
+    /// the same hash, leaving each row's path, shelf and year alone.
+    pub fn update_shared_metadata_fields(
+        &self,
+        sha256: &str,
+        excluding_id: i64,
+        record: &crate::metadata::Metadata,
+    ) -> Result<usize, DbError> {
+        let conn = self.lock_conn()?;
+        let changed = conn.execute(
+            "UPDATE files SET
+                date_text = ?2, store_text = ?3, item_text = ?4,
+                due_date = ?5, reminder_note = ?6, state = ?7,
+                snoozed_until = ?8, rotated_deg = ?9,
+                filed_at_us = CASE WHEN shelf IS NOT NULL THEN ?10 ELSE NULL END
+             WHERE sha256 = ?1 AND id != ?11",
+            params![
+                sha256,
+                record.date,
+                record.store,
+                record.item,
+                record.due_date,
+                record.reminder_note,
+                record.state,
+                record.snoozed_until,
+                record.rotated_deg.unwrap_or(0),
+                record.filed_at_us,
+                excluding_id,
+            ],
+        )?;
+        Ok(changed)
     }
 
     pub fn find_file_by_sha(&self, sha256: &str) -> Result<Option<FileRow>, DbError> {

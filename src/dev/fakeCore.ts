@@ -2,7 +2,7 @@
 import { emit } from '@tauri-apps/api/event';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import {
-  SHELVES, type FileEdits, type FileView, type ImportedFile, type OcrProgress, type Shelf, type ShelfSummary, type VaultInspect, type VaultStatus,
+  SHELVES, type FileEdits, type FileView, type ImportedFile, type OcrProgress, type Shelf, type ShelfSummary, type SuggestionView, type VaultInspect, type VaultStatus,
 } from '../lib/ipc';
 import { buildPaper } from '../features/desk/paperModel';
 import { fake, type FakePaper } from './papers';
@@ -356,6 +356,23 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       exhaustedUndo.delete(id);
       summary.count += 1;
       summary.lastFiledTitle = filename;
+      for (const other of papers.values()) {
+        if (other.view.sha256 !== paper.view.sha256) continue;
+        const reminder: SuggestionView['reminder'] = dueDate === null
+          ? null
+          : {
+              date: dueDate,
+              kind: other.suggestion.reminder?.kind
+                ?? (other.suggestion.docKind === 'warranty' || other.suggestion.docKind === 'bill' || other.suggestion.docKind === 'id'
+                  ? other.suggestion.docKind
+                  : 'other'),
+              source: other.suggestion.reminder?.source ?? 'explicitDate',
+              isPast: other.suggestion.reminder?.isPast ?? false,
+            };
+        const next: SuggestionView = { ...other.suggestion, date, store, item, reminder };
+        next.filename = buildPaper(other.view, next, { date, store: store ?? '', item: item ?? '' }, true).filename;
+        other.suggestion = next;
+      }
       return { file: current, from: paper.view.path };
     },
     move_file: (a) => {

@@ -361,6 +361,10 @@ impl AppState {
         let root = path.to_path_buf();
         let layout =
             vault_mod::create_vault(&root).map_err(|_| CommandError::vault_unavailable())?;
+        {
+            let _storage = self.lock_storage();
+            vault_mod::recover_move_journals(&layout.root);
+        }
         let previous_settings = self.read_settings_for_update()?;
         let mut next_settings = previous_settings.clone();
         next_settings.vault_path = Some(root.clone());

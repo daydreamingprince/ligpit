@@ -194,6 +194,5 @@ export function editsForEngine(paper: Paper, edits: Edits): FileEdits {
   const named = paper.keys[0] !== undefined && split(paper.keys[0]).some((part) => part.slot === 'name');
   if (named && paper.filename !== paper.suggestion.filename) out.filename = paper.filename;
   if (edits.remind !== undefined) out.dueDate = edits.remind;
-  else if (paper.suggestion.reminder?.isPast) out.dueDate = '';
   return out;
 }

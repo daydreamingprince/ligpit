@@ -6,10 +6,11 @@ use crate::metadata::{self, Metadata, MetadataError, OcrRecord};
 use crate::paths::{self, ShelfKind};
 use crate::search;
 use rusqlite::{params, Connection, Transaction};
+use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use thiserror::Error;
@@ -151,6 +152,8 @@ pub mod testing {
         #[cfg(unix)]
         static NON_UTF8_NAMES: RefCell<Vec<(PathBuf, Vec<u8>)>> =
             const { RefCell::new(Vec::new()) };
+        static HASH_MUTATIONS: RefCell<Vec<(PathBuf, Vec<u8>)>> =
+            const { RefCell::new(Vec::new()) };
     }
 
     pub fn fail_hash_for(path: &Path, kind: io::ErrorKind) {
@@ -175,6 +178,14 @@ pub mod testing {
             entries
                 .borrow_mut()
                 .push((dir.to_path_buf(), bytes.to_vec()));
+        });
+    }
+
+    pub fn change_file_after_hash_for(path: &Path, bytes: &[u8]) {
+        HASH_MUTATIONS.with(|mutations| {
+            mutations
+                .borrow_mut()
+                .push((path.to_path_buf(), bytes.to_vec()));
         });
     }
 
@@ -208,6 +219,17 @@ pub mod testing {
         DIR_FAILURES.with(|failures| failures.borrow_mut().clear());
         #[cfg(unix)]
         NON_UTF8_NAMES.with(|entries| entries.borrow_mut().clear());
+        HASH_MUTATIONS.with(|mutations| mutations.borrow_mut().clear());
+    }
+
+    pub(crate) fn take_hash_mutation(path: &Path) -> Option<Vec<u8>> {
+        HASH_MUTATIONS.with(|mutations| {
+            let mut entries = mutations.borrow_mut();
+            let position = entries
+                .iter()
+                .position(|(candidate, _)| candidate == path)?;
+            Some(entries.remove(position).1)
+        })
     }
 
     pub(crate) fn take_hash_failure(path: &Path) -> Option<io::ErrorKind> {
@@ -254,6 +276,16 @@ fn take_hash_failure(_path: &Path) -> Option<io::ErrorKind> {
 }
 
 #[cfg(debug_assertions)]
+fn take_hash_mutation(path: &Path) -> Option<Vec<u8>> {
+    testing::take_hash_mutation(path)
+}
+
+#[cfg(not(debug_assertions))]
+fn take_hash_mutation(_path: &Path) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(debug_assertions)]
 fn take_hash_failure(path: &Path) -> Option<io::ErrorKind> {
     testing::take_hash_failure(path)
 }
@@ -280,6 +312,13 @@ fn take_read_dir_failure(dir: &Path) -> Option<io::ErrorKind> {
 
 fn kind_of(path: &Path) -> Result<Option<EntryKind>, VaultError> {
     fsops::entry_kind_no_follow(path).map_err(|source| VaultError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn kind_and_meta_of(path: &Path) -> Result<Option<(EntryKind, fs::Metadata)>, VaultError> {
+    fsops::entry_kind_and_metadata_no_follow(path).map_err(|source| VaultError::Io {
         path: path.to_path_buf(),
         source,
     })
@@ -461,6 +500,13 @@ fn path_is_cloud_placeholder(path: &Path) -> bool {
     fsops::is_cloud_placeholder(path).unwrap_or(false)
 }
 
+fn path_is_cloud_placeholder_metadata(path: &Path, meta: &fs::Metadata) -> bool {
+    if is_marked_cloud_placeholder(path) {
+        return true;
+    }
+    fsops::is_cloud_placeholder_metadata(path, meta)
+}
+
 fn file_stat_without_open(path: &Path) -> (u64, i64) {
     match fs::symlink_metadata(path) {
         Ok(meta) => (meta.len(), mtime_ms(&meta)),
@@ -480,7 +526,22 @@ fn hash_candidate(path: &Path) -> Result<(String, u64, i64), (IssueKind, String)
     if let Some(kind) = take_hash_failure(path) {
         return Err((issue_kind_for_io(kind), format!("{kind:?}")));
     }
+    let before = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err((IssueKind::Vanished, "file vanished during scan".to_string()))
+        }
+        Err(error) => {
+            return Err((
+                issue_kind_for_io(error.kind()),
+                format!("{:?}", error.kind()),
+            ))
+        }
+    };
     let sha256 = fsops::sha256_file(path).map_err(|error| fs_error_issue(&error))?;
+    if let Some(bytes) = take_hash_mutation(path) {
+        let _ = fs::write(path, bytes);
+    }
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -499,6 +560,12 @@ fn hash_candidate(path: &Path) -> Result<(String, u64, i64), (IssueKind, String)
             "not a regular file".to_string(),
         ));
     }
+    if before.len() != meta.len() || mtime_ns(&before) != mtime_ns(&meta) {
+        return Err((
+            IssueKind::Unavailable,
+            "file changed during scan".to_string(),
+        ));
+    }
     Ok((sha256, meta.len(), mtime_ms(&meta)))
 }
 
@@ -507,6 +574,58 @@ struct KnownFile {
     sha256: String,
     bytes: u64,
     mtime_ms: i64,
+}
+
+struct RecordCache {
+    stamps: HashMap<String, db::RecordStamp>,
+    metadata: HashMap<String, Metadata>,
+    ocr: HashMap<String, OcrRecord>,
+}
+
+impl RecordCache {
+    fn metadata_from_row(row: &db::FileRow, stamp: &db::RecordStamp) -> Metadata {
+        let rotated_deg = if row.rotated_deg.rem_euclid(360) != 0 {
+            Some(row.rotated_deg.rem_euclid(360))
+        } else if stamp.metadata_has_rotation {
+            Some(0)
+        } else {
+            None
+        };
+        Metadata {
+            version: metadata::METADATA_VERSION,
+            sha256: row.sha256.clone(),
+            last_known_rel_path: stamp
+                .metadata_rel_path
+                .clone()
+                .unwrap_or_else(|| row.vault_rel_path.clone()),
+            store: row.store_text.clone(),
+            item: row.item_text.clone(),
+            date: row.date_text.clone(),
+            due_date: row.due_date.clone(),
+            reminder_note: row.reminder_note.clone(),
+            state: row.state.clone().unwrap_or_else(|| "none".to_string()),
+            snoozed_until: row.snoozed_until.clone(),
+            filed_at_us: row.filed_at_us,
+            rotated_deg,
+        }
+    }
+}
+
+fn mtime_ns(meta: &fs::Metadata) -> Option<i64> {
+    meta.modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_nanos().min(i64::MAX as u128) as i64)
+}
+
+fn regular_file_fingerprint(path: &Path) -> Option<(i64, i64)> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let mtime = mtime_ns(&meta)?;
+    Some((mtime, meta.len() as i64))
 }
 
 struct WalkState {
@@ -591,6 +710,7 @@ fn scan_regular_file(
     rel_path: String,
     shelf: Option<&str>,
     year: Option<i32>,
+    meta: &fs::Metadata,
 ) {
     let normalized = metadata::normalize_rel_path(&rel_path);
     if let Some(known) = state
@@ -599,7 +719,7 @@ fn scan_regular_file(
         .and_then(|cache| cache.get(&normalized))
         .cloned()
     {
-        if path_is_cloud_placeholder(path) {
+        if path_is_cloud_placeholder_metadata(path, meta) {
             push_scanned_regular(
                 state,
                 rel_path,
@@ -611,13 +731,11 @@ fn scan_regular_file(
             );
             return;
         }
-        if let Ok(meta) = fs::symlink_metadata(path) {
-            let bytes = meta.len();
-            let mtime = mtime_ms(&meta);
-            if bytes == known.bytes && mtime == known.mtime_ms {
-                push_scanned_regular(state, rel_path, known.sha256, bytes, mtime, shelf, year);
-                return;
-            }
+        let bytes = meta.len();
+        let mtime = mtime_ms(meta);
+        if bytes == known.bytes && mtime == known.mtime_ms {
+            push_scanned_regular(state, rel_path, known.sha256, bytes, mtime, shelf, year);
+            return;
         }
     }
     match hash_candidate(path) {
@@ -720,7 +838,7 @@ fn walk_tree(
             );
             continue;
         }
-        let kind = match kind_of(&path) {
+        let kind_with_meta = match kind_and_meta_of(&path) {
             Ok(kind) => kind,
             Err(VaultError::Io { source, .. }) => {
                 state.complete = false;
@@ -743,14 +861,14 @@ fn walk_tree(
                 continue;
             }
         };
-        match kind {
-            Some(EntryKind::Dir) => {
+        match kind_with_meta {
+            Some((EntryKind::Dir, _)) => {
                 walk_tree(&path, &rel_path, shelf, year, state);
             }
-            Some(EntryKind::File) => {
-                scan_regular_file(state, &path, rel_path, shelf, year);
+            Some((EntryKind::File, meta)) => {
+                scan_regular_file(state, &path, rel_path, shelf, year, &meta);
             }
-            Some(EntryKind::Link) => {
+            Some((EntryKind::Link, _)) => {
                 state.complete = false;
                 push_issue(
                     &mut state.issues,
@@ -759,7 +877,7 @@ fn walk_tree(
                     "symbolic link or junction not followed".to_string(),
                 );
             }
-            Some(EntryKind::Other) => {
+            Some((EntryKind::Other, _)) => {
                 state.complete = false;
                 push_issue(
                     &mut state.issues,
@@ -839,7 +957,7 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
             );
             continue;
         }
-        let kind = match kind_of(&path) {
+        let kind_with_meta = match kind_and_meta_of(&path) {
             Ok(kind) => kind,
             Err(VaultError::Io { source, .. }) => {
                 state.complete = false;
@@ -853,8 +971,8 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
             }
             Err(error) => return Err(error),
         };
-        match kind {
-            Some(EntryKind::Link) => {
+        match kind_with_meta {
+            Some((EntryKind::Link, _)) => {
                 state.complete = false;
                 push_issue(
                     &mut state.issues,
@@ -863,11 +981,11 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
                     "symbolic link or junction not followed".to_string(),
                 );
             }
-            Some(EntryKind::Dir) => {
+            Some((EntryKind::Dir, _)) => {
                 let parsed_year = year_name(name);
                 walk_tree(&path, &rel_path, Some(shelf_name), parsed_year, state);
             }
-            Some(EntryKind::File) => {
+            Some((EntryKind::File, meta)) => {
                 if year_name(name).is_some() {
                     state.complete = false;
                     push_issue(
@@ -878,11 +996,11 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
                     );
                     continue;
                 }
-                scan_regular_file(state, &path, rel_path, Some(shelf_name), None);
+                scan_regular_file(state, &path, rel_path, Some(shelf_name), None, &meta);
             }
-            Some(EntryKind::Other) | None => {
+            Some((EntryKind::Other, _)) | None => {
                 state.complete = false;
-                let issue_kind = if kind.is_none() {
+                let issue_kind = if kind_with_meta.is_none() {
                     IssueKind::Vanished
                 } else {
                     IssueKind::UnsupportedEntry
@@ -932,6 +1050,9 @@ fn load_metadata_records(
     issues: &mut Vec<VaultIssue>,
     recovery: &mut Vec<VaultIssue>,
     complete: &mut bool,
+    cache: Option<&RecordCache>,
+    stamps: &mut HashMap<String, db::RecordStamp>,
+    changed: &mut HashSet<String>,
 ) -> BTreeMap<String, Metadata> {
     let mut records = BTreeMap::new();
     let dir = metadata::metadata_dir(vault);
@@ -1014,8 +1135,42 @@ fn load_metadata_records(
             recovery.push(issue);
             continue;
         }
+        let path = metadata::metadata_path(vault, stem);
+        let fingerprint = regular_file_fingerprint(&path);
+        let cached = cache.and_then(|cache| {
+            let stamp = cache.stamps.get(stem)?;
+            if !stamp.metadata_valid || stamp.metadata_rel_path.is_none() {
+                return None;
+            }
+            let (mtime, size) = fingerprint?;
+            if stamp.metadata_mtime_ns == Some(mtime) && stamp.metadata_size == Some(size) {
+                cache.metadata.get(stem).cloned()
+            } else {
+                None
+            }
+        });
+        if let Some(record) = cached {
+            records.insert(stem.to_string(), record);
+            continue;
+        }
         match metadata::read_metadata(vault, stem) {
             Ok(Some(record)) => {
+                if let Some((mtime, size)) = fingerprint {
+                    let old = cache.and_then(|cache| cache.stamps.get(stem));
+                    let mut stamp = stamps
+                        .get(stem)
+                        .cloned()
+                        .unwrap_or_else(|| db::RecordStamp::empty(stem));
+                    stamp.metadata_mtime_ns = Some(mtime);
+                    stamp.metadata_size = Some(size);
+                    stamp.metadata_valid = true;
+                    stamp.metadata_rel_path = Some(record.last_known_rel_path.clone());
+                    stamp.metadata_has_rotation = record.rotated_deg.is_some();
+                    if old != Some(&stamp) {
+                        changed.insert(stem.to_string());
+                    }
+                    stamps.insert(stem.to_string(), stamp);
+                }
                 records.insert(record.sha256.clone(), record);
             }
             Ok(None) => {}
@@ -1028,6 +1183,22 @@ fn load_metadata_records(
                 };
                 issues.push(issue.clone());
                 recovery.push(issue);
+                if let Some((mtime, size)) = fingerprint {
+                    let old = cache.and_then(|cache| cache.stamps.get(stem));
+                    let mut stamp = stamps
+                        .get(stem)
+                        .cloned()
+                        .unwrap_or_else(|| db::RecordStamp::empty(stem));
+                    stamp.metadata_mtime_ns = Some(mtime);
+                    stamp.metadata_size = Some(size);
+                    stamp.metadata_valid = false;
+                    stamp.metadata_rel_path = None;
+                    stamp.metadata_has_rotation = false;
+                    if old != Some(&stamp) {
+                        changed.insert(stem.to_string());
+                    }
+                    stamps.insert(stem.to_string(), stamp);
+                }
             }
         }
     }
@@ -1038,6 +1209,9 @@ fn load_ocr_records(
     vault: &Path,
     issues: &mut Vec<VaultIssue>,
     complete: &mut bool,
+    cache: Option<&RecordCache>,
+    stamps: &mut HashMap<String, db::RecordStamp>,
+    changed: &mut HashSet<String>,
 ) -> BTreeMap<String, OcrRecord> {
     let mut records = BTreeMap::new();
     let dir = metadata::ocr_dir(vault);
@@ -1114,8 +1288,40 @@ fn load_ocr_records(
             );
             continue;
         }
+        let path = metadata::ocr_path(vault, stem);
+        let fingerprint = regular_file_fingerprint(&path);
+        let cached = cache.and_then(|cache| {
+            let stamp = cache.stamps.get(stem)?;
+            if !stamp.ocr_valid {
+                return None;
+            }
+            let (mtime, size) = fingerprint?;
+            if stamp.ocr_mtime_ns == Some(mtime) && stamp.ocr_size == Some(size) {
+                cache.ocr.get(stem).cloned()
+            } else {
+                None
+            }
+        });
+        if let Some(record) = cached {
+            records.insert(stem.to_string(), record);
+            continue;
+        }
         match metadata::read_ocr_record(vault, stem) {
             Ok(Some(record)) => {
+                if let Some((mtime, size)) = fingerprint {
+                    let old = cache.and_then(|cache| cache.stamps.get(stem));
+                    let mut stamp = stamps
+                        .get(stem)
+                        .cloned()
+                        .unwrap_or_else(|| db::RecordStamp::empty(stem));
+                    stamp.ocr_mtime_ns = Some(mtime);
+                    stamp.ocr_size = Some(size);
+                    stamp.ocr_valid = true;
+                    if old != Some(&stamp) {
+                        changed.insert(stem.to_string());
+                    }
+                    stamps.insert(stem.to_string(), stamp);
+                }
                 records.insert(stem.to_string(), record);
             }
             Ok(None) => {}
@@ -1127,10 +1333,293 @@ fn load_ocr_records(
                     Some(format!(".ligpit/ocr/{name}")),
                     error.to_string(),
                 );
+                if let Some((mtime, size)) = fingerprint {
+                    let old = cache.and_then(|cache| cache.stamps.get(stem));
+                    let mut stamp = stamps
+                        .get(stem)
+                        .cloned()
+                        .unwrap_or_else(|| db::RecordStamp::empty(stem));
+                    stamp.ocr_mtime_ns = Some(mtime);
+                    stamp.ocr_size = Some(size);
+                    stamp.ocr_valid = false;
+                    if old != Some(&stamp) {
+                        changed.insert(stem.to_string());
+                    }
+                    stamps.insert(stem.to_string(), stamp);
+                }
             }
         }
     }
     records
+}
+
+const MAX_MOVE_JOURNAL_BYTES: u64 = 64 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MoveJournalRecord {
+    version: u32,
+    host: String,
+    pid: u32,
+    sha256: String,
+    source: String,
+    destination: String,
+    expected_identity: Option<String>,
+    complete: bool,
+}
+
+enum SafeVaultPath {
+    File(PathBuf, fs::Metadata),
+    Missing,
+    Refused,
+}
+
+fn safe_vault_path(root: &Path, rel_path: &str) -> SafeVaultPath {
+    if !metadata::is_valid_rel_path(rel_path) {
+        return SafeVaultPath::Refused;
+    }
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    let mut current = root.to_path_buf();
+    for (index, part) in parts.iter().enumerate() {
+        current.push(part);
+        let last = index + 1 == parts.len();
+        match fsops::entry_kind_no_follow(&current) {
+            Ok(Some(EntryKind::Dir)) => {
+                if last {
+                    return SafeVaultPath::Refused;
+                }
+            }
+            Ok(Some(EntryKind::File)) if last => {
+                let Ok(meta) = fs::symlink_metadata(&current) else {
+                    return SafeVaultPath::Refused;
+                };
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return SafeVaultPath::Refused;
+                }
+                return SafeVaultPath::File(current, meta);
+            }
+            Ok(Some(EntryKind::Link)) => return SafeVaultPath::Refused,
+            Ok(Some(_)) => return SafeVaultPath::Refused,
+            Ok(None) => return SafeVaultPath::Missing,
+            Err(_) => return SafeVaultPath::Refused,
+        }
+    }
+    SafeVaultPath::Refused
+}
+
+fn read_journal_capped(path: &Path, meta: &fs::Metadata) -> Option<Vec<u8>> {
+    if meta.len() > MAX_MOVE_JOURNAL_BYTES {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_MOVE_JOURNAL_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_MOVE_JOURNAL_BYTES {
+        return None;
+    }
+    Some(bytes)
+}
+
+fn remove_destination_and_journal(destination: &Path, journal_path: &Path) {
+    if fs::remove_file(destination).is_ok() {
+        if let Some(parent) = destination.parent() {
+            let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
+        }
+        let _ = fs::remove_file(journal_path);
+    }
+}
+
+fn destination_is_source_prefix(
+    destination: &Path,
+    source: &Path,
+    destination_len: u64,
+    source_len: u64,
+) -> bool {
+    if destination_len > source_len {
+        return false;
+    }
+    let Ok(mut destination_file) = fs::File::open(destination) else {
+        return false;
+    };
+    let Ok(mut source_file) = fs::File::open(source) else {
+        return false;
+    };
+    let mut destination_buffer = [0u8; 64 * 1024];
+    let mut source_buffer = [0u8; 64 * 1024];
+    let mut remaining = destination_len;
+    while remaining > 0 {
+        let wanted = remaining.min(destination_buffer.len() as u64) as usize;
+        if destination_file
+            .read_exact(&mut destination_buffer[..wanted])
+            .is_err()
+            || source_file
+                .read_exact(&mut source_buffer[..wanted])
+                .is_err()
+        {
+            return false;
+        }
+        if destination_buffer[..wanted] != source_buffer[..wanted] {
+            return false;
+        }
+        remaining -= wanted as u64;
+    }
+    true
+}
+
+pub(crate) fn recover_move_journals(root: &Path) {
+    if !matches!(kind_of(root), Ok(Some(EntryKind::Dir))) {
+        return;
+    }
+    let dir = root.join(".ligpit");
+    if !matches!(kind_of(&dir), Ok(Some(EntryKind::Dir))) {
+        return;
+    }
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !(name.starts_with("move-") && name.ends_with(".json")) {
+            continue;
+        }
+        let journal_path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&journal_path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let Some(bytes) = read_journal_capped(&journal_path, &meta) else {
+            continue;
+        };
+        let Ok(journal) = serde_json::from_slice::<MoveJournalRecord>(&bytes) else {
+            continue;
+        };
+        if journal.version != fsops::MOVE_JOURNAL_VERSION {
+            continue;
+        }
+        if journal.host != fsops::current_host_name() || fsops::process_is_alive(journal.pid) {
+            continue;
+        }
+        if !metadata::is_valid_sha256(&journal.sha256)
+            || !metadata::is_valid_rel_path(&journal.source)
+            || !metadata::is_valid_rel_path(&journal.destination)
+            || journal.source == journal.destination
+        {
+            continue;
+        }
+        let source = match safe_vault_path(root, &journal.source) {
+            SafeVaultPath::File(path, meta) => (path, meta),
+            SafeVaultPath::Missing => {
+                let _ = fs::remove_file(&journal_path);
+                continue;
+            }
+            SafeVaultPath::Refused => continue,
+        };
+        let destination = match safe_vault_path(root, &journal.destination) {
+            SafeVaultPath::File(path, meta) => (path, meta),
+            SafeVaultPath::Missing => {
+                let _ = fs::remove_file(&journal_path);
+                continue;
+            }
+            SafeVaultPath::Refused => continue,
+        };
+        let (source_path, source_meta) = source;
+        let (destination_path, destination_meta) = destination;
+        let source_identity = fsops::identity_token(&source_path);
+        let destination_identity = fsops::identity_token(&destination_path);
+        let (Some(source_identity), Some(destination_identity)) =
+            (source_identity, destination_identity)
+        else {
+            continue;
+        };
+        if source_identity == destination_identity {
+            continue;
+        }
+        if journal.expected_identity.as_deref() != Some(destination_identity.as_str()) {
+            continue;
+        }
+        let Ok(source_sha) = fsops::sha256_file(&source_path) else {
+            continue;
+        };
+        if source_sha != journal.sha256 {
+            continue;
+        }
+        let tidy = if journal.complete {
+            matches!(
+                fsops::sha256_file(&destination_path),
+                Ok(destination_sha) if destination_sha == journal.sha256
+            )
+        } else {
+            destination_is_source_prefix(
+                &destination_path,
+                &source_path,
+                destination_meta.len(),
+                source_meta.len(),
+            )
+        };
+        if tidy {
+            remove_destination_and_journal(&destination_path, &journal_path);
+        }
+    }
+}
+
+pub(crate) fn another_file_has_hash(
+    root: &Path,
+    exclude_rel_path: &str,
+    expected_bytes: u64,
+    sha256: &str,
+) -> bool {
+    let exclude = metadata::normalize_rel_path(exclude_rel_path);
+    let mut stack: Vec<(PathBuf, String)> = vec![(root.join("Inbox"), "Inbox".to_string())];
+    for shelf in paths::shelves() {
+        stack.push((
+            paths::shelf_dir(root, shelf),
+            shelf.folder_name().to_string(),
+        ));
+    }
+    while let Some((dir, prefix)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if is_ignored_name(name) {
+                continue;
+            }
+            let rel_path = format!("{prefix}/{name}");
+            if !metadata::is_valid_rel_path(&rel_path) {
+                continue;
+            }
+            let path = entry.path();
+            match fsops::entry_kind_no_follow(&path) {
+                Ok(Some(EntryKind::Dir)) => stack.push((path, rel_path)),
+                Ok(Some(EntryKind::File)) => {
+                    if metadata::normalize_rel_path(&rel_path) == exclude {
+                        continue;
+                    }
+                    if let Ok(meta) = fs::symlink_metadata(&path) {
+                        if meta.len() == expected_bytes
+                            && fsops::sha256_file(&path).ok().as_deref() == Some(sha256)
+                        {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 fn validate_scan_structure(root: &Path) -> Result<(), VaultError> {
@@ -1189,13 +1678,14 @@ fn migration_deferred(
 }
 
 pub fn scan_vault(root: impl AsRef<Path>) -> Result<VaultScan, VaultError> {
-    scan_vault_with_known(root, None)
+    Ok(scan_vault_inner(root, None, None)?.0)
 }
 
-fn scan_vault_with_known(
+fn scan_vault_inner(
     root: impl AsRef<Path>,
     known: Option<HashMap<String, KnownFile>>,
-) -> Result<VaultScan, VaultError> {
+    cache: Option<&RecordCache>,
+) -> Result<(VaultScan, Vec<db::RecordStamp>), VaultError> {
     #[cfg(debug_assertions)]
     testing::record_scan_call();
     let root = root.as_ref().to_path_buf();
@@ -1244,9 +1734,26 @@ fn scan_vault_with_known(
         }
     }
 
-    let mut metadata_records =
-        load_metadata_records(&root, &mut issues, &mut recovery, &mut initial_complete);
-    let ocr_records = load_ocr_records(&root, &mut issues, &mut initial_complete);
+    let mut stamps: HashMap<String, db::RecordStamp> =
+        cache.map(|cache| cache.stamps.clone()).unwrap_or_default();
+    let mut changed_stamps: HashSet<String> = HashSet::new();
+    let mut metadata_records = load_metadata_records(
+        &root,
+        &mut issues,
+        &mut recovery,
+        &mut initial_complete,
+        cache,
+        &mut stamps,
+        &mut changed_stamps,
+    );
+    let ocr_records = load_ocr_records(
+        &root,
+        &mut issues,
+        &mut initial_complete,
+        cache,
+        &mut stamps,
+        &mut changed_stamps,
+    );
 
     let mut walk = WalkState {
         files: Vec::new(),
@@ -1262,36 +1769,49 @@ fn scan_vault_with_known(
     for shelf in paths::shelves() {
         walk_shelf(&root, shelf, &mut walk)?;
     }
+    let known_files = walk.known.take();
     issues.extend(walk.issues);
     let listed_dirs = walk.listed_dirs;
     let mut files = walk.files;
     files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
     let scan_complete = walk.complete;
     let migration_complete = scan_complete && !migration_possible_old_hash;
-    let present_hashes: HashSet<String> = files.iter().map(|file| file.sha256.clone()).collect();
+    let present_hashes: HashSet<&str> = files.iter().map(|file| file.sha256.as_str()).collect();
 
     let mut migrations = Vec::new();
     let mut processed_paths: HashSet<(String, String)> = HashSet::new();
+    let mut metadata_shas_by_path: Option<HashMap<String, Vec<String>>> = None;
     for file in &files {
-        let key = (
-            file.sha256.clone(),
-            metadata::normalize_rel_path(&file.rel_path),
-        );
+        let normalized_path = metadata::normalize_rel_path(&file.rel_path);
+        let key = (file.sha256.clone(), normalized_path.clone());
         if !processed_paths.insert(key) {
             continue;
         }
-        let current = metadata_records.get(&file.sha256).cloned();
-        if current.as_ref().is_some_and(Metadata::has_user_values) {
+        if metadata_records
+            .get(&file.sha256)
+            .is_some_and(Metadata::has_filed_details)
+        {
             continue;
         }
-        let candidates: Vec<Metadata> = metadata_records
-            .values()
-            .filter(|record| {
-                record.sha256 != file.sha256
-                    && metadata::same_rel_path(&record.last_known_rel_path, &file.rel_path)
+        if metadata_shas_by_path.is_none() {
+            let mut map: HashMap<String, Vec<String>> = HashMap::new();
+            for record in metadata_records.values() {
+                map.entry(metadata::normalize_rel_path(&record.last_known_rel_path))
+                    .or_default()
+                    .push(record.sha256.clone());
+            }
+            metadata_shas_by_path = Some(map);
+        }
+        let candidates: Vec<&Metadata> = metadata_shas_by_path
+            .as_ref()
+            .and_then(|map| map.get(&normalized_path))
+            .map(|shas| {
+                shas.iter()
+                    .filter(|sha| sha.as_str() != file.sha256.as_str())
+                    .filter_map(|sha| metadata_records.get(sha))
+                    .collect()
             })
-            .cloned()
-            .collect();
+            .unwrap_or_default();
         if candidates.len() > 1 {
             let issue = VaultIssue {
                 kind: IssueKind::AmbiguousMetadata,
@@ -1300,8 +1820,15 @@ fn scan_vault_with_known(
             };
             issues.push(issue.clone());
             recovery.push(issue);
-        } else if let Some(old) = candidates.into_iter().next() {
-            if present_hashes.contains(&old.sha256) {
+        } else if let Some(old) = candidates.into_iter().next().cloned() {
+            let old_hash_held_elsewhere = present_hashes.contains(old.sha256.as_str())
+                || known_files.as_ref().is_some_and(|known| {
+                    known.iter().any(|(path, known)| {
+                        known.sha256 == old.sha256
+                            && metadata::normalize_rel_path(path) != normalized_path
+                    })
+                });
+            if old_hash_held_elsewhere {
                 migration_deferred(
                     &mut issues,
                     &mut recovery,
@@ -1320,6 +1847,14 @@ fn scan_vault_with_known(
                     Ok(migrated) => {
                         metadata_records.remove(&old.sha256);
                         metadata_records.insert(file.sha256.clone(), migrated);
+                        if let Some(map) = metadata_shas_by_path.as_mut() {
+                            if let Some(shas) = map.get_mut(&normalized_path) {
+                                shas.retain(|sha| sha != &old.sha256);
+                                if !shas.iter().any(|sha| sha == &file.sha256) {
+                                    shas.push(file.sha256.clone());
+                                }
+                            }
+                        }
                         migrations.push(Migration {
                             old_sha256: old.sha256,
                             new_sha256: file.sha256.clone(),
@@ -1340,15 +1875,15 @@ fn scan_vault_with_known(
         }
     }
 
-    let mut paths_by_sha: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut paths_by_sha: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for file in &files {
         paths_by_sha
-            .entry(file.sha256.clone())
+            .entry(file.sha256.as_str())
             .or_default()
-            .push(file.rel_path.clone());
+            .push(file.rel_path.as_str());
     }
     for (sha256, paths) in &paths_by_sha {
-        let Some(record) = metadata_records.get(sha256).cloned() else {
+        let Some(record) = metadata_records.get(*sha256) else {
             continue;
         };
         let recorded_path_still_present = paths
@@ -1360,28 +1895,61 @@ fn scan_vault_with_known(
         let Some(new_path) = paths.first() else {
             continue;
         };
-        let mut updated = record;
-        updated.last_known_rel_path = new_path.clone();
+        let mut updated = match metadata::read_metadata(&root, sha256) {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                metadata_records.remove(*sha256);
+                continue;
+            }
+            Err(error) => {
+                push_issue(
+                    &mut issues,
+                    IssueKind::MetadataWriteFailed,
+                    Some((*new_path).to_string()),
+                    error.to_string(),
+                );
+                continue;
+            }
+        };
+        updated.last_known_rel_path = (*new_path).to_string();
         match metadata::write_metadata(&root, &updated) {
             Ok(()) => {
-                metadata_records.insert(sha256.clone(), updated);
+                metadata_records.insert((*sha256).to_string(), updated);
             }
             Err(error) => push_issue(
                 &mut issues,
                 IssueKind::MetadataWriteFailed,
-                Some(new_path.clone()),
+                Some((*new_path).to_string()),
                 error.to_string(),
             ),
         }
     }
+    drop(paths_by_sha);
 
     let mut requeued_ocr = 0usize;
     let mut readable_hashes = HashSet::new();
     let mut readable_paths = HashSet::new();
-    for file in &mut files {
-        file.metadata = metadata_records.get(&file.sha256).cloned();
+    for file in &files {
         readable_hashes.insert(file.sha256.clone());
         readable_paths.insert(metadata::normalize_rel_path(&file.rel_path));
+    }
+    let mut reminder_metadata: Vec<Metadata> = metadata_records
+        .into_values()
+        .filter(|record| {
+            let content_found = readable_hashes.contains(&record.sha256);
+            let path_gone = listed_path_proved_gone(&listed_dirs, &record.last_known_rel_path);
+            !(!content_found && path_gone && migration_complete)
+        })
+        .collect();
+    let metadata_index: HashMap<&str, usize> = reminder_metadata
+        .iter()
+        .enumerate()
+        .map(|(index, record)| (record.sha256.as_str(), index))
+        .collect();
+    for file in &mut files {
+        file.metadata = metadata_index
+            .get(file.sha256.as_str())
+            .map(|index| reminder_metadata[*index].clone());
         if !crate::intake::is_accepted_extension(&file.ext) {
             file.ocr_state = "unsupported".to_string();
             file.ocr_engine = None;
@@ -1409,16 +1977,7 @@ fn scan_vault_with_known(
             }
         }
     }
-
-    let mut reminder_metadata: Vec<Metadata> = metadata_records
-        .values()
-        .filter(|record| {
-            let content_found = readable_hashes.contains(&record.sha256);
-            let path_gone = listed_path_proved_gone(&listed_dirs, &record.last_known_rel_path);
-            !(!content_found && path_gone && migration_complete)
-        })
-        .cloned()
-        .collect();
+    drop(metadata_index);
     reminder_metadata.sort_by(|left, right| left.sha256.cmp(&right.sha256));
 
     let mut eligible_by_path: BTreeMap<String, Vec<Metadata>> = BTreeMap::new();
@@ -1476,19 +2035,26 @@ fn scan_vault_with_known(
     }
     placeholders.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
 
-    Ok(VaultScan {
-        root,
-        files,
-        placeholders,
-        reminder_metadata,
-        listed_dirs,
-        issues,
-        recovery,
-        migrations,
-        complete: scan_complete,
-        migration_complete,
-        requeued_ocr,
-    })
+    let record_stamps: Vec<db::RecordStamp> = changed_stamps
+        .into_iter()
+        .filter_map(|sha| stamps.remove(&sha))
+        .collect();
+    Ok((
+        VaultScan {
+            root,
+            files,
+            placeholders,
+            reminder_metadata,
+            listed_dirs,
+            issues,
+            recovery,
+            migrations,
+            complete: scan_complete,
+            migration_complete,
+            requeued_ocr,
+        },
+        record_stamps,
+    ))
 }
 
 fn basename(rel_path: &str) -> &str {
@@ -1539,7 +2105,9 @@ fn insert_scanned_file(tx: &Transaction<'_>, file: &ScannedFile) -> Result<(), r
         .map(|record| record.state.clone())
         .unwrap_or_else(|| "none".to_string());
     let snoozed_until = metadata.and_then(|record| record.snoozed_until.clone());
-    let filed_at_us = metadata.and_then(|record| record.filed_at_us);
+    let filed_at_us = metadata
+        .filter(|_| file.shelf.is_some())
+        .and_then(|record| record.filed_at_us);
     let rotated_deg = metadata.and_then(|record| record.rotated_deg).unwrap_or(0);
     tx.execute(
         "INSERT INTO files (
@@ -1644,7 +2212,7 @@ fn path_proved_gone(
 }
 
 pub fn rebuild_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, VaultError> {
-    let mut scan = scan_vault(root)?;
+    let (mut scan, record_stamps) = scan_vault_inner(root, None, None)?;
     let root = scan.root.clone();
     let conn = db.lock_conn()?;
     let result: Result<(usize, usize), db::DbError> = (|| {
@@ -1729,6 +2297,7 @@ pub fn rebuild_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, V
                 )?;
             }
         }
+        db::write_record_stamps(&tx, &record_stamps)?;
         let reminders: i64 =
             tx.query_row("SELECT COUNT(*) FROM reminders", [], |row| row.get(0))?;
         tx.commit()?;
@@ -1770,7 +2339,9 @@ fn scanned_metadata_fields(file: &ScannedFile) -> ScannedMetadataFields {
             .map(|metadata| metadata.state.clone())
             .unwrap_or_else(|| "none".to_string()),
         snoozed_until: record.and_then(|metadata| metadata.snoozed_until.clone()),
-        filed_at_us: record.and_then(|metadata| metadata.filed_at_us),
+        filed_at_us: record
+            .filter(|_| file.shelf.is_some())
+            .and_then(|metadata| metadata.filed_at_us),
         rotated_deg: record
             .and_then(|metadata| metadata.rotated_deg)
             .unwrap_or(0),
@@ -1845,6 +2416,8 @@ struct ReconciledUpdate {
 pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, VaultError> {
     let root = root.as_ref().to_path_buf();
     let previous_rows = db.files()?;
+    let stamps = db.record_stamps()?;
+    let fts_ocr_by_id = db.fts_ocr_by_id()?;
     let known: HashMap<String, KnownFile> = previous_rows
         .iter()
         .map(|row| {
@@ -1858,68 +2431,107 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
             )
         })
         .collect();
-    let scan = scan_vault_with_known(&root, Some(known))?;
-    let result: Result<(usize, usize), db::DbError> = (|| {
-        let conn = db.lock_conn()?;
-        let tx = conn.unchecked_transaction()?;
-        let mut fts_ocr_by_id: HashMap<i64, String> = HashMap::new();
-        {
-            let mut stmt = tx.prepare("SELECT rowid, ocr_text FROM files_fts")?;
-            let rows = stmt.query_map([], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })?;
-            for row in rows {
-                let (id, text) = row?;
-                fts_ocr_by_id.insert(id, text);
+    let mut cached_metadata: HashMap<String, Metadata> = HashMap::new();
+    let mut cached_ocr: HashMap<String, OcrRecord> = HashMap::new();
+    for row in &previous_rows {
+        if let Some(stamp) = stamps.get(&row.sha256) {
+            if stamp.metadata_valid
+                && stamp.metadata_mtime_ns.is_some()
+                && stamp.metadata_rel_path.is_some()
+            {
+                cached_metadata
+                    .entry(row.sha256.clone())
+                    .or_insert_with(|| RecordCache::metadata_from_row(row, stamp));
+            }
+            if stamp.ocr_valid && stamp.ocr_mtime_ns.is_some() {
+                let text = fts_ocr_by_id.get(&row.id).cloned().unwrap_or_default();
+                cached_ocr
+                    .entry(row.sha256.clone())
+                    .or_insert_with(|| OcrRecord {
+                        engine: row.ocr_engine.clone(),
+                        state: row.ocr_state.clone(),
+                        text,
+                    });
             }
         }
+    }
+    let cache = RecordCache {
+        stamps,
+        metadata: cached_metadata,
+        ocr: cached_ocr,
+    };
+    let (scan, stamp_updates) = scan_vault_inner(&root, Some(known), Some(&cache))?;
+    let result: Result<(usize, usize), db::DbError> = (|| {
+        let conn = db.lock_conn()?;
 
-        let mut rows_by_path: BTreeMap<String, db::FileRow> = BTreeMap::new();
-        let mut rename_candidates: BTreeMap<String, Vec<db::FileRow>> = BTreeMap::new();
+        let mut rows_by_path: HashMap<&str, &db::FileRow> = HashMap::new();
+        let mut rename_candidates: HashMap<&str, Vec<&db::FileRow>> = HashMap::new();
         for row in &previous_rows {
-            rows_by_path.insert(
-                metadata::normalize_rel_path(&row.vault_rel_path),
-                row.clone(),
-            );
+            rows_by_path.insert(row.vault_rel_path.as_str(), row);
             rename_candidates
-                .entry(row.sha256.clone())
+                .entry(row.sha256.as_str())
                 .or_default()
-                .push(row.clone());
+                .push(row);
         }
-        let scan_paths: HashSet<String> = scan
-            .files
-            .iter()
-            .map(|file| metadata::normalize_rel_path(&file.rel_path))
-            .collect();
+        let mut normalized_rows: Option<HashMap<String, &db::FileRow>> = None;
+        let mut scan_paths: Option<HashSet<&str>> = None;
         let mut matched_ids: HashSet<i64> = HashSet::new();
         let mut updates: Vec<ReconciledUpdate> = Vec::new();
         let mut inserts: Vec<&ScannedFile> = Vec::new();
 
         for file in &scan.files {
-            let key = metadata::normalize_rel_path(&file.rel_path);
-            let fields = scanned_metadata_fields(file);
-            let expected_ocr_state = file.ocr_state.clone();
-            let expected_ocr_engine = file.ocr_engine.clone();
-            let expected_ocr_text = search::index_text(file.ocr_text.as_deref().unwrap_or(""));
-            if let Some(existing) = rows_by_path.get(&key).cloned() {
+            let meta = file.metadata.as_ref();
+            let expected_date = meta.and_then(|record| record.date.as_deref());
+            let expected_store = meta.and_then(|record| record.store.as_deref());
+            let expected_item = meta.and_then(|record| record.item.as_deref());
+            let expected_due = meta.and_then(|record| record.due_date.as_deref());
+            let expected_note = meta.and_then(|record| record.reminder_note.as_deref());
+            let expected_state = meta.map(|record| record.state.as_str()).unwrap_or("none");
+            let expected_snooze = meta.and_then(|record| record.snoozed_until.as_deref());
+            let expected_filed_at = meta
+                .filter(|_| file.shelf.is_some())
+                .and_then(|record| record.filed_at_us);
+            let expected_rotation = meta.and_then(|record| record.rotated_deg).unwrap_or(0);
+            let raw_ocr_text = file.ocr_text.as_deref().unwrap_or("");
+            let existing = rows_by_path
+                .get(file.rel_path.as_str())
+                .copied()
+                .or_else(|| {
+                    let map = normalized_rows.get_or_insert_with(|| {
+                        let mut by_path = HashMap::new();
+                        for row in &previous_rows {
+                            by_path
+                                .entry(metadata::normalize_rel_path(&row.vault_rel_path))
+                                .or_insert(row);
+                        }
+                        by_path
+                    });
+                    map.get(&metadata::normalize_rel_path(&file.rel_path))
+                        .copied()
+                });
+            if let Some(existing) = existing {
                 matched_ids.insert(existing.id);
                 let stat_changed =
                     existing.bytes != file.bytes as i64 || existing.mtime_ms != file.mtime_ms;
                 let sha_changed = existing.sha256 != file.sha256;
-                let metadata_changed = existing.date_text != fields.date
-                    || existing.store_text != fields.store
-                    || existing.item_text != fields.item
-                    || existing.due_date != fields.due_date
-                    || existing.reminder_note != fields.reminder_note
-                    || existing.state.as_deref().unwrap_or("none") != fields.state
-                    || existing.snoozed_until != fields.snoozed_until
-                    || existing.filed_at_us != fields.filed_at_us
-                    || existing.rotated_deg != fields.rotated_deg;
-                let ocr_row_changed = existing.ocr_state != expected_ocr_state
-                    || existing.ocr_engine != expected_ocr_engine;
-                let existing_ocr_text =
-                    fts_ocr_by_id.get(&existing.id).cloned().unwrap_or_default();
-                let ocr_text_changed = existing_ocr_text != expected_ocr_text;
+                let metadata_changed = existing.date_text.as_deref() != expected_date
+                    || existing.store_text.as_deref() != expected_store
+                    || existing.item_text.as_deref() != expected_item
+                    || existing.due_date.as_deref() != expected_due
+                    || existing.reminder_note.as_deref() != expected_note
+                    || existing.state.as_deref().unwrap_or("none") != expected_state
+                    || existing.snoozed_until.as_deref() != expected_snooze
+                    || existing.filed_at_us != expected_filed_at
+                    || existing.rotated_deg != expected_rotation;
+                let ocr_row_changed =
+                    existing.ocr_state != file.ocr_state || existing.ocr_engine != file.ocr_engine;
+                let existing_ocr_text = fts_ocr_by_id
+                    .get(&existing.id)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let ocr_text_matches = existing_ocr_text == raw_ocr_text;
+                let ocr_text_changed =
+                    !ocr_text_matches && existing_ocr_text != search::index_text(raw_ocr_text);
                 let path_changed = existing.vault_rel_path != file.rel_path;
                 if !stat_changed
                     && !sha_changed
@@ -1941,6 +2553,7 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                     updated.sha256 = file.sha256.clone();
                 }
                 if sha_changed || metadata_changed {
+                    let fields = scanned_metadata_fields(file);
                     updated.date_text = fields.date;
                     updated.store_text = fields.store;
                     updated.item_text = fields.item;
@@ -1952,12 +2565,16 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                     updated.rotated_deg = fields.rotated_deg;
                 }
                 if sha_changed || ocr_row_changed {
-                    updated.ocr_state = expected_ocr_state;
-                    updated.ocr_engine = expected_ocr_engine;
+                    updated.ocr_state = file.ocr_state.clone();
+                    updated.ocr_engine = file.ocr_engine.clone();
                 }
                 let replace_fts = sha_changed || ocr_text_changed || path_changed;
                 let fts_ocr = if replace_fts {
-                    Some(expected_ocr_text)
+                    Some(if ocr_text_matches {
+                        existing_ocr_text.to_string()
+                    } else {
+                        search::index_text(raw_ocr_text)
+                    })
                 } else {
                     None
                 };
@@ -1971,17 +2588,25 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                 continue;
             }
 
-            let rename = rename_candidates.get(&file.sha256).and_then(|list| {
-                list.iter()
-                    .find(|row| {
-                        !matched_ids.contains(&row.id)
-                            && !scan_paths
-                                .contains(&metadata::normalize_rel_path(&row.vault_rel_path))
-                    })
-                    .cloned()
-            });
+            let rename = rename_candidates
+                .get(file.sha256.as_str())
+                .and_then(|list| {
+                    let paths = scan_paths.get_or_insert_with(|| {
+                        scan.files
+                            .iter()
+                            .map(|candidate| candidate.rel_path.as_str())
+                            .collect()
+                    });
+                    list.iter()
+                        .find(|row| {
+                            !matched_ids.contains(&row.id)
+                                && !paths.contains(row.vault_rel_path.as_str())
+                        })
+                        .map(|row| (*row).clone())
+                });
             if let Some(existing) = rename {
                 matched_ids.insert(existing.id);
+                let fields = scanned_metadata_fields(file);
                 let mut updated = existing.clone();
                 updated.vault_rel_path = file.rel_path.clone();
                 updated.bytes = file.bytes as i64;
@@ -1998,13 +2623,13 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                 updated.snoozed_until = fields.snoozed_until;
                 updated.filed_at_us = fields.filed_at_us;
                 updated.rotated_deg = fields.rotated_deg;
-                updated.ocr_state = expected_ocr_state;
-                updated.ocr_engine = expected_ocr_engine;
+                updated.ocr_state = file.ocr_state.clone();
+                updated.ocr_engine = file.ocr_engine.clone();
                 updates.push(ReconciledUpdate {
                     id: existing.id,
                     row: updated,
                     rename: true,
-                    fts_ocr: Some(expected_ocr_text),
+                    fts_ocr: Some(search::index_text(raw_ocr_text)),
                     replace_fts: true,
                 });
             } else {
@@ -2021,50 +2646,99 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                 removed.push(row);
             }
         }
-        for row in &removed {
-            tx.execute("DELETE FROM files_fts WHERE rowid = ?1", [row.id])?;
-            tx.execute("DELETE FROM files WHERE id = ?1", [row.id])?;
-        }
-        for update in updates.iter().filter(|update| update.rename) {
-            tx.execute(
-                "UPDATE files SET vault_rel_path = ?2 WHERE id = ?1",
-                params![update.id, format!("\u{0}reconcile-{}", update.id)],
-            )?;
-        }
-        for update in updates.iter().filter(|update| !update.rename) {
-            let row = &update.row;
-            tx.execute(
-                "UPDATE files SET
-                    vault_rel_path = ?2, sha256 = ?3, bytes = ?4, mtime_ms = ?5,
-                    ext = ?6, shelf = ?7, year = ?8, date_text = ?9,
-                    store_text = ?10, item_text = ?11, due_date = ?12,
-                    reminder_note = ?13, state = ?14, snoozed_until = ?15,
-                    ocr_state = ?16, ocr_engine = ?17, filed_at_us = ?18,
-                    rotated_deg = ?19
-                 WHERE id = ?1",
-                params![
-                    update.id,
-                    row.vault_rel_path,
-                    row.sha256,
-                    row.bytes,
-                    row.mtime_ms,
-                    row.ext,
-                    row.shelf,
-                    row.year,
-                    row.date_text,
-                    row.store_text,
-                    row.item_text,
-                    row.due_date,
-                    row.reminder_note,
-                    row.state,
-                    row.snoozed_until,
-                    row.ocr_state,
-                    row.ocr_engine,
-                    row.filed_at_us,
-                    row.rotated_deg,
-                ],
-            )?;
-            if update.replace_fts {
+        let reminders: i64 = if updates.is_empty()
+            && inserts.is_empty()
+            && removed.is_empty()
+            && stamp_updates.is_empty()
+        {
+            conn.query_row("SELECT COUNT(*) FROM reminders", [], |row| row.get(0))?
+        } else {
+            let tx = conn.unchecked_transaction()?;
+            for row in &removed {
+                tx.execute("DELETE FROM files_fts WHERE rowid = ?1", [row.id])?;
+                tx.execute("DELETE FROM files WHERE id = ?1", [row.id])?;
+            }
+            for update in updates.iter().filter(|update| update.rename) {
+                tx.execute(
+                    "UPDATE files SET vault_rel_path = ?2 WHERE id = ?1",
+                    params![update.id, format!("\u{0}reconcile-{}", update.id)],
+                )?;
+            }
+            for update in updates.iter().filter(|update| !update.rename) {
+                let row = &update.row;
+                tx.execute(
+                    "UPDATE files SET
+                        vault_rel_path = ?2, sha256 = ?3, bytes = ?4, mtime_ms = ?5,
+                        ext = ?6, shelf = ?7, year = ?8, date_text = ?9,
+                        store_text = ?10, item_text = ?11, due_date = ?12,
+                        reminder_note = ?13, state = ?14, snoozed_until = ?15,
+                        ocr_state = ?16, ocr_engine = ?17, filed_at_us = ?18,
+                        rotated_deg = ?19
+                     WHERE id = ?1",
+                    params![
+                        update.id,
+                        row.vault_rel_path,
+                        row.sha256,
+                        row.bytes,
+                        row.mtime_ms,
+                        row.ext,
+                        row.shelf,
+                        row.year,
+                        row.date_text,
+                        row.store_text,
+                        row.item_text,
+                        row.due_date,
+                        row.reminder_note,
+                        row.state,
+                        row.snoozed_until,
+                        row.ocr_state,
+                        row.ocr_engine,
+                        row.filed_at_us,
+                        row.rotated_deg,
+                    ],
+                )?;
+                if update.replace_fts {
+                    replace_fts_row(
+                        &tx,
+                        update.id,
+                        basename(&row.vault_rel_path),
+                        update.fts_ocr.as_deref().unwrap_or(""),
+                    )?;
+                }
+            }
+            for update in updates.iter().filter(|update| update.rename) {
+                let row = &update.row;
+                tx.execute(
+                    "UPDATE files SET
+                        vault_rel_path = ?2, sha256 = ?3, bytes = ?4, mtime_ms = ?5,
+                        ext = ?6, shelf = ?7, year = ?8, date_text = ?9,
+                        store_text = ?10, item_text = ?11, due_date = ?12,
+                        reminder_note = ?13, state = ?14, snoozed_until = ?15,
+                        ocr_state = ?16, ocr_engine = ?17, filed_at_us = ?18,
+                        rotated_deg = ?19
+                     WHERE id = ?1",
+                    params![
+                        update.id,
+                        row.vault_rel_path,
+                        row.sha256,
+                        row.bytes,
+                        row.mtime_ms,
+                        row.ext,
+                        row.shelf,
+                        row.year,
+                        row.date_text,
+                        row.store_text,
+                        row.item_text,
+                        row.due_date,
+                        row.reminder_note,
+                        row.state,
+                        row.snoozed_until,
+                        row.ocr_state,
+                        row.ocr_engine,
+                        row.filed_at_us,
+                        row.rotated_deg,
+                    ],
+                )?;
                 replace_fts_row(
                     &tx,
                     update.id,
@@ -2072,69 +2746,31 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                     update.fts_ocr.as_deref().unwrap_or(""),
                 )?;
             }
-        }
-        for update in updates.iter().filter(|update| update.rename) {
-            let row = &update.row;
-            tx.execute(
-                "UPDATE files SET
-                    vault_rel_path = ?2, sha256 = ?3, bytes = ?4, mtime_ms = ?5,
-                    ext = ?6, shelf = ?7, year = ?8, date_text = ?9,
-                    store_text = ?10, item_text = ?11, due_date = ?12,
-                    reminder_note = ?13, state = ?14, snoozed_until = ?15,
-                    ocr_state = ?16, ocr_engine = ?17, filed_at_us = ?18,
-                    rotated_deg = ?19
-                 WHERE id = ?1",
-                params![
-                    update.id,
-                    row.vault_rel_path,
-                    row.sha256,
-                    row.bytes,
-                    row.mtime_ms,
-                    row.ext,
-                    row.shelf,
-                    row.year,
-                    row.date_text,
-                    row.store_text,
-                    row.item_text,
-                    row.due_date,
-                    row.reminder_note,
-                    row.state,
-                    row.snoozed_until,
-                    row.ocr_state,
-                    row.ocr_engine,
-                    row.filed_at_us,
-                    row.rotated_deg,
-                ],
-            )?;
-            replace_fts_row(
-                &tx,
-                update.id,
-                basename(&row.vault_rel_path),
-                update.fts_ocr.as_deref().unwrap_or(""),
-            )?;
-        }
-        for file in &inserts {
-            insert_reconciled_row(&tx, file)?;
-        }
-        tx.execute("DELETE FROM reminders", [])?;
-        for record in &scan.reminder_metadata {
-            if let Some(due_date) = record.due_date.as_deref() {
-                tx.execute(
-                    "INSERT OR IGNORE INTO reminders (sha256, due_date, note, state, snoozed_until)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![
-                        record.sha256,
-                        due_date,
-                        record.reminder_note,
-                        record.state,
-                        record.snoozed_until,
-                    ],
-                )?;
+            for file in &inserts {
+                insert_reconciled_row(&tx, file)?;
             }
-        }
-        let reminders: i64 =
-            tx.query_row("SELECT COUNT(*) FROM reminders", [], |row| row.get(0))?;
-        tx.commit()?;
+            db::write_record_stamps(&tx, &stamp_updates)?;
+            tx.execute("DELETE FROM reminders", [])?;
+            for record in &scan.reminder_metadata {
+                if let Some(due_date) = record.due_date.as_deref() {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO reminders (sha256, due_date, note, state, snoozed_until)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![
+                            record.sha256,
+                            due_date,
+                            record.reminder_note,
+                            record.state,
+                            record.snoozed_until,
+                        ],
+                    )?;
+                }
+            }
+            let reminders: i64 =
+                tx.query_row("SELECT COUNT(*) FROM reminders", [], |row| row.get(0))?;
+            tx.commit()?;
+            reminders
+        };
         let removed_ids: HashSet<i64> = removed.iter().map(|row| row.id).collect();
         let kept_previous = previous_rows
             .iter()

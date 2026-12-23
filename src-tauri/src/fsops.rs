@@ -43,7 +43,8 @@
 //! junctions) are rejected; cloud placeholder tags such as OneDrive's are not
 //! links. Source symlinks, directories and special files are rejected.
 
-use crate::paths;
+use crate::{metadata, paths};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{self, File, Metadata, OpenOptions};
@@ -53,6 +54,277 @@ use thiserror::Error;
 
 const BUFFER_SIZE: usize = 64 * 1024;
 const MAX_PUBLISH_ATTEMPTS: u64 = 10_000;
+pub(crate) const MOVE_JOURNAL_VERSION: u32 = 1;
+
+#[cfg(any(windows, test))]
+fn windows_extended_path_string(raw: &str) -> String {
+    if raw.starts_with(r"\\?\") {
+        return raw.to_string();
+    }
+    let normalized = raw.replace('/', "\\");
+    if normalized.starts_with(r"\\?\") {
+        return normalized;
+    }
+    if let Some(rest) = normalized.strip_prefix(r"\\") {
+        if !rest.is_empty() {
+            return format!(r"\\?\UNC\{rest}");
+        }
+    }
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+        return format!(r"\\?\{normalized}");
+    }
+    normalized
+}
+
+/// The extended-length Windows form for native calls, left alone elsewhere.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_extended_path(path: &Path) -> PathBuf {
+    PathBuf::from(windows_extended_path_string(&path.to_string_lossy()))
+}
+
+fn move_journal_name() -> String {
+    format!("move-{:016x}.json", rand::random::<u64>())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MoveJournal {
+    version: u32,
+    host: String,
+    pid: u32,
+    sha256: String,
+    source: String,
+    destination: String,
+    expected_identity: Option<String>,
+    complete: bool,
+}
+
+#[cfg(unix)]
+fn host_name_uncached() -> String {
+    use std::os::raw::c_char;
+    extern "C" {
+        fn gethostname(name: *mut c_char, len: usize) -> i32;
+    }
+    let mut buffer = [0u8; 256];
+    let result = unsafe { gethostname(buffer.as_mut_ptr().cast::<c_char>(), buffer.len()) };
+    if result != 0 {
+        return "unknown".to_string();
+    }
+    let end = buffer
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(buffer.len());
+    let name = String::from_utf8_lossy(&buffer[..end]).trim().to_string();
+    if name.is_empty() {
+        "unknown".to_string()
+    } else {
+        name
+    }
+}
+
+#[cfg(windows)]
+fn host_name_uncached() -> String {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn host_name_uncached() -> String {
+    "unknown".to_string()
+}
+
+pub(crate) fn current_host_name() -> &'static str {
+    static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HOST.get_or_init(host_name_uncached).as_str()
+}
+
+#[cfg(unix)]
+pub(crate) fn process_is_alive(pid: u32) -> bool {
+    use std::os::raw::c_int;
+    extern "C" {
+        fn kill(pid: c_int, sig: c_int) -> c_int;
+    }
+    if pid == 0 || pid > i32::MAX as u32 {
+        return true;
+    }
+    let result = unsafe { kill(pid as c_int, 0) };
+    if result == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(3)
+}
+
+#[cfg(windows)]
+pub(crate) fn process_is_alive(pid: u32) -> bool {
+    use std::ffi::c_void;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const ERROR_INVALID_PARAMETER: u32 = 87;
+    const STILL_ACTIVE: u32 = 259;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn GetExitCodeProcess(handle: *mut c_void, code: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return unsafe { GetLastError() } != ERROR_INVALID_PARAMETER;
+    }
+    let mut code: u32 = 0;
+    let ok = unsafe { GetExitCodeProcess(handle, &mut code) };
+    unsafe { CloseHandle(handle) };
+    ok == 0 || code == STILL_ACTIVE
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn process_is_alive(_pid: u32) -> bool {
+    true
+}
+
+struct MoveJournalSource {
+    vault_root: PathBuf,
+    source_rel: String,
+}
+
+struct MoveJournalGuard {
+    path: PathBuf,
+    journal: MoveJournal,
+    root: PathBuf,
+}
+
+impl MoveJournalGuard {
+    fn create(
+        source: &MoveJournalSource,
+        destination: &Path,
+        sha256: &str,
+        expected_identity: Option<String>,
+        complete: bool,
+    ) -> Result<Self, FsError> {
+        let destination_rel =
+            vault_relative_string(&source.vault_root, destination).ok_or_else(|| {
+                FsError::DestinationWrite {
+                    path: destination.to_path_buf(),
+                    source: io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "destination outside vault",
+                    ),
+                }
+            })?;
+        let journal = MoveJournal {
+            version: MOVE_JOURNAL_VERSION,
+            host: current_host_name().to_string(),
+            pid: std::process::id(),
+            sha256: sha256.to_string(),
+            source: source.source_rel.clone(),
+            destination: destination_rel,
+            expected_identity,
+            complete,
+        };
+        let root = source.vault_root.clone();
+        let dir = root.join(".ligpit");
+        let path = dir.join(move_journal_name());
+        let guard = Self {
+            path,
+            journal,
+            root,
+        };
+        guard.write()?;
+        Ok(guard)
+    }
+
+    fn write(&self) -> Result<(), FsError> {
+        let bytes =
+            serde_json::to_vec(&self.journal).map_err(|error| FsError::DestinationWrite {
+                path: self.path.clone(),
+                source: io::Error::other(error.to_string()),
+            })?;
+        metadata::atomic_replace_file(&self.path, &bytes).map_err(|error| {
+            FsError::DestinationWrite {
+                path: self.path.clone(),
+                source: io::Error::other(error.to_string()),
+            }
+        })
+    }
+
+    fn set_expected_identity(&mut self, identity: String) -> Result<(), FsError> {
+        if self.journal.expected_identity.as_deref() == Some(identity.as_str()) {
+            return Ok(());
+        }
+        self.journal.expected_identity = Some(identity);
+        self.write()
+    }
+
+    fn set_complete(&mut self, complete: bool) -> Result<(), FsError> {
+        if self.journal.complete == complete {
+            return Ok(());
+        }
+        self.journal.complete = complete;
+        self.write()
+    }
+}
+
+impl Drop for MoveJournalGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        let _ = sync_dir(&self.root.join(".ligpit"));
+    }
+}
+
+fn vault_root_for_move(dest_dir: &Path) -> Option<PathBuf> {
+    for ancestor in dest_dir.ancestors() {
+        if let Ok(meta) = fs::symlink_metadata(ancestor.join(".ligpit")) {
+            if !is_link_metadata(ancestor, &meta) && meta.is_dir() {
+                return Some(ancestor.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
+fn vault_relative_string(root: &Path, path: &Path) -> Option<String> {
+    let relative = path.strip_prefix(root).ok()?;
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        match component {
+            std::path::Component::Normal(part) => parts.push(part.to_str()?.to_string()),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if parts.is_empty() || parts[0] == ".ligpit" {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+#[cfg(unix)]
+pub(crate) fn identity_token(path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    Some(format!("unix:{}:{}", meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+pub(crate) fn identity_token(path: &Path) -> Option<String> {
+    let (volume, file_id) = windows_file_identity(path)?;
+    let mut token = format!("windows:{volume}:");
+    for byte in file_id {
+        token.push_str(&format!("{byte:02x}"));
+    }
+    Some(token)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn identity_token(_path: &Path) -> Option<String> {
+    None
+}
 
 /// Windows reparse tag for a symbolic link (`IO_REPARSE_TAG_SYMLINK`).
 pub const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
@@ -96,14 +368,12 @@ pub fn is_cloud_placeholder_attributes(
     windows_placeholder || macos_placeholder
 }
 
-/// Reads file attributes without opening the file or following redirects and
-/// reports whether it is a cloud placeholder whose bytes are not downloaded.
-pub fn is_cloud_placeholder(path: &Path) -> io::Result<bool> {
+/// Decides from metadata already read whether a path is a cloud placeholder.
+pub fn is_cloud_placeholder_metadata(path: &Path, meta: &fs::Metadata) -> bool {
     #[cfg(debug_assertions)]
     if testing::is_marked_cloud_placeholder(path) {
-        return Ok(true);
+        return true;
     }
-    let meta = fs::symlink_metadata(path)?;
     #[cfg(windows)]
     let windows_attributes = {
         use std::os::windows::fs::MetadataExt;
@@ -118,10 +388,14 @@ pub fn is_cloud_placeholder(path: &Path) -> io::Result<bool> {
     };
     #[cfg(not(target_os = "macos"))]
     let macos_flags = None;
-    Ok(is_cloud_placeholder_attributes(
-        windows_attributes,
-        macos_flags,
-    ))
+    is_cloud_placeholder_attributes(windows_attributes, macos_flags)
+}
+
+/// Reads file attributes without opening the file or following redirects and
+/// reports whether it is a cloud placeholder whose bytes are not downloaded.
+pub fn is_cloud_placeholder(path: &Path) -> io::Result<bool> {
+    let meta = fs::symlink_metadata(path)?;
+    Ok(is_cloud_placeholder_metadata(path, &meta))
 }
 
 /// Fault points used by the debug-only testing hooks. Fault injection is
@@ -182,6 +456,8 @@ pub enum FsError {
         published: PathBuf,
         reason: String,
     },
+    #[error("published {} is no longer the verified copy of {}; kept the source", published.display(), path.display())]
+    PublishedChanged { path: PathBuf, published: PathBuf },
     #[error("published {} but could not delete source {}: {}", published.display(), path.display(), source)]
     SourceDelete {
         path: PathBuf,
@@ -262,6 +538,7 @@ impl FsError {
             | FsError::SourceChanged { path, .. }
             | FsError::SourceCheck { path, .. }
             | FsError::SourceDelete { path, .. }
+            | FsError::PublishedChanged { path, .. }
             | FsError::MovePublished { path, .. }
             | FsError::DestinationWrite { path, .. }
             | FsError::Flush { path, .. }
@@ -343,6 +620,7 @@ impl FsError {
             FsError::SourceChanged { published, .. }
             | FsError::SourceCheck { published, .. }
             | FsError::SourceDelete { published, .. }
+            | FsError::PublishedChanged { published, .. }
             | FsError::MovePublished { published, .. }
             | FsError::PartialCleanup { published, .. } => Some(published),
             FsError::SyncDirectory { published, .. } => published.as_deref(),
@@ -865,22 +1143,27 @@ pub enum EntryKind {
 /// (symlinks and junctions) are reported as [`EntryKind::Link`]; cloud
 /// placeholder tags such as OneDrive's keep their underlying file or
 /// directory kind, matching the copy and move rules.
-pub fn entry_kind_no_follow(path: &Path) -> io::Result<Option<EntryKind>> {
+pub fn entry_kind_and_metadata_no_follow(path: &Path) -> io::Result<Option<(EntryKind, Metadata)>> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if is_link_metadata(path, &meta) {
-                Ok(Some(EntryKind::Link))
+            let kind = if is_link_metadata(path, &meta) {
+                EntryKind::Link
             } else if meta.is_dir() {
-                Ok(Some(EntryKind::Dir))
+                EntryKind::Dir
             } else if meta.is_file() {
-                Ok(Some(EntryKind::File))
+                EntryKind::File
             } else {
-                Ok(Some(EntryKind::Other))
-            }
+                EntryKind::Other
+            };
+            Ok(Some((kind, meta)))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+pub fn entry_kind_no_follow(path: &Path) -> io::Result<Option<EntryKind>> {
+    Ok(entry_kind_and_metadata_no_follow(path)?.map(|(kind, _)| kind))
 }
 
 fn validate_dest_dir(dest_dir: &Path) -> Result<(), FsError> {
@@ -1290,6 +1573,8 @@ fn preferred_rename(from: &Path, to: &Path) -> Result<(), PublishFailure> {
         fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
     }
 
+    let from = windows_extended_path(from);
+    let to = windows_extended_path(to);
     let from_w: Vec<u16> = from
         .as_os_str()
         .encode_wide()
@@ -1306,7 +1591,7 @@ fn preferred_rename(from: &Path, to: &Path) -> Result<(), PublishFailure> {
     }
     let error = io::Error::last_os_error();
     let code = error.raw_os_error();
-    if code == Some(80) || code == Some(183) || path_exists_no_follow(to) {
+    if code == Some(80) || code == Some(183) || path_exists_no_follow(&to) {
         return Err(PublishFailure::Collision);
     }
     if code == Some(17) {
@@ -1352,6 +1637,7 @@ fn try_reserve_publish(
     expected_sha: &str,
     expected_bytes: u64,
     source_meta: &Metadata,
+    mut journal: Option<&mut MoveJournalGuard>,
 ) -> Result<ReserveOutcome, FsError> {
     let mut dest_file = match create_private_file(candidate) {
         Ok(file) => file,
@@ -1383,6 +1669,14 @@ fn try_reserve_publish(
         id: FileId::from_metadata(&meta),
         armed: true,
     };
+    if let Some(journal) = journal.as_mut() {
+        if let Some(identity) = identity_token(candidate) {
+            if let Err(error) = journal.set_expected_identity(identity) {
+                cleanup_reserved(dest_file, &mut dest_guard);
+                return Err(error);
+            }
+        }
+    }
     if let Err(source) = check_fault(FaultPoint::AfterReserveCreate) {
         cleanup_reserved(dest_file, &mut dest_guard);
         return Err(FsError::DestinationWrite {
@@ -1466,6 +1760,12 @@ fn try_reserve_publish(
         dest_guard.refresh_from_file(&file);
         let _ = file.sync_all();
     }
+    if let Some(journal) = journal.as_mut() {
+        if let Err(error) = journal.set_complete(true) {
+            let _ = dest_guard.remove_now();
+            return Err(error);
+        }
+    }
     dest_guard.disarm();
     Ok(ReserveOutcome::Published)
 }
@@ -1519,6 +1819,11 @@ fn existing_collision_keys_except(
     Ok(used)
 }
 
+struct PublishedEntry {
+    path: PathBuf,
+    journal: Option<MoveJournalGuard>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn publish_no_clobber(
     dest_dir: &Path,
@@ -1529,7 +1834,8 @@ fn publish_no_clobber(
     sha256: &str,
     bytes: u64,
     source_meta: &Metadata,
-) -> Result<PathBuf, FsError> {
+    journal_source: Option<&MoveJournalSource>,
+) -> Result<PublishedEntry, FsError> {
     let mut used = existing_collision_keys(dest_dir)?;
 
     let mut sequence = 1u64;
@@ -1561,12 +1867,29 @@ fn publish_no_clobber(
             });
         }
         let strategy = publish_strategy();
+        let partial_identity = identity_token(partial);
+        let mut journal = match journal_source {
+            Some(source) => Some(MoveJournalGuard::create(
+                source,
+                &candidate_path,
+                sha256,
+                partial_identity,
+                !matches!(strategy, PublishStrategy::ForceReserveFallback),
+            )?),
+            None => None,
+        };
+        let finish = |journal: Option<MoveJournalGuard>,
+                      partial_guard: &mut CreatedGuard|
+         -> Result<PublishedEntry, FsError> {
+            let path = finish_publish(dest_dir, candidate_path.clone(), partial_guard)?;
+            Ok(PublishedEntry { path, journal })
+        };
         let reserve = match strategy {
             PublishStrategy::ForceReserveFallback => true,
             PublishStrategy::ForceHardLinkFallback => {
                 match try_hard_link(partial, &candidate_path) {
                     Ok(()) => {
-                        return finish_publish(dest_dir, candidate_path, partial_guard);
+                        return finish(journal, partial_guard);
                     }
                     Err(PublishFailure::Collision) => {
                         used.insert(key);
@@ -1578,7 +1901,7 @@ fn publish_no_clobber(
             }
             PublishStrategy::Auto => match preferred_rename(partial, &candidate_path) {
                 Ok(()) => {
-                    return finish_publish(dest_dir, candidate_path, partial_guard);
+                    return finish(journal, partial_guard);
                 }
                 Err(PublishFailure::Collision) => {
                     used.insert(key);
@@ -1588,7 +1911,7 @@ fn publish_no_clobber(
                 Err(PublishFailure::Unsupported) | Err(PublishFailure::CrossDevice) => {
                     match try_hard_link(partial, &candidate_path) {
                         Ok(()) => {
-                            return finish_publish(dest_dir, candidate_path, partial_guard);
+                            return finish(journal, partial_guard);
                         }
                         Err(PublishFailure::Collision) => {
                             used.insert(key);
@@ -1607,9 +1930,19 @@ fn publish_no_clobber(
             },
         };
         if reserve {
-            match try_reserve_publish(partial, &candidate_path, sha256, bytes, source_meta)? {
+            if let Some(guard) = journal.as_mut() {
+                guard.set_complete(false)?;
+            }
+            match try_reserve_publish(
+                partial,
+                &candidate_path,
+                sha256,
+                bytes,
+                source_meta,
+                journal.as_mut(),
+            )? {
                 ReserveOutcome::Published => {
-                    return finish_publish(dest_dir, candidate_path, partial_guard);
+                    return finish(journal, partial_guard);
                 }
                 ReserveOutcome::Collision => {
                     used.insert(key);
@@ -1985,6 +2318,17 @@ fn copy_or_move_attempt(
     delete_source: bool,
 ) -> Result<PublishedFile, FsError> {
     let (max_component, base_name) = component_limits(dest_dir, base)?;
+    let journal_source = if delete_source {
+        vault_root_for_move(dest_dir).and_then(|vault_root| {
+            let source_rel = vault_relative_string(&vault_root, src)?;
+            Some(MoveJournalSource {
+                vault_root,
+                source_rel,
+            })
+        })
+    } else {
+        None
+    };
     if delete_source && matches!(publish_strategy(), PublishStrategy::Auto) {
         if let Some(published) =
             try_direct_move(src, dest_dir, &base_name, max_component, delete_source)?
@@ -2037,7 +2381,18 @@ fn copy_or_move_attempt(
         })?;
     }
 
-    let published_path = publish_no_clobber(
+    if !delete_source {
+        match source_status(src, &source_meta, &sha256, bytes) {
+            SourceStatus::Same => {}
+            SourceStatus::Changed | SourceStatus::Unconfirmed(_) => {
+                return Err(FsError::SourceUnstable {
+                    path: src.to_path_buf(),
+                });
+            }
+        }
+    }
+
+    let published_entry = publish_no_clobber(
         dest_dir,
         &base_name,
         max_component,
@@ -2046,7 +2401,11 @@ fn copy_or_move_attempt(
         &sha256,
         bytes,
         &source_meta,
+        journal_source.as_ref(),
     )?;
+    let published_path = published_entry.path;
+    let published_identity = identity_token(&published_path);
+    let _journal = published_entry.journal;
 
     if delete_source {
         if let Err(source) = check_fault(FaultPoint::AfterPublish) {
@@ -2077,6 +2436,21 @@ fn copy_or_move_attempt(
                 path: src.to_path_buf(),
                 published: published_path,
                 source,
+            });
+        }
+        let published_ok = match (
+            published_identity.as_deref(),
+            fs::symlink_metadata(&published_path),
+        ) {
+            (Some(expected), Ok(meta)) if !meta.file_type().is_symlink() && meta.is_file() => {
+                meta.len() == bytes && identity_token(&published_path).as_deref() == Some(expected)
+            }
+            _ => false,
+        };
+        if !published_ok {
+            return Err(FsError::PublishedChanged {
+                path: src.to_path_buf(),
+                published: published_path,
             });
         }
         match fs::remove_file(src) {
@@ -2291,5 +2665,65 @@ pub fn discard_published_file(path: &Path, expected_sha: &str) -> Result<bool, F
             path: path.to_path_buf(),
             source,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_extended_paths_cover_drives_shares_slashes_and_prefixes() {
+        assert_eq!(
+            windows_extended_path_string(r"C:\Users\Sam\Vault\a.png"),
+            r"\\?\C:\Users\Sam\Vault\a.png"
+        );
+        assert_eq!(
+            windows_extended_path_string("C:/Users/Sam/Vault/a.png"),
+            r"\\?\C:\Users\Sam\Vault\a.png"
+        );
+        assert_eq!(
+            windows_extended_path_string(r"\\server\share\Vault\a.png"),
+            r"\\?\UNC\server\share\Vault\a.png"
+        );
+        assert_eq!(
+            windows_extended_path_string("//server/share/Vault/a.png"),
+            r"\\?\UNC\server\share\Vault\a.png"
+        );
+        assert_eq!(
+            windows_extended_path_string(r"\\?\C:\Users\Sam\a.png"),
+            r"\\?\C:\Users\Sam\a.png"
+        );
+        assert_eq!(
+            windows_extended_path_string(r"\\?\UNC\server\share\a.png"),
+            r"\\?\UNC\server\share\a.png"
+        );
+        assert_eq!(
+            windows_extended_path(Path::new(r"C:\Users\Sam\a.png")),
+            PathBuf::from(r"\\?\C:\Users\Sam\a.png")
+        );
+    }
+
+    #[test]
+    fn temporary_names_stay_inside_one_component() {
+        for base in [
+            format!("{}.png", "a".repeat(251)),
+            format!("{}.png", "\u{6f22}".repeat(100)),
+            format!("{}.png", "\u{1f600}".repeat(100)),
+        ] {
+            for max_component in [20usize, 120, 255] {
+                if let Some(name) = partial_name(&base, max_component) {
+                    assert!(name.len() <= paths::MAX_COMPONENT_BYTES);
+                    assert!(paths::path_units(Path::new(&name)) <= max_component);
+                    assert!(paths::path_units(Path::new(&name)) <= 255);
+                }
+            }
+        }
+        for _ in 0..32 {
+            let name = move_journal_name();
+            assert!(name.len() <= paths::MAX_COMPONENT_BYTES);
+            assert!(paths::path_units(Path::new(&name)) <= 255);
+            assert!(name.starts_with("move-") && name.ends_with(".json"));
+        }
     }
 }
