@@ -945,6 +945,16 @@ fn map_move_error(error: &fsops::FsError) -> CommandError {
     }
 }
 
+fn enqueue_after_move(session: &VaultSession, old_rel_path: &str, new_rel_path: &str) {
+    let old_path = session.root.join(old_rel_path);
+    let new_path = session.root.join(new_rel_path);
+    if session.queue.take_force(&old_path) {
+        session.queue.reread_path(&new_path);
+    } else {
+        session.queue.enqueue(vec![new_path]);
+    }
+}
+
 enum PaperEdit {
     Move {
         shelf: ShelfKind,
@@ -1947,10 +1957,8 @@ impl AppState {
                 .db
                 .update_shared_metadata_fields(&row.sha256, id, &metadata_record)
                 .is_ok();
-        if row.ocr_state == "queued" {
-            session
-                .queue
-                .enqueue(vec![session.root.join(&new_rel_path)]);
+        if matches!(row.ocr_state.as_str(), "queued" | "running") {
+            enqueue_after_move(&session, &row.vault_rel_path, &new_rel_path);
         }
         let fresh = session.db.file_by_id(id).ok().flatten().unwrap_or(updated);
         let view = file_view(&session, &fresh);
@@ -2351,10 +2359,8 @@ impl AppState {
                 .db
                 .update_shared_metadata_fields(&row.sha256, id, &metadata_record)
                 .is_ok();
-        if row.ocr_state == "queued" {
-            session
-                .queue
-                .enqueue(vec![session.root.join(&new_rel_path)]);
+        if matches!(row.ocr_state.as_str(), "queued" | "running") {
+            enqueue_after_move(&session, &original_rel_path, &new_rel_path);
         }
         let fresh = session.db.file_by_id(id).ok().flatten().unwrap_or(updated);
         let view = file_view(&session, &fresh);
@@ -2482,6 +2488,26 @@ impl AppState {
         }
         if session.queue.is_active_for(&path) {
             return Ok(file_view(&session, &row));
+        }
+        if row
+            .vault_rel_path
+            .split('/')
+            .next()
+            .is_some_and(|p| p.eq_ignore_ascii_case("Inbox"))
+            && !fsops::is_cloud_placeholder(&path).unwrap_or(false)
+        {
+            let actual = fsops::sha256_file(&path).map_err(|error| map_move_error(&error))?;
+            if actual != row.sha256 {
+                self.ingest_changed_inbox_file(
+                    &session,
+                    &row,
+                    &path,
+                    &actual,
+                    &FileEdits::default(),
+                )?;
+                let fresh = session.db.file_by_id(id).ok().flatten().unwrap_or(row);
+                return Ok(file_view(&session, &fresh));
+            }
         }
         let changed = session
             .db
@@ -2757,10 +2783,8 @@ impl AppState {
         let index_ok = !super::take_fail_next_index_update()
             && matches!(session.db.update_filed_row(id, &restored_row), Ok(true));
         let listed = shared_ok && index_ok;
-        if row.ocr_state == "queued" {
-            session
-                .queue
-                .enqueue(vec![session.root.join(&restored_row.vault_rel_path)]);
+        if matches!(row.ocr_state.as_str(), "queued" | "running") {
+            enqueue_after_move(&session, &row.vault_rel_path, &restored_row.vault_rel_path);
         }
         if !listed {
             return Err(CommandError::new(

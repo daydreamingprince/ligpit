@@ -42,6 +42,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - The details you typed stay with their paper, also when filing fails, when you undo it, when another file is saved in its place, when reading finishes while you type, or when a drive comes back.
 - If a sync service leaves two versions of a paper's details, Ligpit keeps both.
 - Words already read from a paper are kept if reading it again fails. A turned PDF scan keeps its typed text too.
+- A paper that can't be opened for a moment waits and is read later, and one you file or rename while it is being read is still read.
 - If a paper's saved details can't be read for a moment, its name and dates stay as they were.
 - If you use a newer Ligpit on another computer with the same folder, this version keeps the details the newer one saved.
 - Undo puts a paper back under the exact name you gave it, and says so when the paper is open in another app or only in the cloud.

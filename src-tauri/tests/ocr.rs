@@ -1378,6 +1378,88 @@ fn file_edited_while_being_read_stays_queued_and_saves_the_old_hash_reading() {
 }
 
 #[test]
+fn a_new_paper_under_a_name_still_being_read_is_read_too() {
+    let fixture = queue_fixture("ligpit-queue-reused-name");
+    let path = write_inbox(&fixture, "scan.png", &synthetic_png(232));
+    let rel = "Inbox/scan.png";
+    let gate = Gate::new();
+    let engine = mock_engine(
+        "mock",
+        "SOMEWORDS 2323",
+        EngineOptions {
+            gate: Some(Arc::clone(&gate)),
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    rebuild(&fixture);
+    queue.enqueue(vec![path.clone()]);
+    assert!(gate.wait_for_waiters(1));
+    let drawer = fixture.vault.join("Receipts").join("2026");
+    fs::create_dir_all(&drawer).expect("year");
+    fs::rename(&path, drawer.join("scan.png")).expect("file the first paper");
+    write_file(&path, &synthetic_png(233));
+    rebuild(&fixture);
+    queue.enqueue(vec![path.clone()]);
+    gate.release();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(row(&fixture, rel).ocr_state, "done");
+}
+
+#[test]
+fn a_file_that_cannot_be_opened_is_left_to_be_read_later() {
+    let fixture = queue_fixture("ligpit-queue-open-trouble");
+    let a = write_inbox(&fixture, "a.png", &synthetic_png(234));
+    let b = write_inbox(&fixture, "b.png", &synthetic_png(235));
+    let gone_bytes = synthetic_png(236);
+    let gone = write_inbox(&fixture, "gone.png", &gone_bytes);
+    let gate = Gate::new();
+    let clock = FakeClock::new();
+    let engine = mock_engine(
+        "mock",
+        "HELDWORDS 3434",
+        EngineOptions {
+            gate: Some(Arc::clone(&gate)),
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine_and_clock(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    )
+    .expect("queue");
+    rebuild(&fixture);
+    queue.enqueue(vec![a, b]);
+    assert!(gate.wait_for_waiters(2));
+    queue.enqueue(vec![gone.clone()]);
+    fs::remove_file(&gone).expect("remove before its turn");
+    gate.release();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(row(&fixture, "Inbox/gone.png").ocr_state, "queued");
+    assert!(
+        metadata::read_ocr_record(&fixture.vault, &sha256_hex(&gone_bytes))
+            .expect("read")
+            .is_none()
+    );
+    assert_eq!(queue.progress().failed, 0);
+    let samples = clock.samples();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(
+        clock.samples() <= samples + 1,
+        "an unopenable file kept the wake watcher busy: {} samples in 400 ms",
+        clock.samples().saturating_sub(samples)
+    );
+}
+
+#[test]
 fn identical_files_share_one_reading() {
     let fixture = queue_fixture("ligpit-queue-identical");
     let bytes = synthetic_png(41);
@@ -2012,6 +2094,44 @@ fn waiting_reading_is_tried_again_by_itself_after_sleep() {
         .expect("search")
         .iter()
         .any(|hit| hit.vault_rel_path == rel));
+}
+
+#[test]
+fn a_new_batch_does_not_forget_a_waiting_paper() {
+    let fixture = queue_fixture("ligpit-queue-keep-waiting");
+    let a = write_inbox(&fixture, "a.png", &synthetic_png(237));
+    let b = write_inbox(&fixture, "b.png", &synthetic_png(238));
+    let clock = FakeClock::new();
+    let engine = mock_engine(
+        "mock",
+        "LATERWORDS 5656",
+        EngineOptions {
+            temporary_failures: 2,
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine_and_clock(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    )
+    .expect("queue");
+    rebuild(&fixture);
+    queue.enqueue(vec![a]);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    queue.enqueue(vec![b]);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    std::thread::sleep(Duration::from_millis(250));
+    clock.advance_asleep(Duration::from_secs(3600));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while row(&fixture, "Inbox/a.png").ocr_state != "done" {
+        assert!(
+            Instant::now() < deadline,
+            "the waiting paper must be tried after waking"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]

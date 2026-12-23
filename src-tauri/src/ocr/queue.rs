@@ -281,7 +281,10 @@ struct State {
     subscribers: Vec<mpsc::Sender<OcrProgressEvent>>,
     sha_stripes: Vec<Arc<Mutex<()>>>,
     force_paths: HashSet<PathBuf>,
+    /// Read again after the running job, whatever the file holds.
     rerun_after: HashSet<PathBuf>,
+    /// Read again after the running job only if the file's bytes changed.
+    recheck_after: HashSet<PathBuf>,
 }
 
 impl State {
@@ -300,7 +303,17 @@ impl State {
                 .collect(),
             force_paths: HashSet::new(),
             rerun_after: HashSet::new(),
+            recheck_after: HashSet::new(),
         }
+    }
+
+    fn start_new_batch(&mut self) {
+        self.known
+            .retain(|_, entry| entry.state == OcrFileState::Waiting);
+        let known = &self.known;
+        self.order.retain(|path| known.contains_key(path));
+        self.completed = 0;
+        self.scheduled_paths.clear();
     }
 }
 
@@ -427,14 +440,15 @@ fn schedule_jobs(inner: &Inner, jobs: Vec<Job>) {
             return;
         }
         if state.active == 0 && state.queue.is_empty() {
-            state.known.clear();
-            state.order.clear();
-            state.completed = 0;
-            state.scheduled_paths.clear();
+            state.start_new_batch();
         }
         let mut added_paths = Vec::new();
         for job in jobs {
             if !state.scheduled_paths.insert(job.path.clone()) {
+                // Scheduled but no longer waiting in line: a worker holds it.
+                if !state.queue.iter().any(|queued| queued.path == job.path) {
+                    state.recheck_after.insert(job.path.clone());
+                }
                 continue;
             }
             if !state.known.contains_key(&job.path) {
@@ -665,7 +679,7 @@ fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) -> 
             emit(
                 inner,
                 &job.path,
-                OcrFileState::Queued,
+                OcrFileState::Waiting,
                 Some("file changed while reading"),
             );
             false
@@ -698,6 +712,16 @@ fn preserve_or_fail(inner: &Inner, job: &Job, sha256: &str, detail: String) {
 
 fn fail_job_without_hash(inner: &Inner, job: &Job, error: OcrError) {
     if inner.is_cancelled() {
+        return;
+    }
+    if matches!(error, OcrError::Io) {
+        lock_state(inner).force_paths.remove(&job.path);
+        emit(
+            inner,
+            &job.path,
+            OcrFileState::Waiting,
+            Some("this file could not be opened"),
+        );
         return;
     }
     match inner.with_db(|db| db.ocr_row_by_path(&job.rel_path)) {
@@ -942,6 +966,10 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         Err(error)
             if error.is_reading_unavailable()
                 || error.is_temporary()
+                || matches!(
+                    error,
+                    OcrError::Pdf(crate::pdf::PdfError::LibraryUnavailable(_))
+                )
                 || (slept_during_reading
                     && matches!(error, OcrError::Pdf(crate::pdf::PdfError::HelperLost))) =>
         {
@@ -1094,12 +1122,26 @@ fn worker_loop(inner: Arc<Inner>) {
             Ok(rerun) => needs_rerun = rerun,
             Err(_) => handle_job_panic(&inner, &job, &observed_hash),
         }
+        let recheck = lock_state(&inner).recheck_after.remove(&job.path);
+        let observed = observed_hash
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let content_changed = recheck
+            && match observed.as_deref() {
+                Some(old) => match read_file_capped(&job.path) {
+                    Ok(bytes) => sha256_hex(&bytes) != old,
+                    Err(_) => true,
+                },
+                None => true,
+            };
         {
             let mut state = lock_state(&inner);
             state.active = state.active.saturating_sub(1);
             state.scheduled_paths.remove(&job.path);
-            let after_turn = state.rerun_after.remove(&job.path);
-            let rerun = (needs_rerun || after_turn) && !state.cancelled;
+            // Both are taken here, so a request made during the check above still counts.
+            let asked = state.rerun_after.remove(&job.path);
+            let late = state.recheck_after.remove(&job.path);
+            let rerun = (needs_rerun || content_changed || asked || late) && !state.cancelled;
             if rerun && state.scheduled_paths.insert(job.path.clone()) {
                 if let Some(entry) = state.known.get_mut(&job.path) {
                     let old_state = entry.state;
@@ -1273,10 +1315,7 @@ impl OcrQueue {
                     return Ok(resolved_count);
                 }
                 if !had_jobs && state.active == 0 && state.queue.is_empty() {
-                    state.known.clear();
-                    state.order.clear();
-                    state.completed = 0;
-                    state.scheduled_paths.clear();
+                    state.start_new_batch();
                 }
                 let mut events = Vec::new();
                 for (path, rel_path, reading) in resolved {
@@ -1386,18 +1425,24 @@ impl OcrQueue {
         );
     }
 
-    /// True when this path is queued or running in this session.
+    /// Takes a pending "Read again" request away from a path that moved.
+    pub fn take_force(&self, path: &Path) -> bool {
+        let resolved = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.inner.vault.join(path)
+        };
+        lock_state(&self.inner).force_paths.remove(&resolved)
+    }
+
+    /// True when this path has a reading queued or running in this session.
     pub fn is_active_for(&self, path: &Path) -> bool {
         let resolved = if path.is_absolute() {
             path.to_path_buf()
         } else {
             self.inner.vault.join(path)
         };
-        let state = lock_state(&self.inner);
-        state.scheduled_paths.contains(&resolved)
-            || state.known.get(&resolved).is_some_and(|entry| {
-                matches!(entry.state, OcrFileState::Queued | OcrFileState::Running)
-            })
+        lock_state(&self.inner).scheduled_paths.contains(&resolved)
     }
 
     /// Returns a snapshot of per-file and overall progress.

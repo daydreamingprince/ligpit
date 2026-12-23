@@ -10,7 +10,7 @@ use ligpit_lib::fsops;
 #[cfg(debug_assertions)]
 use ligpit_lib::fsops::testing as fsops_testing;
 use ligpit_lib::metadata;
-use ligpit_lib::ocr::{OcrEngine, OcrError, OcrLine, OcrOutput};
+use ligpit_lib::ocr::{EngineFailure, OcrEngine, OcrError, OcrLine, OcrOutput};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Cursor;
@@ -91,6 +91,7 @@ struct TestEngine {
     mode: Mutex<EngineMode>,
     calls: AtomicUsize,
     gates: Mutex<VecDeque<Arc<Gate>>>,
+    temporary_failures: AtomicUsize,
 }
 
 impl TestEngine {
@@ -99,6 +100,7 @@ impl TestEngine {
             mode: Mutex::new(EngineMode::Fixed(text.to_string())),
             calls: AtomicUsize::new(0),
             gates: Mutex::new(VecDeque::new()),
+            temporary_failures: AtomicUsize::new(0),
         })
     }
 
@@ -107,7 +109,12 @@ impl TestEngine {
             mode: Mutex::new(EngineMode::Quadrant),
             calls: AtomicUsize::new(0),
             gates: Mutex::new(VecDeque::new()),
+            temporary_failures: AtomicUsize::new(0),
         })
+    }
+
+    fn fail_temporarily(&self, count: usize) {
+        self.temporary_failures.store(count, Ordering::SeqCst);
     }
 
     fn set_mode(&self, mode: EngineMode) {
@@ -142,6 +149,15 @@ impl OcrEngine for TestEngine {
             .pop_front();
         if let Some(gate) = gate {
             gate.enter_and_wait();
+        }
+        let remaining = self.temporary_failures.load(Ordering::SeqCst);
+        if remaining > 0 {
+            self.temporary_failures
+                .store(remaining - 1, Ordering::SeqCst);
+            return Err(OcrError::EngineFailure(EngineFailure::new(
+                "com.apple.Vision",
+                9,
+            )));
         }
         let mode = self.mode.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let text = match mode {
@@ -1121,6 +1137,33 @@ fn read_again_on_a_cloud_placeholder_waits_without_replacing_text() {
     );
     #[cfg(debug_assertions)]
     fsops_testing::clear_cloud_placeholder_for(&path);
+}
+
+#[test]
+fn read_again_works_after_a_queued_inbox_file_was_edited() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine.clone(), "ligpit-edited-while-queued");
+    let (first, second) = hold_both_workers(&engine, &fx);
+    let (id, rel, _) = import_image(&fx, "third.png", &synthetic_png(205));
+    write_file(&vault_path(&fx.root, &rel), &synthetic_png(206));
+    first.release();
+    second.release();
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_ne!(
+        fx.state.get_file(id).expect("row").ocr_state,
+        OcrState::Done
+    );
+
+    fx.state.read_again(id).expect("read again");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        fx.state.get_file(id).expect("row").ocr_state,
+        OcrState::Done
+    );
+    assert_eq!(
+        fx.state.get_preview_text(id).expect("preview").text,
+        TOKEN_A
+    );
 }
 
 #[test]
@@ -2595,6 +2638,63 @@ fn a_queued_paper_undone_before_its_turn_is_still_read() {
     assert_eq!(
         fx.state.get_preview_text(id).expect("preview").text,
         TOKEN_A
+    );
+}
+
+#[test]
+fn a_paper_filed_while_being_read_is_still_read_after_a_passing_failure() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine.clone(), "ligpit-running-file-passing");
+    let gate = engine.gate_next();
+    engine.fail_temporarily(2);
+    let (id, _, _) = import_image(&fx, "reading.png", &synthetic_png(207));
+    assert!(gate.wait_started(WAIT_TIMEOUT));
+    assert_eq!(
+        fx.state.get_file(id).expect("row").ocr_state,
+        OcrState::Running
+    );
+    file_paper(&fx.state, id, "Receipts", "2026-12-22", "reading.png");
+    gate.release();
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let file = fx.state.get_file(id).expect("filed row");
+    assert_eq!(file.path, "Receipts/2026/reading.png");
+    assert_eq!(file.ocr_state, OcrState::Done);
+    assert_eq!(
+        fx.state.get_preview_text(id).expect("preview").text,
+        TOKEN_A
+    );
+}
+
+#[test]
+fn read_again_survives_a_move_made_before_reading_starts() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine.clone(), "ligpit-reread-move-before-start");
+    let (id, _, _) = import_ready(&fx, "photo.png", 208);
+    file_paper(&fx.state, id, "Receipts", "2026-03-14", "receipt.png");
+    engine.set_text(TOKEN_B);
+    let (first, second) = hold_both_workers(&engine, &fx);
+    fx.state.read_again(id).expect("read again");
+    let moved = fx
+        .state
+        .move_file(id, "Bills", Some("2026-03-14"))
+        .expect("move before reading starts");
+    assert_eq!(moved.file.path, "Bills/2026/receipt.png");
+    let before = engine.calls();
+    first.release();
+    second.release();
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        engine.calls(),
+        before + 1,
+        "the forced reread must run at the new path"
+    );
+    assert_eq!(
+        fx.state.get_file(id).expect("row").ocr_state,
+        OcrState::Done
+    );
+    assert_eq!(
+        fx.state.get_preview_text(id).expect("preview").text,
+        TOKEN_B
     );
 }
 

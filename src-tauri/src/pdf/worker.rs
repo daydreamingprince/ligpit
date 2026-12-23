@@ -532,7 +532,9 @@ fn run_server(ready_delay_ms: u64) -> ! {
 }
 
 fn helper_program() -> Result<PathBuf, PdfError> {
-    let current = std::env::current_exe().map_err(|_| PdfError::Invalid)?;
+    let current = std::env::current_exe().map_err(|_| {
+        PdfError::LibraryUnavailable("the PDF reader could not be started".to_string())
+    })?;
     let file_name = current
         .file_name()
         .and_then(|name| name.to_str())
@@ -914,17 +916,19 @@ impl PdfSession {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = command.spawn().map_err(|_| PdfError::Invalid)?;
+        let reader_start_error =
+            || PdfError::LibraryUnavailable("the PDF reader could not be started".to_string());
+        let mut child = command.spawn().map_err(|_| reader_start_error())?;
         let Some(stdin) = child.stdin.take() else {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(PdfError::Invalid);
+            return Err(reader_start_error());
         };
         let Some(stdout) = child.stdout.take() else {
             drop(stdin);
             let _ = child.kill();
             let _ = child.wait();
-            return Err(PdfError::Invalid);
+            return Err(reader_start_error());
         };
         ACTIVE_SESSIONS.fetch_add(1, Ordering::SeqCst);
         SESSIONS_STARTED.fetch_add(1, Ordering::SeqCst);

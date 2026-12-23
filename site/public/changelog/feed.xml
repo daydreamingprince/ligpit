@@ -5,13 +5,13 @@
 <id>https://ligpit.princegrivialde.dev/changelog/</id>
 <link href="https://ligpit.princegrivialde.dev/changelog/"/>
 <link rel="self" type="application/atom+xml" href="https://ligpit.princegrivialde.dev/changelog/feed.xml"/>
-<updated>2026-12-23T18:26:17Z</updated>
+<updated>2026-12-23T18:54:30Z</updated>
 <author><name>Ligpit</name></author>
 <entry>
 <title>In progress, not released yet</title>
 <id>https://ligpit.princegrivialde.dev/changelog/#unreleased</id>
 <link href="https://ligpit.princegrivialde.dev/changelog/#unreleased"/>
-<updated>2026-12-23T18:26:17Z</updated>
+<updated>2026-12-23T18:54:30Z</updated>
 <content type="html">&lt;p&gt;&lt;strong&gt;There is nothing to download yet.&lt;/strong&gt; This is what already works in the source code and will be in the first version, 0.1.0.&lt;/p&gt;
 &lt;section class=&quot;section&quot;&gt;
 &lt;h3&gt;Added&lt;/h3&gt;
@@ -47,6 +47,7 @@
 &lt;li&gt;The details you typed stay with their paper, also when filing fails, when you undo it, when another file is saved in its place, when reading finishes while you type, or when a drive comes back.&lt;/li&gt;
 &lt;li&gt;If a sync service leaves two versions of a paper's details, Ligpit keeps both.&lt;/li&gt;
 &lt;li&gt;Words already read from a paper are kept if reading it again fails. A turned PDF scan keeps its typed text too.&lt;/li&gt;
+&lt;li&gt;A paper that can't be opened for a moment waits and is read later, and one you file or rename while it is being read is still read.&lt;/li&gt;
 &lt;li&gt;If a paper's saved details can't be read for a moment, its name and dates stay as they were.&lt;/li&gt;
 &lt;li&gt;If you use a newer Ligpit on another computer with the same folder, this version keeps the details the newer one saved.&lt;/li&gt;
 &lt;li&gt;Undo puts a paper back under the exact name you gave it, and says so when the paper is open in another app or only in the cloud.&lt;/li&gt;
