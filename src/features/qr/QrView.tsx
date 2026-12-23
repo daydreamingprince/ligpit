@@ -310,8 +310,8 @@ export function QrView({ onClose, onAddFiles }: Props) {
                         onDoubleClick={() => record.kind !== 'sign_in_code' && show(record)}
                       >
                         <span className="qr-row-words">
-                          <strong dir="auto" title={rowTitle(record)}>
-                            {rowTitle(record)}
+                          <strong title={rowTitle(record)}>
+                            <bdi>{rowTitle(record)}</bdi>
                           </strong>
                           <span>{sub(record)}</span>
                           <Marked code={record} />
@@ -332,7 +332,9 @@ export function QrView({ onClose, onAddFiles }: Props) {
               {chosen && shown && (
                 <div key={chosen.sha256} className={`qr-slip qr-sheet k-${shown.kind}${unread ? ' unread' : ''}`}>
                   <span className="qr-tag">{KIND_NAME[shown.kind]}</span>
-                  <strong dir="auto">{rowTitle(shown)}</strong>
+                  <strong>
+                    <bdi>{rowTitle(shown)}</bdi>
+                  </strong>
                   <span className="qr-sub">
                     {[shown.app_label === rowTitle(shown) ? null : shown.app_label, shortTail(shown)].filter(Boolean).join(' · ')}
                   </span>
@@ -532,7 +534,7 @@ function Words({ store, record, shown, several, at, onAt, opened, twins, onSee, 
 
   return (
     <>
-      <p className="sentence">
+      <p className="sentence" data-len={sentence(shown).flat().join('').length > 90 ? 'dense' : undefined}>
         {sentence(shown).map((part, i) =>
           Array.isArray(part) ? (
             <bdi key={i} className="qr-name">
