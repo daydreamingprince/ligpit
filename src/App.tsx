@@ -18,6 +18,7 @@ import { Slip } from './features/shell/Slip';
 import { TopBar } from './features/shell/TopBar';
 import { isMac } from './features/shell/platform';
 import { ShelfView } from './features/look/ShelfView';
+import { MoneyPage } from './features/money/MoneyPage';
 import { Preview } from './features/look/Preview';
 import { Search, type Recent } from './features/look/Search';
 import { capitalize, titleFromFilename } from './features/desk/format';
@@ -117,6 +118,11 @@ export default function App() {
     if (opener?.isConnected) opener.focus();
     else focusDesk();
   }, []);
+  const [money, setMoney] = useState(false);
+  const leaveMoney = useCallback(() => {
+    setMoney(false);
+    setTimeout(() => document.querySelector<HTMLElement>('[data-money]')?.focus());
+  }, []);
   const openAboutLink = useCallback((link: AboutLink) => openLink(link), []);
   const store = useMemo(createDeskStore, []);
   const state = useDesk(store);
@@ -205,7 +211,8 @@ export default function App() {
       // In a field or an editable word, Cmd/Ctrl+Z stays that field's own undo.
       if (command && key === 'z' && !event.shiftKey && !event.altKey && !typing(event.target)) {
         event.preventDefault();
-        if (!event.repeat) store.undo();
+        // The desk is out of sight behind the Money page, so nothing on it is changed from there.
+        if (!event.repeat && !money) store.undo();
         return;
       }
       if (key === 'Escape') setDropping(false);
@@ -214,6 +221,8 @@ export default function App() {
         if (!event.repeat) void store.toggleMute();
         return;
       }
+      // The Money page has its own keys.
+      if (money) return;
       // With a drawer open, the waiting paper is left exactly as it is.
       if (opened) {
         if (key === 'Escape') backToDesk();
@@ -250,7 +259,7 @@ export default function App() {
     };
     window.addEventListener('keydown', keys);
     return () => window.removeEventListener('keydown', keys);
-  }, [store, search, choose, look, opened, backToDesk]);
+  }, [store, search, choose, look, opened, backToDesk, money]);
 
   useEffect(() => {
     const front = () => void store.checkFolder();
@@ -276,6 +285,8 @@ export default function App() {
         onMute={() => void store.toggleMute()}
         onSearch={search}
         onAddFiles={() => void choose()}
+        moneyOpen={money}
+        onMoney={() => (money ? leaveMoney() : setMoney(true))}
         onOpenLink={openAboutLink}
       />
       <main className="main">
@@ -326,10 +337,13 @@ export default function App() {
             }}
           />
         )}
-        {desk && opened && <ShelfView shelf={opened} store={store} count={store.drawers().find((d) => d.shelf === opened)!.count} onLook={look} onBack={backToDesk} />}
-        {desk && !opened && <Desk store={store} onPreview={look} onChoose={() => void choose()} />}
+        {desk && money && (
+          <MoneyPage onLook={look} onBack={leaveMoney} onAnnounce={store.announce} covered={searching || !!preview} revision={state.filed.length + state.touched.n} />
+        )}
+        {desk && !money && opened && <ShelfView shelf={opened} store={store} count={store.drawers().find((d) => d.shelf === opened)!.count} onLook={look} onBack={backToDesk} />}
+        {desk && !money && !opened && <Desk store={store} onPreview={look} onChoose={() => void choose()} />}
       </main>
-      {desk && (
+      {desk && !money && (
         <>
           <div className="ledge" />
           <Drawers drawers={store.drawers()} chosen={chosen?.ready ? chosen.shelf : null} opened={opened} rise={rise} onOpen={openDrawer} got={state.mark} />

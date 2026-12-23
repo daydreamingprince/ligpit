@@ -51,6 +51,8 @@ export interface SuggestionView {
   docKind: DocKind;
   doubtfulFields: string[];
   altDate: string | null;
+  /** Version 0.2: what the paper says about money. Absent until the core reads amounts. */
+  money?: AmountReading | null;
 }
 
 export interface FileEdits {
@@ -60,6 +62,9 @@ export interface FileEdits {
   item?: string;
   filename?: string;
   dueDate?: string;
+  totalMinor?: string;
+  currency?: string;
+  moneyDirection?: MoneyDirection;
 }
 
 export interface ImportedFile {
@@ -215,3 +220,57 @@ export async function pickFiles(): Promise<string[]> {
   if (!chosen) return [];
   return Array.isArray(chosen) ? chosen : [chosen];
 }
+
+/* ----- money (version 0.2 and later) ----- */
+
+/** Names as in src-tauri/src/amounts.rs. */
+export type MoneyDirection = 'out' | 'in' | 'notPayment';
+
+export interface AmountReading {
+  /**
+   * Whole smallest units (the core's i64) as text, so very large totals keep every digit.
+   * With no currency, the number is in hundredths.
+   */
+  totalMinor: string | null;
+  currency: string | null;
+  moneyDirection: MoneyDirection | null;
+  amountNeedsCheck: boolean;
+  currencyIsGuess: boolean;
+}
+
+/** One filed paper that carries an amount. */
+export interface MoneyPaper {
+  id: number;
+  date: string | null;
+  store: string | null;
+  item: string | null;
+  /** The heading it prints under, such as Groceries. */
+  type: string | null;
+  docKind: DocKind;
+  totalMinor: string;
+  currency: string | null;
+  moneyDirection: MoneyDirection;
+  amountNeedsCheck: boolean;
+}
+
+/** Papers that may be one payment, such as a bill, its payment and its receipt. */
+export interface PossibleDouble {
+  ids: number[];
+  /** The paper that stands for the group once the person says it is one payment. */
+  countId: number;
+  /** What they share, in words: "Same shop, amount and reference HP-4471." */
+  reason: string;
+  decision: 'same' | 'different' | null;
+}
+
+export interface MoneyData {
+  /** The computer's date, so the page opens on this month. */
+  today: string;
+  papers: MoneyPaper[];
+  doubles: PossibleDouble[];
+}
+
+export const moneyList = () => invoke<MoneyData>('money_list');
+export const moneySetCurrency = (id: number, currency: string | null) => invoke<void>('money_set_currency', { id, currency });
+export const moneyDecideDouble = (ids: number[], decision: PossibleDouble['decision']) =>
+  invoke<void>('money_decide_double', { ids, decision });

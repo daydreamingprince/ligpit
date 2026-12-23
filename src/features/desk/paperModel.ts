@@ -1,7 +1,8 @@
 // What one waiting paper says: its sentence, title, file name and state line.
-import type { FileEdits, FileView, Shelf, SuggestionView } from '../../lib/ipc';
+import type { FileEdits, FileView, MoneyDirection, Shelf, SuggestionView } from '../../lib/ipc';
+import { formatDecimal, placesOf, toDecimal, toMinor } from '../money/money';
 import { capitalize, fileNameFor, formatDate, safeName, slug } from './format';
-import { PLACEHOLDER, STATE_LINE, split, type MessageKey, type Slot } from './messages';
+import { MESSAGES, PLACEHOLDER, STATE_LINE, split, type MessageKey, type Slot } from './messages';
 
 /** What the person changed. `undefined` means "use the suggestion"; dates are ISO. */
 export interface Edits {
@@ -15,13 +16,52 @@ export interface Edits {
   /** Typed text that is not a date yet. It stays in its slot, and the paper waits. */
   badDate?: string;
   badRemind?: string;
+  /** Plain decimal text, such as "1240.00"; "" means no amount. */
+  amount?: string;
+  currency?: string;
+  direction?: MoneyDirection;
+  /** Typed text that was not an amount. It never stops filing. */
+  badAmount?: string;
   cleared?: Partial<Record<'date' | 'store' | 'item' | 'shelf', boolean>>;
 }
 
 export type PaperState =
   | 'reading' | 'ready' | 'noText' | 'locked' | 'unreadable' | 'unsupported' | 'waiting';
 
+export interface PaperMoney {
+  /** Plain decimal text, or "" when no amount was read. */
+  amount: string;
+  /** Null until the paper or the person says which. A guess is never shown as the answer. */
+  currency: string | null;
+  guess: string | null;
+  direction: MoneyDirection;
+  doubtful: boolean;
+}
+
+function moneyOf(known: SuggestionView | null, edits: Edits): PaperMoney | null {
+  const read = known?.money;
+  if (!read) return null;
+  const sure = read.currencyIsGuess ? null : read.currency;
+  const currency = edits.currency ?? sure;
+  const readAs = read.totalMinor === null ? '' : toDecimal(BigInt(read.totalMinor), placesOf(sure));
+  let amount = edits.amount ?? readAs;
+  let dropped = false;
+  if (amount) {
+    const places = placesOf(currency);
+    const { minor, exact } = toMinor(amount, places);
+    dropped = !exact;
+    if (exact) amount = toDecimal(minor, places);
+  }
+  return {
+    amount, currency,
+    guess: currency ? null : read.currency,
+    direction: edits.direction ?? read.moneyDirection ?? 'out',
+    doubtful: dropped || (read.amountNeedsCheck && edits.amount === undefined),
+  };
+}
+
 export interface Paper {
+  money: PaperMoney | null;
   id: number;
   file: FileView;
   state: PaperState;
@@ -108,10 +148,22 @@ export function buildPaper(
     main = kind;
   }
 
+  // The amount joins the sentence as a whole message of its own.
+  const money = moneyOf(known, edits);
+  let extra: MessageKey | null = null;
+  if (money) {
+    const paid = `${main}.paid` as MessageKey;
+    if (money.direction === 'notPayment') extra = 'amount.none';
+    else if (money.direction === 'in') extra = 'amount.in';
+    else if (paid in MESSAGES) main = paid;
+    else extra = 'amount.total';
+  }
+
   // Until the engine has described the paper there is nothing true to say about it.
   const keys: MessageKey[] = reading ? ['reading'] : known ? [main] : [];
   if (known) {
     if (doubts.has('date') && altDate) keys.push('date.doubt');
+    if (extra) keys.push(extra);
     keys.push('shelf');
     if (remind || unread.remind !== null) keys.push(`remind.${known?.reminder?.kind ?? 'other'}`);
   }
@@ -151,7 +203,7 @@ export function buildPaper(
 
   return {
     id: file.id, file, state, ready: !reading && known !== null, suggestion: known,
-    shelf, date, altDate, store, item, name,
+    shelf, date, altDate, store, item, name, money,
     remind, unread, doubts, keys, title, filename, stateLine,
     needsLook: !reading && known !== null && (unread.date !== null || unread.remind !== null || !shelf || doubts.size > 0 || state === 'noText' || state === 'locked' || state === 'unreadable' || state === 'unsupported'),
   };
@@ -161,7 +213,7 @@ export function placeholderFor(paper: Paper, slot: Slot): string {
   const kind = paper.suggestion?.docKind;
   if (slot === 'item') return kind === 'warranty' ? PLACEHOLDER.item.warranty : kind === 'id' ? PLACEHOLDER.item.id : PLACEHOLDER.item.other;
   if (slot === 'store') return kind === 'id' ? PLACEHOLDER.store.id : PLACEHOLDER.store.other;
-  if (slot === 'date' || slot === 'name' || slot === 'shelf') return PLACEHOLDER[slot];
+  if (slot === 'date' || slot === 'name' || slot === 'shelf' || slot === 'amount') return PLACEHOLDER[slot];
   return '';
 }
 
@@ -174,6 +226,7 @@ export function slotValue(paper: Paper, slot: Slot): string {
     case 'item': return paper.item;
     case 'store': return paper.store;
     case 'name': return paper.name;
+    case 'amount': return paper.money?.amount ? formatDecimal(paper.money.amount, paper.money.currency) : '';
   }
 }
 
@@ -195,5 +248,13 @@ export function editsForEngine(paper: Paper, edits: Edits): FileEdits {
   if (named && paper.filename !== paper.suggestion.filename) out.filename = paper.filename;
   if (edits.remind !== undefined) out.dueDate = edits.remind;
   else if (paper.suggestion.reminder?.isPast) out.dueDate = '';
+  // As above: only what the person changed about the money.
+  if (paper.money) {
+    if (edits.amount !== undefined || edits.currency !== undefined) {
+      out.totalMinor = paper.money.amount ? toMinor(paper.money.amount, placesOf(paper.money.currency)).minor.toString() : '';
+      if (paper.money.currency) out.currency = paper.money.currency;
+    }
+    if (edits.direction !== undefined) out.moneyDirection = edits.direction;
+  }
   return out;
 }

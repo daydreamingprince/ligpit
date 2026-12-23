@@ -1,0 +1,187 @@
+// The Money page: what the filed papers say was paid, month by month.
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { MoneyPaper } from '../../lib/ipc';
+import { Behind } from './Behind';
+import { useMoney } from './moneyStore';
+import { Questions, questions } from './Questions';
+import { Receipt, type Answered } from './Receipt';
+import { addMonths, blocks, counted, monthName, shopOf, type Line } from './totals';
+import { Year } from './Year';
+import './money.css';
+
+interface Props {
+  onLook: (id: number) => void;
+  onBack: () => void;
+  onAnnounce?: (text: string) => void;
+  /** A layer is over the page, so its keys are not the page's. */
+  covered?: boolean;
+  /** Something changed the papers, so the amounts are read again. */
+  revision?: number;
+}
+
+/** A line that stands for a single paper, or one of the receipt's lines, found again by key. */
+function lineFor(data: ReturnType<typeof useMoney>['data'], month: string, way: 'out' | 'in', key: string): Line | null {
+  if (!data) return null;
+  if (key.startsWith('paper/')) {
+    const p = counted(data).find((x) => `paper/${x.id}` === key);
+    return p ? { key, label: shopOf(p), minor: BigInt(p.totalMinor), papers: [p] } : null;
+  }
+  for (const block of blocks(data, month, way)) {
+    if (key === `${block.currency}/total`) return { key, label: 'Total', minor: block.total, papers: block.papers };
+    for (const type of block.types) {
+      if (type.key === key) return type;
+      const shop = type.shops.find((s) => s.key === key);
+      if (shop) return shop;
+    }
+  }
+  return null;
+}
+
+export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Props) {
+  const { data, problem, load, setCurrency, decide } = useMoney();
+  const [picked, setPicked] = useState<string | null>(null);
+  const [view, setView] = useState<'month' | 'year'>('month');
+  const [way, setWay] = useState<'out' | 'in'>('out');
+  const [hidden, setHidden] = useState(false);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [answered, setAnswered] = useState<Answered[]>([]);
+  const page = useRef<HTMLDivElement>(null);
+  const month = picked ?? data?.today.slice(0, 7) ?? null;
+  const year = month?.slice(0, 4) ?? '';
+
+  useEffect(() => page.current?.focus(), []);
+  useEffect(() => {
+    if (revision !== undefined) void load();
+  }, [revision, load]);
+
+  const go = useCallback((to: string) => {
+    setPicked(to);
+    setChosen(null);
+    onAnnounce?.(monthName(to));
+  }, [onAnnounce]);
+  const step = (by: number) => month && go(addMonths(month, view === 'year' ? by * 12 : by));
+  const close = () => {
+    const key = chosen;
+    setChosen(null);
+    [...(page.current?.querySelectorAll<HTMLElement>('[data-line]') ?? [])].find((el) => el.dataset.line === key)?.focus();
+  };
+  const flip = (next: 'out' | 'in') => {
+    setWay(next);
+    setChosen(null);
+  };
+
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => {
+      if (covered || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement;
+      // Layers over the page, and fields, keep their own keys.
+      if (target.matches?.('input, textarea, [contenteditable]') || target.closest?.('[role="dialog"]')) return;
+      const key = event.key.toLowerCase();
+      if (key === 'arrowleft' || key === 'arrowright') {
+        event.preventDefault();
+        step(key === 'arrowleft' ? -1 : 1);
+      } else if (key === 'arrowup' || key === 'arrowdown') {
+        const lines = [...(page.current?.querySelectorAll<HTMLElement>('.rc-line') ?? [])];
+        if (!lines.length) return;
+        event.preventDefault();
+        const at = lines.indexOf(document.activeElement as HTMLElement);
+        lines[at < 0 ? 0 : Math.max(0, Math.min(lines.length - 1, at + (key === 'arrowup' ? -1 : 1)))]!.focus();
+      } else if (key === 'y') {
+        setView((v) => (v === 'year' ? 'month' : 'year'));
+        setChosen(null);
+      } else if (key === 'i') flip(way === 'in' ? 'out' : 'in');
+      else if (key === 'h') setHidden((h) => !h);
+      else if (key === 'escape') {
+        event.preventDefault();
+        if (chosen) close();
+        else onBack();
+      }
+    };
+    window.addEventListener('keydown', keys);
+    return () => window.removeEventListener('keydown', keys);
+  });
+
+  const line = chosen && month ? lineFor(data, month, way, chosen) : null;
+  const asked = data && month ? questions(data, month, way) : null;
+  const waiting = asked ? asked.currency.length + asked.doubles.length : 0;
+
+  const answerCurrency = (paper: MoneyPaper, currency: string) => {
+    void setCurrency(paper.id, currency);
+    setAnswered((list) => [...list.filter((a) => a.id !== paper.id), { id: paper.id, name: shopOf(paper), currency }]);
+    onAnnounce?.(`${shopOf(paper)} now counts in ${currency}.`);
+    page.current?.focus();
+  };
+  const seg = <T extends string>(label: string, value: T, options: [T, string, string][], set: (v: T) => void) => (
+    <div className="seg" role="group" aria-label={label}>
+      {options.map(([v, text, key]) => (
+        <button type="button" key={v} aria-pressed={value === v} aria-keyshortcuts={key || undefined} onClick={() => set(v)}>{text}</button>
+      ))}
+    </div>
+  );
+
+  return (
+    <div className="money" ref={page} tabIndex={-1} aria-label="Money" role="region">
+      <div className="money-bar">
+        <h1>Money</h1>
+        <div className="money-when">
+          <button type="button" className="tb" aria-label={view === 'year' ? 'Year before' : 'Month before'} onClick={() => step(-1)}>←</button>
+          <span aria-live="polite">{month ? (view === 'year' ? year : monthName(month)) : ''}</span>
+          <button type="button" className="tb" aria-label={view === 'year' ? 'Year after' : 'Month after'} onClick={() => step(1)}>→</button>
+        </div>
+        {seg('View', view, [['month', 'Month', ''], ['year', 'Year', 'y']], (v) => { setView(v); setChosen(null); })}
+        {seg('Direction', way, [['out', 'Spending', ''], ['in', 'Money in', 'i']], flip)}
+        <span className="grow" />
+        <button type="button" className="tb" aria-pressed={hidden} aria-keyshortcuts="h" onClick={() => setHidden(!hidden)}>
+          Hide amounts <kbd>H</kbd>
+        </button>
+        <button type="button" className="tb" onClick={onBack}>Back to desk <kbd>Esc</kbd></button>
+      </div>
+      {problem && (
+        <p className="money-problem" role="alert">
+          {problem} <button type="button" className="secondary" onClick={() => void load()}>Try again</button>
+        </p>
+      )}
+      {data && month && (
+        <div className="money-scroll">
+          {view === 'year' ? (
+            <Year data={data} year={year} way={way} hidden={hidden} onMonth={(to) => { setView('month'); go(to); }} />
+          ) : (
+            <div className={`money-desk${line ? ' looking' : ''}${waiting ? ' asking' : ''}`}>
+              <div className="money-asks">
+                <Questions data={data} month={month} way={way} hidden={hidden} onCurrency={answerCurrency} onLook={onLook}
+                  onDouble={(d, decision) => {
+                    void decide(d, decision);
+                    onAnnounce?.(decision === 'same' ? 'Counted once.' : 'Kept as separate payments.');
+                    page.current?.focus();
+                  }} />
+              </div>
+              <div className="money-receipt" key={month + way}>
+                <Receipt data={data} month={month} way={way} hidden={hidden} chosen={chosen} answered={answered.filter((a) => data.papers.some((p) => p.id === a.id && p.date?.startsWith(month) && p.moneyDirection === way))}
+                  waiting={waiting}
+                  onLine={(l) => (chosen === l.key ? close() : setChosen(l.key))}
+                  onQuestions={() => page.current?.querySelector<HTMLElement>('.ask button.secondary, .ask button.ask-code')?.focus()}
+                  onUndoCurrency={(id) => {
+                    void setCurrency(id, null);
+                    setAnswered((list) => list.filter((a) => a.id !== id));
+                    page.current?.focus();
+                  }}
+                  onUndoDouble={(d) => {
+                    void decide(d, null);
+                    page.current?.focus();
+                  }}
+                  onAbout={() => document.querySelector<HTMLElement>('.about-name')?.click()} />
+              </div>
+              <div className="money-paper">
+                {line && <Behind line={line} hidden={hidden} onLook={onLook} onClose={close} />}
+              </div>
+            </div>
+          )}
+          <p className="money-keys">
+            <kbd>←</kbd> <kbd>→</kbd> month · <kbd>↑</kbd> <kbd>↓</kbd> lines · <kbd>Y</kbd> year · <kbd>I</kbd> money in · <kbd>H</kbd> hide amounts
+          </p>
+        </div>
+      )}
+      <div className="money-lip" aria-hidden="true" />
+    </div>
+  );
+}

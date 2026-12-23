@@ -5,6 +5,7 @@ import {
   SHELVES, type FileEdits, type FileView, type ImportedFile, type OcrProgress, type Shelf, type ShelfSummary, type VaultInspect, type VaultStatus,
 } from '../lib/ipc';
 import { buildPaper } from '../features/desk/paperModel';
+import { moneyDemo, type MoneyDemo } from './moneyDemo';
 import { fake, type FakePaper } from './papers';
 
 export interface Scenario {
@@ -26,6 +27,8 @@ export interface Scenario {
   nameTaken?: boolean;
   /** Papers returned by `recent_filings` before any typing. */
   recent?: FileView[];
+  /** Amounts on filed papers, for the Money page. */
+  money?: MoneyDemo;
 }
 
 export interface FakeCore {
@@ -562,6 +565,28 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     'plugin:path|join': (a) => (a.paths as string[]).join('/'),
     'plugin:dialog|open': () => scenario.picked ?? null,
   };
+
+  // The Money page: filed papers with amounts, and the two answers it can give.
+  const money = scenario.money ?? moneyDemo([]);
+  for (const paper of money.papers) papers.set(paper.view.id, paper);
+  const amounts = structuredClone(money.data);
+  const unasked = new Map<number, string | null>();
+  Object.assign(handlers, {
+    money_list: () => structuredClone(amounts),
+    money_set_currency: (a: Record<string, unknown>) => {
+      const paper = amounts.papers.find((p) => p.id === a.id);
+      if (!paper) return failure('notFound');
+      if (!unasked.has(paper.id)) unasked.set(paper.id, paper.currency);
+      paper.currency = (a.currency as string | null) ?? unasked.get(paper.id)!;
+      return null;
+    },
+    money_decide_double: (a: Record<string, unknown>) => {
+      const double = amounts.doubles.find((d) => d.ids.join() === (a.ids as number[]).join());
+      if (!double) return failure('notFound');
+      double.decision = a.decision as typeof double.decision;
+      return null;
+    },
+  });
 
   mockWindows('main');
   mockIPC(

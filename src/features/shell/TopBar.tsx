@@ -10,11 +10,14 @@ interface Props {
   onMute: () => void;
   onSearch: () => void;
   onAddFiles: () => void;
+  /** Opens the Money page, and closes it again. */
+  onMoney?: () => void;
+  moneyOpen?: boolean;
   onOpenLink?: (link: AboutLink) => void | Promise<void>;
   mac?: boolean;
 }
 
-export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, mac = isMac() }: Props) {
+export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onMoney, moneyOpen, onOpenLink, mac = isMac() }: Props) {
   return (
     <header className="top">
       {bare ? <span className="word">Ligpit</span> : <AboutName onOpenLink={onOpenLink} />}
@@ -25,6 +28,12 @@ export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, m
             Search <kbd>{shortcut('K', mac)}</kbd>
           </button>
           <span className="grow" />
+          {onMoney && (
+            <button type="button" className="tb" data-money aria-pressed={moneyOpen} onClick={onMoney}>
+              <svg className="i" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 2l1.3 1L6.7 2 8 3l1.3-1 1.4 1L12 2v12l-1.3-1-1.4 1L8 13l-1.3 1-1.4-1L4 14zM6 6h4M6 9h4" /></svg>
+              Money
+            </button>
+          )}
           <button type="button" className="tb" onClick={onAddFiles}>
             <Icon name="add" />
             Add files <kbd>{shortcut('O', mac)}</kbd>

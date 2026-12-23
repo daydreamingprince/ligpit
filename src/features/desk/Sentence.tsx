@@ -3,6 +3,8 @@ import { SHELVES, type Shelf } from '../../lib/ipc';
 import { Icon } from '../shell/Icon';
 import { formatDate, parseDate } from './format';
 import { NOTES, SLOT_LABEL, split, type Slot } from './messages';
+import { AmountControls, MoneyButton } from '../money/MoneyMenu';
+import { parseTyped } from '../money/money';
 import { placeholderFor, plainSentence, slotValue, type Edits, type Paper } from './paperModel';
 
 interface Props {
@@ -24,7 +26,7 @@ interface Props {
   onDone: () => void;
 }
 
-export type Field = 'item' | 'store' | 'date' | 'name' | 'remind';
+export type Field = 'item' | 'store' | 'date' | 'name' | 'remind' | 'amount';
 
 interface EditableProps {
   field: Field;
@@ -61,7 +63,7 @@ export function Editable({ field, value, placeholder, doubtful, onInput, onCommi
   return (
     <span
       ref={element}
-      className={`ed${doubtful ? ' doubt' : ''}${field === 'date' || field === 'remind' ? ' nw' : ''}`}
+      className={`ed${doubtful ? ' doubt' : ''}${field === 'date' || field === 'remind' || field === 'amount' ? ' nw' : ''}`}
       contentEditable="plaintext-only"
       suppressContentEditableWarning
       role="textbox"
@@ -182,6 +184,7 @@ export function Sentence(props: Props) {
     const dateLike = slot === 'date' || slot === 'remind';
     const bad = slot === 'date' ? 'badDate' : 'badRemind';
     const apply = (text: string) => {
+      if (slot === 'amount') return; // read when the word is finished, not while it is half typed
       if (!dateLike) return onEdit({ [slot]: text });
       const iso = parseDate(text);
       if (iso) onEdit(slot === 'date' ? { date: iso, altDate: undefined, badDate: undefined } : { remind: iso, badRemind: undefined });
@@ -193,9 +196,18 @@ export function Sentence(props: Props) {
           field={slot}
           value={slotValue(paper, slot)}
           placeholder={placeholderFor(paper, slot)}
-          doubtful={unreadHere || (slot !== 'name' && slot !== 'remind' && paper.doubts.has(slot))}
+          doubtful={unreadHere || (slot === 'amount' ? !!paper.money?.doubtful : slot !== 'name' && slot !== 'remind' && paper.doubts.has(slot))}
           onInput={apply}
           onCommit={(text) => {
+            if (slot === 'amount') {
+              const was = before.current;
+              if (text === slotValue(paper, 'amount')) return;
+              const typed = text ? parseTyped(text, paper.money?.currency ?? null) : null;
+              if (!text) onEdit({ amount: '', badAmount: undefined });
+              else if (typed) onEdit({ amount: typed.decimal, currency: typed.currency ?? was.currency, badAmount: undefined });
+              else onRestore({ ...was, badAmount: text });
+              return;
+            }
             if (!dateLike) return;
             if (!text) {
               // An emptied date falls back to the suggestion; an emptied reminder is removed.
@@ -242,6 +254,14 @@ export function Sentence(props: Props) {
         </button>
       );
     }
+    if (name === 'amount') {
+      return (
+        <>
+          {field('amount')}
+          {paper.money && !paper.money.currency && <MoneyButton money={paper.money} inline onEdit={onEdit} />}
+        </>
+      );
+    }
     return field(name);
   };
 
@@ -279,6 +299,9 @@ export function Sentence(props: Props) {
     : paper.doubts.has('date') ? (paper.altDate ? NOTES.dateDoubt : NOTES.dateGuess)
     : paper.doubts.has('store') || paper.doubts.has('item') ? NOTES.wordDoubt
     : paper.doubts.has('shelf') ? NOTES.shelfDoubt
+    : edits.badAmount !== undefined ? NOTES.badAmount
+    : paper.money && paper.money.direction !== 'notPayment' && !paper.money.currency ? NOTES.currencyUnknown
+    : paper.money?.doubtful ? NOTES.amountDoubt
     : null;
 
   return (
@@ -293,6 +316,7 @@ export function Sentence(props: Props) {
               <span>{note}</span>
             </p>
           )}
+          {!reading && paper.ready && paper.money && <AmountControls money={paper.money} onEdit={onEdit} />}
           {!reading && paper.ready && (
             <p className="saved">
               Saved as <span data-filename>{paper.filename}</span>
