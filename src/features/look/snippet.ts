@@ -50,3 +50,17 @@ export function dateIn(query: string): { iso: string; label: string } | null {
   const iso = `${year}-${String(month).padStart(2, '0')}`;
   return { iso, label: formatDate(`${iso}-01`).replace(/^1 /, '') };
 }
+
+/** The first and last ISO day covered by a day, month or year from dateIn. */
+export function dateRange(iso: string): { from: string; to: string } | null {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return { from: iso, to: iso };
+  const month = /^(\d{4})-(\d{2})$/.exec(iso);
+  if (month) {
+    const year = Number(month[1]);
+    const number = Number(month[2]);
+    const last = new Date(Date.UTC(year, number, 0)).getUTCDate();
+    return { from: `${month[1]}-${month[2]}-01`, to: `${month[1]}-${month[2]}-${String(last).padStart(2, '0')}` };
+  }
+  if (/^\d{4}$/.test(iso)) return { from: `${iso}-01-01`, to: `${iso}-12-31` };
+  return null;
+}

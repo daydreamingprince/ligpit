@@ -110,6 +110,88 @@ describe('search', () => {
     expect(within(dialog).getByRole('img', { name: sentence })).toBeInTheDocument();
   });
 
+  it('asks the core one date question with the words and date range and shows the true total', async () => {
+    const saved = fake(1, 'warranty');
+    saved.view = { ...saved.view, date: '2026-03-04' };
+    const core = await open({ inbox: [saved, fake(2, 'receipt')] });
+    await press('k', { metaKey: true });
+    type('March 2026');
+    await screen.findByRole('group', { name: 'Dated Mar 2026' });
+    await waitFor(() => expect(core.called('search')).toEqual([
+      { query: 'March 2026', typedDate: { from: '2026-03-01', to: '2026-03-31' } },
+    ]));
+    expect(screen.getByText('1 file. Arrows to move, Enter to look.')).toBeInTheDocument();
+  });
+
+  it('says plainly when a close word was used instead of the typed word', async () => {
+    const core = await open({ inbox: [fake(2, 'receipt')] });
+    await press('k', { metaKey: true });
+    type('fenel');
+    expect(await screen.findByText('Nothing has “fenel”. These have “fennel”.')).toBeInTheDocument();
+    expect(screen.getByText('1 file. Arrows to move, Enter to look.')).toBeInTheDocument();
+    expect(core.called('search')).toEqual([{ query: 'fenel' }]);
+    type('fennel');
+    await waitFor(() => expect(screen.queryByText(/^Nothing has /)).toBeNull());
+  });
+
+  it('shows the true total, loads more on scroll and keeps the selected row in place', async () => {
+    const inbox = Array.from({ length: 35 }, (_, i) => fake(i + 1, 'warranty', {
+      store: `Shop ${i + 1}`,
+      item: `tool ${i + 1}`,
+      date: `2026-01-${String((i % 28) + 1).padStart(2, '0')}`,
+    }));
+    const core = await open({ inbox });
+    await press('k', { metaKey: true });
+    type('records');
+    const dialog = screen.getByRole('dialog', { name: 'Search' });
+    await waitFor(() => expect(within(dialog).getAllByRole('option')).toHaveLength(30));
+    expect(screen.getByText('35 files. Arrows to move, Enter to look.')).toBeInTheDocument();
+    expect(screen.getByText('Words inside · 35')).toBeInTheDocument();
+    for (let i = 0; i < 5; i += 1) await press('ArrowDown');
+    const rows = () => within(dialog).getAllByRole('option');
+    const selectedId = rows()[5]!.id;
+    expect(rows()[5]).toHaveAttribute('aria-selected', 'true');
+    const hits = document.getElementById('hits')!;
+    Object.defineProperty(hits, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(hits, 'clientHeight', { value: 300, configurable: true });
+    Object.defineProperty(hits, 'scrollTop', { value: 700, configurable: true, writable: true });
+    await act(async () => {
+      fireEvent.scroll(hits);
+    });
+    await waitFor(() => expect(rows()).toHaveLength(35));
+    expect(document.getElementById(selectedId)).toHaveAttribute('aria-selected', 'true');
+    expect(rows()[5]).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('35 files. Arrows to move, Enter to look.')).toBeInTheDocument();
+    await waitFor(() => expect(core.called('search')).toEqual([
+      { query: 'records' },
+      { query: 'records', offset: 30 },
+    ]));
+  });
+
+  it('loads the next page at the end of the list with ArrowDown', async () => {
+    const inbox = Array.from({ length: 35 }, (_, i) => fake(i + 1, 'warranty', {
+      store: `Shop ${i + 1}`,
+      item: `tool ${i + 1}`,
+      date: `2026-01-${String((i % 28) + 1).padStart(2, '0')}`,
+    }));
+    const core = await open({ inbox });
+    await press('k', { metaKey: true });
+    type('records');
+    const dialog = screen.getByRole('dialog', { name: 'Search' });
+    const rows = () => within(dialog).getAllByRole('option');
+    await waitFor(() => expect(rows()).toHaveLength(30));
+    for (let i = 0; i < 29; i += 1) await press('ArrowDown');
+    expect(rows()[29]).toHaveAttribute('aria-selected', 'true');
+    await press('ArrowDown');
+    await waitFor(() => expect(rows()).toHaveLength(35));
+    await waitFor(() => expect(rows()[30]).toHaveAttribute('aria-selected', 'true'));
+    expect(core.called('search')).toEqual([
+      { query: 'records' },
+      { query: 'records', offset: 30 },
+    ]);
+    // Thirty key presses over a full list: slow on a busy computer.
+  }, 20_000);
+
   it('drops an old answer, and says when nothing matches or search fails', async () => {
     const core = await open();
     await press('k', { ctrlKey: true });

@@ -82,7 +82,7 @@ test('search handles no result, accents, Filipino words, marks and keyboard open
   await expect(page.locator('.win')).toBeFocused();
 });
 
-test('search shows at most 30 results, moves with arrows and opens one', async ({ page }) => {
+test('search shows the true total, loads the next page on scroll, moves with arrows and opens one', async ({ page }) => {
   const inbox: InboxSetup[] = Array.from({ length: 35 }, (_, i) => ({
     id: i + 1,
     key: 'warranty',
@@ -102,10 +102,16 @@ test('search shows at most 30 results, moves with arrows and opens one', async (
   const field = dialog.getByRole('combobox', { name: 'Search names and words' });
   await expect(field).toBeFocused();
   await field.fill('records');
-  await expect(dialog.getByText('30 files. There may be more, so add a word.')).toBeVisible();
+  await expect(dialog.getByText('35 files. Arrows to move, Enter to look.')).toBeVisible();
   const rows = dialog.getByRole('listbox', { name: 'Results' }).getByRole('option');
   await expect(rows).toHaveCount(30);
   await expect.poll(() => dialog.locator('.hits').evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  await expect(rows.first()).toHaveAttribute('aria-selected', 'true');
+  await dialog.locator('.hits').evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    el.dispatchEvent(new Event('scroll', { bubbles: true }));
+  });
+  await expect(rows).toHaveCount(35);
   await expect(rows.first()).toHaveAttribute('aria-selected', 'true');
   const firstActive = await field.getAttribute('aria-activedescendant');
   await pressKey(page, 'ArrowDown');
@@ -121,6 +127,140 @@ test('search shows at most 30 results, moves with arrows and opens one', async (
   await expect(dialog).toHaveCount(0);
   // Search was opened from the top bar button, so focus goes back to that button.
   await expect(searchButton).toBeFocused();
+});
+
+test('eighty mixed papers load in three parts without moving the selected paper', async ({ page }) => {
+  const inbox: InboxSetup[] = [];
+  for (let i = 0; i < 5; i += 1) {
+    inbox.push({
+      id: i + 1,
+      key: 'warranty',
+      overrides: { store: `Shop ${i + 1}`, item: `dated paper ${i + 1}` },
+      view: { date: `2024-03-${String(i + 1).padStart(2, '0')}` },
+    });
+  }
+  for (let i = 0; i < 15; i += 1) {
+    inbox.push({
+      id: 6 + i,
+      key: 'receipt',
+      overrides: { store: `Shop ${i + 6}`, item: `named paper ${i + 1}` },
+      view: { filename: `March-2024-note-${i + 1}.pdf`, path: `Inbox/March-2024-note-${i + 1}.pdf` },
+    });
+  }
+  for (let i = 0; i < 60; i += 1) {
+    inbox.push({
+      id: 21 + i,
+      key: 'receipt',
+      overrides: { store: `Shop ${i + 21}`, item: `page says March 2024 number ${i + 1}` },
+    });
+  }
+  await openApp(page, { shelves: SHELF_COUNTS, inbox });
+  await pressKey(page, `${await modKey(page)}+k`);
+  const dialog = page.getByRole('dialog', { name: 'Search' });
+  const field = dialog.getByRole('combobox', { name: 'Search names and words' });
+  await field.fill('March 2024');
+  const rows = dialog.getByRole('listbox', { name: 'Results' }).getByRole('option');
+  await expect(rows).toHaveCount(30);
+  await expect(dialog.getByText('80 files. Arrows to move, Enter to look.')).toBeVisible();
+  await expect(dialog.getByText('Dated Mar 2024 · 5')).toBeVisible();
+  await expect(dialog.getByText('Names · 15')).toBeVisible();
+  await expect(dialog.getByText('Words inside · 60')).toBeVisible();
+  for (let i = 0; i < 25; i += 1) await pressKey(page, 'ArrowDown');
+  const selectedId = await rows.nth(25).getAttribute('id');
+  expect(selectedId).not.toBeNull();
+  const hits = dialog.locator('.hits');
+  const loadNext = () => hits.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await loadNext();
+  await expect(rows).toHaveCount(60);
+  await expect(page.locator(`#${selectedId}`)).toHaveAttribute('aria-selected', 'true');
+  expect(await rows.nth(25).getAttribute('id')).toBe(selectedId);
+  await loadNext();
+  await expect(rows).toHaveCount(80);
+  await expect(page.locator(`#${selectedId}`)).toHaveAttribute('aria-selected', 'true');
+  expect(await rows.nth(25).getAttribute('id')).toBe(selectedId);
+  await expect(dialog.getByText('Dated Mar 2024 · 5')).toBeVisible();
+  await expect(dialog.getByText('Names · 15')).toBeVisible();
+  await expect(dialog.getByText('Words inside · 60')).toBeVisible();
+  expect((await devCalls(page, 'search')).slice(-3)).toEqual([
+    { query: 'March 2024', typedDate: { from: '2024-03-01', to: '2024-03-31' } },
+    { query: 'March 2024', typedDate: { from: '2024-03-01', to: '2024-03-31' }, offset: 30 },
+    { query: 'March 2024', typedDate: { from: '2024-03-01', to: '2024-03-31' }, offset: 60 },
+  ]);
+});
+
+test('search asks one date question and says plainly when a close word was used', async ({ page }) => {
+  await openApp(page, {
+    shelves: SHELF_COUNTS,
+    inbox: [
+      { id: 1, key: 'warranty', view: { date: '2026-03-04' } },
+      { id: 2, key: 'receipt' },
+    ],
+  });
+  await pressKey(page, `${await modKey(page)}+k`);
+  const dialog = page.getByRole('dialog', { name: 'Search' });
+  const field = dialog.getByRole('combobox', { name: 'Search names and words' });
+  await field.fill('March 2026');
+  await expect(dialog.getByRole('group', { name: 'Dated Mar 2026' })).toBeVisible();
+  const rows = dialog.getByRole('listbox', { name: 'Results' }).getByRole('option');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Harbourside');
+  await expect(dialog.getByText('1 file. Arrows to move, Enter to look.')).toBeVisible();
+  expect((await devCalls(page, 'search')).at(-1)).toEqual({
+    query: 'March 2026',
+    typedDate: { from: '2026-03-01', to: '2026-03-31' },
+  });
+  await field.fill('fenel');
+  await expect(dialog.getByText('Nothing has “fenel”. These have “fennel”.')).toBeVisible();
+  await expect(dialog.getByText('1 file. Arrows to move, Enter to look.')).toBeVisible();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Fennel');
+});
+
+test('a typed date still finds page words, model numbers and waiting papers', async ({ page }) => {
+  await openApp(page, {
+    shelves: SHELF_COUNTS,
+    inbox: [
+      { id: 1, key: 'warranty', overrides: { store: 'Harbourside', item: 'valid until March 2024' } },
+      { id: 2, key: 'receipt', overrides: { store: 'Cobble Cycles', item: 'model 2024-A' } },
+      { id: 3, key: 'receipt', overrides: { store: 'Lanternline', item: 'amount 1,2024.00' } },
+      { id: 4, key: 'waiting', overrides: { store: 'Northlight', item: 'waiting page March 2024' } },
+      {
+        id: 5,
+        key: 'receipt',
+        overrides: { store: 'Quay Lane', item: 'plain note' },
+        view: { filename: '2024-03_note.pdf', path: 'Inbox/2024-03_note.pdf', date: '2024-03-15' },
+      },
+    ],
+  });
+  await pressKey(page, `${await modKey(page)}+k`);
+  const dialog = page.getByRole('dialog', { name: 'Search' });
+  const field = dialog.getByRole('combobox', { name: 'Search names and words' });
+  const rows = dialog.getByRole('listbox', { name: 'Results' }).getByRole('option');
+  await field.fill('2024');
+  await expect(rows).toHaveCount(5);
+  await expect(rows.filter({ hasText: 'valid until March 2024' })).toHaveCount(1);
+  await expect(rows.filter({ hasText: 'model 2024-A' })).toHaveCount(1);
+  await expect(rows.filter({ hasText: 'amount 1,2024.00' })).toHaveCount(1);
+  await expect(dialog.getByText('5 files. Arrows to move, Enter to look.')).toBeVisible();
+  expect((await devCalls(page, 'search')).at(-1)).toEqual({
+    query: '2024',
+    typedDate: { from: '2024-01-01', to: '2024-12-31' },
+  });
+  await field.fill('March 2024');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first()).toHaveAttribute('id', 'hit-5');
+  await expect(rows.first()).toContainText('15 Mar 2024');
+  await expect(rows.filter({ hasText: 'waiting page March 2024' })).toHaveCount(1);
+  expect((await devCalls(page, 'search')).at(-1)).toEqual({
+    query: 'March 2024',
+    typedDate: { from: '2024-03-01', to: '2024-03-31' },
+  });
+  await field.fill('2024-03');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute('id', 'hit-5');
+  await expect(rows.first()).toContainText('15 Mar 2024');
 });
 
 test('the text of a paper opened from search has the searched words marked and in view', async ({ page }) => {

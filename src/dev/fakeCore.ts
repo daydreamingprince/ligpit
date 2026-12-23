@@ -2,7 +2,7 @@
 import { emit } from '@tauri-apps/api/event';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import {
-  SHELVES, type FileEdits, type FileView, type ImportedFile, type OcrProgress, type Shelf, type ShelfSummary, type SuggestionView, type VaultInspect, type VaultStatus,
+  SHELVES, type FileEdits, type FileView, type ImportedFile, type OcrProgress, type OcrState, type Shelf, type ShelfSummary, type SuggestionView, type VaultInspect, type VaultStatus,
 } from '../lib/ipc';
 import { buildPaper } from '../features/desk/paperModel';
 import { fake, type FakePaper } from './papers';
@@ -605,42 +605,206 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     get_page_count: () => scenario.pageCount ?? 1,
     search: (a) => {
       const raw = (a.query as string).trim();
-      if (!raw) return [];
+      const narrowFrom = typeof a.from === 'string' && a.from ? a.from : null;
+      const narrowTo = typeof a.to === 'string' && a.to ? a.to : null;
+      const typedArg = a.typedDate as { from?: unknown; to?: unknown } | undefined;
+      const typedFrom = typeof typedArg?.from === 'string' && typedArg.from ? typedArg.from : null;
+      const typedTo = typeof typedArg?.to === 'string' && typedArg.to ? typedArg.to : null;
+      const typedActive = typedFrom !== null || typedTo !== null;
+      const range = narrowFrom !== null || narrowTo !== null;
+      if (!raw && !range && !typedActive) return [];
       const docs = [...papers.values()].map((p) => {
         const view = viewOf(p.view.id) ?? p.view;
         const filed = moved.has(p.view.id) ? moved.get(p.view.id)!.shelf : null;
-        return { p, view, filed, name: view.filename, body: textOf(p.view.id) };
+        return {
+          p, view, filed, name: view.filename, body: textOf(p.view.id),
+          date: view.date ?? null,
+        };
       });
+      const inRange = (date: string | null, from: string | null, to: string | null) =>
+        (!from || (!!date && date >= from)) && (!to || (!!date && date <= to));
+      const narrowOk = (date: string | null) => inRange(date, narrowFrom, narrowTo);
+      const typedOk = (date: string | null) => typedActive && inRange(date, typedFrom, typedTo);
+      const readingState = (ocr: OcrState) =>
+        ocr === 'queued' || ocr === 'waiting' ? 'waiting'
+          : ocr === 'running' ? 'reading'
+            : ocr === 'done' || ocr === 'partial' || ocr === 'noText' ? 'done'
+              : 'couldNotRead';
+      const resultOf = (
+        doc: typeof docs[number],
+        nameMatch: boolean,
+        textMatch: boolean,
+        snippet: string,
+      ) => ({
+        id: doc.p.view.id, path: doc.view.path, filename: doc.name, shelf: doc.filed,
+        year: doc.filed ? doc.view.year ?? Number(doc.date!.slice(0, 4)) : null,
+        date: doc.date, snippet,
+        matchedIn: nameMatch ? (textMatch ? 'nameAndText' : 'name') : 'text', nameMatch,
+        readingState: readingState(doc.view.ocrState), missing: doc.view.bytes <= 0,
+      });
+      const highlightSubstring = (text: string, needle: string) => {
+        const at = text.toLowerCase().indexOf(needle.toLowerCase());
+        if (at < 0) return escapeHtml(text);
+        return `${escapeHtml(text.slice(0, at))}<mark>${escapeHtml(text.slice(at, at + needle.length))}</mark>${escapeHtml(text.slice(at + needle.length))}`;
+      };
       const terms = raw.split(/\s+/).map(tokensOf).filter((term) => term.length > 0);
       const fallback = raw.length <= 2 || terms.length === 0;
-      const hits = docs.flatMap(({ p, view, filed, name, body }) => {
-        let nameMatch = false;
-        let textMatch = false;
-        let snippet = '';
-        if (fallback) {
-          nameMatch = name.toLowerCase().includes(raw.toLowerCase());
-          if (!nameMatch) return [];
-          snippet = marked(name, [[raw.toLowerCase()]], false);
-        } else {
-          const nameTokens = tokensOf(name);
-          const bodyTokens = tokensOf(body);
-          const nameExact = matchesTerms(nameTokens, terms, false);
-          const bodyExact = matchesTerms(bodyTokens, terms, false);
-          const namePrefix = nameExact || matchesTerms(nameTokens, terms, true);
-          const bodyPrefix = bodyExact || matchesTerms(bodyTokens, terms, true);
-          nameMatch = namePrefix;
-          textMatch = bodyPrefix;
-          if (!nameMatch && !textMatch) return [];
-          if (textMatch) snippet = snippetFor(body, terms, !bodyExact);
+      const shortTwo = [...raw].length === 2 && /^\p{L}{2}$/u.test(raw);
+      const page = (
+        hits: unknown[],
+        correction: { typed: string; used: string } | null,
+        groups: { dated: number; names: number; words: number },
+      ) => {
+        const limitValue = a.limit === undefined ? 30 : Number(a.limit);
+        const limit = Number.isFinite(limitValue) ? Math.max(0, Math.min(1000, Math.trunc(limitValue))) : 30;
+        const offsetValue = Number(a.offset ?? 0);
+        const offset = Number.isFinite(offsetValue) ? Math.max(0, Math.trunc(offsetValue)) : 0;
+        return { total: hits.length, groups, results: hits.slice(offset, offset + limit), correction };
+      };
+      const datedDocs = typedActive
+        ? docs
+          .filter((doc) => narrowOk(doc.date) && typedOk(doc.date))
+          .sort((left, right) => (right.date ?? '').localeCompare(left.date ?? '') || left.view.path.localeCompare(right.view.path))
+        : [];
+      if (!raw) {
+        if (!datedDocs.length && !range) return [];
+        const hits = datedDocs.map((doc) => resultOf(doc, false, false, ''));
+        const groups = range || typedActive
+          ? { dated: hits.length, names: 0, words: 0 }
+          : { dated: 0, names: 0, words: 0 };
+        return page(hits, null, groups);
+      }
+      if (fallback) {
+        const foldedRaw = fold(raw);
+        const nameHits = docs
+          .filter((doc) => narrowOk(doc.date) && doc.name.toLowerCase().includes(raw.toLowerCase()))
+          .map((doc) => ({ doc, result: resultOf(doc, true, false, highlightSubstring(doc.name, raw)) }));
+        if (!shortTwo) {
+          const hits = nameHits.map(({ result }) => result);
+          return page(hits, null, { dated: 0, names: hits.length, words: 0 });
         }
-        return [{
-          id: p.view.id, path: view.path, filename: name, shelf: filed,
-          year: filed ? view.year ?? Number(view.date!.slice(0, 4)) : null,
-          date: view.date ?? p.suggestion.date, snippet,
-          matchedIn: nameMatch ? (textMatch ? 'nameAndText' : 'name') : 'text', nameMatch,
-        }];
-      });
-      return hits.slice(0, 30);
+        const named = new Set(nameHits.map(({ doc }) => doc.p.view.id));
+        const pageHits = docs
+          .filter((doc) => narrowOk(doc.date) && !named.has(doc.p.view.id)
+            && tokensOf(doc.body).some((token) => token === foldedRaw))
+          .map((doc) => resultOf(doc, false, true, snippetFor(doc.body, [[foldedRaw]], false)));
+        const hits = [...nameHits.map(({ result }) => result), ...pageHits];
+        return page(hits, null, { dated: 0, names: nameHits.length, words: pageHits.length });
+      }
+      const findLiteral = (queryTerms: string[][], withDated: boolean) => {
+        const dated = withDated ? datedDocs : [];
+        const datedIds = new Set(dated.map((doc) => doc.p.view.id));
+        const nameExact: unknown[] = [];
+        const namePrefixOnly: unknown[] = [];
+        const pageExact: unknown[] = [];
+        const pagePrefixOnly: unknown[] = [];
+        const matched = docs
+          .filter((doc) => narrowOk(doc.date) && !datedIds.has(doc.p.view.id))
+          .flatMap((doc) => {
+            const nameTokens = tokensOf(doc.name);
+            const bodyTokens = tokensOf(doc.body);
+            const nameExact = matchesTerms(nameTokens, queryTerms, false);
+            const namePrefix = nameExact || matchesTerms(nameTokens, queryTerms, true);
+            const bodyExact = matchesTerms(bodyTokens, queryTerms, false);
+            const bodyPrefix = bodyExact || matchesTerms(bodyTokens, queryTerms, true);
+            if (!namePrefix && !bodyPrefix) return [];
+            const textMatch = bodyPrefix;
+            const snippet = bodyPrefix ? snippetFor(doc.body, queryTerms, !bodyExact) : '';
+            const result = resultOf(doc, namePrefix, textMatch, snippet);
+            if (namePrefix) {
+              return [{ category: nameExact ? 'nameExact' : 'namePrefix', result }];
+            }
+            return [{ category: bodyExact ? 'pageExact' : 'pagePrefix', result }];
+          });
+        for (const entry of matched) {
+          if (entry.category === 'nameExact') nameExact.push(entry.result);
+          else if (entry.category === 'namePrefix') namePrefixOnly.push(entry.result);
+          else if (entry.category === 'pageExact') pageExact.push(entry.result);
+          else pagePrefixOnly.push(entry.result);
+        }
+        const byPath = (left: unknown, right: unknown) =>
+          String((left as { path: string }).path).localeCompare(String((right as { path: string }).path));
+        nameExact.sort(byPath);
+        namePrefixOnly.sort(byPath);
+        pageExact.sort(byPath);
+        pagePrefixOnly.sort(byPath);
+        const hits = [
+          ...dated.map((doc) => resultOf(doc, false, false, '')),
+          ...nameExact,
+          ...namePrefixOnly,
+          ...pageExact,
+          ...pagePrefixOnly,
+        ];
+        return {
+          hits,
+          groups: {
+            dated: dated.length,
+            names: nameExact.length + namePrefixOnly.length,
+            words: pageExact.length + pagePrefixOnly.length,
+          },
+        };
+      };
+      const literal = findLiteral(terms, true);
+      if (literal.hits.length > 0) return page(literal.hits, null, literal.groups);
+
+      const DATE_WORDS = new Set([
+        'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december',
+        'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
+        'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+        'today', 'tomorrow', 'yesterday',
+      ]);
+      const words = raw.split(/\s+/).filter(Boolean);
+      const canGuess = (word: string) => {
+        const chars = [...word];
+        if (chars.length < 4 || chars.length > 64 || !/^\p{L}+$/u.test(word)) return false;
+        return !DATE_WORDS.has(fold(word));
+      };
+      if (!words.some(canGuess)) return page([], null, literal.groups);
+      const documentCounts = new Map<string, number>();
+      for (const doc of docs) {
+        const seen = new Set([...tokensOf(doc.name), ...tokensOf(doc.body)]);
+        for (const token of seen) {
+          if ([...token].length < 4 || !/^\p{L}+$/u.test(token)) continue;
+          documentCounts.set(token, (documentCounts.get(token) ?? 0) + 1);
+        }
+      }
+      const distance = (left: string[], right: string[], max: number): number | null => {
+        if (Math.abs(left.length - right.length) > max) return null;
+        let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+        for (let i = 0; i < left.length; i += 1) {
+          const current = [i + 1];
+          for (let j = 0; j < right.length; j += 1) {
+            const cost = left[i] === right[j] ? 0 : 1;
+            current.push(Math.min(previous[j]! + cost, previous[j + 1]! + 1, current[j]! + 1));
+          }
+          previous = current;
+        }
+        const found = previous[right.length]!;
+        return found > 0 && found <= max ? found : null;
+      };
+      const closeWord = (word: string) => {
+        if (!canGuess(word)) return null;
+        const chars = [...fold(word)];
+        if ([...documentCounts.keys()].some((known) => known.startsWith(chars.join('')))) return null;
+        const max = chars.length <= 7 ? 1 : 2;
+        let best: { word: string; distance: number; docs: number } | null = null;
+        for (const [candidate, count] of documentCounts) {
+          const candidateChars = [...candidate];
+          if (Math.abs(candidateChars.length - chars.length) > max) continue;
+          const found = distance(chars, candidateChars, max);
+          if (found === null) continue;
+          if (!best || found < best.distance
+            || (found === best.distance && (count > best.docs || (count === best.docs && candidate < best.word)))) {
+            best = { word: candidate, distance: found, docs: count };
+          }
+        }
+        return best?.word ?? null;
+      };
+      const corrected = words.map((word) => closeWord(word) ?? word);
+      if (corrected.every((word, index) => word === words[index])) return page([], null, literal.groups);
+      const correctedHits = findLiteral(corrected.map(tokensOf), false);
+      if (correctedHits.hits.length === 0) return page([], null, literal.groups);
+      return page(correctedHits.hits, { typed: raw, used: corrected.join(' ') }, correctedHits.groups);
     },
     get_file: (a) => {
       const view = resolveView(a.id as number);

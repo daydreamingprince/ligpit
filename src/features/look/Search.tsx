@@ -1,17 +1,24 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { errorCode, getFile, search, type FileView, type SearchResult, type Shelf } from '../../lib/ipc';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type UIEvent } from 'react';
+import { errorCode, getFile, search, type FileView, type SearchCorrection, type SearchResult, type Shelf } from '../../lib/ipc';
 import { isGone, PageCanvas, PDF_UNAVAILABLE } from '../desk/PageCanvas';
 import { useMissing } from '../desk/useMissing';
 import { formatDate, safeName, titleFromFilename } from '../desk/format';
-import { dateIn, snippetParts, titleParts } from './snippet';
+import { dateIn, dateRange, snippetParts, titleParts } from './snippet';
 import { useLayer } from './useLayer';
 import { rememberName } from './names';
 import './search.css';
 
 const WAIT_MS = 120;
-/** The most one search returns. */
-const MOST = 30;
 const GONE = 'This file is no longer in its folder.';
+
+interface Answer {
+  query: string;
+  results: SearchResult[] | null;
+  total: number;
+  groups: { dated: number; names: number; words: number };
+  correction: SearchCorrection | null;
+  loadingMore: boolean;
+}
 
 /** A paper filed since the app was opened. */
 export interface Recent {
@@ -58,26 +65,48 @@ function Thumb({ id, revision, onMissing }: { id: number; revision?: number; onM
 export function Search({ recent, titles, last, onQuery, indexing, onOpen, onClose, revision }: Props) {
   const [query, setQuery] = useState(last);
   // The answer is kept with its question, so an old one is never shown under new words.
-  const [answer, setAnswer] = useState<{ query: string; results: SearchResult[] | null; dated: SearchResult[]; capped: boolean } | null>(null);
+  const [answer, setAnswer] = useState<Answer | null>(null);
   const [active, setActive] = useState(0);
   const { missing, remember } = useMissing();
   const field = useRef<HTMLInputElement>(null);
+  const generation = useRef(0);
+  const moreInFlight = useRef(false);
+  const advanceAfterMore = useRef(false);
   const asked = query.trim();
 
   useEffect(() => {
+    generation.current += 1;
+    const current = generation.current;
+    moreInFlight.current = false;
+    advanceAfterMore.current = false;
     if (!asked) return;
     let live = true;
     const timer = setTimeout(() => {
       const date = dateIn(asked);
-      const plainly = search(asked).catch(() => null);
-      // A date is also looked for the way file names write it, so "March 2024" finds 2024-03.
-      const byDate = !date ? null : date.iso === asked ? plainly : search(date.iso).catch(() => null);
-      Promise.all([plainly, byDate]).then(([results, found]) => {
-        if (!live) return;
-        const dated = (found ?? []).filter((r) => r.date?.startsWith(date!.iso)).sort((a, b) => b.date!.localeCompare(a.date!));
-        [...(results ?? []), ...dated].forEach((r) => rememberName(r.id, r.filename));
-        const capped = [results, found].some((list) => (list?.length ?? 0) >= MOST);
-        setAnswer({ query: asked, results, dated, capped });
+      const range = date ? dateRange(date.iso) : null;
+      const request = search(asked, range ? { typedDate: range } : {});
+      request.then((found) => {
+        if (!live || generation.current !== current) return;
+        found.results.forEach((r) => rememberName(r.id, r.filename));
+        setAnswer({
+          query: asked,
+          results: found.results,
+          total: found.total,
+          groups: found.groups,
+          correction: found.correction ?? null,
+          loadingMore: false,
+        });
+        setActive(0);
+      }).catch(() => {
+        if (!live || generation.current !== current) return;
+        setAnswer({
+          query: asked,
+          results: null,
+          total: 0,
+          groups: { dated: 0, names: 0, words: 0 },
+          correction: null,
+          loadingMore: false,
+        });
         setActive(0);
       });
     }, WAIT_MS);
@@ -92,25 +121,82 @@ export function Search({ recent, titles, last, onQuery, indexing, onOpen, onClos
   const busy = !!asked && answer?.query !== asked;
   const sought = shown?.query ?? '';
   const date = dateIn(sought);
-  const dated = shown?.results ? shown.dated : [];
-  const others = shown?.results?.filter((r) => !dated.some((d) => d.id === r.id)) ?? [];
-  const names = others.filter((r) => r.nameMatch);
-  const words = others.filter((r) => !r.nameMatch);
-  const rows = shown ? [...dated, ...names, ...words] : recent;
+  const loaded = shown?.results ?? [];
+  const counts = shown?.groups ?? { dated: 0, names: 0, words: 0 };
+  const dated = loaded.slice(0, counts.dated);
+  const names = loaded.slice(counts.dated, counts.dated + counts.names);
+  const words = loaded.slice(counts.dated + counts.names);
+  const rows = shown ? loaded : recent;
+  const canLoadMore = !!asked && !busy && !!shown?.results && shown.query === asked && shown.results.length < shown.total;
 
+  const loadMore = () => {
+    if (!canLoadMore || !shown?.results || moreInFlight.current) return;
+    const base = shown.results;
+    const gen = generation.current;
+    moreInFlight.current = true;
+    setAnswer((previous) => previous && previous.query === asked ? { ...previous, loadingMore: true } : previous);
+    const date = dateIn(asked);
+    const range = date ? dateRange(date.iso) : null;
+    const request = search(asked, { ...(range ? { typedDate: range } : {}), offset: base.length });
+    request.then((page) => {
+      if (generation.current !== gen) return;
+      moreInFlight.current = false;
+      const known = new Set(base.map((r) => r.id));
+      const fresh = page.results.filter((r) => !known.has(r.id));
+      fresh.forEach((r) => rememberName(r.id, r.filename));
+      setAnswer((previous) => previous && previous.query === asked ? {
+        ...previous,
+        results: [...base, ...fresh],
+        total: page.total,
+        groups: page.groups,
+        correction: page.correction ?? previous.correction,
+        loadingMore: false,
+      } : previous);
+      if (advanceAfterMore.current) {
+        advanceAfterMore.current = false;
+        if (fresh.length > 0) {
+          setActive((current) => current === base.length - 1
+            ? Math.min(current + 1, base.length + fresh.length - 1)
+            : current);
+        }
+      }
+    }).catch(() => {
+      if (generation.current !== gen) return;
+      moreInFlight.current = false;
+      advanceAfterMore.current = false;
+      setAnswer((previous) => previous && previous.query === asked ? { ...previous, loadingMore: false } : previous);
+    });
+  };
+
+  const activeId = rows[active]?.id;
   useEffect(() => {
-    document.getElementById(`hit-${rows[active]?.id}`)?.scrollIntoView?.({ block: 'nearest' });
-  }, [active, rows]);
+    if (activeId !== undefined) document.getElementById(`hit-${activeId}`)?.scrollIntoView?.({ block: 'nearest' });
+  }, [active, activeId]);
 
   const keys = (event: KeyboardEvent) => {
     if (event.key === 'Escape') onClose();
     else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      setActive(Math.max(0, Math.min(rows.length - 1, active + (event.key === 'ArrowDown' ? 1 : -1))));
+      if (event.key === 'ArrowUp') {
+        advanceAfterMore.current = false;
+        setActive(Math.max(0, active - 1));
+      } else if (active + 1 < rows.length) {
+        advanceAfterMore.current = false;
+        setActive(active + 1);
+      } else if (canLoadMore) {
+        advanceAfterMore.current = true;
+        loadMore();
+      } else {
+        setActive(Math.max(0, Math.min(rows.length - 1, active)));
+      }
     } else if (event.key === 'Enter' && !event.repeat && !busy && rows[active]) {
       event.preventDefault();
       onOpen(rows[active]!.id);
     }
+  };
+  const onScroll = (event: UIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) loadMore();
   };
   const layer = useLayer(keys);
   useEffect(() => {
@@ -172,16 +258,21 @@ export function Search({ recent, titles, last, onQuery, indexing, onOpen, onClos
     return row(r, at, title, byDate ? <mark>{day}</mark> : day, why);
   };
 
-  const group = (label: string, list: SearchResult[], from: number, byDate = false) =>
+  const group = (label: string, list: SearchResult[], from: number, total: number, byDate = false) =>
     list.length > 0 && (
       <div role="group" aria-label={label}>
-        <h2 aria-hidden="true">{label} · {list.length}</h2>
+        <h2 aria-hidden="true">{label} · {total}</h2>
         {list.map((r, i) => found(r, from + i, byDate))}
       </div>
     );
 
-  const count = rows.length === 1 ? '1 file' : `${rows.length} files`;
+  const count = shown?.total === 1 ? '1 file' : `${shown?.total ?? 0} files`;
   const nothing = !!shown?.results && !rows.length;
+  const status = !asked ? 'Type a name, a store or any word on the page.'
+    : !shown ? ''
+      : !shown.results ? 'Search isn’t ready. Your files are unchanged. Try again in a moment.'
+        : !rows.length ? `No files match “${sought}”. Try fewer words, or part of a name.`
+          : `${count}. Arrows to move, Enter to look.`;
 
   return (
     <div className="scrim" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
@@ -199,30 +290,33 @@ export function Search({ recent, titles, last, onQuery, indexing, onOpen, onClos
           spellCheck={false}
           value={query}
           onChange={(event) => {
+            generation.current += 1;
+            moreInFlight.current = false;
+            advanceAfterMore.current = false;
             setQuery(event.target.value);
             onQuery(event.target.value);
             setActive(0);
           }}
         />
         {indexing && <p className="search-note">Still indexing your files. Results may be incomplete.</p>}
-        <div id="hits" role="listbox" aria-label="Results" aria-busy={busy} className="hits">
+        <div id="hits" role="listbox" aria-label="Results" aria-busy={busy} className="hits" onScroll={onScroll}>
           {!shown && recent.length > 0 && (
             <div role="group" aria-label="Recent">
               <h2 aria-hidden="true">Recent</h2>
               {recent.map((r, i) => row(r, i, r.title, r.date && formatDate(r.date)))}
             </div>
           )}
-          {date && group(`Dated ${date.label}`, dated, 0, true)}
-          {group('Names', names, dated.length)}
-          {group('Words inside', words, dated.length + names.length)}
+          {date && group(`Dated ${date.label}`, dated, 0, counts.dated, true)}
+          {group('Names', names, dated.length, counts.names)}
+          {group('Words inside', words, dated.length + names.length, counts.words)}
         </div>
         <p className={`search-state${!rows.length ? ' alone' : ''}`} role="status">
-          {!asked ? 'Type a name, a store or any word on the page.'
-          : !shown ? ''
-          : !shown.results ? 'Search isn’t ready. Your files are unchanged. Try again in a moment.'
-          : !rows.length ? `No files match “${sought}”. Try fewer words, or part of a name.`
-          : shown.capped ? `${count}. There may be more, so add a word.`
-          : `${count}. Arrows to move, Enter to look.`}
+          {shown?.correction && (
+            <>
+              <span>Nothing has “{shown.correction.typed}”. These have “{shown.correction.used}”.</span>{' '}
+            </>
+          )}
+          {status && <span>{status}</span>}
         </p>
         {!asked && <p className="search-also">A date works too, such as March 2024.</p>}
         {nothing && (

@@ -42,7 +42,9 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 - Search by file name or by the words inside a paper, with Cmd+K on a Mac or Ctrl+K on Windows.
 - Search shows the papers you filed last, before you type anything.
-- Type a date or a month, like "March 2024", to see the papers from it. Search says why each paper matched, and what to try when nothing does.
+- Type a date or a month, like "March 2024", to see the papers from it, then any paper with those words on the page. Search says why each paper matched, and what to try when nothing does.
+- Misspelled words find the closest word in your papers, and search tells you which word it used. It never guesses at numbers.
+- Search shows how many papers match and loads more as you go down the list. Short words like "TV" are found inside papers too.
 - Search shows a waiting paper under the name it has on your desk, and finds it by its file name too, like `IMG_4801`.
 - A large preview of any paper, with zoom, pages and the text Ligpit read. Long receipts open at a size you can read.
 - A PDF that gets stuck no longer holds up your other papers. Ligpit tries it twice, then says it couldn't be read.

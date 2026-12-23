@@ -121,6 +121,8 @@ export interface UndoResult {
   restoredName: 'original' | 'changed';
 }
 
+export type ReadingState = 'waiting' | 'reading' | 'done' | 'couldNotRead';
+
 export interface SearchResult {
   id: number;
   path: string;
@@ -132,6 +134,41 @@ export interface SearchResult {
   snippet: string;
   matchedIn: 'name' | 'text' | 'nameAndText';
   nameMatch: boolean;
+  readingState: ReadingState;
+  missing: boolean;
+}
+
+export interface SearchCorrection {
+  typed: string;
+  used: string;
+}
+
+export interface SearchGroups {
+  /** Papers with the saved date the typed words stand for. */
+  dated: number;
+  /** Papers whose name matches the words. */
+  names: number;
+  /** Papers whose page matches the words only. */
+  words: number;
+}
+
+export interface SearchAnswer {
+  /** The true number of matching papers, across every page. */
+  total: number;
+  groups: SearchGroups;
+  results: SearchResult[];
+  /** The close word used because the literal words found nothing. */
+  correction: SearchCorrection | null;
+}
+
+export interface SearchOptions {
+  /** Narrows every part of the answer to papers saved in this date range. */
+  from?: string;
+  to?: string;
+  /** Adds papers saved on the date the typed words stand for. */
+  typedDate?: { from: string; to: string };
+  limit?: number;
+  offset?: number;
 }
 
 export interface PreviewText {
@@ -200,7 +237,8 @@ export const rotateFile = (id: number, clockwise: boolean) =>
 export const readAgain = (id: number) => invoke<FileView>('read_again', { id });
 export const showInFolder = (id: number) => invoke<void>('show_in_folder', { id });
 export const undoFiling = (id: number) => invoke<UndoResult>('undo_filing', { id });
-export const search = (query: string) => invoke<SearchResult[]>('search', { query });
+export const search = (query: string, options: SearchOptions = {}) =>
+  invoke<SearchAnswer>('search', { query, ...options });
 export const recentFilings = (limit: number) => invoke<FileView[]>('recent_filings', { limit });
 export const openLink = (link: AboutLink) => invoke<void>('open_link', { link });
 export const getFile = (id: number) => invoke<FileView>('get_file', { id });
