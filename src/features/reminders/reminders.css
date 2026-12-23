@@ -21,6 +21,7 @@
 .deskcal-slip b { font-weight: var(--weight-semibold); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .deskcal-due { color: var(--color-expiry); flex: none; }
 .deskcal-more { color: var(--color-ink-secondary); flex: none; border-left: 1px solid var(--color-control-border); padding-left: var(--space-3); }
+.win:has(.shelfview) .deskcal { bottom: -12px; }
 .deskcal:hover .leaf { transform: rotate(-6deg) translateY(-3px); }
 
 /* ---------- the list: pages and slips laid out on the desk ---------- */
@@ -93,10 +94,10 @@
 .times h2 { font-size: var(--text-lg); font-weight: var(--weight-semibold); }
 .times h2:focus { outline: none; }
 .times ul { display: flex; flex-direction: column; }
-.times li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: 6px 0; border-top: 1px solid var(--color-hairline); }
+.times li { display: grid; grid-template-columns: 7rem minmax(0, 1fr); align-items: center; gap: var(--space-2); padding: 6px 0; border-top: 1px solid var(--color-hairline); }
 .times label { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
 .times label::before { content: ''; width: 10px; height: 12px; border-radius: 2px; background: var(--c); }
-.times select { flex: 0 1 208px; min-width: 0; font-size: var(--text-xs); }
+.times select { width: 100%; min-width: 0; font-size: var(--text-xs); }
 .times-blocked { font-size: var(--text-sm); border-left: 3px solid var(--color-expiry); padding-left: var(--space-3); }
 .switch { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); font-weight: var(--weight-semibold); border-radius: var(--radius-sm); padding: 2px 0; }
 .switch i { flex: none; width: 36px; height: 20px; border-radius: 10px; border: 1px solid var(--color-control-border); position: relative; }
