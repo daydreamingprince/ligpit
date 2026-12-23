@@ -70,7 +70,7 @@ shasum -a 256 Ligpit_0.1.0_aarch64.dmg</code></pre>
 </li>
 <li class="step">
 <div class="say"><h4>Open Ligpit once</h4>
-<p>Open <b>Applications</b> and double-click <b>Ligpit</b>. Your Mac stops it and shows a warning. Click <b>Done</b>. <b>Do not</b> click Move to Trash.</p><p class="note">The words may say Apple cannot check Ligpit for malicious software, or that the developer cannot be verified.</p></div>
+<p>Open <b>Applications</b> and double-click <b>Ligpit</b>. Your Mac stops it and shows a warning. <b>This is expected.</b> Click <b>Done</b>. <b>Do not</b> click Move to Trash.</p><p class="note">The words may say Apple cannot check Ligpit for malicious software, or that the developer cannot be verified.</p></div>
 <div class="draw " role="img" aria-label="Drawing: a warning box saying Apple cannot check Ligpit for malicious software, with two buttons, Move to Trash and Done. Done is the one to click."><div class="alert"><span class="bang">!</span><p><b>Apple cannot check “Ligpit” for malicious software.</b></p><p class="keys"><span class="key">Move to Trash</span><span class="key here">Done</span></p></div></div>
 </li>
 <li class="step">
@@ -98,6 +98,7 @@ shasum -a 256 Ligpit_0.1.0_aarch64.dmg</code></pre>
 <ul>
 <li>64-bit Windows 10 or 11.</li>
 <li>Microsoft Edge WebView2. It comes with Windows 11 and is often already on an updated Windows 10. If it is missing, the installer downloads it from Microsoft, so that one time it needs the internet. Ligpit itself never goes online.</li>
+<li>To read photos and scans, Windows needs a language installed that its text reader supports. iPhone HEIC photos also need <b>HEIF Image Extensions</b> from the Microsoft Store, and may need <b>HEVC Video Extensions</b>. This has not been confirmed on a real PC.</li>
 </ul>
 <h3>The download</h3>
 <div class="slip soon-only"><p class="ink-stamp">Not out yet</p>
@@ -128,7 +129,7 @@ Get-FileHash .\Ligpit_0.1.0_x64-setup.exe -Algorithm SHA256</code></pre>
 </li>
 <li class="step">
 <div class="say"><h4>A blue box may appear</h4>
-<p>If it says <b>Windows protected your PC</b>, click <b>More info</b>.</p></div>
+<p>If it says <b>Windows protected your PC</b>, click <b>More info</b>.</p><p class="note">No blue box? Skip to step 4.</p></div>
 <div class="draw " role="img" aria-label="Drawing: a blue box saying Windows protected your PC, with a More info link to click."><div class="bluebox"><p class="big">Windows protected your PC</p><p>An unrecognised app was stopped from starting.</p><p><span class="key link here">More info</span></p></div></div>
 </li>
 <li class="step">
@@ -150,13 +151,13 @@ Get-FileHash .\Ligpit_0.1.0_x64-setup.exe -Algorithm SHA256</code></pre>
 <ol class="steps">
 <li class="step">
 <div class="say"><h3>Drop a paper in</h3>
-<p>The first time, Ligpit asks where to keep your files. It suggests a folder called <b>Ligpit Vault</b> in Documents. Then drag a receipt, bill or ID onto the window, or use <b>Add files</b>. Ligpit copies it; your original stays where it was.</p></div>
+<p>The first time, Ligpit asks where to keep your files. It suggests a folder called <b>Ligpit Vault</b> in Documents. Press <b>Continue</b>, then drag a receipt, bill or ID onto the window, or use <b>Add files</b>. Ligpit copies it; your original stays where it was.</p></div>
 <div class="draw " role="img" aria-label="Drawing: the Ligpit window with a receipt being dragged onto it and the words Drop to add to your desk."><div class="win "><p class="winbar"><i></i><span>Ligpit</span></p><div class="winbody"><div class="drop"><svg class="filepic" viewBox="0 0 34 42" width="34" height="42" aria-hidden="true"><path d="M2 2h20l10 10v28H2z"/><path d="M22 2v10h10M8 20h18M8 26h18M8 32h11" fill="none"/></svg><p>Drop to add to your desk</p></div></div></div></div>
 </li>
 <li class="step">
 <div class="say"><h3>Check the sentence</h3>
 <p>Ligpit reads the paper and writes one sentence about it. Look it over. Underlined words can be changed.</p></div>
-<div class="draw " role="img" aria-label="Drawing: a sentence saying this is a receipt for a kettle from Juniper Home, bought 4 Mar 2026, put it in Receipts, with the changeable words underlined."><div class="sentence"><p>This is a receipt for a <u>kettle</u> from <u>Juniper Home</u>, bought <u>4 Mar 2026</u>. Put it in <span class="drawer-name">Receipts</span>.</p></div></div>
+<div class="draw " role="img" aria-label="Drawing: a sentence saying this is a receipt for the kettle from Juniper Home, bought 4 Mar 2026, put it in Receipts, with the changeable words underlined."><div class="sentence"><p>This is a receipt for the <u>kettle</u> from <u>Juniper Home</u>, bought <u>4 Mar 2026</u>. Put it in <span class="drawer-name">Receipts</span>.</p></div></div>
 </li>
 <li class="step">
 <div class="say"><h3>File it</h3>
@@ -174,8 +175,8 @@ Get-FileHash .\Ligpit_0.1.0_x64-setup.exe -Algorithm SHA256</code></pre>
 </div>
 <h3>Removing Ligpit keeps your files</h3>
 <p>Removing the app does not remove your papers folder.</p>
-<p class="sys sys-mac"><b>Mac:</b> quit Ligpit (Command-Q), open <b>Applications</b> in Finder, drag <b>Ligpit</b> to the Trash and empty it. To also remove its settings and search list, delete <code>~/Library/Application Support/app.ligpit.desktop</code>.</p>
-<p class="sys sys-windows"><b>Windows:</b> quit Ligpit, open <b>Settings</b> &gt; <b>Apps</b> &gt; <b>Installed apps</b> (Windows 11) or <b>Apps &amp; features</b> (Windows 10), find <b>Ligpit</b> and choose <b>Uninstall</b>. To also remove its settings and search list, delete <code>%APPDATA%\app.ligpit.desktop</code>.</p>
+<p class="sys sys-mac"><b>Mac:</b> quit Ligpit (Command-Q), open <b>Applications</b> in Finder, drag <b>Ligpit</b> to the Trash and empty it. Its settings and search list stay behind, and the search list holds words read from your papers. To remove them too, delete <code>~/Library/Application Support/app.ligpit.desktop</code>. If you find folders called <code>app.ligpit.desktop</code> in <code>~/Library/Caches</code> or <code>~/Library/WebKit</code>, you can delete those as well.</p>
+<p class="sys sys-windows"><b>Windows:</b> quit Ligpit, open <b>Settings</b> &gt; <b>Apps</b> &gt; <b>Installed apps</b> (Windows 11) or <b>Apps &amp; features</b> (Windows 10), find <b>Ligpit</b> and choose <b>Uninstall</b>. Its settings and search list may stay behind, and the search list holds words read from your papers. To remove them too, delete <code>%APPDATA%\app.ligpit.desktop</code>. If there is a folder <code>%LOCALAPPDATA%\app.ligpit.desktop</code>, you can delete it as well.</p>
 </section>
 </main>
 <footer class="foot"><nav aria-label="Footer"><a href="/">Home</a><a href="/get/" aria-current="page">Get Ligpit</a><a href="/help/">Help</a><a href="/changelog/">What’s new</a><a href="https://github.com/daydreamingprince/ligpit">Source code</a><a href="https://github.com/sponsors/daydreamingprince">Support</a></nav><p><a href="https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md">The same steps as plain text, with sources</a></p></footer>

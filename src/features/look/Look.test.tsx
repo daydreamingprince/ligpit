@@ -96,13 +96,13 @@ describe('search', () => {
   });
 
   it('says in a recent row and the preview when this copy cannot open PDFs', async () => {
-    const sentence = 'This copy of Ligpit can’t open PDFs.';
+    const sentence = 'This copy of Ligpit can’t open PDFs. Your file is unchanged. Install Ligpit again.';
     await open({ inbox: [fake(1, 'warranty')], failures: { get_page_image: 'pdfUnavailable' } });
     await press('Enter');
     await press('k', { metaKey: true });
     const recent = within(await screen.findByRole('group', { name: 'Recent' }));
     const row = recent.getByRole('option');
-    await waitFor(() => expect(row).toHaveTextContent(sentence));
+    await waitFor(() => expect(row).toHaveTextContent('This copy of Ligpit can’t open PDFs.'));
     expect(within(row).getByRole('img', { name: sentence })).toBeInTheDocument();
     await press('Enter');
     const dialog = await screen.findByRole('dialog', { name: /\.(pdf|jpg)$/ });
@@ -120,7 +120,7 @@ describe('search', () => {
     await waitFor(() => expect(core.called('search')).toEqual([
       { query: 'March 2026', typedDate: { from: '2026-03-01', to: '2026-03-31' } },
     ]));
-    expect(screen.getByText('1 file. Arrows to move, Enter to look.')).toBeInTheDocument();
+    expect(screen.getByText('1 paper. Arrows to move, Enter to look.')).toBeInTheDocument();
   });
 
   it('says plainly when a close word was used instead of the typed word', async () => {
@@ -128,7 +128,7 @@ describe('search', () => {
     await press('k', { metaKey: true });
     type('fenel');
     expect(await screen.findByText('Nothing has “fenel”. These have “fennel”.')).toBeInTheDocument();
-    expect(screen.getByText('1 file. Arrows to move, Enter to look.')).toBeInTheDocument();
+    expect(screen.getByText('1 paper. Arrows to move, Enter to look.')).toBeInTheDocument();
     expect(core.called('search')).toEqual([{ query: 'fenel' }]);
     type('fennel');
     await waitFor(() => expect(screen.queryByText(/^Nothing has /)).toBeNull());
@@ -145,7 +145,7 @@ describe('search', () => {
     type('records');
     const dialog = screen.getByRole('dialog', { name: 'Search' });
     await waitFor(() => expect(within(dialog).getAllByRole('option')).toHaveLength(30));
-    expect(screen.getByText('35 files. Arrows to move, Enter to look.')).toBeInTheDocument();
+    expect(screen.getByText('35 papers. Arrows to move, Enter to look.')).toBeInTheDocument();
     expect(screen.getByText('Words inside · 35')).toBeInTheDocument();
     for (let i = 0; i < 5; i += 1) await press('ArrowDown');
     const rows = () => within(dialog).getAllByRole('option');
@@ -161,7 +161,7 @@ describe('search', () => {
     await waitFor(() => expect(rows()).toHaveLength(35));
     expect(document.getElementById(selectedId)).toHaveAttribute('aria-selected', 'true');
     expect(rows()[5]).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByText('35 files. Arrows to move, Enter to look.')).toBeInTheDocument();
+    expect(screen.getByText('35 papers. Arrows to move, Enter to look.')).toBeInTheDocument();
     await waitFor(() => expect(core.called('search')).toEqual([
       { query: 'records' },
       { query: 'records', offset: 30 },
@@ -200,7 +200,7 @@ describe('search', () => {
     await waitFor(() => expect(core.called('search')).toHaveLength(1));
     type('zzzz');
     await act(async () => release());
-    expect(await screen.findByText('No files match “zzzz”. Try fewer words, or part of a name.')).toBeInTheDocument();
+    expect(await screen.findByText('No papers match “zzzz”. Try fewer words, or part of a name.')).toBeInTheDocument();
     expect(within(screen.getByRole('dialog')).queryByRole('option')).toBeNull();
     core.fail('search', 'searchFailed');
     type('tea');

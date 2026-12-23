@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { SmallPaper } from '../intake/SmallPaper';
 import { Icon } from '../shell/Icon';
-import { PageCanvas, PDF_UNAVAILABLE } from './PageCanvas';
+import { isGone, PageCanvas, PDF_UNAVAILABLE } from './PageCanvas';
 import { useMissing } from './useMissing';
 import { onTextSize, textSize } from '../shell/textSize';
 import type { Paper } from './paperModel';
@@ -36,6 +36,7 @@ interface RowProps {
   paper: Paper;
   selected: boolean;
   unavailable: boolean;
+  gone: boolean;
   big: boolean;
   thumb: number;
   onSelect: (id: number) => void;
@@ -43,8 +44,8 @@ interface RowProps {
 }
 
 /** Drawn again only when its own paper changes: there may be hundreds. */
-const Row = memo(function Row({ paper, selected, unavailable, big, thumb, onSelect, remember }: RowProps) {
-  const note = unavailable ? PDF_UNAVAILABLE : paper.stateLine;
+const Row = memo(function Row({ paper, selected, unavailable, gone, big, thumb, onSelect, remember }: RowProps) {
+  const note = gone ? 'File not found' : unavailable ? PDF_UNAVAILABLE : paper.stateLine;
   return (
     <li
       className={paper.needsLook ? 'look-at' : undefined}
@@ -125,6 +126,7 @@ export function Pile({ papers, currentId, reading, height, onSelect, onSeeAll }:
             paper={paper}
             selected={paper.id === currentId}
             unavailable={missing[paper.id] === 'pdfUnavailable'}
+            gone={isGone(missing[paper.id] ?? null)}
             big={big}
             thumb={big ? thumb : 56}
             onSelect={onSelect}

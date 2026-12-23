@@ -74,7 +74,7 @@ test('the large view zooms, turns pages, shows the text, reads again and returns
   await expect(dialog.getByRole('alert')).toHaveCount(0);
   await devFail(page, 'rotate_file', null);
 
-  const reread = dialog.locator('.preview-text').getByRole('button', { name: 'Try reading again' });
+  const reread = dialog.locator('.preview-text').getByRole('button', { name: 'Read it again' });
   await expect(reread).toBeVisible();
   await devHold(page, 'read_again');
   await reread.click();
@@ -83,7 +83,7 @@ test('the large view zooms, turns pages, shows the text, reads again and returns
   await expect(reread).toHaveCount(0);
   await expect(dialog.locator('.preview-text pre')).toBeFocused();
   await devRelease(page, 'read_again');
-  await expect(dialog.locator('.preview-text').getByRole('button', { name: 'Try reading again' })).toBeVisible();
+  await expect(dialog.locator('.preview-text').getByRole('button', { name: 'Read it again' })).toBeVisible();
   await expect(dialog.locator('.preview-text .preview-now')).toHaveCount(0);
   await expect(dialog.locator('.preview-text pre')).toContainText('Harbourside');
   expect(await devCalls(page, 'read_again')).toEqual([{ id: 1 }]);
@@ -108,7 +108,7 @@ test('the preview explains locked, unreadable and no-text papers', async ({ page
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: 'Show the text' }).click();
   await expect(page.getByRole('dialog').locator('.preview-text')).toContainText('Ligpit couldn’t read this page.');
-  await expect(page.getByRole('dialog').locator('.preview-text').getByRole('button', { name: 'Try reading again' })).toBeVisible();
+  await expect(page.getByRole('dialog').locator('.preview-text').getByRole('button', { name: 'Read it again' })).toBeVisible();
   await pressKey(page, 'Escape');
 
   await pressKey(page, 'j');

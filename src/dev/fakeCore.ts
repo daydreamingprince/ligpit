@@ -719,6 +719,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const view = resolveView(a.id as number);
       if (!view) return failure('notFound');
       const paper = paperFor(a.id as number)!;
+      if (paper.gone) return failure('fileMissing');
       if (view.ocrState === 'needsPassword') return failure('needsPassword');
       return scenario.pageImage ? scenario.pageImage({ ...paper, view }, a.maxPx as number) : failure('unreadable');
     },

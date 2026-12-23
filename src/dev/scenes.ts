@@ -82,6 +82,8 @@ export const SCENES: Record<string, Scene> = {
   unreadable: { title: 'Unreadable page', scenario: desk('unreadable') },
   unsupported: { title: 'Unsupported file', scenario: desk('unsupported') },
   waiting: { title: 'Waiting for a HEIC decoder', scenario: desk('waiting') },
+  gone: { title: 'A waiting paper whose file is gone', scenario: { shelves: SHELVES, inbox: [{ ...fake(1, 'warranty'), gone: true }, fake(2, 'receipt'), fake(3, 'bill')] } },
+  'no-date': { title: 'A paper with no date', scenario: { shelves: SHELVES, inbox: [fake(1, 'receipt', { date: '' }), fake(2, 'bill'), fake(3, 'idcard')] } },
   long: { title: 'Long names', scenario: desk('long') },
   medical: { title: 'A prescription', scenario: desk('medical') },
   idcard: { title: 'An ID, landscape', scenario: desk('idcard') },

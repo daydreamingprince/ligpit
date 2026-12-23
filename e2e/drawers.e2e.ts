@@ -90,7 +90,7 @@ test('a drawer opens by keyboard, moves through its papers and opens an empty dr
 
   await page.locator('[data-shelf="Medical"]').click();
   await expect(page.getByText('Nothing in Medical yet.')).toBeVisible();
-  await expect(page.getByText('File a paper here and it will be waiting for you.')).toBeVisible();
+  await expect(page.getByText('Papers you file in this drawer show here.')).toBeVisible();
   // The drawer itself holds the keyboard, so the numbers and Escape work at once.
   await expect(page.getByRole('region', { name: / drawer$/ })).toBeFocused();
   await pressKey(page, 'Escape');

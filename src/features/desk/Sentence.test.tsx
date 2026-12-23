@@ -119,8 +119,8 @@ describe('Sentence', () => {
 
   it('shows placeholders, and keeps the chip and File it honest without a drawer', () => {
     render(<Harness paper={fake(1, 'missing', { shelf: undefined })} />);
-    expect(screen.getByRole('textbox', { name: 'Item' })).toHaveAttribute('data-placeholder', 'which item?');
-    expect(screen.getByRole('button', { name: 'Drawer: not chosen. Change' })).toHaveTextContent('which drawer?');
+    expect(screen.getByRole('textbox', { name: 'Item, which item?' })).toHaveAttribute('data-placeholder', 'which item?');
+    expect(screen.getByRole('button', { name: 'which drawer? Drawer not chosen' })).toHaveTextContent('which drawer?');
     expect(screen.getByRole('button', { name: /File it/ })).toHaveAttribute('aria-disabled', 'true');
   });
 

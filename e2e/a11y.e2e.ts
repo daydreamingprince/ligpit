@@ -39,7 +39,7 @@ test('all main screens have names, valid roles and readable contrast in light an
   await expect(page.getByRole('dialog', { name: 'Search' }).getByRole('option').first()).toBeVisible();
   await check(page, 'search light', issues);
   await field.fill('no-such-paper');
-  await expect(page.getByRole('dialog', { name: 'Search' }).getByText(/No files match/)).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Search' }).getByText(/No papers match/)).toBeVisible();
   await check(page, 'search empty light', issues);
   await pressKey(page, 'Escape');
 

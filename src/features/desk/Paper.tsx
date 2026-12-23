@@ -5,7 +5,7 @@ import { Condition, TroubleStep, troubleOf } from '../intake/Condition';
 import { RubberStamp } from '../intake/RubberStamp';
 import { NOTES } from './messages';
 import { loadPage, pageKey } from './pageImages';
-import { PageCanvas } from './PageCanvas';
+import { isGone, PageCanvas } from './PageCanvas';
 import { onTextSize, textSize } from '../shell/textSize';
 import type { Paper as Model } from './paperModel';
 import { useSize } from './useSize';
@@ -81,6 +81,9 @@ export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued 
   const seconds = useSeconds(reading, paper.id);
   const later = reading && !inQueue && !preparing && seconds >= LATER_S;
   const trouble = troubleOf(paper.state);
+  const [goneId, setGoneId] = useState<number | null>(null);
+  const gone = goneId === paper.id;
+  const about = gone ? NOTES.fileGone : paper.stateLine;
   const mark = reading ? (
     <>
       <span className="scan" aria-hidden="true" />
@@ -91,14 +94,14 @@ export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued 
   );
 
   const picture = (
-    <PageCanvas file={paper.file} maxPx={DESK_PX} width={Math.max(40, width - 28)} height={Math.max(40, height - 22 - words * (30 + (pages ? 26 : 0) + (reading ? 28 : 0) + (later ? 24 : 0) + (trouble ? 42 : 0)))} first />
+    <PageCanvas file={paper.file} maxPx={DESK_PX} width={Math.max(40, width - 28)} height={Math.max(40, height - 22 - words * (30 + (gone ? 44 : 0) + (pages ? 26 : 0) + (reading ? 28 : 0) + (later ? 24 : 0) + (trouble ? 42 : 0)))} first onMissing={(code) => setGoneId(isGone(code) ? paper.id : null)} />
   );
 
   return (
     <div className="stage" ref={stage}>
       <figure className={`sheet-wrap${reading ? ' is-reading' : ''}`} key={paper.id}>
         {onLookCloser ? (
-          <button type="button" className="sheet" data-keep-focus aria-label={`Look closer at ${paper.title}`} onClick={() => onLookCloser(paper.id)}>
+          <button type="button" className="sheet" data-keep-focus aria-label={`Look closer at ${paper.title}${about ? `. ${about}` : ''}`} onClick={() => onLookCloser(paper.id)}>
             {picture}
             {mark}
           </button>
@@ -109,8 +112,9 @@ export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued 
           </div>
         )}
         {reading && <Reading waiting={inQueue} seconds={seconds} pdf={pdf} />}
-        {later && <p className="later">{slowLine(queued, pdf)}</p>}
-        {trouble && <TroubleStep key={paper.id} trouble={trouble} id={paper.id} ext={paper.file.ext} onChanged={onChanged} />}
+        <div role="status">{later && <p className="later">{slowLine(queued, pdf)}</p>}</div>
+        {gone && <figcaption className="gone">{NOTES.fileGone}</figcaption>}
+        {trouble && !gone && <TroubleStep key={paper.id} trouble={trouble} id={paper.id} ext={paper.file.ext} onChanged={onChanged} />}
         {pages > 0 && !reading && <figcaption className="mono">Page 1 of {pages}</figcaption>}
         <RemoveButton id={paper.id} title={paper.title} />
       </figure>

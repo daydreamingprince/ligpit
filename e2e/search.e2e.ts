@@ -20,10 +20,10 @@ test('search handles no result, accents, Filipino words, marks and keyboard open
   await expect(dialog).toBeVisible();
   const field = dialog.getByRole('combobox', { name: 'Search names and words' });
   await expect(field).toBeFocused();
-  await expect(dialog.getByText('Type a name, a store or any word on the page.')).toBeVisible();
+  await expect(dialog.getByText('Type a name, a shop or any word on the page.')).toBeVisible();
 
   await field.fill('zzzz');
-  await expect(dialog.getByText('No files match “zzzz”. Try fewer words, or part of a name.')).toBeVisible();
+  await expect(dialog.getByText('No papers match “zzzz”. Try fewer words, or part of a name.')).toBeVisible();
   await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toHaveCount(0);
 
   await field.fill('cafe');
@@ -33,7 +33,7 @@ test('search handles no result, accents, Filipino words, marks and keyboard open
   await expect(result.locator('.hit-title')).toHaveText('Resibo ng kuryente receipt, Café Mabuhay');
   await expect(result).toContainText('Café Mabuhay');
   await expect(result.locator('mark').first()).toHaveText('Café');
-  await expect(dialog.getByText('1 file. Arrows to move, Enter to look.')).toBeVisible();
+  await expect(dialog.getByText('1 paper. Arrows to move, Enter to look.')).toBeVisible();
   await expect(dialog.getByRole('group', { name: 'Words inside' })).toBeVisible();
 
   await field.fill('café');
@@ -102,7 +102,7 @@ test('search shows the true total, loads the next page on scroll, moves with arr
   const field = dialog.getByRole('combobox', { name: 'Search names and words' });
   await expect(field).toBeFocused();
   await field.fill('records');
-  await expect(dialog.getByText('35 files. Arrows to move, Enter to look.')).toBeVisible();
+  await expect(dialog.getByText('35 papers. Arrows to move, Enter to look.')).toBeVisible();
   const rows = dialog.getByRole('listbox', { name: 'Results' }).getByRole('option');
   await expect(rows).toHaveCount(30);
   await expect.poll(() => dialog.locator('.hits').evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
@@ -161,7 +161,7 @@ test('eighty mixed papers load in three parts without moving the selected paper'
   await field.fill('March 2024');
   const rows = dialog.getByRole('listbox', { name: 'Results' }).getByRole('option');
   await expect(rows).toHaveCount(30);
-  await expect(dialog.getByText('80 files. Arrows to move, Enter to look.')).toBeVisible();
+  await expect(dialog.getByText('80 papers. Arrows to move, Enter to look.')).toBeVisible();
   await expect(dialog.getByText('Dated Mar 2024 · 5')).toBeVisible();
   await expect(dialog.getByText('Names · 15')).toBeVisible();
   await expect(dialog.getByText('Words inside · 60')).toBeVisible();
@@ -206,14 +206,14 @@ test('search asks one date question and says plainly when a close word was used'
   const rows = dialog.getByRole('listbox', { name: 'Results' }).getByRole('option');
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText('Harbourside');
-  await expect(dialog.getByText('1 file. Arrows to move, Enter to look.')).toBeVisible();
+  await expect(dialog.getByText('1 paper. Arrows to move, Enter to look.')).toBeVisible();
   expect((await devCalls(page, 'search')).at(-1)).toEqual({
     query: 'March 2026',
     typedDate: { from: '2026-03-01', to: '2026-03-31' },
   });
   await field.fill('fenel');
   await expect(dialog.getByText('Nothing has “fenel”. These have “fennel”.')).toBeVisible();
-  await expect(dialog.getByText('1 file. Arrows to move, Enter to look.')).toBeVisible();
+  await expect(dialog.getByText('1 paper. Arrows to move, Enter to look.')).toBeVisible();
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText('Fennel');
 });
@@ -244,7 +244,7 @@ test('a typed date still finds page words, model numbers and waiting papers', as
   await expect(rows.filter({ hasText: 'valid until March 2024' })).toHaveCount(1);
   await expect(rows.filter({ hasText: 'model 2024-A' })).toHaveCount(1);
   await expect(rows.filter({ hasText: 'amount 1,2024.00' })).toHaveCount(1);
-  await expect(dialog.getByText('5 files. Arrows to move, Enter to look.')).toBeVisible();
+  await expect(dialog.getByText('5 papers. Arrows to move, Enter to look.')).toBeVisible();
   expect((await devCalls(page, 'search')).at(-1)).toEqual({
     query: '2024',
     typedDate: { from: '2024-01-01', to: '2024-12-31' },

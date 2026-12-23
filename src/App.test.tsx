@@ -242,7 +242,7 @@ describe('a button that goes away when it is used', () => {
   it('hands it to the drawer when none is chosen, where 1 to 6 still work', async () => {
     await open({ inbox: [fake(1, 'doubtful', { shelf: undefined })] });
     await use(other());
-    expect(screen.getByRole('button', { name: /^Drawer:/ })).toHaveFocus();
+    expect(screen.getByRole('button', { name: /Drawer not chosen$/ })).toHaveFocus();
   });
 
   it('goes on to File it after filling in by hand', async () => {

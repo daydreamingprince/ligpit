@@ -33,7 +33,7 @@ export function refusal(code: string, deed: Deed, message?: string | null): stri
     case 'metadataFailed':
       // Nothing moved: a failure after a move comes back as moveFailed.
       return deed === 'turned'
-        ? 'This turn couldn’t be saved. Your file is unchanged.'
+        ? 'This turn couldn’t be saved. Your file is unchanged. Try again.'
         : `This file couldn’t be ${deed}, so it’s unchanged. Ligpit couldn’t save its details.`;
     case 'newerLigpit':
       return 'A newer Ligpit saved this paper’s details, so it’s unchanged. Update Ligpit to change it.';
@@ -45,6 +45,6 @@ export function refusal(code: string, deed: Deed, message?: string | null): stri
     case 'detailsWaiting':
       return 'Ligpit is still matching this paper to its details. Try again in a moment.';
     default:
-      return `This file couldn’t be ${deed}. Your file is unchanged.`;
+      return `This file couldn’t be ${deed}. Your file is unchanged. Try again.`;
   }
 }

@@ -21,7 +21,8 @@ const ZOOM = [1, 1.5, 2, 3];
 const MOST_PX = 3500;
 
 function noText(state: PreviewText['state'], pdf: boolean) {
-  if (state === 'queued' || state === 'running' || state === 'waiting') return 'Still reading this one. The text will show here when it’s ready.';
+  if (state === 'waiting') return 'Ligpit can’t read this one yet, so there is no text to show.';
+  if (state === 'queued' || state === 'running') return 'Still reading this one. The text will show here when it’s ready.';
   if (state === 'needsPassword') return 'This PDF needs its password, so Ligpit hasn’t read its text.';
   if (state === 'failed' || state === 'unsupported') return pdf ? 'Ligpit couldn’t read this PDF.' : 'Ligpit couldn’t read this page.';
   return 'No words were found on this one.';
@@ -65,6 +66,7 @@ export function Preview({ id, withText, query, onClose, onChanged, onNoFolder }:
   const [asking, setAsking] = useState(false);
   const [problem, setProblem] = useState<{ deed: Deed; text: string } | null>(null);
   const [version, setVersion] = useState(0);
+  const [done, setDone] = useState('');
   const line = useRef<Promise<unknown>>(Promise.resolve());
   const sheet = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -165,6 +167,7 @@ export function Preview({ id, withText, query, onClose, onChanged, onNoFolder }:
   const rotate = (clockwise: boolean) => {
     const step = clockwise ? 90 : -90;
     setProblem(null);
+    setDone('');
     setTurned((now) => {
       const by = now.by + step;
       const box = sheet.current?.querySelector<HTMLElement>('.page');
@@ -184,6 +187,7 @@ export function Preview({ id, withText, query, onClose, onChanged, onNoFolder }:
         setFile(result);
         setVersion((v) => v + 1);
         onChanged?.(result);
+        setDone('Turned');
       } catch (error) {
         setProblem({ deed: 'turned', text: refusal(errorCode(error), 'turned') });
         if (errorCode(error) === 'vaultMissing') onNoFolder?.();
@@ -269,7 +273,7 @@ export function Preview({ id, withText, query, onClose, onChanged, onNoFolder }:
   const now = asking || state === 'queued' ? 'Waiting to be read…' : state === 'running' ? 'Reading the text…' : '';
   const canRead = !!file && !now && !['needsPassword', 'unsupported', 'waiting'].includes(file.ocrState);
   const readButton = (className: string) =>
-    canRead && <button type="button" className={className} onClick={reread}>Try reading again</button>;
+    canRead && <button type="button" className={className} onClick={reread}>Read it again</button>;
   const readProblem = problem?.deed === 'read again' && <p className="preview-no in-text" role="alert">{problem.text}</p>;
 
   return (
@@ -287,14 +291,14 @@ export function Preview({ id, withText, query, onClose, onChanged, onNoFolder }:
           <div className="preview-tools">
             {pages > 1 && (
               <>
-                <button type="button" className="tb" disabled={page === 0} onClick={() => turn(-1)}>Previous page</button>
+                <button type="button" className="tb" aria-disabled={page === 0} onClick={() => turn(-1)}>Previous page</button>
                 <span className="mono" aria-live="polite">Page {page + 1} of {pages}</span>
-                <button type="button" className="tb" disabled={page >= pages - 1} onClick={() => turn(1)}>Next page</button>
+                <button type="button" className="tb" aria-disabled={page >= pages - 1} onClick={() => turn(1)}>Next page</button>
               </>
             )}
-            <button type="button" className="tb" disabled={zoom === 0} onClick={() => bigger(-1)} aria-label="Zoom out">−</button>
-            <span className="mono">{scale * 100}%</span>
-            <button type="button" className="tb" disabled={zoom === ZOOM.length - 1} onClick={() => bigger(1)} aria-label="Zoom in">+</button>
+            <button type="button" className="tb" aria-disabled={zoom === 0} onClick={() => bigger(-1)} aria-label="Zoom out">−</button>
+            <span className="mono" role="status">{scale * 100}%</span>
+            <button type="button" className="tb" aria-disabled={zoom === ZOOM.length - 1} onClick={() => bigger(1)} aria-label="Zoom in">+</button>
             <span className="preview-turns">
               <button type="button" className="tb" disabled={!file} onClick={() => rotate(false)}><TurnIcon left />Turn left</button>
               <button type="button" className="tb" disabled={!file} onClick={() => rotate(true)}><TurnIcon />Turn right</button>
@@ -306,6 +310,7 @@ export function Preview({ id, withText, query, onClose, onChanged, onNoFolder }:
         )}
         <button type="button" className="secondary preview-close" onClick={onClose}>Close <kbd>Esc</kbd></button>
       </header>
+      <p className="preview-said" role="status">{done}</p>
       {problem?.deed === 'turned' && (
         <p className="preview-no" role="alert">
           {problem.text}
@@ -315,7 +320,7 @@ export function Preview({ id, withText, query, onClose, onChanged, onNoFolder }:
       <div className="preview-body">
         <div className="preview-stage" ref={stage} tabIndex={0} role="region" aria-label="Page">
           {gone ? (
-            <div className="preview-gone">
+            <div className="preview-gone" role="status">
               <p>This file isn’t here any more. It may have been moved or renamed.</p>
               <p>Look in your Ligpit folder, or close this and search for it.</p>
             </div>
@@ -324,7 +329,7 @@ export function Preview({ id, withText, query, onClose, onChanged, onNoFolder }:
               <p role="alert">{NOTES.fault}</p>
             </div>
           ) : locked ? (
-            <div className="preview-gone">
+            <div className="preview-gone" role="status">
               <p>This PDF needs its password, so Ligpit can’t show or read it.</p>
               <p>Open it in your PDF app. To see it here, save a copy without a password and add that.</p>
             </div>
