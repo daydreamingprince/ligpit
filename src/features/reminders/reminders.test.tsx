@@ -211,6 +211,18 @@ describe('the reminder on a filed paper', () => {
     expect(core.called('set_reminder')).toEqual([{ sha256: paper.sha256, dueDate: '2027-01-04', note: 'Cash' }]);
   });
 
+  it.each([
+    ['done', { state: 'done' }, 'done_reminder', {}],
+    ['snoozed', { state: 'snoozed', snoozedUntil: '2027-01-02' }, 'snooze_reminder', { until: '2027-01-02' }],
+  ])('keeps a %s reminder that way when its removal is undone', async (_, was, command, sent) => {
+    const core = installFakeCore({ shelves: DRAWERS });
+    render(<ReminderEditor file={{ ...paper, shelf: 'Bills', dueDate: '2027-01-04', ...was }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove reminder' }));
+    await screen.findByText('Reminder removed.');
+    fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+    await waitFor(() => expect(core.called(command)).toEqual([{ sha256: paper.sha256, ...sent }]));
+  });
+
   it('refuses a date it cannot read and saves nothing', async () => {
     const core = installFakeCore({ shelves: DRAWERS });
     render(<ReminderEditor file={{ ...paper, shelf: 'IDs', dueDate: '2027-01-04' }} />);

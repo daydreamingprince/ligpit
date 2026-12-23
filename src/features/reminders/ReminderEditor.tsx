@@ -6,13 +6,16 @@ import { formatDate, parseDate } from '../desk/format';
 import { NOTES } from '../desk/messages';
 import { Editable } from '../desk/Sentence';
 import { shortcut } from '../shell/platform';
-import { removeReminder, setReminder } from './ipc';
+import { doneReminder, removeReminder, setReminder, snoozeReminder } from './ipc';
 import { CHANGE_FAILED } from './store';
 import './reminders.css';
 
 interface Value {
   date: string;
   note: string | null;
+  /** Saving a date opens a reminder again, so Undo has to close or snooze it once more. */
+  done?: boolean;
+  until?: string | null;
 }
 
 const LEADS: Partial<Record<string, string>> = {
@@ -66,7 +69,11 @@ interface Props {
 }
 
 export function ReminderEditor({ file, onChanged, onDone = () => {} }: Props) {
-  const [now, setNow] = useState<Value | null>(file.dueDate ? { date: file.dueDate, note: file.reminderNote } : null);
+  const [now, setNow] = useState<Value | null>(
+    file.dueDate
+      ? { date: file.dueDate, note: file.reminderNote, done: file.state === 'done', until: file.state === 'snoozed' ? file.snoozedUntil : null }
+      : null,
+  );
   const [done, setDone] = useState(file.state === 'done');
   const [adding, setAdding] = useState(false);
   const [said, setSaid] = useState<{ text: string; undo?: { to: Value | null } } | null>(null);
@@ -87,6 +94,8 @@ export function ReminderEditor({ file, onChanged, onDone = () => {} }: Props) {
       try {
         if (next) await setReminder(file.sha256, next.date, next.note);
         else await removeReminder(file.sha256);
+        if (next?.done) await doneReminder(file.sha256);
+        else if (next?.until) await snoozeReminder(file.sha256, next.until);
       } catch {
         setSaid({ text: CHANGE_FAILED });
         redraw((n) => n + 1);
@@ -94,7 +103,7 @@ export function ReminderEditor({ file, onChanged, onDone = () => {} }: Props) {
       }
       latest.current = next;
       setNow(next);
-      setDone(false);
+      setDone(!!next?.done);
       setAdding(false);
       setSaid({ text, undo: undoable ? { to: before } : undefined });
       onChanged?.();
