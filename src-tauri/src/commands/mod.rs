@@ -1103,6 +1103,16 @@ impl Drop for ContentGateGuard<'_> {
 }
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+const LARGE_BATCH_PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
+const LARGE_BATCH_ENTRIES: usize = 200;
+
+fn progress_interval(entries: usize) -> Duration {
+    if entries > LARGE_BATCH_ENTRIES {
+        LARGE_BATCH_PROGRESS_INTERVAL
+    } else {
+        PROGRESS_INTERVAL
+    }
+}
 
 type ProgressStateMap = HashMap<String, (String, OcrState, Option<String>)>;
 
@@ -1231,8 +1241,9 @@ fn spawn_progress_forwarder(
                     match receiver.recv() {
                         Ok(_) => {
                             dirty = true;
+                            let interval = progress_interval(previous.len());
                             let due = last_emit
-                                .map(|time| time.elapsed() >= PROGRESS_INTERVAL)
+                                .map(|time| time.elapsed() >= interval)
                                 .unwrap_or(true);
                             if due {
                                 if !emit_progress(&queue, &sink, &waiting_details, &mut previous) {
@@ -1246,8 +1257,9 @@ fn spawn_progress_forwarder(
                     }
                     continue;
                 }
+                let interval = progress_interval(previous.len());
                 let wait = last_emit
-                    .map(|time| PROGRESS_INTERVAL.saturating_sub(time.elapsed()))
+                    .map(|time| interval.saturating_sub(time.elapsed()))
                     .unwrap_or(Duration::ZERO);
                 if wait.is_zero() {
                     if !emit_progress(&queue, &sink, &waiting_details, &mut previous) {

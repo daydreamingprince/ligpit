@@ -411,6 +411,29 @@ impl OcrLookup {
         Self { live, waiting }
     }
 
+    fn for_row(session: &VaultSession, row: &FileRow) -> Self {
+        let key = metadata::normalize_rel_path(&row.vault_rel_path);
+        let mut live = HashMap::new();
+        if let Some(entry) = session.queue.progress_for(&row.vault_rel_path) {
+            live.insert(
+                metadata::normalize_rel_path(&entry.rel_path),
+                (OcrState::from_queue(entry.state), entry.detail),
+            );
+        }
+        let mut waiting = HashMap::new();
+        let waiting_guard = session
+            .waiting_details
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(detail) = waiting_guard
+            .get(&row.vault_rel_path)
+            .or_else(|| waiting_guard.get(&key))
+        {
+            waiting.insert(key, detail.clone());
+        }
+        Self { live, waiting }
+    }
+
     fn state_for(&self, row: &FileRow) -> (OcrState, Option<String>) {
         let row_state = OcrState::from_db(&row.ocr_state);
         let key = metadata::normalize_rel_path(&row.vault_rel_path);
@@ -460,7 +483,7 @@ fn file_view_with_lookup(row: &FileRow, lookup: &OcrLookup) -> FileView {
 }
 
 fn file_view(session: &VaultSession, row: &FileRow) -> FileView {
-    let lookup = OcrLookup::build(session);
+    let lookup = OcrLookup::for_row(session, row);
     file_view_with_lookup(row, &lookup)
 }
 
@@ -2826,7 +2849,7 @@ impl AppState {
         }
         let record = metadata::read_ocr_record(&session.root, &row.sha256)
             .map_err(|_| CommandError::new("readFailed", "This file's text couldn't be read."))?;
-        let lookup = OcrLookup::build(&session);
+        let lookup = OcrLookup::for_row(&session, &row);
         let (live_state, live_detail) = lookup.state_for(&row);
         if let Some(record) = record {
             let state = OcrState::from_db(&record.state);
@@ -2878,28 +2901,26 @@ impl AppState {
         let ext = row.ext.to_ascii_lowercase();
         let image = if ext == "pdf" {
             let bytes = read_pdf_capped(&path)?;
-            pdf::render_page(&bytes, page, crate::ocr::PDF_RENDER_DPI).map_err(
-                |error| match error {
-                    PdfError::NeedsPassword => {
-                        CommandError::new("needsPassword", "This PDF needs its password.")
-                    }
-                    PdfError::PageOutOfRange { .. } => {
-                        CommandError::new("pageOutOfRange", "This page isn't in the file.")
-                    }
-                    PdfError::DocumentTooLarge | PdfError::InvalidDpi => {
-                        CommandError::new("tooLarge", "This file is too large to show.")
-                    }
-                    PdfError::LibraryNotFound(_) | PdfError::LibraryUnavailable(_) => {
-                        CommandError::new("pdfUnavailable", "This copy of Ligpit can't open PDFs.")
-                    }
-                    PdfError::Invalid
-                    | PdfError::RenderFailed
-                    | PdfError::TimedOut
-                    | PdfError::HelperLost => {
-                        CommandError::new("unreadable", "This page couldn't be shown.")
-                    }
-                },
-            )?
+            pdf::render_page_fitted(&bytes, page, cap).map_err(|error| match error {
+                PdfError::NeedsPassword => {
+                    CommandError::new("needsPassword", "This PDF needs its password.")
+                }
+                PdfError::PageOutOfRange { .. } => {
+                    CommandError::new("pageOutOfRange", "This page isn't in the file.")
+                }
+                PdfError::DocumentTooLarge | PdfError::InvalidDpi => {
+                    CommandError::new("tooLarge", "This file is too large to show.")
+                }
+                PdfError::LibraryNotFound(_) | PdfError::LibraryUnavailable(_) => {
+                    CommandError::new("pdfUnavailable", "This copy of Ligpit can't open PDFs.")
+                }
+                PdfError::Invalid
+                | PdfError::RenderFailed
+                | PdfError::TimedOut
+                | PdfError::HelperLost => {
+                    CommandError::new("unreadable", "This page couldn't be shown.")
+                }
+            })?
         } else if is_image_ext(&ext) {
             if page != 0 {
                 return Err(CommandError::new(

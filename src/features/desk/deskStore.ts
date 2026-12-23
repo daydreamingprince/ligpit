@@ -569,6 +569,7 @@ export class DeskStore {
   progress = (progress: OcrProgress) => {
     let unknown = false;
     let changed = false;
+    let settled = false;
     const files = [...this.state.files];
     for (const update of progress.files) {
       this.heard.set(update.relPath, { n: ++this.news, state: update.state, detail: update.detail });
@@ -580,18 +581,24 @@ export class DeskStore {
       const file = files[index]!;
       if (file.ocrState === update.state && file.ocrDetail === update.detail) continue;
       files[index] = { ...file, ocrState: update.state, ocrDetail: update.detail };
+      changed = true;
+      // A paper still waiting for its turn or being read has no new suggestion yet.
+      if (update.state === 'queued' || update.state === 'running') continue;
+      settled = true;
       this.stale.add(file.id);
       this.asking.delete(file.id);
       if (this.batchIds.delete(file.id)) {
         this.retryIds.add(file.id);
         this.askSeq.set(file.id, (this.askSeq.get(file.id) ?? 0) + 1);
       }
-      changed = true;
     }
     this.set({ progress, files });
     this.watchSlowReading(progress);
     if (unknown) void this.reload(true, !this.importing);
-    else if (changed) this.refreshWaiting();
+    else if (changed) {
+      if (settled) this.gather();
+      else this.ask();
+    }
   };
 
   private watchSlowReading(progress: OcrProgress) {

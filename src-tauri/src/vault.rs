@@ -325,11 +325,66 @@ fn kind_of(path: &Path) -> Result<Option<EntryKind>, VaultError> {
     })
 }
 
+#[cfg(windows)]
 fn kind_and_meta_of(path: &Path) -> Result<Option<(EntryKind, fs::Metadata)>, VaultError> {
     fsops::entry_kind_and_metadata_no_follow(path).map_err(|source| VaultError::Io {
         path: path.to_path_buf(),
         source,
     })
+}
+
+fn entry_kind_and_meta(
+    entry: &SortedEntry,
+) -> Result<Option<(EntryKind, fs::Metadata)>, VaultError> {
+    let metadata = match entry.metadata() {
+        Ok(metadata) => metadata,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(VaultError::Io {
+                path: entry.path.clone(),
+                source,
+            })
+        }
+    };
+    let file_type = match entry.file_type() {
+        Ok(file_type) => file_type,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(VaultError::Io {
+                path: entry.path.clone(),
+                source,
+            })
+        }
+    };
+    let base_kind = if file_type.is_symlink() {
+        EntryKind::Link
+    } else if file_type.is_dir() {
+        EntryKind::Dir
+    } else if file_type.is_file() {
+        EntryKind::File
+    } else {
+        EntryKind::Other
+    };
+    #[cfg(not(windows))]
+    let kind = base_kind;
+    #[cfg(windows)]
+    let kind = {
+        let mut kind = base_kind;
+        if matches!(kind, EntryKind::File | EntryKind::Dir) {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                // Read the tag so redirect reparse points stay links while cloud
+                // placeholders keep their underlying file or folder kind.
+                match kind_and_meta_of(&entry.path)? {
+                    Some((actual, _)) => kind = actual,
+                    None => return Ok(None),
+                }
+            }
+        }
+        kind
+    };
+    Ok(Some((kind, metadata)))
 }
 
 fn require_dir_if_exists(path: &Path) -> Result<bool, VaultError> {
@@ -813,10 +868,27 @@ fn mtime_ns(meta: &fs::Metadata) -> Option<i64> {
         .map(|duration| duration.as_nanos().min(i64::MAX as u128) as i64)
 }
 
-fn regular_file_fingerprint(path: &Path) -> Option<(i64, i64)> {
-    let meta = fs::symlink_metadata(path).ok()?;
+fn entry_regular_file_fingerprint(entry: &SortedEntry) -> Option<(i64, i64)> {
+    let file_type = entry.file_type().ok()?;
+    if file_type.is_symlink() || !file_type.is_file() {
+        return None;
+    }
+    let meta = entry.metadata().ok()?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            && !matches!(
+                fsops::entry_kind_no_follow(&entry.path),
+                Ok(Some(EntryKind::File))
+            )
+        {
+            return None;
+        }
     }
     let mtime = mtime_ns(&meta)?;
     Some((mtime, meta.len() as i64))
@@ -830,10 +902,10 @@ struct WalkState {
     known: Option<HashMap<String, KnownFile>>,
 }
 
-fn listed_names(entries: &[(OsString, PathBuf)]) -> HashSet<String> {
+fn listed_names(entries: &[SortedEntry]) -> HashSet<String> {
     entries
         .iter()
-        .filter_map(|(name, _)| name.to_str())
+        .filter_map(|entry| entry.name.to_str())
         .map(metadata::normalize_rel_path)
         .collect()
 }
@@ -956,20 +1028,51 @@ fn scan_regular_file(
     }
 }
 
-fn sorted_entries(dir: &Path) -> Result<Vec<(OsString, PathBuf)>, io::Error> {
+struct SortedEntry {
+    name: OsString,
+    path: PathBuf,
+    dir_entry: Option<fs::DirEntry>,
+}
+
+impl SortedEntry {
+    fn file_type(&self) -> io::Result<fs::FileType> {
+        match &self.dir_entry {
+            Some(entry) => entry.file_type(),
+            None => fs::symlink_metadata(&self.path).map(|meta| meta.file_type()),
+        }
+    }
+
+    fn metadata(&self) -> io::Result<fs::Metadata> {
+        match &self.dir_entry {
+            Some(entry) => entry.metadata(),
+            None => fs::symlink_metadata(&self.path),
+        }
+    }
+}
+
+fn sorted_entries(dir: &Path) -> Result<Vec<SortedEntry>, io::Error> {
     if let Some(kind) = take_read_dir_failure(dir) {
         return Err(io::Error::new(kind, "injected directory failure"));
     }
     let mut entries = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        entries.push((entry.file_name(), entry.path()));
+        entries.push(SortedEntry {
+            name: entry.file_name(),
+            path: entry.path(),
+            dir_entry: Some(entry),
+        });
     }
     #[cfg(all(unix, debug_assertions))]
     for name in testing::injected_non_utf8_entries(dir) {
-        entries.push((name.clone(), dir.join(name)));
+        let path = dir.join(&name);
+        entries.push(SortedEntry {
+            name,
+            path,
+            dir_entry: None,
+        });
     }
-    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    entries.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(entries)
 }
 
@@ -1007,13 +1110,13 @@ fn walk_tree(
         metadata::normalize_rel_path(rel_prefix),
         listed_names(&entries),
     );
-    for (os_name, path) in entries {
-        let Some(name) = os_name.to_str() else {
+    for sorted in entries {
+        let Some(name) = sorted.name.to_str() else {
             state.complete = false;
             push_issue(
                 &mut state.issues,
                 IssueKind::UnsupportedEntry,
-                Some(format!("{rel_prefix}/{}", os_name.to_string_lossy())),
+                Some(format!("{rel_prefix}/{}", sorted.name.to_string_lossy())),
                 "name is not valid UTF-8".to_string(),
             );
             continue;
@@ -1032,7 +1135,7 @@ fn walk_tree(
             );
             continue;
         }
-        let kind_with_meta = match kind_and_meta_of(&path) {
+        let kind_with_meta = match entry_kind_and_meta(&sorted) {
             Ok(kind) => kind,
             Err(VaultError::Io { source, .. }) => {
                 state.complete = false;
@@ -1055,6 +1158,7 @@ fn walk_tree(
                 continue;
             }
         };
+        let path = sorted.path;
         match kind_with_meta {
             Some((EntryKind::Dir, _)) => {
                 walk_tree(&path, &rel_path, shelf, year, state);
@@ -1126,13 +1230,13 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
         metadata::normalize_rel_path(shelf_name),
         listed_names(&entries),
     );
-    for (os_name, path) in entries {
-        let Some(name) = os_name.to_str() else {
+    for sorted in entries {
+        let Some(name) = sorted.name.to_str() else {
             state.complete = false;
             push_issue(
                 &mut state.issues,
                 IssueKind::UnsupportedEntry,
-                Some(format!("{shelf_name}/{}", os_name.to_string_lossy())),
+                Some(format!("{shelf_name}/{}", sorted.name.to_string_lossy())),
                 "name is not valid UTF-8".to_string(),
             );
             continue;
@@ -1151,7 +1255,7 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
             );
             continue;
         }
-        let kind_with_meta = match kind_and_meta_of(&path) {
+        let kind_with_meta = match entry_kind_and_meta(&sorted) {
             Ok(kind) => kind,
             Err(VaultError::Io { source, .. }) => {
                 state.complete = false;
@@ -1165,6 +1269,7 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
             }
             Err(error) => return Err(error),
         };
+        let path = sorted.path;
         match kind_with_meta {
             Some((EntryKind::Link, _)) => {
                 state.complete = false;
@@ -1325,12 +1430,15 @@ fn load_metadata_records(
             return records;
         }
     };
-    for (os_name, _) in entries {
-        let Some(name) = os_name.to_str() else {
+    for sorted in entries {
+        let Some(name) = sorted.name.to_str() else {
             *complete = false;
             let issue = VaultIssue {
                 kind: IssueKind::InvalidMetadataName,
-                rel_path: Some(format!(".ligpit/metadata/{}", os_name.to_string_lossy())),
+                rel_path: Some(format!(
+                    ".ligpit/metadata/{}",
+                    sorted.name.to_string_lossy()
+                )),
                 detail: "metadata file name is not valid UTF-8".to_string(),
             };
             issues.push(issue.clone());
@@ -1372,8 +1480,7 @@ fn load_metadata_records(
             recovery.push(issue);
             continue;
         }
-        let path = metadata::metadata_path(vault, stem);
-        let fingerprint = regular_file_fingerprint(&path);
+        let fingerprint = entry_regular_file_fingerprint(&sorted);
         let cached = cache.and_then(|cache| {
             let stamp = cache.stamps.get(stem)?;
             if !stamp.metadata_valid || stamp.metadata_rel_path.is_none() {
@@ -1500,13 +1607,13 @@ fn load_ocr_records(
             return records;
         }
     };
-    for (os_name, _) in entries {
-        let Some(name) = os_name.to_str() else {
+    for sorted in entries {
+        let Some(name) = sorted.name.to_str() else {
             *complete = false;
             push_issue(
                 issues,
                 IssueKind::InvalidOcr,
-                Some(format!(".ligpit/ocr/{}", os_name.to_string_lossy())),
+                Some(format!(".ligpit/ocr/{}", sorted.name.to_string_lossy())),
                 "OCR file name is not valid UTF-8".to_string(),
             );
             continue;
@@ -1532,8 +1639,7 @@ fn load_ocr_records(
             );
             continue;
         }
-        let path = metadata::ocr_path(vault, stem);
-        let fingerprint = regular_file_fingerprint(&path);
+        let fingerprint = entry_regular_file_fingerprint(&sorted);
         let cached = cache.and_then(|cache| {
             let stamp = cache.stamps.get(stem)?;
             if !stamp.ocr_valid {
@@ -2011,8 +2117,8 @@ fn scan_vault_inner(
     })?;
     let mut listed_dirs: BTreeMap<String, HashSet<String>> = BTreeMap::new();
     listed_dirs.insert(String::new(), listed_names(&root_entries));
-    for (os_name, _) in root_entries {
-        let Some(name) = os_name.to_str() else {
+    for sorted in root_entries {
+        let Some(name) = sorted.name.to_str() else {
             initial_complete = false;
             push_issue(
                 &mut issues,
@@ -2631,6 +2737,7 @@ pub fn rebuild_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, V
         let reminders: i64 =
             tx.query_row("SELECT COUNT(*) FROM reminders", [], |row| row.get(0))?;
         tx.commit()?;
+        db.bump_index_generation();
         Ok((files_indexed, reminders as usize))
     })();
     let (files_indexed, reminders) = result?;
@@ -3102,6 +3209,7 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
             let reminders: i64 =
                 tx.query_row("SELECT COUNT(*) FROM reminders", [], |row| row.get(0))?;
             tx.commit()?;
+            db.bump_index_generation();
             reminders
         };
         let removed_ids: HashSet<i64> = removed.iter().map(|row| row.id).collect();

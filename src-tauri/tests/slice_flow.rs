@@ -163,6 +163,33 @@ fn two_page_pdf() -> Vec<u8> {
     save_pdf(&mut doc)
 }
 
+fn square_pdf(points: i64) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let content_id = doc.add_object(Stream::new(dictionary! {}, Vec::new()));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "MediaBox" => vec![
+            Object::Integer(0),
+            Object::Integer(0),
+            Object::Integer(points),
+            Object::Integer(points),
+        ],
+        "Contents" => content_id,
+    });
+    let pages_id = doc.add_object(dictionary! {
+        "Type" => "Pages",
+        "Kids" => vec![Object::Reference(page_id)],
+        "Count" => 1,
+    });
+    set_parent(&mut doc, page_id, pages_id);
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    save_pdf(&mut doc)
+}
+
 struct MockEngine {
     engine_id: &'static str,
     text: &'static str,
@@ -1686,6 +1713,70 @@ fn ocr_progress_events_are_throttled_and_always_send_the_last_one() {
 }
 
 #[test]
+fn ocr_progress_for_large_batches_is_spaced_further_apart() {
+    let temp = temp_dir("ligpit-slice-progress-large");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let gate = Gate::new();
+    let engine = Arc::new(MockEngine::gated("LARGE BATCH 7777", Arc::clone(&gate)));
+    let events: Arc<Mutex<Vec<(Instant, OcrProgressPayload)>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    let state = AppState::new_with_sink(
+        &app_data,
+        engine,
+        Arc::new(move |payload| {
+            sink_events
+                .lock()
+                .expect("events lock")
+                .push((Instant::now(), payload));
+        }),
+    );
+    let papers_dir = vault_root.join("Bills").join("2026");
+    fs::create_dir_all(&papers_dir).expect("papers dir");
+    for index in 0..250u32 {
+        fs::write(
+            papers_dir.join(format!("p{index:03}.png")),
+            synthetic_png((index % 256) as u8),
+        )
+        .expect("paper file");
+    }
+    choose_vault(&state, &vault_root);
+    assert!(
+        gate.wait_started_count(2, Duration::from_secs(60)),
+        "two workers should start reading"
+    );
+    assert!(
+        wait_until(Duration::from_secs(60), || !events
+            .lock()
+            .expect("events lock")
+            .is_empty()),
+        "the first progress update should be sent"
+    );
+
+    gate.release(1);
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            let events = events.lock().expect("events lock");
+            events
+                .last()
+                .is_some_and(|(_, payload)| payload.completed >= 1)
+        }),
+        "an update should arrive after one paper finishes"
+    );
+
+    let captured = events.lock().expect("events lock").clone();
+    assert!(captured.len() >= 2, "captured events: {captured:?}");
+    for pair in captured.windows(2) {
+        let gap = pair[1].0.saturating_duration_since(pair[0].0);
+        assert!(
+            gap >= Duration::from_millis(400),
+            "a batch over 200 papers should update about twice a second, got gap {gap:?}"
+        );
+    }
+    gate.release(1_000);
+}
+
+#[test]
 fn first_photo_warmup_runs_once_per_version_in_the_background() {
     let temp = temp_dir("ligpit-slice-warmup");
     let app_data = temp.path().join("app-data");
@@ -2617,6 +2708,21 @@ fn heic_unavailable_message_names_windows_addon() {
         detail.contains("HEIF Image Extensions") && detail.contains("Microsoft Store"),
         "waiting row should name the missing add-on: {detail}"
     );
+}
+
+#[test]
+fn page_image_draws_small_pdf_sharp_to_requested_size() {
+    let temp = temp_dir("ligpit-slice-small-pdf");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine("SMALL PDF 9182"));
+    choose_vault(&state, &vault_root);
+    write_file(&vault_root.join("Inbox").join("small.pdf"), &square_pdf(50));
+    state.rebuild_index().expect("rebuild");
+    assert!(state.wait_until_ocr_idle(Duration::from_secs(60)));
+    let id = state.list_inbox().expect("inbox")[0].id;
+    let image = state.get_page_image(id, 0, 240).expect("small PDF page");
+    assert_eq!((image.width, image.height), (240, 240));
 }
 
 #[test]

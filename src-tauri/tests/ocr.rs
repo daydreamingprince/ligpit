@@ -1314,6 +1314,44 @@ fn rebuild_during_read_still_lands_on_the_right_new_row() {
 }
 
 #[test]
+fn progress_for_one_paper_is_found_however_its_accents_are_written() {
+    let fixture = queue_fixture("ligpit-queue-accents");
+    let split = "Cafe\u{0301}.png";
+    let joined = "Caf\u{00e9}.png";
+    let path = write_inbox(&fixture, split, &synthetic_png(41));
+    let gate = Gate::new();
+    let engine = mock_engine(
+        "mock",
+        "ACCENTS 4141",
+        EngineOptions {
+            gate: Some(Arc::clone(&gate)),
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    rebuild(&fixture);
+    queue.enqueue(vec![path]);
+    assert!(
+        gate.wait_for_waiters(1),
+        "the paper should be with the engine"
+    );
+    for name in [split, joined] {
+        let progress = queue
+            .progress_for(&format!("Inbox/{name}"))
+            .expect("the paper being read is found");
+        assert_eq!(progress.state, OcrFileState::Running);
+    }
+    assert!(queue.progress_for("Inbox/Cafe.png").is_none());
+    gate.release();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+}
+
+#[test]
 fn file_edited_while_being_read_stays_queued_and_saves_the_old_hash_reading() {
     let fixture = queue_fixture("ligpit-queue-edit-race");
     let old_bytes = synthetic_png(31);

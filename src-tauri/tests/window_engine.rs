@@ -2478,3 +2478,45 @@ fn filing_that_cannot_update_its_list_says_the_file_moved() {
     );
     assert!(vault_path(&vault_root, filed_rel).is_file());
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn shelf_summary_ignores_rows_with_unsafe_paths() {
+    let temp = temp_dir("ligpit-shelf-summary-paths");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let other = Db::open(&app_data).expect("second db handle");
+    let mut valid = ligpit_lib::db::FileRow {
+        id: 0,
+        vault_rel_path: "Receipts/2025/valid.png".to_string(),
+        sha256: "a".repeat(64),
+        bytes: 10,
+        mtime_ms: 1,
+        ext: "png".to_string(),
+        shelf: Some("Receipts".to_string()),
+        year: Some(2025),
+        date_text: Some("2025-01-02".to_string()),
+        store_text: None,
+        item_text: None,
+        due_date: None,
+        reminder_note: None,
+        state: Some("none".to_string()),
+        snoozed_until: None,
+        ocr_state: "done".to_string(),
+        ocr_engine: None,
+        rotated_deg: 0,
+        filed_at_us: None,
+    };
+    other.insert_file_row(&valid).expect("valid row");
+    valid.vault_rel_path = "../Receipts/2026/bad.png".to_string();
+    valid.sha256 = "b".repeat(64);
+    valid.year = Some(2030);
+    valid.date_text = Some("2030-01-01".to_string());
+    other.insert_file_row(&valid).expect("unsafe row");
+    drop(other);
+    let receipts = shelf_row(&state, "Receipts");
+    assert_eq!(receipts.count, 1);
+    assert_eq!(receipts.last_filed_title.as_deref(), Some("valid.png"));
+}

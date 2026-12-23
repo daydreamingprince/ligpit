@@ -299,6 +299,8 @@ describe('opening a folder again', () => {
 });
 
 describe('many waiting papers', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it('does not build a paper again when only another one changed', async () => {
     const { store } = await started({ inbox: [receipt(1), receipt(2)] });
     await vi.waitFor(() => expect(store.paper(2)?.ready).toBe(true));
@@ -306,6 +308,47 @@ describe('many waiting papers', () => {
     store.edit(1, { store: 'Tindahan' });
     expect(store.papers()[0]).not.toBe(first);
     expect(store.papers()[1]).toBe(second);
+  });
+
+  it('asks again only for each paper whose own reading finished', async () => {
+    const papers = Array.from({ length: 80 }, (_, index) =>
+      fake(index + 1, 'receipt', { ocr: 'running', store: `Shop ${index + 1}` }));
+    const core = installFakeCore({ inbox: papers });
+    const store = createDeskStore();
+    await store.start();
+    for (const paper of papers) {
+      store.progress(read(paper.view.path, 'done'));
+      await vi.waitFor(() => expect(store.getState().suggestions[paper.view.id]).toBeDefined());
+    }
+    await new Promise((done) => setTimeout(done, 20));
+    const asked: number[] = [];
+    for (const args of core.called('describe_files')) {
+      asked.push(...(args.ids as number[]));
+    }
+    for (const args of core.called('suggest_file')) {
+      if (args.edits === undefined) asked.push(args.id as number);
+    }
+    expect(new Set(asked).size).toBe(papers.length);
+    expect(asked.length).toBeLessThanOrEqual(papers.length * 2);
+  });
+
+  it('never leaves a finished reading with an older suggestion', async () => {
+    const paper = receipt(1);
+    paper.view = { ...paper.view, ocrState: 'waiting' };
+    const asked: ((store: string) => void)[] = [];
+    vi.spyOn(ipc, 'suggestFile').mockImplementation(
+      () => new Promise<SuggestionView>((resolve) => asked.push((store) => resolve({ ...paper.suggestion, store }))),
+    );
+    installFakeCore({ inbox: [paper] });
+    const store = createDeskStore();
+    await store.start();
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    store.progress(read(paper.view.path, 'done'));
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
+    asked[1]!('After reading');
+    asked[0]!('Before reading');
+    await new Promise((done) => setTimeout(done, 0));
+    expect(store.paper(1)?.store).toBe('After reading');
   });
 });
 

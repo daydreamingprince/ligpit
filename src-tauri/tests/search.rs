@@ -1454,3 +1454,105 @@ fn a_word_that_is_already_right_is_never_swapped_for_a_close_one() {
         assert_eq!(answer.correction.expect("correction").used, used);
     }
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn vocabulary_is_cached_until_the_index_changes() {
+    let fixture = fixture("ligpit-search-vocab-cache");
+    let sha = add_document(
+        &fixture,
+        "Warranties/2026/page.pdf",
+        b"cached vocab bytes",
+        "fennel tea",
+    );
+    let (db, _) = rebuild(&fixture);
+    search::testing::reset_vocabulary_loads();
+    let first = search::search(&db, "Fenel").expect("first correction");
+    assert_eq!(
+        first.correction.as_ref().map(|item| item.used.as_str()),
+        Some("fennel")
+    );
+    assert_eq!(search::testing::vocabulary_loads(), 1);
+    let second = search::search(&db, "fenel").expect("second correction");
+    assert_eq!(
+        second.correction.as_ref().map(|item| item.used.as_str()),
+        Some("fennel")
+    );
+    assert_eq!(
+        search::testing::vocabulary_loads(),
+        1,
+        "an unchanged index reuses the word list"
+    );
+
+    db.complete_ocr_hash(&sha, "done", Some("mock"), "coriander")
+        .expect("replace reading");
+    let changed = search::search(&db, "Fenel").expect("search after reading change");
+    assert_eq!(changed.total, 0);
+    assert_eq!(
+        search::testing::vocabulary_loads(),
+        2,
+        "new reading text changes the word list"
+    );
+
+    add_document(
+        &fixture,
+        "Warranties/2026/cinnamon.pdf",
+        b"reconciled bytes",
+        "cinnamon sticks",
+    );
+    vault::reconcile_index(&fixture.vault, &db).expect("reconcile new doc");
+    let reconciled = search::search(&db, "cinamon").expect("correction after reconcile");
+    assert_eq!(
+        reconciled
+            .correction
+            .as_ref()
+            .map(|item| item.used.as_str()),
+        Some("cinnamon")
+    );
+    assert_eq!(
+        search::testing::vocabulary_loads(),
+        3,
+        "a changed folder digest reloads the word list"
+    );
+}
+
+#[test]
+fn rebuilding_the_index_drops_stale_correction_words() {
+    let fixture = fixture("ligpit-search-vocab-rebuild");
+    add_document(
+        &fixture,
+        "Warranties/2026/old.pdf",
+        b"old rebuild bytes",
+        "fennel tea",
+    );
+    let db = Db::open(&fixture.app_data).expect("db open");
+    vault::rebuild_index(&fixture.vault, &db).expect("initial rebuild");
+    let first = search::search(&db, "fenel").expect("first typo");
+    assert_eq!(
+        first.correction.as_ref().map(|item| item.used.as_str()),
+        Some("fennel"),
+        "old word must be corrected before the rebuild"
+    );
+
+    std::fs::remove_file(fixture.vault.join("Warranties/2026/old.pdf")).expect("remove old paper");
+    add_document(
+        &fixture,
+        "Warranties/2026/new.pdf",
+        b"new rebuild bytes",
+        "coriander sticks",
+    );
+    vault::rebuild_index(&fixture.vault, &db).expect("rebuild changed disk");
+
+    let new_typo = search::search(&db, "corainder").expect("typo of new word");
+    assert_eq!(
+        new_typo.correction.as_ref().map(|item| item.used.as_str()),
+        Some("coriander"),
+        "a new word must be corrected after rebuilding the index: {new_typo:?}"
+    );
+    let removed_typo = search::search(&db, "fenel").expect("typo of removed word");
+    assert_eq!(removed_typo.total, 0);
+    assert_eq!(
+        removed_typo.correction, None,
+        "a removed word must not be corrected after rebuilding the index: {removed_typo:?}"
+    );
+}

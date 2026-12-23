@@ -82,6 +82,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 **The app itself**
 
+- PDF pages show much sooner, and small PDF pages are sharp. With hundreds of papers waiting to be read, Ligpit asks for less at once.
 - Works without the internet and without an account.
 - Opening Ligpit a second time shows the window that is already open.
 - Reading large scans and photos uses much less memory. The part that reads text closes after five quiet minutes and starts again when you need it.

@@ -51,6 +51,14 @@ pub mod in_process {
     pub fn render_page(bytes: &[u8], page: usize, dpi: u32) -> Result<DynamicImage, PdfError> {
         super::direct_render_page(bytes, page, dpi)
     }
+
+    pub fn render_page_fitted(
+        bytes: &[u8],
+        page: usize,
+        max_px: u32,
+    ) -> Result<DynamicImage, PdfError> {
+        super::direct_render_page_fitted(bytes, page, max_px)
+    }
 }
 pub(crate) use worker::PdfSession;
 
@@ -435,7 +443,20 @@ pub(crate) fn direct_render_page(
     }
     let _guard = lock_operations();
     let pdfium = ensure_pdfium()?;
-    render_page_with_locked(pdfium, bytes, page, dpi)
+    render_page_with_locked(pdfium, bytes, page, RenderSize::Dpi(dpi))
+}
+
+pub(crate) fn direct_render_page_fitted(
+    bytes: &[u8],
+    page: usize,
+    max_px: u32,
+) -> Result<DynamicImage, PdfError> {
+    if max_px == 0 {
+        return Err(PdfError::InvalidDpi);
+    }
+    let _guard = lock_operations();
+    let pdfium = ensure_pdfium()?;
+    render_page_with_locked(pdfium, bytes, page, RenderSize::Fit(max_px))
 }
 
 fn open_for_extraction(session: &mut PdfSession, bytes: &[u8]) -> Result<(), PdfError> {
@@ -480,6 +501,16 @@ pub fn render_page(bytes: &[u8], page: usize, dpi: u32) -> Result<DynamicImage, 
     worker::render_page_cached(bytes, page, dpi)
 }
 
+/// Renders a zero-based page no larger than `max_px` pixels on its longest
+/// edge, at the resolution that fits that edge.
+pub fn render_page_fitted(
+    bytes: &[u8],
+    page: usize,
+    max_px: u32,
+) -> Result<DynamicImage, PdfError> {
+    worker::render_page_fitted_cached(bytes, page, max_px)
+}
+
 /// Renders with an already loaded PDFium while serializing against the app's calls.
 pub(crate) fn render_page_with(
     pdfium: &Pdfium,
@@ -491,14 +522,20 @@ pub(crate) fn render_page_with(
         return Err(PdfError::InvalidDpi);
     }
     let _guard = lock_operations();
-    render_page_with_locked(pdfium, bytes, page, dpi)
+    render_page_with_locked(pdfium, bytes, page, RenderSize::Dpi(dpi))
+}
+
+#[derive(Clone, Copy)]
+enum RenderSize {
+    Dpi(u32),
+    Fit(u32),
 }
 
 fn render_page_with_locked(
     pdfium: &Pdfium,
     bytes: &[u8],
     page: usize,
-    dpi: u32,
+    size: RenderSize,
 ) -> Result<DynamicImage, PdfError> {
     let document = load_document(pdfium, bytes)?;
     let page_count = document.pages().len();
@@ -522,29 +559,55 @@ fn render_page_with_locked(
         return Err(PdfError::Invalid);
     }
 
-    let scale = f64::from(dpi) / 72.0;
-    let raw_width = width_points * scale;
-    let raw_height = height_points * scale;
-    if !raw_width.is_finite() || !raw_height.is_finite() {
-        return Err(PdfError::Invalid);
-    }
     let max_edge = f64::from(MAX_RENDER_EDGE_PX);
-    let mut shrink = 1.0_f64;
-    if raw_width > max_edge {
-        shrink = shrink.min(max_edge / raw_width);
-    }
-    if raw_height > max_edge {
-        shrink = shrink.min(max_edge / raw_height);
-    }
-    let raw_pixels = raw_width * raw_height;
-    if raw_pixels.is_finite() && raw_pixels > 0.0 {
-        let max_pixels = MAX_RENDER_PIXELS as f64;
-        if raw_pixels * shrink * shrink > max_pixels {
-            shrink = shrink.min((max_pixels / raw_pixels).sqrt());
+    let (pixel_width, pixel_height) = match size {
+        RenderSize::Dpi(dpi) => {
+            let scale = f64::from(dpi) / 72.0;
+            let raw_width = width_points * scale;
+            let raw_height = height_points * scale;
+            if !raw_width.is_finite() || !raw_height.is_finite() {
+                return Err(PdfError::Invalid);
+            }
+            let mut shrink = 1.0_f64;
+            if raw_width > max_edge {
+                shrink = shrink.min(max_edge / raw_width);
+            }
+            if raw_height > max_edge {
+                shrink = shrink.min(max_edge / raw_height);
+            }
+            let raw_pixels = raw_width * raw_height;
+            if raw_pixels.is_finite() && raw_pixels > 0.0 {
+                let max_pixels = MAX_RENDER_PIXELS as f64;
+                if raw_pixels * shrink * shrink > max_pixels {
+                    shrink = shrink.min((max_pixels / raw_pixels).sqrt());
+                }
+            }
+            (
+                (raw_width * shrink).floor().clamp(1.0, max_edge) as i32,
+                (raw_height * shrink).floor().clamp(1.0, max_edge) as i32,
+            )
         }
-    }
-    let pixel_width = (raw_width * shrink).floor().clamp(1.0, max_edge) as i32;
-    let pixel_height = (raw_height * shrink).floor().clamp(1.0, max_edge) as i32;
+        RenderSize::Fit(max_px) => {
+            let edge = f64::from(max_px.min(MAX_RENDER_EDGE_PX)).max(1.0);
+            let longest = width_points.max(height_points);
+            let mut width = width_points * edge / longest;
+            let mut height = height_points * edge / longest;
+            let pixels = width * height;
+            let max_pixels = MAX_RENDER_PIXELS as f64;
+            if !pixels.is_finite() || pixels <= 0.0 {
+                return Err(PdfError::Invalid);
+            }
+            if pixels > max_pixels {
+                let shrink = (max_pixels / pixels).sqrt();
+                width *= shrink;
+                height *= shrink;
+            }
+            (
+                width.floor().clamp(1.0, max_edge) as i32,
+                height.floor().clamp(1.0, max_edge) as i32,
+            )
+        }
+    };
 
     let config = PdfRenderConfig::new().set_fixed_size(pixel_width, pixel_height);
     let bitmap = pdf_page.render_with_config(&config).map_err(|error| {

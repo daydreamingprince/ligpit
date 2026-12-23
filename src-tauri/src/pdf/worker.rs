@@ -10,7 +10,7 @@
 
 use super::{
     direct_extract_pages, direct_extract_text, direct_open, direct_page_image_coverage,
-    direct_render_page, PdfError, PdfOpen, PdfText,
+    direct_render_page, direct_render_page_fitted, PdfError, PdfOpen, PdfText,
 };
 use crate::clock::{self, Clock, WaitError};
 use image::{DynamicImage, RgbaImage};
@@ -48,6 +48,7 @@ const KIND_EXTRACT_TEXT: u8 = 1;
 const KIND_EXTRACT_PAGES: u8 = 2;
 const KIND_COVERAGE: u8 = 3;
 const KIND_RENDER: u8 = 4;
+const KIND_RENDER_FIT: u8 = 5;
 
 const CODE_OK: u8 = 0;
 const CODE_NEEDS_PASSWORD: u8 = 1;
@@ -300,6 +301,30 @@ fn error_body(error: PdfError) -> Vec<u8> {
     }
 }
 
+fn render_body(result: Result<DynamicImage, PdfError>) -> Vec<u8> {
+    match result {
+        Ok(image) => {
+            let rgba = image.to_rgba8();
+            let Some(raw_len) = (rgba.width() as usize)
+                .checked_mul(rgba.height() as usize)
+                .and_then(|pixels| pixels.checked_mul(4))
+            else {
+                return vec![CODE_RENDER_FAILED];
+            };
+            if raw_len + 9 > MAX_RESPONSE_BYTES {
+                return vec![CODE_DOCUMENT_TOO_LARGE];
+            }
+            let mut body = Vec::with_capacity(raw_len + 9);
+            body.push(CODE_OK);
+            push_u32(&mut body, rgba.width());
+            push_u32(&mut body, rgba.height());
+            body.extend_from_slice(rgba.as_raw());
+            body
+        }
+        Err(error) => error_body(error),
+    }
+}
+
 fn handle_request(cached: &mut Option<Vec<u8>>, request: Request) -> Vec<u8> {
     if request.kind == KIND_OPEN {
         *cached = Some(request.payload);
@@ -357,27 +382,16 @@ fn handle_request(cached: &mut Option<Vec<u8>>, request: Request) -> Vec<u8> {
             }
             Err(error) => error_body(error),
         },
-        KIND_RENDER => match direct_render_page(bytes, request.arg1 as usize, request.arg2) {
-            Ok(image) => {
-                let rgba = image.to_rgba8();
-                let Some(raw_len) = (rgba.width() as usize)
-                    .checked_mul(rgba.height() as usize)
-                    .and_then(|pixels| pixels.checked_mul(4))
-                else {
-                    return vec![CODE_RENDER_FAILED];
-                };
-                if raw_len + 9 > MAX_RESPONSE_BYTES {
-                    return vec![CODE_DOCUMENT_TOO_LARGE];
-                }
-                let mut body = Vec::with_capacity(raw_len + 9);
-                body.push(CODE_OK);
-                push_u32(&mut body, rgba.width());
-                push_u32(&mut body, rgba.height());
-                body.extend_from_slice(rgba.as_raw());
-                body
-            }
-            Err(error) => error_body(error),
-        },
+        KIND_RENDER => render_body(direct_render_page(
+            bytes,
+            request.arg1 as usize,
+            request.arg2,
+        )),
+        KIND_RENDER_FIT => render_body(direct_render_page_fitted(
+            bytes,
+            request.arg1 as usize,
+            request.arg2,
+        )),
         _ => vec![CODE_INVALID],
     }
 }
@@ -790,11 +804,36 @@ pub(crate) fn render_page_cached(
     if dpi == 0 {
         return Err(PdfError::InvalidDpi);
     }
+    render_cached(bytes, page, RenderRequest::Dpi(dpi))
+}
+
+pub(crate) fn render_page_fitted_cached(
+    bytes: &[u8],
+    page: usize,
+    max_px: u32,
+) -> Result<DynamicImage, PdfError> {
+    if max_px == 0 {
+        return Err(PdfError::InvalidDpi);
+    }
+    render_cached(bytes, page, RenderRequest::Fit(max_px))
+}
+
+#[derive(Clone, Copy)]
+enum RenderRequest {
+    Dpi(u32),
+    Fit(u32),
+}
+
+fn render_cached(
+    bytes: &[u8],
+    page: usize,
+    request: RenderRequest,
+) -> Result<DynamicImage, PdfError> {
     ensure_cache_watcher();
     let request_epoch = CACHE_EPOCH.load(Ordering::SeqCst);
-    match render_page_cached_once(bytes, page, dpi, request_epoch) {
+    match render_page_cached_once(bytes, page, request, request_epoch) {
         Err(PdfError::HelperLost) if CACHE_EPOCH.load(Ordering::SeqCst) == request_epoch => {
-            render_page_cached_once(bytes, page, dpi, request_epoch)
+            render_page_cached_once(bytes, page, request, request_epoch)
         }
         Err(PdfError::HelperLost) => Err(PdfError::TimedOut),
         result => result,
@@ -804,7 +843,7 @@ pub(crate) fn render_page_cached(
 fn render_page_cached_once(
     bytes: &[u8],
     page: usize,
-    dpi: u32,
+    request: RenderRequest,
     request_epoch: u64,
 ) -> Result<DynamicImage, PdfError> {
     let preview = lock_preview();
@@ -857,7 +896,10 @@ fn render_page_cached_once(
             }
         };
         entry.last_used = current_clock().now();
-        let result = entry.session.render_page(page, dpi);
+        let result = match request {
+            RenderRequest::Dpi(dpi) => entry.session.render_page(page, dpi),
+            RenderRequest::Fit(max_px) => entry.session.render_page_fitted(page, max_px),
+        };
         if matches!(
             result,
             Err(PdfError::TimedOut) | Err(PdfError::Invalid) | Err(PdfError::HelperLost)
@@ -1055,36 +1097,37 @@ impl PdfSession {
                     .map_err(|_| PdfError::HelperLost);
                 let _ = sender.send(result);
             });
-            let outcome = if self.preview && matches!(kind, KIND_OPEN | KIND_RENDER) {
-                let request_epoch = CACHE_EPOCH.load(Ordering::SeqCst);
-                let deadline = self.clock.now().saturating_add(timeout);
-                loop {
-                    if CACHE_EPOCH.load(Ordering::SeqCst) != request_epoch
-                        && PREVIEW_WAITING.load(Ordering::SeqCst) > 0
-                    {
-                        break Err(PdfError::TimedOut);
-                    }
-                    let now = self.clock.now();
-                    if now >= deadline {
-                        break Err(PdfError::TimedOut);
-                    }
-                    let wait = deadline.saturating_sub(now).min(Duration::from_millis(25));
-                    match receiver.recv_timeout(wait) {
-                        Ok(Ok(body)) => break Ok(body),
-                        Ok(Err(error)) => break Err(error),
-                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            break Err(PdfError::HelperLost)
+            let outcome =
+                if self.preview && matches!(kind, KIND_OPEN | KIND_RENDER | KIND_RENDER_FIT) {
+                    let request_epoch = CACHE_EPOCH.load(Ordering::SeqCst);
+                    let deadline = self.clock.now().saturating_add(timeout);
+                    loop {
+                        if CACHE_EPOCH.load(Ordering::SeqCst) != request_epoch
+                            && PREVIEW_WAITING.load(Ordering::SeqCst) > 0
+                        {
+                            break Err(PdfError::TimedOut);
+                        }
+                        let now = self.clock.now();
+                        if now >= deadline {
+                            break Err(PdfError::TimedOut);
+                        }
+                        let wait = deadline.saturating_sub(now).min(Duration::from_millis(25));
+                        match receiver.recv_timeout(wait) {
+                            Ok(Ok(body)) => break Ok(body),
+                            Ok(Err(error)) => break Err(error),
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                break Err(PdfError::HelperLost)
+                            }
                         }
                     }
-                }
-            } else {
-                match clock::wait_for(&receiver, self.clock.as_ref(), timeout) {
-                    Ok(outcome) => outcome,
-                    Err(WaitError::Timeout) => Err(PdfError::TimedOut),
-                    Err(WaitError::Disconnected) => Err(PdfError::HelperLost),
-                }
-            };
+                } else {
+                    match clock::wait_for(&receiver, self.clock.as_ref(), timeout) {
+                        Ok(outcome) => outcome,
+                        Err(WaitError::Timeout) => Err(PdfError::TimedOut),
+                        Err(WaitError::Disconnected) => Err(PdfError::HelperLost),
+                    }
+                };
             if outcome.is_err() {
                 let _ = child.kill();
             }
@@ -1203,9 +1246,29 @@ impl PdfSession {
         if dpi == 0 {
             return Err(PdfError::InvalidDpi);
         }
+        self.render_request(KIND_RENDER, page, dpi)
+    }
+
+    pub(crate) fn render_page_fitted(
+        &mut self,
+        page: usize,
+        max_px: u32,
+    ) -> Result<DynamicImage, PdfError> {
+        if max_px == 0 {
+            return Err(PdfError::InvalidDpi);
+        }
+        self.render_request(KIND_RENDER_FIT, page, max_px)
+    }
+
+    fn render_request(
+        &mut self,
+        kind: u8,
+        page: usize,
+        amount: u32,
+    ) -> Result<DynamicImage, PdfError> {
         let page_u32 =
             u32::try_from(page).map_err(|_| PdfError::PageOutOfRange { page, pages: 0 })?;
-        let body = self.request(KIND_RENDER, page_u32, dpi, &[])?;
+        let body = self.request(kind, page_u32, amount, &[])?;
         if body.first().copied() != Some(CODE_OK) {
             return Err(self.response_error(&body));
         }

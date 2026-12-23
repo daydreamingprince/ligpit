@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { FileView } from '../../lib/ipc';
 import { Icon } from '../shell/Icon';
-import { loadPage, pageKey, peekAny, peekPage, type PageResult } from './pageImages';
+import { pageKey, peekAny, peekPage, watchPage, type PageResult } from './pageImages';
 
 interface Props {
   file: FileView;
@@ -81,12 +81,16 @@ export function PageCanvas({ file, maxPx, width, height, first, crop, className,
     const standIn = cached ?? peekAny(key);
     if (standIn) show(standIn);
     let observer: IntersectionObserver | undefined;
+    let release: (() => void) | undefined;
     if (!cached) {
       if (!standIn) setDrawn(false);
-      const load = () =>
-        void loadPage(key, file.id, maxPx, first, page).then((result) => {
+      const load = () => {
+        const ask = watchPage(key, file.id, maxPx, first, page);
+        release = ask.release;
+        void ask.promise.then((result) => {
           if (live && (result.bitmap || !standIn || isGone(result.code))) show(result);
         });
+      };
       // Thumbnails far down a long list are not rendered until they come near.
       if (first || typeof IntersectionObserver === 'undefined') load();
       else {
@@ -104,6 +108,7 @@ export function PageCanvas({ file, maxPx, width, height, first, crop, className,
     return () => {
       live = false;
       observer?.disconnect();
+      release?.();
     };
   }, [file.id, file.sha256, file.rotatedDeg, maxPx, first, blank, page]);
 

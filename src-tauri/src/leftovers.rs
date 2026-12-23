@@ -116,6 +116,32 @@ fn is_allowed_top_folder(name: &str) -> bool {
             .any(|shelf| name.eq_ignore_ascii_case(shelf.folder_name()))
 }
 
+fn listed_kind(
+    entry: &fs::DirEntry,
+    path: &Path,
+    kind: fsops::EntryKind,
+) -> Option<fsops::EntryKind> {
+    #[cfg(windows)]
+    if matches!(kind, fsops::EntryKind::File | fsops::EntryKind::Dir) {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if entry
+            .metadata()
+            .is_ok_and(|meta| meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+        {
+            // Ask for the tag so junctions are refused and cloud placeholders
+            // keep their file or folder kind, exactly as before.
+            return match fsops::entry_kind_no_follow(path) {
+                Ok(Some(actual)) => Some(actual),
+                _ => None,
+            };
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (entry, path);
+    Some(kind)
+}
+
 fn collect_candidates(root: &Path, candidates: &mut Vec<Candidate>) {
     let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, rel_dir)) = stack.pop() {
@@ -133,13 +159,25 @@ fn collect_candidates(root: &Path, candidates: &mut Vec<Candidate>) {
             } else {
                 format!("{rel_dir}/{name}")
             };
-            match fsops::entry_kind_no_follow(&path) {
-                Ok(Some(fsops::EntryKind::Dir)) => {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let kind = if file_type.is_symlink() {
+                fsops::EntryKind::Link
+            } else if file_type.is_dir() {
+                fsops::EntryKind::Dir
+            } else if file_type.is_file() {
+                fsops::EntryKind::File
+            } else {
+                fsops::EntryKind::Other
+            };
+            match listed_kind(&entry, &path, kind) {
+                Some(fsops::EntryKind::Dir) => {
                     if !rel_dir.is_empty() || is_allowed_top_folder(name) {
                         stack.push((path, rel));
                     }
                 }
-                Ok(Some(fsops::EntryKind::File)) => {
+                Some(fsops::EntryKind::File) => {
                     if let Some((kind, writer)) = classify(name) {
                         candidates.push(Candidate {
                             path,
@@ -149,8 +187,7 @@ fn collect_candidates(root: &Path, candidates: &mut Vec<Candidate>) {
                         });
                     }
                 }
-                Ok(Some(fsops::EntryKind::Link | fsops::EntryKind::Other)) | Ok(None) => {}
-                Err(_) => {}
+                Some(fsops::EntryKind::Link | fsops::EntryKind::Other) | None => {}
             }
         }
     }
@@ -382,6 +419,26 @@ mod tests {
         assert!(!partial.exists());
         assert_eq!(report.rescued, vec!["Inbox/photo.png".to_string()]);
         assert!(report.removed.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_are_not_followed_or_removed() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().expect("temp folder");
+        let root = temp.path().join("Vault");
+        let outside = temp.path().join("outside");
+        old_file(&outside.join(".ligpit-tmp-deadbeef"), b"outside temp");
+        fs::create_dir_all(root.join("Inbox")).expect("inbox");
+        symlink(&outside, root.join("Inbox").join("linked-dir")).expect("dir link");
+        symlink(&outside, root.join(".ligpit-tmp-deadbeef")).expect("file link");
+
+        let report = cleanup_vault_work_files(&root);
+
+        assert!(outside.join(".ligpit-tmp-deadbeef").is_file());
+        assert!(root.join(".ligpit-tmp-deadbeef").symlink_metadata().is_ok());
+        assert!(report.removed.is_empty());
+        assert!(report.rescued.is_empty());
     }
 
     #[test]

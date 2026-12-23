@@ -1480,6 +1480,23 @@ impl OcrQueue {
         }
     }
 
+    /// One file's live progress without copying the whole queue.
+    pub fn progress_for(&self, rel_path: &str) -> Option<OcrFileProgress> {
+        let state = lock_state(&self.inner);
+        if let Some(entry) = state.known.get(&self.inner.vault.join(rel_path)) {
+            return Some(entry.clone());
+        }
+        if rel_path.is_ascii() {
+            return None;
+        }
+        // The same accent can be saved as one character or as two.
+        state
+            .known
+            .values()
+            .find(|entry| metadata::same_rel_path(&entry.rel_path, rel_path))
+            .cloned()
+    }
+
     /// Subscribes to per-file progress events.
     pub fn subscribe(&self) -> mpsc::Receiver<OcrProgressEvent> {
         let (sender, receiver) = mpsc::channel();

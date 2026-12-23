@@ -6,6 +6,7 @@ use rusqlite::types::Value;
 use rusqlite::{params, Connection};
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
+use std::sync::Arc;
 use unicode_normalization::UnicodeNormalization;
 
 /// Internal markers inserted by FTS5 `snippet()` and converted to safe
@@ -1162,13 +1163,34 @@ fn edit_distance_within(a: &[char], b: &[char], max: usize) -> Option<usize> {
     (distance <= max && distance > 0).then_some(distance)
 }
 
-struct VocabWord {
+pub(crate) struct VocabWord {
     term: String,
     folded: Vec<char>,
     doc: i64,
 }
 
-fn vocabulary(conn: &Connection) -> Result<Vec<VocabWord>, DbError> {
+#[cfg(debug_assertions)]
+pub mod testing {
+    thread_local! {
+        static VOCABULARY_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn record_vocabulary_load() {
+        VOCABULARY_LOADS.with(|count| count.set(count.get() + 1));
+    }
+
+    pub fn vocabulary_loads() -> usize {
+        VOCABULARY_LOADS.with(std::cell::Cell::get)
+    }
+
+    pub fn reset_vocabulary_loads() {
+        VOCABULARY_LOADS.with(|count| count.set(0));
+    }
+}
+
+fn load_vocabulary(conn: &Connection) -> Result<Vec<VocabWord>, DbError> {
+    #[cfg(debug_assertions)]
+    testing::record_vocabulary_load();
     conn.execute_batch(
         "CREATE VIRTUAL TABLE IF NOT EXISTS temp.ligpit_search_vocab USING fts5vocab(main, files_fts, 'row')",
     )?;
@@ -1189,6 +1211,16 @@ fn vocabulary(conn: &Connection) -> Result<Vec<VocabWord>, DbError> {
         }
         words.push(VocabWord { term, folded, doc });
     }
+    Ok(words)
+}
+
+fn vocabulary(db: &Db, conn: &Connection) -> Result<Arc<Vec<VocabWord>>, DbError> {
+    let generation = db.index_generation();
+    if let Some(words) = db.cached_vocabulary(generation) {
+        return Ok(words);
+    }
+    let words = Arc::new(load_vocabulary(conn)?);
+    db.cache_vocabulary(generation, Arc::clone(&words));
     Ok(words)
 }
 
@@ -1234,18 +1266,17 @@ fn close_word(term: &str, vocabulary: &[VocabWord]) -> Option<String> {
 }
 
 fn corrected_answer(
+    db: &Db,
     conn: &Connection,
     terms: &[&str],
     filter: &DateFilter,
     typed_dates: &DateFilter,
-    limit: usize,
-    offset: usize,
-    typed_text: &str,
+    request: &SearchQuery<'_>,
 ) -> Result<Option<SearchAnswer>, DbError> {
     if !terms.iter().any(|term| can_guess_word(term)) {
         return Ok(None);
     }
-    let vocabulary = vocabulary(conn)?;
+    let vocabulary = vocabulary(db, conn)?;
     if vocabulary.is_empty() {
         return Ok(None);
     }
@@ -1264,12 +1295,19 @@ fn corrected_answer(
         return Ok(None);
     }
     let corrected_refs: Vec<&str> = corrected.iter().map(String::as_str).collect();
-    let mut answer = search_terms(conn, &corrected_refs, filter, typed_dates, limit, offset)?;
+    let mut answer = search_terms(
+        conn,
+        &corrected_refs,
+        filter,
+        typed_dates,
+        request.limit,
+        request.offset,
+    )?;
     if answer.total == 0 {
         return Ok(None);
     }
     answer.correction = Some(SearchCorrection {
-        typed: typed_text.to_string(),
+        typed: request.query.trim().to_string(),
         used: corrected.join(" "),
     });
     Ok(Some(answer))
@@ -1330,15 +1368,7 @@ pub fn search_page(db: &Db, request: SearchQuery<'_>) -> Result<SearchAnswer, Db
     if answer.total > 0 {
         return Ok(answer);
     }
-    if let Some(corrected) = corrected_answer(
-        &conn,
-        &terms,
-        &filter,
-        &typed_dates,
-        request.limit,
-        request.offset,
-        trimmed,
-    )? {
+    if let Some(corrected) = corrected_answer(db, &conn, &terms, &filter, &typed_dates, &request)? {
         return Ok(corrected);
     }
     Ok(answer)

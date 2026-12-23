@@ -5,7 +5,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use thiserror::Error;
 
@@ -174,6 +175,8 @@ pub struct ReminderRow {
 pub struct Db {
     path: PathBuf,
     conn: Mutex<Option<Connection>>,
+    index_generation: AtomicU64,
+    search_vocabulary: Mutex<Option<(u64, Arc<Vec<crate::search::VocabWord>>)>>,
 }
 
 pub(crate) struct DbConnGuard<'a> {
@@ -514,6 +517,8 @@ impl Db {
             Self {
                 path,
                 conn: Mutex::new(Some(conn)),
+                index_generation: AtomicU64::new(0),
+                search_vocabulary: Mutex::new(None),
             },
             status,
         ))
@@ -538,6 +543,8 @@ impl Db {
         Ok(Self {
             path: path.to_path_buf(),
             conn: Mutex::new(Some(conn)),
+            index_generation: AtomicU64::new(0),
+            search_vocabulary: Mutex::new(None),
         })
     }
 
@@ -550,6 +557,42 @@ impl Db {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(crate) fn index_generation(&self) -> u64 {
+        self.index_generation.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn bump_index_generation(&self) {
+        self.index_generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn cached_vocabulary(
+        &self,
+        generation: u64,
+    ) -> Option<Arc<Vec<crate::search::VocabWord>>> {
+        let cache = self
+            .search_vocabulary
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match cache.as_ref() {
+            Some((cached_generation, words)) if *cached_generation == generation => {
+                Some(Arc::clone(words))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn cache_vocabulary(
+        &self,
+        generation: u64,
+        words: Arc<Vec<crate::search::VocabWord>>,
+    ) {
+        let mut cache = self
+            .search_vocabulary
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *cache = Some((generation, words));
     }
 
     pub(crate) fn lock_conn(&self) -> Result<DbConnGuard<'_>, DbError> {
@@ -622,6 +665,7 @@ impl Db {
         let tx = conn.unchecked_transaction()?;
         let id = insert_file_row_in(&tx, row)?;
         tx.commit()?;
+        self.bump_index_generation();
         Ok(id)
     }
 
@@ -633,6 +677,7 @@ impl Db {
             insert_file_row_in(&tx, row)?;
         }
         tx.commit()?;
+        self.bump_index_generation();
         Ok(())
     }
 
@@ -694,6 +739,7 @@ impl Db {
             )?;
         }
         tx.commit()?;
+        self.bump_index_generation();
         Ok(true)
     }
 
@@ -769,6 +815,7 @@ impl Db {
             )?;
         }
         tx.commit()?;
+        self.bump_index_generation();
         Ok(true)
     }
 
@@ -911,6 +958,9 @@ impl Db {
             tx.execute("DELETE FROM reminders WHERE sha256 = ?1", [&sha256])?;
         }
         tx.commit()?;
+        if changed > 0 {
+            self.bump_index_generation();
+        }
         Ok(changed > 0)
     }
 
@@ -1115,6 +1165,7 @@ impl Db {
             )?;
         }
         tx.commit()?;
+        self.bump_index_generation();
         Ok(rows.len())
     }
 
@@ -1157,6 +1208,7 @@ impl Db {
             params![row_id, name, ocr_text],
         )?;
         tx.commit()?;
+        self.bump_index_generation();
         Ok(true)
     }
 
