@@ -10,6 +10,7 @@ pub mod intake;
 pub mod leftovers;
 pub mod memory;
 pub mod metadata;
+pub mod money;
 pub mod ocr;
 pub mod paths;
 pub mod pdf;

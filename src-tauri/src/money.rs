@@ -1,0 +1,893 @@
+//! Saved money records under `Vault/.ligpit/money`.
+//!
+//! Each record is a small, untrusted JSON file named by the paper's content
+//! hash. Reads and writes use the same strict checks as metadata and QR
+//! records: no links, a fixed size limit, atomic replacement, and no error
+//! that repeats what was saved in a damaged or newer record.
+
+use crate::amounts::{self, AmountReading};
+use crate::fsops::{self, EntryKind};
+use crate::metadata;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use thiserror::Error;
+
+/// Version stored in `Vault/.ligpit/money/<sha256>.json`.
+pub const MONEY_RECORD_VERSION: u32 = 1;
+/// Largest money record that will be read or written.
+pub const MAX_MONEY_RECORD_BYTES: u64 = 64 * 1024;
+/// Largest saved optional text field.
+pub const MAX_FIELD_BYTES: usize = 8 * 1024;
+/// Largest number of decimal places a stored amount may use.
+pub const MAX_PLACES: u8 = 4;
+
+const WINDOWS_IN_USE_RETRIES: usize = 4;
+const WINDOWS_IN_USE_RETRY_DELAY: Duration = Duration::from_millis(20);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocKind {
+    Receipt,
+    Bill,
+    Invoice,
+    PaymentScreenshot,
+    Payslip,
+    Refund,
+    Quotation,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MoneyDirection {
+    #[serde(rename = "out")]
+    Out,
+    #[serde(rename = "in")]
+    In,
+    #[serde(rename = "notPayment", alias = "not_payment")]
+    NotPayment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoneySource {
+    Read,
+    Typed,
+    Backfill,
+}
+
+/// One saved money record in `Vault/.ligpit/money/<sha256>.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoneyRecord {
+    pub version: u32,
+    pub sha256: String,
+    pub last_known_rel_path: String,
+    pub doc_kind: DocKind,
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind_type: Option<String>,
+    #[serde(default)]
+    pub total_minor: Option<String>,
+    pub places: u8,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub money_direction: Option<MoneyDirection>,
+    pub amount_needs_check: bool,
+    pub source: MoneySource,
+    /// Fields written by a newer Ligpit that this version does not know.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl MoneyRecord {
+    pub fn new(
+        sha256: impl Into<String>,
+        last_known_rel_path: impl Into<String>,
+        doc_kind: DocKind,
+        source: MoneySource,
+    ) -> Self {
+        Self {
+            version: MONEY_RECORD_VERSION,
+            sha256: sha256.into(),
+            last_known_rel_path: last_known_rel_path.into(),
+            doc_kind,
+            kind_type: None,
+            total_minor: None,
+            places: 2,
+            currency: None,
+            money_direction: None,
+            amount_needs_check: false,
+            source,
+            extra: Default::default(),
+        }
+    }
+
+    /// Builds a read record from an amount reading. A guessed currency is
+    /// dropped, while its scale and every doubt mark are kept.
+    pub fn from_reading(
+        sha256: impl Into<String>,
+        last_known_rel_path: impl Into<String>,
+        doc_kind: DocKind,
+        reading: &AmountReading,
+    ) -> Self {
+        Self::from_reading_source(
+            sha256,
+            last_known_rel_path,
+            doc_kind,
+            reading,
+            MoneySource::Read,
+        )
+    }
+
+    /// Builds a backfill record with the same rules as [`Self::from_reading`].
+    pub fn from_backfill(
+        sha256: impl Into<String>,
+        last_known_rel_path: impl Into<String>,
+        doc_kind: DocKind,
+        reading: &AmountReading,
+    ) -> Self {
+        Self::from_reading_source(
+            sha256,
+            last_known_rel_path,
+            doc_kind,
+            reading,
+            MoneySource::Backfill,
+        )
+    }
+
+    fn from_reading_source(
+        sha256: impl Into<String>,
+        last_known_rel_path: impl Into<String>,
+        doc_kind: DocKind,
+        reading: &AmountReading,
+        source: MoneySource,
+    ) -> Self {
+        let known_currency = reading.currency.as_deref().and_then(|raw| {
+            let trimmed = raw.trim();
+            amounts::decimal_places(trimmed).map(|places| (trimmed.to_ascii_uppercase(), places))
+        });
+        let places = known_currency.as_ref().map_or(2, |(_, places)| *places);
+        let currency = if reading.currency_is_guess {
+            None
+        } else {
+            known_currency.map(|(code, _)| code)
+        };
+        Self {
+            version: MONEY_RECORD_VERSION,
+            sha256: sha256.into(),
+            last_known_rel_path: last_known_rel_path.into(),
+            doc_kind,
+            kind_type: None,
+            total_minor: reading.total_minor.map(|value| value.to_string()),
+            places,
+            currency,
+            money_direction: reading.money_direction.map(MoneyDirection::from),
+            amount_needs_check: reading.amount_needs_check,
+            source,
+            extra: Default::default(),
+        }
+    }
+
+    pub fn set_currency(&mut self, currency: Option<&str>) -> Result<(), MoneyError> {
+        set_currency(self, currency)
+    }
+}
+
+impl From<amounts::DocumentKind> for DocKind {
+    fn from(kind: amounts::DocumentKind) -> Self {
+        match kind {
+            amounts::DocumentKind::Receipt => Self::Receipt,
+            amounts::DocumentKind::Bill => Self::Bill,
+            amounts::DocumentKind::Invoice => Self::Invoice,
+            amounts::DocumentKind::PaymentScreenshot => Self::PaymentScreenshot,
+            amounts::DocumentKind::Payslip => Self::Payslip,
+            amounts::DocumentKind::Refund => Self::Refund,
+            amounts::DocumentKind::Quotation => Self::Quotation,
+            amounts::DocumentKind::Other => Self::Other,
+        }
+    }
+}
+
+impl From<DocKind> for amounts::DocumentKind {
+    fn from(kind: DocKind) -> Self {
+        match kind {
+            DocKind::Receipt => Self::Receipt,
+            DocKind::Bill => Self::Bill,
+            DocKind::Invoice => Self::Invoice,
+            DocKind::PaymentScreenshot => Self::PaymentScreenshot,
+            DocKind::Payslip => Self::Payslip,
+            DocKind::Refund => Self::Refund,
+            DocKind::Quotation => Self::Quotation,
+            DocKind::Other => Self::Other,
+        }
+    }
+}
+
+impl From<amounts::MoneyDirection> for MoneyDirection {
+    fn from(direction: amounts::MoneyDirection) -> Self {
+        match direction {
+            amounts::MoneyDirection::Out => Self::Out,
+            amounts::MoneyDirection::In => Self::In,
+            amounts::MoneyDirection::NotPayment => Self::NotPayment,
+        }
+    }
+}
+
+impl From<MoneyDirection> for amounts::MoneyDirection {
+    fn from(direction: MoneyDirection) -> Self {
+        match direction {
+            MoneyDirection::Out => Self::Out,
+            MoneyDirection::In => Self::In,
+            MoneyDirection::NotPayment => Self::NotPayment,
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum MoneyError {
+    #[error("cannot access {}: {}", path.display(), source)]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("refusing symbolic link or junction: {}", path.display())]
+    Link { path: PathBuf },
+    #[error("expected a directory: {}", path.display())]
+    NotDirectory { path: PathBuf },
+    #[error("expected a regular file: {}", path.display())]
+    NotFile { path: PathBuf },
+    #[error("file is too large (limit {} bytes): {}", limit, path.display())]
+    TooLarge { path: PathBuf, limit: u64 },
+    #[error("corrupt money record {}: {}", path.display(), reason)]
+    Corrupt { path: PathBuf, reason: String },
+    #[error("unsupported money record version {} in {}", version, path.display())]
+    UnsupportedVersion { path: PathBuf, version: u32 },
+    #[error("invalid content hash")]
+    InvalidHash,
+    #[error("invalid relative path: {reason}")]
+    InvalidPath { reason: String },
+    #[error("invalid money record field {field}: {reason}")]
+    InvalidField { field: &'static str, reason: String },
+    #[error("content hash does not match file name: {}", path.display())]
+    HashMismatch { path: PathBuf },
+    #[error("a typed money record is already saved")]
+    WouldReplaceTyped,
+    #[error("invalid currency")]
+    InvalidCurrency,
+    #[error("amount is too large to convert")]
+    Overflow,
+    #[error("cannot write {}: {source}", path.display())]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: metadata::MetadataError,
+    },
+}
+
+/// Older name used by tests and callers that follow the QR store naming.
+pub type MoneyStoreError = MoneyError;
+
+pub fn money_dir(vault: &Path) -> PathBuf {
+    vault.join(".ligpit").join("money")
+}
+
+pub fn record_path(vault: &Path, sha256: &str) -> PathBuf {
+    money_dir(vault).join(format!("{sha256}.json"))
+}
+
+fn kind_of(path: &Path) -> Result<Option<EntryKind>, MoneyError> {
+    fsops::entry_kind_no_follow(path).map_err(|source| MoneyError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn ensure_real_dir(path: &Path, create: bool) -> Result<bool, MoneyError> {
+    match kind_of(path)? {
+        Some(EntryKind::Dir) => Ok(true),
+        Some(EntryKind::Link) => Err(MoneyError::Link {
+            path: path.to_path_buf(),
+        }),
+        Some(_) => Err(MoneyError::NotDirectory {
+            path: path.to_path_buf(),
+        }),
+        None => {
+            if !create {
+                return Ok(false);
+            }
+            match fs::create_dir(path) {
+                Ok(()) => Ok(true),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    match kind_of(path)? {
+                        Some(EntryKind::Dir) => Ok(true),
+                        Some(EntryKind::Link) => Err(MoneyError::Link {
+                            path: path.to_path_buf(),
+                        }),
+                        _ => Err(MoneyError::NotDirectory {
+                            path: path.to_path_buf(),
+                        }),
+                    }
+                }
+                Err(source) => Err(MoneyError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                }),
+            }
+        }
+    }
+}
+
+fn check_money_subdir(vault: &Path, create: bool) -> Result<Option<PathBuf>, MoneyError> {
+    if !ensure_real_dir(vault, false)? {
+        return if create {
+            Err(MoneyError::NotDirectory {
+                path: vault.to_path_buf(),
+            })
+        } else {
+            Ok(None)
+        };
+    }
+    let ligpit = vault.join(".ligpit");
+    if !ensure_real_dir(&ligpit, create)? {
+        return Ok(None);
+    }
+    let dir = ligpit.join("money");
+    if !ensure_real_dir(&dir, create)? {
+        return Ok(None);
+    }
+    Ok(Some(dir))
+}
+
+fn read_capped(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, MoneyError> {
+    match kind_of(path)? {
+        None => return Ok(None),
+        Some(EntryKind::Link) => {
+            return Err(MoneyError::Link {
+                path: path.to_path_buf(),
+            })
+        }
+        Some(EntryKind::File) => {}
+        Some(_) => {
+            return Err(MoneyError::NotFile {
+                path: path.to_path_buf(),
+            })
+        }
+    }
+    let meta = fs::symlink_metadata(path).map_err(|source| MoneyError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if meta.len() > limit {
+        return Err(MoneyError::TooLarge {
+            path: path.to_path_buf(),
+            limit,
+        });
+    }
+    let file = File::open(path).map_err(|source| MoneyError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| MoneyError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if bytes.len() as u64 > limit {
+        return Err(MoneyError::TooLarge {
+            path: path.to_path_buf(),
+            limit,
+        });
+    }
+    Ok(Some(bytes))
+}
+
+fn canonical_i64(value: &str) -> Option<i64> {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let negative = bytes[0] == b'-';
+    let digits = if negative { &bytes[1..] } else { bytes };
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    if digits.len() > 1 && digits[0] == b'0' {
+        return None;
+    }
+    if negative && digits.len() == 1 && digits[0] == b'0' {
+        return None;
+    }
+    value.parse::<i64>().ok()
+}
+
+fn validate_record_fields(record: &MoneyRecord, path: &Path) -> Result<(), MoneyError> {
+    if !metadata::is_valid_sha256(&record.sha256) {
+        return Err(MoneyError::InvalidHash);
+    }
+    if record.version != MONEY_RECORD_VERSION {
+        return Err(MoneyError::UnsupportedVersion {
+            path: path.to_path_buf(),
+            version: record.version,
+        });
+    }
+    if !metadata::is_valid_rel_path(&record.last_known_rel_path) {
+        return Err(MoneyError::InvalidPath {
+            reason: "expected a safe relative Vault path".to_string(),
+        });
+    }
+    let named_fields = [
+        "version",
+        "sha256",
+        "last_known_rel_path",
+        "doc_kind",
+        "type",
+        "total_minor",
+        "places",
+        "currency",
+        "money_direction",
+        "amount_needs_check",
+        "source",
+    ];
+    if record
+        .extra
+        .keys()
+        .any(|key| named_fields.contains(&key.as_str()))
+    {
+        return Err(MoneyError::InvalidField {
+            field: "extra",
+            reason: "unknown fields cannot repeat a named field".to_string(),
+        });
+    }
+    let bad_type = record.kind_type.as_deref().is_some_and(|kind_type| {
+        kind_type.is_empty() || kind_type.len() > MAX_FIELD_BYTES || kind_type.contains('\0')
+    });
+    if bad_type {
+        return Err(MoneyError::InvalidField {
+            field: "type",
+            reason: "expected short text".to_string(),
+        });
+    }
+    let bad_total = record
+        .total_minor
+        .as_deref()
+        .is_some_and(|total| canonical_i64(total).is_none());
+    if bad_total {
+        return Err(MoneyError::InvalidField {
+            field: "total_minor",
+            reason: "expected a whole number as text".to_string(),
+        });
+    }
+    if record.places > MAX_PLACES {
+        return Err(MoneyError::InvalidField {
+            field: "places",
+            reason: "expected 0 to 4 decimal places".to_string(),
+        });
+    }
+    let bad_currency_code = record.currency.as_deref().is_some_and(|currency| {
+        currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase())
+    });
+    if bad_currency_code {
+        return Err(MoneyError::InvalidField {
+            field: "currency",
+            reason: "expected a three-letter uppercase currency code".to_string(),
+        });
+    }
+    if let Some(currency) = &record.currency {
+        let Some(places) = crate::amounts::decimal_places(currency) else {
+            return Err(MoneyError::InvalidField {
+                field: "currency",
+                reason: "expected a known currency code".to_string(),
+            });
+        };
+        if !record.amount_needs_check && places != record.places {
+            return Err(MoneyError::InvalidField {
+                field: "places",
+                reason: "expected to match the currency".to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Writes a money record atomically. A damaged, newer or typed record is never
+/// replaced by a read or backfill record.
+pub fn write(vault: &Path, record: &MoneyRecord) -> Result<(), MoneyError> {
+    let path = record_path(vault, &record.sha256);
+    validate_record_fields(record, &path)?;
+    let Some(_dir) = check_money_subdir(vault, true)? else {
+        return Err(MoneyError::NotDirectory {
+            path: vault.to_path_buf(),
+        });
+    };
+    match kind_of(&path)? {
+        None => {}
+        Some(EntryKind::File) => {
+            let existing = read(vault, &record.sha256)?;
+            let replaces_typed = existing
+                .as_ref()
+                .is_some_and(|existing| existing.source == MoneySource::Typed)
+                && record.source != MoneySource::Typed;
+            if replaces_typed {
+                return Err(MoneyError::WouldReplaceTyped);
+            }
+        }
+        Some(EntryKind::Link) => return Err(MoneyError::Link { path }),
+        Some(_) => return Err(MoneyError::NotFile { path }),
+    }
+    let mut bytes = serde_json::to_vec_pretty(record).map_err(|_| MoneyError::Corrupt {
+        path: path.clone(),
+        reason: "record could not be saved".to_string(),
+    })?;
+    bytes.push(b'\n');
+    if bytes.len() as u64 > MAX_MONEY_RECORD_BYTES {
+        return Err(MoneyError::TooLarge {
+            path,
+            limit: MAX_MONEY_RECORD_BYTES,
+        });
+    }
+    metadata::atomic_replace_file(&path, &bytes).map_err(|source| MoneyError::Write {
+        path: path.clone(),
+        source,
+    })
+}
+
+/// Reads a money record strictly. Missing files return `None`; damaged files,
+/// newer versions, repeated keys and links are errors and never used.
+pub fn read(vault: &Path, sha256: &str) -> Result<Option<MoneyRecord>, MoneyError> {
+    if !metadata::is_valid_sha256(sha256) {
+        return Err(MoneyError::InvalidHash);
+    }
+    if check_money_subdir(vault, false)?.is_none() {
+        return Ok(None);
+    }
+    let path = record_path(vault, sha256);
+    let bytes = match read_capped(&path, MAX_MONEY_RECORD_BYTES)? {
+        None => return Ok(None),
+        Some(bytes) => bytes,
+    };
+    let metadata::UniqueJsonValue(value) =
+        serde_json::from_slice(&bytes).map_err(|_| MoneyError::Corrupt {
+            path: path.clone(),
+            reason: "expected valid JSON with no repeated fields".to_string(),
+        })?;
+    let Some(object) = value.as_object() else {
+        return Err(MoneyError::Corrupt {
+            path,
+            reason: "expected a JSON object".to_string(),
+        });
+    };
+    let version = object
+        .get("version")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| MoneyError::Corrupt {
+            path: path.clone(),
+            reason: "missing or invalid version".to_string(),
+        })?;
+    if version != u64::from(MONEY_RECORD_VERSION) {
+        return Err(MoneyError::UnsupportedVersion {
+            path,
+            version: u32::try_from(version).unwrap_or(u32::MAX),
+        });
+    }
+    let record: MoneyRecord = serde_json::from_value(value).map_err(|_| MoneyError::Corrupt {
+        path: path.clone(),
+        reason: "record fields do not match version 1".to_string(),
+    })?;
+    validate_record_fields(&record, &path)?;
+    if record.sha256 != sha256 {
+        return Err(MoneyError::HashMismatch { path });
+    }
+    Ok(Some(record))
+}
+
+fn conflict_copy_hash(name: &str) -> Option<&str> {
+    if let Some((base, _)) = name.split_once(".json.sync-conflict-") {
+        if metadata::is_valid_sha256(base) {
+            return Some(base);
+        }
+    }
+    let stem = name.strip_suffix(".json")?;
+    if stem.len() <= 64 {
+        return None;
+    }
+    let hash = stem.get(..64)?;
+    if !metadata::is_valid_sha256(hash) {
+        return None;
+    }
+    let rest = &stem[64..];
+    let lower = rest.to_ascii_lowercase();
+    let is_conflict_copy = lower.contains("conflict")
+        || lower.starts_with(" (")
+        || lower.starts_with(" -")
+        || lower.starts_with('-')
+        || lower.starts_with(".sync-conflict");
+    if is_conflict_copy {
+        Some(hash)
+    } else {
+        None
+    }
+}
+
+/// Lists every readable money record in hash order. Damaged records, newer
+/// versions and sync conflict copies are left untouched and skipped so the
+/// rest still load.
+pub fn list(vault: &Path) -> Result<Vec<MoneyRecord>, MoneyError> {
+    let Some(dir) = check_money_subdir(vault, false)? else {
+        return Ok(Vec::new());
+    };
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(MoneyError::Io { path: dir, source }),
+    };
+    let mut records = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with('.') || conflict_copy_hash(name).is_some() {
+            continue;
+        }
+        let Some(stem) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if !metadata::is_valid_sha256(stem) {
+            continue;
+        }
+        if let Ok(Some(record)) = read(vault, stem) {
+            records.push(record);
+        }
+    }
+    records.sort_by(|left, right| left.sha256.cmp(&right.sha256));
+    Ok(records)
+}
+
+fn windows_in_use(error: &io::Error) -> bool {
+    let code = error.raw_os_error();
+    fsops::is_windows_sharing_violation_code(code) || (cfg!(windows) && code == Some(5))
+}
+
+fn remove_file_retry(path: &Path) -> io::Result<()> {
+    let mut retries = 0usize;
+    loop {
+        match fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if retries < WINDOWS_IN_USE_RETRIES && windows_in_use(&error) => {
+                retries += 1;
+                std::thread::sleep(WINDOWS_IN_USE_RETRY_DELAY);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Removes a valid money record. Damaged, newer, linked and non-file entries
+/// are refused and left exactly as they were.
+pub fn remove(vault: &Path, sha256: &str) -> Result<bool, MoneyError> {
+    if !metadata::is_valid_sha256(sha256) {
+        return Err(MoneyError::InvalidHash);
+    }
+    if check_money_subdir(vault, false)?.is_none() {
+        return Ok(false);
+    }
+    let path = record_path(vault, sha256);
+    match kind_of(&path)? {
+        None => Ok(false),
+        Some(EntryKind::Link) => Err(MoneyError::Link { path }),
+        Some(EntryKind::File) => {
+            if read(vault, sha256)?.is_none() {
+                return Ok(false);
+            }
+            match remove_file_retry(&path) {
+                Ok(()) => Ok(true),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(source) => Err(MoneyError::Io { path, source }),
+            }
+        }
+        Some(_) => Err(MoneyError::NotFile { path }),
+    }
+}
+
+/// Changes a record's currency, rescaling the number with whole-number maths.
+///
+/// Currencies with 0, 2 or 3 decimal places are exact both ways when the
+/// digits fit. If changing to a smaller scale would lose digits, the old
+/// number and its old scale are kept, the chosen currency is saved, and the
+/// amount is marked to be checked. Any overflow refuses the whole change.
+pub fn set_currency(record: &mut MoneyRecord, currency: Option<&str>) -> Result<(), MoneyError> {
+    let (new_currency, new_places) = match currency {
+        None => (None, 2u8),
+        Some(raw) => {
+            if raw.len() != 3 || !raw.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+                return Err(MoneyError::InvalidCurrency);
+            }
+            let code = raw.to_ascii_uppercase();
+            let Some(places) = amounts::decimal_places(&code) else {
+                return Err(MoneyError::InvalidCurrency);
+            };
+            (Some(code), places)
+        }
+    };
+    if new_places > MAX_PLACES {
+        return Err(MoneyError::InvalidCurrency);
+    }
+    if record.places > MAX_PLACES {
+        return Err(MoneyError::InvalidField {
+            field: "places",
+            reason: "expected 0 to 4 decimal places".to_string(),
+        });
+    }
+    let Some(total) = record.total_minor.as_deref() else {
+        record.currency = new_currency;
+        record.places = new_places;
+        return Ok(());
+    };
+    let Some(value) = canonical_i64(total) else {
+        return Err(MoneyError::InvalidField {
+            field: "total_minor",
+            reason: "expected a whole number as text".to_string(),
+        });
+    };
+    let old_places = record.places;
+    if new_places > old_places {
+        let Some(factor) = 10i64.checked_pow(u32::from(new_places - old_places)) else {
+            return Err(MoneyError::Overflow);
+        };
+        let Some(scaled) = value.checked_mul(factor) else {
+            return Err(MoneyError::Overflow);
+        };
+        record.total_minor = Some(scaled.to_string());
+        record.places = new_places;
+        record.currency = new_currency;
+        return Ok(());
+    }
+    if new_places < old_places {
+        let Some(divisor) = 10i64.checked_pow(u32::from(old_places - new_places)) else {
+            return Err(MoneyError::Overflow);
+        };
+        if value % divisor != 0 {
+            record.currency = new_currency;
+            record.amount_needs_check = true;
+            return Ok(());
+        }
+        record.total_minor = Some((value / divisor).to_string());
+        record.places = new_places;
+        record.currency = new_currency;
+        return Ok(());
+    }
+    record.places = new_places;
+    record.currency = new_currency;
+    Ok(())
+}
+
+/// Reads, rescales and atomically saves an existing money record.
+pub fn set_saved_currency(
+    vault: &Path,
+    sha256: &str,
+    currency: Option<&str>,
+) -> Result<Option<MoneyRecord>, MoneyError> {
+    let Some(mut record) = read(vault, sha256)? else {
+        return Ok(None);
+    };
+    set_currency(&mut record, currency)?;
+    write(vault, &record)?;
+    Ok(Some(record))
+}
+
+/// Carries a typed money record over when a paper's content changes to a new
+/// hash and rel path. The old record is always kept. A read or backfill record
+/// is not copied, because it is worked out again from the new paper.
+pub fn carry_over(
+    vault: &Path,
+    old_sha256: &str,
+    new_sha256: &str,
+    new_rel_path: &str,
+) -> Result<Option<MoneyRecord>, MoneyError> {
+    if !metadata::is_valid_sha256(old_sha256) || !metadata::is_valid_sha256(new_sha256) {
+        return Err(MoneyError::InvalidHash);
+    }
+    if !metadata::is_valid_rel_path(new_rel_path) {
+        return Err(MoneyError::InvalidPath {
+            reason: "expected a safe relative Vault path".to_string(),
+        });
+    }
+    let Some(old) = read(vault, old_sha256)? else {
+        return Ok(None);
+    };
+    if old_sha256 == new_sha256 {
+        let mut updated = old;
+        if updated.last_known_rel_path != new_rel_path {
+            updated.last_known_rel_path = new_rel_path.to_string();
+            write(vault, &updated)?;
+        }
+        return Ok(Some(updated));
+    }
+    if old.source != MoneySource::Typed {
+        return Ok(None);
+    }
+    let existing = read(vault, new_sha256)?;
+    if existing
+        .as_ref()
+        .is_some_and(|existing| existing.source == MoneySource::Typed)
+    {
+        return Ok(None);
+    }
+    let mut copied = old;
+    copied.sha256 = new_sha256.to_string();
+    copied.last_known_rel_path = new_rel_path.to_string();
+    write(vault, &copied)?;
+    Ok(Some(copied))
+}
+
+/// Finds money records left behind when an older Ligpit moved details to a
+/// new hash but did not move the money record.
+///
+/// `papers` lists the papers now in the Vault as `(sha256, rel_path)`. A
+/// unique typed orphan whose hash is held by no paper and whose path matches
+/// exactly one present paper is copied with [`carry_over`]. If two records or
+/// two papers could claim the same path, nothing is guessed or changed.
+pub fn recover_left_behind(
+    vault: &Path,
+    papers: &[(&str, &str)],
+) -> Result<Vec<MoneyRecord>, MoneyError> {
+    let records = list(vault)?;
+    let mut present_hashes: HashSet<&str> = HashSet::new();
+    let mut papers_by_path: HashMap<String, Vec<(&str, &str)>> = HashMap::new();
+    for &(sha256, rel_path) in papers {
+        if !metadata::is_valid_sha256(sha256) || !metadata::is_valid_rel_path(rel_path) {
+            continue;
+        }
+        present_hashes.insert(sha256);
+        let key = metadata::normalize_rel_path(rel_path);
+        let owners = papers_by_path.entry(key).or_default();
+        if !owners
+            .iter()
+            .any(|(existing_sha, _)| *existing_sha == sha256)
+        {
+            owners.push((sha256, rel_path));
+        }
+    }
+    let mut candidates: BTreeMap<String, Vec<&MoneyRecord>> = BTreeMap::new();
+    for record in &records {
+        if present_hashes.contains(record.sha256.as_str()) {
+            continue;
+        }
+        let key = metadata::normalize_rel_path(&record.last_known_rel_path);
+        let Some(owners) = papers_by_path.get(&key) else {
+            continue;
+        };
+        if owners.len() != 1 {
+            continue;
+        }
+        candidates.entry(key).or_default().push(record);
+    }
+    let mut copied = Vec::new();
+    for (key, candidates_for_path) in candidates {
+        if candidates_for_path.len() != 1 {
+            continue;
+        }
+        let record = candidates_for_path[0];
+        if record.source != MoneySource::Typed {
+            continue;
+        }
+        let Some(owners) = papers_by_path.get(&key) else {
+            continue;
+        };
+        if owners.len() != 1 {
+            continue;
+        }
+        let (new_sha256, new_rel_path) = owners[0];
+        if let Some(new_record) = carry_over(vault, &record.sha256, new_sha256, new_rel_path)? {
+            copied.push(new_record);
+        }
+    }
+    copied.sort_by(|left, right| left.sha256.cmp(&right.sha256));
+    Ok(copied)
+}
