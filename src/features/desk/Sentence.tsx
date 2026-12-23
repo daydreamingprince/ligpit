@@ -351,7 +351,7 @@ export function Sentence(props: Props) {
           )}
           {!reading && paper.ready && (
             <p className="saved">
-              Saved as <span data-filename>{paper.filename}</span>
+              Will be saved as <span data-filename>{paper.filename}</span>
             </p>
           )}
         </div>

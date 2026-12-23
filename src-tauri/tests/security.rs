@@ -521,6 +521,7 @@ fn private_app_data_index_settings_and_vault_records_are_owner_only() {
         &Settings {
             vault_path: Some(temp.path().join("Vault")),
             mute: false,
+            ..Default::default()
         },
     )
     .expect("settings");
@@ -590,6 +591,7 @@ fn chmod_failures_do_not_block_opening_saving_or_staging() {
         &Settings {
             vault_path: Some(temp.path().join("Vault")),
             mute: false,
+            ..Default::default()
         },
     )
     .expect("settings save when chmod fails");
@@ -691,8 +693,10 @@ fn advisories_are_checked_on_push_and_weekly_with_a_reviewed_exception() {
         workflow.contains("\npush:\n") || workflow.contains("\n  push:\n"),
         "licenses workflow should run on push"
     );
+    // A pattern for every branch leaves out only tags, whose commit was checked on its branch.
+    let every_branch = "    branches:\n      - \"**\"\n";
     assert!(
-        !workflow.contains("branches:"),
+        !workflow.replacen(every_branch, "", 1).contains("branches"),
         "advisory checks should run on every push, not only selected branches"
     );
     assert!(

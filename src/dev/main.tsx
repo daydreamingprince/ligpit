@@ -4,6 +4,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from '../App';
 import { DESK_PX } from '../features/desk/Paper';
+import { startTextSize } from '../features/shell/textSize';
 import { source } from '../features/whatsnew/source';
 import { drawPaper } from './drawPaper';
 import { installFakeCore, type FakeCore } from './fakeCore';
@@ -39,9 +40,11 @@ if (scene) {
   const before = query.has('predraw')
     ? Promise.all((scene.scenario.inbox ?? []).flatMap((p) => PAGE_SIZES.map((size) => pageImage(p, size))))
     : Promise.resolve();
-  void before.then(() => {
-    const core = installFakeCore({ ...scene.scenario, pageImage });
+  void before.then(async () => {
+    // With &size=150 the scene opens at that text size.
+    const core = installFakeCore({ ...scene.scenario, textSize: Number(query.get('size') ?? 100), pageImage });
     window.ligpitDev = core;
+    await startTextSize();
     root.render(
       <StrictMode>
         <App />

@@ -13,6 +13,7 @@ export interface Scenario {
   /** Files already in the drawers, per drawer, with the last filename. */
   shelves?: [number, string | null][];
   mute?: boolean;
+  textSize?: number;
   syncKind?: VaultStatus['syncKind'];
   /** Commands that fail, with the error code they fail with. */
   failures?: Partial<Record<string, string>>;
@@ -59,6 +60,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     ...scenario.status,
   };
   let mute = scenario.mute ?? false;
+  let textSize = scenario.textSize ?? 100;
   const failures: Partial<Record<string, string>> = { ...scenario.failures };
   const held: Partial<Record<string, Promise<void>>> = {};
   interface MovedPaper {
@@ -316,10 +318,14 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     }),
     vault_choose: (a) => choose(a.path as string),
     vault_use_existing: (a) => choose(a.path as string),
-    get_settings: () => ({ vaultPath: status.vault, mute }),
+    get_settings: () => ({ vaultPath: status.vault, mute, textSize }),
     set_mute: (a) => {
       mute = a.mute as boolean;
-      return { vaultPath: status.vault, mute };
+      return { vaultPath: status.vault, mute, textSize };
+    },
+    set_text_size: (a) => {
+      textSize = a.textSize as number;
+      return { vaultPath: status.vault, mute, textSize };
     },
     list_inbox: () => inbox,
     shelf_summary: () => shelves.map((s) => ({ ...s })),

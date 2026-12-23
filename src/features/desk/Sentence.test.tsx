@@ -112,6 +112,11 @@ describe('Sentence', () => {
     expect(sentence()).not.toMatch(/remind/i);
   });
 
+  it('promises no reminder in any sentence it can write', () => {
+    for (const words of Object.values(MESSAGES)) expect(words).not.toMatch(/remind me|we.ll remind|reminder/i);
+    expect(MESSAGES['filed.remind']).toBe('Date to remember: {remind}.');
+  });
+
   it('shows placeholders, and keeps the chip and File it honest without a drawer', () => {
     render(<Harness paper={fake(1, 'missing', { shelf: undefined })} />);
     expect(screen.getByRole('textbox', { name: 'Item' })).toHaveAttribute('data-placeholder', 'which item?');

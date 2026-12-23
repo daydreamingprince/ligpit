@@ -1,5 +1,5 @@
 /* A paper in an open drawer: its sentence and what can be done with it. */
-.filed { position: relative; width: 320px; flex: none; min-height: 0; display: flex; flex-direction: column; justify-content: center; }
+.filed { position: relative; width: min(20rem, 38%); flex: none; min-height: 0; display: flex; flex-direction: column; justify-content: center; }
 .filed > .pop { position: absolute; }
 .filed-scroll { min-height: 0; overflow-y: auto; padding: 4px; scrollbar-width: thin; overflow-wrap: anywhere; }
 .filed .sentence { font-size: var(--text-sentence-compact); line-height: var(--leading-sentence); }
@@ -16,7 +16,7 @@
 .shelf-paper.leaving .page { transform: translateY(45%) scale(0.35) rotate(3deg); opacity: 0; }
 .shelf-row.leaving { transform: translateX(-24px); opacity: 0; }
 
-@media (max-width: 1080px) { .filed { width: 270px; } .filed .sentence { font-size: var(--text-sentence-dense); } }
+@container (max-width: 1080px) or (max-width: 60rem) { .filed { width: min(17rem, 36%); } .filed .sentence { font-size: var(--text-sentence-dense); } }
 
 /* The large preview: turning, and reading again. */
 .preview-turns { display: inline-flex; gap: 2px; }

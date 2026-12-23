@@ -78,7 +78,7 @@ export function AboutScreen({ onClose, onOpenLink }: Props) {
               What’s new
             </button>
             <p>Free and open source, GPL-3.0-or-later</p>
-            <p className="about-private">Your files stay on this computer. Ligpit never sends them anywhere.</p>
+            <p className="about-private">Ligpit never sends your files anywhere. If your folder syncs to a cloud service, that service copies them.</p>
           </section>
           <section className="about-side">
             <div className="about-letter">

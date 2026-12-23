@@ -15,6 +15,7 @@ export interface Setup {
   inbox?: InboxSetup[];
   shelves?: Scenario['shelves'];
   mute?: boolean;
+  textSize?: number;
   syncKind?: Scenario['syncKind'];
   failures?: Scenario['failures'];
   dropped?: Scenario['dropped'];

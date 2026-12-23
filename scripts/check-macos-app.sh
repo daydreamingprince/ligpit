@@ -62,6 +62,9 @@ if [ "$ENTITLEMENTS_JSON" != "$EXPECTED_ENTITLEMENTS" ]; then
       ;;
   esac
 fi
+cmp -s "$ROOT/LICENSE" "$APP/Contents/Resources/licenses/LICENSE" ||
+  fail "the app is missing Ligpit's license at Contents/Resources/licenses/LICENSE"
+
 printf 'Static checks passed: hardened runtime flag and exactly com.apple.security.cs.disable-library-validation = true\n'
 
 STAGE="$WORK/stage"

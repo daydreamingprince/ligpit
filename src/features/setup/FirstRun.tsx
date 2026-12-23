@@ -5,6 +5,7 @@ import {
 import { AboutIcon } from '../about/AboutIcon';
 import { MiniDrawers } from '../intake/MiniDrawers';
 import { SyncNote } from './SyncNote';
+import './setup.css';
 
 interface Props {
   settingsUnreadable?: boolean;
@@ -54,7 +55,8 @@ export function FirstRun({ settingsUnreadable, onDone }: Props) {
 
   // A button that cannot be pressed cannot hold focus, so it goes to the way out.
   useEffect(() => {
-    (blocked ? another : primary).current?.focus();
+    // No scrolling: in a short window or with large text, the title is what is seen first.
+    (blocked ? another : primary).current?.focus({ preventScroll: true });
   }, [path, looked, blocked]);
 
   const choose = async () => {
@@ -85,42 +87,52 @@ export function FirstRun({ settingsUnreadable, onDone }: Props) {
 
   return (
     <div className="first">
-      <section className="sheet-card" aria-labelledby="first-title">
+      <section className="sheet-card welcome" aria-labelledby="first-title">
         <header className="card-head">
           <AboutIcon />
           <div>
             <h1 id="first-title">Where should Ligpit keep your files?</h1>
-            <p className="fine">For receipts, bills, warranties, IDs and other papers.</p>
+            <p>Name, file and find your receipts, bills, warranties, IDs and other papers.</p>
           </div>
         </header>
+        <div className="first-pair">
+          <p>Your files stay in an ordinary folder you can open without Ligpit.</p>
+          <p>Ligpit never sends them anywhere.</p>
+        </div>
         {settingsUnreadable && (
-          <p>Ligpit couldn’t read its settings. Choose your folder again. The files in it are not touched.</p>
+          <p className="boxed first-trouble">
+            Ligpit couldn’t read its settings. Choose your folder again. The files in it are not touched.
+          </p>
         )}
-        <p>
-          {folder?.isVault
-            ? 'This is already a Ligpit folder. Ligpit will open it as it is, and your files stay where they are.'
-            : folder?.hasFiles
-              ? 'This folder already has files. Ligpit will leave them where they are, add any missing folders, and make them searchable.'
-              : 'Ligpit makes a plain folder here. Your files stay yours, and you can open them without Ligpit.'}
-        </p>
-        <p className="pathbox mono">{path || '…'}</p>
-        <button ref={another} type="button" className="secondary" onClick={choose} disabled={busy}>
-          Choose another folder
-        </button>
-        {!folder?.isVault && !blocked && <MiniDrawers />}
-        {!folder?.isVault && (
-          <p className="fine">Ligpit will add Inbox and six folders: Receipts, Warranties, Bills, IDs, Medical, Important.</p>
+        {inUse && (
+          <p className="first-state">
+            {folder.isVault
+              ? 'This is already a Ligpit folder. Ligpit will open it as it is, and your files stay where they are.'
+              : 'This folder already has files. Ligpit will leave them where they are and add any missing folders. It only reads what is in Inbox and the six drawers.'}
+          </p>
         )}
-        {folder?.syncKind && !blocked && <SyncNote kind={folder.syncKind} />}
+        <div className="first-where">
+          <p className="pathbox mono">{path || '…'}</p>
+          <button ref={another} type="button" className="secondary" onClick={choose} disabled={busy}>
+            Choose another folder
+          </button>
+        </div>
         {slow && !looked && <p className="fine">Looking at this folder…</p>}
         {(blocked || problem) && (
-          <p className="boxed" role="alert">
+          <p className="boxed first-trouble" role="alert">
             {blocked ? WRITE_FAILED : problem}
           </p>
         )}
         {blocked && folder && !folder.exists && (
           <p className="fine">If it is on a drive, check that the drive is plugged in.</p>
         )}
+        {!folder?.isVault && !blocked && (
+          <div className="first-drawers">
+            <MiniDrawers named />
+            <p className="fine">Plus a folder called Inbox.</p>
+          </div>
+        )}
+        {folder?.syncKind && !blocked && <SyncNote kind={folder.syncKind} />}
         <button
           ref={primary}
           type="button"

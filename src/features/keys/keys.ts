@@ -2,7 +2,7 @@
 // compares the two, so a key cannot be listed without working, or work without being listed.
 
 /** The code that handles the keys, named after where it lives. */
-export type Handler = 'app' | 'card' | 'word' | 'menu' | 'grid' | 'drawer' | 'search' | 'preview' | 'layer';
+export type Handler = 'app' | 'card' | 'word' | 'menu' | 'grid' | 'drawer' | 'search' | 'preview' | 'layer' | 'size';
 
 export type Place = 'desk' | 'empty' | 'grid' | 'drawer' | 'search' | 'preview';
 
@@ -76,6 +76,10 @@ export const GROUPS = {
       row('Zoom in', '+', '='), row('Zoom out', '-'), row('Fit the page', '0'), row('Close', 'Escape', ' '),
     ],
   },
+  size: {
+    title: 'Text size', from: 'size',
+    rows: [row('Bigger text', 'Mod++'), row('Smaller text', 'Mod+-'), row('Text at 100%', 'Mod+0')],
+  },
   layer: {
     title: 'While it is open', from: 'layer',
     rows: [row('Search', 'Mod+k'), row('Move between controls', 'Tab')],
@@ -86,12 +90,12 @@ type Name = keyof typeof GROUPS;
 
 export const PLACES: Record<Place, { title: string; groups: Name[] }> = {
   // Search opens with its field ready for typing, where "?" is a letter, so its keys are here too.
-  desk: { title: 'Keys on the desk', groups: ['paper', 'waiting', 'anywhere', 'word', 'menu', 'search', 'card'] },
-  empty: { title: 'Keys on the desk', groups: ['drawers', 'anywhere', 'search', 'card'] },
-  grid: { title: 'Keys for waiting papers', groups: ['grid', 'drawers', 'anywhere', 'card'] },
-  drawer: { title: 'Keys in a drawer', groups: ['drawer', 'otherDrawer', 'anywhere', 'word', 'menu', 'card'] },
-  search: { title: 'Keys in search', groups: ['search', 'layer', 'card'] },
-  preview: { title: 'Keys in the large view', groups: ['preview', 'layer', 'card'] },
+  desk: { title: 'Keys on the desk', groups: ['paper', 'waiting', 'anywhere', 'word', 'menu', 'search', 'size', 'card'] },
+  empty: { title: 'Keys on the desk', groups: ['drawers', 'anywhere', 'search', 'size', 'card'] },
+  grid: { title: 'Keys for waiting papers', groups: ['grid', 'drawers', 'anywhere', 'size', 'card'] },
+  drawer: { title: 'Keys in a drawer', groups: ['drawer', 'otherDrawer', 'anywhere', 'word', 'menu', 'size', 'card'] },
+  search: { title: 'Keys in search', groups: ['search', 'layer', 'size', 'card'] },
+  preview: { title: 'Keys in the large view', groups: ['preview', 'layer', 'size', 'card'] },
 };
 
 /** Which place the person is in, from what is on screen. */
@@ -115,8 +119,8 @@ const NAMES: Record<string, [string, string]> = {
 /** What is printed on the key cap, and what a screen reader says. */
 export function cap(code: string, mac: boolean): [string, string] {
   if (code.startsWith('Mod+')) {
-    const key = code.slice(4).toUpperCase();
-    return mac ? [`⌘ ${key}`, `Command ${key}`] : [`Ctrl ${key}`, `Control ${key}`];
+    const [shown, spoken] = cap(code.slice(4), mac);
+    return mac ? [`⌘ ${shown}`, `Command ${spoken}`] : [`Ctrl ${shown}`, `Control ${spoken}`];
   }
   return NAMES[code] ?? [code.length === 1 ? code.toUpperCase() : code, code.length === 1 ? code.toUpperCase() : code];
 }

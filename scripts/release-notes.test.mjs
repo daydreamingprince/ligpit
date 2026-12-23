@@ -213,3 +213,23 @@ test('CLI writes notes to stdout when there is no output file', () => {
     assert.match(result.stdout, /Old release\./);
   });
 });
+
+test('a released 0.1.0 entry does not say there is nothing to download', () => {
+  const text = `# Changelog
+
+## [Unreleased]
+
+**There is nothing to download yet.**
+
+## [0.1.0] - 2027-01-01
+
+The first version you can download.
+
+### Added
+
+- Filing.
+`;
+  const notes = releaseNotesForVersion(text, '0.1.0');
+  assert.match(notes, /The first version you can download\./);
+  assert.doesNotMatch(notes, /nothing to download/i);
+});

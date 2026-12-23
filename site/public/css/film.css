@@ -64,6 +64,15 @@ html.film .skip-film:not(:focus-visible){position:absolute;width:1px;height:1px;
  html.film .lede{display:none}
 }
 
+/* shorter than the room's usual least height: the buttons must still be on the screen */
+@media (orientation:landscape) and (max-height:440px){
+ html.film .view{min-height:0}
+}
+@media (orientation:landscape) and (max-height:500px){
+ html.film .intro{padding-left:max(var(--gutter),env(safe-area-inset-left))}
+ html.film .bar{padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
+}
+
 @media (max-aspect-ratio:19/20){
  html.film .view::before{width:100%;height:calc(var(--words-bottom,24rem) + 4rem);background:linear-gradient(color-mix(in srgb,var(--wash) 86%,transparent) calc(100% - 5rem),transparent)}
  html.film .intro{right:0;gap:var(--space-3);max-width:none;padding-top:var(--space-2)}

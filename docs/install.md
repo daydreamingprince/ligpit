@@ -25,6 +25,12 @@ another site.
   Windows 11 and is often already present on updated Windows 10. The installer
   does not download or install WebView2. If Ligpit will not open and WebView2
   is missing, install the Microsoft Edge WebView2 Runtime from Microsoft first.
+- **Reading on Windows:** Ligpit reads photos and scans with Windows' own text
+  recognition, which needs a language that supports it to be installed. iPhone
+  HEIC photos also need **HEIF Image Extensions** from the Microsoft Store, and
+  may need **HEVC Video Extensions** too. Not yet confirmed on a real PC.
+- **Files:** Ligpit takes PDF, JPEG, PNG, WebP, TIFF and HEIC files. A PDF can
+  be up to 128 MB. A picture can be up to 64 MB and 50 megapixels.
 - **Your papers:** when Ligpit first opens, it asks you to choose a folder for
   your papers. Ligpit copies files into that folder, so the originals you drop
   in stay where they were.
@@ -180,9 +186,12 @@ Your papers stay in the folder you chose when you remove the app.
 2. Open **Finder**, then **Applications**.
 3. Drag **Ligpit** to the Trash and empty the Trash.
 
-Ligpit also keeps a small settings file and search index in
-`~/Library/Application Support/app.ligpit.desktop`. Delete that folder too if
-you want those removed. Your papers folder is not touched.
+Ligpit also keeps its settings and a search index, which holds the words read
+from your papers, in `~/Library/Application Support/app.ligpit.desktop`. Delete
+that folder too if you want those removed. The part of macOS that draws the
+window may also leave folders named `app.ligpit.desktop` in `~/Library/Caches`
+and `~/Library/WebKit`; delete them if they are there. (Not yet confirmed on a
+real install.) Your papers folder is not touched.
 
 **Windows:**
 
@@ -191,9 +200,11 @@ you want those removed. Your papers folder is not touched.
    **Apps & features** (Windows 10).
 3. Find **Ligpit**, choose **Uninstall**, and follow the uninstaller.
 
-Ligpit also keeps a small settings file and search index in
-`%APPDATA%\app.ligpit.desktop`. Delete that folder too if you want those
-removed. Your papers folder is not touched.
+Ligpit also keeps its settings and a search index, which holds the words read
+from your papers, in `%APPDATA%\app.ligpit.desktop`. Delete that folder too if
+you want those removed. The part of Windows that draws the window may also leave
+a folder at `%LOCALAPPDATA%\app.ligpit.desktop`; delete it if it is there. (Not
+yet confirmed on a real install.) Your papers folder is not touched.
 
 ## Where this comes from
 

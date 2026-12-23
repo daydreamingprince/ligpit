@@ -45,6 +45,7 @@ pub struct VaultChoice {
 pub struct SettingsView {
     pub vault_path: Option<String>,
     pub mute: bool,
+    pub text_size: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -520,7 +521,22 @@ impl AppState {
                 .vault_path
                 .map(|path| path.to_string_lossy().into_owned()),
             mute: settings.mute,
+            text_size: settings.text_size.percent(),
         })
+    }
+
+    /// Unlike sound, this never repairs settings that cannot be read: the keys work on the
+    /// screen that reports them, and setting them aside there would forget the folder.
+    pub fn set_text_size(&self, percent: u64) -> Result<SettingsView, CommandError> {
+        self.wait_initialized();
+        let _maintenance = self.lock_lifecycle();
+        settings::set_text_size(&self.app_data_dir, percent).map_err(|_| {
+            CommandError::new(
+                "settingsWriteFailed",
+                "Settings couldn't be saved. Try again.",
+            )
+        })?;
+        self.get_settings()
     }
 
     pub fn set_mute(&self, mute: bool) -> Result<SettingsView, CommandError> {
@@ -562,6 +578,7 @@ impl AppState {
                 .vault_path
                 .map(|path| path.to_string_lossy().into_owned()),
             mute: current.mute,
+            text_size: current.text_size.percent(),
         })
     }
 }
@@ -626,6 +643,17 @@ pub async fn set_mute(
 ) -> Result<SettingsView, CommandError> {
     let state = shared(&state);
     tauri::async_runtime::spawn_blocking(move || state.set_mute(mute))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn set_text_size(
+    state: State<'_, Arc<AppState>>,
+    text_size: u64,
+) -> Result<SettingsView, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.set_text_size(text_size))
         .await
         .map_err(|_| CommandError::internal())?
 }

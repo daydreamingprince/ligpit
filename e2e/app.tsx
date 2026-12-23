@@ -6,6 +6,7 @@ import { drawPaper } from '../src/dev/drawPaper';
 import { installFakeCore, type Scenario } from '../src/dev/fakeCore';
 import { fake, type FakePaper } from '../src/dev/papers';
 import { threeVersions, longVersion } from '../src/dev/whatsNewSamples';
+import { startTextSize } from '../src/features/shell/textSize';
 import { source } from '../src/features/whatsnew/source';
 import type { Setup } from './support';
 
@@ -37,14 +38,17 @@ const scenario: Scenario = {
   nameTaken: setup.nameTaken,
   recent: setup.recent,
   stores: setup.stores,
+  textSize: setup.textSize,
   pageImage: (paper, maxPx) => drawPaper(paper, maxPx),
 };
 
 const core = installFakeCore(scenario);
 window.ligpitDev = core;
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+void startTextSize().then(() => {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+});

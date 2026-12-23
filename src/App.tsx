@@ -37,7 +37,7 @@ function recentRow(file: FileView): Recent {
   const title = item
     ? `${capitalize(word ? `${item} ${word}` : item)}${store ? `, ${store}` : ''}`
     : titleFromFilename(file.filename);
-  return { id: file.id, title, shelf: file.shelf };
+  return { id: file.id, title, shelf: file.shelf, date: file.date };
 }
 
 function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id: number) => void; onChoose: () => void }) {
@@ -183,9 +183,11 @@ export default function App() {
   }, [store]);
 
   const search = useCallback(() => {
+    // An open list of drawers would otherwise stay behind the search.
+    store.openMenu(false);
     setPreview(null);
     setSearching(true);
-  }, []);
+  }, [store]);
 
   // A number that has just chosen from a list of drawers. Pressed again at once, it is the same
   // choice made twice, not a wish to go and look in that drawer.
@@ -382,6 +384,7 @@ export default function App() {
       {desk && searching && (
         <Search
           recent={recent}
+          titles={new Map(store.papers().map((paper) => [paper.id, paper.title]))}
           revision={state.touched.n}
           last={lastQuery.current}
           onQuery={(query) => (lastQuery.current = query)}

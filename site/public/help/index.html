@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Help with Ligpit</title>
+<meta name="description" content="Where your papers are, what leaves your computer, backups, moving computers and more.">
+<meta name="color-scheme" content="light dark">
+<link rel="canonical" href="https://ligpit.princegrivialde.dev/help/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/tokens.css">
+<link rel="stylesheet" href="/css/plain.css">
+<link rel="stylesheet" href="/help/help.css">
+</head>
+<body>
+<a class="sr skip" href="#main">Skip to the page</a>
+<header class="top"><a class="brand" href="/"><img src="/favicon.svg" alt="" width="24" height="24"><span>Ligpit</span></a><nav aria-label="Site"><a href="/">Home</a><a href="/get/">Get Ligpit</a><a href="/help/" aria-current="page">Help</a><a href="/changelog/">What’s new</a><a href="https://github.com/daydreamingprince/ligpit">Source code</a><a href="https://github.com/sponsors/daydreamingprince">Support</a></nav></header>
+<main class="sheet" id="main" tabindex="-1">
+<div class="head">
+<div><h1>Help</h1><p>Questions about your papers, with plain answers.</p></div>
+<p class="stamp">Not out yet<small>nothing to download</small></p>
+</div>
+<p class="note">Version 0.1.0 is not released. These answers describe Ligpit as it is in the source code today.</p>
+<nav class="index" aria-label="Questions">
+<div class="card receipts"><h2>Your papers</h2><ul><li><a href="#where">Where are my papers?</a></li><li><a href="#without">Can I open them without Ligpit?</a></li><li><a href="#private">Does anything leave my computer?</a></li></ul></div>
+<div class="card bills"><h2>Filing</h2><ul><li><a href="#wrong">What if it reads a paper wrongly?</a></li><li><a href="#twins">What if I file the same paper twice?</a></li><li><a href="#undo">Can I undo?</a></li><li><a href="#locked">What about locked or damaged PDFs?</a></li><li><a href="#slow">Why is reading slow the first time?</a></li></ul></div>
+<div class="card medical"><h2>Your folder</h2><ul><li><a href="#synced">Can I use iCloud Drive, OneDrive or Dropbox?</a></li><li><a href="#computer">How do I move to a new computer?</a></li><li><a href="#backup">How do I back up?</a></li><li><a href="#change">How do I change the folder?</a></li><li><a href="#remove">How do I remove Ligpit?</a></li></ul></div>
+<div class="card ids"><h2>Using Ligpit</h2><ul><li><a href="#keys">Which keys can I use?</a></li><li><a href="#cannot">What can it not do yet?</a></li><li><a href="#report">How do I report a problem without sending private papers?</a></li></ul></div>
+</nav>
+<div id="answers" tabindex="-1">
+<section class="group receipts" aria-label="Your papers"><p class="tab" aria-hidden="true">Your papers</p>
+<article id="where" aria-labelledby="where-q"><h2 id="where-q">Where are my papers?</h2><p>In the folder you choose the first time you open Ligpit. It suggests <code>Ligpit Vault</code> inside your Documents folder.</p><p>Papers still waiting are in <code>Inbox</code>. Filed papers are sorted by drawer and year, with names you can read, such as <code>Receipts/2026/2026-12-18_Fennel-and-Rye_receipt.png</code>. The six drawers are Receipts, Warranties, Bills, IDs, Medical and Important.</p><p>Ligpit copies what you drop in, so your originals stay where they were.</p></article>
+<article id="without" aria-labelledby="without-q"><h2 id="without-q">Can I open them without Ligpit?</h2><p>Yes. They are ordinary files in ordinary folders. Open them in Finder, Explorer or any app that reads that kind of file.</p></article>
+<article id="private" aria-labelledby="private-q"><h2 id="private-q">Does anything leave my computer?</h2><p>Ligpit does not send your papers anywhere. It has no account, no tracking and no ads, and it reads papers on your own computer, without the internet.</p><p>The About screen has two links, to the source code and to the support page. They open in your web browser only when you press them.</p><p>If your folder is one that syncs, your sync service copies it. See <a href="#synced">synced folders</a>.</p></article>
+</section>
+<section class="group bills" aria-label="Filing"><p class="tab" aria-hidden="true">Filing</p>
+<article id="wrong" aria-labelledby="wrong-q"><h2 id="wrong-q">What if it reads a paper wrongly?</h2><p>Check the sentence before you file. Every underlined word can be changed: what it is, who it is from, the date and the drawer. When Ligpit is not sure about a date or a word, it marks it.</p><p>Already filed? Open the drawer and change the name, date or drawer in the sentence. You can also ask Ligpit to read the paper again, or turn a sideways page.</p></article>
+<article id="twins" aria-labelledby="twins-q"><h2 id="twins-q">What if I file the same paper twice?</h2><p>If you add an exact copy of a file Ligpit already has, it is not added again. Ligpit tells you where the first one is and can show it.</p><p>Two different photos of one receipt are two different files, so do not count on Ligpit to notice.</p><p>Two different papers that get the same name are both kept. The second gets a number, such as <code>(2)</code>. Ligpit never writes over a file.</p></article>
+<article id="undo" aria-labelledby="undo-q"><h2 id="undo-q">Can I undo?</h2><p>Yes. Press <kbd>⌘ Z</kbd> on a Mac or <kbd>Ctrl Z</kbd> on Windows. Undo takes back a filing, or a move or rename you made in a drawer. A filed paper goes back to your desk under its old name.</p><p>Undo covers what you did since you opened Ligpit. If the file has moved or changed since, Ligpit leaves it where it is and tells you.</p></article>
+<article id="locked" aria-labelledby="locked-q"><h2 id="locked-q">What about locked or damaged PDFs?</h2><p>Ligpit marks them on the paper. It has no place to type a PDF password, so it does not read a locked PDF. You can still name it, date it and file it.</p><p>A damaged file, or a page that cannot be read, can also be filed with details you type. A PDF that gets stuck is tried twice and does not hold up your other papers.</p></article>
+<article id="slow" aria-labelledby="slow-q"><h2 id="slow-q">Why is reading slow the first time?</h2><p>On a Mac, the first photo after installing or updating can take a few minutes while the Mac gets its text reader ready. You can file by hand while you wait.</p><p>Later, Apple’s text reader can still pause for about a minute, and sometimes for several. Ligpit restarts it and reads the page again.</p></article>
+</section>
+<section class="group medical" aria-label="Your folder"><p class="tab" aria-hidden="true">Your folder</p>
+<article id="synced" aria-labelledby="synced-q"><h2 id="synced-q">Can I use iCloud Drive, OneDrive or Dropbox?</h2><p>You can choose a synced folder. Ligpit shows a note when it recognises iCloud Drive, Google Drive, OneDrive or Syncthing. It shows no note for Dropbox.</p><p>A hidden <code>.ligpit</code> folder inside yours holds the words read from your papers, plus your notes and dates, as readable text. It syncs too, so anyone who can open your synced folder can read it.</p><p>A file that is only in the cloud waits to be read until it is downloaded.</p></article>
+<article id="computer" aria-labelledby="computer-q"><h2 id="computer-q">How do I move to a new computer?</h2><ul><li>Copy your whole folder to the new computer, including the hidden <code>.ligpit</code> folder.</li><li>Open Ligpit there and press <strong>Choose another folder</strong>.</li><li>Pick the folder you copied, then press <strong>Use this folder</strong>.</li></ul><p>Ligpit builds its search list again from the folder.</p></article>
+<article id="backup" aria-labelledby="backup-q"><h2 id="backup-q">How do I back up?</h2><p>Copy your whole folder, including <code>.ligpit</code>, to another drive or your usual backup. Ligpit does not make backups for you.</p><p>If <code>.ligpit</code> is lost, your papers are still there, but the notes and dates you typed and the pages you turned are gone.</p></article>
+<article id="change" aria-labelledby="change-q"><h2 id="change-q">How do I change the folder?</h2><p>There is no button for this yet. You can do it this way:</p><ul><li>Quit Ligpit.</li><li>Move or rename your folder.</li><li>Open Ligpit. It says it cannot find your folder.</li><li>Press <strong>Choose folder</strong> and pick the folder where it is now.</li></ul></article>
+<article id="remove" aria-labelledby="remove-q"><h2 id="remove-q">How do I remove Ligpit?</h2><p>Removing the app does not remove your papers folder.</p><ul><li><strong>Mac:</strong> quit Ligpit, then drag it from Applications to the Trash.</li><li><strong>Windows:</strong> quit Ligpit, open Settings, find Ligpit in your list of apps and choose Uninstall.</li></ul><p>A small settings file and search list stay behind. Delete these folders if you want them gone:</p><ul><li>Mac: <code>~/Library/Application Support/app.ligpit.desktop</code></li><li>Windows: <code>%APPDATA%\app.ligpit.desktop</code></li></ul></article>
+</section>
+<section class="group ids" aria-label="Using Ligpit"><p class="tab" aria-hidden="true">Using Ligpit</p>
+<article id="keys" aria-labelledby="keys-q"><h2 id="keys-q">Which keys can I use?</h2><p>Press <kbd>?</kbd> in Ligpit to see the keys that work where you are. On Windows, use Ctrl where a Mac uses ⌘.</p><dl><div><dt><kbd>Enter</kbd></dt><dd>File the paper on the desk</dd></div><div><dt><kbd>1</kbd> to <kbd>6</kbd></dt><dd>Choose or open a drawer</dd></div><div><dt><kbd>Space</kbd></dt><dd>Look closer</dd></div><div><dt><kbd>⌘ K</kbd></dt><dd>Search</dd></div><div><dt><kbd>⌘ O</kbd></dt><dd>Add files</dd></div><div><dt><kbd>⌘ Z</kbd></dt><dd>Undo the last change</dd></div><div><dt><kbd>M</kbd></dt><dd>Sound on or off</dd></div><div><dt><kbd>Esc</kbd></dt><dd>Close what is open, or go back</dd></div></dl></article>
+<article id="cannot" aria-labelledby="cannot-q"><h2 id="cannot-q">What can it not do yet?</h2><ul><li>Remind you when something is due or runs out.</li><li>Receive photos from your phone over Wi-Fi.</li><li>Shrink, merge, sign or black out PDFs.</li><li>Find QR codes.</li><li>Add up what you spend.</li><li>Open locked PDFs.</li></ul><p>It takes PDF, JPEG, PNG, WebP, TIFF and HEIC files. On Windows, a HEIC photo may need HEIF Image Extensions from the Microsoft Store.</p><p>Windows has not been tried by hand yet. Automated checks build and test it there.</p></article>
+<article id="report" aria-labelledby="report-q"><h2 id="report-q">How do I report a problem without sending private papers?</h2><p><a href="https://github.com/daydreamingprince/ligpit/issues">Open an issue on GitHub</a> (you need a GitHub account, and everyone can read it). Say what you did, what happened and whether you use a Mac or Windows.</p><p>Never attach a real receipt, ID, bill or other personal document. Make up a sample that shows the same problem, and check screenshots for names and numbers.</p><p>For a security problem, do not open an issue. <a href="https://github.com/daydreamingprince/ligpit/security/advisories/new">Report it privately</a>.</p></article>
+</section>
+</div>
+</main>
+<footer class="foot"><nav aria-label="Footer"><a href="/">Home</a><a href="/get/">Get Ligpit</a><a href="/help/" aria-current="page">Help</a><a href="/changelog/">What’s new</a><a href="https://github.com/daydreamingprince/ligpit">Source code</a><a href="https://github.com/sponsors/daydreamingprince">Support</a></nav></footer>
+</body>
+</html>

@@ -1,0 +1,17 @@
+/* The text size in the top bar, and the small card under it. */
+.size-glyph { font-weight: var(--weight-semibold); font-size: var(--text-lg); line-height: 1; letter-spacing: -0.02em; }
+.size-glyph small { font-size: 0.7em; }
+.size-now { font-size: var(--text-xs); }
+
+.size-card { position: absolute; z-index: 66; top: calc(var(--topbar-height) - 4px); right: var(--space-3); width: 15rem; max-width: calc(100% - 2 * var(--space-3)); max-height: calc(100% - var(--topbar-height) - var(--space-2)); overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); background: var(--color-paper); border-top: 6px solid var(--color-wood); border-radius: var(--radius-sm); box-shadow: var(--shadow-float), 0 0 0 1px var(--color-hairline); }
+.size-card:focus { outline: none; }
+.size-title { font-weight: var(--weight-semibold); }
+.size-row { align-self: stretch; display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.size-row b { font-size: var(--text-xl); }
+.size-row .secondary { min-width: 3rem; height: auto; min-height: var(--control-height-primary); padding-inline: var(--space-2); gap: 1px; }
+.size-small { font-size: var(--text-md); }
+.size-big { font-size: var(--text-lg); }
+.size-card [aria-disabled='true'] { color: var(--color-ink-secondary); cursor: default; border-style: dashed; box-shadow: none; }
+.size-reset[aria-disabled='true'] { text-decoration: none; }
+.size-keys { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-1); color: var(--color-ink-secondary); }
+.size-unsaved { align-self: stretch; padding-left: var(--space-2); border-left: 3px solid var(--color-expiry); font-size: var(--text-sm); }

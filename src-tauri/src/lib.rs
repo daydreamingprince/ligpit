@@ -63,6 +63,7 @@ pub fn run() {
             commands::vault::vault_use_existing,
             commands::vault::get_settings,
             commands::vault::set_mute,
+            commands::vault::set_text_size,
             commands::files::import_paths,
             commands::files::list_inbox,
             commands::files::get_file,

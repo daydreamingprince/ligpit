@@ -31,6 +31,8 @@ jobs:
         run: node scripts/check-version.test.mjs
       - name: Test changelog parser
         run: node --test scripts/changelog.test.mjs
+      - name: Test release scripts and the Get page links
+        run: node --test scripts/release-checks.test.mjs scripts/release-notes.test.mjs scripts/get-page.test.mjs
       - name: Check versions
         run: node scripts/check-version.mjs
 
@@ -200,6 +202,8 @@ jobs:
           if ($null -eq $exe) { throw 'No installed Ligpit executable was found.' }
           $dll = Join-Path $exe.DirectoryName 'pdfium\pdfium.dll'
           if (-not (Test-Path -LiteralPath $dll)) { throw "The installed layout is missing $dll." }
+          $license = Join-Path $exe.DirectoryName 'licenses\LICENSE'
+          if (-not (Test-Path -LiteralPath $license)) { throw "The installed layout is missing $license." }
           Invoke-PdfCheck -Exe $exe.FullName
 
           $noLibraryDir = Join-Path $env:RUNNER_TEMP 'Ligpit-no-pdfium'

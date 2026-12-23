@@ -31,6 +31,7 @@ const HANDLERS: Record<Handler, () => string> = {
   // The lines above the first mark only stop a held key on a button.
   preview: () => part('Preview.tsx', "if (event.key === 'Escape'", 'const layer'),
   layer: () => part('useLayer.ts', 'const onKeyDown', 'return {'),
+  size: () => part('textSize.ts', 'function keys(', 'export async function startTextSize'),
 };
 
 /** Every key a piece of handler code asks about. */
@@ -38,6 +39,13 @@ function handled(code: string) {
   const found = new Set<string>();
   for (const [, command, key] of code.matchAll(/(command && |\(event\.metaKey \|\| event\.ctrlKey\) && )?(?:event\.)?\bkey(?:\.toLowerCase\(\))? [!=]== '([^']+)'/g)) {
     found.add(command ? `Mod+${key}` : key!);
+  }
+  // Every text size key is held with Cmd or Ctrl. "=" and "_" share their caps with "+" and "-".
+  if (code.includes('event.metaKey : event.ctrlKey')) {
+    for (const key of [...found]) {
+      found.delete(key);
+      found.add(`Mod+${key === '=' ? '+' : key === '_' ? '-' : key}`);
+    }
   }
   if (code.includes('/^[1-6]$/')) found.add('1-6');
   for (const [, key] of code.matchAll(/\b(Arrow\w+|Page\w+|Home|End|[a-z]): -?(?:columns|1e9|10|1)\b/g)) found.add(key!);
@@ -57,7 +65,7 @@ describe('the keys card matches the code', () => {
       .sort();
     expect(listening).toEqual([
       // Listed on the card.
-      'App.tsx', 'KeysButton.tsx', 'Preview.tsx', 'Search.tsx', 'Sentence.tsx', 'ShelfView.tsx', 'WaitingGrid.tsx', 'useLayer.ts',
+      'App.tsx', 'KeysButton.tsx', 'Preview.tsx', 'textSize.ts', 'TextSizeButton.tsx', 'Search.tsx', 'Sentence.tsx', 'ShelfView.tsx', 'WaitingGrid.tsx', 'useLayer.ts',
       // Their own screens, with Esc and Tab only, where the card does not open.
       'AboutScreen.tsx', 'WhatsNew.tsx',
       // Only stops a held key from acting twice.
@@ -108,6 +116,14 @@ describe('the keys card', () => {
     await press('m');
     expect(desk).not.toHaveBeenCalled();
     window.removeEventListener('keydown', desk);
+  });
+});
+
+describe('the text size keys', () => {
+  it('are on every card, with the names each system uses', () => {
+    for (const place of Object.values(PLACES)) expect(place.groups).toContain('size');
+    expect(GROUPS.size.rows.map((row) => cap(row.codes[0]!, true))).toEqual([['⌘ +', 'Command Plus'], ['⌘ −', 'Command Minus'], ['⌘ 0', 'Command 0']]);
+    expect(cap('Mod++', false)).toEqual(['Ctrl +', 'Control Plus']);
   });
 });
 

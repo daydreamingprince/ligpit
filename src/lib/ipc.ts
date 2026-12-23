@@ -129,6 +129,8 @@ export interface PreviewText {
 export interface SettingsView {
   vaultPath: string | null;
   mute: boolean;
+  /** Percent: 100 to 200. */
+  textSize: number;
 }
 
 export interface ShelfSummary {
@@ -166,6 +168,7 @@ export const vaultChoose = (path: string) => invoke<VaultChoice>('vault_choose',
 export const vaultUseExisting = (path: string) => invoke<VaultChoice>('vault_use_existing', { path });
 export const getSettings = () => invoke<SettingsView>('get_settings');
 export const setMute = (mute: boolean) => invoke<SettingsView>('set_mute', { mute });
+export const setTextSize = (textSize: number) => invoke<SettingsView>('set_text_size', { textSize });
 export const importPaths = (paths: string[]) => invoke<ImportedFile[]>('import_paths', { paths });
 export const listInbox = () => invoke<FileView[]>('list_inbox');
 export const suggestFile = (id: number) => invoke<SuggestionView>('suggest_file', { id });

@@ -16,6 +16,41 @@ pub struct Settings {
     pub vault_path: Option<PathBuf>,
     #[serde(default)]
     pub mute: bool,
+    #[serde(default)]
+    pub text_size: TextSize,
+}
+
+/// The size of the words on screen, in percent. Always one of the steps the window offers:
+/// anything else, including a damaged value in the file, is 100.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct TextSize(u16);
+
+impl TextSize {
+    const STEPS: [u16; 6] = [100, 115, 130, 150, 175, 200];
+
+    pub fn new(percent: u64) -> Self {
+        Self::STEPS
+            .into_iter()
+            .find(|&step| u64::from(step) == percent)
+            .map_or_else(Self::default, Self)
+    }
+
+    pub fn percent(self) -> u16 {
+        self.0
+    }
+}
+
+impl Default for TextSize {
+    fn default() -> Self {
+        Self(100)
+    }
+}
+
+impl<'de> Deserialize<'de> for TextSize {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_u64().map_or_else(Self::default, Self::new))
+    }
 }
 
 #[derive(Debug, Error)]
@@ -190,6 +225,13 @@ pub fn keep_aside_broken_settings(app_data_dir: &Path) -> Result<Option<PathBuf>
 pub fn set_mute(app_data_dir: &Path, mute: bool) -> Result<Settings, SettingsError> {
     let mut settings = read_settings(app_data_dir)?;
     settings.mute = mute;
+    write_settings(app_data_dir, &settings)?;
+    Ok(settings)
+}
+
+pub fn set_text_size(app_data_dir: &Path, percent: u64) -> Result<Settings, SettingsError> {
+    let mut settings = read_settings(app_data_dir)?;
+    settings.text_size = TextSize::new(percent);
     write_settings(app_data_dir, &settings)?;
     Ok(settings)
 }

@@ -35,7 +35,8 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 - Search by file name or by the words inside a paper, with Cmd+K on a Mac or Ctrl+K on Windows.
 - Search shows the papers you filed last, before you type anything.
-- Papers still waiting keep their own file name in search, like `IMG_4801`.
+- Type a date or a month, like "March 2024", to see the papers from it. Search says why each paper matched, and what to try when nothing does.
+- Search shows a waiting paper under the name it has on your desk, and finds it by its file name too, like `IMG_4801`.
 - A large preview of any paper, with zoom, pages and the text Ligpit read. Long receipts open at a size you can read.
 - A PDF that gets stuck no longer holds up your other papers. Ligpit tries it twice, then says it couldn't be read.
 - The words you searched for are marked in file names and in the text.
@@ -47,6 +48,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 **Your folder**
 
+- The first screen shows the drawers Ligpit will make in your folder.
 - Choose where your papers live. Ligpit tells you first if the folder already has files, syncs to a cloud service or can't be written to.
 - If the folder goes missing, for example when a drive is unplugged, Ligpit says so and carries on when it's back.
 - Empty year folders that Ligpit made are removed after an Undo or a move. Folders you made are never touched.
@@ -56,6 +58,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Works without the internet and without an account.
 - Reading large scans and photos uses much less memory. The part that reads text closes after five quiet minutes and starts again when you need it.
 - Your search index and settings can be opened only by your own account on a Mac.
+- Make the words bigger, up to twice the size, with Cmd or Ctrl and + or the Aa button at the top.
 - Light and dark, and the main steps work from the keyboard. Press ? to see the keys that work where you are. Sounds can be turned off with M.
 - Close a search, a drawer or the large preview, and the keyboard is back where you were.
 - A logo: a receipt folded into an L, on a honey wood drawer.
@@ -63,6 +66,8 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - A What’s new screen, opened from About, that lists the changes in your version and older ones.
 - The Mac and Windows installers have Ligpit’s own look.
 - The website has a Get Ligpit page. It shows how to open Ligpit the first time and file your first paper.
+- The website fits a phone held sideways, is easier to tap, and shows still pictures if you ask your browser to save data.
+- The website has a Help page with answers about your papers, your folder and moving to another computer.
 
 ### Known problems
 

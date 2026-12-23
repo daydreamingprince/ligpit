@@ -3,6 +3,7 @@ import { AboutName } from '../about/AboutName';
 import { KeysButton } from '../keys/KeysButton';
 import { Icon } from './Icon';
 import { isMac, shortcut } from './platform';
+import { TextSizeButton } from './TextSizeButton';
 
 interface Props {
   /** First run and a missing folder show the wordmark only. */
@@ -19,7 +20,12 @@ export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, m
   return (
     <header className="top">
       {bare ? <span className="word">Ligpit</span> : <AboutName onOpenLink={onOpenLink} />}
-      {!bare && (
+      {bare ? (
+        <>
+          <span className="grow" />
+          <TextSizeButton mac={mac} />
+        </>
+      ) : (
         <>
           <button type="button" className="tb" onClick={onSearch}>
             <Icon name="search" />
@@ -40,6 +46,7 @@ export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, m
             <Icon name={mute ? 'off' : 'on'} />
             <span className="wide">{mute ? 'Sound off' : 'Sound on'}</span> <kbd>M</kbd>
           </button>
+          <TextSizeButton mac={mac} />
           <KeysButton mac={mac} />
         </>
       )}

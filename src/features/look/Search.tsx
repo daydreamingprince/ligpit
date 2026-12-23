@@ -1,25 +1,31 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { getFile, search, type FileView, type SearchResult, type Shelf } from '../../lib/ipc';
-import { PageCanvas, PDF_UNAVAILABLE } from '../desk/PageCanvas';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { errorCode, getFile, search, type FileView, type SearchResult, type Shelf } from '../../lib/ipc';
+import { isGone, PageCanvas, PDF_UNAVAILABLE } from '../desk/PageCanvas';
 import { useMissing } from '../desk/useMissing';
-import { formatDate, titleFromFilename } from '../desk/format';
-import { snippetParts, titleParts } from './snippet';
+import { formatDate, safeName, titleFromFilename } from '../desk/format';
+import { dateIn, snippetParts, titleParts } from './snippet';
 import { useLayer } from './useLayer';
 import { rememberName } from './names';
 import './search.css';
 
 const WAIT_MS = 120;
+/** The most one search returns. */
+const MOST = 30;
+const GONE = 'This file is no longer in its folder.';
 
 /** A paper filed since the app was opened. */
 export interface Recent {
   id: number;
   title: string;
   shelf: Shelf | null;
+  date?: string | null;
 }
 
 interface Props {
   /** Newest first. Shown before anything is typed. */
   recent: Recent[];
+  /** What the desk calls each waiting paper, so search calls it the same. */
+  titles?: ReadonlyMap<number, string>;
   /** The words searched for last time, kept and selected. */
   last: string;
   onQuery: (query: string) => void;
@@ -30,17 +36,14 @@ interface Props {
   revision?: number;
 }
 
-const place = (r: SearchResult) =>
-  [r.shelf ? [r.shelf, r.year].filter(Boolean).join(' / ') : 'On your desk', r.date && formatDate(r.date)]
-    .filter(Boolean)
-    .join(' · ');
-
 /** The small picture of a result's first page. A picture the desk already decoded is reused. */
 function Thumb({ id, revision, onMissing }: { id: number; revision?: number; onMissing: (id: number, code: string | null) => void }) {
   const [file, setFile] = useState<FileView | null>(null);
   useEffect(() => {
     let live = true;
-    getFile(id).then((found) => live && setFile(found)).catch(() => {});
+    getFile(id)
+      .then((found) => live && setFile(found))
+      .catch((error) => live && isGone(errorCode(error)) && onMissing(id, errorCode(error)));
     return () => {
       live = false;
     };
@@ -52,10 +55,10 @@ function Thumb({ id, revision, onMissing }: { id: number; revision?: number; onM
   );
 }
 
-export function Search({ recent, last, onQuery, indexing, onOpen, onClose, revision }: Props) {
+export function Search({ recent, titles, last, onQuery, indexing, onOpen, onClose, revision }: Props) {
   const [query, setQuery] = useState(last);
   // The answer is kept with its question, so an old one is never shown under new words.
-  const [answer, setAnswer] = useState<{ query: string; results: SearchResult[] | null } | null>(null);
+  const [answer, setAnswer] = useState<{ query: string; results: SearchResult[] | null; dated: SearchResult[]; capped: boolean } | null>(null);
   const [active, setActive] = useState(0);
   const { missing, remember } = useMissing();
   const field = useRef<HTMLInputElement>(null);
@@ -65,14 +68,18 @@ export function Search({ recent, last, onQuery, indexing, onOpen, onClose, revis
     if (!asked) return;
     let live = true;
     const timer = setTimeout(() => {
-      search(asked)
-        .catch(() => null)
-        .then((results) => {
-          if (!live) return;
-          results?.forEach((r) => rememberName(r.id, r.filename));
-          setAnswer({ query: asked, results });
-          setActive(0);
-        });
+      const date = dateIn(asked);
+      const plainly = search(asked).catch(() => null);
+      // A date is also looked for the way file names write it, so "March 2024" finds 2024-03.
+      const byDate = !date ? null : date.iso === asked ? plainly : search(date.iso).catch(() => null);
+      Promise.all([plainly, byDate]).then(([results, found]) => {
+        if (!live) return;
+        const dated = (found ?? []).filter((r) => r.date?.startsWith(date!.iso)).sort((a, b) => b.date!.localeCompare(a.date!));
+        [...(results ?? []), ...dated].forEach((r) => rememberName(r.id, r.filename));
+        const capped = [results, found].some((list) => (list?.length ?? 0) >= MOST);
+        setAnswer({ query: asked, results, dated, capped });
+        setActive(0);
+      });
     }, WAIT_MS);
     return () => {
       live = false;
@@ -80,10 +87,16 @@ export function Search({ recent, last, onQuery, indexing, onOpen, onClose, revis
     };
   }, [asked]);
 
-  const current = asked && answer?.query === asked ? answer : null;
-  const names = current?.results?.filter((r) => r.nameMatch) ?? [];
-  const words = current?.results?.filter((r) => !r.nameMatch) ?? [];
-  const rows = asked ? [...names, ...words] : recent;
+  // The last answer stays on screen until the next one arrives, so the list does not blink while typing.
+  const shown = asked ? answer : null;
+  const busy = !!asked && answer?.query !== asked;
+  const sought = shown?.query ?? '';
+  const date = dateIn(sought);
+  const dated = shown?.results ? shown.dated : [];
+  const others = shown?.results?.filter((r) => !dated.some((d) => d.id === r.id)) ?? [];
+  const names = others.filter((r) => r.nameMatch);
+  const words = others.filter((r) => !r.nameMatch);
+  const rows = shown ? [...dated, ...names, ...words] : recent;
 
   useEffect(() => {
     document.getElementById(`hit-${rows[active]?.id}`)?.scrollIntoView?.({ block: 'nearest' });
@@ -94,7 +107,7 @@ export function Search({ recent, last, onQuery, indexing, onOpen, onClose, revis
     else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       setActive(Math.max(0, Math.min(rows.length - 1, active + (event.key === 'ArrowDown' ? 1 : -1))));
-    } else if (event.key === 'Enter' && !event.repeat && rows[active]) {
+    } else if (event.key === 'Enter' && !event.repeat && !busy && rows[active]) {
       event.preventDefault();
       onOpen(rows[active]!.id);
     }
@@ -105,8 +118,18 @@ export function Search({ recent, last, onQuery, indexing, onOpen, onClose, revis
     field.current?.select();
   }, []);
 
-  const row = (r: { id: number; shelf: Shelf | null }, at: number, title: string, where: string | null, snippet?: string) => {
-    const unavailable = missing[r.id] === 'pdfUnavailable';
+  const marks = (parts: { text: string; marked: boolean }[]) =>
+    parts.map((part, i) => (part.marked ? <mark key={i}>{part.text}</mark> : part.text));
+
+  const row = (
+    r: { id: number; shelf: Shelf | null },
+    at: number,
+    title: string,
+    when?: ReactNode,
+    why?: { label: string; parts: { text: string; marked: boolean }[] } | null,
+  ) => {
+    const code = missing[r.id] ?? null;
+    const note = isGone(code) ? GONE : code === 'pdfUnavailable' ? PDF_UNAVAILABLE : null;
     return (
       <div
         key={r.id}
@@ -119,27 +142,46 @@ export function Search({ recent, last, onQuery, indexing, onOpen, onClose, revis
       >
         <i aria-hidden="true" />
         <Thumb id={r.id} revision={revision} onMissing={remember} />
-        <span className="hit-title">
-          {titleParts(title, asked).map((part, i) => (part.marked ? <mark key={i}>{part.text}</mark> : part.text))}
+        <span className="hit-title">{marks(titleParts(title, sought))}</span>
+        <span className="hit-place">
+          <span className="hit-drawer">{r.shelf ?? 'On your desk'}</span>{' '}
+          {when && <span className="hit-date mono">{when}</span>}
         </span>
-        <span className="hit-place mono">{where}</span>
-        {snippet && (
+        {why && (
           <span className="hit-words">
-            {snippetParts(snippet).map((part, i) => (part.marked ? <mark key={i}>{part.text}</mark> : part.text))}
+            <span className="hit-why">{why.label}</span> {marks(why.parts)}
           </span>
         )}
-        {unavailable && <span className="hit-note">{PDF_UNAVAILABLE}</span>}
+        {note && <span className="hit-note">{note}</span>}
       </div>
     );
   };
 
-  const group = (label: string, list: SearchResult[], from: number) =>
+  const found = (r: SearchResult, at: number, byDate: boolean) => {
+    // A match on the file's name keeps the name, so the matched part can be seen.
+    const title = (!r.nameMatch && titles?.get(r.id)) || titleFromFilename(r.filename);
+    const day = r.date ? formatDate(r.date) : r.year;
+    const why =
+      r.matchedIn !== 'name' && r.snippet
+        ? { label: 'On the page:', parts: snippetParts(r.snippet) }
+        : // A name can match on a part the title leaves out, so the whole file name is shown.
+          !byDate && !titleParts(title, sought).some((part) => part.marked)
+          ? // With one or two letters the core matches mid-word and marks the file name itself.
+            { label: 'File name:', parts: sought.length <= 2 ? snippetParts(r.snippet) : titleParts(safeName(r.filename), sought) }
+          : null;
+    return row(r, at, title, byDate ? <mark>{day}</mark> : day, why);
+  };
+
+  const group = (label: string, list: SearchResult[], from: number, byDate = false) =>
     list.length > 0 && (
       <div role="group" aria-label={label}>
-        <h2 aria-hidden="true">{label}</h2>
-        {list.map((r, i) => row(r, from + i, titleFromFilename(r.filename), place(r), r.matchedIn === 'name' ? '' : r.snippet))}
+        <h2 aria-hidden="true">{label} · {list.length}</h2>
+        {list.map((r, i) => found(r, from + i, byDate))}
       </div>
     );
+
+  const count = rows.length === 1 ? '1 file' : `${rows.length} files`;
+  const nothing = !!shown?.results && !rows.length;
 
   return (
     <div className="scrim" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
@@ -163,23 +205,40 @@ export function Search({ recent, last, onQuery, indexing, onOpen, onClose, revis
           }}
         />
         {indexing && <p className="search-note">Still indexing your files. Results may be incomplete.</p>}
-        <div id="hits" role="listbox" aria-label="Results" className="hits">
-          {!asked && recent.length > 0 && (
+        <div id="hits" role="listbox" aria-label="Results" aria-busy={busy} className="hits">
+          {!shown && recent.length > 0 && (
             <div role="group" aria-label="Recent">
               <h2 aria-hidden="true">Recent</h2>
-              {recent.map((r, i) => row(r, i, r.title, r.shelf))}
+              {recent.map((r, i) => row(r, i, r.title, r.date && formatDate(r.date)))}
             </div>
           )}
-          {asked && group('Names', names, 0)}
-          {asked && group('Words inside', words, names.length)}
+          {date && group(`Dated ${date.label}`, dated, 0, true)}
+          {group('Names', names, dated.length)}
+          {group('Words inside', words, dated.length + names.length)}
         </div>
         <p className={`search-state${!rows.length ? ' alone' : ''}`} role="status">
           {!asked ? 'Type a name, a store or any word on the page.'
-          : !current ? ''
-          : !current.results ? 'Search isn’t ready. Your files are unchanged. Try again in a moment.'
-          : !rows.length ? `No files match “${asked}”. Try fewer words, or part of a name.`
-          : `${rows.length === 1 ? '1 file' : `${rows.length} files`}. Arrows to move, Enter to look.`}
+          : !shown ? ''
+          : !shown.results ? 'Search isn’t ready. Your files are unchanged. Try again in a moment.'
+          : !rows.length ? `No files match “${sought}”. Try fewer words, or part of a name.`
+          : shown.capped ? `${count}. There may be more, so add a word.`
+          : `${count}. Arrows to move, Enter to look.`}
         </p>
+        {!asked && <p className="search-also">A date works too, such as March 2024.</p>}
+        {nothing && (
+          <ul className="search-tips" role="list" aria-label="What to try">
+            {sought.length <= 2 ? (
+              <li>With one or two letters, only file names are searched. Type more.</li>
+            ) : (
+              <>
+                <li>Check the spelling, or type just the start of a word.</li>
+                <li>Try the shop, the item, or a month such as March 2024.</li>
+              </>
+            )}
+            {/\d[/.]\d+[/.]\d/.test(sought) && <li>Write the month as a word, such as 14 Mar 2024.</li>}
+            <li>Or close this and look in its drawer.</li>
+          </ul>
+        )}
         <p className="search-keys" aria-hidden="true">
           <span><kbd>↑</kbd> <kbd>↓</kbd> Move</span>
           <span><kbd>↵</kbd> Look</span>

@@ -23,8 +23,8 @@ You can also find it under the repository's **Security** tab, under **Report a v
 
 Ligpit is an offline desktop app for people's personal documents. These areas are in scope:
 
-- **True Redact:** a redacted copy that still leaks hidden content through extracted text, metadata, annotations, old revisions, hidden streams, backups, `.ligpit` files or the search index.
-- **Phone Snap local server:** a pairing or token bypass, secret leakage in URLs, logs or requests, missing upload limits, binding to an address other than the chosen LAN address, or a session that stays open after the dialog closes.
+- **True Redact** (planned, not built yet): a redacted copy that still leaks hidden content through extracted text, metadata, annotations, old revisions, hidden streams, backups, `.ligpit` files or the search index.
+- **Phone Snap local server** (planned, not built yet): a pairing or token bypass, secret leakage in URLs, logs or requests, missing upload limits, binding to an address other than the chosen LAN address, or a session that stays open after the dialog closes.
 - **File handling:** path traversal, unsafe filenames, overwriting an existing file, writing outside the Vault, following links unexpectedly, or deleting a source before the destination is safe.
 - **Local data:** reading or writing another document's metadata, OCR text or index entries, or sending document data over the network.
 - **Dependencies and release artifacts:** a shipped dependency or installer that does not match what the repository says it is.

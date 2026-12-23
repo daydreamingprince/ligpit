@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { clearMocks } from '@tauri-apps/api/mocks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installFakeCore, type Scenario } from '../../dev/fakeCore';
@@ -25,6 +25,8 @@ describe('FirstRun', () => {
     const { core, done } = await open();
     expect(screen.getByRole('heading', { name: 'Where should Ligpit keep your files?' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus();
+    const folders = within(screen.getByRole('list', { name: 'Folders for your papers' })).getAllByRole('listitem');
+    expect(folders.map((item) => item.textContent)).toEqual(['Receipts', 'Warranties', 'Bills', 'IDs', 'Medical', 'Important']);
     await click('Continue');
     await waitFor(() => expect(core.called('vault_choose')).toEqual([{ path: '/made-up/Documents/Ligpit Vault' }]));
     await waitFor(() => expect(done).toHaveBeenCalledWith('/made-up/Documents/Ligpit Vault', null));
@@ -49,7 +51,8 @@ describe('FirstRun', () => {
 
   it('says a folder already has files', async () => {
     await open({ folders: { [path]: { exists: true, hasFiles: true } } });
-    expect(await screen.findByText(/^This folder already has files\. Ligpit will leave them where they are/)).toBeInTheDocument();
+    expect(await screen.findByText(/^This folder already has files\. Ligpit will leave them where they are/)).toHaveTextContent('It only reads what is in Inbox and the six drawers.');
+    expect(screen.queryByText(/searchable/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Use this folder' })).toBeEnabled();
   });
 
@@ -57,7 +60,8 @@ describe('FirstRun', () => {
     await open({ folders: { [path]: { exists: true, isVault: true, hasFiles: true } } });
     expect(await screen.findByText(/^This is already a Ligpit folder\./)).toBeInTheDocument();
     expect(screen.queryByText(/already has files/)).toBeNull();
-    expect(screen.queryByText(/will add Inbox/)).toBeNull();
+    expect(screen.queryByText(/called Inbox/)).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Folders for your papers' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Use this folder' })).toBeEnabled();
   });
 

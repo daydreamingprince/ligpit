@@ -2,7 +2,10 @@ name: Licenses
 
 on:
   pull_request:
+  # Branches only: a tag push must not start new runs of the checks the release asks for.
   push:
+    branches:
+      - "**"
   schedule:
     - cron: '23 5 * * 1'
   workflow_dispatch:

@@ -1637,6 +1637,23 @@ fn broken_settings_set_mute_keeps_file_aside() {
 }
 
 #[test]
+fn broken_settings_are_left_alone_by_the_text_size() {
+    let temp = temp_dir("ligpit-slice-broken-size");
+    let app_data = temp.path().join("app-data");
+    fs::create_dir_all(&app_data).expect("app data dir");
+    let broken = b"{broken settings";
+    write_file(&settings::settings_path(&app_data), broken);
+    let state = AppState::new(&app_data, engine("LOREM IPSUM 4711"));
+
+    let error = state.set_text_size(150).expect_err("nothing to save into");
+    assert_eq!(error.code, "settingsWriteFailed");
+    assert_eq!(read_file(&settings::settings_path(&app_data)), broken);
+    let status = state.vault_status();
+    assert_eq!(status.state, VaultState::Error);
+    assert_eq!(status.code.as_deref(), Some("settingsUnreadable"));
+}
+
+#[test]
 fn parallel_duplicate_drops_copy_once() {
     let temp = temp_dir("ligpit-slice-parallel-dupes");
     let app_data = temp.path().join("app-data");

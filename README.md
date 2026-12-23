@@ -68,7 +68,7 @@ There is nothing to download yet. Filing and search already work in the source; 
 - Find and sort QR codes of every kind (payment, Wi-Fi, link, contact, ticket or pass, event, sign-in code and other), read offline, with the original ready to scan.
 - Read amounts and currency from receipts, bills and payslips, and see spending by month, shop and drawer on a Money page.
 
-To make search and reminders work, Ligpit will keep the text it reads, with your notes and dates, in a hidden `.ligpit` folder inside your folder. If that folder syncs to a cloud service, those sync too.
+For search, Ligpit keeps the text it reads, with your notes and dates, in a hidden `.ligpit` folder inside your folder, and a search index in its own app folder. If your folder syncs to a cloud service, the `.ligpit` folder syncs too.
 
 The details are in the [UI spec](docs/design/v1-ui-spec.md), the [architecture](docs/plans/v1-architecture.md) and the [task list](docs/plans/v1-tasks.md).
 

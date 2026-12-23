@@ -661,6 +661,39 @@ fn cloud_placeholder_attribute_decision_is_pure() {
 }
 
 #[test]
+fn settings_text_size_is_100_in_old_and_damaged_files() {
+    let temp = temp_dir("ligpit-settings-text-size");
+    let app_data = temp.path().join("app-data");
+    fs::create_dir_all(&app_data).expect("app data");
+    let path = settings::settings_path(&app_data);
+    let size = || {
+        let read = settings::read_settings(&app_data).expect("settings still load");
+        assert!(read.mute, "the other settings are kept");
+        read.text_size.percent()
+    };
+
+    assert_eq!(
+        settings::Settings::default().text_size.percent(),
+        100,
+        "a new file starts at 100%"
+    );
+    fs::write(&path, br#"{"vault_path":null,"mute":true}"#).expect("old settings");
+    assert_eq!(size(), 100);
+    for damaged in [
+        r#""big""#, "-5", "0", "90", "1000", "150.5", "null", "[150]", "1e30",
+    ] {
+        let json = format!(r#"{{"mute":true,"text_size":{damaged}}}"#);
+        fs::write(&path, json).expect("damaged value");
+        assert_eq!(size(), 100, "{damaged}");
+    }
+
+    settings::set_text_size(&app_data, 150).expect("set text size");
+    assert_eq!(size(), 150);
+    settings::set_text_size(&app_data, 151).expect("an unknown step");
+    assert_eq!(size(), 100);
+}
+
+#[test]
 fn settings_mute_defaults_false_and_persists() {
     let temp = temp_dir("ligpit-settings");
     let app_data = temp.path().join("app-data");
@@ -672,6 +705,7 @@ fn settings_mute_defaults_false_and_persists() {
     let updated = settings::Settings {
         vault_path: Some(Path::new("/synthetic/vault").to_path_buf()),
         mute: true,
+        ..Default::default()
     };
     settings::write_settings(&app_data, &updated).expect("settings write");
     let read = settings::read_settings(&app_data).expect("settings read");

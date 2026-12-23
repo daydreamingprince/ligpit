@@ -1,17 +1,9 @@
 /* A page from the desk's logbook: dates stamped in the margin, the notes beside them. */
-*{box-sizing:border-box;margin:0;padding:0}
-body{background:var(--color-desk);color:var(--color-ink);font:400 16px/1.6 var(--font-sans);padding:0 16px}
-a{color:inherit;text-underline-offset:3px}
-a:hover{color:var(--color-accent)}
-:focus-visible{outline:2px solid var(--color-focus);outline-offset:3px}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.top,.foot{width:min(54rem,100%);margin:0 auto;display:flex;flex-wrap:wrap;gap:0 24px;padding:12px 0}
-.top a,.foot a,.head p a{display:inline-flex;align-items:center;gap:8px;min-height:44px}
-.brand{font-weight:600;font-size:20px;letter-spacing:-.02em;text-decoration:none}
+ul{list-style:none}
 
-.logbook{width:min(54rem,100%);margin:0 auto 24px;background:var(--color-paper);border-radius:3px;box-shadow:var(--shadow-sheet);padding:40px 0}
+.logbook{padding:40px 0}
 .head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px 16px;margin:0 32px;border-bottom:3px double var(--color-hairline);padding-bottom:8px}
-.head h1{font-size:2rem;font-weight:600;letter-spacing:-.025em;line-height:1.2}
+.head p a{display:inline-flex;align-items:center;min-height:44px}
 .head p{font-size:.875rem;color:var(--color-ink-secondary)}
 .about{margin:16px 32px 8px;max-width:64ch;font-size:.9375rem;color:var(--color-ink-secondary)}
 .about p+p{margin-top:8px}
@@ -24,7 +16,6 @@ a:hover{color:var(--color-accent)}
 .stamp small{display:block;font-size:.75rem;font-weight:500;text-transform:none;letter-spacing:.02em}
 .stamp.draft{color:var(--pigment-bills);border-style:dashed;border-width:2px}
 
-.body h2{font-size:1.5rem;font-weight:600;letter-spacing:-.015em;line-height:1.25}
 summary{cursor:pointer;border-radius:4px;min-height:44px;align-content:center}
 summary h2{display:inline}
 .body p{margin-top:12px}
@@ -44,7 +35,6 @@ li::before{content:"";position:absolute;left:1px;top:.62em;width:5px;height:5px;
 code{font:400 .875em var(--font-mono);border:1px solid var(--color-hairline);border-radius:4px;padding:0 3px;overflow-wrap:anywhere}
 
 @media (max-width:640px){
- body{padding:0 8px}
  .logbook{padding:24px 0}
  .head,.about{margin-inline:20px}
  .entry{grid-template-columns:minmax(0,1fr)}
@@ -54,9 +44,8 @@ code{font:400 .875em var(--font-mono);border:1px solid var(--color-hairline);bor
  .entry+.entry .body{border-top:0}
 }
 @media print{
- body{background:#fff;color:#000;padding:0}
- .logbook{box-shadow:none;background:none;width:100%;padding:0}
- .top,.foot,.jumps,.head p{display:none}
+ .logbook{padding:0}
+ .jumps,.head p{display:none}
  details::details-content{content-visibility:visible;display:block}
  .stamp{color:#000}
  h2,h3,h4{break-after:avoid}

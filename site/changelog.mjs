@@ -75,11 +75,13 @@ const page = `<!doctype html>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/css/fonts.css">
 <link rel="stylesheet" href="/css/tokens.css">
+<link rel="stylesheet" href="/css/plain.css">
 <link rel="stylesheet" href="/css/changelog.css">
 </head>
 <body>
-<header class="top"><a class="brand" href="/"><img src="/favicon.svg" alt="" width="24" height="24"><span>Ligpit</span></a></header>
-<main class="logbook">
+<a class="sr skip" href="#main">Skip to the page</a>
+<header class="top"><a class="brand" href="/"><img src="/favicon.svg" alt="" width="24" height="24"><span>Ligpit</span></a><nav aria-label="Site"><a href="/">Home</a><a href="/get/">Get Ligpit</a><a href="/help/">Help</a><a href="/changelog/" aria-current="page">What’s new</a><a href="https://github.com/daydreamingprince/ligpit">Source code</a><a href="https://github.com/sponsors/daydreamingprince">Support</a></nav></header>
+<main class="logbook" id="main" tabindex="-1">
 <div class="head">
 <h1>${escape(log.title)}</h1>
 <p><a href="/changelog/feed.xml">Follow with a feed reader</a></p>
@@ -89,7 +91,7 @@ ${paragraphs(log.intro)}
 </div>
 ${log.versions.map((e, i) => entry(e, i === 0)).join('\n')}
 </main>
-<footer class="foot"><a href="/">Back to Ligpit</a><a href="https://github.com/daydreamingprince/ligpit">GitHub</a></footer>
+<footer class="foot"><nav aria-label="Footer"><a href="/">Home</a><a href="/get/">Get Ligpit</a><a href="/help/">Help</a><a href="/changelog/" aria-current="page">What’s new</a><a href="https://github.com/daydreamingprince/ligpit">Source code</a><a href="https://github.com/sponsors/daydreamingprince">Support</a></nav></footer>
 </body>
 </html>
 `;
@@ -123,8 +125,10 @@ const row = problems.length ? `<div><dt>Known problem${problems.length > 1 ? 's'
 const home = (await readFile(at('./public/index.html'), 'utf8')).replace(/(<!-- known problems: written by site\/changelog\.mjs -->\n)[\s\S]*?(<!-- end known problems -->)/, (_, a, b) => a + row + b);
 
 const files = [['./public/changelog/index.html', page], ['./public/changelog/feed.xml', feed], ['./public/index.html', home]];
+/* a commit's own time cannot be written inside it, so the check leaves the feed's times out */
+const undated = text => text.replace(/<updated>[^<]*<\/updated>/g, '');
 for (const [name, text] of files) {
   if (process.argv.includes('--check')) {
-    if (await readFile(at(name), 'utf8').catch(() => '') !== text) { console.error(`${name} is out of date: run node site/changelog.mjs`); process.exitCode = 1; }
+    if (undated(await readFile(at(name), 'utf8').catch(() => '')) !== undated(text)) { console.error(`${name} is out of date: run node site/changelog.mjs`); process.exitCode = 1; }
   } else await writeFile(at(name), text);
 }

@@ -74,7 +74,8 @@ test('200% text has no sideways scroll and no text cut off', async ({ page }) =>
   await page.evaluate(() => {
     document.documentElement.style.fontSize = '200%';
   });
-  await expect.poll(() => page.locator('.sentence').evaluate((el) => getComputedStyle(el).fontSize)).toBe('50px');
+  // Twice the smallest of its three sizes: the sentence steps down so that it still fits beside the page.
+  await expect.poll(() => page.locator('.sentence').evaluate((el) => getComputedStyle(el).fontSize)).toBe('36px');
   await expect.poll(() => page.locator('body').evaluate((el) => getComputedStyle(el).fontSize)).toBe('28px');
   const issues: string[] = [];
   await visitScreens(page, issues);

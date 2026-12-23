@@ -1,3 +1,5 @@
+import { formatDate, parseDate } from '../desk/format';
+
 const ENTITIES: Record<string, string> = { '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&#x27;': "'", '&amp;': '&' };
 const plain = (text: string) => text.replace(/&(lt|gt|quot|#39|#x27|amp);/g, (entity) => ENTITIES[entity]!);
 
@@ -25,4 +27,26 @@ export function titleParts(title: string, query: string): { text: string; marked
     .split(/([\p{L}\p{N}\p{M}]+)/u)
     .map((text, i) => ({ text, marked: i % 2 === 1 && terms.some((term) => fold(text).startsWith(term)) }))
     .filter((part) => part.text);
+}
+
+const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+
+/** A day, month or year typed on its own, in the form file names start with. All-number days are ambiguous. */
+export function dateIn(query: string): { iso: string; label: string } | null {
+  const value = query.trim();
+  const day = parseDate(value);
+  if (day) return { iso: day, label: formatDate(day) };
+  if (/^(19|20)\d\d$/.test(value)) return { iso: value, label: value };
+  let found = /^((?:19|20)\d\d)-(0?[1-9]|1[0-2])$/.exec(value);
+  let year = found?.[1];
+  let month = Number(found?.[2] ?? 0);
+  if (!found) {
+    found = /^([a-z]{3,})\.?,?\s+((?:19|20)\d\d)$/i.exec(value);
+    const word = found?.[1]!.toLowerCase();
+    month = word ? MONTH_NAMES.findIndex((name) => name.startsWith(word === 'sept' ? 'sep' : word)) + 1 : 0;
+    year = found?.[2];
+  }
+  if (!year || !month) return null;
+  const iso = `${year}-${String(month).padStart(2, '0')}`;
+  return { iso, label: formatDate(`${iso}-01`).replace(/^1 /, '') };
 }

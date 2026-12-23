@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FileView } from '../../lib/ipc';
 import { Condition, TroubleStep, troubleOf } from '../intake/Condition';
 import { RubberStamp } from '../intake/RubberStamp';
 import { NOTES } from './messages';
 import { loadPage, pageKey } from './pageImages';
 import { PageCanvas } from './PageCanvas';
+import { onTextSize, textSize } from '../shell/textSize';
 import type { Paper as Model } from './paperModel';
 import { useSize } from './useSize';
 
@@ -65,6 +66,8 @@ export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued 
   const stage = useRef<HTMLDivElement>(null);
   const { width, height } = useSize(stage, 500, 500);
   const pages = pageCount && pageCount > 1 ? pageCount : 0;
+  // The lines under the page grow with the text, so the page leaves them that much more room.
+  const words = useSyncExternalStore(onTextSize, textSize) / 100;
 
   useEffect(() => {
     if (next && next.ocrState !== 'unsupported') void loadPage(pageKey(next), next.id, DESK_PX);
@@ -85,7 +88,7 @@ export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued 
   );
 
   const picture = (
-    <PageCanvas file={paper.file} maxPx={DESK_PX} width={Math.max(40, width - 28)} height={Math.max(40, height - 22 - (pages ? 26 : 0) - (reading ? 28 : 0) - (later ? 24 : 0) - (trouble ? 42 : 0))} first />
+    <PageCanvas file={paper.file} maxPx={DESK_PX} width={Math.max(40, width - 28)} height={Math.max(40, height - 22 - words * ((pages ? 26 : 0) + (reading ? 28 : 0) + (later ? 24 : 0) + (trouble ? 42 : 0)))} first />
   );
 
   return (

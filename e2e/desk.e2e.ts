@@ -13,7 +13,7 @@ test('first start asks where to keep files and choosing another folder opens the
   });
 
   await expect(page.getByRole('heading', { name: 'Where should Ligpit keep your files?' })).toBeVisible();
-  await expect(page.locator('.sheet-card')).toContainText('For receipts, bills, warranties, IDs and other papers.');
+  await expect(page.locator('.sheet-card')).toContainText('Name, file and find your receipts, bills, warranties, IDs and other papers.');
   await expect(page.locator('.pathbox')).toHaveText('/made-up/Documents/Ligpit Vault');
   const start = page.getByRole('button', { name: 'Continue' });
   await expect(start).toBeEnabled();
@@ -173,4 +173,13 @@ test('an unreadable date waits for a fix and Escape puts the old date back', asy
   await pressKey(page, 'Enter');
   await expect(page.getByText('Filed in Warranties.')).toBeVisible();
   expect((await devFiled(page)).map((entry) => entry.id)).toEqual([1]);
+});
+
+test('the torn line on a small page with no picture stays clear of the file icon', async ({ page }) => {
+  const inbox = Array.from({ length: 7 }, (_, i) => ({ id: i + 1, key: 'unreadable' }));
+  await openApp(page, { inbox, failures: { get_page_image: 'internal' } });
+  const mini = page.locator('.pile-list .mini').first();
+  const icon = (await mini.locator('.page-caption .i').boundingBox())!;
+  const tear = (await mini.locator('.tear path').boundingBox())!;
+  expect(tear.y).toBeGreaterThanOrEqual(icon.y + icon.height);
 });

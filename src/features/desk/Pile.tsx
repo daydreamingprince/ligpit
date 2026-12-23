@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { SmallPaper } from '../intake/SmallPaper';
 import { Icon } from '../shell/Icon';
 import { PageCanvas, PDF_UNAVAILABLE } from './PageCanvas';
 import { useMissing } from './useMissing';
+import { onTextSize, textSize } from '../shell/textSize';
 import type { Paper } from './paperModel';
 
 interface Props {
@@ -35,8 +36,9 @@ export function Pile({ papers, currentId, reading, height, onSelect, onSeeAll }:
   const list = useRef<HTMLUListElement>(null);
   const count = papers.length;
   // The heading takes 32px, and the reading line another 36. Each entry adds up to 68px of words.
-  const head = reading ? 68 : 32;
-  const thumb = Math.min(80, Math.floor((height - head) / Math.max(count, 1)) - 68);
+  const words = useSyncExternalStore(onTextSize, textSize) / 100;
+  const head = (reading ? 68 : 32) * words;
+  const thumb = Math.floor(Math.min(80, (height - head) / Math.max(count, 1) - 68 * words));
   const big = count <= 5 && thumb >= 44;
   const look = papers.filter((paper) => paper.needsLook).length;
   const { missing, remember } = useMissing();

@@ -1052,7 +1052,7 @@ async function start() {
     measure();
   }
 
-  let acc = 0;
+  let acc = 0, odd = false;
   const eased = (from, to, dt) => (dt ? from + (to - from) * (1 - Math.exp(-dt * (to > from ? 9 : 2.5))) : to);
   function frame(real, to, atY) {
     /* the film's own clock runs slower than the wall's, so papers, drawers and stamp are not hurried */
@@ -1121,12 +1121,14 @@ async function start() {
     lens.uniforms.uMax.value = 13 * ratio * quality * Math.min(1, H / 900);
     /* at the stops only a little is soft, and far fewer samples do for it */
     lens.uniforms.uTaps.value = subject && eased_y > openRange() + H * .5 ? 10 : 32;
+    if (quality < .75) lens.uniforms.uTaps.value = Math.min(lens.uniforms.uTaps.value, 16); // a slow machine blurs with fewer samples
     if (lens.uniforms.uTaps.value < 32) lens.uniforms.uMax.value *= .6;
     lens.uniforms.uTexel.value.set(1 / rt.width, 1 / rt.height);
     lens.uniforms.uScale.value.set(rt.viewport.z / rt.width, rt.viewport.w / rt.height);
     lens.uniforms.uCalm.value = subject ? 1 : calm;
 
-    shadows();
+    /* and casts its shadows every other frame */
+    if (quality >= .75 || !dt || (odd = !odd)) shadows();
     renderer.setRenderTarget(rt);
     renderer.setClearColor(0x000000, 1);
     renderer.clear();
@@ -1134,21 +1136,24 @@ async function start() {
     renderer.setRenderTarget(null);
     renderer.render(lensScene, flatCam);
     interface_();
+    return true;
   }
 
   /* ---------- the loop ---------- */
-  let last = 0, raf = 0, spent = 0, counted = 0;
+  let last = 0, raf = 0, spent = 0, counted = 0, roomy = 0;
   function tick(now) {
     raf = 0;
     if (!playing) return;
     const gap = last ? (now - last) / 1000 : 0;
     last = now;
-    frame(Math.min(gap, .05));
-    /* if frames keep running long, draw fewer pixels; if there is room again, take them back */
-    if (gap && gap < .25) { spent += gap; counted++; }
+    const drew = frame(Math.min(gap, .05));
+    /* if frames keep running long, draw fewer pixels; if there is room again for a good while, take them back.
+       Frames with nothing to draw say nothing about how fast this machine is. */
+    if (drew && gap && gap < .25) { spent += gap; counted++; }
     if (counted >= 45) {
       const mean = spent / counted;
-      const want = mean > .0195 ? Math.max(.62, quality - .13) : mean < .0172 && quality < 1 ? Math.min(1, quality + .07) : quality;
+      roomy = mean < .0172 ? roomy + 1 : 0;
+      const want = mean > .0195 ? Math.max(.62, quality - .13) : roomy >= 3 && quality < 1 ? Math.min(1, quality + .07) : quality;
       if (want !== quality) { quality = want; useQuality(); }
       spent = counted = 0;
     }
@@ -1177,6 +1182,12 @@ async function start() {
     cancelAnimationFrame(sizing);
     sizing = requestAnimationFrame(() => {
       if (!root.classList.contains('film')) return;
+      /* a phone's bars sliding away change the window but not the view: then only the stops move, and nothing is laid out again */
+      if (view.clientWidth === W && view.clientHeight === H && Math.min(devicePixelRatio || 1, 1.5) === ratio) {
+        if (stops) pace.layout(stops.marks);
+        redraw = true; wake();
+        return;
+      }
       resize(); frame(0); seen();
     });
   });

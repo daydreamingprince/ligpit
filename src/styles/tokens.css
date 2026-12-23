@@ -95,14 +95,15 @@
   --rule-width: 1px;
   --focus-width: 2px;
   --focus-offset: 2px;
-  --control-height: 32px;
-  --control-height-primary: 44px;
+  /* half follows the text size, so large words get room without the bar taking the window */
+  --control-height: calc(1rem + 16px);
+  --control-height-primary: calc(1rem + 28px);
 
   /* layout */
-  --topbar-height: 52px;
-  --cabinet-height: 150px;
-  --ledge-height: 44px;
-  --pile-width: 176px;
+  --topbar-height: calc(1.25rem + 32px);
+  --cabinet-height: calc(3.75rem + 90px);
+  --ledge-height: calc(1rem + 28px);
+  --pile-width: calc(5rem + 96px);
   --say-width: 44%;
   --say-max: 500px;
 

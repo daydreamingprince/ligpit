@@ -29,7 +29,8 @@ test('search handles no result, accents, Filipino words, marks and keyboard open
   await field.fill('cafe');
   const result = dialog.getByRole('listbox', { name: 'Results' }).getByRole('option');
   await expect(result).toHaveCount(1);
-  await expect(result.locator('.hit-title')).toHaveText('IMG_4801');
+  // A waiting paper has the name it has on the desk; its file name shows when that is what matched.
+  await expect(result.locator('.hit-title')).toHaveText('Resibo ng kuryente receipt, Café Mabuhay');
   await expect(result).toContainText('Café Mabuhay');
   await expect(result.locator('mark').first()).toHaveText('Café');
   await expect(dialog.getByText('1 file. Arrows to move, Enter to look.')).toBeVisible();
@@ -43,7 +44,7 @@ test('search handles no result, accents, Filipino words, marks and keyboard open
   await field.fill('isang taon');
   await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toHaveCount(1);
   await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toContainText('isang taon');
-  await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option').locator('mark').first()).toHaveText('isang taon');
+  await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option').locator('.hit-words mark').first()).toHaveText('isang taon');
   await field.fill('mabuhay');
   await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toHaveCount(2);
   await field.fill('records');
@@ -56,6 +57,7 @@ test('search handles no result, accents, Filipino words, marks and keyboard open
   await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toContainText('4801');
 
   await field.fill('cafe');
+  await expect(dialog.getByRole('listbox', { name: 'Results' })).toHaveAttribute('aria-busy', 'false');
   await expect(dialog.getByRole('listbox', { name: 'Results' }).getByRole('option')).toHaveCount(1);
   expect((await devCalls(page, 'search')).at(-1)).toEqual({ query: 'cafe' });
   await pressKey(page, 'ArrowDown');
@@ -100,7 +102,7 @@ test('search shows at most 30 results, moves with arrows and opens one', async (
   const field = dialog.getByRole('combobox', { name: 'Search names and words' });
   await expect(field).toBeFocused();
   await field.fill('records');
-  await expect(dialog.getByText('30 files. Arrows to move, Enter to look.')).toBeVisible();
+  await expect(dialog.getByText('30 files. There may be more, so add a word.')).toBeVisible();
   const rows = dialog.getByRole('listbox', { name: 'Results' }).getByRole('option');
   await expect(rows).toHaveCount(30);
   await expect.poll(() => dialog.locator('.hits').evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
@@ -126,6 +128,7 @@ test('the text of a paper opened from search has the searched words marked and i
   await expect(page.locator('.sentence')).toContainText('hedge trimmer');
   await pressKey(page, `${await modKey(page)}+k`);
   await page.getByRole('combobox', { name: 'Search names and words' }).fill('records');
+  await expect(page.getByRole('listbox', { name: 'Results' })).toHaveAttribute('aria-busy', 'false');
   await expect(page.getByRole('option')).toHaveCount(1);
   await pressKey(page, 'Enter');
   await page.locator('.preview').getByRole('button', { name: 'Show the text' }).click();

@@ -277,3 +277,28 @@ describe('a button that goes away when it is used', () => {
     expect(document.querySelector('.win')).toHaveFocus();
   });
 });
+
+describe('what a new person trips over', () => {
+  it('does not say a waiting paper is saved already', async () => {
+    await open({ inbox: two() });
+    expect(document.querySelector('.saved')).toHaveTextContent(/^Will be saved as /);
+  });
+
+  it('closes the list of drawers when search opens over it', async () => {
+    await open({ inbox: two() });
+    await act(async () => fireEvent.click(document.querySelector('.say .chip')!));
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    await press('k', { metaKey: true });
+    expect(screen.getByRole('dialog', { name: 'Search' })).toBeInTheDocument();
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('calls a waiting paper in search what the desk calls it', async () => {
+    await open({ inbox: two() });
+    const onDesk = screen.getByRole('button', { name: /^Look closer at / }).getAttribute('aria-label')!.replace('Look closer at ', '');
+    await press('k', { metaKey: true });
+    await act(async () => void fireEvent.change(screen.getByRole('combobox'), { target: { value: 'records' } }));
+    const first = await within(screen.getByRole('listbox', { name: 'Results' })).findAllByRole('option');
+    expect(first[0]).toHaveTextContent(onDesk);
+  });
+});

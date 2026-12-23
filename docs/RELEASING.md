@@ -51,25 +51,31 @@ On a tag, the first job stops the release before anything is built when:
 
 - `node scripts/check-version.mjs --tag <tag>` finds that the tag does not match every version field, or the changelog has no heading for it;
 - the tag commit is not on `main`;
+- the newest run of `version`, `macos`, `windows`, `cargo-deny`, `cargo-deny-advisories` or `notices` on the tagged commit failed, is still running or is missing (`scripts/release-checks.mjs`);
 - `node scripts/release-notes.mjs --tag <tag>` finds no entry for that version in `CHANGELOG.md`, or the entry is empty.
 
 The release notes are rendered from that version's changelog entry through `scripts/changelog.mjs`. After the checks pass, the workflow builds the macOS Apple Silicon `.dmg` and the Windows per-user NSIS `-setup.exe`, and runs the same packaged checks as CI: the app copied out of the dmg must pass `scripts/check-macos-app.sh`, and the silently installed Windows package must pass its packaged PDF check and fail as expected without its bundled PDFium. A prepare job writes and verifies `SHA256SUMS.txt` with `scripts/sha256sums.mjs`.
 
-The publishing job creates a **draft** GitHub Release with the dmg, the Windows installer, `SHA256SUMS.txt` and the generated release notes. A person reviews the draft and publishes it; the workflow never publishes a release itself.
+The publishing job creates a **draft** GitHub Release with the dmg, the Windows installer, `SHA256SUMS.txt` and the generated release notes. A person reviews the draft and publishes it; the workflow never publishes a release itself. It stops if a release or draft for the tag already exists, so delete an unpublished draft before running it again. The release builds use `--locked`.
 
 A run started by hand is a trial: it runs the version check, builds both systems, runs the packaged checks and uploads the files as workflow artifacts only. It never creates a tag or a release.
 
-The workflow uses narrow permissions: read-only by default, and only the publishing job can write to release contents. It uses no signing secrets and pins every action to a full commit hash. Untrusted values such as the tag name are passed through environment variables and quoted, never pasted into shell commands.
+The workflow uses narrow permissions: read-only by default, the first job may also read check results, and only the publishing job can write to release contents. It uses no signing secrets and pins every action to a full commit hash. Untrusted values such as the tag name are passed through environment variables and quoted, never pasted into shell commands.
 
 ## Release checklist
 
-The maintainer does these steps after the milestone gate has passed. Nothing is committed straight to `main`: `main` is protected and CI checks will become required, so every change, including the version bump, lands through a pull request from a short release branch.
+The maintainer does these steps after the milestone gate has passed. Nothing is committed straight to `main`: `main` is protected and its CI checks are required, so every change, including the version bump, lands through a pull request from a short release branch.
 
 1. Confirm the milestone's acceptance gate is signed off and the checks on `main` pass.
 2. Pick the version from the table above, or raise PATCH for a fix.
-3. Create a short release branch from `main`. On it, set the version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` and `src-tauri/tauri.conf.json`. Move the `Unreleased` entries in `CHANGELOG.md` under the new version with today's date and leave a fresh `Unreleased` section.
+3. Create a short release branch from `main`. On it, set the version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` and `src-tauri/tauri.conf.json`. Change the version in the download links and file names in `site/public/get/index.html` (`node --test scripts/get-page.test.mjs` checks them). Move the `Unreleased` entries in `CHANGELOG.md` under the new version with today's date and leave a fresh `Unreleased` section.
 4. Run the tests, the license checks, `node scripts/check-version.mjs --tag vX.Y.Z` and `node scripts/release-notes.mjs --tag vX.Y.Z` on that release branch commit; commit with a short subject such as `Release vX.Y.Z` and make sure every check passes on it. The changelog entry must not be empty.
 5. Open a pull request from the release branch to `main`, let the required checks pass, and merge it. Wait for the checks on `main` to pass on the merged commit.
 6. Create the annotated tag on that exact passing `main` commit and push it: `git tag -a vX.Y.Z -m "Ligpit vX.Y.Z"` then `git push origin vX.Y.Z`. Do not tag until the `main` checks pass.
-7. Let the release workflow build the macOS and Windows installers from the tag. It stops before building if the tag does not match the version fields, the commit is not on `main`, or the changelog entry is missing or empty.
+7. Let the release workflow build the macOS and Windows installers from the tag. It stops before building if the tag does not match the version fields, the commit is not on `main`, a needed check has not succeeded, or the changelog entry is missing or empty.
 8. Open the draft GitHub Release the workflow created. Its notes come from that version's `CHANGELOG.md` entry; make sure they are in plain words for users and mention anything they need to know about their Vault or settings and known issues. Confirm the draft has the Mac dmg, the Windows per-user NSIS `-setup.exe` and `SHA256SUMS.txt`. Tick the pre-release box for 0.x releases and Windows preview builds. If the text or files are wrong, fix the problem before publishing; a tag is never moved or reused. Publish the draft yourself when it is right.
+   Before publishing, download the draft's three files and try them:
+   - Check both installers against `SHA256SUMS.txt`.
+   - On a real Mac with System Integrity Protection on, copy Ligpit from the dmg to Applications and run `scripts/check-macos-app.sh /Applications/Ligpit.app`. The release run cannot prove this part, because GitHub's Macs have that protection off.
+   - On a Mac and on a Windows PC, install, open Ligpit and file one made-up paper. If one of these could not be tried, say so in the release notes.
+9. After publishing, turn the Get Ligpit page on: in `site/public/get/index.html` set `data-release="out"` and fill in the file sizes, and change the "not out yet" expectation in `site/check-get.mjs`. Run `node --test site/check-get.mjs`, publish the site, then click all three download links. Update the lines in this page and in `docs/install.md` that depend on whether there is a release.

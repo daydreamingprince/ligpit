@@ -24,7 +24,7 @@ export const MESSAGES = {
   'remind.other': 'Date to remember: {remind}.',
   // A paper already in a drawer.
   filed: '{name} is in {shelf}, dated {date}.',
-  'filed.remind': 'Remind me on {remind}.',
+  'filed.remind': 'Date to remember: {remind}.',
 } as const;
 
 export type MessageKey = keyof typeof MESSAGES;

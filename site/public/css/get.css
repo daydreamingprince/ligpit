@@ -1,13 +1,6 @@
 /* The "Get Ligpit" page: paper slips on the desk, two honey-wood drawers to pick a computer. Colors come from tokens.css.
    Sizes are in rem so the reader's own text size carries the drawings with it. */
-*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-:root{--font-sans:"IBM Plex Sans","Plex stand-in",system-ui,sans-serif;--font-mono:"IBM Plex Mono","Plex Mono stand-in",ui-monospace,monospace;
- --red:#A63B26;--on-red:#FFFAEE;--wood-ink:#2A1806;--blue:var(--stamp-bills)}
-html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
-body{background:var(--color-desk) url(/img/grain.webp);background-blend-mode:soft-light;color:var(--color-ink);font:400 1rem/1.6 var(--font-sans);overflow-wrap:break-word}
-a{color:inherit;text-underline-offset:3px}
-a:hover{color:var(--color-accent)}
-:focus-visible{outline:3px solid var(--color-focus);outline-offset:3px}
+:root{--red:#A63B26;--on-red:#FFFAEE;--wood-ink:#2A1806;--blue:var(--stamp-bills)}
 b{font-weight:600}
 code,pre,.mono{font-family:var(--font-mono);font-size:.875em}
 code{overflow-wrap:anywhere}
@@ -20,14 +13,7 @@ html[data-os=mac] :is(#windows,.sys-windows),html[data-os=windows] :is(#mac,.sys
 .found{display:none}
 html:not([data-found]) .found-none,html[data-found=none] .found-none,html[data-found=mac] .found-mac,html[data-found=windows] .found-windows{display:inline}
 
-.top,.foot,main{width:min(60rem,100% - 1.5rem);margin:0 auto}
-.top{padding:.5rem 0}
-.brand{display:inline-flex;align-items:center;gap:.5rem;min-height:2.75rem;font-weight:600;font-size:1.25rem;letter-spacing:-.02em;text-decoration:none}
-.foot{display:flex;flex-wrap:wrap;gap:0 1.5rem;padding:1rem 0 2rem}
-.foot a{display:inline-flex;align-items:center;min-height:2.75rem}
-
 .intro{padding:1rem .25rem 1.5rem}
-h1{font-size:clamp(2.5rem,9vw,4.5rem);line-height:1.05;letter-spacing:-.035em;font-weight:600}
 .lede{max-width:34rem;margin-top:.75rem;font-size:1.125rem}
 .status{max-width:34rem;margin-top:1rem;padding-left:.875rem;border-left:4px solid var(--red)}
 
@@ -43,7 +29,7 @@ h1{font-size:clamp(2.5rem,9vw,4.5rem);line-height:1.05;letter-spacing:-.035em;fo
 .pick a[aria-current] .label{background:var(--red);color:var(--on-red)}
 
 .paper{background:var(--color-paper);border-radius:4px;box-shadow:var(--shadow-sheet);padding:2rem clamp(1rem,4vw,3rem) 2.5rem;margin-bottom:1.5rem;scroll-margin-top:1rem}
-h2{font-size:clamp(1.625rem,5vw,2.25rem);line-height:1.15;letter-spacing:-.025em;font-weight:600;border-bottom:3px double var(--color-hairline);padding-bottom:.5rem}
+h2{border-bottom:3px double var(--color-hairline);padding-bottom:.5rem}
 h3{margin-top:2rem;font-size:1.25rem;font-weight:600;line-height:1.3}
 .say :is(h3,h4){margin:0;font-size:1.0625rem;font-weight:600;line-height:1.35}
 .paper p,.paper ul,.paper pre,.paper details,.slip{margin-top:.75rem}
@@ -138,9 +124,9 @@ pre{background:var(--color-window);border-radius:6px;padding:.75rem;overflow-x:a
 /* one system and the first paper, on one or two sheets */
 @media print{
  html{font-size:8.5pt}
- body{background:none;color:#000;line-height:1.35}
+ body{background:none;color:#000;line-height:1.35;padding:0}
  .top,.foot,.pick{display:none}
- .top,.foot,main{width:100%}
+ main{width:100%}
  .intro{padding:0 0 .5rem}
  h1{font-size:2rem}
  .lede{font-size:1rem;margin-top:.25rem}

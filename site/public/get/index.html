@@ -16,12 +16,14 @@
 <link rel="preload" href="/fonts/IBMPlexSans-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/css/fonts.css">
 <link rel="stylesheet" href="/css/tokens.css">
+<link rel="stylesheet" href="/css/plain.css">
 <link rel="stylesheet" href="/css/get.css">
 <script src="/js/get.js"></script>
 </head>
 <body>
-<header class="top"><a class="brand" href="/"><img src="/favicon.svg" alt="" width="24" height="24"><span>Ligpit</span></a></header>
-<main>
+<a class="sr skip" href="#main">Skip to the page</a>
+<header class="top"><a class="brand" href="/"><img src="/favicon.svg" alt="" width="24" height="24"><span>Ligpit</span></a><nav aria-label="Site"><a href="/">Home</a><a href="/get/" aria-current="page">Get Ligpit</a><a href="/help/">Help</a><a href="/changelog/">What’s new</a><a href="https://github.com/daydreamingprince/ligpit">Source code</a><a href="https://github.com/sponsors/daydreamingprince">Support</a></nav></header>
+<main id="main" tabindex="-1">
 <div class="intro">
 <h1>Get Ligpit</h1>
 <p class="lede">A free app for Mac and Windows that files your receipts, bills and IDs into ordinary folders. It works offline. Here is how to get it and open it the first time.</p>
@@ -144,6 +146,7 @@ Get-FileHash .\Ligpit_0.1.0_x64-setup.exe -Algorithm SHA256</code></pre>
 </section>
 <section class="paper" id="first" aria-labelledby="first-h">
 <h2 id="first-h">Your first paper</h2>
+<p>Ligpit takes PDF, JPEG, PNG, WebP, TIFF and HEIC files: PDFs up to 128 MB, pictures up to 64 MB and 50 megapixels.</p>
 <ol class="steps">
 <li class="step">
 <div class="say"><h3>Drop a paper in</h3>
@@ -175,6 +178,6 @@ Get-FileHash .\Ligpit_0.1.0_x64-setup.exe -Algorithm SHA256</code></pre>
 <p class="sys sys-windows"><b>Windows:</b> quit Ligpit, open <b>Settings</b> &gt; <b>Apps</b> &gt; <b>Installed apps</b> (Windows 11) or <b>Apps &amp; features</b> (Windows 10), find <b>Ligpit</b> and choose <b>Uninstall</b>. To also remove its settings and search index, delete <code>%APPDATA%\app.ligpit.desktop</code>.</p>
 </section>
 </main>
-<footer class="foot"><a href="/">Back to Ligpit</a><a href="https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md">The same steps as plain text, with sources</a></footer>
+<footer class="foot"><nav aria-label="Footer"><a href="/">Home</a><a href="/get/" aria-current="page">Get Ligpit</a><a href="/help/">Help</a><a href="/changelog/">What’s new</a><a href="https://github.com/daydreamingprince/ligpit">Source code</a><a href="https://github.com/sponsors/daydreamingprince">Support</a></nav><p><a href="https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md">The same steps as plain text, with sources</a></p></footer>
 </body>
 </html>

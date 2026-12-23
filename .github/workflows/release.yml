@@ -19,6 +19,9 @@ jobs:
     name: check
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +47,14 @@ jobs:
             echo "Release stopped: tag commit $GITHUB_SHA is not on main." >&2
             exit 1
           fi
+      - name: Require successful checks on the tagged commit
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?filter=all&per_page=100" --jq '.check_runs[]' \
+            | node scripts/release-checks.mjs
       - name: Check the release notes
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
         env:
@@ -86,7 +97,7 @@ jobs:
         env:
           # CI=true would make Tauri skip the Finder step that sets the window's picture and icon places.
           TAURI_BUNDLER_DMG_IGNORE_CI: "true"
-        run: npm run tauri build -- --bundles dmg
+        run: npm run tauri build -- --bundles dmg -- --locked
       - name: Check the dmg contents and the copied app
         run: |
           set -euo pipefail
@@ -150,7 +161,9 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
       - name: Build Windows NSIS installer
-        run: npm run tauri build -- --bundles nsis
+        # bash, because PowerShell can swallow the second "--".
+        shell: bash
+        run: npm run tauri build -- --bundles nsis -- --locked
       - name: Install the NSIS package and run the packaged PDF check
         shell: pwsh
         run: |
@@ -224,6 +237,8 @@ jobs:
           if ($null -eq $exe) { throw 'No installed Ligpit executable was found.' }
           $dll = Join-Path $exe.DirectoryName 'pdfium\pdfium.dll'
           if (-not (Test-Path -LiteralPath $dll)) { throw "The installed layout is missing $dll." }
+          $license = Join-Path $exe.DirectoryName 'licenses\LICENSE'
+          if (-not (Test-Path -LiteralPath $license)) { throw "The installed layout is missing $license." }
           Invoke-PdfCheck -Exe $exe.FullName
 
           $noLibraryDir = Join-Path $env:RUNNER_TEMP 'Ligpit-no-pdfium'
@@ -316,4 +331,10 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          # Drafts are listed too, because this job may write releases.
+          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+          if grep -Fxq -- "$RELEASE_TAG" <<<"$existing"; then
+            echo "Release stopped: a release for $RELEASE_TAG already exists." >&2
+            exit 1
+          fi
           gh release create "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Ligpit $RELEASE_TAG" --notes-file release-notes/release-notes.md

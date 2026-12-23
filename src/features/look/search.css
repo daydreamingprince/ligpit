@@ -6,7 +6,27 @@
 .hit:hover { background: var(--color-window); }
 .hit[aria-selected='true']:hover { background: var(--color-desk); }
 .hit:active { box-shadow: inset 0 0 0 1.5px var(--color-control-border); }
-.hit-title mark { background: none; color: inherit; text-decoration: underline 2px var(--color-accent); text-underline-offset: 3px; }
+.hit-title mark, .hit-date mark { background: none; color: inherit; text-decoration: underline 2px var(--color-accent); text-underline-offset: 3px; }
+
+/* Each row: what it is, why it matched, then its drawer and date in a column of their own. */
+.search .hits { container-type: inline-size; flex: 0 1 auto; }
+.search .hits h2 { position: sticky; top: 0; z-index: 1; background: var(--color-paper); }
+.search .hit { grid-template-columns: 5px 34px minmax(0, 1fr) auto; grid-auto-rows: min-content; align-items: start; align-content: center; scroll-margin-top: 2rem; }
+.search .hit-title { grid-column: 3; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.search .hit-place { grid-column: 4; grid-row: 1 / span 2; display: flex; flex-direction: column; align-items: flex-end; }
+.hit-drawer { color: var(--color-ink); font-weight: var(--weight-semibold); }
+.search .hit-words { grid-column: 3; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.hit-why { color: var(--color-ink-secondary); }
+.search .hit-note { grid-column: 3 / -1; color: var(--color-ink); }
+@container (max-width: 30rem) {
+  .search .hit { grid-template-columns: 5px 34px minmax(0, 1fr); }
+  .search .hit-place { grid-column: 3; grid-row: auto; flex-direction: row; flex-wrap: wrap; justify-content: flex-start; gap: 0 var(--space-2); white-space: normal; }
+  .search .hit i, .search .hit-thumb { grid-row: 1 / span 3; }
+}
+.search-also { margin-top: calc(-1 * var(--space-2)); font-size: var(--text-sm); color: var(--color-ink-secondary); text-align: center; }
+.search-state:not(.alone) + .search-also { padding: 0 var(--space-2); text-align: start; }
+.search-tips { align-self: center; max-width: 100%; overflow-y: auto; min-height: 0; padding: 0 var(--space-4) var(--space-2) var(--space-6); font-size: var(--text-sm); color: var(--color-ink-secondary); }
+.search-tips li + li { margin-top: var(--space-1); }
 
 /* The large preview: the name and Close on one line, the tools beside or below them. */
 .preview-head { flex-wrap: nowrap; }
@@ -14,7 +34,7 @@
 .preview-tools { order: 1; flex: 0 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); }
 .preview-close { order: 2; }
 .preview-head.gone .preview-name { min-height: var(--control-height); }
-@media (max-width: 1080px) {
+@container (max-width: 1080px) or (max-width: 60rem) {
   .preview-head { flex-wrap: wrap; }
   .preview-head .preview-name { flex-basis: 0; }
   .preview-tools { order: 3; flex-basis: 100%; justify-content: flex-start; }
