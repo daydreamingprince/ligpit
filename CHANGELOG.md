@@ -25,9 +25,11 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - The first photo after installing or updating can take a few minutes on a Mac. Ligpit now says why, and that you can file by hand while you wait.
 - A locked PDF, a damaged file, a page with no words or a file type Ligpit can't read is marked on the paper itself, with a next step.
 - Drop a file you already have, and Ligpit tells you where it is and can show it.
+- When some files can't be added, Ligpit says how many and why, and keeps saying so until you close the message.
 - Papers that need a look have a tab in the waiting pile and in See all.
 - If a paper is changed outside Ligpit while it waits, Ligpit reads it again and you can file it straight away.
 - Two copies of the same receipt share the details you typed, and the second one shows them before you file it.
+- If the name is already taken in the drawer, the paper gets the next number, and you see that name before you file it.
 - If the computer stops in the middle of filing, your paper is still there when you open Ligpit again.
 - A half-copied file left behind by a crash comes back to your desk if it is the only copy. Other leftovers are cleared a day later.
 - When Ligpit isn't sure about a date or a word, it marks it so you can check. If you type a date it can't read, it waits for you to fix it before filing.
@@ -40,6 +42,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Search shows a waiting paper under the name it has on your desk, and finds it by its file name too, like `IMG_4801`.
 - A large preview of any paper, with zoom, pages and the text Ligpit read. Long receipts open at a size you can read.
 - A PDF that gets stuck no longer holds up your other papers. Ligpit tries it twice, then says it couldn't be read.
+- If the computer sleeps while a paper is being read, Ligpit carries on when it wakes.
 - The words you searched for are marked in file names and in the text.
 - If a file was moved or deleted outside Ligpit, or a PDF is locked, Ligpit says so and tells you what to do.
 - Open a drawer by clicking it or pressing 1 to 6. Inside, each year has its own tab, and Page Up, Page Down, Home and End move faster through a long list.
@@ -57,6 +60,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 **The app itself**
 
 - Works without the internet and without an account.
+- Opening Ligpit a second time shows the window that is already open.
 - Reading large scans and photos uses much less memory. The part that reads text closes after five quiet minutes and starts again when you need it.
 - Your search index and settings can be opened only by your own account on a Mac.
 - Make the words bigger, up to twice the size, with Cmd or Ctrl and + or the Aa button at the top.

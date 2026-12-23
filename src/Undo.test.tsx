@@ -181,3 +181,20 @@ describe('undo', () => {
     expect(store.getState().slip?.ms).toBe(20_000);
   });
 });
+
+describe('an open drawer', () => {
+  it('drops a paper once Undo has put it back on the desk', async () => {
+    const core = await open();
+    await press('Enter');
+    await screen.findByText(/Filed in/);
+    const shelf = core.filed[0]!.edits.shelf!;
+    await act(async () => {
+      fireEvent.click(document.querySelector(`.cabinet [data-shelf="${shelf}"]`)!);
+    });
+    await waitFor(() => expect(document.querySelectorAll('.shelf-row')).toHaveLength(1));
+    const release = core.hold('undo_filing');
+    await undo();
+    await act(async () => release());
+    await waitFor(() => expect(document.querySelectorAll('.shelf-row')).toHaveLength(0));
+  });
+});

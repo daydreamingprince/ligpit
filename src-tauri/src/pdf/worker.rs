@@ -12,6 +12,7 @@ use super::{
     direct_extract_pages, direct_extract_text, direct_open, direct_page_image_coverage,
     direct_render_page, PdfError, PdfOpen, PdfText,
 };
+use crate::clock::{self, Clock, WaitError};
 use image::{DynamicImage, RgbaImage};
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
@@ -60,6 +61,8 @@ const CODE_LIBRARY_UNAVAILABLE: u8 = 8;
 const CODE_READY: u8 = 9;
 
 static TIMEOUT_OVERRIDE_MS: AtomicU64 = AtomicU64::new(0);
+static STARTUP_TIMEOUT_OVERRIDE_MS: AtomicU64 = AtomicU64::new(0);
+static CLOCK_OVERRIDE: Mutex<Option<std::sync::Arc<dyn Clock>>> = Mutex::new(None);
 #[cfg(debug_assertions)]
 static READY_DELAY_MS: AtomicU64 = AtomicU64::new(0);
 static CACHE_IDLE_MS: AtomicU64 = AtomicU64::new(CACHE_IDLE_TIMEOUT.as_millis() as u64);
@@ -91,12 +94,29 @@ fn cache_idle_timeout() -> Duration {
     Duration::from_millis(CACHE_IDLE_MS.load(Ordering::SeqCst).max(1))
 }
 
+fn startup_timeout() -> Duration {
+    let override_ms = STARTUP_TIMEOUT_OVERRIDE_MS.load(Ordering::SeqCst);
+    if override_ms > 0 {
+        Duration::from_millis(override_ms)
+    } else {
+        STARTUP_TIMEOUT
+    }
+}
+
+fn current_clock() -> std::sync::Arc<dyn Clock> {
+    CLOCK_OVERRIDE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .unwrap_or_else(clock::system)
+}
+
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub mod testing {
     use super::{
-        ACTIVE_SESSIONS, CACHE_IDLE_MS, LAST_PID, READY_DELAY_MS, SESSIONS_STARTED,
-        TIMEOUT_OVERRIDE_MS,
+        ACTIVE_SESSIONS, CACHE_IDLE_MS, CLOCK_OVERRIDE, LAST_PID, READY_DELAY_MS, SESSIONS_STARTED,
+        STARTUP_TIMEOUT_OVERRIDE_MS, TIMEOUT_OVERRIDE_MS,
     };
     #[cfg(debug_assertions)]
     use super::{
@@ -111,6 +131,26 @@ pub mod testing {
 
     pub fn reset_operation_timeout() {
         TIMEOUT_OVERRIDE_MS.store(0, Ordering::SeqCst);
+    }
+
+    pub fn set_startup_timeout(timeout: Duration) {
+        STARTUP_TIMEOUT_OVERRIDE_MS.store(timeout.as_millis().max(1) as u64, Ordering::SeqCst);
+    }
+
+    pub fn reset_startup_timeout() {
+        STARTUP_TIMEOUT_OVERRIDE_MS.store(0, Ordering::SeqCst);
+    }
+
+    pub fn set_clock(clock: std::sync::Arc<dyn crate::clock::Clock>) {
+        *CLOCK_OVERRIDE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(clock);
+    }
+
+    pub fn reset_clock() {
+        *CLOCK_OVERRIDE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
     pub fn set_ready_delay(delay: Duration) {
@@ -160,6 +200,12 @@ pub mod testing {
         CACHE_WATCHER_EMPTY.load(Ordering::SeqCst)
     }
 
+    pub fn reset_cache_watcher_counts() {
+        CACHE_WATCHER_WAKES.store(0, Ordering::SeqCst);
+        CACHE_WATCHER_EXPIRIES.store(0, Ordering::SeqCst);
+        CACHE_WATCHER_TIMEOUTS.store(0, Ordering::SeqCst);
+    }
+
     pub fn active_sessions() -> usize {
         ACTIVE_SESSIONS.load(Ordering::SeqCst)
     }
@@ -174,6 +220,10 @@ pub mod testing {
 
     pub fn last_session_pid() -> u32 {
         LAST_PID.load(Ordering::SeqCst)
+    }
+
+    pub fn reset_last_session_pid() {
+        LAST_PID.store(0, Ordering::SeqCst);
     }
 }
 
@@ -242,6 +292,7 @@ fn error_body(error: PdfError) -> Vec<u8> {
         PdfError::LibraryNotFound(_) => vec![CODE_LIBRARY_NOT_FOUND],
         PdfError::LibraryUnavailable(_) => vec![CODE_LIBRARY_UNAVAILABLE],
         PdfError::TimedOut => vec![CODE_RENDER_FAILED],
+        PdfError::HelperLost => vec![CODE_RENDER_FAILED],
     }
 }
 
@@ -509,7 +560,7 @@ struct CachedDocument {
     bytes: Vec<u8>,
     pages: usize,
     session: PdfSession,
-    last_used: Instant,
+    last_used: Duration,
 }
 
 struct CacheWake {
@@ -566,6 +617,8 @@ fn lock_cache() -> MutexGuard<'static, Option<CachedDocument>> {
 }
 
 fn signal_cache_watcher() {
+    #[cfg(debug_assertions)]
+    CACHE_WATCHER_EMPTY.store(false, Ordering::SeqCst);
     CACHE_WAKE.signal();
 }
 
@@ -578,7 +631,7 @@ fn cache_watcher_loop() {
             let mut cache = lock_cache();
             match cache.as_ref() {
                 Some(entry) => {
-                    let elapsed = entry.last_used.elapsed();
+                    let elapsed = current_clock().now().saturating_sub(entry.last_used);
                     let timeout = cache_idle_timeout();
                     if elapsed >= timeout {
                         let old = cache.take();
@@ -592,8 +645,6 @@ fn cache_watcher_loop() {
                 None => (None, None),
             }
         };
-        #[cfg(debug_assertions)]
-        CACHE_WATCHER_EMPTY.store(wait_for.is_none(), Ordering::SeqCst);
         let observed = *generation;
         drop(generation);
         drop(expired);
@@ -602,6 +653,8 @@ fn cache_watcher_loop() {
             continue;
         }
         if let Some(duration) = wait_for {
+            #[cfg(debug_assertions)]
+            CACHE_WATCHER_EMPTY.store(false, Ordering::SeqCst);
             let deadline = Instant::now() + duration;
             loop {
                 let now = Instant::now();
@@ -616,6 +669,8 @@ fn cache_watcher_loop() {
                 }
             }
         } else {
+            #[cfg(debug_assertions)]
+            CACHE_WATCHER_EMPTY.store(true, Ordering::SeqCst);
             while *generation == observed {
                 generation = CACHE_WAKE.wait(generation);
             }
@@ -651,7 +706,7 @@ pub(crate) fn open_cached(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
         let mut cache = lock_cache();
         if let Some(entry) = cache.as_mut() {
             if entry.bytes.as_slice() == bytes {
-                entry.last_used = Instant::now();
+                entry.last_used = current_clock().now();
                 let pages = entry.pages;
                 return Ok(PdfOpen::Ok(super::PdfDocumentInfo { pages }));
             }
@@ -669,7 +724,7 @@ pub(crate) fn open_cached(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
                             bytes: bytes.to_vec(),
                             pages: info.pages,
                             session,
-                            last_used: Instant::now(),
+                            last_used: current_clock().now(),
                         });
                     }
                     PdfOpen::NeedsPassword | PdfOpen::Invalid => stray = Some(session),
@@ -697,6 +752,13 @@ pub(crate) fn render_page_cached(
         return Err(PdfError::InvalidDpi);
     }
     ensure_cache_watcher();
+    match render_page_cached_once(bytes, page, dpi) {
+        Err(PdfError::HelperLost) => render_page_cached_once(bytes, page, dpi),
+        result => result,
+    }
+}
+
+fn render_page_cached_once(bytes: &[u8], page: usize, dpi: u32) -> Result<DynamicImage, PdfError> {
     let mut discarded = Vec::new();
     let mut stray = None;
     let result = (|| {
@@ -731,15 +793,18 @@ pub(crate) fn render_page_cached(
                 bytes: bytes.to_vec(),
                 pages,
                 session,
-                last_used: Instant::now(),
+                last_used: current_clock().now(),
             });
         }
         let result = {
             let entry = cache.as_mut().expect("cached PDF document");
-            entry.last_used = Instant::now();
+            entry.last_used = current_clock().now();
             entry.session.render_page(page, dpi)
         };
-        if matches!(result, Err(PdfError::TimedOut) | Err(PdfError::Invalid)) {
+        if matches!(
+            result,
+            Err(PdfError::TimedOut) | Err(PdfError::Invalid) | Err(PdfError::HelperLost)
+        ) {
             if let Some(removed) = cache.take() {
                 discarded.push(removed);
             }
@@ -755,6 +820,7 @@ pub(crate) fn render_page_cached(
 pub(crate) struct PdfSession {
     pipes: Option<ChildPipes>,
     timeout: Duration,
+    clock: std::sync::Arc<dyn Clock>,
     dead: Option<PdfError>,
     counted: bool,
 }
@@ -804,6 +870,7 @@ impl PdfSession {
                 stdout,
             }),
             timeout: current_timeout(reading),
+            clock: current_clock(),
             dead: None,
             counted: true,
         };
@@ -851,12 +918,11 @@ impl PdfSession {
                 let result = read_response(stdout);
                 let _ = sender.send(result);
             });
-            let outcome = match receiver.recv_timeout(STARTUP_TIMEOUT) {
+            let outcome = match clock::wait_for(&receiver, self.clock.as_ref(), startup_timeout()) {
                 Ok(Ok(body)) if body == [CODE_READY] => Ok(()),
-                Ok(Ok(_)) | Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    Err(PdfError::Invalid)
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => Err(PdfError::TimedOut),
+                Ok(Ok(_)) => Err(PdfError::Invalid),
+                Ok(Err(_)) | Err(WaitError::Disconnected) => Err(PdfError::HelperLost),
+                Err(WaitError::Timeout) => Err(PdfError::TimedOut),
             };
             if outcome.is_err() {
                 let _ = child.kill();
@@ -891,13 +957,13 @@ impl PdfSession {
             let worker = scope.spawn(move || {
                 let result = write_request(stdin, kind, arg1, arg2, payload)
                     .and_then(|()| read_response(stdout))
-                    .map_err(|_| PdfError::Invalid);
+                    .map_err(|_| PdfError::HelperLost);
                 let _ = sender.send(result);
             });
-            let outcome = match receiver.recv_timeout(timeout) {
+            let outcome = match clock::wait_for(&receiver, self.clock.as_ref(), timeout) {
                 Ok(outcome) => outcome,
-                Err(mpsc::RecvTimeoutError::Timeout) => Err(PdfError::TimedOut),
-                Err(mpsc::RecvTimeoutError::Disconnected) => Err(PdfError::Invalid),
+                Err(WaitError::Timeout) => Err(PdfError::TimedOut),
+                Err(WaitError::Disconnected) => Err(PdfError::HelperLost),
             };
             if outcome.is_err() {
                 let _ = child.kill();

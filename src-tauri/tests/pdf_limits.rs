@@ -5,6 +5,7 @@ mod common;
 
 use common::{temp_dir, write_file, WAIT_TIMEOUT};
 use image::{DynamicImage, GenericImageView, Rgb, RgbImage};
+use ligpit_lib::clock::{Clock, FakeClock};
 use ligpit_lib::commands::AppState;
 use ligpit_lib::db::Db;
 use ligpit_lib::metadata;
@@ -31,8 +32,11 @@ struct TestGuard;
 impl Drop for TestGuard {
     fn drop(&mut self) {
         pdf::testing::reset_operation_timeout();
+        pdf::testing::reset_startup_timeout();
         pdf::testing::reset_ready_delay();
         pdf::testing::reset_cache_idle_timeout();
+        pdf::testing::reset_clock();
+        pdf::testing::reset_last_session_pid();
         pdf::testing::clear_cached_document();
     }
 }
@@ -386,6 +390,191 @@ fn slow_helper_start_is_not_counted_against_the_pdf_limit() {
 }
 
 #[test]
+fn pdf_helper_start_ignores_pretend_sleep_time() {
+    let _serial = serial();
+    let _guard = TestGuard;
+    let (_temp, _vault_root, _db) = queue_fixture("ligpit-pdf-sleep-start");
+    let bytes = text_pdf("Sleep start paper 4242");
+    let clock = FakeClock::new();
+    pdf::testing::set_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+    pdf::testing::set_startup_timeout(Duration::from_millis(150));
+    pdf::testing::set_ready_delay(Duration::from_millis(500));
+    pdf::testing::reset_sessions_started();
+    let worker_clock = Arc::clone(&clock);
+    let started = Instant::now();
+    let handle = std::thread::spawn(move || pdf::render_page(&bytes, 0, 72));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pdf::testing::last_session_pid() == 0 {
+        assert!(Instant::now() < deadline, "pdf helper should start");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    worker_clock.advance_asleep(Duration::from_secs(3600));
+    let image = handle
+        .join()
+        .expect("render thread")
+        .expect("sleep during helper start must not time out the PDF");
+    assert_eq!((image.width(), image.height()), (612, 792));
+    assert!(
+        started.elapsed() >= Duration::from_millis(400),
+        "the ready delay should still happen: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(pdf::testing::sessions_started(), 1);
+}
+
+#[test]
+fn pdf_helper_start_still_times_out_on_awake_time() {
+    let _serial = serial();
+    let _guard = TestGuard;
+    let bytes = text_pdf("Sleep awake paper 4343");
+    let clock = FakeClock::new();
+    pdf::testing::set_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+    pdf::testing::set_startup_timeout(Duration::from_millis(150));
+    pdf::testing::set_ready_delay(Duration::from_millis(2000));
+    let worker_clock = Arc::clone(&clock);
+    let handle = std::thread::spawn(move || pdf::render_page(&bytes, 0, 72));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pdf::testing::last_session_pid() == 0 {
+        assert!(Instant::now() < deadline, "pdf helper should start");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    thread_sleep_ms(80);
+    worker_clock.advance_asleep(Duration::from_secs(3600));
+    thread_sleep_ms(80);
+    assert!(
+        !handle.is_finished(),
+        "sleep time must not expire the startup limit"
+    );
+    worker_clock.advance_awake(Duration::from_millis(151));
+    let result = handle.join().expect("render thread");
+    assert!(
+        matches!(result, Err(PdfError::TimedOut)),
+        "awake time over the limit must time out, got {result:?}"
+    );
+    assert_eq!(pdf::testing::active_sessions(), 0);
+}
+
+#[test]
+fn pdf_reading_whose_helper_died_is_tried_again_by_itself() {
+    let _serial = serial();
+    let _guard = TestGuard;
+    let (_temp, vault_root, db) = queue_fixture("ligpit-pdf-helper-died");
+    let bytes = text_pdf("Sleep retry paper 7373");
+    let path = vault_root.join("Inbox").join("retry.pdf");
+    write_file(&path, &bytes);
+    vault::rebuild_index(&vault_root, &db).expect("rebuild");
+    pdf::testing::reset_sessions_started();
+    pdf::testing::set_operation_timeout(Duration::from_secs(2));
+    pdf::testing::set_ready_delay(Duration::from_millis(300));
+    let engine = Arc::new(MockEngine {
+        calls: AtomicUsize::new(0),
+    });
+    let queue = OcrQueue::with_engine(
+        &vault_root,
+        Arc::clone(&db),
+        Arc::clone(&engine) as Arc<dyn OcrEngine + Send + Sync>,
+    )
+    .expect("queue");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut pid = 0u32;
+    while pid == 0 {
+        if pdf::testing::active_sessions() > 0 {
+            pid = pdf::testing::last_session_pid();
+        }
+        assert!(Instant::now() < deadline, "pdf helper should start");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(kill_helper(pid), "kill pdf helper");
+    assert!(queue.wait_until_idle(Duration::from_secs(10)));
+    let row = row_for(&db, "Inbox/retry.pdf");
+    assert_eq!(
+        row.ocr_state, "done",
+        "a reading cut off by a dead helper must be tried again by itself"
+    );
+    assert!(pdf::testing::sessions_started() >= 2);
+    assert_eq!(pdf::testing::active_sessions(), 0);
+}
+
+fn kill_helper(pid: u32) -> bool {
+    #[cfg(windows)]
+    let status = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .status();
+    #[cfg(not(windows))]
+    let status = std::process::Command::new("/bin/kill")
+        .args(["-9", &pid.to_string()])
+        .status();
+    status.map(|status| status.success()).unwrap_or(false)
+}
+
+#[test]
+fn pdf_that_always_kills_its_helper_fails_plainly() {
+    let _serial = serial();
+    let _guard = TestGuard;
+    let (_temp, vault_root, db) = queue_fixture("ligpit-pdf-helper-always-dies");
+    let bytes = text_pdf("Always dies paper 8383");
+    let path = vault_root.join("Inbox").join("dies.pdf");
+    write_file(&path, &bytes);
+    vault::rebuild_index(&vault_root, &db).expect("rebuild");
+    pdf::testing::reset_sessions_started();
+    pdf::testing::set_operation_timeout(Duration::from_secs(2));
+    pdf::testing::set_ready_delay(Duration::from_millis(300));
+    let engine = Arc::new(MockEngine {
+        calls: AtomicUsize::new(0),
+    });
+    let queue = OcrQueue::with_engine(
+        &vault_root,
+        Arc::clone(&db),
+        Arc::clone(&engine) as Arc<dyn OcrEngine + Send + Sync>,
+    )
+    .expect("queue");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut killed = std::collections::HashSet::new();
+    loop {
+        if queue.wait_until_idle(Duration::from_millis(100)) {
+            break;
+        }
+        if pdf::testing::active_sessions() > 0 {
+            let pid = pdf::testing::last_session_pid();
+            if pid != 0 && killed.insert(pid) {
+                assert!(kill_helper(pid), "kill pdf helper {pid}");
+            }
+        }
+        assert!(Instant::now() < deadline, "queue should finish trying");
+    }
+    let row = row_for(&db, "Inbox/dies.pdf");
+    assert_eq!(
+        row.ocr_state, "failed",
+        "a PDF that keeps killing its helper is a failed reading, not waiting"
+    );
+    assert!(pdf::testing::sessions_started() >= 2);
+    assert_eq!(pdf::testing::active_sessions(), 0);
+}
+
+#[test]
+fn dead_cached_pdf_helper_is_replaced_on_next_render() {
+    let _serial = serial();
+    let _guard = TestGuard;
+    let bytes = text_pdf("Dead cached helper 8484");
+    let first = pdf::render_page(&bytes, 0, 72).expect("first render");
+    assert_eq!((first.width(), first.height()), (612, 792));
+    let dead_pid = pdf::testing::last_session_pid();
+    assert_ne!(dead_pid, 0);
+    pdf::testing::reset_sessions_started();
+    assert!(kill_helper(dead_pid), "kill cached pdf helper");
+    thread_sleep_ms(100);
+    let second = pdf::render_page(&bytes, 0, 72).expect("replacement helper renders");
+    assert_eq!((second.width(), second.height()), (612, 792));
+    assert!(pdf::testing::sessions_started() >= 1);
+    assert_ne!(pdf::testing::last_session_pid(), dead_pid);
+    assert_eq!(pdf::testing::active_sessions(), 1);
+}
+
+fn thread_sleep_ms(ms: u64) {
+    std::thread::sleep(Duration::from_millis(ms));
+}
+
+#[test]
 fn large_page_picture_fits_the_response_limit() {
     let _serial = serial();
     let _guard = TestGuard;
@@ -464,22 +653,20 @@ fn cache_watcher_sleeps_while_idle_and_wakes_once_at_the_timeout() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    let idle_wakes = pdf::testing::cache_watcher_wakes();
-    let idle_timeouts = pdf::testing::cache_watcher_timeouts();
+    pdf::testing::reset_cache_watcher_counts();
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(
         pdf::testing::cache_watcher_wakes(),
-        idle_wakes,
+        0,
         "cache watcher must not wake while there is no document"
     );
     assert_eq!(
         pdf::testing::cache_watcher_timeouts(),
-        idle_timeouts,
+        0,
         "cache watcher must not time out while there is no document"
     );
 
     pdf::testing::set_cache_idle_timeout(Duration::from_millis(120));
-    let expiries = pdf::testing::cache_watcher_expiries();
     let _ = pdf::render_page(&bytes, 0, 72).expect("cached render");
     let deadline = Instant::now() + Duration::from_secs(3);
     while pdf::testing::active_sessions() != 0 || !pdf::testing::cache_watcher_is_empty() {
@@ -491,24 +678,23 @@ fn cache_watcher_sleeps_while_idle_and_wakes_once_at_the_timeout() {
     }
     assert_eq!(
         pdf::testing::cache_watcher_expiries(),
-        expiries + 1,
+        1,
         "the idle document should be ended once"
     );
     assert_eq!(
         pdf::testing::cache_watcher_timeouts(),
-        idle_timeouts + 1,
+        1,
         "one timeout wake-up should end the idle document"
     );
-    let after = pdf::testing::cache_watcher_wakes();
     assert_eq!(
-        after,
-        idle_wakes + 2,
+        pdf::testing::cache_watcher_wakes(),
+        2,
         "one wake to arm the timer and one for the timeout"
     );
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(
         pdf::testing::cache_watcher_wakes(),
-        after,
+        2,
         "cache watcher must not wake again after the document is ended"
     );
 }

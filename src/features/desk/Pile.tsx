@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { SmallPaper } from '../intake/SmallPaper';
 import { Icon } from '../shell/Icon';
 import { PageCanvas, PDF_UNAVAILABLE } from './PageCanvas';
@@ -31,6 +31,50 @@ export function Meter({ done, total }: { done: number; total: number }) {
     </div>
   );
 }
+
+interface RowProps {
+  paper: Paper;
+  selected: boolean;
+  unavailable: boolean;
+  big: boolean;
+  thumb: number;
+  onSelect: (id: number) => void;
+  remember: (id: number, code: string | null) => void;
+}
+
+/** Drawn again only when its own paper changes: there may be hundreds. */
+const Row = memo(function Row({ paper, selected, unavailable, big, thumb, onSelect, remember }: RowProps) {
+  const note = unavailable ? PDF_UNAVAILABLE : paper.stateLine;
+  return (
+    <li
+      className={paper.needsLook ? 'look-at' : undefined}
+      role="option"
+      tabIndex={selected ? 0 : -1}
+      aria-selected={selected}
+      aria-label={note ? `${paper.title}, ${note}` : paper.title}
+      title={paper.title}
+      data-keep-focus
+      onClick={() => onSelect(paper.id)}
+    >
+      <span className="thumb">
+        <SmallPaper paper={paper}>
+          <PageCanvas
+            file={paper.file}
+            maxPx={240}
+            width={big ? 128 : 46}
+            height={thumb}
+            crop={big ? 1.6 : 0.82}
+            onMissing={(code) => remember(paper.id, code)}
+          />
+        </SmallPaper>
+      </span>
+      <span className="cap">
+        <b>{paper.title}</b>
+        {note && <small>{note}</small>}
+      </span>
+    </li>
+  );
+});
 
 export function Pile({ papers, currentId, reading, height, onSelect, onSeeAll }: Props) {
   const list = useRef<HTMLUListElement>(null);
@@ -65,41 +109,18 @@ export function Pile({ papers, currentId, reading, height, onSelect, onSeeAll }:
         )}
       </div>
       <ul ref={list} className={`pile-list ${big ? 'big' : 'rows'}`} role="listbox" aria-labelledby="pile-title">
-        {papers.map((paper) => {
-          const selected = paper.id === currentId;
-          const unavailable = missing[paper.id] === 'pdfUnavailable';
-          const note = unavailable ? PDF_UNAVAILABLE : paper.stateLine;
-          return (
-            <li
-              key={paper.id}
-              className={paper.needsLook ? 'look-at' : undefined}
-              role="option"
-              tabIndex={selected ? 0 : -1}
-              aria-selected={selected}
-              aria-label={note ? `${paper.title}, ${note}` : paper.title}
-              title={paper.title}
-              data-keep-focus
-              onClick={() => onSelect(paper.id)}
-            >
-              <span className="thumb">
-                <SmallPaper paper={paper}>
-                  <PageCanvas
-                    file={paper.file}
-                    maxPx={240}
-                    width={big ? 128 : 46}
-                    height={big ? thumb : 56}
-                    crop={big ? 1.6 : 0.82}
-                    onMissing={(code) => remember(paper.id, code)}
-                  />
-                </SmallPaper>
-              </span>
-              <span className="cap">
-                <b>{paper.title}</b>
-                {note && <small>{note}</small>}
-              </span>
-            </li>
-          );
-        })}
+        {papers.map((paper) => (
+          <Row
+            key={paper.id}
+            paper={paper}
+            selected={paper.id === currentId}
+            unavailable={missing[paper.id] === 'pdfUnavailable'}
+            big={big}
+            thumb={big ? thumb : 56}
+            onSelect={onSelect}
+            remember={remember}
+          />
+        ))}
       </ul>
       {count > 5 && (
         <button type="button" className="tb all" data-keep-focus onClick={() => onSeeAll('all')}>

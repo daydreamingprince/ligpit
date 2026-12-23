@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { SmallPaper } from '../intake/SmallPaper';
 import { Icon } from '../shell/Icon';
 import { PageCanvas, PDF_UNAVAILABLE } from './PageCanvas';
@@ -19,6 +19,53 @@ interface Props {
 /** The paper last moved to, so a visit to a drawer does not lose the place. */
 let lastPlace: number | null = null;
 
+interface CardProps {
+  paper: Paper;
+  current: boolean;
+  active: boolean;
+  unavailable: boolean;
+  onPlace: (id: number) => void;
+  onOpen: (id: number) => void;
+  remember: (id: number, code: string | null) => void;
+}
+
+/** Drawn again only when its own paper changes: there may be hundreds. */
+const Card = memo(function Card({ paper, current, active, unavailable, onPlace, onOpen, remember }: CardProps) {
+  const note = unavailable ? PDF_UNAVAILABLE : paper.stateLine || paper.shelf || '';
+  return (
+    <li
+      className={paper.needsLook ? 'look-at' : undefined}
+      role="option"
+      aria-selected={current}
+      tabIndex={active ? 0 : -1}
+      aria-label={`${paper.title}, ${note}`}
+      title={paper.title}
+      onFocus={() => onPlace(paper.id)}
+      onClick={() => onOpen(paper.id)}
+    >
+      <span className="thumb">
+        <SmallPaper paper={paper}>
+          <PageCanvas
+            file={paper.file}
+            maxPx={240}
+            width={112}
+            height={104}
+            onMissing={(code) => remember(paper.id, code)}
+          />
+        </SmallPaper>
+      </span>
+      <b>{paper.title}</b>
+      {unavailable ? (
+        <small>{PDF_UNAVAILABLE}</small>
+      ) : paper.stateLine ? (
+        <small className="warn">{paper.stateLine}</small>
+      ) : (
+        <small>{paper.shelf}</small>
+      )}
+    </li>
+  );
+});
+
 export function WaitingGrid({ papers, currentId, filter, reading, onFilter, onBack, onOpen }: Props) {
   const list = useRef<HTMLUListElement>(null);
   const look = papers.filter((paper) => paper.needsLook);
@@ -26,6 +73,17 @@ export function WaitingGrid({ papers, currentId, filter, reading, onFilter, onBa
   const [focused, setFocused] = useState(lastPlace ?? currentId);
   const { missing, remember } = useMissing();
   const active = shown.some((p) => p.id === focused) ? focused : shown[0]?.id;
+
+  const opener = useRef(onOpen);
+  opener.current = onOpen;
+  const open = useCallback((id: number) => {
+    lastPlace = null;
+    opener.current(id);
+  }, []);
+  const place = useCallback((id: number) => {
+    lastPlace = id;
+    setFocused(id);
+  }, []);
 
   useEffect(() => {
     list.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
@@ -81,49 +139,18 @@ export function WaitingGrid({ papers, currentId, filter, reading, onFilter, onBa
       </div>
       {shown.length === 0 && <p className="none-here">Nothing needs a look.</p>}
       <ul ref={list} className="grid" role="listbox" aria-label="Waiting papers" onKeyDown={keys}>
-        {shown.map((paper) => {
-          const unavailable = missing[paper.id] === 'pdfUnavailable';
-          const note = unavailable ? PDF_UNAVAILABLE : paper.stateLine || paper.shelf || '';
-          return (
-            <li
-              key={paper.id}
-              className={paper.needsLook ? 'look-at' : undefined}
-              role="option"
-              aria-selected={paper.id === currentId}
-              tabIndex={paper.id === active ? 0 : -1}
-              aria-label={`${paper.title}, ${note}`}
-              title={paper.title}
-              onFocus={() => {
-                lastPlace = paper.id;
-                setFocused(paper.id);
-              }}
-              onClick={() => {
-                lastPlace = null;
-                onOpen(paper.id);
-              }}
-            >
-              <span className="thumb">
-                <SmallPaper paper={paper}>
-                  <PageCanvas
-                    file={paper.file}
-                    maxPx={240}
-                    width={112}
-                    height={104}
-                    onMissing={(code) => remember(paper.id, code)}
-                  />
-                </SmallPaper>
-              </span>
-              <b>{paper.title}</b>
-              {unavailable ? (
-                <small>{PDF_UNAVAILABLE}</small>
-              ) : paper.stateLine ? (
-                <small className="warn">{paper.stateLine}</small>
-              ) : (
-                <small>{paper.shelf}</small>
-              )}
-            </li>
-          );
-        })}
+        {shown.map((paper) => (
+          <Card
+            key={paper.id}
+            paper={paper}
+            current={paper.id === currentId}
+            active={paper.id === active}
+            unavailable={missing[paper.id] === 'pdfUnavailable'}
+            onPlace={place}
+            onOpen={open}
+            remember={remember}
+          />
+        ))}
       </ul>
     </div>
   );

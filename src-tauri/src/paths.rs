@@ -225,6 +225,20 @@ fn truncate_component_to(component: &str, max_units: usize, max_bytes: usize) ->
 /// inside the 120-character and 255-byte filesystem limits. The extension is
 /// kept when it fits. Returns [`FALLBACK_COMPONENT`] when nothing usable remains.
 pub fn sanitize_component(input: &str) -> String {
+    sanitize_with_limits(
+        input,
+        MAX_COMPONENT_CHARS - COLLISION_RESERVE_CHARS,
+        MAX_COMPONENT_BYTES - COLLISION_RESERVE_CHARS,
+    )
+}
+
+/// Sanitizes a component without reserving room for a collision suffix. Used
+/// for a name that already is the final, numbered name to save.
+pub(crate) fn sanitize_full_component(input: &str) -> String {
+    sanitize_with_limits(input, MAX_COMPONENT_CHARS, MAX_COMPONENT_BYTES)
+}
+
+fn sanitize_with_limits(input: &str, max_units: usize, max_bytes: usize) -> String {
     let basic = sanitize_basic(input);
     let mut name = if basic.is_empty() || basic == "." || basic == ".." {
         FALLBACK_COMPONENT.to_string()
@@ -234,14 +248,24 @@ pub fn sanitize_component(input: &str) -> String {
     if is_windows_reserved(&name) {
         name.insert(0, '_');
     }
-    let max_units = MAX_COMPONENT_CHARS - COLLISION_RESERVE_CHARS;
-    let max_bytes = MAX_COMPONENT_BYTES - COLLISION_RESERVE_CHARS;
     let truncated = truncate_component_to(&name, max_units, max_bytes);
     if truncated.is_empty() {
         truncate_component_to(FALLBACK_COMPONENT, max_units, max_bytes)
     } else {
         truncated
     }
+}
+
+/// Whether a file name is already a single safe component that fits within
+/// the component limits without further shortening.
+pub(crate) fn is_valid_exact_component(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && units(name) <= MAX_COMPONENT_CHARS
+        && name.len() <= MAX_COMPONENT_BYTES
+        && !is_windows_reserved(name)
+        && sanitize_basic(name) == name
 }
 
 /// Builds a collision name (`name (2).ext`) inside `max_units` UTF-16 units,
@@ -332,8 +356,21 @@ pub fn display_safe(text: &str) -> String {
 
 /// Comparison key for case-insensitive and normalization-insensitive collisions.
 pub(crate) fn collision_key(name: &str) -> String {
+    if name.is_ascii() {
+        return name.trim_end_matches([' ', '.']).to_ascii_lowercase();
+    }
     let normalized: String = name.nfc().collect();
     let lowered: String = normalized.to_lowercase();
     let folded: String = lowered.nfc().collect();
     folded.trim_end_matches([' ', '.']).to_string()
+}
+
+/// Whether an existing name has the collision key `key`, without allocating a
+/// key for the common all-ASCII case.
+pub(crate) fn collision_matches(name: &str, key: &str) -> bool {
+    if name.is_ascii() && key.is_ascii() {
+        name.trim_end_matches([' ', '.']).eq_ignore_ascii_case(key)
+    } else {
+        collision_key(name) == key
+    }
 }

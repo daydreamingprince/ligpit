@@ -165,6 +165,7 @@ export function Sentence(props: Props) {
   const before = useRef<Edits>({});
   const scroll = useRef<HTMLDivElement>(null);
   const reading = paper.state === 'reading';
+  const pdf = paper.file.ext.toLowerCase() === 'pdf';
   const unread = paper.unread.date !== null || paper.unread.remind !== null;
   const canFile = paper.ready && !!paper.shelf && !unread;
 
@@ -330,7 +331,7 @@ export function Sentence(props: Props) {
   const note =
     unread ? NOTES.badDate
     : paper.state === 'locked' ? NOTES.locked
-    : paper.state === 'unreadable' ? NOTES.unreadable
+    : paper.state === 'unreadable' ? (pdf ? NOTES.unreadablePdf : NOTES.unreadable)
     : paper.state === 'waiting' ? paper.file.ocrDetail
     : paper.doubts.has('date') ? (paper.altDate ? NOTES.dateDoubt : NOTES.dateGuess)
     : paper.doubts.has('store') || paper.doubts.has('item') ? NOTES.wordDoubt
@@ -369,6 +370,7 @@ export function Sentence(props: Props) {
               className="primary large"
               data-keep-focus
               aria-disabled={!canFile}
+              aria-describedby={canFile ? undefined : 'file-hint'}
               onClick={(event) => {
                 if (event.detail < 2) onFile();
               }}
@@ -377,7 +379,7 @@ export function Sentence(props: Props) {
             </button>
           )}
         </div>
-        <p className="hint">
+        <p className="hint" id="file-hint">
           {!paper.ready ? ''
           : unread ? <>Change the date, or press <kbd>Esc</kbd> to put the old one back.</>
           : nudge && !paper.shelf ? <>Choose a drawer first: press <kbd>1</kbd> to <kbd>6</kbd>.</>

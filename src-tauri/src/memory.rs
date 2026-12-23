@@ -214,15 +214,6 @@ unsafe impl GlobalAlloc for PictureAllocator {
 #[global_allocator]
 static PICTURE_ALLOCATOR: PictureAllocator = PictureAllocator;
 
-/// Called when the reading queue becomes empty. Large Rust picture buffers
-/// are unmapped as soon as they are freed, and PDFium's C memory now lives in
-/// the PDF helper process, which ends with the last helper. A release-build
-/// measurement reading the A4 scan and the 12 MP and 48 MP photos showed
-/// `malloc_zone_pressure_relief` reclaiming 0 bytes and the app footprint
-/// unchanged (about 7 MB with or without it), so no pressure-relief call is
-/// worth keeping here.
-pub fn release_picture_memory() {}
-
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::large;
@@ -265,7 +256,6 @@ mod tests {
     #[test]
     fn large_buffers_freed_without_reading_do_not_stay_mapped() {
         let _guard = lock();
-        release_picture_memory();
         let before = large::mapped_bytes();
         for index in 0..200usize {
             let mut buffer = vec![0u8; 1024 * 1024 + index * 4096];

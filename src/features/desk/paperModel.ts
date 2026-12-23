@@ -72,6 +72,7 @@ export function buildPaper(
   suggestion: SuggestionView | null,
   edits: Edits,
   byHand: boolean,
+  resolvedFilename?: string,
 ): Paper {
   const state = stateOf(file, byHand);
   const reading = state === 'reading';
@@ -83,7 +84,7 @@ export function buildPaper(
   const date = edits.date ?? known?.date ?? '';
   const store = edits.store ?? known?.store ?? '';
   const item = edits.item ?? known?.item ?? '';
-  const suggestedStem = known ? stem(known.filename).replace(/^\d{4}-\d{2}-\d{2}_?/, '') : stem(file.filename);
+  const suggestedStem = stem(known ? (known.baseFilename ?? known.filename) : file.filename).replace(/^\d{4}-\d{2}-\d{2}_?/, '');
   // The engine writes "paper" when there is nothing to call it: that is an empty name, not a name.
   const name = edits.name ?? (suggestedStem === 'paper' ? '' : suggestedStem);
   const altDate = edits.altDate ?? (known?.dateNeedsCheck ? known.altDate : null);
@@ -97,9 +98,10 @@ export function buildPaper(
     if (field === 'shelf' && known?.shelf && !edits.shelf) doubts.add('shelf');
   }
 
+  const pdf = ext === 'pdf';
   let main: MessageKey;
   if (state === 'noText' || state === 'locked' || state === 'unreadable' || state === 'unsupported' || state === 'waiting') {
-    main = state;
+    main = state === 'unreadable' && pdf ? 'unreadable.pdf' : state;
   } else if (kind === 'medical' || kind === 'letter') {
     main = 'yours';
   } else if ((kind === 'receipt' || kind === 'bill') && !known?.item && !item) {
@@ -129,6 +131,7 @@ export function buildPaper(
         : fileNameFor(iso, store, item, kind, ext);
     }
   }
+  if (resolvedFilename) filename = safeName(resolvedFilename);
 
   let title: string;
   if (reading || !known) title = titleFromFilename(file.filename);
@@ -141,6 +144,7 @@ export function buildPaper(
 
   const stateLine =
     state === 'reading' ? STATE_LINE.reading
+    : state === 'unreadable' && pdf ? STATE_LINE.unreadablePdf
     : state !== 'ready' ? STATE_LINE[state]
     : !known ? ''
     : unread.date !== null || unread.remind !== null ? STATE_LINE.date

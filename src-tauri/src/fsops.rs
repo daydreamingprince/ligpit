@@ -523,6 +523,8 @@ pub enum FsError {
         #[source]
         source: io::Error,
     },
+    #[error("name is already taken: {}", path.display())]
+    NameTaken { path: PathBuf },
 }
 
 impl FsError {
@@ -551,7 +553,8 @@ impl FsError {
             | FsError::PathTooLong { path }
             | FsError::DestinationLink { path }
             | FsError::DestinationNotDir { path }
-            | FsError::Hash { path, .. } => path,
+            | FsError::Hash { path, .. }
+            | FsError::NameTaken { path } => path,
         }
     }
 
@@ -1219,7 +1222,7 @@ fn open_source(src: &Path) -> Result<(File, Metadata), FsError> {
     Ok((file, metadata))
 }
 
-fn component_limits(dest_dir: &Path, base: &str) -> Result<(usize, String), FsError> {
+fn component_limits(dest_dir: &Path, base: &str, exact: bool) -> Result<(usize, String), FsError> {
     let dir_units = if dest_dir.is_absolute() {
         paths::path_units(dest_dir)
     } else {
@@ -1232,6 +1235,20 @@ fn component_limits(dest_dir: &Path, base: &str) -> Result<(usize, String), FsEr
         .and_then(|value| value.checked_sub(1))
         .unwrap_or(0);
     let max_component = paths::MAX_COMPONENT_CHARS.min(available);
+    if exact {
+        if !paths::is_valid_exact_component(base) {
+            return Err(FsError::Publish {
+                path: dest_dir.join(base),
+                source: io::Error::new(io::ErrorKind::InvalidInput, "invalid file name"),
+            });
+        }
+        if max_component == 0 || paths::path_units(Path::new(base)) > max_component {
+            return Err(FsError::PathTooLong {
+                path: dest_dir.join(base),
+            });
+        }
+        return Ok((max_component, base.to_string()));
+    }
     if max_component < paths::COLLISION_RESERVE_CHARS + 1 {
         return Err(FsError::PathTooLong {
             path: dest_dir.join(base),
@@ -1794,6 +1811,78 @@ fn finish_publish(
     Ok(published_path)
 }
 
+fn collision_candidate(
+    dest_dir: &Path,
+    base_name: &str,
+    sequence: u64,
+    max_component: usize,
+) -> Result<String, FsError> {
+    let candidate = if sequence == 1 {
+        base_name.to_string()
+    } else {
+        paths::numbered_component(base_name, sequence, max_component)
+    };
+    if candidate.is_empty() {
+        return Err(FsError::Publish {
+            path: dest_dir.join(base_name),
+            source: io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "no room for a collision suffix",
+            ),
+        });
+    }
+    Ok(candidate)
+}
+
+/// Returns the first free name in `dest_dir` for a preferred file name, using
+/// the same collision numbering as moving a file there. A missing folder
+/// means the preferred name is free.
+fn directory_has_collision(dest_dir: &Path, candidate: &str) -> Result<bool, FsError> {
+    let entries = match fs::read_dir(dest_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => {
+            return Err(FsError::DestinationWrite {
+                path: dest_dir.to_path_buf(),
+                source,
+            })
+        }
+    };
+    let key = paths::collision_key(candidate);
+    for entry in entries {
+        let entry = entry.map_err(|source| FsError::DestinationWrite {
+            path: dest_dir.to_path_buf(),
+            source,
+        })?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if paths::collision_matches(&name, &key) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn next_available_name(
+    dest_dir: &Path,
+    preferred_name: &str,
+) -> Result<String, FsError> {
+    let base = paths::sanitize_component(preferred_name);
+    let (max_component, base_name) = component_limits(dest_dir, &base, false)?;
+    let mut sequence = 1u64;
+    while sequence <= MAX_PUBLISH_ATTEMPTS {
+        let candidate = collision_candidate(dest_dir, &base_name, sequence, max_component)?;
+        if !directory_has_collision(dest_dir, &candidate)? {
+            return Ok(candidate);
+        }
+        sequence += 1;
+    }
+    Err(FsError::Publish {
+        path: dest_dir.join(base_name),
+        source: io::Error::new(io::ErrorKind::AlreadyExists, "too many name collisions"),
+    })
+}
+
 fn existing_collision_keys(dest_dir: &Path) -> Result<HashSet<String>, FsError> {
     existing_collision_keys_except(dest_dir, None)
 }
@@ -1836,27 +1925,25 @@ fn publish_no_clobber(
     bytes: u64,
     source_meta: &Metadata,
     journal_source: Option<&MoveJournalSource>,
+    exact: bool,
 ) -> Result<PublishedEntry, FsError> {
     let mut used = existing_collision_keys(dest_dir)?;
 
     let mut sequence = 1u64;
     while sequence <= MAX_PUBLISH_ATTEMPTS {
-        let candidate = if sequence == 1 {
-            base_name.to_string()
-        } else {
-            paths::numbered_component(base_name, sequence, max_component)
-        };
-        if candidate.is_empty() {
-            return Err(FsError::Publish {
+        if exact && sequence > 1 {
+            return Err(FsError::NameTaken {
                 path: dest_dir.join(base_name),
-                source: io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "no room for a collision suffix",
-                ),
             });
         }
+        let candidate = collision_candidate(dest_dir, base_name, sequence, max_component)?;
         let key = paths::collision_key(&candidate);
         if used.contains(&key) {
+            if exact {
+                return Err(FsError::NameTaken {
+                    path: dest_dir.join(&candidate),
+                });
+            }
             sequence += 1;
             continue;
         }
@@ -1893,6 +1980,11 @@ fn publish_no_clobber(
                         return finish(journal, partial_guard);
                     }
                     Err(PublishFailure::Collision) => {
+                        if exact {
+                            return Err(FsError::NameTaken {
+                                path: candidate_path,
+                            });
+                        }
                         used.insert(key);
                         sequence += 1;
                         continue;
@@ -1905,6 +1997,11 @@ fn publish_no_clobber(
                     return finish(journal, partial_guard);
                 }
                 Err(PublishFailure::Collision) => {
+                    if exact {
+                        return Err(FsError::NameTaken {
+                            path: candidate_path,
+                        });
+                    }
                     used.insert(key);
                     sequence += 1;
                     continue;
@@ -1915,6 +2012,11 @@ fn publish_no_clobber(
                             return finish(journal, partial_guard);
                         }
                         Err(PublishFailure::Collision) => {
+                            if exact {
+                                return Err(FsError::NameTaken {
+                                    path: candidate_path,
+                                });
+                            }
                             used.insert(key);
                             sequence += 1;
                             continue;
@@ -1946,6 +2048,11 @@ fn publish_no_clobber(
                     return finish(journal, partial_guard);
                 }
                 ReserveOutcome::Collision => {
+                    if exact {
+                        return Err(FsError::NameTaken {
+                            path: candidate_path,
+                        });
+                    }
                     used.insert(key);
                     sequence += 1;
                     continue;
@@ -2104,6 +2211,7 @@ fn try_direct_move(
     base_name: &str,
     max_component: usize,
     allow_self: bool,
+    exact: bool,
 ) -> Result<Option<PublishedFile>, FsError> {
     let (mut source_file, source_meta) = open_source(src)?;
     let pre = hash_reader(&mut source_file).map_err(|source| FsError::SourceRead {
@@ -2149,22 +2257,19 @@ fn try_direct_move(
     )?;
     let mut sequence = 1u64;
     while sequence <= MAX_PUBLISH_ATTEMPTS {
-        let candidate = if sequence == 1 {
-            base_name.to_string()
-        } else {
-            paths::numbered_component(base_name, sequence, max_component)
-        };
-        if candidate.is_empty() {
-            return Err(FsError::Publish {
+        if exact && sequence > 1 {
+            return Err(FsError::NameTaken {
                 path: dest_dir.join(base_name),
-                source: io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "no room for a collision suffix",
-                ),
             });
         }
+        let candidate = collision_candidate(dest_dir, base_name, sequence, max_component)?;
         let key = paths::collision_key(&candidate);
         if used.contains(&key) {
+            if exact {
+                return Err(FsError::NameTaken {
+                    path: dest_dir.join(&candidate),
+                });
+            }
             sequence += 1;
             continue;
         }
@@ -2220,6 +2325,11 @@ fn try_direct_move(
                 }));
             }
             Err(PublishFailure::Collision) => {
+                if exact {
+                    return Err(FsError::NameTaken {
+                        path: candidate_path,
+                    });
+                }
                 used.insert(key);
                 sequence += 1;
                 continue;
@@ -2290,13 +2400,21 @@ fn copy_or_move(
     dest_dir: &Path,
     preferred_name: &str,
     delete_source: bool,
+    exact: bool,
 ) -> Result<PublishedFile, FsError> {
-    let base = paths::sanitize_component(preferred_name);
+    let base = if exact {
+        preferred_name.to_string()
+    } else {
+        paths::sanitize_component(preferred_name)
+    };
     validate_dest_dir(dest_dir)?;
+    if exact {
+        return copy_or_move_attempt(src, dest_dir, &base, delete_source, true);
+    }
     let mut attempt_base = base;
     let mut attempts = 0u8;
     loop {
-        match copy_or_move_attempt(src, dest_dir, &attempt_base, delete_source) {
+        match copy_or_move_attempt(src, dest_dir, &attempt_base, delete_source, false) {
             Ok(published) => return Ok(published),
             Err(error) if error.is_name_too_long() && attempts < 5 => {
                 match paths::shorten_component(&attempt_base) {
@@ -2317,8 +2435,9 @@ fn copy_or_move_attempt(
     dest_dir: &Path,
     base: &str,
     delete_source: bool,
+    exact: bool,
 ) -> Result<PublishedFile, FsError> {
-    let (max_component, base_name) = component_limits(dest_dir, base)?;
+    let (max_component, base_name) = component_limits(dest_dir, base, exact)?;
     let journal_source = if delete_source {
         vault_root_for_move(dest_dir).and_then(|vault_root| {
             let source_rel = vault_relative_string(&vault_root, src)?;
@@ -2331,9 +2450,14 @@ fn copy_or_move_attempt(
         None
     };
     if delete_source && matches!(publish_strategy(), PublishStrategy::Auto) {
-        if let Some(published) =
-            try_direct_move(src, dest_dir, &base_name, max_component, delete_source)?
-        {
+        if let Some(published) = try_direct_move(
+            src,
+            dest_dir,
+            &base_name,
+            max_component,
+            delete_source,
+            exact,
+        )? {
             return Ok(published);
         }
     }
@@ -2403,6 +2527,7 @@ fn copy_or_move_attempt(
         bytes,
         &source_meta,
         journal_source.as_ref(),
+        exact,
     )?;
     let published_path = published_entry.path;
     let published_identity = identity_token(&published_path);
@@ -2620,7 +2745,7 @@ pub fn copy_into_dir(
     dest_dir: &Path,
     preferred_name: &str,
 ) -> Result<PublishedFile, FsError> {
-    copy_or_move(src, dest_dir, preferred_name, false)
+    copy_or_move(src, dest_dir, preferred_name, false, false)
 }
 
 pub fn move_into_dir(
@@ -2628,7 +2753,18 @@ pub fn move_into_dir(
     dest_dir: &Path,
     preferred_name: &str,
 ) -> Result<PublishedFile, FsError> {
-    copy_or_move(src, dest_dir, preferred_name, true)
+    copy_or_move(src, dest_dir, preferred_name, true, false)
+}
+
+/// Moves a file to exactly this name without adding a collision suffix. If the
+/// name is already taken the source is left untouched and `FsError::NameTaken`
+/// is returned.
+pub fn move_into_dir_exact(
+    src: &Path,
+    dest_dir: &Path,
+    name: &str,
+) -> Result<PublishedFile, FsError> {
+    copy_or_move(src, dest_dir, name, true, true)
 }
 
 /// Removes a copy that a failed move just published at a brand new destination

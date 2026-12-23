@@ -175,4 +175,13 @@ describe('turning and reading again', () => {
     await press('Escape');
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+
+  it('says a failed PDF could not be read as a PDF in the preview', async () => {
+    installFakeCore({ inbox: [fake(1, 'unreadable', { ext: 'pdf' })] });
+    render(<App />);
+    await screen.findByRole('button', { name: /File it/ });
+    await press(' ');
+    await click(button('Show the text'));
+    await screen.findByText('Ligpit couldn’t read this PDF.');
+  });
 });

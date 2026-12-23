@@ -21,6 +21,8 @@ use std::time::Duration;
 #[cfg(unix)]
 use std::time::SystemTime;
 
+static METADATA_HOOK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct FixedEngine {
     text: String,
     calls: AtomicUsize,
@@ -343,6 +345,7 @@ fn incomplete_journal_keeps_both_when_the_source_was_edited() {
     );
     let _ = old_bytes;
     let state = open_existing(&app_data, &root, FixedEngine::new("EDITED SOURCE 4444"));
+    assert!(state.wait_until_ocr_idle(Duration::from_secs(30)));
     assert!(source.is_file(), "edited source stays");
     assert_eq!(read_file(&source), edited_bytes);
     assert!(
@@ -444,6 +447,7 @@ fn damaged_journal_leaves_both_copies_visible() {
     let journal = root.join(".ligpit").join("move-damaged.json");
     write_file(&journal, b"{cut journal");
     let state = open_existing(&app_data, &root, FixedEngine::new("DAMAGED JOURNAL 6666"));
+    assert!(state.wait_until_ocr_idle(Duration::from_secs(30)));
     assert!(vault_path(&root, "Receipts/2026/paper.png").is_file());
     assert!(vault_path(&root, "Bills/2026/paper.png").is_file());
     assert_eq!(shelf_count(&state, &["Receipts", "Bills"]), 2);
@@ -2057,10 +2061,399 @@ fn suggest_file_shows_typed_twin_details_before_empty_edit_filing() {
         suggestion.reminder.as_ref().map(|r| r.date.as_str()),
         Some("2029-05-06")
     );
-    assert_eq!(suggestion.filename, filed_a.filename);
-    let filed_b = file_empty_edits_matches_suggestion(&state, ids[1], "Bills");
+    assert_eq!(
+        suggestion.filename,
+        filed_a.filename.replace(".png", " (2).png"),
+        "the second copy shows the taken drawer name with a suffix"
+    );
+    let filed_b = file_empty_edits_matches_suggestion(&state, ids[1], "Receipts");
     assert_eq!(filed_b.store.as_deref(), Some("Tindahan"));
     assert_eq!(filed_b.reminder_note.as_deref(), Some("Keep this"));
+}
+
+#[test]
+fn suggest_file_shows_a_taken_drawer_name_with_its_suffix_and_files_under_it() {
+    let temp = temp_dir("ligpit-suggest-collision");
+    let app_data = temp.path().join("app");
+    let (_root, state, ids, _sha) =
+        inbox_copies(temp.path(), &app_data, TWIN_RECEIPT, &["a.png", "b.png"]);
+    let mut typed = shelf_only("Receipts");
+    typed.store = Some("Tindahan".to_string());
+    typed.item = Some("Groceries".to_string());
+    let filed_a = state.file_file(ids[0], typed).expect("file a").file;
+    assert!(!filed_a.filename.contains(" (2)"));
+    let suggestion = state.suggest_file(ids[1]).expect("suggestion b");
+    let stem = filed_a.filename.trim_end_matches(".png");
+    assert_eq!(suggestion.filename, format!("{stem} (2).png"));
+    let filed_b = file_empty_edits_matches_suggestion(&state, ids[1], "Receipts");
+    assert_eq!(filed_b.filename, suggestion.filename);
+    let saved_path = vault_path(&_root, &filed_b.path);
+    assert!(saved_path.is_file());
+}
+
+#[test]
+fn a_name_taken_while_waiting_is_not_saved_silently_under_another_name() {
+    let temp = temp_dir("ligpit-suggest-taken-while-waiting");
+    let app_data = temp.path().join("app");
+    let (root, state, ids, _sha) =
+        inbox_copies(temp.path(), &app_data, TWIN_RECEIPT, &["a.png", "b.png"]);
+    let suggestion = state.suggest_file(ids[0]).expect("suggestion a");
+    let expected_path = vault_path(&root, &format!("Receipts/2026/{}", suggestion.filename));
+    write_file(&expected_path, b"another paper took this name");
+    let error = state
+        .file_file(ids[0], shelf_only("Receipts"))
+        .expect_err("a stale shown name must not save under a different name");
+    assert_eq!(error.code, "filenameTaken");
+    let refreshed = state.suggest_file(ids[0]).expect("refreshed suggestion");
+    let stem = suggestion.filename.trim_end_matches(".png");
+    assert_eq!(refreshed.filename, format!("{stem} (2).png"));
+    let filed = state
+        .file_file(ids[0], shelf_only("Receipts"))
+        .expect("filing after the screen refreshes");
+    assert_eq!(filed.file.filename, refreshed.filename);
+    assert_eq!(
+        read_file(&vault_path(&root, &filed.file.path)),
+        synthetic_png(93)
+    );
+    let _ = ids;
+}
+
+#[test]
+fn suggestion_with_edited_words_resolves_collision_in_the_chosen_drawer() {
+    let temp = temp_dir("ligpit-suggest-edited-collision");
+    let app_data = temp.path().join("app");
+    let (root, state, ids, _sha) = inbox_copies(temp.path(), &app_data, TWIN_RECEIPT, &["a.png"]);
+    let conflict_dir = vault_path(&root, "Receipts/2026");
+    write_file(
+        &conflict_dir.join("2026-03-14_Tindahan_rice-receipt.png"),
+        b"taken",
+    );
+    let edits = FileEdits {
+        shelf: Some("Receipts".to_string()),
+        date: Some("2026-03-14".to_string()),
+        store: Some("Tindahan".to_string()),
+        item: Some("Rice".to_string()),
+        ..FileEdits::default()
+    };
+    let preview = state
+        .suggest_file_with_edits(ids[0], &edits)
+        .expect("preview edited words");
+    assert_eq!(preview.filename, "2026-03-14_Tindahan_rice-receipt (2).png");
+    let filed = state
+        .file_file(ids[0], edits)
+        .expect("file under the previewed name")
+        .file;
+    assert_eq!(filed.filename, preview.filename);
+    assert!(vault_path(&root, &filed.path).is_file());
+}
+
+#[test]
+fn twins_asked_ahead_file_quickly_with_next_numbers_and_no_refusal() {
+    let temp = temp_dir("ligpit-twins-file-quickly");
+    let app_data = temp.path().join("app");
+    let (root, state, ids, _sha) = inbox_copies(
+        temp.path(),
+        &app_data,
+        TWIN_RECEIPT,
+        &["a.png", "b.png", "c.png"],
+    );
+    let first_suggestion = state.suggest_file(ids[0]).expect("suggest a");
+    let second_suggestion = state.suggest_file(ids[1]).expect("suggest b");
+    let third_suggestion = state.suggest_file(ids[2]).expect("suggest c");
+    assert_eq!(second_suggestion.filename, first_suggestion.filename);
+    assert_eq!(third_suggestion.filename, first_suggestion.filename);
+    let base = first_suggestion.filename.clone();
+    let stem = base.trim_end_matches(".png");
+    let first = state
+        .file_file(ids[0], shelf_only("Receipts"))
+        .expect("file a")
+        .file;
+    assert_eq!(first.filename, base);
+    let second = state
+        .file_file(ids[1], shelf_only("Receipts"))
+        .expect("file b without refusal")
+        .file;
+    assert_eq!(second.filename, format!("{stem} (2).png"));
+    let third = state
+        .file_file(ids[2], shelf_only("Receipts"))
+        .expect("file c without refusal")
+        .file;
+    assert_eq!(third.filename, format!("{stem} (3).png"));
+    for name in [&first.filename, &second.filename, &third.filename] {
+        assert!(vault_path(&root, &format!("Receipts/2026/{name}")).is_file());
+    }
+}
+
+#[test]
+fn twins_filing_at_the_same_moment_all_succeed_with_distinct_names() {
+    let temp = temp_dir("ligpit-twins-concurrent");
+    let app_data = temp.path().join("app");
+    let (root, state, ids, _sha) = inbox_copies(
+        temp.path(),
+        &app_data,
+        TWIN_RECEIPT,
+        &["a.png", "b.png", "c.png"],
+    );
+    let base = state.suggest_file(ids[0]).expect("suggest a").filename;
+    for id in &ids[1..] {
+        assert_eq!(
+            state.suggest_file(*id).expect("suggest twin").filename,
+            base
+        );
+    }
+    let state = Arc::new(state);
+    let mut threads = Vec::new();
+    for id in ids {
+        let state = Arc::clone(&state);
+        threads.push(std::thread::spawn(move || {
+            state
+                .file_file(id, shelf_only("Receipts"))
+                .expect("twin filing succeeds")
+                .file
+        }));
+    }
+    let mut names: Vec<String> = threads
+        .into_iter()
+        .map(|thread| thread.join().expect("thread").filename)
+        .collect();
+    names.sort();
+    let stem = base.trim_end_matches(".png");
+    assert_eq!(
+        names,
+        vec![
+            format!("{stem} (2).png"),
+            format!("{stem} (3).png"),
+            base.clone(),
+        ]
+    );
+    for name in names {
+        let path = vault_path(&root, &format!("Receipts/2026/{name}"));
+        assert!(path.is_file());
+    }
+}
+
+#[test]
+fn filing_retries_brief_windows_in_use_refusals_for_details_and_journal() {
+    let _serial = METADATA_HOOK_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = temp_dir("ligpit-twins-in-use-retry");
+    let app_data = temp.path().join("app");
+    let (root, state, ids, sha) = inbox_copies(temp.path(), &app_data, TWIN_RECEIPT, &["a.png"]);
+    let failed = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+    let hook_failed = Arc::clone(&failed);
+    let hook_root = root.clone();
+    metadata::testing::set_replace_hook(move |path| {
+        if !path.starts_with(&hook_root) {
+            return None;
+        }
+        let parent = path
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .and_then(|name| name.to_str());
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        let kind = if parent == Some("metadata") {
+            Some("metadata")
+        } else if parent == Some(".ligpit") && name.starts_with("move-") {
+            Some("journal")
+        } else {
+            None
+        };
+        let kind = kind?;
+        let mut failed = hook_failed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if failed.contains(&kind) {
+            None
+        } else {
+            failed.push(kind);
+            Some(std::io::Error::from_raw_os_error(32))
+        }
+    });
+    struct ClearHook;
+    impl Drop for ClearHook {
+        fn drop(&mut self) {
+            metadata::testing::clear_replace_hook();
+            fsops::testing::clear();
+        }
+    }
+    let _clear = ClearHook;
+    fsops::testing::set_publish_strategy(fsops::testing::PublishStrategy::ForceHardLinkFallback);
+
+    let filed = state
+        .file_file(ids[0], shelf_only("Receipts"))
+        .expect("brief refusals are retried for the details and the journal")
+        .file;
+    assert!(vault_path(&root, &filed.path).is_file());
+    assert_eq!(
+        metadata::read_metadata(&root, &sha)
+            .expect("read metadata")
+            .expect("metadata exists")
+            .last_known_rel_path,
+        filed.path
+    );
+    let failed = failed
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert!(failed.contains(&"metadata"));
+    assert!(failed.contains(&"journal"));
+    assert_eq!(failed.len(), 2);
+    drop(failed);
+    let journals: Vec<_> = std::fs::read_dir(root.join(".ligpit"))
+        .expect(".ligpit folder")
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("move-"))
+        .collect();
+    assert!(journals.is_empty(), "journal is removed after filing");
+}
+
+#[test]
+fn lasting_windows_in_use_refusal_reports_and_leaves_the_paper_and_details_as_they_were() {
+    let _serial = METADATA_HOOK_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let temp = temp_dir("ligpit-twins-in-use-lasting");
+    let app_data = temp.path().join("app");
+    let (root, state, ids, sha) = inbox_copies(temp.path(), &app_data, TWIN_RECEIPT, &["a.png"]);
+    let mut old = Metadata::new(&sha, "Inbox/a.png");
+    old.store = Some("Old Store".to_string());
+    old.item = Some("Old Item".to_string());
+    old.date = Some("2026-03-14".to_string());
+    metadata::write_metadata(&root, &old).expect("seed old details");
+    let target = metadata::metadata_path(&root, &sha);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let hook_attempts = Arc::clone(&attempts);
+    metadata::testing::set_replace_hook(move |path| {
+        if path != target {
+            return None;
+        }
+        hook_attempts.fetch_add(1, Ordering::SeqCst);
+        Some(std::io::Error::from_raw_os_error(32))
+    });
+    struct ClearHook;
+    impl Drop for ClearHook {
+        fn drop(&mut self) {
+            metadata::testing::clear_replace_hook();
+        }
+    }
+    let _clear = ClearHook;
+
+    let started = std::time::Instant::now();
+    let error = state
+        .file_file(
+            ids[0],
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-03-14".to_string()),
+                store: Some("New Store".to_string()),
+                item: Some("New Item".to_string()),
+                filename: Some("filed.png".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect_err("lasting refusal is reported");
+    let elapsed = started.elapsed();
+    assert_eq!(error.code, "metadataFailed");
+    assert_eq!(error.message, "This file's details couldn't be saved.");
+    assert!(attempts.load(Ordering::SeqCst) > 1);
+    assert!(elapsed < Duration::from_secs(1), "retry must stay short");
+    assert!(vault_path(&root, "Inbox/a.png").is_file());
+    assert!(!vault_path(&root, "Receipts/2026/filed.png").exists());
+    let row = state.get_file(ids[0]).expect("row still readable");
+    assert_eq!(row.path, "Inbox/a.png");
+    assert_eq!(row.shelf, None);
+    assert_eq!(row.store, None);
+    let stored = metadata::read_metadata(&root, &sha)
+        .expect("read metadata")
+        .expect("old metadata exists");
+    assert_eq!(stored.store.as_deref(), Some("Old Store"));
+    assert_eq!(stored.item.as_deref(), Some("Old Item"));
+    assert_eq!(stored.last_known_rel_path, "Inbox/a.png");
+    let leftovers: Vec<_> = std::fs::read_dir(metadata::metadata_dir(&root))
+        .expect("metadata dir")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".ligpit-tmp-")
+        })
+        .collect();
+    assert!(leftovers.is_empty(), "temporary files must be removed");
+}
+
+#[test]
+fn undo_first_twin_while_second_files_keeps_both_right() {
+    let temp = temp_dir("ligpit-twins-undo-while-moving");
+    let app_data = temp.path().join("app");
+    let (root, state, ids, _sha) =
+        inbox_copies(temp.path(), &app_data, TWIN_RECEIPT, &["a.png", "b.png"]);
+    let base = state.suggest_file(ids[0]).expect("suggest a").filename;
+    let stem = base.trim_end_matches(".png");
+    state
+        .file_file(ids[0], shelf_only("Receipts"))
+        .expect("file a");
+    let second_shown = state.suggest_file(ids[1]).expect("suggest b").filename;
+    assert_eq!(second_shown, format!("{stem} (2).png"));
+    let undo_id = ids[0];
+    let state_arc = std::sync::Arc::new(state);
+    let thread_state = std::sync::Arc::clone(&state_arc);
+    let second = std::thread::spawn(move || {
+        let state_arc = thread_state;
+        state_arc
+            .file_file(ids[1], shelf_only("Receipts"))
+            .expect("file b")
+            .file
+    });
+    let undone = state_arc
+        .undo_filing(undo_id)
+        .expect("undo first twin while second moves");
+    assert_eq!(undone.file.path, "Inbox/a.png");
+    let second = second.join().expect("second filing thread");
+    assert_eq!(second.filename, second_shown);
+    assert!(vault_path(&root, "Inbox/a.png").is_file());
+    assert!(vault_path(&root, &format!("Receipts/2026/{}", second.filename)).is_file());
+    assert!(!vault_path(&root, &format!("Receipts/2026/{base}")).exists());
+}
+
+#[test]
+fn a_taken_long_name_keeps_the_numbered_name_that_was_shown() {
+    let temp = temp_dir("ligpit-long-taken-name");
+    let app_data = temp.path().join("app");
+    let (_root, state, ids, _sha) = inbox_copies(temp.path(), &app_data, TWIN_RECEIPT, &["a.png"]);
+    let stem = "a".repeat(112);
+    let base = format!("{stem}.png");
+    assert_eq!(base.encode_utf16().count(), 116);
+    let year_dir = vault_path(&temp.path().join("Vault"), "Receipts/2026");
+    write_file(&year_dir.join(&base), b"already here");
+    let preview_edits = FileEdits {
+        shelf: Some("Receipts".to_string()),
+        date: Some("2026-03-14".to_string()),
+        filename: Some(base.clone()),
+        ..FileEdits::default()
+    };
+    let preview = state
+        .suggest_file_with_edits(ids[0], &preview_edits)
+        .expect("preview long name");
+    assert_eq!(preview.filename.encode_utf16().count(), 120);
+    assert!(preview.filename.ends_with(" (2).png"));
+    let filed = state
+        .file_file(
+            ids[0],
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-03-14".to_string()),
+                filename: Some(preview.filename.clone()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("file under the long shown name");
+    assert_eq!(filed.file.filename, preview.filename);
+    assert!(vault_path(&_root, &filed.file.path).is_file());
 }
 
 #[test]
@@ -2093,8 +2486,12 @@ fn suggest_file_shows_typed_details_after_restart_turn_and_reading() {
         suggestion.reminder.as_ref().map(|r| r.date.as_str()),
         Some("2029-05-06")
     );
-    assert_eq!(suggestion.filename, filed_a.filename);
-    let filed_b = file_empty_edits_matches_suggestion(&restarted, ids[1], "Bills");
+    assert_eq!(
+        suggestion.filename,
+        filed_a.filename.replace(".png", " (2).png"),
+        "the second copy shows the taken drawer name with a suffix"
+    );
+    let filed_b = file_empty_edits_matches_suggestion(&restarted, ids[1], "Receipts");
     assert_eq!(filed_b.rotated_deg, 90);
     assert_eq!(filed_b.store.as_deref(), Some("Tindahan"));
     assert!(metadata::read_metadata(&root, &sha)

@@ -31,6 +31,12 @@ describe('the next step for a paper with trouble', () => {
     expect(changed).toHaveBeenCalledOnce();
   });
 
+  it('offers to read a damaged PDF again as a PDF', async () => {
+    installFakeCore({ inbox: [fake(1, 'unreadable', { ext: 'pdf' })] });
+    render(<TroubleStep trouble="unreadable" id={1} ext="pdf" onChanged={() => {}} />);
+    await click('Read this PDF again');
+  });
+
   it('says so when that does not work', async () => {
     installFakeCore({ inbox: [fake(1, 'unsupported')], failures: { show_in_folder: 'notFound' } });
     render(<TroubleStep trouble="unsupported" id={1} />);

@@ -9,10 +9,13 @@ use crate::fsops::{self, EntryKind};
 use crate::paths::is_windows_reserved;
 use chrono::NaiveDate;
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File, OpenOptions};
+use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
 
@@ -205,6 +208,11 @@ fn note_metadata_read() {}
 #[doc(hidden)]
 pub mod testing {
     use std::cell::Cell;
+    use std::io;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    type ReplaceHook = Arc<dyn Fn(&Path) -> Option<io::Error> + Send + Sync>;
 
     thread_local! {
         static METADATA_READS: Cell<usize> = const { Cell::new(0) };
@@ -221,6 +229,51 @@ pub mod testing {
     pub(crate) fn record_metadata_read() {
         METADATA_READS.with(|calls| calls.set(calls.get() + 1));
     }
+
+    fn replace_hook_slot() -> &'static Mutex<Option<ReplaceHook>> {
+        static REPLACE_HOOK: OnceLock<Mutex<Option<ReplaceHook>>> = OnceLock::new();
+        REPLACE_HOOK.get_or_init(|| Mutex::new(None))
+    }
+
+    /// Installs a hook that runs before each record replace, so a test can
+    /// refuse a replace with a Windows in-use error or watch overlapping calls.
+    pub fn set_replace_hook<F>(hook: F)
+    where
+        F: Fn(&Path) -> Option<io::Error> + Send + Sync + 'static,
+    {
+        *replace_hook_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(hook));
+    }
+
+    pub fn clear_replace_hook() {
+        *replace_hook_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    pub(crate) fn replace_fault(path: &Path) -> io::Result<()> {
+        let hook = replace_hook_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(hook) = hook {
+            if let Some(error) = hook(path) {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(debug_assertions)]
+fn replace_fault(path: &Path) -> io::Result<()> {
+    testing::replace_fault(path)
+}
+
+#[cfg(not(debug_assertions))]
+fn replace_fault(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 pub fn metadata_dir(vault: &Path) -> PathBuf {
@@ -483,7 +536,7 @@ fn read_capped(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, MetadataError
             limit,
         });
     }
-    let file = File::open(path).map_err(|source| MetadataError::Io {
+    let file = retry_windows_in_use(|| File::open(path)).map_err(|source| MetadataError::Io {
         path: path.to_path_buf(),
         source,
     })?;
@@ -533,6 +586,48 @@ fn temp_sibling(path: &Path) -> PathBuf {
     parent.join(format!(".ligpit-tmp-{}-{nonce:016x}", std::process::id()))
 }
 
+const RECORD_LOCK_STRIPES: usize = 64;
+const WINDOWS_IN_USE_RETRIES: usize = 4;
+const WINDOWS_IN_USE_RETRY_DELAY: Duration = Duration::from_millis(20);
+
+/// One writer at a time for one record path within this app. A bounded stripe
+/// table keeps this independent of how many records a long session writes.
+fn record_lock(path: &Path) -> MutexGuard<'static, ()> {
+    static RECORD_LOCKS: OnceLock<Vec<Mutex<()>>> = OnceLock::new();
+    let locks =
+        RECORD_LOCKS.get_or_init(|| (0..RECORD_LOCK_STRIPES).map(|_| Mutex::new(())).collect());
+    let mut hasher = DefaultHasher::new();
+    path.hash(&mut hasher);
+    let index = (hasher.finish() as usize) % RECORD_LOCK_STRIPES;
+    locks[index]
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Windows reports another program briefly holding a file as a sharing or
+/// lock violation (32 or 33). These codes are not errors `rename` returns on
+/// Unix, so tests can inject them on a Mac to check the retry path too.
+/// Replacing or opening a file another handle still holds can also answer
+/// "access denied" (5). A real refusal only waits out the short retry.
+fn windows_in_use(error: &io::Error) -> bool {
+    let code = error.raw_os_error();
+    fsops::is_windows_sharing_violation_code(code) || (cfg!(windows) && code == Some(5))
+}
+
+fn retry_windows_in_use<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut retries = 0usize;
+    loop {
+        match action() {
+            Ok(value) => return Ok(value),
+            Err(error) if retries < WINDOWS_IN_USE_RETRIES && windows_in_use(&error) => {
+                retries += 1;
+                std::thread::sleep(WINDOWS_IN_USE_RETRY_DELAY);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn replace_file(temp: &Path, dest: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
@@ -576,6 +671,11 @@ fn replace_file(temp: &Path, dest: &Path) -> io::Result<()> {
 /// Writes `bytes` to `path` through a synced hidden temp file and an atomic
 /// replacement. Callers must validate any existing file at `path` first.
 pub(crate) fn atomic_replace_file(path: &Path, bytes: &[u8]) -> Result<(), MetadataError> {
+    let _lock = record_lock(path);
+    atomic_replace_file_locked(path, bytes)
+}
+
+fn atomic_replace_file_locked(path: &Path, bytes: &[u8]) -> Result<(), MetadataError> {
     let parent = path.parent().ok_or_else(|| MetadataError::Io {
         path: path.to_path_buf(),
         source: io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"),
@@ -599,7 +699,10 @@ pub(crate) fn atomic_replace_file(path: &Path, bytes: &[u8]) -> Result<(), Metad
             file.write_all(bytes)?;
             file.sync_all()?;
             drop(file);
-            replace_file(&temp, path)?;
+            retry_windows_in_use(|| {
+                replace_fault(path)?;
+                replace_file(&temp, path)
+            })?;
             sync_parent_dir(parent)?;
             Ok(())
         })();
@@ -639,8 +742,9 @@ pub fn write_metadata(vault: &Path, metadata: &Metadata) -> Result<(), MetadataE
             version: normalized.version,
         });
     }
-    check_ligpit_subdir(vault, "metadata", true)?;
     let path = metadata_path(vault, &normalized.sha256);
+    let _lock = record_lock(&path);
+    check_ligpit_subdir(vault, "metadata", true)?;
     match kind_of(&path)? {
         None => {}
         Some(EntryKind::File) => {
@@ -656,7 +760,7 @@ pub fn write_metadata(vault: &Path, metadata: &Metadata) -> Result<(), MetadataE
             reason: error.to_string(),
         })?;
     bytes.push(b'\n');
-    atomic_replace_file(&path, &bytes)
+    atomic_replace_file_locked(&path, &bytes)
 }
 
 /// Removes one metadata record written for a filing. Returns whether a file
@@ -665,14 +769,15 @@ pub fn remove_metadata(vault: &Path, sha256: &str) -> Result<bool, MetadataError
     if !is_valid_sha256(sha256) {
         return Err(MetadataError::InvalidHash);
     }
+    let path = metadata_path(vault, sha256);
+    let _lock = record_lock(&path);
     if check_ligpit_subdir(vault, "metadata", false)?.is_none() {
         return Ok(false);
     }
-    let path = metadata_path(vault, sha256);
     match kind_of(&path)? {
         None => Ok(false),
         Some(EntryKind::File) => {
-            match fs::remove_file(&path) {
+            match retry_windows_in_use(|| fs::remove_file(&path)) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
                 Err(source) => {
@@ -770,19 +875,7 @@ pub fn migrate_metadata(
         migrated.rotated_deg = Some(rotation);
     }
     write_metadata(vault, &migrated)?;
-    match fs::remove_file(&old_path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(MetadataError::Io {
-                path: old_path,
-                source,
-            })
-        }
-    }
-    if let Some(parent) = old_path.parent() {
-        let _ = sync_parent_dir(parent);
-    }
+    let _ = remove_metadata(vault, old_sha256)?;
     Ok(migrated)
 }
 
@@ -846,8 +939,9 @@ pub fn write_ocr_record_with_rotation(
             limit: MAX_OCR_BYTES,
         });
     }
-    check_ligpit_subdir(vault, "ocr", true)?;
     let path = ocr_path(vault, sha256);
+    let _lock = record_lock(&path);
+    check_ligpit_subdir(vault, "ocr", true)?;
     match kind_of(&path)? {
         None | Some(EntryKind::File) => {}
         Some(EntryKind::Link) => return Err(MetadataError::Link { path: path.clone() }),
@@ -873,7 +967,7 @@ pub fn write_ocr_record_with_rotation(
             limit: MAX_OCR_BYTES,
         });
     }
-    atomic_replace_file(&path, out.as_bytes())
+    atomic_replace_file_locked(&path, out.as_bytes())
 }
 
 pub fn write_ocr_text(vault: &Path, sha256: &str, text: &str) -> Result<(), MetadataError> {
@@ -1027,6 +1121,34 @@ pub fn read_ocr_text(vault: &Path, sha256: &str) -> Result<Option<String>, Metad
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier, Mutex, MutexGuard};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    static HOOK_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_hook_tests() -> MutexGuard<'static, ()> {
+        HOOK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    struct ReplaceHookGuard;
+
+    impl Drop for ReplaceHookGuard {
+        fn drop(&mut self) {
+            testing::clear_replace_hook();
+        }
+    }
+
+    fn install_replace_hook<F>(hook: F) -> ReplaceHookGuard
+    where
+        F: Fn(&Path) -> Option<io::Error> + Send + Sync + 'static,
+    {
+        testing::set_replace_hook(hook);
+        ReplaceHookGuard
+    }
 
     #[test]
     fn temporary_sibling_names_fit_one_component() {
@@ -1039,5 +1161,205 @@ mod tests {
             assert!(name.encode_utf16().count() <= 255);
             assert!(name.starts_with(".ligpit-tmp-"));
         }
+    }
+
+    #[test]
+    fn record_write_retries_a_brief_windows_in_use_refusal() {
+        let _serial = lock_hook_tests();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let vault = dir.path();
+        let sha = "a".repeat(64);
+        let mut record = Metadata::new(&sha, "Inbox/paper.png");
+        record.store = Some("Old Store".to_string());
+        write_metadata(vault, &record).expect("seed record");
+        let target = metadata_path(vault, &sha);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let hooked = target.clone();
+        let _guard = install_replace_hook(move |path| {
+            if path != hooked {
+                return None;
+            }
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                Some(io::Error::from_raw_os_error(32))
+            } else {
+                None
+            }
+        });
+        record.store = Some("New Store".to_string());
+        write_metadata(vault, &record).expect("brief refusal is retried");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        let saved = read_metadata(vault, &sha)
+            .expect("read saved record")
+            .expect("record exists");
+        assert_eq!(saved.store.as_deref(), Some("New Store"));
+    }
+
+    #[test]
+    fn ocr_record_write_retries_a_brief_windows_in_use_refusal() {
+        let _serial = lock_hook_tests();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let vault = dir.path();
+        let sha = "b".repeat(64);
+        let record = OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: "FIRST".to_string(),
+        };
+        write_ocr_record(vault, &sha, &record).expect("seed ocr record");
+        let target = ocr_path(vault, &sha);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let hooked = target.clone();
+        let _guard = install_replace_hook(move |path| {
+            if path != hooked {
+                return None;
+            }
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                Some(io::Error::from_raw_os_error(33))
+            } else {
+                None
+            }
+        });
+        let updated = OcrRecord {
+            text: "SECOND".to_string(),
+            ..record
+        };
+        write_ocr_record(vault, &sha, &updated).expect("brief refusal is retried");
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            read_ocr_record(vault, &sha)
+                .expect("read ocr record")
+                .expect("record exists")
+                .text,
+            "SECOND"
+        );
+    }
+
+    #[test]
+    fn lasting_windows_in_use_refusal_is_reported_and_keeps_the_old_record() {
+        let _serial = lock_hook_tests();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let vault = dir.path();
+        let sha = "c".repeat(64);
+        let mut record = Metadata::new(&sha, "Inbox/paper.png");
+        record.store = Some("Old Store".to_string());
+        write_metadata(vault, &record).expect("seed record");
+        let target = metadata_path(vault, &sha);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let hooked = target.clone();
+        let _guard = install_replace_hook(move |path| {
+            if path != hooked {
+                return None;
+            }
+            seen.fetch_add(1, Ordering::SeqCst);
+            Some(io::Error::from_raw_os_error(32))
+        });
+        record.store = Some("New Store".to_string());
+        let started = Instant::now();
+        let error = write_metadata(vault, &record).expect_err("lasting refusal is reported");
+        let elapsed = started.elapsed();
+        match error {
+            MetadataError::Io { source, .. } => {
+                assert_eq!(source.raw_os_error(), Some(32));
+            }
+            other => panic!("expected io error, got {other}"),
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 5);
+        assert!(elapsed >= Duration::from_millis(80));
+        assert!(elapsed < Duration::from_secs(1), "retry must stay short");
+        let saved = read_metadata(vault, &sha)
+            .expect("read saved record")
+            .expect("record exists");
+        assert_eq!(saved.store.as_deref(), Some("Old Store"));
+        let leftovers: Vec<_> = fs::read_dir(metadata_dir(vault))
+            .expect("metadata dir")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".ligpit-tmp-")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "temporary files must be removed");
+    }
+
+    #[test]
+    fn other_replace_errors_are_not_retried() {
+        let _serial = lock_hook_tests();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let vault = dir.path();
+        let sha = "d".repeat(64);
+        let mut record = Metadata::new(&sha, "Inbox/paper.png");
+        record.store = Some("Old Store".to_string());
+        write_metadata(vault, &record).expect("seed record");
+        let target = metadata_path(vault, &sha);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let hooked = target.clone();
+        let _guard = install_replace_hook(move |path| {
+            if path != hooked {
+                return None;
+            }
+            seen.fetch_add(1, Ordering::SeqCst);
+            Some(io::Error::from_raw_os_error(13))
+        });
+        record.store = Some("New Store".to_string());
+        write_metadata(vault, &record).expect_err("permission error is reported");
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        let saved = read_metadata(vault, &sha)
+            .expect("read saved record")
+            .expect("record exists");
+        assert_eq!(saved.store.as_deref(), Some("Old Store"));
+    }
+
+    #[test]
+    fn one_writer_at_a_time_for_one_record() {
+        let _serial = lock_hook_tests();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let vault = dir.path().to_path_buf();
+        let sha = "e".repeat(64);
+        let target = metadata_path(&vault, &sha);
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let hook_active = Arc::clone(&active);
+        let hook_max = Arc::clone(&max_active);
+        let hooked = target.clone();
+        let _guard = install_replace_hook(move |path| {
+            if path != hooked {
+                return None;
+            }
+            let now = hook_active.fetch_add(1, Ordering::SeqCst) + 1;
+            hook_max.fetch_max(now, Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(30));
+            hook_active.fetch_sub(1, Ordering::SeqCst);
+            None
+        });
+        let barrier = Arc::new(Barrier::new(4));
+        let mut handles = Vec::new();
+        for index in 0..4 {
+            let vault = vault.clone();
+            let sha = sha.clone();
+            let barrier = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                barrier.wait();
+                let mut record = Metadata::new(&sha, format!("Inbox/{index}.png"));
+                record.store = Some(format!("Store {index}"));
+                write_metadata(&vault, &record).expect("concurrent write succeeds");
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("writer thread");
+        }
+        assert_eq!(max_active.load(Ordering::SeqCst), 1);
+        let saved = read_metadata(&vault, &sha)
+            .expect("read final record")
+            .expect("record exists");
+        assert!(saved
+            .store
+            .as_deref()
+            .is_some_and(|store| store.starts_with("Store ")));
     }
 }

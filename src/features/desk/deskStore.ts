@@ -58,6 +58,8 @@ export interface State {
   settingsUnreadable: boolean;
   files: FileView[];
   suggestions: Record<number, SuggestionView>;
+  /** The name last resolved by the engine for a paper's current edits and drawer. */
+  filenames: Record<number, string>;
   edits: Record<number, Edits>;
   byHand: Record<number, boolean>;
   currentId: number | null;
@@ -91,9 +93,19 @@ export type Flight = (paper: Paper, onLanded?: () => void) => { cancel: () => vo
 const SLOW_READ_MS = 12_000;
 const TAKES = 'Ligpit takes PDF, JPEG, PNG, WebP, TIFF and HEIC files.';
 
+/** Several files refused for one reason share a sentence, after their count. */
+const WHY: Record<string, string> = {
+  folder: 'Folders can’t be added. Add the files inside instead.',
+  link: 'Links can’t be added. Add the files themselves instead.',
+  emptyFile: 'They are empty.',
+  notDownloaded: 'They aren’t downloaded yet. Download them, then add them again.',
+  tooLarge: 'They are too large.',
+  notFound: 'They aren’t there any more.',
+};
+
 const initial = (): State => ({
   phase: 'loading', vaultPath: null, syncKind: null, problem: null, settingsUnreadable: false,
-  files: [], suggestions: {}, edits: {}, byHand: {}, currentId: null, shelves: [], pending: {},
+  files: [], suggestions: {}, filenames: {}, edits: {}, byHand: {}, currentId: null, shelves: [], pending: {},
   filed: [], progress: null, slowRead: false, pages: {}, mute: false, muteKnown: false, slip: null, mark: null,
   notice: null, announcement: { id: 0, text: '' }, view: 'desk', gridFilter: 'all', menuOpen: false, nudge: false,
   touched: { n: 0, id: null },
@@ -108,7 +120,19 @@ export class DeskStore {
   private askQueue: number[] = [];
   /** Described before the latest reading: keep showing it, and ask again. */
   private stale = new Set<number>();
+  private filenameSeq = new Map<number, number>();
+  /** The latest description asked for each paper: an earlier answer arriving late is dropped. */
+  private askSeq = new Map<number, number>();
   private generation = 0;
+  /** What was not added, from every drop since the notice was last dismissed. */
+  private leftOut: ImportedFile[] = [];
+  private built = new WeakMap<FileView, { from: readonly unknown[]; paper: Paper }>();
+  /** Lists of waiting papers asked for, and the newest one shown: an older one is dropped. */
+  private lists = 0;
+  private listed = 0;
+  /** What reading last said about each path, for a list that was asked for before it said so. */
+  private heard = new Map<string, { n: number; state: FileView['ocrState']; detail: string | null }>();
+  private news = 0;
   /** The last move asked of the engine for each paper, so the next one waits its turn. */
   private moves = new Map<number, Promise<Where>>();
   /** Papers shown back on the desk before the engine has moved their files. */
@@ -136,15 +160,24 @@ export class DeskStore {
     this.listeners.forEach((listener) => listener());
   }
 
+  /** The same object until something about this paper changes, so its row is not drawn again. */
+  private build(file: FileView): Paper {
+    const { suggestions, filenames, edits, byHand } = this.state;
+    const from = [suggestions[file.id], edits[file.id], byHand[file.id], filenames[file.id]] as const;
+    const kept = this.built.get(file);
+    if (kept && kept.from.every((value, i) => value === from[i])) return kept.paper;
+    const paper = buildPaper(file, from[0] ?? null, from[1] ?? {}, !!from[2], from[3]);
+    this.built.set(file, { from, paper });
+    return paper;
+  }
+
   paper(id: number | null): Paper | null {
-    const { files, suggestions, edits, byHand } = this.state;
-    const file = files.find((f) => f.id === id);
-    return file ? buildPaper(file, suggestions[file.id] ?? null, edits[file.id] ?? {}, !!byHand[file.id]) : null;
+    const file = this.state.files.find((f) => f.id === id);
+    return file ? this.build(file) : null;
   }
 
   papers(): Paper[] {
-    const { files, suggestions, edits, byHand } = this.state;
-    return files.map((file) => buildPaper(file, suggestions[file.id] ?? null, edits[file.id] ?? {}, !!byHand[file.id]));
+    return this.state.files.map((file) => this.build(file));
   }
 
   current = () => this.paper(this.state.currentId);
@@ -161,7 +194,10 @@ export class DeskStore {
     this.markToken += 1;
     this.set({ slip: null, mark: null });
   };
-  dismissNotice = () => this.set({ notice: null });
+  dismissNotice = () => {
+    this.leftOut = [];
+    this.set({ notice: null });
+  };
 
   /* ----- opening the folder ----- */
 
@@ -194,14 +230,17 @@ export class DeskStore {
     this.asking.clear();
     this.askQueue = [];
     this.stale.clear();
+    this.filenameSeq.clear();
+    this.leftOut = [];
+    this.heard.clear();
     this.moves.clear();
     this.returning.clear();
     this.change = null;
     forgetPages();
     if (this.state.phase === 'problem' || this.state.phase === 'missing') this.set({ phase: 'loading' });
     this.set({
-      files: [], suggestions: {}, edits: {}, byHand: {}, currentId: null, filed: [], pending: {}, slip: null, mark: null,
-      shelves: [], progress: null, problem: null, view: 'desk', vaultPath: vaultPath ?? this.state.vaultPath,
+      files: [], suggestions: {}, filenames: {}, edits: {}, byHand: {}, currentId: null, filed: [], pending: {}, slip: null, mark: null,
+      shelves: [], pages: {}, notice: null, progress: null, problem: null, view: 'desk', vaultPath: vaultPath ?? this.state.vaultPath,
     });
     await this.reload();
     if (this.state.phase !== 'problem' && this.state.phase !== 'missing') this.set({ phase: 'desk' });
@@ -264,10 +303,18 @@ export class DeskStore {
 
   async reload(retry = true): Promise<void> {
     const generation = this.generation;
+    const list = ++this.lists;
+    const before = this.news;
     try {
       const [inbox, shelves] = await Promise.all([listInbox(), shelfSummary()]);
-      if (generation !== this.generation) return;
-      let files = inbox.filter((file) => !this.gone.has(file.id));
+      if (generation !== this.generation || list < this.listed) return;
+      this.listed = list;
+      let files = inbox
+        .filter((file) => !this.gone.has(file.id))
+        .map((file) => {
+          const said = this.heard.get(file.path);
+          return said && said.n > before ? { ...file, ocrState: said.state, ocrDetail: said.detail } : file;
+        });
       for (const file of this.returning.values()) files = withPaper(files, file);
       const currentId = files.some((f) => f.id === this.state.currentId)
         ? this.state.currentId
@@ -308,20 +355,54 @@ export class DeskStore {
       const generation = this.generation;
       this.asking.add(id);
       this.stale.delete(id);
+      const turn = (this.askSeq.get(id) ?? 0) + 1;
+      this.askSeq.set(id, turn);
+      const late = () => generation !== this.generation || this.askSeq.get(id) !== turn;
       suggestFile(id)
         .then((suggestion) => {
-          if (generation === this.generation) this.set({ suggestions: { ...this.state.suggestions, [id]: suggestion } });
+          if (late()) return;
+          const draft = this.state.edits[id];
+          if (draft && Object.keys(draft).length > 0) {
+            this.set({ suggestions: { ...this.state.suggestions, [id]: suggestion } });
+            this.refreshFilename(id);
+          } else {
+            this.set({
+              suggestions: { ...this.state.suggestions, [id]: suggestion },
+              filenames: { ...this.state.filenames, [id]: suggestion.filename },
+            });
+          }
         })
         .catch((error: unknown) => {
           const code = errorCode(error);
           if (code === 'notFound' || code === 'fileMissing' || code === 'vaultChanged') void this.reload();
         })
         .finally(() => {
-          if (generation !== this.generation) return;
+          if (late()) return;
           this.asking.delete(id);
-          this.ask();
+          // It changed while the answer was on its way.
+          if (this.stale.has(id)) this.gather();
+          else this.ask();
         });
     }
+  }
+
+  /** Asks the engine for the saved name of this paper's current words and drawer. */
+  private refreshFilename(id: number) {
+    const file = this.state.files.find((f) => f.id === id);
+    const suggestion = this.state.suggestions[id];
+    if (!file || !suggestion) return;
+    const edits = this.state.edits[id] ?? {};
+    const paper = buildPaper(file, suggestion, edits, !!this.state.byHand[id]);
+    const payload = editsForEngine(paper, edits);
+    const seq = (this.filenameSeq.get(id) ?? 0) + 1;
+    this.filenameSeq.set(id, seq);
+    const generation = this.generation;
+    suggestFile(id, payload)
+      .then((found) => {
+        if (generation !== this.generation || this.filenameSeq.get(id) !== seq) return;
+        this.set({ filenames: { ...this.state.filenames, [id]: found.filename } });
+      })
+      .catch(() => {});
   }
 
   private countPages() {
@@ -337,6 +418,7 @@ export class DeskStore {
     let changed = false;
     const files = [...this.state.files];
     for (const update of progress.files) {
+      this.heard.set(update.relPath, { n: ++this.news, state: update.state, detail: update.detail });
       const index = files.findIndex((f) => f.path === update.relPath);
       if (index < 0) {
         unknown ||= update.relPath.startsWith('Inbox/');
@@ -371,13 +453,25 @@ export class DeskStore {
   async add(paths: string[]) {
     if (!paths.length || this.state.phase !== 'desk') return;
     if (!this.state.mute) playSound('arrive');
+    const generation = this.generation;
     try {
       const results = await importPaths(paths);
+      // Another folder is open now: what was said about this drop is not about it.
+      if (generation !== this.generation) return;
       const added = results.filter((r) => r.status === 'imported').length;
-      this.set({ notice: noticeFor(results) });
+      const said = noticeFor(results)?.lines ?? [];
+      // The same file left out twice is still one file.
+      const key = (r: ImportedFile) => `${r.status} ${r.code} ${r.sourceName}`;
+      const unread = results.filter((r) => r.status !== 'imported' || r.id === null);
+      const again = new Set(unread.map(key));
+      // A file added after all is no longer left out.
+      const nowIn = new Set(results.filter((r) => r.status === 'imported').map((r) => r.sourceName));
+      this.leftOut = [...this.leftOut.filter((r) => !again.has(key(r)) && !nowIn.has(r.sourceName)), ...unread];
+      this.set({ notice: noticeFor(this.leftOut) });
       await this.reload();
-      if (added) this.announce(added === 1 ? 'Added 1 file to Inbox' : `Added ${added} files to Inbox`);
-      else if (this.state.notice) this.announce(this.state.notice.lines.join(' '));
+      const count = added === 1 ? 'Added 1 file to Inbox' : added ? `Added ${added} files to Inbox` : '';
+      const words = [count && said.length ? `${count}.` : count, ...said].filter(Boolean).join(' ');
+      if (words) this.announce(words);
     } catch (error) {
       this.fail(error);
     }
@@ -405,12 +499,24 @@ export class DeskStore {
     this.gather();
   };
 
+  private clearFilename(id: number) {
+    this.filenameSeq.set(id, (this.filenameSeq.get(id) ?? 0) + 1);
+    const { [id]: _old, ...rest } = this.state.filenames;
+    return rest;
+  }
+
   edit = (id: number, patch: Edits) => {
-    this.set({ edits: { ...this.state.edits, [id]: { ...this.state.edits[id], ...patch } } });
+    const filenames = this.clearFilename(id);
+    this.set({ edits: { ...this.state.edits, [id]: { ...this.state.edits[id], ...patch } }, filenames });
+    this.refreshFilename(id);
   };
 
   /** Puts a slot back to whatever it was before an edit. */
-  restore = (id: number, previous: Edits) => this.set({ edits: { ...this.state.edits, [id]: previous } });
+  restore = (id: number, previous: Edits) => {
+    const filenames = this.clearFilename(id);
+    this.set({ edits: { ...this.state.edits, [id]: previous }, filenames });
+    this.refreshFilename(id);
+  };
 
   /** Puts the old date back where the typed one could not be read. False if there was none. */
   dropUnreadDates = () => {
@@ -521,6 +627,7 @@ export class DeskStore {
           slip: filing.undone ? this.state.slip : { id: ++this.counter, message: `Filed in ${shelf}.`, shelf, ms: 8000, undo: true },
         });
         this.refreshWaiting();
+        this.touch(file.id);
         void this.settle(shelf, 1);
         return 'drawer';
       },
@@ -540,16 +647,34 @@ export class DeskStore {
         filing.copy?.cancel();
         this.gone.delete(file.id);
         this.markToken += 1;
+        // A list of drawers or a half-typed word belongs to the paper in front, so that one stays.
+        const busy = this.state.menuOpen || !!document.activeElement?.closest('.say [role="textbox"]');
         this.set({
           files: withPaper(this.state.files, file),
-          currentId: file.id,
+          currentId: busy ? (this.state.currentId ?? file.id) : file.id,
           filed: this.state.filed.filter((f) => f !== filing),
           mark: null,
         });
+        // New words inside: what was worked out for the old file no longer counts.
+        if (code === 'fileChanged') {
+          const { [file.id]: _old, ...suggestions } = this.state.suggestions;
+          this.set({ suggestions });
+        }
         this.refreshWaiting();
+        if (code === 'filenameTaken') {
+          const filenames = this.clearFilename(file.id);
+          this.set({ filenames });
+          this.refreshFilename(file.id);
+          this.say('That name was taken while you waited. Check the new name, then file it again.', shelf, 12000);
+          return 'desk';
+        }
         if (code === 'vaultChanged') void this.reload();
         else if (code === 'vaultMissing') this.set({ phase: 'missing' });
-        else if (code === 'fileMissing' || code === 'notFound') {
+        else if (code === 'fileChanged' || code === 'notDownloaded') {
+          // The engine's own sentence says what happened and what to do.
+          this.say((error as { message?: string }).message || NOTES.fault, shelf, 20_000);
+          void this.reload();
+        } else if (code === 'fileMissing' || code === 'notFound') {
           this.say(NOTES.fileGone, undefined, 12000);
           void this.reload();
         } else this.say(NOTES.moveFailed, shelf, 12000);
@@ -609,6 +734,7 @@ export class DeskStore {
           // The file is back; only the index is behind.
           this.returning.delete(id);
           this.say(NOTES.indexError, shelf, 12000);
+          this.touch(id);
           void this.settle(shelf, -1);
           return 'desk';
         }
@@ -628,7 +754,13 @@ export class DeskStore {
     this.moves.set(id, done);
   };
 
+  /** A file has moved: an open drawer reads its list again. */
+  private touch(id: number) {
+    this.set({ touched: { n: this.state.touched.n + 1, id } });
+  }
+
   private putBack(shelf: Shelf, { file, restoredName }: UndoResult, latest: boolean) {
+    this.touch(file.id);
     void this.settle(shelf, -1);
     if (!latest) return;
     this.returning.delete(file.id);
@@ -755,8 +887,12 @@ export function noticeFor(results: ImportedFile[]): Notice | null {
   const failed = refused.filter((r) => r.code === 'copyFailed' || r.code === 'readFailed' || r.code === 'changedDuringCopy');
   if (failed.length === 1) lines.push(`${failed[0]!.sourceName} couldn’t be copied. Your original is unchanged. Check free space and try again.`);
   else if (failed.length > 1) lines.push(`${failed.length} files couldn’t be copied. Your originals are unchanged. Check free space and try again.`);
-  for (const other of refused.filter((r) => !unsupported.includes(r) && !failed.includes(r))) {
-    lines.push(`${other.sourceName} wasn’t added. ${other.message ?? ''}`.trim());
+  const others = refused.filter((r) => !unsupported.includes(r) && !failed.includes(r));
+  for (const code of new Set(others.map((r) => r.code))) {
+    const same = others.filter((r) => r.code === code);
+    const why = same.length === 1 ? same[0]!.message : WHY[code ?? ''] ?? same[0]!.message;
+    const who = same.length === 1 ? `${same[0]!.sourceName} wasn’t added.` : `${same.length} files weren’t added.`;
+    lines.push(`${who} ${why ?? ''}`.trim());
   }
   if (known.length === 1) lines.push(`${known[0]!.sourceName} is already in your folder, so it wasn’t added again.`);
   else if (known.length > 1) lines.push(`${known.length} files are already in your folder, so they weren’t added again.`);
@@ -769,7 +905,7 @@ export function noticeFor(results: ImportedFile[]): Notice | null {
     return at ? [{ name: r.sourceName, id: r.id, at }] : [];
   });
   return {
-    lines: lines.slice(0, 3), names: many ? [...refused, ...known].map((r) => r.sourceName) : [],
+    lines, names: many ? [...refused, ...known].map((r) => r.sourceName) : [],
     ...(found.length ? { known: found } : {}),
   };
 }

@@ -94,6 +94,7 @@ pub struct SuggestionView {
     pub item: Option<String>,
     pub shelf: Option<String>,
     pub filename: String,
+    pub base_filename: String,
     pub reminder: Option<ReminderView>,
     pub doc_kind: String,
     pub doubtful_fields: Vec<String>,
@@ -427,13 +428,14 @@ fn raw_suggestion_for_row(session: &VaultSession, row: &FileRow) -> Suggestion {
     })
 }
 
-fn suggestion_for_row(session: &VaultSession, row: &FileRow) -> Suggestion {
+fn suggestion_for_row(session: &VaultSession, row: &FileRow) -> (Suggestion, String) {
     let mut suggestion = raw_suggestion_for_row(session, row);
+    let base_filename = suggestion.filename.clone();
     let saved = metadata::read_metadata(&session.root, &row.sha256)
         .ok()
         .flatten();
     let Some(saved) = saved.filter(Metadata::has_filed_details) else {
-        return suggestion;
+        return (suggestion, base_filename);
     };
     let saved_date = saved
         .date
@@ -477,10 +479,27 @@ fn suggestion_for_row(session: &VaultSession, row: &FileRow) -> Suggestion {
     suggestion
         .doubtful_fields
         .retain(|field| field != "store" && field != "item");
-    suggestion
+    let base_filename = suggestion.filename.clone();
+    (suggestion, base_filename)
 }
 
-fn suggestion_view(suggestion: Suggestion) -> SuggestionView {
+fn shown_name_for(
+    session: &VaultSession,
+    shelf: Option<ShelfKind>,
+    date: NaiveDate,
+    base_filename: &str,
+) -> String {
+    match shelf {
+        Some(shelf) => {
+            let dir = paths::filing_dir(&session.root, shelf, date.year());
+            fsops::next_available_name(&dir, base_filename)
+                .unwrap_or_else(|_| base_filename.to_string())
+        }
+        None => base_filename.to_string(),
+    }
+}
+
+fn suggestion_view(suggestion: Suggestion, base_filename: &str) -> SuggestionView {
     SuggestionView {
         date: format_date(suggestion.date),
         date_needs_check: suggestion.date_needs_check,
@@ -490,6 +509,7 @@ fn suggestion_view(suggestion: Suggestion) -> SuggestionView {
             .shelf
             .map(|shelf| shelf.folder_name().to_string()),
         filename: paths::display_safe(&suggestion.filename),
+        base_filename: paths::display_safe(base_filename),
         reminder: suggestion.reminder.map(|reminder| ReminderView {
             date: format_date(reminder.date),
             kind: match reminder.kind {
@@ -687,16 +707,20 @@ fn apply_prepared_edits(record: &mut Metadata, prepared: &PreparedEdits) {
 }
 
 fn normalize_requested_filename(raw: &str, original_ext: &str) -> String {
-    let sanitized = paths::sanitize_component(raw.trim());
+    let trimmed = raw.trim();
     if original_ext.is_empty() {
-        return sanitized;
+        return paths::sanitize_component(trimmed);
     }
     let suffix = format!(".{original_ext}");
-    if sanitized.to_ascii_lowercase().ends_with(&suffix) {
-        return sanitized;
+    if trimmed
+        .to_ascii_lowercase()
+        .ends_with(&suffix.to_ascii_lowercase())
+    {
+        return paths::sanitize_full_component(trimmed);
     }
+    let sanitized = paths::sanitize_component(trimmed);
     let combined = format!("{sanitized}.{original_ext}");
-    let sanitized_again = paths::sanitize_component(&combined);
+    let sanitized_again = paths::sanitize_full_component(&combined);
     if sanitized_again == paths::FALLBACK_COMPONENT {
         format!("untitled.{original_ext}")
     } else {
@@ -1134,11 +1158,118 @@ impl AppState {
         Ok(file_view(&session, &row))
     }
 
+    fn remember_shown(&self, id: i64, base: &str, shown: &str, shelf: Option<String>) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .shown_names
+            .insert(
+                id,
+                super::ShownName {
+                    base: base.to_string(),
+                    shown: shown.to_string(),
+                    shelf,
+                },
+            );
+    }
+
     pub fn suggest_file(&self, id: i64) -> Result<SuggestionView, CommandError> {
         let session = self.session()?;
         let row = resolve_row(&session, id)?;
         ensure_row_path_inside_vault(&session, &row)?;
-        Ok(suggestion_view(suggestion_for_row(&session, &row)))
+        let (mut suggestion, base_filename) = suggestion_for_row(&session, &row);
+        let shelf = suggestion.shelf;
+        let shown = shown_name_for(&session, shelf, suggestion.date, &base_filename);
+        suggestion.filename = shown.clone();
+        self.remember_shown(
+            id,
+            &base_filename,
+            &shown,
+            shelf.map(|shelf| shelf.folder_name().to_string()),
+        );
+        Ok(suggestion_view(suggestion, &base_filename))
+    }
+
+    pub fn suggest_file_with_edits(
+        &self,
+        id: i64,
+        edits: &FileEdits,
+    ) -> Result<SuggestionView, CommandError> {
+        let session = self.session()?;
+        let row = resolve_row(&session, id)?;
+        ensure_row_path_inside_vault(&session, &row)?;
+        let raw = raw_suggestion_for_row(&session, &row);
+        let saved = metadata::read_metadata(&session.root, &row.sha256)
+            .ok()
+            .flatten();
+        let saved_details = saved.as_ref().filter(|record| record.has_filed_details());
+        let prepared = prepare_edits(edits)?;
+        let details = resolve_filing_details(saved_details, &raw, &prepared);
+        let original_filename = basename(&row.vault_rel_path).to_string();
+        let original_ext = Path::new(&original_filename)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let base_filename = match edits.filename.as_deref().map(str::trim) {
+            Some(value) if !value.is_empty() => normalize_requested_filename(value, &original_ext),
+            _ => filename_for_details(&details, raw.doc_kind, &original_filename),
+        };
+        let chosen_shelf = edits
+            .shelf
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .and_then(shelf_from_str)
+            .or(raw.shelf);
+        let today = Local::now().date_naive();
+        let reminder = match details.due_date.as_deref() {
+            Some(value) => NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                .ok()
+                .map(|date| {
+                    let (kind, source) = match &raw.reminder {
+                        Some(existing) => (existing.kind, existing.source),
+                        None => (
+                            reminder_kind_for_doc_kind(raw.doc_kind),
+                            ReminderSource::ExplicitDate,
+                        ),
+                    };
+                    ReminderCandidate {
+                        date,
+                        kind,
+                        source,
+                        is_past: date < today,
+                    }
+                }),
+            None => None,
+        };
+        let saved_date = saved_details
+            .and_then(|record| record.date.as_deref())
+            .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+            .is_some();
+        let mut suggestion = raw;
+        suggestion.date = details.date;
+        suggestion.store = details.store;
+        suggestion.item = details.item;
+        suggestion.shelf = chosen_shelf;
+        suggestion.reminder = reminder;
+        if saved_date {
+            suggestion.date_needs_check = false;
+            suggestion.alt_date = None;
+            suggestion.doubtful_fields.retain(|field| field != "date");
+        }
+        suggestion
+            .doubtful_fields
+            .retain(|field| field != "store" && field != "item");
+        let shown = shown_name_for(&session, chosen_shelf, details.date, &base_filename);
+        suggestion.filename = shown.clone();
+        self.remember_shown(
+            id,
+            &base_filename,
+            &shown,
+            chosen_shelf.map(|shelf| shelf.folder_name().to_string()),
+        );
+        Ok(suggestion_view(suggestion, &base_filename))
     }
 
     fn ingest_changed_inbox_file(
@@ -1321,10 +1452,33 @@ impl AppState {
             .and_then(|value| value.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let preferred_name = match edits.filename.as_deref().map(str::trim) {
-            Some(value) if !value.is_empty() => normalize_requested_filename(value, &original_ext),
-            _ => filename_for_details(&details, suggestion.doc_kind, &original_filename),
+        let typed_name = match edits.filename.as_deref().map(str::trim) {
+            Some(value) if !value.is_empty() => {
+                Some(normalize_requested_filename(value, &original_ext))
+            }
+            _ => None,
         };
+        let base_name = match &typed_name {
+            Some(name) => name.clone(),
+            None => filename_for_details(&details, suggestion.doc_kind, &original_filename),
+        };
+        let stored_shown = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .shown_names
+            .get(&id)
+            .cloned()
+            .filter(|shown| {
+                shown.shelf.as_deref() == Some(shelf.folder_name())
+                    && (shown.base == base_name || shown.shown == base_name)
+            });
+        let numbering_base = stored_shown
+            .as_ref()
+            .map(|shown| shown.base.clone())
+            .unwrap_or_else(|| base_name.clone());
+        let expected_name = typed_name.or_else(|| stored_shown.map(|shown| shown.shown));
+        let preferred_name = expected_name.clone().unwrap_or_else(|| base_name.clone());
 
         let mut metadata_record = previous_metadata
             .clone()
@@ -1367,8 +1521,56 @@ impl AppState {
             if !year_existed {
                 self.mark_session_created_year_dir(&session, &year_dir_rel);
             }
-            match fsops::move_into_dir(&source_path, &filing_dir, &preferred_name) {
-                Ok(published) => Ok(published),
+            let moved = match expected_name.as_deref() {
+                Some(first_name) => {
+                    let mut name = first_name.to_string();
+                    let mut attempts = 0usize;
+                    loop {
+                        match fsops::move_into_dir_exact(&source_path, &filing_dir, &name) {
+                            Err(fsops::FsError::NameTaken { .. })
+                                if attempts < 8
+                                    && self.own_filing_taken(shelf.folder_name(), year, &name) =>
+                            {
+                                let next = match fsops::next_available_name(
+                                    &filing_dir,
+                                    &numbering_base,
+                                ) {
+                                    Ok(next) => next,
+                                    Err(_) => {
+                                        break fsops::move_into_dir_exact(
+                                            &source_path,
+                                            &filing_dir,
+                                            &name,
+                                        )
+                                    }
+                                };
+                                if next == name {
+                                    break fsops::move_into_dir_exact(
+                                        &source_path,
+                                        &filing_dir,
+                                        &name,
+                                    );
+                                }
+                                name = next;
+                                attempts += 1;
+                            }
+                            other => break other,
+                        }
+                    }
+                }
+                None => fsops::move_into_dir(&source_path, &filing_dir, &preferred_name),
+            };
+            match moved {
+                Ok(published) => {
+                    if let Some(name) = published.path.file_name() {
+                        self.remember_own_filing(
+                            shelf.folder_name(),
+                            year,
+                            &name.to_string_lossy(),
+                        );
+                    }
+                    Ok(published)
+                }
                 Err(error) => {
                     let source_still_there = matches!(
                         fsops::entry_kind_no_follow(&source_path),
@@ -1387,14 +1589,26 @@ impl AppState {
                         &row.sha256,
                         previous_metadata.as_ref(),
                     );
-                    Err(CommandError::new(
-                        "moveFailed",
-                        "This file couldn't be moved and is still in Inbox.",
-                    ))
+                    if matches!(error, fsops::FsError::NameTaken { .. }) {
+                        Err(CommandError::new(
+                            "filenameTaken",
+                            "That name was taken while you waited. Press File again to use the new name.",
+                        ))
+                    } else {
+                        Err(CommandError::new(
+                            "moveFailed",
+                            "This file couldn't be moved and is still in Inbox.",
+                        ))
+                    }
                 }
             }
         })();
         let published = move_result?;
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .shown_names
+            .remove(&id);
         let filed_at_us = self.next_filed_at_us();
         let new_rel_path = published
             .path
@@ -1414,6 +1628,7 @@ impl AppState {
             });
         let filed_filename = basename(&new_rel_path).to_string();
         if published.sha256 != row.sha256 {
+            self.forget_own_filing(shelf.folder_name(), year, &filed_filename);
             if let Some(parent) = source_path.parent() {
                 let _ = fsops::move_into_dir(&published.path, parent, &original_filename);
             }
@@ -1624,7 +1839,7 @@ impl AppState {
                     .and_then(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
                     .map(|date| date.year())
             })
-            .unwrap_or_else(|| suggestion_for_row(&session, &row).date.year());
+            .unwrap_or_else(|| suggestion_for_row(&session, &row).0.date.year());
         let target_dir_rel = format!("{}/{}", target_shelf.folder_name(), target_year);
         let target_rel_path = format!("{target_dir_rel}/{target_name}");
         if target_rel_path == original_rel_path && !date_changed {
@@ -1726,6 +1941,7 @@ impl AppState {
                 "This file changed while it was being moved. Nothing was moved.",
             ));
         }
+        self.remember_own_filing(target_shelf.folder_name(), target_year, &new_filename);
         let old_year_dir_rel = original_rel_path
             .rsplit_once('/')
             .map(|(parent, _)| parent.to_string())
@@ -2241,7 +2457,10 @@ impl AppState {
                     PdfError::LibraryNotFound(_) | PdfError::LibraryUnavailable(_) => {
                         CommandError::new("pdfUnavailable", "This copy of Ligpit can't open PDFs.")
                     }
-                    PdfError::Invalid | PdfError::RenderFailed | PdfError::TimedOut => {
+                    PdfError::Invalid
+                    | PdfError::RenderFailed
+                    | PdfError::TimedOut
+                    | PdfError::HelperLost => {
                         CommandError::new("unreadable", "This page couldn't be shown.")
                     }
                 },
@@ -2490,11 +2709,15 @@ pub async fn get_file(state: State<'_, Arc<AppState>>, id: i64) -> Result<FileVi
 pub async fn suggest_file(
     state: State<'_, Arc<AppState>>,
     id: i64,
+    edits: Option<FileEdits>,
 ) -> Result<SuggestionView, CommandError> {
     let state = shared(&state);
-    tauri::async_runtime::spawn_blocking(move || state.suggest_file(id))
-        .await
-        .map_err(|_| CommandError::internal())?
+    tauri::async_runtime::spawn_blocking(move || match edits {
+        Some(edits) => state.suggest_file_with_edits(id, &edits),
+        None => state.suggest_file(id),
+    })
+    .await
+    .map_err(|_| CommandError::internal())?
 }
 
 #[tauri::command]

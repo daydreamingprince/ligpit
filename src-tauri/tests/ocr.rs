@@ -6,6 +6,7 @@ mod common;
 use chrono::NaiveDate;
 use common::{cpu_duration_once, min_cpu_span, WAIT_TIMEOUT};
 use image::DynamicImage;
+use ligpit_lib::clock::{Clock, FakeClock};
 use ligpit_lib::db::Db;
 use ligpit_lib::decode::{self, DecodeError};
 use ligpit_lib::metadata;
@@ -1902,6 +1903,118 @@ fn temporary_vision_failure_twice_stays_queued_for_the_next_start_without_loopin
 }
 
 #[test]
+fn idle_queue_wake_watcher_does_not_sample_the_clock() {
+    let fixture = queue_fixture("ligpit-queue-idle-wake");
+    let clock = FakeClock::new();
+    let engine = mock_engine("mock", "unused", EngineOptions::default());
+    let queue = OcrQueue::with_engine_and_clock(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    )
+    .expect("queue");
+    std::thread::sleep(Duration::from_millis(350));
+    assert_eq!(
+        clock.samples(),
+        0,
+        "the wake watcher must rest with nothing in the Waiting state"
+    );
+    drop(queue);
+}
+
+#[test]
+fn waiting_queue_wake_watcher_checks_at_most_every_two_seconds() {
+    let fixture = queue_fixture("ligpit-queue-waiting-wake");
+    let path = write_inbox(&fixture, "receipt.png", &synthetic_png(165));
+    let clock = FakeClock::new();
+    let engine = mock_engine(
+        "mock",
+        "UNUSED 1651",
+        EngineOptions {
+            temporary_failures: usize::MAX,
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine_and_clock(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    )
+    .expect("queue");
+    rebuild(&fixture);
+    queue.enqueue(vec![path]);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    let samples = clock.samples();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(
+        clock.samples() <= samples + 1,
+        "a waiting queue sampled the clock {} more times in 400 ms",
+        clock.samples().saturating_sub(samples)
+    );
+    drop(queue);
+}
+
+#[test]
+fn waiting_reading_is_tried_again_by_itself_after_sleep() {
+    let fixture = queue_fixture("ligpit-queue-wake-retry");
+    let path = write_inbox(&fixture, "receipt.png", &synthetic_png(164));
+    let rel = "Inbox/receipt.png";
+    let clock = FakeClock::new();
+    let engine = mock_engine(
+        "mock",
+        "AFTER SLEEP 1641",
+        EngineOptions {
+            temporary_failures: 2,
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine_and_clock(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    )
+    .expect("queue");
+    let receiver = queue.subscribe();
+    rebuild(&fixture);
+    queue.enqueue(vec![path]);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(row(&fixture, rel).ocr_state, "queued");
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
+    std::thread::sleep(Duration::from_millis(250));
+    clock.advance_asleep(Duration::from_secs(3600));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while row(&fixture, rel).ocr_state != "done" {
+        assert!(
+            Instant::now() < deadline,
+            "a reading waiting on a cut-off read must be tried again after waking"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 3);
+    let mut saw_waiting = false;
+    let mut requeued_event = false;
+    for event in receiver.try_iter() {
+        if event.state == OcrFileState::Waiting {
+            saw_waiting = true;
+        } else if saw_waiting && event.state == OcrFileState::Queued {
+            requeued_event = true;
+        }
+    }
+    assert!(
+        requeued_event,
+        "waking a waiting reading must send its queued progress event"
+    );
+    assert!(search::search(&fixture.db, "AFTER")
+        .expect("search")
+        .iter()
+        .any(|hit| hit.vault_rel_path == rel));
+}
+
+#[test]
 fn permanent_vision_failure_is_not_retried_and_ends_failed() {
     let fixture = queue_fixture("ligpit-queue-vision-invalid-image");
     let path = write_inbox(&fixture, "receipt.png", &synthetic_png(163));
@@ -2241,6 +2354,59 @@ fn idle_monitor_does_not_wake_without_a_helper() {
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(engine.testing_idle_checks(), checks);
     assert_eq!(engine.testing_idle_wakes(), wakes);
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn stopped_helper_keeps_its_limit_across_pretend_sleep() {
+    warm_helper_executable();
+    let clock = FakeClock::new();
+    let engine = ligpit_lib::ocr::vision::VisionEngine::with_test_helper_and_idle_clock(
+        env!("CARGO_BIN_EXE_ligpit"),
+        Some("hang"),
+        Duration::from_millis(150),
+        Duration::from_millis(150),
+        Duration::from_secs(60),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    );
+    let image = decode::decode_bytes(&synthetic_png(217)).expect("synthetic image");
+    let engine_ref = &engine;
+    let (sender, receiver) = mpsc::channel();
+    let mut pid = 0u32;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    std::thread::scope(|scope| {
+        let handle = scope.spawn(move || {
+            let _ = sender.send(engine_ref.ocr_image(&image));
+        });
+        while pid == 0 {
+            pid = engine.testing_helper_pid().unwrap_or(0);
+            assert!(Instant::now() < deadline, "helper should start");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let stopped = std::process::Command::new("/bin/kill")
+            .args(["-STOP", &pid.to_string()])
+            .status()
+            .expect("stop helper");
+        assert!(stopped.success());
+        clock.advance_asleep(Duration::from_secs(3600));
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(
+            matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "sleep time must not time out a stopped helper"
+        );
+        let resumed = std::process::Command::new("/bin/kill")
+            .args(["-CONT", &pid.to_string()])
+            .status()
+            .expect("resume helper");
+        assert!(resumed.success());
+        clock.advance_awake(Duration::from_millis(151));
+        let outcome = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("awake limit should time out the stopped helper");
+        assert!(outcome.is_err());
+        handle.join().expect("reader thread");
+    });
+    assert!(wait_until_gone(pid, Duration::from_secs(5)));
 }
 
 #[cfg(all(target_os = "macos", debug_assertions))]
@@ -3244,39 +3410,6 @@ fn enqueue_ten_thousand_paths_is_fast_and_emits_a_batch_event() {
     queue.shutdown();
     gate.release();
     assert!(queue.wait_until_idle(WAIT_TIMEOUT));
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn reading_queue_releases_unused_memory_once_when_it_becomes_empty() {
-    let fixture = queue_fixture("ligpit-queue-memory-release");
-    let mut paths = Vec::new();
-    for index in 0..4u8 {
-        paths.push(write_inbox(
-            &fixture,
-            &format!("page-{index}.png"),
-            &synthetic_png(150 + index),
-        ));
-    }
-    rebuild(&fixture);
-    let engine = mock_engine("mock", "MEMORY TOKEN 6060", EngineOptions::default());
-    let queue = OcrQueue::with_engine(
-        &fixture.vault,
-        Arc::clone(&fixture.db),
-        trait_engine(&engine),
-    )
-    .expect("queue");
-    queue_testing::reset_pressure_relief_calls(&queue);
-    queue.enqueue(paths.clone());
-    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
-    assert_eq!(
-        queue_testing::pressure_relief_calls(&queue),
-        1,
-        "a batch of four pages should release memory once when the queue empties"
-    );
-    queue.enqueue(vec![paths[0].clone()]);
-    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
-    assert_eq!(queue_testing::pressure_relief_calls(&queue), 2);
 }
 
 #[test]

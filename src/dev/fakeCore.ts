@@ -27,6 +27,8 @@ export interface Scenario {
   nameTaken?: boolean;
   /** Papers returned by `recent_filings` before any typing. */
   recent?: FileView[];
+  /** Names already taken outside Ligpit, as Shelf/Year/Filename. */
+  takenNames?: string[];
   /** Shop names for the made-up papers in the drawers. */
   stores?: string[];
 }
@@ -42,6 +44,8 @@ export interface FakeCore {
   fail: (cmd: string, code: string | null) => void;
   /** Keeps a command unanswered until the returned function is called. */
   hold: (cmd: string) => () => void;
+  /** Adds a name taken by another program after the first suggestion was shown. */
+  externalTake: (shelf: Shelf, year: number, filename: string) => void;
   setStatus: (status: Partial<VaultStatus>) => void;
   inbox: () => number[];
 }
@@ -77,6 +81,8 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   }
   /** What each filing, move or rename would be undone to (one step back). */
   const moved = new Map<number, MovedPaper>();
+  const taken = new Set((scenario.takenNames ?? []).map((name) => name.toLowerCase()));
+  const shown = new Map<number, { base: string; filename: string; shelf: Shelf | null; year: number }>();
   const filedUndo = new Map<number, { entry: MovedPaper; shelves: ShelfSummary[] }>();
   const exhaustedUndo = new Set<number>();
   // Made-up papers already in the drawers, so an opened drawer holds as many as it counts.
@@ -149,6 +155,9 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     }
     for (const view of already(shelf)) {
       if (view.year === year && view.id !== id) used.add(view.filename.toLowerCase());
+    }
+    for (const other of taken) {
+      if (other.startsWith(`${shelf}/${year}/`)) used.add(other.slice(`${shelf}/${year}/`.length));
     }
     let candidate = name;
     let sequence = 2;
@@ -299,6 +308,9 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         release();
       };
     },
+    externalTake: (shelf, year, filename) => {
+      taken.add(`${shelf}/${year}/${filename.toLowerCase()}`);
+    },
     setStatus: (next) => {
       status = { ...status, ...next };
     },
@@ -329,24 +341,82 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     },
     list_inbox: () => inbox,
     shelf_summary: () => shelves.map((s) => ({ ...s })),
-    suggest_file: (a) => papers.get(a.id as number)!.suggestion,
+    suggest_file: (a) => {
+      const id = a.id as number;
+      const paper = papers.get(id)!;
+      if (!paper) return failure('notFound');
+      const edits = a.edits as FileEdits | undefined;
+      const ext = paper.view.ext;
+      const date = edits?.date ?? paper.suggestion.date;
+      const year = Number(date.slice(0, 4));
+      const shelf = (edits?.shelf ?? paper.suggestion.shelf ?? null) as Shelf | null;
+      const reworded = edits !== undefined
+        && (edits.date !== undefined || edits.store !== undefined || edits.item !== undefined);
+      const base = edits?.filename
+        ? sanitizeName(edits.filename, ext)
+        : reworded
+          ? buildPaper(paper.view, paper.suggestion, { date: edits!.date, store: edits!.store, item: edits!.item }, true).filename
+          : paper.suggestion.filename;
+      const filename = shelf ? uniqueName(shelf, year, base, id) : base;
+      shown.set(id, { base, filename, shelf, year });
+      return {
+        ...paper.suggestion,
+        date,
+        store: edits?.store !== undefined ? editOptional(edits.store, paper.suggestion.store) : paper.suggestion.store,
+        item: edits?.item !== undefined ? editOptional(edits.item, paper.suggestion.item) : paper.suggestion.item,
+        shelf: shelf ?? undefined,
+        filename,
+        baseFilename: base,
+      };
+    },
     file_file: (a) => {
       const id = a.id as number;
       const edits = a.edits as FileEdits;
       const paper = papers.get(id)!;
       if (!edits.shelf) return failure('shelfRequired');
       if (!(SHELVES as readonly string[]).includes(edits.shelf)) return failure('invalidShelf');
-      core.filed.push({ id, edits });
-      inbox = inbox.filter((f) => f.id !== id);
       const summary = shelves.find((s) => s.shelf === edits.shelf)!;
       const date = edits.date ?? paper.suggestion.date;
       const year = Number(date.slice(0, 4));
       // Like the real core, changed words make a new name: the one shown under "Saved as".
       const reworded = edits.date !== undefined || edits.store !== undefined || edits.item !== undefined;
       const { date: typedDate, store: typedStore, item: typedItem } = edits;
-      const named = edits.filename
-        ?? (reworded ? buildPaper(paper.view, paper.suggestion, { date: typedDate, store: typedStore, item: typedItem }, true).filename : paper.suggestion.filename);
-      const filename = uniqueName(edits.shelf, year, named, id);
+      const base = edits.filename
+        ? sanitizeName(edits.filename, paper.view.ext)
+        : reworded
+          ? buildPaper(paper.view, paper.suggestion, { date: typedDate, store: typedStore, item: typedItem }, true).filename
+          : paper.suggestion.filename;
+      const stored = shown.get(id);
+      const exact = edits.filename
+        ? base
+        : stored && stored.base === base && stored.shelf === edits.shelf && stored.year === year
+          ? stored.filename
+          : null;
+      const shelf = edits.shelf;
+      const owner = (name: string): 'own' | 'other' | null => {
+        if (taken.has(`${shelf}/${year}/${name.toLowerCase()}`)) return 'other';
+        for (const [otherId, entry] of moved) {
+          if (otherId !== id && entry.shelf === shelf && entry.year === year
+            && entry.filename.toLowerCase() === name.toLowerCase()) return 'own';
+        }
+        for (const view of already(shelf)) {
+          if (view.year === year && view.id !== id && view.filename.toLowerCase() === name.toLowerCase()) return 'other';
+        }
+        return null;
+      };
+      let filename: string;
+      if (exact !== null) {
+        const takenBy = owner(exact);
+        if (takenBy === 'other') return failure('filenameTaken');
+        if (takenBy === 'own') {
+          const numberingBase = stored?.base ?? base;
+          filename = uniqueName(edits.shelf, year, numberingBase, id);
+        } else {
+          filename = exact;
+        }
+      } else {
+        filename = uniqueName(edits.shelf, year, base, id);
+      }
       const store = editOptional(edits.store, paper.suggestion.store);
       const item = editOptional(edits.item, paper.suggestion.item);
       const dueDate = edits.dueDate === undefined
@@ -356,6 +426,9 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         ...paper.view, shelf: edits.shelf, year, date, store, item, dueDate, filename,
         path: `${edits.shelf}/${year}/${filename}`,
       };
+      core.filed.push({ id, edits });
+      inbox = inbox.filter((f) => f.id !== id);
+      shown.delete(id);
       moved.set(id, {
         view: paper.view, shelf: edits.shelf, title: summary.lastFiledTitle,
         filename, date, year, store, item, current,

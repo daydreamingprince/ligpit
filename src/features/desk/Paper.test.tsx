@@ -48,4 +48,13 @@ describe('a slow page', () => {
     show({ preparing: true });
     expect(screen.queryByText(later)).not.toBeInTheDocument();
   });
+
+  it('says PDF, not page, while a PDF is being read', () => {
+    vi.useFakeTimers();
+    const p = fake(1, 'reading', { ext: 'pdf' });
+    render(<Paper paper={buildPaper(p.view, p.suggestion, {}, false)} next={null} pageCount={undefined} queued={2} />);
+    expect(screen.getByText('Reading this PDF')).toBeInTheDocument();
+    act(() => void vi.advanceTimersByTime(21_000));
+    expect(screen.getByText('This PDF is taking longer than most. 2 more are waiting their turn.')).toBeInTheDocument();
+  });
 });

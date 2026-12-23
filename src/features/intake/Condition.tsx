@@ -30,7 +30,7 @@ export function Condition({ trouble, ext }: { trouble: Trouble; ext: string }) {
 }
 
 /** The one next step the app has for this paper. */
-export function TroubleStep({ trouble, id, onChanged }: { trouble: Trouble; id: number; onChanged?: (file: FileView) => void }) {
+export function TroubleStep({ trouble, id, ext, onChanged }: { trouble: Trouble; id: number; ext?: string; onChanged?: (file: FileView) => void }) {
   const [failed, setFailed] = useState(false);
   const again = trouble === 'unreadable' || trouble === 'noText';
   if (again && !onChanged) return null;
@@ -48,7 +48,7 @@ export function TroubleStep({ trouble, id, onChanged }: { trouble: Trouble; id: 
   return (
     <p className="step">
       <button type="button" className="secondary" data-keep-focus onClick={(event) => go(event.currentTarget)}>
-        {again ? 'Read this page again' : 'Show in folder'}
+        {again ? (ext?.toLowerCase() === 'pdf' ? 'Read this PDF again' : 'Read this page again') : 'Show in folder'}
       </button>
       {failed && <span role="alert">{again ? 'Couldn’t start reading it again.' : 'Couldn’t show this file.'}</span>}
     </p>

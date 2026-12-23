@@ -7,6 +7,7 @@
 //! rotate them into the page's own frame before pairing columns into reading
 //! lines. Failures keep their error domain and code.
 
+use crate::clock::Clock;
 use crate::decode;
 use crate::ocr::group::{self, OcrPoint, TextObservation};
 use crate::ocr::helper::{self, HelperService};
@@ -99,6 +100,27 @@ impl VisionEngine {
                 first_answer,
                 page,
                 idle,
+            ),
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn with_test_helper_and_idle_clock(
+        program: impl Into<PathBuf>,
+        fake_mode: Option<&str>,
+        first_answer: Duration,
+        page: Duration,
+        idle: Duration,
+        clock: std::sync::Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            helper: HelperService::for_tests_with_idle_clock(
+                program.into(),
+                fake_mode,
+                first_answer,
+                page,
+                idle,
+                clock,
             ),
         }
     }

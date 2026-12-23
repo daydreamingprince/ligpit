@@ -263,6 +263,13 @@ pub(crate) struct FilingUndoRecord {
     pub(crate) filing_completed: bool,
 }
 
+#[derive(Clone)]
+pub(crate) struct ShownName {
+    pub(crate) base: String,
+    pub(crate) shown: String,
+    pub(crate) shelf: Option<String>,
+}
+
 pub(crate) struct Inner {
     session: Option<Arc<VaultSession>>,
     status: VaultStatus,
@@ -270,6 +277,8 @@ pub(crate) struct Inner {
     undo_records: HashMap<i64, FilingUndoRecord>,
     next_filing_seq: u64,
     session_created_year_dirs: HashSet<String>,
+    shown_names: HashMap<i64, ShownName>,
+    own_filenames: HashSet<String>,
 }
 
 enum InitPhase {
@@ -351,6 +360,8 @@ impl AppState {
                 undo_records: HashMap::new(),
                 next_filing_seq: 1,
                 session_created_year_dirs: HashSet::new(),
+                shown_names: HashMap::new(),
+                own_filenames: HashSet::new(),
             }),
             init: Mutex::new(InitPhase::Pending),
             init_cv: Condvar::new(),
@@ -456,6 +467,8 @@ impl AppState {
                     undo_records: HashMap::new(),
                     next_filing_seq: 1,
                     session_created_year_dirs,
+                    shown_names: HashMap::new(),
+                    own_filenames: HashSet::new(),
                 };
             }
             Err(error) => {
@@ -521,6 +534,14 @@ impl AppState {
         root: PathBuf,
         db: Arc<Db>,
     ) -> Result<(VaultSession, VaultStatus), CommandError> {
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.shown_names.clear();
+            inner.own_filenames.clear();
+        }
         let queue = Arc::new(
             OcrQueue::with_engine(&root, Arc::clone(&db), Arc::clone(&self.engine))
                 .map_err(|_| CommandError::new("readingFailed", "Text reading couldn't start."))?,
@@ -895,8 +916,13 @@ impl AppState {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let kind = inner.undo_records.get(&id).map(|record| record.kind);
-        inner.undo_records.remove(&id);
+        let removed = inner.undo_records.remove(&id);
+        if let Some(record) = &removed {
+            inner
+                .own_filenames
+                .remove(&crate::paths::collision_key(&record.filed_rel_path));
+        }
+        let kind = removed.map(|record| record.kind);
         if kind != Some(UndoKind::Filing) {
             return;
         }
@@ -920,6 +946,36 @@ impl AppState {
                 }
             }
         }
+    }
+
+    pub(crate) fn remember_own_filing(&self, shelf: &str, year: i32, filename: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .own_filenames
+            .insert(crate::paths::collision_key(&format!(
+                "{shelf}/{year}/{filename}"
+            )));
+    }
+
+    pub(crate) fn own_filing_taken(&self, shelf: &str, year: i32, filename: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .own_filenames
+            .contains(&crate::paths::collision_key(&format!(
+                "{shelf}/{year}/{filename}"
+            )))
+    }
+
+    pub(crate) fn forget_own_filing(&self, shelf: &str, year: i32, filename: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .own_filenames
+            .remove(&crate::paths::collision_key(&format!(
+                "{shelf}/{year}/{filename}"
+            )));
     }
 }
 

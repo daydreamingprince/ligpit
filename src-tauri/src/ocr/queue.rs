@@ -9,6 +9,7 @@
 //! failure leaves the file queued for the next start instead of saving a
 //! finished failure.
 
+use crate::clock::{self, Clock};
 use crate::db::{Db, DbError};
 use crate::fsops;
 use crate::metadata;
@@ -259,8 +260,6 @@ struct State {
     sha_stripes: Vec<Arc<Mutex<()>>>,
     force_paths: HashSet<PathBuf>,
     rerun_after: HashSet<PathBuf>,
-    /// True once a reading has run since unused memory was last released.
-    memory_dirty: bool,
 }
 
 impl State {
@@ -279,7 +278,6 @@ impl State {
                 .collect(),
             force_paths: HashSet::new(),
             rerun_after: HashSet::new(),
-            memory_dirty: false,
         }
     }
 }
@@ -289,10 +287,9 @@ struct Inner {
     db: Mutex<Option<Arc<Db>>>,
     db_gate: Mutex<()>,
     engine: Arc<dyn OcrEngine + Send + Sync>,
+    clock: Arc<dyn Clock>,
     state: Mutex<State>,
     changed: Condvar,
-    #[cfg(debug_assertions)]
-    pressure_relief_calls: std::sync::atomic::AtomicUsize,
 }
 
 fn lock_state(inner: &Inner) -> MutexGuard<'_, State> {
@@ -1016,6 +1013,7 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     } else {
         cached_reading_current(&inner.vault, &sha256)
     };
+    let mut slept_during_reading = false;
     let reading = if let Some(cached) = cached {
         Ok(cached)
     } else {
@@ -1026,14 +1024,31 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
                 })
             }))
         };
+        let started = inner.clock.sample();
         let mut outcome = attempt();
-        if matches!(
-            outcome,
-            Ok(Err(OcrError::Pdf(crate::pdf::PdfError::TimedOut)))
-        ) && !inner.is_cancelled()
-        {
+        let mut retries = 0usize;
+        loop {
+            if inner.is_cancelled() {
+                break;
+            }
+            let retry = match &outcome {
+                Ok(Err(OcrError::Pdf(crate::pdf::PdfError::TimedOut))) => retries == 0,
+                Ok(Err(OcrError::Pdf(crate::pdf::PdfError::HelperLost))) => retries < 2,
+                Ok(Err(error))
+                    if error.is_temporary()
+                        && clock::woke_from_sleep(started, inner.clock.sample()) =>
+                {
+                    retries < 2
+                }
+                _ => false,
+            };
+            if !retry || retries >= 2 {
+                break;
+            }
+            retries += 1;
             outcome = attempt();
         }
+        slept_during_reading = clock::woke_from_sleep(started, inner.clock.sample());
         match outcome {
             Ok(Ok(result)) => {
                 if inner.is_cancelled() {
@@ -1061,7 +1076,12 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         Err(OcrError::Cancelled) => {
             return false;
         }
-        Err(error) if error.is_reading_unavailable() || error.is_temporary() => {
+        Err(error)
+            if error.is_reading_unavailable()
+                || error.is_temporary()
+                || (slept_during_reading
+                    && matches!(error, OcrError::Pdf(crate::pdf::PdfError::HelperLost))) =>
+        {
             if inner.is_cancelled() {
                 return false;
             }
@@ -1093,20 +1113,96 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     needs_rerun
 }
 
-/// Returns freed picture buffers to the system once the reading queue is
-/// empty. Large buffers are kept for reuse while reading and released here,
-/// never per page.
-fn release_unused_memory(inner: &Inner) {
-    crate::memory::release_picture_memory();
-    #[cfg(debug_assertions)]
+const WAKE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
+fn retry_waiting_after_wake(inner: &Arc<Inner>) {
+    let mut requeued = Vec::new();
     {
-        inner
-            .pressure_relief_calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let _ = inner;
+        let mut state = lock_state(inner);
+        if state.cancelled {
+            return;
+        }
+        let waiting: Vec<(PathBuf, String)> = state
+            .known
+            .iter()
+            .filter(|(_, entry)| entry.state == OcrFileState::Waiting)
+            .map(|(path, entry)| (path.clone(), entry.rel_path.clone()))
+            .collect();
+        for (path, rel_path) in waiting {
+            if !state.scheduled_paths.insert(path.clone()) {
+                continue;
+            }
+            if let Some(entry) = state.known.get_mut(&path) {
+                entry.state = OcrFileState::Queued;
+                entry.detail = None;
+            }
+            state.queue.push_back(Job {
+                path: path.clone(),
+                rel_path,
+            });
+            requeued.push(path);
+        }
     }
-    #[cfg(not(debug_assertions))]
-    let _ = inner;
+    for path in &requeued {
+        emit(inner, path, OcrFileState::Queued, None);
+    }
+    if !requeued.is_empty() {
+        inner.changed.notify_all();
+    }
+}
+
+fn spawn_wake_watcher(inner: &Arc<Inner>) {
+    let weak = Arc::downgrade(inner);
+    let clock = Arc::clone(&inner.clock);
+    let _ = std::thread::Builder::new()
+        .name("ligpit-ocr-wake".to_string())
+        .spawn(move || {
+            let mut baseline: Option<(Duration, Duration)> = None;
+            loop {
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                let mut state = lock_state(&inner);
+                if state.cancelled {
+                    break;
+                }
+                let waiting = state
+                    .known
+                    .values()
+                    .any(|entry| entry.state == OcrFileState::Waiting);
+                if !waiting {
+                    baseline = None;
+                    state = match inner.changed.wait(state) {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    continue;
+                }
+                let sampled = *baseline.get_or_insert_with(|| clock.sample());
+                let (next, timed_out) = match inner.changed.wait_timeout(state, WAKE_CHECK_INTERVAL)
+                {
+                    Ok((guard, result)) => (guard, result.timed_out()),
+                    Err(poisoned) => {
+                        let (guard, result) = poisoned.into_inner();
+                        (guard, result.timed_out())
+                    }
+                };
+                state = next;
+                if state.cancelled {
+                    break;
+                }
+                if !timed_out {
+                    continue;
+                }
+                let sample = clock.sample();
+                let woke = clock::woke_from_sleep(sampled, sample);
+                baseline = Some(sample);
+                drop(state);
+                if woke {
+                    retry_waiting_after_wake(&inner);
+                }
+            }
+        });
 }
 
 fn worker_loop(inner: Arc<Inner>) {
@@ -1119,7 +1215,6 @@ fn worker_loop(inner: Arc<Inner>) {
                 }
                 if let Some(job) = state.queue.pop_front() {
                     state.active += 1;
-                    state.memory_dirty = true;
                     break job;
                 }
                 state = match inner.changed.wait(state) {
@@ -1136,13 +1231,13 @@ fn worker_loop(inner: Arc<Inner>) {
             Ok(rerun) => needs_rerun = rerun,
             Err(_) => handle_job_panic(&inner, &job, &observed_hash),
         }
-        let (rerun, release_memory) = {
+        {
             let mut state = lock_state(&inner);
             state.active = state.active.saturating_sub(1);
             state.scheduled_paths.remove(&job.path);
             let after_turn = state.rerun_after.remove(&job.path);
             let rerun = (needs_rerun || after_turn) && !state.cancelled;
-            let rerun = if rerun && state.scheduled_paths.insert(job.path.clone()) {
+            if rerun && state.scheduled_paths.insert(job.path.clone()) {
                 if let Some(entry) = state.known.get_mut(&job.path) {
                     let old_state = entry.state;
                     entry.state = OcrFileState::Queued;
@@ -1166,22 +1261,10 @@ fn worker_loop(inner: Arc<Inner>) {
                     path: job.path.clone(),
                     rel_path: job.rel_path.clone(),
                 });
-                true
-            } else {
-                false
-            };
-            let release_memory = state.active == 0 && state.queue.is_empty() && state.memory_dirty;
-            if release_memory {
-                state.memory_dirty = false;
             }
             drop(state);
-            (rerun, release_memory)
-        };
-        if release_memory {
-            release_unused_memory(&inner);
         }
         inner.changed.notify_all();
-        let _ = rerun;
     }
 }
 
@@ -1202,6 +1285,25 @@ impl OcrQueue {
         db: Arc<Db>,
         engine: Arc<dyn OcrEngine + Send + Sync>,
     ) -> Result<Self, OcrQueueError> {
+        Self::with_engine_clock(vault_root, db, engine, clock::system())
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn with_engine_and_clock(
+        vault_root: impl AsRef<Path>,
+        db: Arc<Db>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, OcrQueueError> {
+        Self::with_engine_clock(vault_root, db, engine, clock)
+    }
+
+    fn with_engine_clock(
+        vault_root: impl AsRef<Path>,
+        db: Arc<Db>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, OcrQueueError> {
         let vault = vault_root.as_ref().to_path_buf();
         db.reset_running_ocr()?;
         let inner = Arc::new(Inner {
@@ -1209,10 +1311,9 @@ impl OcrQueue {
             db: Mutex::new(Some(db)),
             db_gate: Mutex::new(()),
             engine,
+            clock,
             state: Mutex::new(State::new()),
             changed: Condvar::new(),
-            #[cfg(debug_assertions)]
-            pressure_relief_calls: std::sync::atomic::AtomicUsize::new(0),
         });
         let queue = Self { inner };
         for index in 0..MAX_OCR_WORKERS {
@@ -1221,6 +1322,7 @@ impl OcrQueue {
                 .name(format!("ligpit-ocr-{index}"))
                 .spawn(move || worker_loop(worker_inner));
         }
+        spawn_wake_watcher(&queue.inner);
         if let Err(error) = queue.resume_queued() {
             queue.shutdown();
             return Err(error);
@@ -1563,16 +1665,7 @@ pub mod testing {
     use super::{lock_state, OcrQueue};
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::Ordering;
     use std::sync::{Mutex, OnceLock};
-
-    pub fn pressure_relief_calls(queue: &OcrQueue) -> usize {
-        queue.inner.pressure_relief_calls.load(Ordering::SeqCst)
-    }
-
-    pub fn reset_pressure_relief_calls(queue: &OcrQueue) {
-        queue.inner.pressure_relief_calls.store(0, Ordering::SeqCst);
-    }
 
     thread_local! {
         static FORBID_IDLE_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

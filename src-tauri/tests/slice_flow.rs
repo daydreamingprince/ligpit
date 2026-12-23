@@ -703,6 +703,10 @@ fn same_file_dropped_twice_reports_existing_copy() {
     assert_eq!(second[0].id, Some(first_id));
     assert_eq!(entry_names(&vault_root.join("Inbox")), vec!["photo.png"]);
     assert_eq!(read_file(&source), bytes);
+    assert!(
+        state.wait_until_ocr_idle(Duration::from_secs(60)),
+        "reading finishes before the test ends"
+    );
     let inbox = state.list_inbox().expect("inbox");
     assert_eq!(inbox.len(), 1);
 }
@@ -1423,7 +1427,12 @@ fn first_photo_warmup_runs_once_per_version_in_the_background() {
     let next_version = intake::start_first_photo_warmup(&app_data, dyn_engine, "9.9.10");
     assert!(next_version);
     gate.release(1);
-    assert!(wait_until(Duration::from_secs(60), || engine.calls() == 2));
+    assert!(wait_until(Duration::from_secs(60), || {
+        engine.calls() == 2
+            && fs::read_to_string(app_data.join(intake::WARMUP_MARKER_FILE))
+                .map(|text| text.trim() == "9.9.10")
+                .unwrap_or(false)
+    }));
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! Ligpit application library.
 
+pub mod clock;
 pub mod commands;
 pub mod db;
 pub mod decode;
@@ -14,6 +15,7 @@ pub mod pdf;
 pub mod rules;
 pub mod search;
 pub mod settings;
+pub mod single_instance;
 pub mod sync;
 pub mod vault;
 
@@ -22,7 +24,8 @@ use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        .plugin(single_instance::plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_opener::Builder::new()
@@ -84,6 +87,14 @@ pub fn run() {
             commands::links::open_link,
             commands::search::search,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Ligpit");
+        .build(tauri::generate_context!())
+        .expect("error while building Ligpit");
+    app.run(|app, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            single_instance::show_main_window(app);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app, event);
+    });
 }

@@ -18,10 +18,10 @@ const ZOOM = [1, 1.5, 2, 3];
 /** The most pixels the engine will draw along a page's longest side. */
 const MOST_PX = 3500;
 
-function noText(state: PreviewText['state']) {
+function noText(state: PreviewText['state'], pdf: boolean) {
   if (state === 'queued' || state === 'running' || state === 'waiting') return 'Still reading this one. The text will show here when it’s ready.';
   if (state === 'needsPassword') return 'This PDF needs its password, so Ligpit hasn’t read its text.';
-  if (state === 'failed' || state === 'unsupported') return 'Ligpit couldn’t read this page.';
+  if (state === 'failed' || state === 'unsupported') return pdf ? 'Ligpit couldn’t read this PDF.' : 'Ligpit couldn’t read this page.';
   return 'No words were found on this one.';
 }
 
@@ -220,6 +220,7 @@ export function Preview({ id, withText, query, onClose, onChanged }: Props) {
   };
   const layer = useLayer(keys);
   const locked = file?.ocrState === 'needsPassword';
+  const pdf = file?.ext.toLowerCase() === 'pdf';
 
   // A focused button that becomes disabled drops focus to the page; keep keys in the preview.
   useEffect(() => {
@@ -332,7 +333,7 @@ export function Preview({ id, withText, query, onClose, onChanged }: Props) {
               </>
             ) : (
               <>
-                {!now && <p>{noText(text.state)}</p>}
+                {!now && <p>{noText(text.state, pdf)}</p>}
                 {readProblem}
                 {text.state !== 'needsPassword' && text.state !== 'unsupported' && readButton('secondary')}
               </>

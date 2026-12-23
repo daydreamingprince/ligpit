@@ -47,6 +47,8 @@ export interface SuggestionView {
   item: string | null;
   shelf: Shelf | null;
   filename: string;
+  /** The name before a collision suffix was added. */
+  baseFilename?: string;
   reminder: { date: string; kind: 'warranty' | 'bill' | 'id' | 'other'; source: string; isPast: boolean } | null;
   docKind: DocKind;
   doubtfulFields: string[];
@@ -171,7 +173,8 @@ export const setMute = (mute: boolean) => invoke<SettingsView>('set_mute', { mut
 export const setTextSize = (textSize: number) => invoke<SettingsView>('set_text_size', { textSize });
 export const importPaths = (paths: string[]) => invoke<ImportedFile[]>('import_paths', { paths });
 export const listInbox = () => invoke<FileView[]>('list_inbox');
-export const suggestFile = (id: number) => invoke<SuggestionView>('suggest_file', { id });
+export const suggestFile = (id: number, edits?: FileEdits) =>
+  invoke<SuggestionView>('suggest_file', edits ? { id, edits } : { id });
 export const fileFile = (id: number, edits: FileEdits) =>
   invoke<FileResult>('file_file', { id, edits });
 export const moveFile = (id: number, shelf: Shelf, date?: string | null) =>

@@ -135,6 +135,25 @@ describe('Sentence', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('says a PDF could not be read as a PDF, with no photo advice', () => {
+    render(<Harness paper={fake(1, 'unreadable', { ext: 'pdf' })} />);
+    expect(sentence()).toContain('Ligpit couldn’t read this PDF.');
+    expect(document.body).toHaveTextContent('Couldn’t read this PDF. You can enter the details by hand.');
+    expect(document.body).not.toHaveTextContent(/clearer photo/);
+  });
+
+  it('keeps the editable name clean when the saved filename has a suffix', () => {
+    const p = fake(1, 'locked');
+    p.suggestion = {
+      ...p.suggestion,
+      filename: '2026-12-02_statement-november (2).pdf',
+      baseFilename: '2026-12-02_statement-november.pdf',
+    };
+    render(<Harness paper={p} />);
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveTextContent(/^statement-november$/);
+    expect(document.querySelector('[data-filename]')).toHaveTextContent('2026-12-02_statement-november (2).pdf');
+  });
+
   it('ignores the second click of a double click', () => {
     const onFile = vi.fn();
     render(<Harness paper={fake(1, 'warranty')} onFile={onFile} />);
@@ -201,5 +220,14 @@ describe('dates and names', () => {
     const shown = titleFromFilename('2026-03-14_Acme\u202e\n_receipt.pdf');
     expect(shown).not.toMatch(/[\u202e\n]/);
     expect(fileNameFor('2026-12-18', 'Fennel\u202e & Rye', 'Groceries', 'receipt', 'jpg')).not.toContain('\u202e');
+  });
+});
+
+describe('why File it is off', () => {
+  it('is read with the button', () => {
+    render(<Harness paper={fake(1, 'unknown')} />);
+    const button = screen.getByRole('button', { name: /File it/ });
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveAccessibleDescription(/choose a drawer/);
   });
 });

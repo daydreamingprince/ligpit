@@ -95,6 +95,7 @@ pub enum PdfError {
     LibraryNotFound(String),
     LibraryUnavailable(String),
     TimedOut,
+    HelperLost,
 }
 
 impl fmt::Display for PdfError {
@@ -117,6 +118,7 @@ impl fmt::Display for PdfError {
                 formatter.write_str(message)
             }
             PdfError::TimedOut => formatter.write_str("this PDF took too long to read"),
+            PdfError::HelperLost => formatter.write_str("the PDF reader stopped"),
         }
     }
 }

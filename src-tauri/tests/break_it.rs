@@ -819,6 +819,7 @@ fn move_journal_only_tidies_identical_copies_it_proves_it_published() {
     );
     let state3 = AppState::new(&app_data3, FixedEngine::new("JOURNAL 3333"));
     state3.vault_use_existing(&root3).expect("vault3");
+    assert!(state3.wait_until_ocr_idle(Duration::from_secs(30)));
     assert!(source3.is_file());
     assert!(destination3.is_file(), "different bytes stay");
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { createDeskStore, useDesk, type DeskStore } from './features/desk/deskStore';
 import { Drawers } from './features/desk/Drawers';
 import { EmptyDesk } from './features/desk/EmptyDesk';
@@ -40,10 +40,19 @@ function recentRow(file: FileView): Recent {
   return { id: file.id, title, shelf: file.shelf, date: file.date };
 }
 
-function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id: number) => void; onChoose: () => void }) {
-  const state = useDesk(store);
+/** The desk itself. Measured from its own first render, however long it took to appear. */
+function Spread({ children }: { children: (height: number) => ReactNode }) {
   const desk = useRef<HTMLDivElement>(null);
   const { height } = useSize(desk, 1200, 520);
+  return (
+    <div className="desk" ref={desk}>
+      {children(height)}
+    </div>
+  );
+}
+
+function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id: number) => void; onChoose: () => void }) {
+  const state = useDesk(store);
   const papers = store.papers();
   const current = papers.find((paper) => paper.id === state.currentId) ?? null;
   const busy = state.progress ? state.progress.running + state.progress.queued : 0;
@@ -76,28 +85,32 @@ function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id
     );
   }
   return (
-    <div className="desk" ref={desk}>
-      <Pile papers={papers} currentId={state.currentId} reading={reading} height={height} onSelect={store.select} onSeeAll={store.showGrid} />
-      <Paper paper={current} next={next} pageCount={state.pages[current.id]} onLookCloser={onPreview} preparing={preparing} queued={state.progress?.queued ?? 0} onChanged={store.turned} />
-      <Sentence
-        paper={current}
-        edits={state.edits[current.id] ?? {}}
-        menuOpen={state.menuOpen}
-        nudge={state.nudge}
-        slowRead={preparing}
-        alone={papers.every((p) => stateOf(p.file, false) === 'reading')}
-        onEdit={(patch) => store.edit(current.id, patch)}
-        onRestore={(previous) => store.restore(current.id, previous)}
-        onShelf={(shelf) => {
-          store.chooseShelf(shelf);
-          focusDesk();
-        }}
-        onMenu={(open) => (open ? store.openMenu(true) : closeMenu())}
-        onByHand={() => store.byHand(current.id)}
-        onFile={() => store.file(flight)}
-        onDone={focusDesk}
-      />
-    </div>
+    <Spread>
+      {(height) => (
+        <>
+          <Pile papers={papers} currentId={state.currentId} reading={reading} height={height} onSelect={store.select} onSeeAll={store.showGrid} />
+          <Paper paper={current} next={next} pageCount={state.pages[current.id]} onLookCloser={onPreview} preparing={preparing} queued={state.progress?.queued ?? 0} onChanged={store.turned} />
+          <Sentence
+            paper={current}
+            edits={state.edits[current.id] ?? {}}
+            menuOpen={state.menuOpen}
+            nudge={state.nudge}
+            slowRead={preparing}
+            alone={papers.every((p) => stateOf(p.file, false) === 'reading')}
+            onEdit={(patch) => store.edit(current.id, patch)}
+            onRestore={(previous) => store.restore(current.id, previous)}
+            onShelf={(shelf) => {
+              store.chooseShelf(shelf);
+              focusDesk();
+            }}
+            onMenu={(open) => (open ? store.openMenu(true) : closeMenu())}
+            onByHand={() => store.byHand(current.id)}
+            onFile={() => store.file(flight)}
+            onDone={focusDesk}
+          />
+        </>
+      )}
+    </Spread>
   );
 }
 
@@ -156,6 +169,9 @@ export default function App() {
       else if (event.type === 'leave') setDropping(false);
       else if (event.type === 'drop') {
         setDropping(false);
+        // What is said about the drop is on the desk, so nothing may lie over it.
+        setPreview(null);
+        setSearching(false);
         void store.add(event.paths);
       }
     })
@@ -316,7 +332,8 @@ export default function App() {
               <KnownPapers
                 papers={state.notice.known ?? []}
                 onShow={(paper) => {
-                  if (!placeOf(paper.at).waiting) return look(paper.id!);
+                  // Filed since the drop: it is no longer on the desk, so it is shown where it is.
+                  if (!placeOf(paper.at).waiting || !state.files.some((f) => f.id === paper.id)) return look(paper.id!);
                   setOpened(null);
                   store.showDesk();
                   store.select(paper.id!);

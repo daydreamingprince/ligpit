@@ -45,6 +45,11 @@ describe('Pile', () => {
     }
   });
 
+  it('says a PDF could not be read as a PDF in the pile', () => {
+    show([fake(1, 'warranty'), fake(2, 'unreadable', { ext: 'pdf' })]);
+    expect(screen.getByText('Couldn’t read this PDF')).toBeInTheDocument();
+  });
+
   it('selects on click', () => {
     const { onSelect } = show(many(4));
     fireEvent.click(screen.getAllByRole('option')[2]!);

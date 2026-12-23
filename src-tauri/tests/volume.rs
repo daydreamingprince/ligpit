@@ -13,7 +13,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct FixedEngine {
     text: String,
@@ -250,4 +250,39 @@ fn volume_ten_thousand_papers_stays_responsive() {
     );
     let _ = hashes;
     let _ = texts;
+}
+
+#[test]
+fn suggestion_scans_a_full_year_folder_without_noticeable_delay() {
+    let temp = temp_dir("ligpit-volume-suggest");
+    let app_data = temp.path().join("app-data");
+    let root = temp.path().join("Vault");
+    vault::create_vault(&root).expect("vault");
+    let state = AppState::new(
+        &app_data,
+        FixedEngine::new(
+            "ACME HARDWARE\nOFFICIAL RECEIPT\nDate: 2026-03-14\nItem: Claw Hammer\nTotal: 12.00",
+        ),
+    );
+    choose_vault(&state, &root);
+    let year_dir = vault_path(&root, "Receipts/2026");
+    std::fs::create_dir_all(&year_dir).expect("year folder");
+    for index in 0..10_000u32 {
+        std::fs::write(year_dir.join(format!("paper-{index:05}.png")), b"synthetic")
+            .expect("paper in year folder");
+    }
+    let (id, _, _) = import_ready(&state, temp.path(), "new-receipt.png", &synthetic_png(88));
+    let mut best = Duration::MAX;
+    let mut last = String::new();
+    for _ in 0..3 {
+        let started = Instant::now();
+        let suggestion = state.suggest_file(id).expect("suggestion");
+        best = best.min(started.elapsed());
+        last = suggestion.filename;
+    }
+    eprintln!("suggest_file in a 10000 file year folder took {best:?} ({last})");
+    assert!(
+        best < Duration::from_millis(100),
+        "suggestion took {best:?} in a 10000 file year folder"
+    );
 }

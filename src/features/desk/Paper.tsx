@@ -46,20 +46,21 @@ function useSeconds(running: boolean, id: number) {
  * Under a page that is still being read: what is happening, and a count of seconds that keeps
  * moving, because the first reading after installing can take minutes.
  */
-function Reading({ waiting, seconds }: { waiting: boolean; seconds: number }) {
+function Reading({ waiting, seconds, pdf }: { waiting: boolean; seconds: number; pdf: boolean }) {
   const time = seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
   return (
     <figcaption className="reading-now">
       <b aria-hidden="true" />
-      {waiting ? 'Waiting for its turn' : 'Reading this page'}
+      {waiting ? 'Waiting for its turn' : pdf ? 'Reading this PDF' : 'Reading this page'}
       {seconds >= 3 && <span className="mono"> {time}</span>}
     </figcaption>
   );
 }
 
-function slowLine(queued: number) {
-  if (!queued) return NOTES.slowRead;
-  return queued === 1 ? NOTES['slowRead.one'] : NOTES['slowRead.more'].replace('{n}', String(queued));
+function slowLine(queued: number, pdf: boolean) {
+  const key = pdf ? 'slowReadPdf' : 'slowRead';
+  if (!queued) return NOTES[key];
+  return queued === 1 ? NOTES[`${key}.one`] : NOTES[`${key}.more` as 'slowRead.more' | 'slowReadPdf.more'].replace('{n}', String(queued));
 }
 
 export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued = 0, onChanged }: Props) {
@@ -74,6 +75,7 @@ export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued 
   }, [next]);
 
   const reading = paper.state === 'reading';
+  const pdf = paper.file.ext.toLowerCase() === 'pdf';
   const inQueue = paper.file.ocrState === 'queued';
   const seconds = useSeconds(reading, paper.id);
   const later = reading && !inQueue && !preparing && seconds >= LATER_S;
@@ -105,9 +107,9 @@ export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued 
             {mark}
           </div>
         )}
-        {reading && <Reading waiting={inQueue} seconds={seconds} />}
-        {later && <p className="later">{slowLine(queued)}</p>}
-        {trouble && <TroubleStep key={paper.id} trouble={trouble} id={paper.id} onChanged={onChanged} />}
+        {reading && <Reading waiting={inQueue} seconds={seconds} pdf={pdf} />}
+        {later && <p className="later">{slowLine(queued, pdf)}</p>}
+        {trouble && <TroubleStep key={paper.id} trouble={trouble} id={paper.id} ext={paper.file.ext} onChanged={onChanged} />}
         {pages > 0 && !reading && <figcaption className="mono">Page 1 of {pages}</figcaption>}
       </figure>
     </div>

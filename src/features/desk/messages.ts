@@ -12,6 +12,7 @@ export const MESSAGES = {
   noText: 'No words were found on this one. Call it {name}, dated {date}.',
   locked: 'This PDF needs its password, so Ligpit hasn’t read it. Call it {name}, dated {date}.',
   unreadable: 'Ligpit couldn’t read this page. Call it {name}, dated {date}.',
+  'unreadable.pdf': 'Ligpit couldn’t read this PDF. Call it {name}, dated {date}.',
   unsupported: 'Ligpit can’t read this type of file. Call it {name}, dated {date}.',
   waiting: 'Ligpit can’t read this one yet. Call it {name}, dated {date}.',
   reading: 'Still reading this one. The papers that are ready can be filed now.',
@@ -52,6 +53,7 @@ export const PLACEHOLDER = {
 export const NOTES = {
   locked: 'This PDF needs its password. You can still file it.',
   unreadable: 'Couldn’t read this page. Try a clearer photo or enter the details by hand.',
+  unreadablePdf: 'Couldn’t read this PDF. You can enter the details by hand.',
   dateDoubt: 'Check the underlined date. It could be read two ways.',
   dateGuess: 'Check the underlined date. Ligpit may have taken it from the file, not the page.',
   wordDoubt: 'Check the underlined word. It was hard to read.',
@@ -62,6 +64,9 @@ export const NOTES = {
   slowRead: 'This page is taking longer than most.',
   'slowRead.one': 'This page is taking longer than most. 1 more is waiting its turn.',
   'slowRead.more': 'This page is taking longer than most. {n} more are waiting their turn.',
+  slowReadPdf: 'This PDF is taking longer than most.',
+  'slowReadPdf.one': 'This PDF is taking longer than most. 1 more is waiting its turn.',
+  'slowReadPdf.more': 'This PDF is taking longer than most. {n} more are waiting their turn.',
   moveFailed:
     'This file couldn’t be moved. It’s still in Inbox. Check that the folder is available, then try again.',
   indexUnreadable: 'Ligpit couldn’t read its list of your papers. Your files are safe in your folder.',
@@ -77,6 +82,7 @@ export const STATE_LINE = {
   waiting: 'Waiting to be read',
   locked: 'Needs its password',
   unreadable: 'Couldn’t read this page',
+  unreadablePdf: 'Couldn’t read this PDF',
   noText: 'No text found',
   unsupported: 'Can’t read this type',
   date: 'Check the date',

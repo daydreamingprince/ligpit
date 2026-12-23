@@ -7,6 +7,7 @@
 //! quit. An idle helper is ended after a wait so its memory returns to the
 //! system; the next page starts a new helper.
 
+use crate::clock::{self, Clock, WaitError};
 use crate::decode;
 use crate::ocr::group::OcrPoint;
 use crate::ocr::vision::{recognize_pixels, recognize_rgb_pixels, RawObservation};
@@ -478,6 +479,7 @@ struct HelperConfig {
     first_answer_timeout: Duration,
     page_timeout: Duration,
     idle_timeout: Duration,
+    clock: Arc<dyn Clock>,
 }
 
 struct HelperChild {
@@ -491,7 +493,7 @@ struct HelperState {
     warm: bool,
     next_sequence: u32,
     first_answer_timeout: Duration,
-    last_used: Instant,
+    last_used: Duration,
 }
 
 struct IdleWake {
@@ -571,6 +573,7 @@ pub(crate) fn shared_service() -> Arc<HelperService> {
             first_answer_timeout: FIRST_ANSWER_TIMEOUT,
             page_timeout: PAGE_TIMEOUT,
             idle_timeout: IDLE_TIMEOUT,
+            clock: clock::system(),
         })
     }))
 }
@@ -684,9 +687,7 @@ fn idle_monitor(weak: std::sync::Weak<HelperService>, wake: Arc<IdleWake>, idle_
             if state.child.is_none() {
                 None
             } else {
-                let elapsed = service
-                    .idle_now()
-                    .saturating_duration_since(state.last_used);
+                let elapsed = service.idle_now().saturating_sub(state.last_used);
                 if elapsed >= idle_timeout {
                     service.end_helper(&mut state);
                     None
@@ -732,6 +733,7 @@ impl HelperService {
     fn new(config: HelperConfig) -> Arc<Self> {
         let first_answer_timeout = config.first_answer_timeout;
         let idle_timeout = config.idle_timeout;
+        let last_used = config.clock.now();
         let service = Arc::new(Self {
             config,
             state: Mutex::new(HelperState {
@@ -739,7 +741,7 @@ impl HelperService {
                 warm: false,
                 next_sequence: 0,
                 first_answer_timeout,
-                last_used: Instant::now(),
+                last_used,
             }),
             current_pid: AtomicU32::new(0),
             idle_wake: Arc::new(IdleWake::new()),
@@ -762,18 +764,19 @@ impl HelperService {
         service
     }
 
-    fn idle_now(&self) -> Instant {
+    fn idle_now(&self) -> Duration {
+        let now = self.config.clock.now();
         #[cfg(debug_assertions)]
         {
             let offset = *self
                 .idle_offset
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            Instant::now() + offset
+            now.saturating_add(offset)
         }
         #[cfg(not(debug_assertions))]
         {
-            Instant::now()
+            now
         }
     }
 
@@ -828,6 +831,25 @@ impl HelperService {
         page_timeout: Duration,
         idle_timeout: Duration,
     ) -> Arc<Self> {
+        Self::for_tests_with_idle_clock(
+            program,
+            fake_mode,
+            first_answer_timeout,
+            page_timeout,
+            idle_timeout,
+            clock::system(),
+        )
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn for_tests_with_idle_clock(
+        program: PathBuf,
+        fake_mode: Option<&str>,
+        first_answer_timeout: Duration,
+        page_timeout: Duration,
+        idle_timeout: Duration,
+        clock: Arc<dyn Clock>,
+    ) -> Arc<Self> {
         let mut args = vec![OsString::from(HELPER_ARG)];
         if let Some(mode) = fake_mode {
             args.push(OsString::from(format!("{FAKE_ARG_PREFIX}{mode}")));
@@ -838,6 +860,7 @@ impl HelperService {
             first_answer_timeout,
             page_timeout,
             idle_timeout,
+            clock,
         })
     }
 
@@ -927,6 +950,7 @@ impl HelperService {
         sequence: u32,
         pixels: &[u8],
         timeout: Duration,
+        clock: &dyn Clock,
     ) -> std::result::Result<HelperReply, ExchangeError> {
         let HelperChild {
             child: process,
@@ -941,10 +965,10 @@ impl HelperService {
                     .and_then(|()| read_reply(stdout).map_err(ExchangeError::from));
                 let _ = sender.send(outcome);
             });
-            let outcome = match receiver.recv_timeout(timeout) {
+            let outcome = match clock::wait_for(&receiver, clock, timeout) {
                 Ok(outcome) => outcome,
-                Err(mpsc::RecvTimeoutError::Timeout) => Err(ExchangeError::Timeout),
-                Err(mpsc::RecvTimeoutError::Disconnected) => Err(ExchangeError::Died),
+                Err(WaitError::Timeout) => Err(ExchangeError::Timeout),
+                Err(WaitError::Disconnected) => Err(ExchangeError::Died),
             };
             if outcome.is_err() {
                 let _ = process.kill();
@@ -983,7 +1007,15 @@ impl HelperService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(timeout);
         let outcome = match state.child.as_mut() {
-            Some(child) => Self::exchange(child, width, height, sequence, pixels, timeout),
+            Some(child) => Self::exchange(
+                child,
+                width,
+                height,
+                sequence,
+                pixels,
+                timeout,
+                self.config.clock.as_ref(),
+            ),
             None => Err(ExchangeError::Died),
         };
         let result = match outcome {
@@ -1468,6 +1500,7 @@ mod tests {
             first_answer_timeout: Duration::from_secs(1),
             page_timeout: Duration::from_secs(1),
             idle_timeout: Duration::from_secs(60),
+            clock: clock::system(),
         });
         assert!(
             monitor_test_hook::wait_reached(Duration::from_secs(5)),

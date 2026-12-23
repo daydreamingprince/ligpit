@@ -39,7 +39,8 @@ export function loadPage(key: string, id: number, maxPx: number, first = false, 
         })
         .then((result) => {
           running -= 1;
-          if (result.bitmap) ready.set(cacheKey, result);
+          // Pushed out while it waited: nothing would ever let go of it again.
+          if (result.bitmap && cache.get(cacheKey) === promise) ready.set(cacheKey, result);
           resolve(result);
           pump();
         });

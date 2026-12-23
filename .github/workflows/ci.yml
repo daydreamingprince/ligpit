@@ -73,6 +73,17 @@ jobs:
         run: npm run tauri build -- --bundles app
       - name: Verify and run the packaged PDF check
         run: scripts/check-macos-app.sh
+      - name: Start the built macOS app and check a real reading
+        timeout-minutes: 2
+        run: node scripts/macos-app-check.mjs "$PWD/src-tauri/target/release/bundle/macos/Ligpit.app" "${{ runner.temp }}/macos-app-artifacts"
+      - name: Upload macOS app check artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ligpit-macos-app-check
+          path: ${{ runner.temp }}/macos-app-artifacts
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload macOS bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -214,6 +225,23 @@ jobs:
           $relative = [IO.Path]::GetRelativePath($installDir, $exe.FullName)
           $noLibraryExe = Join-Path $noLibraryDir $relative
           Invoke-PdfCheck -Exe $noLibraryExe -ExpectFailure -ExpectedError 'was not found inside the app bundle'
+      - name: Drive the installed Windows app in its real WebView2 window
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $installed = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'Ligpit-install') -Filter '*.exe' -Recurse -File | Where-Object { $_.Name -notlike 'uninstall*' } | Select-Object -First 1
+          if ($null -eq $installed) { throw 'No installed Ligpit executable was found.' }
+          $artifacts = Join-Path $env:RUNNER_TEMP 'windows-app-artifacts'
+          node scripts/windows-app-check.mjs $installed.FullName $artifacts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Windows app check artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ligpit-windows-app-check
+          path: ${{ runner.temp }}/windows-app-artifacts
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload Windows bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
