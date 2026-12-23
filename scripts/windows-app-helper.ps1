@@ -1,13 +1,26 @@
-param(
-  [Parameter(Position = 0)][string]$Action,
-  [Parameter(Position = 1)][AllowEmptyString()][string]$Arg1 = '',
-  [Parameter(Position = 2)][AllowEmptyString()][string]$Arg2 = '',
-  [Parameter(Position = 3)][AllowEmptyString()][string]$Arg3 = ''
-)
-
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $OutputEncoding = [Console]::OutputEncoding
+
+$requestJson = $env:LIGPIT_HELPER_REQUEST
+if ([string]::IsNullOrWhiteSpace($requestJson)) {
+  [Console]::Error.WriteLine('LIGPIT_HELPER_REQUEST is missing')
+  exit 1
+}
+try {
+  $request = $requestJson | ConvertFrom-Json
+} catch {
+  [Console]::Error.WriteLine("LIGPIT_HELPER_REQUEST is not valid JSON: $($_.Exception.Message)")
+  exit 1
+}
+$Action = ''
+if ($null -ne $request.action) { $Action = [string]$request.action }
+$Arg1 = ''
+if ($null -ne $request.arg1) { $Arg1 = [string]$request.arg1 }
+$Arg2 = ''
+if ($null -ne $request.arg2) { $Arg2 = [string]$request.arg2 }
+$Arg3 = ''
+if ($null -ne $request.arg3) { $Arg3 = [string]$request.arg3 }
 
 function Get-ExtendedPath([string]$Path) {
   if ($Path.StartsWith('\\?\')) { return $Path }
@@ -207,12 +220,41 @@ try {
       $process.Refresh()
       $title = $process.MainWindowTitle
       $hadWindow = $process.MainWindowHandle -ne [IntPtr]::Zero
-      $closed = $process.CloseMainWindow()
-      $exited = $process.WaitForExit(4000)
+      $closed = $false
+      $method = ''
+      $taskkillExit = $null
+      $taskkillOutput = ''
+      $exited = $false
+      if ($hadWindow -and $title) {
+        try {
+          $closed = $process.CloseMainWindow()
+          if ($closed) { $method = 'CloseMainWindow' }
+        } catch {
+          $taskkillOutput = $_.Exception.Message
+        }
+        if ($closed) { $exited = $process.WaitForExit(1500) }
+      }
+      if (-not $exited) {
+        try {
+          $taskkillOutput = ((& taskkill.exe /PID $pidToClose 2>&1 | Out-String).Trim())
+          $taskkillExit = $LASTEXITCODE
+          if ($taskkillExit -eq 0) {
+            $closed = $true
+            if ($method) { $method = "$method;taskkill" } else { $method = 'taskkill' }
+          }
+        } catch {
+          if (-not $taskkillOutput) { $taskkillOutput = $_.Exception.Message }
+        }
+        $exited = $process.WaitForExit(3500)
+        if ($exited -and -not $closed) { $closed = $true }
+      }
       Write-Json ([ordered]@{
         found = $true
         hadWindow = $hadWindow
         closed = $closed
+        method = $method
+        taskkillExit = $taskkillExit
+        taskkillOutput = $taskkillOutput
         exited = $exited
         title = $title
       })
