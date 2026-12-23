@@ -4061,7 +4061,7 @@ fn real_vision_receipts_keep_pairs_and_suggest_correctly() {
             output.text
         );
         assert_eq!(
-            suggestion.filename, "2026-12-19_Sunrise-Supermarket_receipt.png",
+            suggestion.filename, "2026-12-19_Sunrise-Supermarket_rice-5kg-receipt.png",
             "{name}"
         );
     }

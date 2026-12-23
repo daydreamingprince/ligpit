@@ -764,7 +764,8 @@ fn cases() -> Vec<Case> {
             want_shelf: Some(ShelfKind::Receipts),
             want_kind: DocKind::Receipt,
             want_store: Some("Fennel & Rye"),
-            want_filename: "2026-12-18_Fennel-and-Rye_receipt.jpg",
+            want_item: Some("Sourdough loaf"),
+            want_filename: "2026-12-18_Fennel-and-Rye_sourdough-loaf-receipt.jpg",
             ..base_case(
                 "review_till_receipt_without_the_word_receipt",
                 "receipt.jpg",
@@ -2322,10 +2323,10 @@ fn item1_ordinary_till_receipts_are_recognised_by_structure() {
         .doubtful_fields
         .iter()
         .any(|field| field == "date"));
-    assert_eq!(supermarket.item, None);
+    assert_eq!(supermarket.item.as_deref(), Some("Rice 5kg"));
     assert_eq!(
         supermarket.filename,
-        "2026-12-19_Sunrise-Supermarket_receipt.jpg"
+        "2026-12-19_Sunrise-Supermarket_rice-5kg-receipt.jpg"
     );
 
     let mart = checked_suggest(review3_input(
@@ -4867,9 +4868,9 @@ fn ordinary_till_receipts_use_clear_simple_item_lines() {
             Some("Electric fan"),
         ),
         (
-            "prices_without_quantity_stay_out",
+            "prices_without_quantity_use_first_item",
             "Corner Dairy\n12-19-26 18:02\nMilk 1L 89.00\nBread 55.00\nTOTAL 144.00\nCASH 200.00\n",
-            None,
+            Some("Milk 1L"),
         ),
     ] {
         let got = checked_suggest(input("scan.jpg", text));
@@ -6054,4 +6055,557 @@ fn price_with_a_unit_like_1_5_is_not_taken_as_the_item_price() {
         "Good Threads\nOfficial Receipt\nDate: 4 Jan 2027\nTile 1.5kg 1 90.00\nTotal 90.00\n",
     ));
     assert_eq!(tile.item.as_deref(), Some("Tile"));
+}
+
+fn country_input<'a>(text: &'a str, order: DateOrder) -> SuggestInput<'a> {
+    SuggestInput {
+        filename: "scan.jpg",
+        text,
+        today: today(),
+        date_order: order,
+        exif_date: None,
+        modified_date: None,
+    }
+}
+
+#[test]
+fn total_due_paid_by_eftpos_stays_a_receipt() {
+    for (text, order, shop, date, item) in [
+        (
+            "HARBOUR HARDWARE\n14/02/2026 10:12\nHammer 24.00\nNails 6.50\nTOTAL DUE $30.50\nEFTPOS $30.50\n",
+            DateOrder::Dmy,
+            "Harbour Hardware",
+            d(2026, 2, 14),
+            "Hammer",
+        ),
+        (
+            "ROSIE'S DINER\n03/09/2026\nBurger 11.00\nFries 4.00\nTotal Due $15.00\nCredit Card $15.00\n",
+            DateOrder::Mdy,
+            "Rosie's Diner",
+            d(2026, 3, 9),
+            "Burger",
+        ),
+        (
+            "CORK HEALTH FOODS\n5 Jan 2026\nOat milk 3.10\nTOTAL DUE 3.10\nDebit Card 3.10\n",
+            DateOrder::Dmy,
+            "Cork Health Foods",
+            d(2026, 1, 5),
+            "Oat milk",
+        ),
+    ] {
+        let got = checked_suggest(country_input(text, order));
+        assert_eq!(got.shelf, Some(ShelfKind::Receipts), "{shop}");
+        assert_eq!(got.store.as_deref(), Some(shop));
+        assert_eq!(got.date, date);
+        assert_eq!(got.item.as_deref(), Some(item));
+        assert_eq!(got.reminder, None);
+    }
+}
+
+#[test]
+fn member_number_on_a_receipt_does_not_make_it_an_id() {
+    let got = checked_suggest(country_input(
+        "FRESHWAY MARKET\n12/03/2026 14:22\nMember ID: 4471\nMilk 2.49\nBread 1.99\nTOTAL 4.48\nCASH 5.00\nCHANGE 0.52\n",
+        DateOrder::Dmy,
+    ));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.store.as_deref(), Some("Freshway Market"));
+    assert_eq!(got.date, d(2026, 3, 12));
+    assert_eq!(got.item.as_deref(), Some("Milk"));
+}
+
+#[test]
+fn returns_window_on_a_paid_receipt_is_not_money_owed() {
+    for (text, order, shop, date, item) in [
+        (
+            "BAYANI HARDWARE\nOFFICIAL RECEIPT\n01/20/2026\nPaint 450.00\nTotal 450.00\nCash 500.00\nReturns accepted no later than 7 days after purchase.\n",
+            DateOrder::Mdy,
+            "Bayani Hardware",
+            d(2026, 1, 20),
+            "Paint",
+        ),
+        (
+            "MAPLE SHOES\n2026-02-11\nBoots 120.00\nTotal 120.00\nVisa 120.00\nExchanges no later than 30 days.\n",
+            DateOrder::Dmy,
+            "Maple Shoes",
+            d(2026, 2, 11),
+            "Boots",
+        ),
+    ] {
+        let got = checked_suggest(country_input(text, order));
+        assert_eq!(got.shelf, Some(ShelfKind::Receipts), "{shop}");
+        assert_eq!(got.store.as_deref(), Some(shop));
+        assert_eq!(got.date, date);
+        assert_eq!(got.item.as_deref(), Some(item));
+    }
+}
+
+#[test]
+fn instructions_received_from_a_client_do_not_mark_an_invoice_paid() {
+    for (text, order, shop, date) in [
+        (
+            "HARTLEY & COLE SOLICITORS\nTax Invoice 2041\nDate: 4 March 2026\nInstructions received from Ms J. Tan\nProfessional fees 900.00\nGST 90.00\nAmount due 990.00\n",
+            DateOrder::Dmy,
+            "Hartley & Cole Solicitors",
+            d(2026, 3, 4),
+        ),
+        (
+            "PENN AND ROWE\nService Invoice 77\nDate: 9 Feb 2026\nRecords received from client on 2 Feb\nFee 300.00\nAmount due 300.00\n",
+            DateOrder::Dmy,
+            "Penn and Rowe",
+            d(2026, 2, 9),
+        ),
+    ] {
+        let got = checked_suggest(country_input(text, order));
+        assert_eq!(got.shelf, Some(ShelfKind::Bills), "{shop}");
+        assert_eq!(got.store.as_deref(), Some(shop));
+        assert_eq!(got.date, date);
+    }
+}
+
+#[test]
+fn premium_notice_quoting_its_policy_number_is_still_a_bill() {
+    let first = checked_suggest(country_input(
+        "ARDEN COVER\nPremium Notice\nInsurance Policy No: AC-1\nTotal Premium 500.00\nPlease pay by 5 May 2026\n",
+        DateOrder::Dmy,
+    ));
+    assert_eq!(first.shelf, Some(ShelfKind::Bills));
+    assert_eq!(first.item.as_deref(), Some("insurance premium"));
+    let second = checked_suggest(country_input(
+        "LION ASSURANCE\nPremium Notice\nInsurance Policy: LA-9\nAmount Due S$120.00\nDue Date: 10/06/2026\n",
+        DateOrder::Dmy,
+    ));
+    assert_eq!(second.shelf, Some(ShelfKind::Bills));
+    assert_eq!(second.item.as_deref(), Some("insurance premium"));
+    assert_eq!(
+        second.reminder.map(|entry| entry.date),
+        Some(d(2026, 6, 10))
+    );
+}
+
+#[test]
+fn shop_named_pan_de_manila_keeps_its_name() {
+    for (text, order, shop, date, item) in [
+        (
+            "Pan de Manila\nQuezon City\nOfficial Receipt 0012\n01/15/2026\nPandesal 10 x 3.00 30.00\nTotal 30.00\nCash 50.00\n",
+            DateOrder::Mdy,
+            "Pan de Manila",
+            d(2026, 1, 15),
+            "Pandesal",
+        ),
+        (
+            "Tin Hau Cafe\nCauseway Bay\nReceipt 55\n12/02/2026\nMilk tea 22.00\nTotal 22.00\nCash 22.00\n",
+            DateOrder::Dmy,
+            "Tin Hau Cafe",
+            d(2026, 2, 12),
+            "Milk tea",
+        ),
+        (
+            "Swift Couriers\nLeeds Depot\nReceipt 8\n3 March 2026\nParcel 7.50\nTotal 7.50\nCash 10.00\n",
+            DateOrder::Dmy,
+            "Swift Couriers",
+            d(2026, 3, 3),
+            "Parcel",
+        ),
+    ] {
+        let got = checked_suggest(country_input(text, order));
+        assert_eq!(got.shelf, Some(ShelfKind::Receipts), "{shop}");
+        assert_eq!(got.store.as_deref(), Some(shop));
+        assert_eq!(got.date, date);
+        assert_eq!(got.item.as_deref(), Some(item));
+    }
+}
+
+#[test]
+fn return_policy_footer_does_not_make_a_receipt_a_warranty() {
+    let got = checked_suggest(country_input(
+        "GADGET HUB\n05/02/2026\nUSB Cable 199.00\nTotal 199.00\nCash 200.00\nWarranty / Return Policy: 7 days\n",
+        DateOrder::Mdy,
+    ));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.store.as_deref(), Some("Gadget Hub"));
+    assert_eq!(got.date, d(2026, 5, 2));
+    assert_eq!(got.item.as_deref(), Some("USB Cable"));
+    assert_eq!(got.reminder, None);
+}
+
+#[test]
+fn a_model_called_rx_350_is_not_a_prescription() {
+    let service = checked_suggest(country_input(
+        "NORTHSIDE LEXUS\nService Invoice 8812\nDate: 2 Feb 2026\nRX 350 Rego ABC123\nLabour 220.00\nTotal 220.00\nPaid by card\n",
+        DateOrder::Dmy,
+    ));
+    assert_eq!(service.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(service.store.as_deref(), Some("Northside Lexus"));
+    let warranty = checked_suggest(country_input(
+        "PIXELHAUS\nWarranty Card\nRX 7800 XT 16GB\nPurchased 4 April 2026\n2 years warranty\n",
+        DateOrder::Dmy,
+    ));
+    assert_eq!(warranty.shelf, Some(ShelfKind::Warranties));
+    assert_eq!(warranty.store.as_deref(), Some("Pixelhaus"));
+    assert_eq!(warranty.item.as_deref(), Some("RX 7800 XT"));
+}
+
+#[test]
+fn new_rates_on_or_after_date_is_not_the_bill_due_date() {
+    let water = checked_suggest(country_input(
+        "CITY WATER DISTRICT\nWater Bill\nStatement Date: 03/01/2026\nNew rates apply to usage on or after 1 April 2026.\nAmount Due 640.00\nDue Date: 03/20/2026\n",
+        DateOrder::Mdy,
+    ));
+    assert_eq!(water.shelf, Some(ShelfKind::Bills));
+    assert_eq!(water.date, d(2026, 3, 1));
+    assert_eq!(water.reminder.map(|entry| entry.date), Some(d(2026, 3, 20)));
+    let energy = checked_suggest(country_input(
+        "NORTHERN POWER\nElectricity Bill\nBill date: 2 May 2026\nPrices change for supply on or after 1 July 2026\nPlease pay by 25 May 2026\nAmount due 82.10\n",
+        DateOrder::Dmy,
+    ));
+    assert_eq!(energy.shelf, Some(ShelfKind::Bills));
+    assert_eq!(energy.date, d(2026, 5, 2));
+    assert_eq!(
+        energy.reminder.map(|entry| entry.date),
+        Some(d(2026, 5, 25))
+    );
+}
+
+#[test]
+fn uk_driving_licence_goes_to_ids() {
+    let got = checked_suggest(country_input(
+        "DVLA\nDRIVING LICENCE\nDate of issue 4 Apr 2023\nExpiry date 3 Apr 2033\n",
+        DateOrder::Dmy,
+    ));
+    assert_eq!(got.shelf, Some(ShelfKind::Ids));
+    assert_eq!(got.store.as_deref(), Some("DVLA"));
+    assert_eq!(got.date, d(2023, 4, 4));
+    assert_eq!(got.item.as_deref(), Some("driver's license"));
+}
+
+#[test]
+fn rand_total_is_a_receipt_total() {
+    let got = checked_suggest(country_input(
+        "KAROO OUTFITTERS\n2026-04-02\nHat 250.00\nTotal due R250.00\nContactless R250.00\n",
+        DateOrder::Dmy,
+    ));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.store.as_deref(), Some("Karoo Outfitters"));
+    assert_eq!(got.date, d(2026, 4, 2));
+    assert_eq!(got.item.as_deref(), Some("Hat"));
+}
+
+fn noisy_receipt(text: &str, order: DateOrder) -> Suggestion {
+    checked_suggest(country_input(text, order))
+}
+
+#[test]
+fn bir_footer_date_issued_is_not_the_sale_date() {
+    for (text, shop, date, item) in [
+        (
+            "ALING NENA MART\nOFFICIAL RECEIPT\n03/02/2026 14:22\nCoffee 45.00\nT0TAL 45.00\nCASH 50.00\nPTU No. FP012020-0001\nDate Issued: 01/15/2020\n",
+            "Aling Nena Mart",
+            d(2026, 3, 2),
+            "Coffee",
+        ),
+        (
+            "BOTIKA SAN JOSE\nOFFICIAL RECEIPT\n05/11/2026 09:03\nBiogesic 6.50\nTOTAL 6.50\nCASH 10.00\nAccreditation No. 0455\nDate Issued: 08/01/2021\n",
+            "Botika San Jose",
+            d(2026, 5, 11),
+            "Biogesic",
+        ),
+    ] {
+        let got = noisy_receipt(text, DateOrder::Mdy);
+        assert_eq!(got.shelf, Some(ShelfKind::Receipts), "{shop}");
+        assert_eq!(got.store.as_deref(), Some(shop));
+        assert_eq!(got.date, date, "{shop}");
+        assert_eq!(got.item.as_deref(), Some(item), "{shop}");
+    }
+}
+
+#[test]
+fn pin_code_line_is_not_the_item() {
+    let indian = noisy_receipt(
+        "SHARMA GENERAL STORES\nMG Road, Pune - 411001\nCASH BILL / RECEIPT\nDate: 03/02/26\nAtta 5kg 250\nSugar 1kg 48\nTotal 298\nCash 300\n",
+        DateOrder::Dmy,
+    );
+    assert_eq!(indian.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(indian.store.as_deref(), Some("Sharma General Stores"));
+    assert_eq!(indian.date, d(2026, 2, 3));
+    assert_eq!(
+        indian
+            .item
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("atta")
+    );
+    let us = noisy_receipt(
+        "QUICKSTOP\nRECEIPT\nTrans 004512\n04/06/2026\nTOTAL 8.40\nCASH 10.00\n",
+        DateOrder::Mdy,
+    );
+    assert_eq!(us.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(us.store.as_deref(), Some("Quickstop"));
+    assert_eq!(us.date, d(2026, 4, 6));
+    assert_eq!(us.item, None);
+    let sg = noisy_receipt(
+        "TIONG COFFEE\n21 Jalan Besar\nRECEIPT\n07/03/2026\nTOTAL 4.20\nCASH 5.00\n",
+        DateOrder::Dmy,
+    );
+    assert_eq!(sg.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(sg.store.as_deref(), Some("Tiong Coffee"));
+    assert_eq!(sg.date, d(2026, 3, 7));
+    assert_eq!(sg.item, None);
+}
+
+#[test]
+fn copy_marks_and_welcome_lines_are_not_the_shop() {
+    for (text, order, shop, date, item) in [
+        (
+            "ORIGINAL FOR RECIPIENT\nMEHTA ELECTRICALS\nTax Invoice\nDate: 12/02/2026\nFan 1450.00\nTotal 1450.00\n",
+            DateOrder::Dmy,
+            "Mehta Electricals",
+            d(2026, 2, 12),
+            "Fan",
+        ),
+        (
+            "MERCHANT COPY\nBONDI SURF SUPPLY\nRECEIPT\nDate: 09/01/2026\nWax 8.00\nTotal 8.00\nCash 10.00\n",
+            DateOrder::Dmy,
+            "Bondi Surf Supply",
+            d(2026, 1, 9),
+            "Wax",
+        ),
+        (
+            "REPRINT\nMILLER FEED CO\nRECEIPT\nDate: 03/14/2026\nOats 22.00\nTotal 22.00\nCash 30.00\n",
+            DateOrder::Mdy,
+            "Miller Feed Co",
+            d(2026, 3, 14),
+            "Oats",
+        ),
+        (
+            "WELCOME TO\nTHE CORNER PANTRY\nRECEIPT\nDate: 2 May 2026\nJam 3.20\nTotal 3.20\nCash 5.00\n",
+            DateOrder::Dmy,
+            "The Corner Pantry",
+            d(2026, 5, 2),
+            "Jam",
+        ),
+        (
+            "*** DUPLICATE ***\nLUZ BAKERY\nRECEIPT\nDate: 03/08/2026\nEnsaymada 25.00\nTotal 25.00\nCash 50.00\n",
+            DateOrder::Mdy,
+            "Luz Bakery",
+            d(2026, 3, 8),
+            "Ensaymada",
+        ),
+    ] {
+        let got = noisy_receipt(text, order);
+        assert_eq!(got.shelf, Some(ShelfKind::Receipts), "{shop}");
+        assert_eq!(got.store.as_deref(), Some(shop));
+        assert_eq!(got.date, date, "{shop}");
+        assert_eq!(got.item.as_deref(), Some(item), "{shop}");
+    }
+}
+
+#[test]
+fn vatable_sales_line_is_never_the_item() {
+    let ph = noisy_receipt(
+        "SUKI MINIMART\nOFFICIAL RECEIPT\nDate: 04/18/2026\nC2 GREEN TEA 25.00V\nSKYFLAKES 20.00V\nTOTAL 45.00\nCASH 100.00\nCHANGE 55.00\nVATable Sales 40.18\nVAT Amount 4.82\n",
+        DateOrder::Mdy,
+    );
+    assert_eq!(ph.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(
+        ph.item.as_deref().map(str::to_ascii_lowercase).as_deref(),
+        Some("c2 green tea")
+    );
+    let indian = noisy_receipt(
+        "SPICE GARDEN RESTAURANT\nTax Invoice\nDate: 21/03/2026\nPaneer Tikka\n1\n250.00\nCGST 6.25\nSGST 6.25\nTotal 262.50\n",
+        DateOrder::Dmy,
+    );
+    assert_eq!(
+        indian
+            .item
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("paneer tikka")
+    );
+    let sg = noisy_receipt(
+        "HARBOUR CAFE\nRECEIPT\nDate: 11/04/2026\nKaya Toast\n2\n7.00\nGST 0.63\nTotal 7.63\nCash 10.00\n",
+        DateOrder::Dmy,
+    );
+    assert_eq!(
+        sg.item.as_deref().map(str::to_ascii_lowercase).as_deref(),
+        Some("kaya toast")
+    );
+}
+
+#[test]
+fn column_header_is_not_the_item() {
+    for (text, order, shop, date, item) in [
+        (
+            "GUPTA HARDWARE\nTax Invoice\nDate: 04/05/2026\nDescription Qty U/Price Amt\nHinge 4 30.00 120.00\nTotal 120.00\n",
+            DateOrder::Dmy,
+            "Gupta Hardware",
+            d(2026, 5, 4),
+            "Hinge",
+        ),
+        (
+            "MATIBAY BUILDERS SUPPLY\nSALES INVOICE\nDate: 02/27/2026\nParticulars Qty Unit Cost Amount\nCement 2 260.00 520.00\nTotal 520.00\nCash 520.00\n",
+            DateOrder::Mdy,
+            "Matibay Builders Supply",
+            d(2026, 2, 27),
+            "Cement",
+        ),
+    ] {
+        let got = noisy_receipt(text, order);
+        assert_eq!(got.shelf, Some(ShelfKind::Receipts), "{shop}");
+        assert_eq!(got.store.as_deref(), Some(shop));
+        assert_eq!(got.date, date);
+        assert_eq!(
+            got.item.as_deref().map(str::to_ascii_lowercase).as_deref(),
+            Some(item.to_ascii_lowercase().as_str()),
+            "{shop}"
+        );
+    }
+}
+
+#[test]
+fn terms_line_starting_subject_to_is_not_the_item() {
+    for (text, order, shop, date, item) in [
+        (
+            "KAVERI TEXTILES\nTax Invoice\nDate: 15/01/2026\nSaree 2100.00\nTotal 2100.00\nSubject to Mumbai Jurisdiction\n",
+            DateOrder::Dmy,
+            "Kaveri Textiles",
+            d(2026, 1, 15),
+            "Saree",
+        ),
+        (
+            "OAK STREET DELI\nRECEIPT\nRE-PRINT\nDate: 05/09/2026\nBagel 3.50\nTotal 3.50\nCash 5.00\n",
+            DateOrder::Mdy,
+            "Oak Street Deli",
+            d(2026, 5, 9),
+            "Bagel",
+        ),
+        (
+            "COAST NURSERY\nRECEIPT\nDate: 13/02/2026\nFern 18.00\nTotal 18.00\nCash 20.00\nSubject to stock availability\n",
+            DateOrder::Dmy,
+            "Coast Nursery",
+            d(2026, 2, 13),
+            "Fern",
+        ),
+    ] {
+        let got = noisy_receipt(text, order);
+        assert_eq!(got.shelf, Some(ShelfKind::Receipts), "{shop}");
+        assert_eq!(got.store.as_deref(), Some(shop));
+        assert_eq!(got.date, date);
+        assert_eq!(got.item.as_deref(), Some(item), "{shop}");
+    }
+}
+
+#[test]
+fn shop_joined_with_the_date_column_keeps_its_name() {
+    let ph = noisy_receipt(
+        "ACE HARDWARE      Date: 03/02/2026\nQuezon City\nOFFICIAL RECEIPT\nNails 35.00\nTotal 35.00\nCash 50.00\n",
+        DateOrder::Mdy,
+    );
+    assert_eq!(ph.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(ph.store.as_deref(), Some("Ace Hardware"));
+    assert_eq!(ph.date, d(2026, 3, 2));
+    assert_eq!(ph.item.as_deref(), Some("Nails"));
+    let sg = noisy_receipt(
+        "LIM PROVISION  Tel: 6222 0000\nAng Mo Kio\nRECEIPT\nDate: 06/04/2026\nRice 9.80\nTotal 9.80\nCash 10.00\n",
+        DateOrder::Dmy,
+    );
+    assert_eq!(sg.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(sg.store.as_deref(), Some("Lim Provision"));
+    assert_eq!(sg.date, d(2026, 4, 6));
+    assert_eq!(sg.item.as_deref(), Some("Rice"));
+}
+
+#[test]
+fn card_bank_line_does_not_name_the_shop() {
+    for (text, order, shop, date, item) in [
+        (
+            "NILGIRI BOOKS\nTax Invoice\nDate: 08/03/2026\nAtlas 650.00\nTotal 650.00\nBank: HDFC BANK\nCard 650.00\n",
+            DateOrder::Dmy,
+            "Nilgiri Books",
+            d(2026, 3, 8),
+            "Atlas",
+        ),
+        (
+            "ISLA SPORTS\nOFFICIAL RECEIPT\nDate: 01/22/2026\nBall 800.00\nTotal 800.00\nBank: BDO\nCard 800.00\n",
+            DateOrder::Mdy,
+            "Isla Sports",
+            d(2026, 1, 22),
+            "Ball",
+        ),
+    ] {
+        let got = noisy_receipt(text, order);
+        assert_eq!(got.shelf, Some(ShelfKind::Receipts), "{shop}");
+        assert_eq!(got.store.as_deref(), Some(shop));
+        assert_eq!(got.date, date);
+        assert_eq!(got.item.as_deref(), Some(item));
+    }
+}
+
+#[test]
+fn shop_name_with_one_for_l_is_not_respelled_with_i() {
+    let coles = noisy_receipt(
+        "CO1ES\nRECEIPT\nDate: 10/02/2026\nBread 3.00\nTotal 3.00\nCash 5.00\n",
+        DateOrder::Dmy,
+    );
+    assert_eq!(coles.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(coles.store.as_deref(), Some("Coles"));
+    assert_eq!(coles.date, d(2026, 2, 10));
+    let aldi = noisy_receipt(
+        "A1di\nRECEIPT\nDatum 03.02.2026\nButter 2.19\nTotal 2.19\nCash 5.00\n",
+        DateOrder::Dmy,
+    );
+    assert_eq!(aldi.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(aldi.store.as_deref(), Some("Aldi"));
+    assert_eq!(aldi.date, d(2026, 2, 3));
+    assert_eq!(aldi.item.as_deref(), Some("Butter"));
+}
+
+#[test]
+fn member_since_is_not_the_purchase_date() {
+    let got = noisy_receipt(
+        "GREENLEAF MARKET\nRECEIPT\nMember since 05/2019\n04/07/2026 17:40\nKale 2.99\nTotal 2.99\nCash 5.00\n",
+        DateOrder::Mdy,
+    );
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.store.as_deref(), Some("Greenleaf Market"));
+    assert_eq!(got.date, d(2026, 4, 7));
+    assert_eq!(got.item.as_deref(), Some("Kale"));
+}
+
+#[test]
+fn zero_in_month_name_still_reads_the_date() {
+    let uk = noisy_receipt(
+        "HOLLY BOOKS\nRECEIPT\n12 0ct 2026\nDiary 6.00\nTotal 6.00\nCash 10.00\n",
+        DateOrder::Dmy,
+    );
+    assert_eq!(uk.date, d(2026, 10, 12));
+    assert_eq!(uk.store.as_deref(), Some("Holly Books"));
+    let sg = noisy_receipt(
+        "ORCHID FLORIST\nRECEIPT\n3 N0v 2026\nLily 12.00\nTotal 12.00\nCash 20.00\n",
+        DateOrder::Dmy,
+    );
+    assert_eq!(sg.date, d(2026, 11, 3));
+    assert_eq!(sg.store.as_deref(), Some("Orchid Florist"));
+}
+
+#[test]
+fn item_broken_across_lines_is_not_glued_into_one_word() {
+    let ph = noisy_receipt(
+        "TINDAHAN NI ROSA\nRECEIPT\nDate: 03/19/2026\nIce\ntea 45.00\nTotal 45.00\nCash 50.00\n",
+        DateOrder::Mdy,
+    );
+    assert_eq!(ph.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(ph.store.as_deref(), Some("Tindahan ni Rosa"));
+    assert_eq!(ph.date, d(2026, 3, 19));
+    assert_eq!(ph.item.as_deref(), Some("Ice tea"));
+    let us = noisy_receipt(
+        "FARM STAND\nRECEIPT\nDate: 04/02/2026\nBrown\negg 6.00\nTotal 6.00\nCash 10.00\n",
+        DateOrder::Mdy,
+    );
+    assert_eq!(us.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(us.store.as_deref(), Some("Farm Stand"));
+    assert_eq!(us.date, d(2026, 4, 2));
+    assert_eq!(us.item.as_deref(), Some("Brown egg"));
 }

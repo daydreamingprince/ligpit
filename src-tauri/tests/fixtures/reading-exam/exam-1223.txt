@@ -1,0 +1,1375 @@
+E1 Receipts; date 14 Dec 2026; shop Aling Rosa Sari-Sari Store; item Bigas; no reminder
+ALING ROSA SARI-SARI STORE
+Brgy. Mapayapa, Sample City
+12/14/26  4:12PM
+Bigas 5kg        275.00
+Itlog 6pc         54.00
+Toyo sachet       12.00
+TOTAL            341.00
+CASH             500.00
+SUKLI            159.00
+Salamat po! Balik kayo
+=====
+E2 Receipts; date 9 Dec 2026; shop Tindahan ni Mang Berto; item Softdrinks; no reminder
+Tindahan ni Mang Berto
+resibo
+Dis. 9, 2026
+2 Softdrinks 1.5L   150.00
+1 Yelo               10.00
+Kabuuan             160.00
+bayad na - salamat
+=====
+E3 Receipts; date 11 Dec 2026; shop blank; item Load; no reminder
+11 Dec 2026 7:45 PM
+Load 100        100.00
+Kape 3in1 x4     40.00
+suka             18.00
+total           158.00
+pd cash
+=====
+E4 Bills; date 3 Dec 2026; shop Liwanag Electric Cooperative; item blank; due 18 Dec 2026
+LIWANAG ELECTRIC COOPERATIVE
+STATEMENT OF ACCOUNT
+Account No. SAMPLE-0044-12
+Billing Date: 12/03/2026
+Period Covered: 11/02/2026 - 12/01/2026
+Previous Reading 4410   Present Reading 4598
+kWh Used 188
+AMOUNT DUE  PHP 2,214.35
+DUE DATE: 12/18/2026
+Disconnection Date: 12/21/2026
+=====
+E5 Bills; date 5 Dec 2026; shop Bukal Water District; item blank; due 20 Dec 2026
+BUKAL WATER DISTRICT
+Water Bill
+Petsa ng Bill: Dis 5, 2026
+Konsumo: 14 cu.m.
+Halaga ng babayaran: P 386.00
+Huling araw ng pagbabayad: Dis 20, 2026
+Ang bayad pagkatapos ng takdang petsa ay may multa
+=====
+E6 Bills; date 1 Dec 2026; shop FiberKita Internet; item blank; due 16 Dec 2026
+FiberKita Internet
+Your December bill is here!
+Bill date  01 Dec 2026
+Service period 01 Dec - 31 Dec 2026
+Monthly Plan 200Mbps   1,499.00
+Total Amount Due       1,499.00
+Please pay on or before 16 Dec 2026
+Upgrade to 500Mbps! Promo until 31 Jan 2027
+=====
+E7 Bills; date 2 Dec 2026; shop Agos Water Services; item blank; due 17 Dec 2026
+AGOSWATER SERVICES
+BILLDATE:02DEC2026
+CURRENTCHARGES:612.40
+TOTALAMOUNTDUE:612.40
+DUEDATE:17DEC2026
+METERNO.SAMPLE7781
+=====
+E8 Bills; date 8 Dec 2026; shop Liwanag Electric Cooperative; item blank; due 23 Dec 2026
+LIWANAG ELECTR1C C0OPERATIVE
+Bi11ing Date
+Due Date
+Amount Due
+O8 Dec 2O26
+23 Dec 2O26
+1,877.1O
+=====
+E9 Receipts; date 12 Dec 2026; shop Kusina ni Lola Ising; item Kare-kare; no reminder
+KUSINA NI LOLA ISING
+OFFICIAL RECEIPT
+OR No. 004512 (SAMPLE)
+VAT Reg TIN 000-000-000-SAMPLE
+Date: December 12, 2026
+1 Kare-kare        380.00
+2 Kanin             60.00
+1 Buko juice        55.00
+VATable Sales      441.96
+VAT 12%             53.04
+TOTAL              495.00
+ATP valid until 06/30/2030
+THIS OFFICIAL RECEIPT SHALL BE VALID FOR FIVE YEARS
+=====
+E10 Receipts; date 16 Dec 2026; shop Sampaguita Print Hub; item Tarpaulin; no reminder
+Sampaguita Print Hub
+OFFICIAL RECEIPT
+Received from: J. Sample
+the amount of Seven Hundred pesos (P700.00)
+in payment for: Tarpaulin 4x6
+Date 16/12/2026
+By: ____
+=====
+E11 Receipts or Medical; date 10 Dec 2026; shop Barangay Health Plus Clinic; item Consultation; no reminder or 17 Dec 2026
+Barangay Health Plus Clinic
+Official Receipt
+10 December 2026
+Konsulta / Consultation   500.00
+CBC                       250.00
+Total                     750.00
+PAID
+Follow up: 17 December 2026
+=====
+E12 Medical; date 15 Dec 2026; shop Santa Ligaya Clinic; item blank; no reminder
+SANTA LIGAYA CLINIC
+MEDICAL CERTIFICATE
+December 15, 2026
+This is to certify that SAMPLE PATIENT was seen and examined
+on December 14, 2026 and is advised to rest for 3 days.
+Dr. A. Sample, M.D.
+Lic. No. SAMPLE
+PTR valid until 12/31/2026
+=====
+E13 Medical; date 7 Dec 2026; shop blank; item blank; no reminder
+Rx
+7 Dec 2026
+pt: Sample, age 8
+Cetirizine syrup 5mg/5ml
+5 ml once a day at bedtime x 7 days
+balik after 1 wk
+Dr S.
+=====
+E14 IDs; date ask or 4 Mar 2024; shop blank; item blank; expires 3 Mar 2034
+REPUBLIKA NG PILIPINAS
+PASAPORTE / PASSPORT
+SAMPLE - NOT A REAL DOCUMENT
+Passport No. SAMPLE0000
+Surname DELA SAMPLE
+Date of birth 21 JUN 1995
+Date of issue 04 MAR 2024
+Valid until 03 MAR 2034
+=====
+E15 IDs; date blank; shop blank; item blank; expires 8 May 2031
+REPUBLIC OF THE PHILIPPINES
+DRIVER'S LICENSE  (SAMPLE)
+Name: SAMPLE, JUAN
+Birth Date 1998/05/08
+License No. X00-SAMPLE
+Expiration Date 2031/05/08
+Restrictions A, B
+=====
+E16 IDs or Important; date 2 Dec 2026; shop blank or Barangay Malinis; item blank; no reminder or 31 Dec 2026
+BARANGAY MALINIS
+BARANGAY CLEARANCE
+SAMPLE
+Issued this 2nd day of December 2026
+to SAMPLE RESIDENT for employment purposes.
+Valid until December 31, 2026
+=====
+E17 Receipts or Warranties; date 13 Dec 2026; shop Tahanan Appliance Center; item Electric fan; until 13 Dec 2027
+TAHANAN APPLIANCE CENTER
+Sales Invoice
+13 Dec 2026
+Electric fan 16in     1,650.00
+TOTAL                 1,650.00
+CASH                  2,000.00
+CHANGE                  350.00
+1 YEAR WARRANTY on motor. Keep this receipt.
+7 days replacement only
+=====
+E18 Receipts; date 19 Dec 2026; shop Kanto Freezes; item Halo-halo; no reminder
+KANTO FREEZES
+12-19-2026
+HALO-HALO L   2   190.00
+TOTAL             190.00
+CASH              200.00
+CHANGE             10.00
+FREE upsize until Jan 15, 2027! Show this receipt
+=====
+E19 Receipts; date 6 or 8 Dec 2026; shop Pila-Pila Laundry; item Wash and fold; no reminder
+pila-pila laundry
+claim stub #88
+in: 12/6  out: 12/8/2026
+wash&fold 7kg  245
+PAID
+unclaimed after 30 days will be donated
+=====
+E20 Bills; date 1 Dec 2026; shop Mabuhay Heights Condo; item blank; due 10 Dec 2026
+MABUHAY HEIGHTS CONDO CORP
+Statement Date: Dec 1, 2026
+Association Dues (Dec)     3,100.00
+Parking                      800.00
+Previous Balance               0.00
+TOTAL DUE                  3,900.00
+Kindly settle by Dec 10, 2026
+=====
+E21 Receipts; date 4 Dec 2026; shop Liwanag Electric Cooperative; item blank; no reminder
+LIWANAG ELECTRIC COOPERATIVE
+ACKNOWLEDGEMENT RECEIPT
+Date Paid: 04 Dec 2026
+For bill due: 18 Nov 2026
+Amount Paid: 1,990.00
+Thank you for your payment
+=====
+E22 Receipts; date 18 Dec 2026; shop Bayani Pharmacy; item Paracetamol; no reminder
+BAYANI PHARMACY
+18DEC2026 09:14
+PARACETAMOL 500MG 10   45.00
+ASCORBIC ACID 30      150.00
+TOTAL                 195.00
+EXP 03/2028 LOT SAMPLE
+CASH 200.00  CHANGE 5.00
+=====
+E23 Important or no drawer; date 20 Nov 2026; shop Tulay Savings Bank; item blank; no reminder
+TULAY SAVINGS BANK
+November 20, 2026
+Dear Sample Client,
+This certifies that you maintain a savings account
+opened on March 3, 2022.
+Issued for visa application purposes.
+Branch Manager
+=====
+E24 no drawer; date 17 Dec 2026; shop Gawang Kamay Furniture; item blank or Cabinet; no reminder
+GAWANG KAMAY FURNITURE
+QUOTATION
+Petsa: 17 Disyembre 2026
+Custom cabinet   18,500.00
+Installation      1,500.00
+Kabuuang halaga  20,000.00
+Presyo ay may bisa hanggang 31 Disyembre 2026
+50% down payment to start
+=====
+E25 no drawer; date 21 Dec 2026; shop Takbo Couriers; item blank; no reminder
+TAKBO COURIERS
+DELIVERY NOTE  DN-SAMPLE-19
+21/12/2026
+1 carton  ceramic mugs  24 pcs
+Received in good order by: ______
+This is not an invoice
+=====
+E26 Receipts; date 8 Dec 2026; shop Munting Aral School; item Tuition; no reminder
+MUNTING ARAL SCHOOL
+Official Receipt
+Date: 8 Dec 2026
+Payment for: Tuition, 3rd quarter
+Amount 7,500.00
+Remaining balance 7,500.00 due March 2027
+=====
+E27 Bills; date 2 Dec 2026; shop Munting Aral School; item blank; due 15 Jan 2027
+Munting Aral School
+Paalala sa Bayarin
+2 Disyembre 2026
+Matrikula ika-4 na markahan   7,500.00
+Mangyaring magbayad bago o sa Enero 15, 2027
+=====
+E28 Receipts; date 21 Dec 2026; shop blank; item Isda or Fish; no reminder
+dec 21 2026
+isda 1kg - 220
+gulay - 85
+baboy 1/2 - 190
+total 495
+bayad na
+=====
+E29 Receipts; date 15 Dec 2026; shop Copper Kettle Diner; item Pancakes; no reminder
+COPPER KETTLE DINER
+128 Sample Ave, Testville OH
+12/15/2026 8:41 AM
+Pancakes stack     9.50
+Coffee             2.75
+Subtotal          12.25
+Tax                0.89
+Total             13.14
+Tip                2.50
+Grand Total       15.64
+VISA ****0000
+=====
+E30 Receipts; date 6 Dec 2026; shop Pinecrest Hardware; item Drill; no reminder
+PINECREST HARDWARE  #042
+12/06/26
+CORDLESS DRILL    79.99
+DRILL BIT SET     14.99
+SUBTOTAL          94.98
+TOTAL            101.63
+RETURNS ACCEPTED THRU 01/05/27 WITH RECEIPT
+TAKE OUR SURVEY FOR A CHANCE TO WIN $500
+=====
+E31 Bills; date 4 Dec 2026; shop Cedar Valley Power; item blank; due 28 Dec 2026
+Cedar Valley Power
+Statement date  Dec 4, 2026
+Service from Nov 3 to Dec 2
+Amount due      $142.18
+Auto pay is OFF
+Payment due     Dec 28, 2026
+Late fee applies after Jan 2, 2027
+=====
+E32 Receipts; date 12 Dec 2026; shop Maple & Fern; item Scarf; no reminder
+MAPLE & FERN
+GIFT RECEIPT
+12/12/2026
+1  Wool scarf
+Prices hidden
+Exchange by 01/31/2027
+=====
+E33 Receipts; date 22 Dec 2026; shop Pinecrest Hardware; item Drill; no reminder
+PINECREST HARDWARE
+*** REFUND ***
+12/22/2026
+CORDLESS DRILL   -79.99
+TAX               -5.60
+REFUND TOTAL     -85.59
+Original sale 12/06/2026
+Credited to card ****0000
+=====
+E34 Bills or Medical; date 3 Dec 2026; shop Lakeview Family Practice; item blank; due 2 Jan 2027
+LAKEVIEW FAMILY PRACTICE
+PATIENT STATEMENT
+Statement Date 12/03/2026
+Date of Service 11/10/2026
+Office visit        180.00
+Insurance paid     -130.00
+YOU OWE              50.00
+Due by 01/02/2027
+=====
+E35 no drawer or Medical; date 29 Nov 2026; shop Granite Mutual Health; item blank; no reminder
+GRANITE MUTUAL HEALTH
+EXPLANATION OF BENEFITS
+THIS IS NOT A BILL
+Processed 11/29/2026
+Claim SAMPLE-55
+Provider charged 420.00
+Plan paid 360.00
+You may owe 60.00
+=====
+E36 Important; date 1 Dec 2026; shop Granite Mutual; item blank; ends 1 Jun 2027
+GRANITE MUTUAL
+AUTO INSURANCE ID CARD - SAMPLE
+Policy SAMPLE-AU-889
+Effective 12/01/2026
+Expiration 06/01/2027
+Keep in vehicle
+=====
+E37 IDs; date blank; shop blank; item blank; expires 14 Feb 2030
+SAMPLE  SAMPLE  SAMPLE
+DRIVER LICENSE  USA
+DL S0000000
+EXP 02/14/2030
+DOB 07/22/1990
+ISS 02/14/2022
+CLASS C
+=====
+E38 Receipts or Warranties; date 7 Nov 2026; shop Brightline Electronics; item Headphones; until 7 Nov 2028
+BRIGHTLINE ELECTRONICS
+Order date: November 7, 2026
+Item: Wireless headphones QX
+Paid: $129.00
+Manufacturer's limited warranty: 2 years from date of purchase
+=====
+E39 no drawer; date 10 Dec 2026; shop Tumbleweed Roofing; item blank; no reminder
+Tumbleweed Roofing LLC
+ESTIMATE #1190
+Date 12/10/2026
+Tear off and replace shingles   8,400.00
+Estimated total                 8,400.00
+Good for 30 days. Sign to accept.
+=====
+E40 Receipts; date 5 Dec 2026; shop The Hedgehog Arms; item Fish and chips; no reminder
+The Hedgehog Arms
+Table 12   05/12/2026 19:22
+1 x Fish & Chips      14.50
+2 x Ginger beer        6.00
+TOTAL GBP             20.50
+CARD                  20.50
+Join us for New Year's Eve 31/12/2026
+=====
+E41 Bills; date 1 Dec 2026; shop Wrenfield Borough Council; item blank; due 1 Jan 2027
+WRENFIELD BOROUGH COUNCIL
+Council Tax Demand Notice 2026/27
+Date of issue: 1 December 2026
+Instalment due 1 January 2027   £163.00
+Property ref SAMPLE-220
+=====
+E42 Bills; date 11 Dec 2026; shop Thistle Energy; item blank; due 29 Dec 2026
+thistle energy
+Your gas bill
+Bill date 11th December 2026
+for 8 Nov to 7 Dec
+You owe £96.42
+We'll collect it by Direct Debit on or after 29th December 2026
+=====
+E43 Receipts; date 19 Dec 2026; shop Marlow & Penn Books; item Atlas; no reminder
+Marlow & Penn Books
+VAT No. SAMPLE
+19.12.26
+Pocket Atlas        12.99
+Bookmark             1.50
+Total               14.49
+Contactless
+Refunds within 28 days
+=====
+E44 Important or no drawer; date 14 Dec 2026; shop Fenwold Building Society; item blank; no reminder
+Fenwold Building Society
+14 December 2026
+Dear Mx Sample,
+Your fixed rate ISA matures on 14 January 2027.
+Please tell us your choice before then.
+Yours sincerely
+=====
+E45 Warranties; date 2 Dec 2026; shop Calder Home Store; item Washing machine; until 2 Dec 2031
+CALDER HOME STORE
+Guarantee Certificate
+Product: Washing machine WM7
+Purchased 02/12/2026
+5 year parts and labour guarantee
+=====
+E46 Receipts; date 9 Dec 2026; shop Northern Pine Grocers; item Milk; no reminder
+NORTHERN PINE GROCERS
+Sample Rd, Testburg ON
+2026/12/09
+MILK 4L          6.29
+BREAD            3.49
+GST/HST          0.00
+TOTAL            9.78
+INTERAC          9.78
+Earn points! Double points until 2027/01/04
+=====
+E47 Bills; date 7 Dec 2026; shop Borealis Mobile; item blank; due 30 Dec 2026
+Borealis Mobile
+Bill date: Dec 07, 2026
+Previous balance   65.00
+Payment received  -65.00
+New charges        73.45
+TOTAL DUE BY DEC 30, 2026     $73.45
+=====
+E48 Receipts; date ask; shop Tamarack Parking; item Parking; no reminder
+TAMARACK PARKING
+03/04/05
+PAID 8.00
+ticket SAMPLE
+=====
+E49 Receipts; date 17 Dec 2026; shop Wattle Lane Cafe; item Flat white; no reminder
+Wattle Lane Cafe
+TAX INVOICE
+ABN SAMPLE 00 000 000 000
+17/12/2026
+Flat white       5.00
+Banana bread     6.50
+Total inc GST   11.50
+EFTPOS          11.50
+=====
+E50 Bills; date 9 Dec 2026; shop Ironbark Plumbing; item blank; due 23 Dec 2026
+Ironbark Plumbing
+TAX INVOICE 0231
+Date: 09/12/2026
+Replace hot water valve     220.00
+Balance Due                 220.00
+Terms 14 days - due 23/12/2026
+BSB SAMPLE
+=====
+E51 Receipts or Warranties; date 21 Nov 2026; shop Coolabah Appliances; item Fridge; until 21 Nov 2029
+COOLABAH APPLIANCES
+21/11/2026
+FRIDGE 340L           899.00
+EXTENDED WARRANTY 3YR 129.00
+TOTAL               1,028.00
+=====
+E52 IDs; date blank; shop blank; item blank; expires 30 Sep 2029
+MEDICARE-STYLE HEALTH CARD  SAMPLE
+2123 SAMPLE 1
+1 ALEX SAMPLE
+VALID TO 09/2029
+=====
+E53 Receipts; date 13 Dec 2026; shop Saffron Gate Sweets; item Kaju katli; no reminder
+SAFFRON GATE SWEETS
+GSTIN SAMPLE
+Bill No 771   Dt 13-12-2026
+Kaju Katli 500g    550.00
+Samosa 4            80.00
+CGST 2.5%           15.75
+SGST 2.5%           15.75
+Net Amt            661.50
+UPI paid
+=====
+E54 Bills; date 6 Dec 2026; shop Surya Vidyut Supply; item blank; due 21 Dec 2026
+SURYA VIDYUT SUPPLY Co.
+ELECTRICITY BILL
+Bill Date 06-12-2026
+Units 212
+Net payable Rs. 1,734
+Due Date 21-12-2026
+After due date Rs. 1,769
+=====
+E55 Warranties; date 1 Dec 2026; shop Neelam Electronics; item Mixer grinder; until 1 Dec 2028
+NEELAM ELECTRONICS
+WARRANTY CARD
+Model: Mixer Grinder 750W
+Date of Purchase: 01/12/2026
+Warranty Period: 24 months
+Dealer stamp
+=====
+E56 Receipts; date 20 Dec 2026; shop Orchid Hawker Stall; item Chicken rice; no reminder
+ORCHID HAWKER STALL
+20/12/2026 12:30
+CHICKEN RICE x2    9.00
+TEH C x2           3.00
+TOTAL S$          12.00
+PAYNOW
+=====
+E57 Bills; date 3 Dec 2026; shop Merlion Town Council; item blank; due 31 Dec 2026
+Merlion Town Council
+Service & Conservancy Charges
+Statement date: 03 Dec 2026
+For month: Dec 2026
+Amount Payable $64.50
+Payment Due Date: 31 Dec 2026
+=====
+E58 Receipts; date 12 Dec 2026; shop Bäckerei Sonnenkorn; item Brot; no reminder
+Bäckerei Sonnenkorn
+Musterstraße 1
+12.12.2026  08:05
+Roggenbrot        3,80
+Brezel 2x         2,20
+SUMME EUR         6,00
+BAR              10,00
+Rückgeld          4,00
+Vielen Dank!
+=====
+E59 Bills; date 2 Dec 2026; shop Stadtwerke Musterhausen; item blank; due 16 Dec 2026
+Stadtwerke Musterhausen
+Rechnung Nr. SAMPLE-4410
+Rechnungsdatum: 02.12.2026
+Leistungszeitraum 01.11.2026 - 30.11.2026
+Rechnungsbetrag 87,40 EUR
+Zahlbar bis 16.12.2026
+=====
+E60 Receipts or Warranties; date 30 Nov 2026; shop Elektro Lindner; item Staubsauger; until 30 Nov 2028
+Elektro Lindner
+Kaufbeleg
+30.11.2026
+Staubsauger V2     149,00
+Gesamt             149,00
+2 Jahre Garantie ab Kaufdatum
+=====
+E61 no drawer; date 8 Dec 2026; shop Tischlerei Holzwurm; item blank; no reminder
+Tischlerei Holzwurm
+ANGEBOT
+Datum 08.12.2026
+Regal nach Maß    640,00 EUR
+Angebot gültig bis 08.01.2027
+=====
+E62 Receipts; date 18 Dec 2026; shop Boulangerie du Moulin Bleu; item Baguette; no reminder
+BOULANGERIE DU MOULIN BLEU
+le 18/12/2026 à 07h52
+Baguette tradition   1,30
+Croissant x3         3,60
+TOTAL TTC            4,90
+CB SANS CONTACT
+Merci et à bientôt
+=====
+E63 Bills; date 5 Dec 2026; shop Eaux de la Colline; item blank; due 4 Jan 2027
+Eaux de la Colline
+Facture n° SAMPLE
+Date de facture : 5 décembre 2026
+Montant à payer : 54,20 €
+À régler avant le 4 janvier 2027
+=====
+E64 Receipts; date 16 Dec 2026; shop Mercado Los Naranjos; item Aceite; no reminder
+MERCADO LOS NARANJOS
+FACTURA SIMPLIFICADA
+16/12/2026
+Aceite de oliva 1L    9,45
+Pan                   1,10
+TOTAL                10,55
+EFECTIVO             20,00
+CAMBIO                9,45
+=====
+E65 Bills; date 1 Dec 2026; shop Luz del Valle; item blank; due 20 Dec 2026
+LUZ DEL VALLE
+Factura de electricidad
+Fecha de emisión: 1 de diciembre de 2026
+Importe total: 61,30 €
+Fecha límite de pago: 20 de diciembre de 2026
+=====
+E66 Receipts; date 11 Dec 2026; shop Taquería El Farol; item Tacos; no reminder
+TAQUERÍA EL FAROL
+RFC SAMPLE000000
+11/DIC/2026 21:14
+3 Tacos al pastor    75.00
+1 Agua de jamaica    30.00
+TOTAL MXN           105.00
+Propina no incluida
+=====
+E67 Bills; date 7 Dec 2026; shop Gas del Pueblo Sol; item blank; due 22 Dec 2026
+Gas del Pueblo Sol
+Recibo de gas
+Fecha: 07 DIC 2026
+TOTAL A PAGAR  $412.00
+FECHA LÍMITE DE PAGO 22 DIC 2026
+=====
+E68 Receipts; date 14 Dec 2026; shop さくら文具; item ノート; no reminder
+さくら文具
+領収書
+2026年12月14日
+ノート　2点　　¥360
+ボールペン　　　¥150
+合計　　　　　　¥510
+お預り　　　　 ¥1,000
+お釣り　　　　　¥490
+=====
+E69 Bills; date 10 Dec 2026; shop みどり水道サービス; item blank; due 25 Dec 2026
+みどり水道サービス
+ご請求書
+発行日 令和8年12月10日
+ご請求金額 3,480円
+お支払期限 令和8年12月25日
+=====
+E70 Warranties; date 19 Dec 2026; shop Hoshizora Denki; item Rice cooker; until 19 Dec 2027
+HOSHIZORA DENKI
+WARRANTY / 保証書
+Product: Rice cooker HD-3
+Purchase date: 2026.12.19
+Warranty: 1 year
+=====
+E71 Receipts; date 9 Dec 2026; shop Al Noor Perfumes; item Oud; no reminder
+AL NOOR PERFUMES  العطور
+TAX INVOICE  فاتورة ضريبية
+TRN SAMPLE
+Date: 09-Dec-2026
+Oud oil 12ml        AED 180.00
+VAT 5%                    9.00
+Total               AED 189.00
+Card
+=====
+E72 Bills; date 4 Dec 2026; shop Desert Palm Cooling; item blank; due 19 Dec 2026
+Desert Palm Cooling Co.
+District cooling bill
+Issue date 04/12/2026
+Total payable AED 356.75
+Pay by 19/12/2026
+=====
+E73 IDs; date 12 Oct 2026 or blank; shop blank; item blank; expires 11 Oct 2028
+RESIDENT IDENTITY CARD  *SAMPLE*
+ID Number 000-0000-SAMPLE-0
+Name: Sample Holder
+Issuing Date 12/10/2026
+Expiry Date 11/10/2028
+=====
+E74 Receipts; date 13 Dec 2026; shop Harbor Lane Grocery; item Apples; no reminder
+HARBOR LANE GR0CERY
+l3/l2/2O26
+APPLES          l2O.OO
+RlCE 2KG        l6O.OO
+T0TAL           28O.OO
+CASH            3OO.OO
+CHANGE           2O.OO
+=====
+E75 Receipts; date 20 Dec 2026; shop Blue Heron Bistro; item Salmon; no reminder
+Blue Heron Bis
+tro
+12/2
+0/2026
+Grilled sal
+mon            22.00
+Lemonade        4.00
+To
+tal            26.00
+=====
+E76 Receipts; date 15 Dec 2026; shop Tala Crafts Market; item Basket; no reminder
+QTY
+1
+2
+AMOUNT
+450.00
+300.00
+TOTAL
+750.00
+DESCRIPTION
+Woven basket
+Coasters
+Tala Crafts Market
+Dec 15 2026
+=====
+E77 Bills; date 6 Dec 2026; shop Skylark Broadband; item blank; due 27 Dec 2026
+Amount due        Due date
+$59.00            27 Dec 2026
+Account           Bill date
+SAMPLE-91         6 Dec 2026
+Skylark Broadband
+=====
+E78 Receipts; date blank; shop Mang Kulas Vulcanizing; item Tire patch; no reminder
+MANG KULAS VULCANIZING
+resibo
+tapal gulong / tire patch   120
+hangin                       10
+total  130  PAID
+=====
+E79 Receipts; date blank; shop blank; item blank; no reminder
+TOTAL      88.00
+CASH      100.00
+CHANGE     12.00
+THANK YOU COME AGAIN
+=====
+E80 no drawer; date blank; shop blank; item blank; no reminder
+pls buy
+- eggs
+- 2 kilo rice
+- dish soap
+pay Tita the 500 on friday
+=====
+E81 Receipts; date 22 Dec 2026; shop blank; item Haircut; no reminder
+22/12/26
+haircut - 150
+shave - 50
+paid 200 thx!
+=====
+E82 Important or no drawer; date 30 Nov 2026; shop blank; item blank; no reminder
+IOU
+I borrowed P2,000 from Ate Sample
+Nov 30, 2026
+will pay on Jan 15 2027
+signed: S.
+=====
+E83 Important; date 15 Dec 2026; shop Harborlight Insurance; item blank; ends 14 Dec 2027
+HARBORLIGHT INSURANCE
+HOME INSURANCE CERTIFICATE
+Issued 15 December 2026
+Cover starts 15 December 2026
+Cover ends 14 December 2027
+Annual premium 4,200.00 - PAID
+=====
+E84 Bills; date 1 Dec 2026; shop Harborlight Insurance; item blank; due 31 Dec 2026
+HARBORLIGHT INSURANCE
+PREMIUM NOTICE
+Notice date: 1 Dec 2026
+Premium due: 2,350.00
+Please pay by 31 Dec 2026 to keep your policy in force
+Policy period 1 Jan 2027 - 31 Dec 2027
+=====
+E85 Important or no drawer; date 5 Jun 2026; shop Eastgate College; item blank; no reminder
+EASTGATE COLLEGE
+CERTIFICATE OF ENROLLMENT
+June 5, 2026
+This certifies that SAMPLE STUDENT is enrolled for
+the School Year 2026-2027.
+=====
+E86 IDs; date blank; shop blank or Eastgate College; item blank; until 31 Jul 2027
+EASTGATE COLLEGE
+STUDENT ID  SAMPLE
+Name: Sample Student
+ID No. 2026-SAMPLE
+Valid until July 31, 2027
+=====
+E87 no drawer; date 18 Dec 2026; shop Eastgate College; item blank; no reminder
+Eastgate College
+REPORT OF GRADES
+First Semester
+Released: 18 Dec 2026
+English 1.50
+Math 2.00
+=====
+E88 no drawer; date 14 Dec 2026; shop Willow Primary School; item blank; no reminder
+Willow Primary School
+14 December 2026
+Dear parents,
+The winter concert is on 7 January 2027 at 6pm.
+Tickets £3 at the door.
+=====
+E89 Receipts; date 10 Dec 2026; shop Sunbeam Toys; item Puzzle; no reminder
+SUNBEAM TOYS
+GIFT RECEIPT
+Dec 10 2026
+Jigsaw puzzle 500pc   x1
+Return or exchange until Jan 24 2027
+=====
+E90 Receipts; date 19 Dec 2026; shop Kettle & Loom; item Teapot; no reminder or 19 Jun 2027
+KETTLE & LOOM
+CREDIT NOTE / RETURN
+19/12/2026
+Teapot returned    1,100.00
+Store credit issued 1,100.00
+Credit valid until 19/06/2027
+=====
+E91 no drawer; date 17 Dec 2026; shop Apex Office Supply; item blank; no reminder
+Apex Office Supply
+PRO FORMA INVOICE - not a demand for payment
+17 Dec 2026
+10 x Stapler     1,200.00
+Total            1,200.00
+Valid 15 days
+=====
+E92 Bills; date 16 Dec 2026; shop Apex Office Supply; item blank or Paper; due 15 Jan 2027
+Apex Office Supply
+INVOICE
+Invoice date 16/12/2026
+A4 paper 5 reams    1,250.00
+Balance due         1,250.00
+Terms: Net 30. Due 15/01/2027
+=====
+E93 no drawer; date 8 or 11 Dec 2026; shop Apex Office Supply; item blank; no reminder
+Apex Office Supply
+PACKING SLIP
+Order date 8 Dec 2026
+Ship date 11 Dec 2026
+Ink cartridge  qty 4
+Backordered: 0
+=====
+E94 Receipts; date 21 Dec 2026; shop Golden Carp Restaurant; item Dumplings; no reminder
+*** HOLIDAY SALE ENDS 01/15/2027 ***
+Golden Carp Restaurant
+Order 55   12/21/2026
+Pork dumplings     180.00
+Fried rice         120.00
+TOTAL              300.00
+BOOK YOUR PARTY BEFORE FEB 28 2027 - 10% OFF
+=====
+E95 Receipts; date 8 Dec 2026; shop Peak Motion Gym; item Membership; until 7 Jan 2027 or no reminder
+PEAK MOTION GYM
+Receipt
+8 Dec 2026
+1 month membership   1,200.00
+PAID
+Valid 8 Dec 2026 to 7 Jan 2027
+=====
+E96 Important; date 1 Dec 2026; shop blank; item blank; ends 30 Nov 2027
+CONTRACT OF LEASE  (SAMPLE)
+This contract made on 1 December 2026
+between SAMPLE LESSOR and SAMPLE LESSEE.
+Term: from 1 December 2026 to 30 November 2027.
+Monthly rent 8,000 payable every 5th.
+=====
+E97 Receipts; date 5 Dec 2026; shop blank; item Rent; no reminder or 5 Jan 2027
+RENT RECEIPT
+Date: Dec. 5, 2026
+Received from: Sample Tenant
+P8,000.00 for the month of December 2026
+Next due: Jan 5, 2027
+Received by: ______
+=====
+E98 Medical; date 1 or 2 Dec 2026; shop Northgate Diagnostics; item blank; no reminder
+NORTHGATE DIAGNOSTICS
+LABORATORY RESULT
+Collected 01/12/2026
+Reported 02/12/2026
+Haemoglobin 13.8 g/dL
+Glucose fasting 5.1 mmol/L
+=====
+E99 Medical; date 16 Dec 2026; shop Smile Grove Dental; item blank; no reminder or 16 Jun 2027
+Smile Grove Dental
+Appointment card
+Visit: 16 Dec 2026
+Cleaning done
+Next visit: 16 June 2027  10:00
+=====
+E100 Medical; date 4 Dec 2026; shop Paws & Whiskers Vet; item blank; no reminder or 4 Dec 2027
+Paws & Whiskers Vet
+VACCINATION RECORD
+Pet: Mingming
+Date given: 4 Dec 2026
+Anti-rabies, lot SAMPLE
+Next due: 4 Dec 2027
+=====
+E101 IDs; date 7 Jan 2026 or blank; shop blank or the issuing board; item blank; expires 6 Jan 2029
+PROFESSIONAL REGULATION BOARD  SAMPLE
+PROFESSIONAL IDENTIFICATION CARD
+Registration No. SAMPLE
+Registration Date 01/07/2026
+Valid Until 01/06/2029
+=====
+E102 IDs; date blank; shop blank; item blank; no reminder
+PHILIPPINE IDENTIFICATION CARD
+SPECIMEN / SAMPLE
+PCN 0000-0000-0000-SAMPLE
+Apelyido / Last Name  SAMPLE
+Petsa ng Kapanganakan / Date of Birth  JANUARY 10, 1999
+=====
+E103 Receipts; date 12 Dec 2026; shop Bus Sample Lines; item Bus ticket; no reminder
+BUS SAMPLE LINES
+TICKET 00917
+Travel date: 24 Dec 2026  06:00
+Issued: 12 Dec 2026
+Manila - Baguio  1 seat  650.00
+PAID
+=====
+E104 Receipts; date 20 Nov 2026; shop Lumen Cinema; item Movie ticket; no reminder
+LUMEN CINEMA
+20 NOV 2026 14:00
+SCREEN 3  SEAT F12
+ADULT       12.50
+PAID CARD
+=====
+E105 Bills; date 14 Dec 2026; shop Crescent Card Services; item blank; due 8 Jan 2027
+CRESCENT CARD SERVICES
+Credit Card Statement
+Statement Date: 14 DEC 2026
+Total Amount Due     12,480.55
+Minimum Amount Due      850.00
+Payment Due Date: 08 JAN 2027
+=====
+E106 no drawer or Important; date 30 Nov 2026; shop Tulay Savings Bank; item blank; no reminder
+TULAY SAVINGS BANK
+Statement of Account
+Period: 01 Nov 2026 - 30 Nov 2026
+Date     Details      Balance
+02 Nov   Deposit    15,000.00
+19 Nov   ATM        13,000.00
+Closing balance     13,000.00
+=====
+E107 Important or no drawer; date 9 Dec 2026; shop Fenwold Building Society; item blank; no reminder
+FENWOLD BUILDING SOCIETY
+9th December 2026
+Change to our interest rates
+From 1 February 2027 your rate will be 3.10%.
+You do not need to do anything.
+=====
+E108 Bills; date 10 Dec 2026; shop Redwood Collections; item blank; due 24 Dec 2026
+REDWOOD COLLECTIONS
+FINAL NOTICE
+10 Dec 2026
+Your account of 4 Oct 2026 is OVERDUE.
+Balance 1,320.00
+Pay within 14 days, no later than 24 Dec 2026
+=====
+E109 Receipts; date 23 Dec 2026; shop Ihaw-Ihaw sa Dalampasigan; item Liempo; no reminder
+Ihaw-Ihaw sa Dalampasigan
+23 Dis 2026
+Liempo 2 order     320.00
+Pusit              260.00
+Kabuuan            580.00
+Bayad             1000.00
+Sukli              420.00
+May party package kami! Magpa-reserve bago Peb 14 2027
+=====
+E110 no drawer; date blank; shop Cafe Lirio; item blank; no reminder
+CAFE LIRIO
+Menu
+Latte        120
+Mocha        140
+Ensaymada     65
+Wifi: ask our barista
+=====
+E111 Receipts; date 1 Dec 2026; shop Rapid Spin Fuel; item Diesel; no reminder
+RAPID SPIN FUEL
+Pump 04
+01/12/2026 06:55
+DIESEL 30.00L @ 58.10
+AMOUNT          1,743.00
+Odometer ______
+=====
+E112 Receipts; date 22 Dec 2026; shop Vista Optical; item Eyeglasses; no reminder or due on claim 29 Dec 2026
+Vista Optical
+JOB ORDER / OFFICIAL RECEIPT
+22 Dec 2026
+Eyeglasses with lens    3,500.00
+Downpayment             3,500.00
+Balance                     0.00
+Claim date: 29 Dec 2026
+=====
+E113 Bills or Receipts; date 18 Dec 2026; shop Salo Catering; item blank or Catering; due 5 Jan 2027
+SALO CATERING
+Acknowledgement Receipt
+18 Dec 2026
+Catering package     25,000.00
+Deposit received     10,000.00
+BALANCE              15,000.00
+Balance payable on 5 Jan 2027
+=====
+E114 Warranties; date ask or blank; shop Tahanan Appliance Center; item Blender; ask (6 months, no purchase date)
+TAHANAN APPLIANCE CENTER
+WARRANTY SLIP
+Item: Blender BL-2
+Serial SAMPLE
+Warranty: 6 months from date of purchase
+Date of purchase: ________
+=====
+E115 Receipts or Warranties; date 6 Dec 2026; shop Kumar Cycle Works; item Bicycle; until 6 Mar 2027
+Kumar Cycle Works
+Invoice   6/12/2026
+Bicycle 26"         8,500
+Total               8,500
+Paid
+Free service and warranty 3 months
+=====
+E116 Receipts; date 17 Dec 2026; shop Quill & Ember; item Candle; no reminder
+17.12.2026
+Soy candle        18.00
+Gift wrap          2.00
+TOTAL             20.00
+Thank you for shopping at Quill & Ember
+=====
+E117 Receipts; date 3 Dec 2026; shop Metro Vet Supply; item Dog food; no reminder
+Metro Vet Supply
+Makati Branch
+Sales Invoice SAMPLE
+12/03/2026
+Dog food 3kg     690.00
+TOTAL            690.00
+GCASH-TYPE EWALLET 690.00
+Your points expire 12/31/2027
+=====
+E118 Important or no drawer; date ask or 11 Dec 2026 or blank; shop blank; item blank; ask or no reminder
+11/12
+Re: car
+insurance ends next month!!
+call agent
+=====
+E119 Bills; date blank; shop Purok 3 Water Association; item blank; due 28 Dec 2026
+Purok 3 Water Association
+singil sa tubig - Nobyembre
+Sample household
+halaga 180
+bayaran bago Dis 28 2026
+=====
+E120 Receipts; date 2 Dec 2026; shop Cloudberry Software; item Subscription or Photo app; no reminder or 2 Dec 2027
+From: billing@cloudberry.example
+Receipt for your payment
+Paid on December 2, 2026
+Photo app, annual plan   $29.99
+Amount paid              $29.99
+Renews on December 2, 2027
+=====
+E121 Receipts; date 2 Mar 2026; shop Aling Nena Mart; item Coffee; no reminder
+ALING NENA MART
+OFFICIAL RECEIPT
+03/02/2026 14:22
+Coffee 45.00
+T0TAL 45.00
+CASH 50.00
+PTU No. FP012020-0001
+Date Issued: 01/15/2020
+=====
+E122 Receipts; date 11 May 2026; shop Botika San Jose; item Biogesic; no reminder
+BOTIKA SAN JOSE
+OFFICIAL RECEIPT
+05/11/2026 09:03
+Biogesic 6.50
+TOTAL 6.50
+CASH 10.00
+Accreditation No. 0455
+Date Issued: 08/01/2021
+=====
+E123 Receipts; date 3 Feb 2026; shop Sharma General Stores; item Atta; no reminder
+SHARMA GENERAL STORES
+MG Road, Pune - 411001
+CASH BILL / RECEIPT
+Date: 03/02/26
+Atta 5kg 250
+Sugar 1kg 48
+Total 298
+Cash 300
+=====
+E124 Receipts; date 6 Apr 2026; shop Quickstop; item blank; no reminder
+QUICKSTOP
+RECEIPT
+Trans 004512
+04/06/2026
+TOTAL 8.40
+CASH 10.00
+=====
+E125 Receipts; date 7 Mar 2026; shop Tiong Coffee; item blank; no reminder
+TIONG COFFEE
+21 Jalan Besar
+RECEIPT
+07/03/2026
+TOTAL 4.20
+CASH 5.00
+=====
+E126 Receipts; date 12 Feb 2026; shop Mehta Electricals; item Fan; no reminder
+ORIGINAL FOR RECIPIENT
+MEHTA ELECTRICALS
+Tax Invoice
+Date: 12/02/2026
+Fan 1450.00
+Total 1450.00
+=====
+E127 Receipts; date 9 Jan 2026; shop Bondi Surf Supply; item Wax; no reminder
+MERCHANT COPY
+BONDI SURF SUPPLY
+RECEIPT
+Date: 09/01/2026
+Wax 8.00
+Total 8.00
+Cash 10.00
+=====
+E128 Receipts; date 14 Mar 2026; shop Miller Feed Co; item Oats; no reminder
+REPRINT
+MILLER FEED CO
+RECEIPT
+Date: 03/14/2026
+Oats 22.00
+Total 22.00
+Cash 30.00
+=====
+E129 Receipts; date 2 May 2026; shop The Corner Pantry; item Jam; no reminder
+WELCOME TO
+THE CORNER PANTRY
+RECEIPT
+Date: 2 May 2026
+Jam 3.20
+Total 3.20
+Cash 5.00
+=====
+E130 Receipts; date 18 Apr 2026; shop Suki Minimart; item C2 Green Tea or blank; no reminder
+SUKI MINIMART
+OFFICIAL RECEIPT
+Date: 04/18/2026
+C2 GREEN TEA 25.00V
+SKYFLAKES 20.00V
+TOTAL 45.00
+CASH 100.00
+CHANGE 55.00
+VATable Sales 40.18
+VAT Amount 4.82
+=====
+E131 Receipts; date 21 Mar 2026; shop Spice Garden Restaurant; item Paneer Tikka or blank; no reminder
+SPICE GARDEN RESTAURANT
+Tax Invoice
+Date: 21/03/2026
+Paneer Tikka
+1
+250.00
+CGST 6.25
+SGST 6.25
+Total 262.50
+=====
+E132 Receipts; date 11 Apr 2026; shop Harbour Cafe; item Kaya Toast or blank; no reminder
+HARBOUR CAFE
+RECEIPT
+Date: 11/04/2026
+Kaya Toast
+2
+7.00
+GST 0.63
+Total 7.63
+Cash 10.00
+=====
+E133 Receipts; date 4 May 2026; shop Gupta Hardware; item Hinge; no reminder
+GUPTA HARDWARE
+Tax Invoice
+Date: 04/05/2026
+Description Qty U/Price Amt
+Hinge 4 30.00 120.00
+Total 120.00
+=====
+E134 Receipts; date 27 Feb 2026; shop Matibay Builders Supply; item Cement; no reminder
+MATIBAY BUILDERS SUPPLY
+SALES INVOICE
+Date: 02/27/2026
+Particulars Qty Unit Cost Amount
+Cement 2 260.00 520.00
+Total 520.00
+Cash 520.00
+=====
+E135 Receipts; date 15 Jan 2026; shop Kaveri Textiles; item Saree; no reminder
+KAVERI TEXTILES
+Tax Invoice
+Date: 15/01/2026
+Saree 2100.00
+Total 2100.00
+Subject to Mumbai Jurisdiction
+=====
+E136 Receipts; date 9 May 2026; shop Oak Street Deli; item Bagel; no reminder
+OAK STREET DELI
+RECEIPT
+RE-PRINT
+Date: 05/09/2026
+Bagel 3.50
+Total 3.50
+Cash 5.00
+=====
+E137 Receipts; date 13 Feb 2026; shop Coast Nursery; item Fern; no reminder
+COAST NURSERY
+RECEIPT
+Date: 13/02/2026
+Fern 18.00
+Total 18.00
+Cash 20.00
+Subject to stock availability
+=====
+E138 Receipts; date 2 Mar 2026; shop Ace Hardware; item Nails; no reminder
+ACE HARDWARE      Date: 03/02/2026
+Quezon City
+OFFICIAL RECEIPT
+Nails 35.00
+Total 35.00
+Cash 50.00
+=====
+E139 Receipts; date 6 Apr 2026; shop Lim Provision; item Rice; no reminder
+LIM PROVISION  Tel: 6222 0000
+Ang Mo Kio
+RECEIPT
+Date: 06/04/2026
+Rice 9.80
+Total 9.80
+Cash 10.00
+=====
+E140 Receipts; date 8 Mar 2026; shop Nilgiri Books; item Atlas; no reminder
+NILGIRI BOOKS
+Tax Invoice
+Date: 08/03/2026
+Atlas 650.00
+Total 650.00
+Bank: HDFC BANK
+Card 650.00
+=====
+E141 Receipts; date 22 Jan 2026; shop Isla Sports; item Ball; no reminder
+ISLA SPORTS
+OFFICIAL RECEIPT
+Date: 01/22/2026
+Ball 800.00
+Total 800.00
+Bank: BDO
+Card 800.00
+=====
+E142 Receipts; date 10 Feb 2026; shop Coles; item Bread; no reminder
+CO1ES
+RECEIPT
+Date: 10/02/2026
+Bread 3.00
+Total 3.00
+Cash 5.00
+=====
+E143 Receipts; date 3 Feb 2026; shop Aldi; item Butter; no reminder
+A1di
+RECEIPT
+Datum 03.02.2026
+Butter 2.19
+Total 2.19
+Cash 5.00
+=====
+E144 Receipts; date 7 Apr 2026; shop Greenleaf Market; item Kale; no reminder
+GREENLEAF MARKET
+RECEIPT
+Member since 05/2019
+04/07/2026 17:40
+Kale 2.99
+Total 2.99
+Cash 5.00
+=====
+E145 Receipts; date 12 Oct 2026; shop Holly Books; item Diary; no reminder
+HOLLY BOOKS
+RECEIPT
+12 0ct 2026
+Diary 6.00
+Total 6.00
+Cash 10.00
+=====
+E146 Receipts; date 3 Nov 2026; shop Orchid Florist; item Lily; no reminder
+ORCHID FLORIST
+RECEIPT
+3 N0v 2026
+Lily 12.00
+Total 12.00
+Cash 20.00
+=====
+E147 Receipts; date 19 Mar 2026; shop Tindahan ni Rosa; item Ice tea; no reminder
+TINDAHAN NI ROSA
+RECEIPT
+Date: 03/19/2026
+Ice
+tea 45.00
+Total 45.00
+Cash 50.00
+=====
+E148 Receipts; date 2 Apr 2026; shop Farm Stand; item Brown egg; no reminder
+FARM STAND
+RECEIPT
+Date: 04/02/2026
+Brown
+egg 6.00
+Total 6.00
+Cash 10.00
+=====
+E149 Receipts; date 10 Feb 2026; shop Corner Mart; item Milk; no reminder
+CORNER MART
+OFFICIAL RECEIPT
+Date: 02/10/2026
+Milk
+Bread
+52.00
+40.00
+Total 92.00
+Cash 100.00
+=====
+E150 Receipts; date 5 Mar 2026; shop Pine Hill Grocery; item Apples; no reminder
+PINE HILL GROCERY
+RECEIPT
+Date: O3/O5/2O26
+Apples 4.OO
+T0TAL 4.00
+CASH 5.00
+=====
+E151 Receipts; date 14 Apr 2026; shop Marlow Stationers; item Pens; no reminder
+MARLOW STATIONERS
+RECEIPT
+Date: 14 April 2026
+Pens 2.50
+Total
+Thank you
+2.50
+Cash 5.00
+=====
+E152 Receipts; date 16 Mar 2026; shop Reef Tackle; item Hooks; no reminder
+REEF TACKLE
+RECEIPT
+Date: 16/03/2026
+Hooks 5.00
+Total 5.00
+Cash 10.00
+Printed 17/03/2026
+=====
+E153 Receipts; date 5 May 2026; shop Blumen Kraus; item Rose; no reminder
+BLUMEN KRAUS
+RECEIPT
+Datum 05.05.2026
+Rose 3.00
+Total 3.00
+Cash 5.00
+=====
+E154 Receipts; date 18 Feb 2026; shop Anand Sweets; item Ladoo; no reminder
+ANAND SWEETS
+RECEIPT
+Date: 18-02-2026
+Ladoo 180.00
+Total 180.00
+Cash 200.00
+=====
+E155 Receipts; date 2 Mar 2026; shop East Coast Bikes; item Bell; no reminder
+EAST COAST BIKES
+UEN 201912345K
+RECEIPT
+Date: 02/03/2026
+Bell 6.00
+Total 6.00
+Cash 10.00
+=====
+E156 Receipts; date 12 Mar 2026; shop Lakeside Bait; item Worms; no reminder
+LAKESIDE BAIT
+RECEIPT
+12 Mar
+2026
+Worms 4.00
+Total 4.00
+Cash 5.00
+=====
+E157 Receipts; date 8 Mar 2026; shop Luz Bakery; item Ensaymada; no reminder
+*** DUPLICATE ***
+LUZ BAKERY
+RECEIPT
+Date: 03/08/2026
+Ensaymada 25.00
+Total 25.00
+Cash 50.00
+=====
+E158 Receipts; date 7 Jun 2026; shop Fen Road Garage; item Oil; no reminder
+CUSTOMER COPY
+FEN ROAD GARAGE
+RECEIPT
+Date: 7 June 2026
+Oil 9.00
+Total 9.00
+Cash 10.00
+=====
+E159 Receipts; date 4 Apr 2026; shop Sunny Deli; item Wrap; no reminder
+SUNNY DELI
+ABN 12 345 678 901
+TAX INVOICE
+Date: 04/04/2026
+Wrap 9.50
+Total 9.50
+Cash 10.00
+=====
+E160 Receipts; date 9 Mar 2026; shop Royal Footwear; item Sandal; no reminder
+R0YAL FOOTWEAR
+RECEIPT
+Date: 09/03/2026
+Sandal 450.00
+Total 450.00
+Cash 500.00

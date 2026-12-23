@@ -205,7 +205,7 @@ struct RuleDef {
     strength: u8,
 }
 
-const RECEIPT_TITLE_PATTERN: &str = r"(?im)^[ \t]*(?:[A-Za-z][A-Za-z0-9&.'/ -]{0,48}[ \t]+)?(?:receipt|resibo)(?:[ \t]*/[ \t]*[A-Za-z][A-Za-z ]{0,30})?(?:[ \t]+(?:no\.?|number|#|blg\.?)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?[ \t]*$";
+const RECEIPT_TITLE_PATTERN: &str = r"(?im)^[ \t]*(?:[A-Za-z][A-Za-z0-9&.'/ -]{0,48}[ \t]+)?(?:receipt|resibo|credit[ \t]*note|return[ \t]*slip|refund[ \t]*slip)(?:[ \t]*/[ \t]*[A-Za-z][A-Za-z ]{0,30})?(?:[ \t]+(?:no\.?|number|#|blg\.?)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?[ \t]*$";
 
 // Trailing money signs kept on amounts by ocr::group::KEPT_TAILS; all four
 // receipt amount patterns share this one list.
@@ -280,7 +280,7 @@ const RULE_DEFS: &[RuleDef] = &[
     RuleDef {
         id: "receipt_total",
         pattern: concat!(
-            r"(?im)\btotal(?:[ \t]*(?:due|amount(?:[ \t]*due)?))?[ \t]*[:=\-]?[ \t]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:₱|\$|€|£|¥)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?|",
+            r"(?im)\b(?:total(?:[ \t]*(?:due|amount(?:[ \t]*due)?))?|kabuuan(?:g[ \t]+halaga)?|net[ \t]*amt|to[ \t\r\n]*tal)\b[ \t]*[:=\-]?[ \t\r\n]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:s\$|₱|\$|€|£|¥|r)?[ \t\r\n]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?|",
             receipt_money_signs!(),
             r"))?[ \t]*$"
         ),
@@ -407,6 +407,13 @@ const RULE_DEFS: &[RuleDef] = &[
     },
     // Warranties
     RuleDef {
+        id: "warranty_heading",
+        pattern: r"(?im)^[ \t]*(?:warranty[ \t]*(?:slip|card|certificate|document|coverage)\b[^\r\n]*|warranty[ \t]*/[ \t]*(?:(?:card|certificate|guarantee|garantiya)\b[^\r\n]*|[^\x00-\x7F][^\r\n]*)|guarantee[ \t]*(?:certificate|card|slip|document)\b[^\r\n]*)[ \t]*$",
+        shelf: ShelfKind::Warranties,
+        doc_kind: DocKind::Warranty,
+        strength: 3,
+    },
+    RuleDef {
         id: "warranty_card",
         pattern: r"(?i)\b(?:warranty[ \t]*card|certificate[ \t]*of[ \t]*warranty|warranty[ \t]*certificate|limited[ \t]*warranty|extended[ \t]*warranty|product[ \t]*warranty|performance[ \t]*warranty|warranty[ \t]*(?:document|coverage)|garantiya)\b",
         shelf: ShelfKind::Warranties,
@@ -451,7 +458,7 @@ const RULE_DEFS: &[RuleDef] = &[
     },
     RuleDef {
         id: "id_drivers_license",
-        pattern: r"(?i)\b(?:driver['’]?s?[ \t]*licen[cs]e|drivers?[ \t]*licen[cs]e|lisensya[ \t]*sa[ \t]*pagmamaneho|land[ \t]*transportation[ \t]*office|lto)\b",
+        pattern: r"(?i)\b(?:driver['’]?s?[ \t]*licen[cs]e|drivers?[ \t]*licen[cs]e|driving[ \t]*licen[cs]e|lisensya[ \t]*sa[ \t]*pagmamaneho|land[ \t]*transportation[ \t]*office|lto)\b",
         shelf: ShelfKind::Ids,
         doc_kind: DocKind::Id,
         strength: 3,
@@ -459,6 +466,13 @@ const RULE_DEFS: &[RuleDef] = &[
     RuleDef {
         id: "id_government",
         pattern: r"(?i)\b(?:national[ \t]*id|philippine[ \t]*identification|philsys|phil-?id|umid|unified[ \t]*multi-?purpose[ \t]*id|professional[ \t]*regulation[ \t]*commission|professional[ \t]*licen[cs]e|prc[ \t]*id|social[ \t]*security[ \t]*system|social[ \t]*insurance[ \t]*(?:membership[ \t]*)?(?:card|id)|sss[ \t]*card|pag-?ibig|philhealth[ \t]*id|health[ \t]*insurance[ \t]*(?:membership[ \t]*)?(?:card|id)|voter['’]?s?[ \t]*(?:registration[ \t]*)?(?:id|card)|senior[ \t]*citizen[ \t]*id|postal[ \t]*id|taxpayer[ \t]*identification|tax[ \t]*identification[ \t]*card|tin[ \t]*id|government[ \t]*id|identification[ \t]*card|identity[ \t]*card)\b",
+        shelf: ShelfKind::Ids,
+        doc_kind: DocKind::Id,
+        strength: 3,
+    },
+    RuleDef {
+        id: "id_title_line",
+        pattern: r"(?im)^[ \t]*(?:member|student|staff|employee)[ \t]*(?:id|identification)(?:[ \t]*card)?(?:[ \t]+(?:sample|specimen|copy))?[ \t]*$",
         shelf: ShelfKind::Ids,
         doc_kind: DocKind::Id,
         strength: 3,
@@ -485,6 +499,13 @@ const RULE_DEFS: &[RuleDef] = &[
         strength: 1,
     },
     // Medical
+    RuleDef {
+        id: "medical_rx_heading",
+        pattern: r"(?im)^[ \t]*rx(?:[ \t]*$|[ \t]*[:.][^\r\n]*$|[ \t]+[A-Za-z][^\r\n]*$)",
+        shelf: ShelfKind::Medical,
+        doc_kind: DocKind::Medical,
+        strength: 3,
+    },
     RuleDef {
         id: "medical_prescription",
         pattern: r"(?i)\b(?:prescription|reseta|medical[ \t]*prescription|refill[ \t]*prescription)\b",
@@ -544,7 +565,14 @@ const RULE_DEFS: &[RuleDef] = &[
     },
     RuleDef {
         id: "important_vital",
-        pattern: r"(?i)\b(?:certificate[ \t]*of[ \t]*live[ \t]*birth|certificate[ \t]*of[ \t]*birth|live[ \t]*birth(?:[ \t]*certificate)?|birth[ \t]*certificate|marriage[ \t]*certificate|certificate[ \t]*of[ \t]*marriage|diploma|land[ \t]*title|certificate[ \t]*of[ \t]*title|transfer[ \t]*certificate[ \t]*of[ \t]*title|certificate[ \t]*of[ \t]*registration|registration[ \t]*certificate|tct|title[ \t]*deed|insurance[ \t]*policy|policy[ \t]*schedule|tax[ \t]*assessment|tax[ \t]*declaration|notice[ \t]*of[ \t]*assessment|government[ \t]*notice|barangay[ \t]*clearance|business[ \t]*permit|mayor['’]?s?[ \t]*permit|power[ \t]*of[ \t]*attorney|affidavit)\b",
+        pattern: r"(?i)\b(?:certificate[ \t]*of[ \t]*live[ \t]*birth|certificate[ \t]*of[ \t]*birth|live[ \t]*birth(?:[ \t]*certificate)?|birth[ \t]*certificate|marriage[ \t]*certificate|certificate[ \t]*of[ \t]*marriage|diploma|land[ \t]*title|certificate[ \t]*of[ \t]*title|transfer[ \t]*certificate[ \t]*of[ \t]*title|certificate[ \t]*of[ \t]*registration|registration[ \t]*certificate|tct|title[ \t]*deed|policy[ \t]*schedule|tax[ \t]*assessment|tax[ \t]*declaration|notice[ \t]*of[ \t]*assessment|government[ \t]*notice|barangay[ \t]*clearance|business[ \t]*permit|mayor['’]?s?[ \t]*permit|power[ \t]*of[ \t]*attorney|affidavit)\b",
+        shelf: ShelfKind::Important,
+        doc_kind: DocKind::Letter,
+        strength: 3,
+    },
+    RuleDef {
+        id: "important_insurance_title",
+        pattern: r"(?im)^[ \t]*(?:[A-Za-z]+[ \t]+){0,2}insurance[ \t]*(?:policy|certificate)(?:[ \t]*(?:/[ \t]*[A-Za-z][A-Za-z0-9 ]*|schedule))?[ \t]*$",
         shelf: ShelfKind::Important,
         doc_kind: DocKind::Letter,
         strength: 3,
@@ -593,7 +621,7 @@ pub fn rule_ids() -> Vec<&'static str> {
 }
 
 static PERIOD_COVER_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:period[ \t]*of[ \t]*(?:cover|coverage|insurance|validity)|policy(?:[ \t]*(?:period|term|year|coverage))?|cover(?:age)?(?:[ \t]*period)?|validity(?:[ \t]*period)?|valid[ \t]*from|effective[ \t]*from|term(?:[ \t]*(?:of[ \t]*(?:policy|cover|insurance)|period))?|insurance[ \t]*period|insured[ \t]*period|effective[ \t]*period)\b[ \t]*[:\-]?[ \t]*$")
+    Regex::new(r"(?i)\b(?:period[ \t]*of[ \t]*(?:cover|coverage|insurance|validity)|policy(?:[ \t]*(?:period|term|year|coverage))?|cover(?:age)?(?:[ \t]*period)?|validity(?:[ \t]*period)?|valid[ \t]*from|effective[ \t]*from|term(?:[ \t]*(?:of[ \t]*(?:policy|cover|insurance)|period))?|insurance[ \t]*period|insured[ \t]*period|effective[ \t]*period)\b[ \t]*[:\-]?[ \t]*(?:from[ \t]*)?$")
         .expect("period cover label regex should compile")
 });
 
@@ -604,15 +632,15 @@ static MONEY_AMOUNT_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static RECEIPT_TOTAL_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?im)\btotal(?:[ \t]*(?:due|amount(?:[ \t]*due)?))?[ \t]*[:=\-]?[ \t]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:₱|\$|€|£|¥)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?|",
-        receipt_money_signs!(),
-        r"))?[ \t]*$"
-    ))
+            r"(?im)\b(?:total(?:[ \t]*(?:due|amount(?:[ \t]*due)?))?|kabuuan(?:g[ \t]+halaga)?|net[ \t]*amt|to[ \t\r\n]*tal)\b[ \t]*[:=\-]?[ \t\r\n]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:s\$|₱|\$|€|£|¥|r)?[ \t\r\n]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?|",
+            receipt_money_signs!(),
+            r"))?[ \t]*$"
+        ))
         .expect("receipt total line regex should compile")
 });
 
 static RECEIPT_PAYMENT_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)\b(?:gcash|maya|paymaya|paypal|grabpay|visa|mastercard|amex|jcb|debit|credit|card|cash|change|tendered|e-?wallet|instapay|pesonet)\b[^\r\n]{0,24}?(?:[0-9][0-9,]*\.[0-9]{2}\b|[0-9][0-9,]*[ \t]*$)")
+    Regex::new(r"(?im)^[ \t]*(?:(?:gcash|maya|paymaya|paypal|grabpay|visa|mastercard|amex|jcb|tendered|paid|bayad(?:\s+na)?|sukli|e-?wallet|instapay|pesonet|upi|paynow|paylah|gpay|apple[ \t]*pay|google[ \t]*pay)\b|cash\b(?:[ \t]*[:=\-]?[ \t]*[0-9]|$)|change\b(?:[ \t]*[:=\-]?[ \t]*[0-9]|$)|card\b(?:[ \t]*[:=\-]?[ \t]*(?:[0-9]|$))|debit\b(?:[ \t]*[:=\-]?[ \t]*[0-9]|$))")
         .expect("receipt payment line regex should compile")
 });
 
@@ -630,17 +658,17 @@ static PRESCRIPTION_WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static STRONG_DEADLINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:due[ \t]*date|payment[ \t]*due(?:[ \t]*date)?|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|deadline|on[ \t]*or[ \t]*before|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|accept|confirm)\b")
+    Regex::new(r"(?i)\b(?:due[ \t]*date|payment[ \t]*due(?:[ \t]*date)?|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|deadline|on[ \t]*or[ \t]*(?:before|after)|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|accept|confirm)\b")
         .expect("strong deadline regex should compile")
 });
 
 static DUE_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:due(?:[ \t]*date)?|payment[ \t]*due(?:[ \t]*date)?|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|on[ \t]*or[ \t]*before|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid|settle(?:d)?(?:[ \t]*(?:by|before|on[ \t]*or[ \t]*before))?|accept|confirm|dapat[ \t]*bayaran|bayaran|takdang[ \t]*petsa)\b")
+    Regex::new(r"(?i)\b(?:due(?:[ \t]*date)?|payment[ \t]*due(?:[ \t]*date)?|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|on[ \t]*or[ \t]*(?:before|after)|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid|settle(?:d)?(?:[ \t]*(?:by|before|on[ \t]*or[ \t]*before))?|accept|confirm|dapat[ \t]*bayaran|bayaran|takdang[ \t]*petsa|huling[ \t]+araw(?:[ \t]+ng[ \t]+pagbabayad)?|magbayad[ \t]+bago(?:[ \t]+o[ \t]+sa)?|bago[ \t]+o[ \t]+sa)\b")
         .expect("due label regex should compile")
 });
 
 static SECONDARY_DATE_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:reading|pickup|pick-up|delivery|check-?in|check-?out|completed|completion|arrival|departure|ready[ \t]+for[ \t]+pickup|validity|expiry|expiration|due|payment[ \t]+due|birth|print|printed|repeat)[ \t]*$")
+    Regex::new(r"(?i)\b(?:reading|pickup|pick-up|delivery|check-?in|check-?out|completed|completion|arrival|departure|ready[ \t]+for[ \t]+pickup|claim|travel|event|release[- ]by|validity|expiry|expiration|due|payment[ \t]+due|birth|(?:^|[ \t])(?:print|printed|repeat))[ \t]*$")
         .expect("secondary date suffix regex should compile")
 });
 
@@ -655,8 +683,13 @@ static NON_PAYMENT_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static OWED_PHRASE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:payment[ \t]*(?:due(?:[ \t]*date)?)|minimum[ \t]*amount[ \t]*due|amount[ \t]*due|due[ \t]*date|due[ \t]+on|balance[ \t]*due|unpaid|past[ \t]*due|overdue|pay[ \t]+(?:by|before)|payable(?:[ \t]+(?:on|by|until))?|please[ \t]+pay|must[ \t]+be[ \t]+paid)\b")
+    Regex::new(r"(?i)\b(?:payment[ \t]*(?:due(?:[ \t]*date)?)|minimum[ \t]*amount[ \t]*due|amount[ \t]*due|total[ \t]+due[ \t]+by|due[ \t]+by|instal(?:l)?ment[ \t]+due|settle[ \t]+by|no[ \t]+later[ \t]+than|due[ \t]*date|due[ \t]+on|balance[ \t]*due|unpaid|past[ \t]*due|overdue|pay[ \t]+(?:by|before)|payable(?:[ \t]+(?:on|by|until))?|please[ \t]+pay|must[ \t]+be[ \t]+paid|huling[ \t]+araw(?:[ \t]+ng[ \t]+pagbabayad)?|magbayad[ \t]+bago(?:[ \t]+o[ \t]+sa)?|bago[ \t]+o[ \t]+sa)\b")
         .expect("owed phrase regex should compile")
+});
+
+static AMOUNT_OR_DATE_START_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[ \t\r\n]*(?:[:=\-][ \t]*)?(?:(?:[0-9]{1,4}[-/.])?[0-9]{1,2}[-/.][0-9]{1,2}(?:[-/.][0-9]{2,4})?|[0-9]{1,2}(?:st|nd|rd|th)?[ \t]+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?[ \t]+[0-9]{1,2}|[0-9]|₱|\$|€|£|¥)")
+        .expect("amount or date start regex should compile")
 });
 
 static LEADING_AMOUNT_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -665,7 +698,7 @@ static LEADING_AMOUNT_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static PAID_SIGNAL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:\bpaid\b|\bpayment[ \t]+received\b|\bcash\b[^\r\n]{0,16}[0-9]|\bchange\b[^\r\n]{0,16}[0-9]|\bbayad\b[^\r\n]{0,16}[0-9]|\bsukli\b[^\r\n]{0,16}[0-9]|\b(?:card|visa|mastercard|amex|jcb|debit|credit)\b[^\r\n]{0,24}\bapproved\b|\bbalance(?:[ \t]+due)?[ \t]*[:=\-]?[ \t]*(?:₱|\$|€|£|¥|php\.?|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy)?[ \t]*0(?:\.0+)?\b|\bamount[ \t]+due[ \t]*[:=\-]?[ \t]*(?:₱|\$|€|£|¥|php\.?|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy)?[ \t]*0(?:\.0+)?\b)")
+    Regex::new(r"(?im)(?:\bpaid\b|\bpayment[ \t]+received\b|^[ \t]*received[ \t]+from\b|\bcash\b[^\r\n]{0,16}[0-9]|\bchange\b[^\r\n]{0,16}[0-9]|\bbayad\b[^\r\n]{0,16}[0-9]|\bsukli\b[^\r\n]{0,16}[0-9]|\b(?:card|visa|mastercard|amex|jcb|debit|credit)\b[^\r\n]{0,24}\bapproved\b|\bbalance(?:[ \t]+due)?[ \t]*[:=\-]?[ \t]*(?:₱|\$|€|£|¥|php\.?|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy)?[ \t]*0(?:\.0+)?\b|\bamount[ \t]+due[ \t]*[:=\-]?[ \t]*(?:₱|\$|€|£|¥|php\.?|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy)?[ \t]*0(?:\.0+)?\b)")
         .expect("paid signal regex should compile")
 });
 
@@ -685,6 +718,9 @@ fn looks_like_priced_item_row(line: &str) -> bool {
         "subtotal",
         "sub-total",
         "sub total",
+        "kabuuan",
+        "net amt",
+        "net amount",
         "cash",
         "change",
         "vat",
@@ -803,6 +839,10 @@ fn line_is_non_payment_title(line: &str) -> bool {
     if trimmed.is_empty() || looks_like_priced_item_row(trimmed) {
         return false;
     }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("pro forma") || lower.starts_with("proforma") {
+        return true;
+    }
     if trimmed.ends_with('.') {
         return false;
     }
@@ -820,6 +860,45 @@ fn line_is_non_payment_title(line: &str) -> bool {
         return true;
     }
     store_prefix_from_title_line(trimmed).is_some() && line_ends_with_nonpayment_title(trimmed)
+}
+
+fn statement_has_running_balance_table(text: &str) -> bool {
+    for line in text.lines() {
+        let words: Vec<String> = line
+            .split_whitespace()
+            .map(|word| {
+                word.trim_matches(|ch: char| !ch.is_alphanumeric())
+                    .to_ascii_lowercase()
+            })
+            .filter(|word| !word.is_empty())
+            .collect();
+        if words.len() < 2 {
+            continue;
+        }
+        let has_balance = words.iter().any(|word| word == "balance" || word == "bal");
+        let has_date = words.iter().any(|word| word == "date" || word == "dated");
+        let has_detail = words.iter().any(|word| {
+            matches!(
+                word.as_str(),
+                "details"
+                    | "detail"
+                    | "description"
+                    | "particulars"
+                    | "transaction"
+                    | "transactions"
+                    | "deposit"
+                    | "deposits"
+                    | "withdrawal"
+                    | "withdrawals"
+                    | "debit"
+                    | "credit"
+            )
+        });
+        if has_balance && (has_date || has_detail) {
+            return true;
+        }
+    }
+    false
 }
 
 fn document_has_non_payment_title(text: &str) -> bool {
@@ -851,6 +930,15 @@ fn owed_label_in_this_paper(text: &str, found: regex::Match<'_>) -> bool {
         .map(|offset| found.start() + offset)
         .unwrap_or(text.len());
     let line = &text[line_start..line_end];
+    if found.as_str().eq_ignore_ascii_case("no later than") {
+        let lower_line = line.to_ascii_lowercase();
+        if !["pay", "payment", "settle", "remit"]
+            .iter()
+            .any(|word| contains_word(&lower_line, word))
+        {
+            return false;
+        }
+    }
     let mut remainder = text[found.end()..line_end]
         .trim_start_matches(|ch: char| ch.is_whitespace() || matches!(ch, ':' | '=' | '-' | ','));
     let mut trimmed_words = 0usize;
@@ -927,13 +1015,32 @@ fn owed_signals(text: &str) -> (bool, bool) {
     let mut any_owed = false;
     let mut strong_owed = false;
     for found in OWED_PHRASE_RE.find_iter(text) {
-        let phrase = found.as_str().to_ascii_lowercase();
+        let phrase = found
+            .as_str()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
         if !owed_label_in_this_paper(text, found) {
+            continue;
+        }
+        let needs_target = matches!(
+            phrase.as_str(),
+            "due by"
+                | "total due"
+                | "total due by"
+                | "instalment due"
+                | "installment due"
+                | "settle by"
+                | "no later than"
+        );
+        if needs_target && !AMOUNT_OR_DATE_START_RE.is_match(&text[found.end()..]) {
             continue;
         }
         let weak_phrase = (phrase.contains("amount due") && !phrase.contains("minimum"))
             || phrase == "unpaid"
-            || phrase == "due on";
+            || phrase == "due on"
+            || phrase == "total due";
         if phrase.contains("amount due") || phrase.contains("balance due") {
             let after = &text[found.end()..];
             if let Some(capture) = LEADING_AMOUNT_RE.captures(after) {
@@ -963,13 +1070,52 @@ fn has_paid_signal(text: &str) -> bool {
 }
 
 fn medical_heading_present(text: &str) -> bool {
-    for line in text.lines().take(16) {
+    let mut seen = 0usize;
+    for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
         if looks_like_priced_item_row(trimmed) {
             break;
+        }
+        seen += 1;
+        if seen > 3 {
+            break;
+        }
+        let words: Vec<&str> = trimmed.split_whitespace().collect();
+        if trimmed.starts_with('[')
+            || trimmed.starts_with('-')
+            || trimmed.starts_with('*')
+            || trimmed.ends_with('.')
+            || trimmed.chars().any(|ch| ch.is_ascii_digit())
+            || words.is_empty()
+            || words.len() > 8
+        {
+            continue;
+        }
+        let first_upper = trimmed
+            .chars()
+            .next()
+            .map(|ch| ch.is_uppercase())
+            .unwrap_or(false);
+        if !first_upper {
+            continue;
+        }
+        let all_caps = trimmed
+            .chars()
+            .filter(|ch| ch.is_alphabetic())
+            .all(|ch| ch.is_uppercase());
+        let heading_case = all_caps
+            || words.iter().skip(1).all(|word| {
+                word.chars().next().is_some_and(|ch| ch.is_uppercase())
+                    || matches!(
+                        word.to_ascii_lowercase().as_str(),
+                        "of" | "the" | "and" | "&" | "de" | "del" | "la" | "ng" | "sa"
+                    )
+            });
+        if !heading_case {
+            continue;
         }
         if MEDICAL_HEADING_RE.is_match(trimmed) {
             return true;
@@ -1064,6 +1210,23 @@ fn title_words_only(prefix: &str) -> bool {
         "pagkain",
         "porma",
         "pormang",
+        "job",
+        "work",
+        "district",
+        "cooling",
+        "heating",
+        "conservancy",
+        "maintenance",
+        "management",
+        "facilities",
+        "facility",
+        "sanitation",
+        "waste",
+        "sewer",
+        "sewerage",
+        "street",
+        "lighting",
+        "association",
         "salary",
         "pay",
         "electricity",
@@ -1208,6 +1371,9 @@ fn store_prefix_from_title_line(line: &str) -> Option<String> {
     if trimmed.is_empty() || !trimmed.is_ascii() {
         return None;
     }
+    if line_is_non_store_line(trimmed) {
+        return None;
+    }
     let without_reference = strip_title_reference(trimmed);
     let lower = without_reference.to_ascii_lowercase();
     const TITLE_SUFFIXES: &[&str] = &[
@@ -1284,6 +1450,17 @@ fn store_prefix_from_title_line(line: &str) -> Option<String> {
                 break;
             }
         }
+        let prefix_first = prefix
+            .split_whitespace()
+            .next()
+            .map(|word| {
+                word.trim_matches(|ch: char| !ch.is_alphanumeric())
+                    .to_ascii_lowercase()
+            })
+            .unwrap_or_default();
+        if prefix_first == "your" || line_is_non_store_line(prefix) {
+            return None;
+        }
         if prefix.split_whitespace().count() >= 2
             && prefix.chars().filter(|ch| ch.is_alphabetic()).count() >= 2
             && !title_words_only(prefix)
@@ -1314,34 +1491,151 @@ fn strip_item_lines(text: &str) -> Cow<'_, str> {
     }
 }
 
-fn looks_like_till_receipt(text: &str) -> bool {
-    if !RECEIPT_TOTAL_LINE_RE.is_match(text) {
+fn looks_like_receipt_total_signal(text: &str) -> bool {
+    if RECEIPT_TOTAL_LINE_RE.is_match(text) {
+        return true;
+    }
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let Some(rest) = lower.strip_prefix("amount") else {
+            continue;
+        };
+        let rest = rest.trim_start_matches(|ch: char| {
+            ch == ':' || ch == '=' || ch == '-' || ch.is_whitespace()
+        });
+        if rest.starts_with("due")
+            || rest.starts_with("payable")
+            || rest.starts_with("unpaid")
+            || rest.starts_with("outstanding")
+            || rest.starts_with("owed")
+        {
+            continue;
+        }
+        if trimmed.chars().any(|ch| ch.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn line_has_bare_sale_price(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.len() < 4 || looks_like_address_line(trimmed) || line_is_mostly_date(trimmed) {
         return false;
     }
+    let lower = trimmed.to_ascii_lowercase();
+    let first = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .find(|word| !word.is_empty())
+        .unwrap_or("");
+    if matches!(
+        first,
+        "total"
+            | "subtotal"
+            | "sub"
+            | "sub-total"
+            | "vatable"
+            | "sales"
+            | "exempt"
+            | "gst"
+            | "cgst"
+            | "sgst"
+            | "igst"
+            | "grand"
+            | "gross"
+            | "amt"
+            | "round"
+            | "off"
+            | "tendered"
+            | "kabuuan"
+            | "net"
+            | "cash"
+            | "change"
+            | "vat"
+            | "tax"
+            | "discount"
+            | "amount"
+            | "balance"
+            | "paid"
+            | "payment"
+            | "instalment"
+            | "installment"
+            | "payable"
+            | "remaining"
+            | "outstanding"
+            | "due"
+            | "date"
+            | "tel"
+            | "phone"
+            | "time"
+            | "receipt"
+            | "invoice"
+            | "order"
+            | "customer"
+            | "address"
+    ) {
+        return false;
+    }
+    let Some(last) = trimmed.split_whitespace().last() else {
+        return false;
+    };
+    let cleaned = last.trim_matches(|ch: char| !ch.is_alphanumeric());
+    if cleaned.is_empty()
+        || cleaned.chars().count() > 7
+        || !cleaned
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, 'O' | 'o' | 'l' | 'I'))
+        || !cleaned.chars().any(|ch| ch.is_ascii_digit())
+    {
+        return false;
+    }
+    let Some(before) = trimmed.strip_suffix(last) else {
+        return false;
+    };
+    before.chars().any(|ch| ch.is_alphabetic())
+}
+
+fn looks_like_till_receipt(text: &str) -> bool {
+    let has_total = looks_like_receipt_total_signal(text);
+    let has_payment = RECEIPT_PAYMENT_LINE_RE.is_match(text);
+    if !has_total && !has_payment {
+        return false;
+    }
+    let table_layout = has_item_table_header(text);
     let mut has_priced_item = false;
     let mut has_quantity_or_currency = false;
     for line in text.lines() {
-        if !looks_like_priced_item_row(line) {
+        if looks_like_priced_item_row(line) {
+            has_priced_item = true;
+            if let PricedLineOutcome::Product(_, true) = priced_line_outcome(line) {
+                has_quantity_or_currency = true;
+            }
             continue;
         }
-        has_priced_item = true;
-        if let PricedLineOutcome::Product(_, true) = priced_line_outcome(line) {
+        if table_layout && price_only_line(line) {
+            has_priced_item = true;
             has_quantity_or_currency = true;
+            continue;
+        }
+        if line_has_bare_sale_price(line) {
+            has_priced_item = true;
         }
     }
-    if !has_priced_item {
+    if !(has_priced_item || (has_payment && MONEY_AMOUNT_RE.is_match(text))) {
         return false;
     }
-    if has_quantity_or_currency
-        || RECEIPT_PAYMENT_LINE_RE.is_match(text)
-        || RECEIPT_DATETIME_RE.is_match(text)
-    {
+    if has_payment || has_quantity_or_currency {
         return true;
     }
-    ISO_DATE_RE.is_match(text)
-        || NUMERIC_DATE_RE.is_match(text)
-        || DAY_MONTH_YEAR_RE.is_match(text)
-        || MONTH_DAY_YEAR_RE.is_match(text)
+    if has_total {
+        return RECEIPT_DATETIME_RE.is_match(text)
+            || ISO_DATE_RE.is_match(text)
+            || NUMERIC_DATE_RE.is_match(text)
+            || DAY_MONTH_YEAR_RE.is_match(text)
+            || MONTH_DAY_YEAR_RE.is_match(text);
+    }
+    false
 }
 
 fn match_shelf_rules(text: &str, filename: &str) -> (Option<ShelfKind>, DocKind, bool) {
@@ -1364,6 +1658,7 @@ fn match_shelf_rules(text: &str, filename: &str) -> (Option<ShelfKind>, DocKind,
     let mut shared_statement = false;
     let mut bills_strong_other = false;
     let paid_signal = has_paid_signal(text);
+    let tender_signal = RECEIPT_PAYMENT_LINE_RE.is_match(text);
     let non_payment_doc = document_has_non_payment_title(text) && !paid_signal;
     let (mut owed_signal, mut strong_owed_signal) = owed_signals(text);
     let lower_text = text.to_ascii_lowercase();
@@ -1381,7 +1676,7 @@ fn match_shelf_rules(text: &str, filename: &str) -> (Option<ShelfKind>, DocKind,
         owed_signal = false;
         strong_owed_signal = false;
     }
-    if paid_signal && !strong_owed_signal {
+    if (paid_signal || tender_signal) && !strong_owed_signal {
         owed_signal = false;
     }
     let receipt_evident = looks_like_till_receipt(text) || RECEIPT_TITLE_RE.is_match(rules_text);
@@ -1405,6 +1700,13 @@ fn match_shelf_rules(text: &str, filename: &str) -> (Option<ShelfKind>, DocKind,
             continue;
         }
         if rule.def.id == "warranty_booklet" && receipt_evident {
+            continue;
+        }
+        if rule.def.id == "bill_statement_shared"
+            && statement_has_running_balance_table(text)
+            && !has_amount_phrase
+            && !owed_signal
+        {
             continue;
         }
         if !(rule.regex.is_match(rules_text) || rule.regex.is_match(&filename_rules)) {
@@ -1465,6 +1767,25 @@ fn match_shelf_rules(text: &str, filename: &str) -> (Option<ShelfKind>, DocKind,
         any_match = true;
     }
 
+    if medical_heading_present(text)
+        && !owed_signal
+        && !receipt_evident
+        && !scores
+            .iter()
+            .any(|entry| entry.shelf != ShelfKind::Medical && entry.best >= 3)
+    {
+        if let Some(entry) = scores
+            .iter_mut()
+            .find(|entry| entry.shelf == ShelfKind::Medical && entry.best == 2)
+        {
+            entry.best = 3;
+            entry.kind_strength = 3;
+            entry.doc_kind = DocKind::Medical;
+            entry.matched_rules = entry.matched_rules.saturating_add(2);
+            any_match = true;
+        }
+    }
+
     let medical_best = scores
         .iter()
         .find(|entry| entry.shelf == ShelfKind::Medical)
@@ -1510,6 +1831,19 @@ fn match_shelf_rules(text: &str, filename: &str) -> (Option<ShelfKind>, DocKind,
         return (None, DocKind::Unknown, any_match);
     };
 
+    let receipt_strong = candidates
+        .iter()
+        .any(|entry| entry.shelf == ShelfKind::Receipts && entry.best >= 3);
+    if receipt_strong
+        && RECEIPT_TITLE_RE.is_match(rules_text)
+        && (paid_signal || tender_signal)
+        && candidates
+            .iter()
+            .any(|entry| entry.shelf != ShelfKind::Receipts && entry.best >= 3)
+    {
+        return (Some(ShelfKind::Receipts), DocKind::Receipt, false);
+    }
+
     if let Some(second) = candidates.get(1) {
         let top_strong = top.best >= 3;
         let second_strong = second.best >= 3;
@@ -1544,7 +1878,50 @@ fn shelf_doc_kind(shelf: ShelfKind) -> DocKind {
     }
 }
 
+fn fix_money_token(token: &str) -> Option<String> {
+    let (whole, frac) = token.rsplit_once('.')?;
+    if frac.len() != 2
+        || !frac
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, 'O' | 'o' | 'l' | 'I'))
+    {
+        return None;
+    }
+    if !whole
+        .chars()
+        .all(|ch| ch.is_ascii_digit() || matches!(ch, 'O' | 'o' | 'l' | 'I') || ch == ',')
+    {
+        return None;
+    }
+    if !whole.chars().any(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let mut out = String::with_capacity(token.len());
+    let mut changed = false;
+    for ch in token.chars() {
+        let mapped = match ch {
+            'O' | 'o' => Some('0'),
+            'l' | 'I' => Some('1'),
+            _ => None,
+        };
+        if let Some(mapped) = mapped {
+            out.push(mapped);
+            changed = true;
+        } else {
+            out.push(ch);
+        }
+    }
+    if changed {
+        Some(out)
+    } else {
+        None
+    }
+}
+
 fn fix_ocr_token(token: &str) -> Option<String> {
+    if let Some(fixed) = fix_money_token(token) {
+        return Some(fixed);
+    }
     let mut letters = 0usize;
     let mut digits = 0usize;
     let mut uppercase = 0usize;
@@ -1577,12 +1954,26 @@ fn fix_ocr_token(token: &str) -> Option<String> {
     }
     let mut out = String::with_capacity(token.len());
     let mut changed = false;
-    if digits > 0 && letters >= 3 && digits * 2 <= letters && only_zero_one {
+    let short_zero_token =
+        digits == 1 && letters == 2 && token.chars().count() == 3 && token.contains('0');
+    if digits > 0 && (letters >= 3 || short_zero_token) && digits * 2 <= letters && only_zero_one {
         let has_lower = lowercase > 0;
+        let mut previous_alpha: Option<char> = None;
         for ch in token.chars() {
             let mapped = match ch {
                 '0' => Some(if has_lower { 'o' } else { 'O' }),
-                '1' => Some(if has_lower { 'i' } else { 'I' }),
+                '1' => {
+                    let prev_vowel = previous_alpha
+                        .map(|prev| {
+                            matches!(prev.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u')
+                        })
+                        .unwrap_or(false);
+                    if prev_vowel {
+                        Some(if has_lower { 'l' } else { 'L' })
+                    } else {
+                        Some(if has_lower { 'i' } else { 'I' })
+                    }
+                }
                 _ => None,
             };
             if let Some(mapped) = mapped {
@@ -1590,6 +1981,9 @@ fn fix_ocr_token(token: &str) -> Option<String> {
                 changed = true;
             } else {
                 out.push(ch);
+                if ch.is_alphabetic() {
+                    previous_alpha = Some(ch);
+                }
             }
         }
     } else if digits == 0
@@ -1638,7 +2032,17 @@ fn fix_ocr_confusables(input: &str) -> Cow<'_, str> {
         }
     };
     for (index, ch) in input.char_indices() {
-        if ch.is_alphanumeric() {
+        let inner_numeric_sep = matches!(ch, '.' | ',')
+            && index > start
+            && input[start..index]
+                .chars()
+                .last()
+                .is_some_and(|prev| prev.is_ascii_digit() || matches!(prev, 'O' | 'o' | 'l' | 'I'))
+            && input[index + ch.len_utf8()..]
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_ascii_digit() || matches!(next, 'O' | 'o' | 'l' | 'I'));
+        if ch.is_alphanumeric() || inner_numeric_sep {
             continue;
         }
         if index > start {
@@ -1977,7 +2381,146 @@ fn date_reference_years(text: &str, today: NaiveDate) -> (i32, i32) {
             add(year);
         }
     }
+    for caps in COMPACT_DAY_MONTH_YEAR_RE.captures_iter(text) {
+        if let Some(year) = parse_fixed_year(caps.name("y")) {
+            add(year);
+        }
+    }
+    for caps in MONTH_YEAR_RE.captures_iter(text) {
+        if let Some(year) = parse_fixed_year(caps.name("y")) {
+            add(year);
+        }
+    }
     (min, max)
+}
+
+fn numeric_date_fragment(left: &str, right: &str) -> bool {
+    let left = left.trim();
+    let right = right.trim();
+    if left.is_empty()
+        || right.is_empty()
+        || !left
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, '/' | '-' | '.'))
+        || !right
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, '/' | '-' | '.'))
+        || !left.chars().any(|ch| ch.is_ascii_digit())
+        || !right.chars().any(|ch| ch.is_ascii_digit())
+    {
+        return false;
+    }
+    let combined = format!("{left}{right}");
+    if let Some(caps) = NUMERIC_DATE_RE.captures(&combined) {
+        if let Some(full) = caps.get(0) {
+            if full.start() == 0 && full.end() == combined.len() {
+                let year = parse_fixed_year(caps.name("y"));
+                let first = parse_digits(caps.name("a"));
+                let second = parse_digits(caps.name("b"));
+                if let (Some(year), Some(first), Some(second)) = (year, first, second) {
+                    return valid_date(year, second, first).is_some()
+                        || valid_date(year, first, second).is_some();
+                }
+            }
+        }
+    }
+    if let Some(caps) = ISO_DATE_RE.captures(&combined) {
+        if let Some(full) = caps.get(0) {
+            if full.start() == 0 && full.end() == combined.len() {
+                let year = parse_fixed_year(caps.name("y"));
+                let month = parse_digits(caps.name("m"));
+                let day = parse_digits(caps.name("d"));
+                if let (Some(year), Some(month), Some(day)) = (year, month, day) {
+                    return valid_date(year, month, day).is_some();
+                }
+            }
+        }
+    }
+    false
+}
+
+fn try_merge_broken_fragment(left: &str, right: &str) -> Option<String> {
+    let left_trimmed = left.trim_end();
+    let right_trimmed = right.trim_start();
+    if left_trimmed.is_empty() || right_trimmed.is_empty() {
+        return None;
+    }
+    if numeric_date_fragment(left_trimmed, right_trimmed) {
+        return Some(format!("{}{}", left_trimmed.trim(), right_trimmed.trim()));
+    }
+    let first_raw = right_trimmed.split_whitespace().next()?;
+    let first = first_raw.trim_matches(|ch: char| !ch.is_alphanumeric());
+    if first.is_empty()
+        || first.len() > 3
+        || !first.chars().all(|ch| ch.is_ascii_lowercase())
+        || matches!(
+            first,
+            "po" | "po!"
+                | "you"
+                | "the"
+                | "and"
+                | "for"
+                | "with"
+                | "from"
+                | "that"
+                | "this"
+                | "see"
+                | "sir"
+                | "madam"
+        )
+    {
+        return None;
+    }
+    let rest = right_trimmed[first_raw.len()..].trim_start();
+    if !rest.is_empty() && !rest.chars().next()?.is_ascii_digit() {
+        return None;
+    }
+    let last_raw = left_trimmed.split_whitespace().last()?;
+    let last = last_raw.trim_matches(|ch: char| !ch.is_alphanumeric());
+    if last.is_empty() || !last.chars().all(|ch| ch.is_alphabetic()) {
+        return None;
+    }
+    let prefix = &left_trimmed[..left_trimmed.len() - last_raw.len()];
+    let merged_word = format!("{last}{first}");
+    if merged_word.chars().count() < 4 {
+        return None;
+    }
+    if rest.is_empty() {
+        Some(format!("{prefix}{merged_word}"))
+    } else if left_trimmed.split_whitespace().count() == 1
+        && !is_summary_word(&merged_word.to_ascii_lowercase())
+    {
+        Some(format!("{prefix}{last} {first} {rest}"))
+    } else {
+        Some(format!("{prefix}{merged_word} {rest}"))
+    }
+}
+
+fn join_broken_fragments(text: &str) -> Cow<'_, str> {
+    if !text.contains('\n') {
+        return Cow::Borrowed(text);
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut changed = false;
+    let mut index = 0usize;
+    while index < lines.len() {
+        if index + 1 < lines.len() {
+            if let Some(merged) = try_merge_broken_fragment(lines[index], lines[index + 1]) {
+                out.push(merged);
+                index += 2;
+                changed = true;
+                continue;
+            }
+        }
+        out.push(lines[index].to_string());
+        index += 1;
+    }
+    if changed {
+        Cow::Owned(out.join("\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 
 fn join_wrapped_date_lines(text: &str, today: NaiveDate) -> Cow<'_, str> {
@@ -2063,6 +2606,23 @@ static MONTH_DAY_YEAR_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("month day year regex should compile")
 });
 
+static COMPACT_DAY_MONTH_YEAR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)\b(?P<d>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?(?P<mon>{MONTH_NAMES})(?P<y>[12][0-9OoIl]{{3}})\b"
+    ))
+    .expect("compact day month year regex should compile")
+});
+
+static MONTH_YEAR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?P<m>[0-9OoIl]{1,2})[/.-](?P<y>[12][0-9OoIl]{3})\b")
+        .expect("month year regex should compile")
+});
+
+static BARE_EXP_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\bexp\.?[ \t]*([0-9OoIl]{1,2}[-/.][0-9OoIl]{1,2}[-/.][0-9OoIl]{2,4})\b")
+        .expect("bare expiry date regex should compile")
+});
+
 static RANGE_MONTH_SAME_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"(?i)\b(?P<mon>{MONTH_NAMES})\b\.?[ \t]+(?P<d1>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?[ \t]*(?:-|–|—|\bto\b)[ \t]*(?P<d2>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?[ \t]*,?[ \t]*(?P<y>[0-9OoIl]{{2,4}})\b"
@@ -2127,13 +2687,18 @@ static BIRTH_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("birth label regex should compile")
 });
 
+static PRINT_VALIDITY_BOILERPLATE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:atp|ptr|ptu|accreditation|accredited|permit[ \t]+to[ \t]+use|authority[ \t]+to[ \t]+print)\b")
+        .expect("print validity boilerplate regex should compile")
+});
+
 static EXPIRY_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:due[ \t]*date|payment[ \t]*due(?:[ \t]*date)?|due|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|on[ \t]*or[ \t]*before|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid(?:[ \t]*by|[ \t]*on)?|(?:pay|paid|payable|settle|settled|remit|remitted|send|sent|file|filed|submit|submitted|return|returned|complete|completed|clear|cleared|discharge|discharged|renew|renewed|respond|responded|reply|replied|accept|confirm)\b[^\r\n]{0,80}?\b(?:by|before)\b|date[ \t]*of[ \t]*expiry|date[ \t]*of[ \t]*expiration|expiry(?:[ \t]*date)?|expiration(?:[ \t]*date)?|expires?(?:[ \t]*on)?|exp\.?[ \t]*date|valid[ \t]*until|valid[ \t]*thru|valid[ \t]*through|valid[ \t]*til|good[ \t]*until|validity[ \t]*date|warranty[ \t]*ends|warranty[ \t]*until|coverage[ \t]*ends|covered[ \t]*until|(?:replacement[ \t]*)?eligib(?:le|ility)[ \t]*until|renewal(?:[ \t]*date)?|renews?|end[ \t]*date|ends?(?:[ \t]+on)?|best[ \t]*before|follow-?up(?:[ \t]*(?:visit|test|scan|session|appointment))?|next[ \t]*(?:appointment|visit|session|dose|well-?child(?:[ \t]*visit)?|revision)|appointment(?:[ \t]*(?:on|date))?|repeat[ \t]*(?:scan|test|ecg)(?:[ \t]*on)?|hanggang|magtatapos|matatapos|mag-?eexpire|mag-?expire|pag-?expire|takdang[ \t]*petsa|dapat[ \t]*bayaran|bayaran(?:[ \t]*(?:bago|hanggang|sa))?)\b")
+    Regex::new(r"(?i)\b(?:due[ \t]*date|payment[ \t]*due(?:[ \t]*date)?|due|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|on[ \t]*or[ \t]*(?:before|after)|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid(?:[ \t]*by|[ \t]*on)?|(?:pay|paid|payable|settle|settled|remit|remitted|send|sent|file|filed|submit|submitted|return|returned|complete|completed|clear|cleared|discharge|discharged|renew|renewed|respond|responded|reply|replied|accept|confirm)\b[^\r\n]{0,80}?\b(?:by|before)\b|date[ \t]*of[ \t]*expiry|date[ \t]*of[ \t]*expiration|expiry(?:[ \t]*date)?|expiration(?:[ \t]*date)?|expires?(?:[ \t]*on)?|exp\.?[ \t]*date|valid[ \t]*until|valid[ \t]*thru|valid[ \t]*through|valid[ \t]*to|valid[ \t]*til|good[ \t]*until|validity[ \t]*date|warranty[ \t]*ends|warranty[ \t]*until|coverage[ \t]*ends|covered[ \t]*until|(?:replacement[ \t]*)?eligib(?:le|ility)[ \t]*until|renewal(?:[ \t]*date)?|renews?|end[ \t]*date|ends?(?:[ \t]+on)?|best[ \t]*before|follow-?up(?:[ \t]*(?:visit|test|scan|session|appointment))?|next[ \t]*(?:appointment|visit|session|dose|well-?child(?:[ \t]*visit)?|revision)|appointment(?:[ \t]*(?:on|date))?|repeat[ \t]*(?:scan|test|ecg)(?:[ \t]*on)?|hanggang|magtatapos|matatapos|mag-?eexpire|mag-?expire|pag-?expire|takdang[ \t]*petsa|dapat[ \t]*bayaran|bayaran(?:[ \t]*(?:bago|hanggang|sa))?|huling[ \t]+araw(?:[ \t]+ng[ \t]+pagbabayad)?|magbayad[ \t]+bago|bago[ \t]+o[ \t]+sa)\b")
         .expect("expiry label regex should compile")
 });
 
 static PRINT_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:print[ \t]*date|date[ \t]*printed|printed(?:[ \t]*on)?|generated(?:[ \t]*on)?)\b")
+    Regex::new(r"(?i)(?:^|[ \t])(?:print[ \t]*date|date[ \t]*printed|printed(?:[ \t]*on)?|generated(?:[ \t]*on)?)\b")
         .expect("print label regex should compile")
 });
 
@@ -2291,6 +2856,7 @@ fn collect_candidates(
     date_order: DateOrder,
     unclear_range: &mut bool,
     out: &mut Vec<DateCandidate>,
+    id_document: bool,
 ) {
     let context_base: Cow<'_, str> = if source == DateSource::Filename {
         Cow::Owned(original.replace('_', " "))
@@ -2528,6 +3094,67 @@ fn collect_candidates(
         });
     }
 
+    for caps in COMPACT_DAY_MONTH_YEAR_RE.captures_iter(original) {
+        let Some(full) = caps.get(0) else { continue };
+        if !boundary_ok(original, full.start(), full.end()) {
+            continue;
+        }
+        let Some(month) = caps
+            .name("mon")
+            .and_then(|capture| month_number(capture.as_str()))
+        else {
+            continue;
+        };
+        let Some(day) = parse_digits(caps.name("d")) else {
+            continue;
+        };
+        let Some(year) = parse_fixed_year(caps.name("y")) else {
+            continue;
+        };
+        let Some(date) = valid_date(year, month, day) else {
+            continue;
+        };
+        if spans_overlap(&range_spans, full.start(), full.end()) {
+            continue;
+        }
+        raw.push(RawDate {
+            date,
+            alt: None,
+            ambiguous: false,
+            span: (full.start(), full.end()),
+            from_range: false,
+        });
+    }
+
+    for caps in MONTH_YEAR_RE.captures_iter(original) {
+        let Some(full) = caps.get(0) else { continue };
+        if !boundary_ok(original, full.start(), full.end()) {
+            continue;
+        }
+        let Some(month) = parse_digits(caps.name("m")) else {
+            continue;
+        };
+        let Some(year) = parse_fixed_year(caps.name("y")) else {
+            continue;
+        };
+        if !(1..=12).contains(&month) {
+            continue;
+        }
+        let Some(date) = month_end_date(year, month) else {
+            continue;
+        };
+        if spans_overlap(&range_spans, full.start(), full.end()) {
+            continue;
+        }
+        raw.push(RawDate {
+            date,
+            alt: None,
+            ambiguous: false,
+            span: (full.start(), full.end()),
+            from_range: false,
+        });
+    }
+
     if source == DateSource::Filename {
         for caps in COMPACT_FILENAME_DATE_RE.captures_iter(original) {
             let Some(full) = caps.get(0) else { continue };
@@ -2580,7 +3207,7 @@ fn collect_candidates(
             break;
         }
     }
-    classify_date_candidates(&context_base, &kept, source, out);
+    classify_date_candidates(&context_base, &kept, source, out, id_document);
     for candidate in extra_candidates {
         if out.len() >= MAX_DATE_CANDIDATES {
             break;
@@ -2632,6 +3259,15 @@ fn parse_digits(capture: Option<regex::Match<'_>>) -> Option<u32> {
         }
     }
     cleaned.parse().ok()
+}
+
+fn month_end_date(year: i32, month: u32) -> Option<NaiveDate> {
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    NaiveDate::from_ymd_opt(next_year, next_month, 1).and_then(|date| date.pred_opt())
 }
 
 fn parse_fixed_year(capture: Option<regex::Match<'_>>) -> Option<i32> {
@@ -3042,7 +3678,7 @@ fn flatten_line_breaks(segment: &str) -> Cow<'_, str> {
     }
 }
 
-fn labels_in_segment(segment: &str) -> Vec<LabelHit> {
+fn labels_in_segment(segment: &str, id_document: bool) -> Vec<LabelHit> {
     let flat_segment = flatten_line_breaks(segment);
     let patterns: [(&LazyLock<Regex>, DateCategory); 4] = [
         (&BIRTH_LABEL_RE, DateCategory::Birth),
@@ -3053,17 +3689,71 @@ fn labels_in_segment(segment: &str) -> Vec<LabelHit> {
     let mut hits: Vec<(usize, usize, DateCategory, u8)> = Vec::new();
     for (regex, category) in patterns {
         for found in regex.find_iter(&flat_segment) {
+            let mut expiry_boilerplate = false;
+            let mut effective_category = category;
+            let hit_line_start = segment[..found.start()]
+                .rfind('\n')
+                .map(|index| index + 1)
+                .unwrap_or(0);
+            let hit_line_end = segment[found.start()..]
+                .find('\n')
+                .map(|offset| found.start() + offset)
+                .unwrap_or(segment.len());
+            if category == DateCategory::Issue {
+                let prior: Vec<&str> = segment[..hit_line_start].lines().collect();
+                let mut window = String::new();
+                let from = prior.len().saturating_sub(2);
+                for line in &prior[from..] {
+                    window.push_str(line);
+                    window.push('\n');
+                }
+                window.push_str(&segment[hit_line_start..hit_line_end]);
+                if PRINT_VALIDITY_BOILERPLATE_RE.is_match(&window) {
+                    effective_category = DateCategory::Print;
+                }
+            }
+            let mut member_since_fallback = false;
+            if found.as_str().eq_ignore_ascii_case("member since") && !id_document {
+                effective_category = DateCategory::Print;
+                member_since_fallback = true;
+            }
+            if found.as_str().eq_ignore_ascii_case("on or after") {
+                let before = segment[hit_line_start..found.start()].to_ascii_lowercase();
+                let has_payment_action = [
+                    "collect", "debit", "pay", "paid", "payment", "deduct", "charge", "remit",
+                    "settle", "owe",
+                ]
+                .iter()
+                .any(|word| contains_word(&before, word));
+                if !has_payment_action {
+                    continue;
+                }
+            }
+            if found.end() <= hit_line_end {
+                let after_label_on_line = segment[found.end()..hit_line_end].trim();
+                if !after_label_on_line.is_empty()
+                    && after_label_on_line
+                        .split_whitespace()
+                        .last()
+                        .is_some_and(|word| {
+                            word.trim_matches(|ch: char| !ch.is_alphanumeric())
+                                .eq_ignore_ascii_case("card")
+                        })
+                {
+                    continue;
+                }
+            }
             if category == DateCategory::DueExpiry {
                 if is_money_due(&flat_segment, found) {
                     continue;
                 }
-                let line_start = segment[..found.start()]
-                    .rfind('\n')
-                    .map(|index| index + 1)
-                    .unwrap_or(0);
+                let line_start = hit_line_start;
                 let after_found = &segment[found.end()..];
                 let line_end = found.end() + after_found.find('\n').unwrap_or(after_found.len());
                 let line = &segment[line_start..line_end];
+                if PRINT_VALIDITY_BOILERPLATE_RE.is_match(line) {
+                    expiry_boilerplate = true;
+                }
                 let after_label = segment[found.end()..line_end].trim();
                 let residual = after_label.trim_matches(|ch: char| {
                     ch.is_whitespace() || matches!(ch, ':' | '=' | '-' | '.' | ';' | ',')
@@ -3110,7 +3800,7 @@ fn labels_in_segment(segment: &str) -> Vec<LabelHit> {
                 if nearest_subject_is_paper(subject) == Some(false)
                     && !STRONG_DEADLINE_RE.is_match(found.as_str())
                 {
-                    hits.push((found.start(), found.end(), category, 0));
+                    hits.push((found.start(), found.end(), effective_category, 0));
                     continue;
                 }
             }
@@ -3144,12 +3834,18 @@ fn labels_in_segment(segment: &str) -> Vec<LabelHit> {
                     }
                 }
             }
-            let strength = if category == DateCategory::DueExpiry {
-                expiry_strength(found.as_str())
+            let strength = if member_since_fallback {
+                250
+            } else if effective_category == DateCategory::DueExpiry {
+                if expiry_boilerplate {
+                    0
+                } else {
+                    expiry_strength(found.as_str())
+                }
             } else {
                 0
             };
-            hits.push((found.start(), found.end(), category, strength));
+            hits.push((found.start(), found.end(), effective_category, strength));
         }
     }
     hits.sort_by(|a, b| {
@@ -3199,6 +3895,7 @@ fn classify_date_candidates(
     raw: &[RawDate],
     source: DateSource,
     out: &mut Vec<DateCandidate>,
+    id_document: bool,
 ) {
     let mut labels_before: Vec<Vec<LabelHit>> = Vec::with_capacity(raw.len());
     for index in 0..raw.len() {
@@ -3209,7 +3906,7 @@ fn classify_date_candidates(
             ""
         };
         let tail = tail_chars_slice(segment, 200);
-        labels_before.push(labels_in_segment(tail));
+        labels_before.push(labels_in_segment(tail, id_document));
     }
 
     let mut assigned: Vec<Option<(DateCategory, u8)>> = vec![None; raw.len()];
@@ -3233,6 +3930,17 @@ fn classify_date_candidates(
             for offset in 0..run_len {
                 assigned[index + offset] = Some((labels[offset].category, labels[offset].strength));
             }
+        } else if labels.len() == 1
+            && labels[0].category == DateCategory::Print
+            && labels[0].strength == 250
+        {
+            assigned[index] = Some((DateCategory::Print, 250));
+        } else if run_len == 1
+            && labels
+                .last()
+                .is_some_and(|label| label.category == DateCategory::Birth)
+        {
+            assigned[index] = Some((DateCategory::Birth, 0));
         } else {
             for slot in assigned.iter_mut().skip(index).take(run_len) {
                 *slot = Some((DateCategory::Plain, 0));
@@ -3284,7 +3992,7 @@ fn classify_date_candidates(
 // ---------------------------------------------------------------------------
 
 static DURATION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?P<n>one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|isang|isa|dalawang|dalawa|tatlong|tatlo|apat|lima|anim|pito|walo|siyam|sampu|[0-9]{1,3})(?:\s*\(\s*[0-9]{1,2}\s*\))?\s*(?:na\s+)?(?:[- ]\s*)?(?P<unit>months?|buwan|years?|taon|weeks?|linggo|days?|araw)\b")
+    Regex::new(r"(?i)(?P<n>one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|isang|isa|dalawang|dalawa|tatlong|tatlo|apat|lima|anim|pito|walo|siyam|sampu|[0-9]{1,3})(?:\s*\(\s*[0-9]{1,2}\s*\))?\s*(?:na\s+)?(?:[- ]\s*)?(?P<unit>months?|buwan|years?|yrs?|taon|weeks?|linggo|days?|araw)\b")
         .expect("duration regex should compile")
 });
 
@@ -3296,6 +4004,11 @@ static DURATION_ANCHOR_RE: LazyLock<Regex> = LazyLock::new(|| {
 static WARRANTY_DURATION_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:warranty|warranties|warranted|garantiya)\b")
         .expect("warranty duration regex should compile")
+});
+
+static RETURN_POLICY_CONTEXT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:returns?|exchanges?|refunds?)\b[^\r\n]{0,30}\b(?:accepted|policy|window|period|allowed)\b|\b(?:returns?|exchanges?|refunds?)[ \t]+(?:policy|window|period)\b")
+        .expect("return policy context regex should compile")
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3344,6 +4057,9 @@ fn find_duration_offset(text: &str, doc_kind: DocKind) -> Option<(DurationUnit, 
         let before = context_before(text, full.start(), 64);
         let after = context_after(text, full.end(), 40);
         let context = format!("{before} {after}");
+        if RETURN_POLICY_CONTEXT_RE.is_match(&context) {
+            continue;
+        }
         let anchored = if doc_kind == DocKind::Receipt {
             WARRANTY_DURATION_RE.is_match(&context)
         } else {
@@ -3358,7 +4074,7 @@ fn find_duration_offset(text: &str, doc_kind: DocKind) -> Option<(DurationUnit, 
             if (1..=1200).contains(&months) {
                 return Some((DurationUnit::Months, months));
             }
-        } else if lower.starts_with("year") || lower == "taon" {
+        } else if lower.starts_with("year") || lower.starts_with("yr") || lower == "taon" {
             let months = number.saturating_mul(12);
             if (1..=1200).contains(&months) {
                 return Some((DurationUnit::Months, months));
@@ -3385,6 +4101,22 @@ fn add_duration(anchor: NaiveDate, unit: DurationUnit, amount: u32) -> Option<Na
     }
 }
 
+fn bare_id_expiry_date(text: &str, order: DateOrder) -> Option<NaiveDate> {
+    let caps = BARE_EXP_DATE_RE.captures(text)?;
+    let raw = caps.get(1)?.as_str();
+    let mut unclear_range = false;
+    let mut candidates = Vec::new();
+    collect_candidates(
+        raw,
+        DateSource::Text,
+        order,
+        &mut unclear_range,
+        &mut candidates,
+        true,
+    );
+    candidates.first().map(|candidate| candidate.date)
+}
+
 fn reminder_kind(doc_kind: DocKind) -> ReminderKind {
     match doc_kind {
         DocKind::Warranty => ReminderKind::Warranty,
@@ -3399,7 +4131,7 @@ fn reminder_kind(doc_kind: DocKind) -> ReminderKind {
 // ---------------------------------------------------------------------------
 
 static STORE_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^[ \t]*(?:merchant|store|shop|supplier|biller|issuer|issued[ \t]+by|provider|company|landlord|lessor|school|clinic|hospital|laboratory|lab|bank|office|from)[ \t]*[:\-][ \t]*([^\r\n]{1,100})$")
+    Regex::new(r"(?im)^[ \t]*(?:merchant|store|shop|supplier|biller|issuer|issued[ \t]+by|provider|company|landlord|lessor|school|clinic|hospital|laboratory|lab|office|from)[ \t]*[:\-][ \t]*([^\r\n]{1,100})$")
         .expect("store label regex should compile")
 });
 
@@ -3409,7 +4141,7 @@ static PARTY_STORE_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static ITEM_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^[ \t]*(?:(?:item|items|product|purchase[ \t]+item)[ \t]*[:\-][ \t]*|(?:description|particulars|merchandise|binili|subject|re|regarding)(?:[ \t]*[:\-][ \t]*|[ \t]+))([^\r\n]{1,80})$")
+    Regex::new(r"(?im)^[ \t]*(?:(?:item|items|product|purchase[ \t]+item)[ \t]*[:\-][ \t]*|(?:in[ \t]+payment[ \t]+for|payment[ \t]+for)[ \t]*[:\-]?[ \t]*|(?:description|particulars|merchandise|binili)(?:[ \t]*[:\-][ \t]*|[ \t]+)|(?:subject|regarding)[ \t]*[:\-][ \t]*|re[ \t]*:[ \t]*)([^\r\n]{1,80})$")
         .expect("item label regex should compile")
 });
 
@@ -3421,6 +4153,11 @@ static PLAIN_PRODUCT_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
 static PRODUCT_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?im)^[ \t]*(?:tool[ \t]*/[ \t]*equipment|equipment|furniture|system|device|battery|medication)[ \t]*[:\-][ \t]*([^\r\n]{1,80})$")
         .expect("product label regex should compile")
+});
+
+static MODEL_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)^[ \t]*model(?:[ \t]+(?:name|no\.?))?[ \t]*[:\-][ \t]*([^\r\n]{1,80})$")
+        .expect("model label regex should compile")
 });
 
 static PRICED_AMOUNT_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -3440,8 +4177,22 @@ static AGENCY_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("agency regex should compile")
 });
 
+static SAMPLE_MARKER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:sample|specimen)\b").expect("sample marker regex should compile")
+});
+
+static NON_STORE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^[^A-Za-z0-9]*(?:this\s+is\s+not\b|thank(?:s|\s+you)\b|salamat\b|(?:job|work)\s+order\b|service\s*&\s*[A-Za-z ]*\b(?:charges?|fees?)\b|(?:service|billing)\s+(?:period|from)\b|(?:cover(?:age)?|policy|insurance|period)\s+(?:period|from|between)\b|(?:vat|tin|abn|bsb|gst|gstin|cgst|sgst|trn|rfc|ssn|ein|pan|uen|acn|nif|iban|swift)\b(?:[ \t]+(?:no\.?|number|reg\.?|id|#|sample|specimen)[^\r\n]*|[^\r\n]*[0-9])|(?:bank\s+(?:account|no\.?|number)|tax\s+(?:id|no\.?|number))\b)|\b(?:medicare|philhealth)\b[^\n]*\bcard\b|\bhealth\s+card\b|\bmedical\s+(?:card|record)\b|\b(?:membership|loyalty|discount|benefit|insurance|health|medical|id|identity|identification)\b[^\n]*\bcard\b|\b(?:notes?|summary|details?)\b\s*$|\b(?:holiday|clearance|year-?end|mega|special|flash)\s+sale\b|\bsale\s+ends\b|\b\d+\s*%\s*off\b)")
+        .expect("non store line regex should compile")
+});
+
+static PLACEHOLDER_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[^A-Za-z0-9]*(?:sample|specimen|not\s+a\s+real\b|not\s+valid\b|placeholder\b|void\b|counterfeit\b)")
+        .expect("placeholder line regex should compile")
+});
+
 static GENERIC_DOC_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:(?:official\s+|opisyal\s+na\s+|sales\s+|commercial\s+|billing\s+|cash\s+)?(?:receipt|resibo|invoice|bill)|(?:electricity|electric|power|water|internet|phone|utility|billing)?\s*bill|statement\s+of\s+account|billing\s+statement|credit\s+card\s+statement|warranty(?:\s+(?:card|certificate))?|certificate\s+of\s+warranty|limited\s+warranty|passport|pasaporte|driver['’]?s?\s+licen[cs]e|unified\s+multi-?purpose\s+id|umid|national\s+id|government\s+id|resident\s+pass|philippine\s+identification(?:\s+card)?|philippine\s+id|prescription|reseta|laboratory\s+(?:result|report)|lab\s+(?:result|report)|medical\s+(?:certificate|abstract)|certificate\s+of\s+live\s+birth|certificate\s+of\s+birth|live\s+birth(?:\s+certificate)?|birth\s+certificate|marriage\s+certificate|certificate\s+of\s+marriage|diploma|land\s+title|certificate\s+of\s+title|transfer\s+certificate\s+of\s+title|certificate\s+of\s+registration|registration\s+certificate|(?:admission|acceptance|enrollment|school|scholarship)?\s*letter(?:\s+of\s+.*)?|lease\s+agreement|rental\s+agreement|(?:rental|lease)[ \t]*contract|contract(?:\s+of\s+lease)?|page\s+\d+|republic\s+of\s+the\s+philippines|republika\s+ng\s+pilipinas|republica\s+de\s+filipinas|original|duplicate|customer\s+copy|acknowledg(?:e)?ment\s+receipt|summary|details?|document|documents|paper|scan|file|attachment|untitled|form|(?:pamilihan[ \t]*/[ \t]*)?(?:grocery|shopping)[ \t]*list|to-?do[ \t]*list|(?:final|past\s+due|overdue|rent|payment|urgent|important|reminder|renewal|expiry|disconnection)?\s*(?:notice|reminder|demand)|payslip|pay\s*slip|timesheet|time\s*sheet|boarding\s+pass|(?:gym|membership|loyalty|discount)\s+card|(?:order|purchase)[ \t]*confirmation|purchase[ \t]*order|(?:tax|repair|service|charge|delivery)[ \t]*invoice|(?:sales|delivery)[ \t]*receipt|warranty[ \t]*(?:card|certificate)|certificate[ \t]*of[ \t]*warranty|limited[ \t]*warranty|extended[ \t]*warranty|discharge[ \t]*summary|pathology[ \t]*report|laboratory[ \t]*(?:result|report)|lab[ \t]*(?:result|report)|medical[ \t]*(?:report|certificate|abstract)|barangay[ \t]*clearance|business[ \t]*permit|mayor['’]?s?[ \t]*permit|transcript[ \t]*of[ \t]*records|demand[ \t]*letter|(?:rental|lease)[ \t]*agreement|contract[ \t]*of[ \t]*lease|insurance[ \t]*policy|policy[ \t]*schedule|government[ \t]*notice|notice[ \t]*(?:of[ \t]*assessment)?|tax[ \t]*assessment|statement[ \t]*of[ \t]*account|billing[ \t]*statement|credit[ \t]*card[ \t]*statement|bank[ \t]*statement|account[ \t]*statement)$")
+    Regex::new(r"(?i)^(?:(?:official\s+|opisyal\s+na\s+|sales\s+|commercial\s+|billing\s+|cash\s+)?(?:receipt|resibo|invoice|bill)|(?:electricity|electric|power|water|internet|phone|utility|billing)?\s*bill|statement\s+of\s+account|billing\s+statement|credit\s+card\s+statement|warranty(?:\s+(?:card|certificate))?|certificate\s+of\s+warranty|limited\s+warranty|passport|pasaporte|driver['’]?s?\s+licen[cs]e|unified\s+multi-?purpose\s+id|umid|national\s+id|government\s+id|resident\s+pass|philippine\s+identification(?:\s+card)?|philippine\s+id|prescription|reseta|laboratory\s+(?:result|report)|lab\s+(?:result|report)|medical\s+(?:certificate|abstract)|certificate\s+of\s+live\s+birth|certificate\s+of\s+birth|live\s+birth(?:\s+certificate)?|birth\s+certificate|marriage\s+certificate|certificate\s+of\s+marriage|diploma|land\s+title|certificate\s+of\s+title|transfer\s+certificate\s+of\s+title|certificate\s+of\s+registration|registration\s+certificate|(?:admission|acceptance|enrollment|school|scholarship)?\s*letter(?:\s+of\s+.*)?|lease\s+agreement|rental\s+agreement|(?:rental|lease)[ \t]*contract|contract(?:\s+of\s+lease)?|page\s+\d+|republic\s+of\s+the\s+philippines|republika\s+ng\s+pilipinas|republica\s+de\s+filipinas|(?:original|duplicate)(?:[ \t]+for[ \t]+\w+)?|triplicate[ \t]+for[ \t]+\w+|(?:duplicate|merchant|store|cardholder)[ \t]+copy|re-?print|welcome(?:[ \t]+to)?|customer\s+copy|acknowledg(?:e)?ment\s+receipt|summary|details?|document|documents|paper|scan|file|attachment|untitled|form|(?:pamilihan[ \t]*/[ \t]*)?(?:grocery|shopping)[ \t]*list|to-?do[ \t]*list|(?:final|past\s+due|overdue|rent|payment|urgent|important|reminder|renewal|expiry|disconnection)?\s*(?:notice|reminder|demand)|payslip|pay\s*slip|timesheet|time\s*sheet|boarding\s+pass|(?:gym|membership|loyalty|discount)\s+card|(?:order|purchase)[ \t]*confirmation|purchase[ \t]*order|(?:tax|repair|service|charge|delivery)[ \t]*invoice|(?:sales|delivery)[ \t]*receipt|warranty[ \t]*(?:card|certificate)|certificate[ \t]*of[ \t]*warranty|limited[ \t]*warranty|extended[ \t]*warranty|discharge[ \t]*summary|pathology[ \t]*report|laboratory[ \t]*(?:result|report)|lab[ \t]*(?:result|report)|medical[ \t]*(?:report|certificate|abstract)|barangay[ \t]*clearance|business[ \t]*permit|mayor['’]?s?[ \t]*permit|transcript[ \t]*of[ \t]*records|demand[ \t]*letter|(?:rental|lease)[ \t]*agreement|contract[ \t]*of[ \t]*lease|vaccination[ \t]*(?:record|card)|insurance[ \t]*policy|policy[ \t]*schedule|government[ \t]*notice|notice[ \t]*(?:of[ \t]*assessment)?|tax[ \t]*assessment|statement[ \t]*of[ \t]*account|billing[ \t]*statement|credit[ \t]*card[ \t]*statement|bank[ \t]*statement|account[ \t]*statement)$")
         .expect("generic title regex should compile")
 });
 
@@ -3450,11 +4201,46 @@ static DOCUMENT_TITLE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("document title line regex should compile")
 });
 
+fn strip_sample_markers(line: &str) -> String {
+    let replaced = SAMPLE_MARKER_RE.replace_all(line, " ");
+    let collapsed = collapse_spaces(&replaced);
+    collapsed
+        .trim_matches(|ch: char| !ch.is_alphanumeric())
+        .trim()
+        .to_string()
+}
+
+fn is_placeholder_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if PLACEHOLDER_LINE_RE.is_match(trimmed) {
+        return true;
+    }
+    let probe = strip_sample_markers(trimmed);
+    probe.is_empty()
+        || probe.split_whitespace().all(|word| {
+            let lower = word
+                .trim_matches(|ch: char| !ch.is_alphanumeric())
+                .to_ascii_lowercase();
+            matches!(
+                lower.as_str(),
+                "sample" | "specimen" | "copy" | "void" | "placeholder"
+            )
+        })
+}
+
+fn line_is_non_store_line(line: &str) -> bool {
+    NON_STORE_LINE_RE.is_match(line.trim())
+}
+
 fn is_document_title_line(line: &str) -> bool {
     let trimmed = line.trim();
+    let probe = strip_sample_markers(trimmed);
     if line_is_non_payment_title(trimmed)
-        || DOCUMENT_TITLE_LINE_RE.is_match(trimmed)
-        || GENERIC_DOC_TITLE_RE.is_match(trimmed)
+        || DOCUMENT_TITLE_LINE_RE.is_match(&probe)
+        || GENERIC_DOC_TITLE_RE.is_match(&probe)
         || RECEIPT_TITLE_RE.is_match(trimmed)
     {
         return true;
@@ -3499,7 +4285,7 @@ fn is_document_title_line(line: &str) -> bool {
 }
 
 static ID_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:passport|pasaporte|driver['’]?s?\s+licen[cs]e|resident\s+pass|unified\s+multi-?purpose\s+id|umid|national\s+id|government\s+id|philippine\s+identification(?:\s+card)?|philippine\s+id|phil-?id|philsys|philhealth\s+id|pag-?ibig\s+id|sss\s+id|prc\s+id|voter['’]?s?\s+(?:id|card)|postal\s+id|senior\s+citizen\s+id|tin\s+id|identification\s+card|identity\s+card)$")
+    Regex::new(r"(?i)^(?:(?:passport|pasaporte)(?:\s*/\s*(?:passport|pasaporte))?|driver['’]?s?\s+licen[cs]e|driving\s+licen[cs]e|resident\s+pass|resident\s+identity\s+card|unified\s+multi-?purpose\s+id|umid|national\s+id|government\s+id|philippine\s+identification(?:\s+card)?|philippine\s+id|phil-?id|philsys|philhealth\s+id|pag-?ibig\s+id|sss\s+id|prc\s+id|voter['’]?s?\s+(?:id|card)|postal\s+id|senior\s+citizen\s+id|tin\s+id|identification\s+card|identity\s+card)(?:\s+(?:usa|ph|philippines|united\s+states))?$")
         .expect("id title regex should compile")
 });
 
@@ -3514,7 +4300,7 @@ static FIELD_START_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static STORE_HEADING_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:store|shop|mart|hardware|appliances?|pharmacy|clinic|hospital|laboratory|diagnostic|academy|school|university|college|properties|realty|cooperative|electric|water|fiber|internet|telecom|bank|company|corporation|corp\.?|inc\.?|ltd\.?|llc|enterprises?|trading|supplies|supply|services?|restaurant|cafe|bakery|grocer(?:y|ies)|market|tindahan|botika|ospital|residences?|housing|lettings?|holdings?|group|office|department|authority|commission|bureau|supermarkets?|hypermarkets?|minimarts?)\b")
+    Regex::new(r"(?i)\b(?:store|shop|mart|hardware|appliances?|pharmacy|clinic|hospital|health|laboratory|diagnostic|academy|school|university|college|properties|realty|cooperative|electric|power|energy|water|fiber|internet|telecom|bank|insurance|company|corporation|corp\.?|inc\.?|ltd\.?|llc|enterprises?|trading|supplies|supply|services?|restaurant|cafe|bakery|grocer(?:y|ies)|market|tindahan|botika|ospital|residences?|housing|lettings?|holdings?|group|office|department|authority|commission|bureau|board|ministry|agency|institute|supermarkets?|hypermarkets?|minimarts?)\b")
         .expect("store heading regex should compile")
 });
 
@@ -3549,6 +4335,40 @@ static BILL_PHONE_HINT_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("phone hint regex should compile")
 });
 
+fn bill_phone_hint(text: &str) -> bool {
+    let mut first_line = true;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let is_first = first_line;
+        first_line = false;
+        if !BILL_PHONE_HINT_RE.is_match(trimmed) {
+            continue;
+        }
+        if is_first {
+            let lower = trimmed.to_ascii_lowercase();
+            let has_service_word = [
+                "bill",
+                "statement",
+                "invoice",
+                "notice",
+                "plan",
+                "service",
+                "account",
+            ]
+            .iter()
+            .any(|word| lower.contains(word));
+            if !has_service_word {
+                continue;
+            }
+        }
+        return true;
+    }
+    false
+}
+
 static TENANCY_HINT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:rent|tenant|lease|landlord|upahan|paupa)\b")
         .expect("tenancy hint regex should compile")
@@ -3567,7 +4387,7 @@ const SMALL_WORDS: &[&str] = &[
 const KNOWN_ACRONYMS: &[&str] = &[
     "SSS", "BIR", "IBM", "LTO", "PRC", "DFA", "DTI", "DOH", "DOLE", "TESDA", "CHED", "BSP", "BDO",
     "BPI", "PNB", "PLDT", "SM", "DPWH", "NBI", "NEA", "COA", "BOC", "LRA", "PSA", "NSO", "ID",
-    "OR", "CR", "VAT", "TIN",
+    "OR", "CR", "VAT", "TIN", "DVLA",
 ];
 
 fn scrub_sensitive_numbers(input: &str) -> String {
@@ -3678,7 +4498,7 @@ fn is_probable_acronym(run: &str) -> bool {
         return false;
     }
     if run.chars().count() <= 2 {
-        return true;
+        return !run.eq_ignore_ascii_case("CO");
     }
     if KNOWN_ACRONYMS.contains(&run) {
         return true;
@@ -3981,7 +4801,7 @@ fn trim_branch_suffix(value: &str, text: &str, allow_named: bool) -> String {
 }
 
 fn clean_store_value(raw: &str, max_chars: usize) -> Option<String> {
-    if raw.contains("__") {
+    if raw.contains("__") || raw.contains('@') || raw.contains("://") {
         return None;
     }
     let collapsed = collapse_spaces(raw);
@@ -4006,7 +4826,6 @@ const ITEM_MODIFIERS: &[&str] = &[
     "cordless",
     "wireless",
     "rechargeable",
-    "electric",
     "stainless",
     "digital",
     "portable",
@@ -4039,6 +4858,18 @@ fn is_table_header_value(value: &str) -> bool {
         "quantity",
         "price",
         "amount",
+        "u",
+        "amt",
+        "cost",
+        "uom",
+        "hsn",
+        "sac",
+        "sr",
+        "sl",
+        "mrp",
+        "net",
+        "gross",
+        "disc",
         "total",
         "subtotal",
         "desc",
@@ -4292,6 +5123,8 @@ fn is_quantity_unit_word(word: &str) -> bool {
             | "oz"
             | "night"
             | "nights"
+            | "hr"
+            | "hrs"
             | "hour"
             | "hours"
             | "day"
@@ -4478,6 +5311,14 @@ fn find_item_amount(text: &str) -> Option<regex::Match<'_>> {
     for found in ITEM_AMOUNT_TOKEN_RE.find_iter(text) {
         let after = &text[found.end()..];
         if let Some(next) = after.chars().next() {
+            if matches!(next, '.' | ',' | '/' | '-')
+                && after[next.len_utf8()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_digit())
+            {
+                continue;
+            }
             if next.is_alphabetic() {
                 let token_end = after
                     .find(|ch: char| {
@@ -4485,7 +5326,15 @@ fn find_item_amount(text: &str) -> Option<regex::Match<'_>> {
                     })
                     .unwrap_or(after.len());
                 let piece = &after[..token_end];
-                if !is_currency_token_loose(piece) {
+                let two_decimals = found
+                    .as_str()
+                    .rsplit_once('.')
+                    .is_some_and(|(_, fraction)| fraction.len() == 2);
+                let single_tax_letter = two_decimals
+                    && piece.len() == 1
+                    && piece.chars().all(|ch| ch.is_ascii_alphabetic())
+                    && !is_measurement_unit_word(&piece.to_ascii_lowercase());
+                if !is_currency_token_loose(piece) && !single_tax_letter {
                     continue;
                 }
             } else if next.is_whitespace() {
@@ -4581,6 +5430,21 @@ fn is_summary_word(word: &str) -> bool {
         "total"
             | "subtotal"
             | "sub"
+            | "sub-total"
+            | "vatable"
+            | "sales"
+            | "exempt"
+            | "gst"
+            | "cgst"
+            | "sgst"
+            | "igst"
+            | "grand"
+            | "net"
+            | "gross"
+            | "amt"
+            | "round"
+            | "off"
+            | "tendered"
             | "cash"
             | "change"
             | "vat"
@@ -4591,6 +5455,8 @@ fn is_summary_word(word: &str) -> bool {
             | "balance"
             | "paid"
             | "payment"
+            | "instalment"
+            | "installment"
             | "due"
             | "date"
             | "statement"
@@ -4704,18 +5570,24 @@ fn tokens_before_amount_are_summary(before: &str) -> bool {
         return true;
     }
     let mut saw_word = false;
+    let mut prev_was_number = false;
     for raw in before.split_whitespace() {
         let token = raw
             .trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '-')
             .trim_matches('-')
             .to_ascii_lowercase();
+        let is_number = !token.is_empty() && token.chars().all(|ch| ch.is_ascii_digit());
+        let was_prev_number = prev_was_number;
+        prev_was_number = is_number;
         if token.is_empty() || !token.chars().any(|ch| ch.is_alphabetic()) {
             continue;
         }
         if token.chars().count() == 1 && matches!(token.as_str(), "l" | "i" | "o") {
             continue;
         }
-        if is_currency_token_loose(&token) {
+        if is_currency_token_loose(&token)
+            || (month_number(&token).is_some() && saw_word && was_prev_number)
+        {
             continue;
         }
         saw_word = true;
@@ -4739,6 +5611,57 @@ fn line_is_summary_only(line: &str) -> bool {
     tokens_before_amount_are_summary(trimmed)
 }
 
+fn looks_like_money_phrase_item(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    if lower.starts_with("the amount of") || lower.starts_with("amount of") {
+        return true;
+    }
+    let words: Vec<&str> = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.is_empty() {
+        return false;
+    }
+    const MONEY_WORDS: &[&str] = &[
+        "amount",
+        "balance",
+        "payable",
+        "remaining",
+        "outstanding",
+        "due",
+        "total",
+        "subtotal",
+        "payment",
+        "paid",
+        "charge",
+        "charges",
+        "fee",
+        "fees",
+        "the",
+        "of",
+        "to",
+        "in",
+        "for",
+        "on",
+        "by",
+        "a",
+        "an",
+        "minimum",
+        "current",
+        "previous",
+        "closing",
+        "opening",
+    ];
+    words.iter().all(|word| MONEY_WORDS.contains(word))
+        && words.iter().any(|word| {
+            matches!(
+                *word,
+                "amount" | "balance" | "payable" | "remaining" | "outstanding"
+            )
+        })
+}
+
 fn clean_item_value(raw: &str, max_chars: usize) -> Option<String> {
     if raw.trim_end().ends_with('-') {
         return None;
@@ -4755,6 +5678,7 @@ fn clean_item_value(raw: &str, max_chars: usize) -> Option<String> {
     if trimmed.is_empty()
         || is_table_header_value(trimmed)
         || is_title_like_item(trimmed)
+        || looks_like_money_phrase_item(trimmed)
         || find_item_amount(trimmed).is_some()
         || lower_check.starts_with("sold")
         || lower_check.starts_with("count")
@@ -4869,9 +5793,16 @@ fn priced_line_outcome(line: &str) -> PricedLineOutcome {
             return PricedLineOutcome::NotItemLine;
         }
     }
-    if !item_quantity && tokens.len() >= 2 {
+    if tokens.len() >= 2 {
         let first = tokens[0].trim_matches(|ch: char| !ch.is_alphanumeric());
-        if !first.is_empty() && first.len() <= 2 && first.chars().all(|ch| ch.is_ascii_digit()) {
+        let second = tokens[1]
+            .trim_matches(|ch: char| !ch.is_alphanumeric())
+            .to_ascii_lowercase();
+        if first.len() == 1
+            && first.chars().all(|ch| ch.is_ascii_digit())
+            && second != "x"
+            && !is_quantity_unit_word(&second)
+        {
             tokens.remove(0);
         }
     }
@@ -4934,6 +5865,190 @@ fn first_quantity_item_line(text: &str) -> Option<String> {
             PricedLineOutcome::NotItemLine => continue,
             PricedLineOutcome::Product(name, true) => return Some(name),
             PricedLineOutcome::Product(_, false) | PricedLineOutcome::Doubt => return None,
+        }
+    }
+    None
+}
+
+fn looks_like_ticket_document(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let ticket_re = Regex::new(
+        r"(?i)\b(?:ticket|admission|boarding[ \t]+pass|cinema|screen[ \t]*[0-9]+|seat[ \t]*[a-z]?[0-9]+|movie)\b",
+    )
+    .expect("ticket document regex should compile");
+    ticket_re.is_match(&lower)
+}
+
+fn item_fallback_bounds(lines: &[&str]) -> (usize, usize) {
+    let mut start = 0usize;
+    let mut saw_anchor = false;
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if RECEIPT_TITLE_RE.is_match(trimmed) || line_is_mostly_date(trimmed) {
+            start = index + 1;
+            saw_anchor = true;
+            continue;
+        }
+        if saw_anchor && is_total_cutoff_line(trimmed) {
+            return (start, index);
+        }
+    }
+    (if saw_anchor { start } else { 0 }, lines.len())
+}
+
+fn is_total_cutoff_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if RECEIPT_TOTAL_LINE_RE.is_match(trimmed) {
+        return true;
+    }
+    let first = trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_matches(|ch: char| !ch.is_alphanumeric())
+        .to_ascii_lowercase();
+    matches!(
+        first.as_str(),
+        "total" | "totals" | "subtotal" | "sub-total" | "grand" | "balance" | "amount" | "net"
+    )
+}
+
+fn item_fallback_header_reference(line: &str) -> bool {
+    let first = line
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_matches(|ch: char| !ch.is_alphanumeric())
+        .to_ascii_lowercase();
+    matches!(
+        first.as_str(),
+        "trans" | "txn" | "ref" | "term" | "terms" | "store" | "pos" | "pin"
+    )
+}
+
+fn first_unpriced_quantity_item_line(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let (start, end) = item_fallback_bounds(&lines);
+    for line in &lines[start..end] {
+        let trimmed = line.trim();
+        if trimmed.len() < 3
+            || looks_like_address_line(trimmed)
+            || line_is_mostly_date(trimmed)
+            || is_document_title_line(trimmed)
+            || item_fallback_header_reference(trimmed)
+        {
+            continue;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        if tokens.len() < 2 {
+            continue;
+        }
+        let first = tokens[0].trim_matches(|ch: char| !ch.is_alphanumeric());
+        let leading_count =
+            !first.is_empty() && first.len() <= 2 && first.chars().all(|ch| ch.is_ascii_digit());
+        let has_x_quantity = tokens.iter().any(|token| {
+            let cleaned = token.trim_matches(|ch: char| !ch.is_alphanumeric());
+            is_attached_x_quantity(cleaned)
+        });
+        if !leading_count && !has_x_quantity {
+            continue;
+        }
+        let mut item_tokens = tokens;
+        strip_trailing_quantity_tokens(&mut item_tokens);
+        strip_leading_quantity_tokens(&mut item_tokens);
+        if let Some(first_token) = item_tokens.first() {
+            let cleaned = first_token.trim_matches(|ch: char| !ch.is_alphanumeric());
+            if !cleaned.is_empty()
+                && cleaned.len() <= 2
+                && cleaned.chars().all(|ch| ch.is_ascii_digit())
+            {
+                item_tokens.remove(0);
+            }
+        }
+        if item_tokens.is_empty() {
+            continue;
+        }
+        if let Some(name) = clean_item_value(&item_tokens.join(" "), MAX_ITEM_CHARS) {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn first_bare_priced_item_line(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let (start, end) = item_fallback_bounds(&lines);
+    for line in &lines[start..end] {
+        let trimmed = line.trim();
+        if trimmed.len() < 4
+            || looks_like_address_line(trimmed)
+            || line_is_mostly_date(trimmed)
+            || is_document_title_line(trimmed)
+            || is_table_number_line(trimmed)
+            || FIELD_START_RE.is_match(trimmed)
+            || item_fallback_header_reference(trimmed)
+        {
+            continue;
+        }
+        let Some(last) = trimmed.split_whitespace().last() else {
+            continue;
+        };
+        if last.starts_with('#') {
+            continue;
+        }
+        let cleaned = last.trim_matches(|ch: char| !ch.is_alphanumeric());
+        if cleaned.len() < 3 || cleaned.len() > 7 || !cleaned.chars().all(|ch| ch.is_ascii_digit())
+        {
+            continue;
+        }
+        let Some(before) = trimmed.strip_suffix(last) else {
+            continue;
+        };
+        if before.contains('#')
+            || before.split_whitespace().any(|token| {
+                let cleaned = token.trim_matches(|ch: char| !ch.is_alphanumeric());
+                month_number(cleaned).is_some()
+            })
+            || !before.chars().any(|ch| ch.is_alphabetic())
+            || tokens_before_amount_are_summary(before)
+        {
+            continue;
+        }
+        let mut tokens: Vec<&str> = before.split_whitespace().collect();
+        strip_trailing_currency_tokens(&mut tokens, before);
+        strip_trailing_quantity_tokens(&mut tokens);
+        strip_leading_quantity_tokens(&mut tokens);
+        while let Some(last) = tokens.last() {
+            let cleaned = last.trim_matches(|ch: char| !ch.is_alphanumeric());
+            let prefix_len: usize = cleaned
+                .chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .map(char::len_utf8)
+                .sum();
+            let unit = cleaned[prefix_len..].to_ascii_lowercase();
+            if prefix_len > 0 && is_quantity_unit_word(&unit) {
+                tokens.pop();
+            } else {
+                break;
+            }
+        }
+        if let Some(first_token) = tokens.first() {
+            let cleaned = first_token.trim_matches(|ch: char| !ch.is_alphanumeric());
+            if !cleaned.is_empty()
+                && cleaned.len() <= 2
+                && cleaned.chars().all(|ch| ch.is_ascii_digit())
+            {
+                tokens.remove(0);
+            }
+        }
+        if tokens.is_empty() {
+            continue;
+        }
+        if let Some(name) = clean_item_value(&tokens.join(" "), MAX_ITEM_CHARS) {
+            return Some(name);
         }
     }
     None
@@ -5031,9 +6146,30 @@ fn item_from_price_block(text: &str) -> Option<String> {
             while name_start > 0 && clean_price_block_name(lines[name_start - 1]).is_some() {
                 name_start -= 1;
             }
-            if price_start - name_start == price_count {
+            let quantity_lines = lines[price_start..price_end]
+                .iter()
+                .filter(|line| {
+                    let trimmed = line.trim();
+                    !trimmed.is_empty()
+                        && trimmed.len() <= 3
+                        && trimmed.chars().all(|ch| ch.is_ascii_digit())
+                })
+                .count();
+            let name_count = price_start - name_start;
+            if name_count == price_count || name_count + quantity_lines == price_count {
                 if let Some(first) = clean_price_block_name(lines[name_start]) {
                     return Some(first);
+                }
+            }
+            if name_count == 0 && price_start >= 2 {
+                let quantity = lines[price_start - 1].trim();
+                if !quantity.is_empty()
+                    && quantity.len() <= 3
+                    && quantity.chars().all(|ch| ch.is_ascii_digit())
+                {
+                    if let Some(first) = clean_price_block_name(lines[price_start - 2]) {
+                        return Some(first);
+                    }
                 }
             }
             return None;
@@ -5274,10 +6410,15 @@ fn id_heading_store(text: &str) -> Option<String> {
         if trimmed.is_empty() {
             continue;
         }
-        if PAGE_HEADER_RE.is_match(trimmed) {
+        let probe = strip_sample_markers(trimmed);
+        if probe.is_empty() || is_placeholder_line(trimmed) {
             continue;
         }
-        if trimmed.chars().count() > MAX_LINE_CHARS
+        if ID_TITLE_RE.is_match(&probe) {
+            break;
+        }
+        if PAGE_HEADER_RE.is_match(trimmed)
+            || line_is_non_store_line(trimmed)
             || looks_like_sentence(trimmed)
             || line_is_mostly_date(trimmed)
             || looks_like_address_line(trimmed)
@@ -5287,24 +6428,35 @@ fn id_heading_store(text: &str) -> Option<String> {
         {
             continue;
         }
-        if ID_TITLE_RE.is_match(trimmed) {
-            break;
-        }
-        if is_document_title_line(trimmed) {
+        if is_document_title_line(trimmed) || is_document_title_line(&probe) {
             continue;
         }
-        let was_all_caps = is_all_uppercase_heading(trimmed);
-        let Some(cleaned) = clean_store_value(trimmed, MAX_STORE_CHARS) else {
+        let was_all_caps = is_all_uppercase_heading(&probe);
+        let Some(cleaned) = clean_store_value(&probe, MAX_STORE_CHARS) else {
             continue;
         };
         if cleaned.contains(',') || ID_TITLE_RE.is_match(&cleaned) {
             continue;
         }
-        if STORE_HEADING_RE.is_match(&cleaned) || was_all_caps {
+        if STORE_HEADING_RE.is_match(&cleaned) || AGENCY_RE.is_match(trimmed) || was_all_caps {
             return Some(cleaned);
         }
     }
     None
+}
+
+static HEADING_META_SPLIT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)[ \t]{2,}(?:date|tel\.?|phone|telephone|time|no\.?|number)\b")
+        .expect("heading metadata split regex should compile")
+});
+
+fn heading_store_line(line: &str) -> &str {
+    let trimmed = line.trim();
+    if let Some(found) = HEADING_META_SPLIT_RE.find(trimmed) {
+        trimmed[..found.start()].trim_end()
+    } else {
+        trimmed
+    }
 }
 
 fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
@@ -5312,7 +6464,7 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
     let mut non_empty = 0usize;
     let non_payment_doc = document_has_non_payment_title(text);
     for line in text.lines() {
-        let trimmed = line.trim();
+        let trimmed = heading_store_line(line);
         if trimmed.is_empty() {
             continue;
         }
@@ -5326,6 +6478,7 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
         if trimmed.starts_with("Dear ")
             || trimmed.starts_with("To:")
             || PAGE_HEADER_RE.is_match(trimmed)
+            || line_is_non_store_line(trimmed)
         {
             continue;
         }
@@ -5334,7 +6487,13 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
                 return Some(cleaned);
             }
         }
-        if looks_like_sentence(trimmed)
+        let first_heading_like = non_empty == 1
+            && trimmed.split_whitespace().count() <= 4
+            && !trimmed.ends_with('.')
+            && !trimmed.chars().any(|ch| ch.is_ascii_digit())
+            && !trimmed.chars().any(|ch| ch.is_uppercase())
+            && STORE_HEADING_RE.is_match(trimmed);
+        if (!first_heading_like && looks_like_sentence(trimmed))
             || line_is_mostly_date(trimmed)
             || looks_like_address_line(trimmed)
             || line_is_summary_only(trimmed)
@@ -5352,7 +6511,8 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
         {
             continue;
         }
-        if is_document_title_line(trimmed) {
+        let title_probe = trimmed.trim_matches(|ch: char| !ch.is_alphanumeric());
+        if is_document_title_line(trimmed) || is_document_title_line(title_probe) {
             continue;
         }
         let was_all_caps = is_all_uppercase_heading(trimmed);
@@ -5412,13 +6572,76 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
     title_case_fallback
 }
 
+fn first_warranty_model_line(text: &str) -> Option<String> {
+    let mut after_heading = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("warranty") || lower.contains("guarantee") {
+            if trimmed.split_whitespace().count() <= 5 {
+                after_heading = true;
+            }
+            continue;
+        }
+        if !after_heading || trimmed.contains(':') || trimmed.contains('$') || trimmed.contains('₱')
+        {
+            continue;
+        }
+        if [
+            "purchased",
+            "date",
+            "price",
+            "total",
+            "receipt",
+            "invoice",
+            "year",
+            "month",
+            "day",
+        ]
+        .iter()
+        .any(|word| contains_word(&lower, word))
+        {
+            continue;
+        }
+        let has_alpha = trimmed.chars().any(|ch| ch.is_ascii_alphabetic());
+        let has_digit = trimmed.chars().any(|ch| ch.is_ascii_digit());
+        if !has_alpha || !has_digit || trimmed.split_whitespace().count() > 6 {
+            continue;
+        }
+        let cleaned = clean_item_value(trimmed, MAX_ITEM_CHARS)?;
+        let kept: Vec<&str> = cleaned
+            .split_whitespace()
+            .filter(|token| {
+                let lower = token
+                    .trim_matches(|ch: char| !ch.is_alphanumeric())
+                    .to_ascii_lowercase();
+                let is_capacity = ["gb", "tb", "mb"].iter().any(|unit| {
+                    lower.ends_with(unit)
+                        && lower[..lower.len() - unit.len()]
+                            .chars()
+                            .all(|ch| ch.is_ascii_digit())
+                        && lower.len() > unit.len()
+                });
+                !is_capacity
+            })
+            .collect();
+        if !kept.is_empty() {
+            return Some(kept.join(" "));
+        }
+    }
+    None
+}
+
 fn detect_id_item(text: &str) -> &'static str {
     let lower = text.to_ascii_lowercase();
     if lower.contains("resident pass") {
         "resident pass"
     } else if lower.contains("passport") || lower.contains("pasaporte") {
         "passport"
-    } else if lower.contains("driver") && lower.contains("licen") {
+    } else if (lower.contains("driver") || lower.contains("driving")) && lower.contains("licen") {
         "driver's license"
     } else if lower.contains("professional license") || lower.contains("professional licence") {
         "professional license"
@@ -5465,6 +6688,14 @@ fn extract_item(text: &str, doc_kind: DocKind) -> ExtractedField {
         clean_labeled_item_value,
         MAX_ITEM_CHARS,
     );
+    if doc_kind == DocKind::Unknown
+        && text.lines().any(|line| {
+            let lower = line.trim_start().to_ascii_lowercase();
+            lower.starts_with("re:") || lower.starts_with("re ") || lower.starts_with("regarding")
+        })
+    {
+        labeled.value = None;
+    }
     if labeled.value.is_none() {
         labeled = collect_labeled_values(
             text,
@@ -5492,6 +6723,14 @@ fn extract_item(text: &str, doc_kind: DocKind) -> ExtractedField {
         } else {
             first_simple_item_line(text).or_else(|| item_from_price_block(text))
         };
+        let item = item.or_else(|| {
+            if looks_like_ticket_document(text) {
+                None
+            } else {
+                first_unpriced_quantity_item_line(text)
+                    .or_else(|| first_bare_priced_item_line(text))
+            }
+        });
         if let Some(item) = item {
             return ExtractedField {
                 value: Some(item),
@@ -5505,6 +6744,16 @@ fn extract_item(text: &str, doc_kind: DocKind) -> ExtractedField {
                 value: Some(item),
                 conflict: false,
             };
+        }
+        if !looks_like_ticket_document(text) {
+            if let Some(item) =
+                first_priced_item_line(text).or_else(|| first_bare_priced_item_line(text))
+            {
+                return ExtractedField {
+                    value: Some(item),
+                    conflict: false,
+                };
+            }
         }
     }
     if doc_kind == DocKind::Medical {
@@ -5528,7 +6777,17 @@ fn extract_item(text: &str, doc_kind: DocKind) -> ExtractedField {
     }
     let value = match doc_kind {
         DocKind::Receipt => None,
-        DocKind::Warranty => None,
+        DocKind::Warranty => {
+            let model =
+                collect_labeled_values(text, &MODEL_LABEL_RE, clean_item_value, MAX_ITEM_CHARS);
+            if model.value.is_some() {
+                model.value
+            } else {
+                first_priced_item_line(text)
+                    .or_else(|| first_bare_priced_item_line(text))
+                    .or_else(|| first_warranty_model_line(text))
+            }
+        }
         DocKind::Bill => {
             let mapped = if BILL_ELECTRIC_HINT_RE.is_match(text) {
                 Some("electricity".to_string())
@@ -5540,7 +6799,7 @@ fn extract_item(text: &str, doc_kind: DocKind) -> ExtractedField {
                 Some("internet".to_string())
             } else if lower.contains("postpaid mobile") {
                 Some("postpaid mobile".to_string())
-            } else if BILL_PHONE_HINT_RE.is_match(text) {
+            } else if bill_phone_hint(text) {
                 Some("phone".to_string())
             } else if contains_word(&lower, "gas") {
                 Some("gas".to_string())
@@ -5555,6 +6814,7 @@ fn extract_item(text: &str, doc_kind: DocKind) -> ExtractedField {
             } else if lower.contains("insurance premium")
                 || lower.contains("premium due")
                 || lower.contains("total premium")
+                || (lower.contains("premium notice") && lower.contains("insurance policy"))
             {
                 Some("insurance premium".to_string())
             } else {
@@ -5649,6 +6909,8 @@ fn extract_item(text: &str, doc_kind: DocKind) -> ExtractedField {
                 Some("tenancy letter".to_string())
             } else if SCHOOL_HINT_RE.is_match(text) {
                 Some("school letter".to_string())
+            } else if lower.contains("insurance certificate") {
+                None
             } else if lower_contains_any(text, &["insurance policy", "policy schedule"]) {
                 Some("insurance policy".to_string())
             } else if lower_contains_any(text, &["notice", "permit", "clearance", "affidavit"]) {
@@ -5875,7 +7137,8 @@ pub fn suggest(input: SuggestInput<'_>) -> Suggestion {
     let filename_raw = cap_text(input.filename, MAX_FILENAME_BYTES);
     let text_raw = cap_text(input.text, MAX_TEXT_BYTES);
     let text_fixed = fix_ocr_confusables(text_raw);
-    let text_clean = text_fixed.as_ref();
+    let text_repaired = join_broken_fragments(text_fixed.as_ref());
+    let text_clean = text_repaired.as_ref();
     #[cfg(debug_assertions)]
     testing::record_examined_text(text_clean.len());
 
@@ -5884,12 +7147,14 @@ pub fn suggest(input: SuggestInput<'_>) -> Suggestion {
 
     let mut candidates: Vec<DateCandidate> = Vec::new();
     let mut unclear_range = false;
+    let id_document = doc_kind == DocKind::Id;
     collect_candidates(
         filename_raw,
         DateSource::Filename,
         input.date_order,
         &mut unclear_range,
         &mut candidates,
+        id_document,
     );
     collect_candidates(
         date_text.as_ref(),
@@ -5897,9 +7162,9 @@ pub fn suggest(input: SuggestInput<'_>) -> Suggestion {
         input.date_order,
         &mut unclear_range,
         &mut candidates,
+        id_document,
     );
 
-    let id_document = doc_kind == DocKind::Id;
     let mut eligible: Vec<&DateCandidate> = candidates
         .iter()
         .filter(|candidate| {
@@ -5928,7 +7193,12 @@ pub fn suggest(input: SuggestInput<'_>) -> Suggestion {
     let mut date_from_fallback = false;
     let origin;
 
-    if let Some(chosen) = eligible.first() {
+    let chosen_candidate = eligible.first().copied().or_else(|| {
+        candidates.iter().find(|candidate| {
+            candidate.category == DateCategory::Print && candidate.reminder_strength == 250
+        })
+    });
+    if let Some(chosen) = chosen_candidate {
         date = chosen.date;
         origin = DateOrigin::Candidate(chosen.category);
         if doc_kind == DocKind::Unknown
@@ -5974,12 +7244,25 @@ pub fn suggest(input: SuggestInput<'_>) -> Suggestion {
 
     let suppress_offer_reminder =
         document_has_offer_title(text_clean) && !has_owed_signal(text_clean);
+    let paid_signal = has_paid_signal(text_clean);
     let reminder = if suppress_offer_reminder {
         None
     } else if let Some(explicit) = candidates
         .iter()
         .filter(|candidate| {
-            candidate.category == DateCategory::DueExpiry && candidate.reminder_strength > 0
+            if candidate.category != DateCategory::DueExpiry || candidate.reminder_strength == 0 {
+                return false;
+            }
+            if paid_signal && candidate.source == DateSource::Text {
+                let prefix: String = line_prefix(date_text.as_ref(), candidate.order)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if prefix.to_ascii_lowercase().contains("for bill due") {
+                    return false;
+                }
+            }
+            true
         })
         .min_by_key(|candidate| {
             (
@@ -6014,6 +7297,18 @@ pub fn suggest(input: SuggestInput<'_>) -> Suggestion {
             None
         }
     };
+    let reminder = reminder.or_else(|| {
+        if doc_kind == DocKind::Id {
+            bare_id_expiry_date(text_clean, input.date_order).map(|end| ReminderCandidate {
+                date: end,
+                kind: reminder_kind(doc_kind),
+                source: ReminderSource::ExplicitDate,
+                is_past: end < input.today,
+            })
+        } else {
+            None
+        }
+    });
 
     let store_result = extract_store(text_clean, doc_kind);
     let item_result = extract_item(text_clean, doc_kind);
