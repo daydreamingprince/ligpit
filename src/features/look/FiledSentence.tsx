@@ -6,6 +6,7 @@ import type { DeskStore } from '../desk/deskStore';
 import { formatDate, parseDate, safeName, titleFromFilename } from '../desk/format';
 import { NOTES, split, type MessageKey } from '../desk/messages';
 import { DrawerMenu, Editable } from '../desk/Sentence';
+import { ReminderEditor } from '../reminders/ReminderEditor';
 import { isMac } from '../shell/platform';
 import { movedButNotChecked, refusal, type Deed } from './refusals';
 
@@ -141,10 +142,19 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
         out.push(<span className="nw" key="shelf">{chip}{mark}</span>);
         if (rest) out.push(rest.slice(mark.length));
         i += 1;
-      } else if (part.slot === 'remind') out.push(<b key="remind" className="nw">{formatDate(file.dueDate!)}</b>);
-      else out.push(word(part.slot as 'name' | 'date'));
+      } else out.push(word(part.slot as 'name' | 'date'));
     }
     return out;
+  };
+
+  // The drawer and the reminders are read again, and Cmd/Ctrl+Z takes this change back first.
+  const reminded = () => {
+    store.offerUndo(() => {
+      const button = document.querySelector<HTMLButtonElement>('.reminder-said button');
+      button?.click();
+      return !!button;
+    });
+    store.reread(file.id);
   };
 
   // A held key never chooses, moves or opens twice.
@@ -160,8 +170,8 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
       <div className="filed-scroll">
         <p className="sentence">
           {sentence('filed')}
-          {file.dueDate && <> {sentence('filed.remind')}</>}
         </p>
+        <ReminderEditor file={file} onChanged={reminded} onDone={onDone} />
         <p className="mono fine filed-path">{safeName(file.path)}</p>
         <p className="filed-no" role="alert">{problem}</p>
         <div className="filed-acts">

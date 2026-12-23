@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PLACES as SHELL_PLACES } from '../shell/places';
 import { cap, GROUPS, PLACES, type Handler } from './keys';
 import { KeysButton } from './KeysButton';
 
@@ -48,6 +49,8 @@ function handled(code: string) {
     }
   }
   if (code.includes('/^[1-6]$/')) found.add('1-6');
+  // The keys of the three places are a table in the shell.
+  if (code.includes('PLACE_KEYS[')) for (const { key } of SHELL_PLACES) found.add(key.toLowerCase());
   for (const [, key] of code.matchAll(/\b(Arrow\w+|Page\w+|Home|End|[a-z]): -?(?:columns|1e9|10|1)\b/g)) found.add(key!);
   return found;
 }
@@ -68,6 +71,8 @@ describe('the keys card matches the code', () => {
       'App.tsx', 'KeysButton.tsx', 'Preview.tsx', 'textSize.ts', 'TextSizeButton.tsx', 'Search.tsx', 'Sentence.tsx', 'ShelfView.tsx', 'WaitingGrid.tsx', 'useLayer.ts',
       // Their own screens, with Esc and Tab only, where the card does not open.
       'AboutScreen.tsx', 'WhatsNew.tsx', 'FolderNotices.tsx',
+      // The three places move about their own lists and menus; the card lists what works everywhere.
+      'ComingUp.tsx', 'MoneyMenu.tsx', 'MoneyPage.tsx', 'QrView.tsx', 'ReminderEditor.tsx', 'ReminderTimes.tsx',
       // Only stops a held key from acting twice.
       'FiledSentence.tsx',
       // Only wakes the sound device.

@@ -28,11 +28,20 @@ export const MESSAGES = {
   // A paper already in a drawer.
   filed: '{name} is in {shelf}, dated {date}.',
   'filed.remind': 'Date to remember: {remind}.',
+  // Amounts. Each is a whole sentence of its own, never a fragment added to another.
+  'receipt.paid': 'This is a receipt for the {item} from {store}, bought {date} for {amount}.',
+  'receipt.noItem.paid': 'This is a receipt from {store}, dated {date}, for {amount}.',
+  'warranty.paid': 'This is a warranty for the {item} from {store}, bought {date} for {amount}.',
+  'bill.paid': 'This is a bill for {item} from {store}, sent {date}, for {amount}.',
+  'bill.noItem.paid': 'This is a bill from {store}, sent {date}, for {amount}.',
+  'amount.total': 'The total is {amount}.',
+  'amount.in': 'It is money in: {amount}.',
+  'amount.none': 'It isn’t a payment.',
 } as const;
 
 export type MessageKey = keyof typeof MESSAGES;
 
-export type Slot = 'item' | 'store' | 'date' | 'name' | 'shelf' | 'altDate' | 'remind';
+export type Slot = 'item' | 'store' | 'date' | 'name' | 'shelf' | 'altDate' | 'remind' | 'amount';
 
 export const SLOT_LABEL: Record<Slot, string> = {
   item: 'Item',
@@ -42,6 +51,7 @@ export const SLOT_LABEL: Record<Slot, string> = {
   name: 'Name',
   shelf: 'Drawer',
   altDate: 'Other reading of the date',
+  amount: 'Amount',
 };
 
 export const PLACEHOLDER = {
@@ -49,6 +59,7 @@ export const PLACEHOLDER = {
   store: { id: 'who issued it?', other: 'who from?' },
   date: 'add a date',
   name: 'give it a name',
+  amount: 'how much?',
   shelf: 'which drawer?',
 } as const;
 
@@ -77,6 +88,9 @@ export const NOTES = {
   putBack: 'Put back on your desk.',
   undoRefused: 'Couldn’t undo. The file has since moved or changed, so it stays where it is.',
   fileGone: 'This file isn’t here any more. It may have been moved or renamed.',
+  amountDoubt: 'Check the underlined amount. It was hard to read.',
+  currencyUnknown: 'This paper doesn’t say which currency. Choose it, or file it without one.',
+  badAmount: 'Ligpit can’t read that amount, so the old one is back. Write it like 1,240.00.',
 } as const;
 
 // What the reader says (src-tauri/src/ocr, src-tauri/src/pdf, commands/files.rs) is for

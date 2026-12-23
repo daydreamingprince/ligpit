@@ -177,6 +177,8 @@ export class DeskStore {
   private markToken = 0;
   /** The last move or rename made in an open drawer: Undo takes that back first. */
   private change: { id: number; back: string } | null = null;
+  /** A change the desk does not keep itself, such as a reminder. False means it is gone. */
+  private other: (() => boolean) | null = null;
   private line: Promise<unknown> = Promise.resolve();
 
   getState = () => this.state;
@@ -275,7 +277,10 @@ export class DeskStore {
     this.heard.clear();
     this.moves.clear();
     this.returning.clear();
-    if (!same) this.change = null;
+    if (!same) {
+      this.change = null;
+      this.other = null;
+    }
     forgetPages();
     if (this.state.phase === 'problem' || this.state.phase === 'missing') this.set({ phase: 'loading' });
     this.set({
@@ -814,6 +819,7 @@ export class DeskStore {
       return;
     }
     this.change = null;
+    this.other = null;
     const shelf = paper.shelf;
     const id = paper.id;
     const edits = editsForEngine(paper, this.state.edits[id] ?? {});
@@ -941,6 +947,9 @@ export class DeskStore {
 
   /** Takes back the latest filing. The paper returns at once; its file follows. */
   undo = () => {
+    const other = this.other;
+    this.other = null;
+    if (other && this.state.phase === 'desk' && other()) return;
     const change = this.change;
     if (change && this.state.phase === 'desk') {
       this.change = null;
@@ -1055,6 +1064,14 @@ export class DeskStore {
     this.refreshWaiting();
   };
 
+  offerUndo = (undo: () => boolean) => {
+    this.other = undo;
+    if (this.state.slip?.undo) this.hideSlip();
+  };
+
+  /** Something about a filed paper was saved elsewhere: open lists read it again. */
+  reread = (id: number) => this.set({ touched: { n: this.state.touched.n + 1, id } });
+
   /** A filed paper has a new drawer, date or name. */
   async moved(file: FileView) {
     const shelf = file.shelf!;
@@ -1070,6 +1087,7 @@ export class DeskStore {
 
   /** Says what changed, with Undo. `back` is what to say once it is undone. */
   changed(id: number, message: string, shelf: Shelf, back: string) {
+    this.other = null;
     this.change = { id, back };
     this.markToken += 1;
     this.set({ slip: { id: ++this.counter, message, shelf, ms: 8000, undo: true }, mark: null });

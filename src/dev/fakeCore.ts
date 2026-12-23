@@ -5,7 +5,10 @@ import {
   SHELVES, type FileEdits, type FileView, type ImportedFile, type OcrProgress, type OcrState, type Shelf, type ShelfSummary, type SuggestionView, type VaultInspect, type VaultStatus,
 } from '../lib/ipc';
 import { buildPaper } from '../features/desk/paperModel';
+import { moneyDemo, type MoneyDemo } from './moneyDemo';
 import { fake, type FakePaper } from './papers';
+import { fakeReminders, type FakeReminders } from '../features/reminders/fake';
+import { qrHandlers, type FakeQr } from './fakeQr';
 
 export interface Scenario {
   status?: Partial<VaultStatus>;
@@ -30,6 +33,11 @@ export interface Scenario {
   recent?: FileView[];
   /** Names already taken outside Ligpit, as Shelf/Year/Filename. */
   takenNames?: string[];
+  /** Amounts on filed papers, for the Money page. */
+  money?: MoneyDemo;
+  reminders?: FakeReminders;
+  /** Codes in the QR view. */
+  qr?: FakeQr[];
   /** Shop names for the made-up papers in the drawers. */
   stores?: string[];
   /** Documents folder used by the folder picker and default Vault path. */
@@ -364,6 +372,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   };
 
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
+    ...fakeReminders(scenario.reminders, already),
     vault_status: () => status,
     vault_inspect: (a): VaultInspect => ({
       path: a.path as string, exists: false, writable: true, hasFiles: false, isVault: false,
@@ -612,6 +621,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         .map((id) => moved.get(id)!.current);
     },
     open_link: () => null,
+    ...qrHandlers(scenario.qr ?? []),
     import_paths: (a) => {
       if (scenario.dropped) return scenario.dropped;
       const paths = a.paths as string[];
@@ -881,7 +891,12 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     },
     list_shelf: (a) => {
       const now = [...moved.values()].filter((m) => m.shelf === a.shelf).map((m) => m.current);
-      return [...now, ...already(a.shelf as string)].sort((x, y) => y.date!.localeCompare(x.date!));
+      // A paper in a drawer says what its reminder is.
+      const due = handlers.list_reminders!({ today: new Date().toLocaleDateString('sv') }) as { sha256: string; dueDate: string; note: string | null }[];
+      return [...now, ...already(a.shelf as string)].sort((x, y) => y.date!.localeCompare(x.date!)).map((file) => {
+        const reminder = due.find((r) => r.sha256 === file.sha256);
+        return reminder ? { ...file, dueDate: reminder.dueDate, reminderNote: reminder.note } : file;
+      });
     },
     get_preview_text: (a) => {
       const view = resolveView(a.id as number);
@@ -892,6 +907,28 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     'plugin:path|join': (a) => joinPath(a.paths as string[]),
     'plugin:dialog|open': () => scenario.picked ?? null,
   };
+
+  // The Money page: filed papers with amounts, and the two answers it can give.
+  const money = scenario.money ?? moneyDemo([]);
+  for (const paper of money.papers) papers.set(paper.view.id, paper);
+  const amounts = structuredClone(money.data);
+  const unasked = new Map<number, string | null>();
+  Object.assign(handlers, {
+    money_list: () => structuredClone(amounts),
+    money_set_currency: (a: Record<string, unknown>) => {
+      const paper = amounts.papers.find((p) => p.id === a.id);
+      if (!paper) return failure('notFound');
+      if (!unasked.has(paper.id)) unasked.set(paper.id, paper.currency);
+      paper.currency = (a.currency as string | null) ?? unasked.get(paper.id)!;
+      return null;
+    },
+    money_decide_double: (a: Record<string, unknown>) => {
+      const double = amounts.doubles.find((d) => d.ids.join() === (a.ids as number[]).join());
+      if (!double) return failure('notFound');
+      double.decision = a.decision as typeof double.decision;
+      return null;
+    },
+  });
 
   mockWindows('main');
   mockIPC(
