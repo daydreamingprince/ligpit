@@ -1,5 +1,7 @@
 // Every sentence on the desk, one whole message per key, with named slots.
 // Never build a sentence from fragments; add a new key instead.
+import { isMac } from '../shell/platform';
+
 export const MESSAGES = {
   receipt: 'This is a receipt for the {item} from {store}, bought {date}.',
   'receipt.noItem': 'This is a receipt from {store}, dated {date}.',
@@ -71,11 +73,72 @@ export const NOTES = {
     'This file couldn’t be moved. It’s still in Inbox. Check that the folder is available, then try again.',
   indexUnreadable: 'Ligpit couldn’t read its list of your papers. Your files are safe in your folder.',
   indexError: 'Ligpit couldn’t update its list of your papers. Your files are safe in your folder.',
-  fault: 'Something stopped Ligpit from finishing that. Check the file in your folder.',
+  fault: 'Ligpit couldn’t finish that. Try again, or close Ligpit and open it again.',
   putBack: 'Put back on your desk.',
   undoRefused: 'Couldn’t undo. The file has since moved or changed, so it stays where it is.',
   fileGone: 'This file isn’t here any more. It may have been moved or renamed.',
 } as const;
+
+// What the reader says (src-tauri/src/ocr, src-tauri/src/pdf, commands/files.rs) is for
+// programmers. This one table turns each reason into words for the desk.
+const LATER =
+  'Ligpit can’t read this yet. Your file is safe. You can file it by hand, or close Ligpit and open it again later.';
+const DAMAGED = 'Ligpit couldn’t read this file. It’s unchanged. Try a clearer copy, or fill in the details by hand.';
+const TOO_BIG = 'This file is too large for Ligpit to read. It’s unchanged. You can fill in the details by hand.';
+const AGAIN = 'Ligpit will read this again. Your file is unchanged.';
+const RESTART = 'Ligpit hasn’t finished reading this. Your file is safe. Close Ligpit and open it again.';
+const PASSWORD = 'Ligpit hasn’t read this PDF, because it needs a password. You can still file it.';
+const PART = 'Ligpit read only part of this. Your file is unchanged. Check the details before you file it.';
+const REINSTALL = 'This copy of Ligpit can’t open PDFs. Your file is unchanged. Install Ligpit again.';
+const WRONG_TYPE = 'Ligpit can’t read this type of file. It’s unchanged. You can fill in the details by hand.';
+
+const READER_REASONS: readonly (readonly [string | RegExp, string])[] = [
+  ['waiting for this file to download', 'This file isn’t downloaded yet. Download it, then close Ligpit and open it again.'],
+  ['text reading is not available', LATER],
+  ['text recognition failed', LATER],
+  ['the PDF reader stopped', LATER],
+  ['index is not available', 'Ligpit couldn’t update its list of your papers. Your file is safe. Close Ligpit and open it again.'],
+  [
+    'Install HEIF Image Extensions from the Microsoft Store to open this HEIC photo.',
+    'To read this HEIC photo, add HEIF Image Extensions from the Microsoft Store, then open Ligpit again. You can also file it by hand.',
+  ],
+  ['this file could not be read', DAMAGED],
+  ['This file couldn\'t be read.', DAMAGED],
+  ['this file could not be opened', 'Ligpit couldn’t open this file. Check that it’s still in your folder, then try again.'],
+  ['this file is too large to read', TOO_BIG],
+  ['this image has too many pixels', TOO_BIG],
+  ['this PDF is too large to process', TOO_BIG],
+  ['this file is not a supported image', WRONG_TYPE],
+  ['Ligpit can\'t read this type of file.', WRONG_TYPE],
+  ['this file is not a readable image', DAMAGED],
+  ['this image has no pixels', DAMAGED],
+  ['this file is not a readable PDF', DAMAGED],
+  [/^page \d+ is outside the \d+ page\(s\) in this PDF$/, DAMAGED],
+  ['render resolution must be greater than zero', DAMAGED],
+  ['the PDF page could not be rendered', DAMAGED],
+  ['this PDF took too long to read', 'This PDF took too long to read. It’s unchanged. You can fill in the details by hand.'],
+  ['this PDF needs its password', PASSWORD],
+  ['This PDF needs its password.', PASSWORD],
+  ['some pages could not be read', PART],
+  ['this paper had too much text to keep all of it', PART],
+  ['page turned while reading', AGAIN],
+  ['file changed while reading', AGAIN],
+  ['text reading was cancelled', RESTART],
+  ['cancelled; queued for next start', RESTART],
+  ['this file could not be saved', 'Ligpit couldn’t save what it read. Your file is unchanged. Check free space, then open Ligpit again.'],
+  // The PDF library's own messages name the library, and some end with a system error.
+  [/PDFium|^the application path has no parent directory$|^cannot locate the running application/, REINSTALL],
+];
+
+/** The desk’s words for a reader’s reason. An unknown reason is never shown as it came. */
+export function readerNote(detail: string | null, windows = !isMac()): string | null {
+  if (!detail) return null;
+  const note = READER_REASONS.find(([raw]) => (typeof raw === 'string' ? raw === detail : raw.test(detail)))?.[1] ?? LATER;
+  // Windows reads with the languages installed on it, so a missing one is worth naming.
+  return windows && detail === 'text reading is not available'
+    ? `${note} You may need to add a language with text recognition in Windows Settings.`
+    : note;
+}
 
 export const STATE_LINE = {
   reading: 'Reading…',

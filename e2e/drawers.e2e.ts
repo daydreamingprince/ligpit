@@ -21,7 +21,7 @@ test('keys 1 to 6 choose each drawer and clicking a drawer only opens it', async
     await expect(page.locator('.say .chip')).toHaveText(shelf);
     await expect(page.locator(`[data-shelf="${shelf}"]`)).toHaveAttribute(
       'aria-label',
-      new RegExp(`^Open ${shelf}, \\d+ papers\\. This paper goes here$`),
+      new RegExp(`^Open ${shelf}, \\d+ papers(\\. Last filed: .*)?\\. This paper goes here$`),
     );
     await expect(page.locator('.cabinet .drawer.goes')).toHaveCount(1);
     await expect(page.locator('[aria-live]')).toContainText(`Drawer: ${shelf}`);
@@ -36,7 +36,7 @@ test('keys 1 to 6 choose each drawer and clicking a drawer only opens it', async
   await expect(page.locator('.say .chip')).toHaveText('Receipts');
 
   const bills = page.locator('[data-shelf="Bills"]');
-  await expect(bills).toHaveAttribute('aria-label', 'Open Bills, 20 papers');
+  await expect(bills).toHaveAttribute('aria-label', /^Open Bills, 20 papers/);
   await bills.click();
   await expect(page.getByRole('heading', { name: 'Bills', exact: true })).toBeVisible();
   await expect(page.getByText('20 papers')).toBeVisible();
@@ -91,7 +91,8 @@ test('a drawer opens by keyboard, moves through its papers and opens an empty dr
   await page.locator('[data-shelf="Medical"]').click();
   await expect(page.getByText('Nothing in Medical yet.')).toBeVisible();
   await expect(page.getByText('File a paper here and it will be waiting for you.')).toBeVisible();
-  await expect(page.getByRole('button', { name: /Back to desk/ })).toBeFocused();
+  // The drawer itself holds the keyboard, so the numbers and Escape work at once.
+  await expect(page.getByRole('region', { name: / drawer$/ })).toBeFocused();
   await pressKey(page, 'Escape');
   await expect(page.getByRole('heading', { name: 'Your desk is clear.' })).toBeVisible();
   await expect(drawerButton).toBeFocused();

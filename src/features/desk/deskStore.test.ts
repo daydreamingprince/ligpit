@@ -312,8 +312,8 @@ describe('files that were left out', () => {
   it('keeps an unread notice through a later drop and says the refusals aloud', async () => {
     const results = [dropped('new.pdf', { status: 'imported', id: 9 }), away(1)];
     const { store } = await started({ inbox: [receipt(1)], dropped: results });
-    await store.add(['/x/1.pdf']);
-    expect(store.getState().announcement.text).toContain('Added 1 file');
+    await store.add(['/x/new.pdf', '/x/1.pdf']);
+    expect(store.getState().announcement.text).toContain('Added 1 paper to your desk');
     expect(store.getState().announcement.text).toContain('1.pdf wasn’t added');
     vi.spyOn(ipc, 'importPaths').mockResolvedValueOnce([dropped('new.pdf', { status: 'imported', id: 10 })]);
     await store.add(['/x/new.pdf']);
@@ -328,5 +328,125 @@ describe('files that were left out', () => {
     await store.add(['/x/2.pdf']);
     expect(store.getState().notice?.lines).toHaveLength(1);
     vi.restoreAllMocks();
+  });
+});
+
+describe('Undo after a filing', () => {
+  it('takes back the filing, not a drawer move that answered late', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    const release = core.hold('file_file');
+    store.file();
+    // The drawer move asked for before this filing answers only now.
+    store.changed(7, 'Moved to Bills.', 'Bills', 'Moved back.');
+    release();
+    await vi.waitFor(() => expect(store.getState().slip?.message).toBe('Filed in Receipts.'));
+    store.undo();
+    await vi.waitFor(() => expect(core.called('undo_filing')).toEqual([{ id: 1 }]));
+  });
+});
+
+describe('a folder that goes away and comes back', () => {
+  it('keeps the typed words and Undo', async () => {
+    const { core, store } = await started({ inbox: [receipt(1), receipt(2)] });
+    store.file();
+    await vi.waitFor(() => expect(core.filed).toHaveLength(1));
+    store.edit(2, { store: 'Typed Shop' });
+    core.setStatus({ state: 'missing' });
+    await store.checkFolder();
+    core.setStatus({ state: 'ready' });
+    await store.checkFolder();
+    expect(store.getState().phase).toBe('desk');
+    await vi.waitFor(() => expect(store.paper(2)?.store).toBe('Typed Shop'));
+    store.undo();
+    await vi.waitFor(() => expect(core.called('undo_filing')).toEqual([{ id: 1 }]));
+  });
+});
+
+describe('two drops with one name', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('keeps saying the first was left out', async () => {
+    const { store } = await started({ inbox: [receipt(1)] });
+    vi.spyOn(ipc, 'importPaths').mockResolvedValueOnce([dropped('scan.pdf', { code: 'emptyFile', message: 'It is empty.' })]);
+    await store.add(['/A/scan.pdf']);
+    vi.spyOn(ipc, 'importPaths').mockResolvedValueOnce([dropped('scan.pdf', { status: 'imported', id: 9 })]);
+    await store.add(['/B/scan.pdf']);
+    expect(store.getState().notice?.lines.join(' ')).toContain('scan.pdf wasn’t added');
+  });
+});
+
+describe('words for what went wrong', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const slip = (store: ReturnType<typeof createDeskStore>) => store.getState().slip?.message;
+
+  it('says a file being filed is open in another app', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    core.fail('file_file', 'fileInUse');
+    store.file();
+    await vi.waitFor(() => expect(slip(store)).toContain('open in another app'));
+  });
+
+  it('says why Undo of a filing was refused', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    store.file();
+    await vi.waitFor(() => expect(core.filed).toHaveLength(1));
+    core.fail('undo_filing', 'fileInUse');
+    store.undo();
+    await vi.waitFor(() => expect(slip(store)).toContain('open in another app'));
+  });
+
+  it('says why a drawer Undo was refused, and can try it again', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    core.fail('undo_filing', 'fileInUse');
+    store.changed(1, 'Renamed.', 'Receipts', 'Name put back.');
+    store.undo();
+    await vi.waitFor(() => expect(slip(store)).toContain('open in another app'));
+    store.undo();
+    await vi.waitFor(() => expect(core.called('undo_filing')).toHaveLength(2));
+  });
+
+  it('treats a filing taken back with a later failure as back on the desk', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    store.file();
+    await vi.waitFor(() => expect(core.filed).toHaveLength(1));
+    const message = "This file moved back, but Ligpit couldn't save its details.";
+    const real = ipc.undoFiling;
+    vi.spyOn(ipc, 'undoFiling').mockImplementationOnce(async (id) => {
+      await real(id);
+      throw { code: 'moveFailed', message };
+    });
+    store.undo();
+    await vi.waitFor(() => expect(slip(store)).toBe(message));
+    expect(store.getState().files.map((f) => f.id)).toEqual([1]);
+  });
+
+  it('says a drawer Undo moved the file back when a later step failed', async () => {
+    const { store } = await started({ inbox: [receipt(1)] });
+    const message = "This file moved back, but Ligpit couldn't save its details.";
+    vi.spyOn(ipc, 'undoFiling').mockRejectedValueOnce({ code: 'moveFailed', message });
+    store.changed(1, 'Renamed.', 'Receipts', 'Name put back.');
+    store.undo();
+    await vi.waitFor(() => expect(slip(store)).toBe(message));
+  });
+
+  it('says a chosen folder could not be saved', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    core.fail('vault_use_existing', 'settingsWriteFailed');
+    await store.retryFolder('/elsewhere');
+    expect(slip(store)).toBe('Ligpit couldn’t save your choice. Check free space and try again.');
+  });
+});
+
+describe('what a drop says', () => {
+  const said = (code: string, names = ['a.pdf']) =>
+    noticeFor(names.map((name) => dropped(name, { code, message: 'Engine words.' })))!.lines.join(' ');
+
+  it('says what happened to each and what to do', () => {
+    expect(said('readFailed')).toBe('Ligpit couldn’t read a.pdf, so it wasn’t added. Open it to check it works, then add it again.');
+    expect(said('changedDuringCopy')).toBe('a.pdf changed while it was being copied, so it wasn’t added. Add it again.');
+    expect(said('copyFailed')).toContain('couldn’t be copied');
+    expect(said('notFile', ['a', 'b'])).toContain('They aren’t files that can be added.');
+    expect(said('vaultChanged', ['a', 'b'])).toContain('Your folder changed. Add them again.');
+    expect(said('indexFailed', ['a', 'b'])).toContain('Ligpit couldn’t add them. Your originals are unchanged. Add them again.');
   });
 });

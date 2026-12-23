@@ -4,7 +4,7 @@ import { Drawers } from './features/desk/Drawers';
 import { EmptyDesk } from './features/desk/EmptyDesk';
 import { flight } from './features/desk/FilingAnimation';
 import { Paper } from './features/desk/Paper';
-import { stateOf } from './features/desk/paperModel';
+import { plainSentence, stateOf } from './features/desk/paperModel';
 import { listenForSound } from './features/desk/sounds';
 import { Pile } from './features/desk/Pile';
 import { Sentence } from './features/desk/Sentence';
@@ -29,6 +29,27 @@ const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select, [contenteditable]'));
 
 const focusDesk = () => document.querySelector<HTMLElement>('.win')?.focus();
+
+// A letter or a digit is a command only on the desk itself, the paper or a list of papers. On a
+// button, link or field it may be a slip, or a word said to voice control.
+const onDesk = (target: EventTarget | null) =>
+  !(target instanceof Element) || target.matches('.sheet') || !target.closest('button, a, input, textarea, select, [contenteditable]');
+
+/**
+ * After a word or a drawer is settled the keyboard stays with the sentence: Tab goes on to its
+ * words and File it, and Enter and the drawer numbers still work.
+ */
+const focusSentence = () => {
+  const say = document.querySelector<HTMLElement>('.say');
+  if (!say) return focusDesk();
+  say.tabIndex = -1;
+  // It is a place to stand, not a control, so it has no ring.
+  say.style.outline = 'none';
+  say.focus();
+};
+
+/** The sentence's own call, which it also makes as it leaves with the keyboard still in it. */
+const doneWithWord = () => (document.querySelector('.say')?.contains(document.activeElement) ? focusDesk() : focusSentence());
 
 function recentRow(file: FileView): Recent {
   const word = file.shelf === 'Receipts' ? 'receipt' : file.shelf === 'Warranties' ? 'warranty' : file.shelf === 'Bills' ? 'bill' : '';
@@ -62,6 +83,16 @@ function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id
   const closeMenu = useCallback(() => store.openMenu(false), [store]);
   const hasRead = useHasRead(store, state.progress);
   const preparing = state.slowRead && !hasRead && isMac();
+
+  // A paper that finishes its reading in front of you is said, as one you step to is. The words
+  // about it can arrive a moment after the reading ends, so it waits for those.
+  const heard = useRef({ id: 0, waiting: false });
+  useEffect(() => {
+    if (!current) return;
+    const waiting = !current.ready;
+    if (heard.current.id === current.id && heard.current.waiting && !waiting) store.announce(plainSentence(current));
+    heard.current = { id: current.id, waiting };
+  }, [store, current]);
 
   if (!current) return <EmptyDesk filed={state.filed} onChoose={onChoose} />;
   if (state.view === 'all') {
@@ -101,12 +132,12 @@ function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id
             onRestore={(previous) => store.restore(current.id, previous)}
             onShelf={(shelf) => {
               store.chooseShelf(shelf);
-              focusDesk();
+              focusSentence();
             }}
             onMenu={(open) => (open ? store.openMenu(true) : closeMenu())}
             onByHand={() => store.byHand(current.id)}
             onFile={() => store.file(flight)}
-            onDone={focusDesk}
+            onDone={doneWithWord}
           />
         </>
       )}
@@ -245,13 +276,14 @@ export default function App() {
       }
       if (key === 'Escape') setDropping(false);
       if (typing(event.target) || command || event.altKey || live.phase !== 'desk') return;
-      if (key === 'm') {
+      const single = onDesk(event.target);
+      if (key === 'm' && single) {
         if (!event.repeat) void store.toggleMute();
         return;
       }
       // The number on a drawer's front. A held key opens nothing twice.
       const twice = key === listed.current.key && Date.now() - listed.current.at < 1000;
-      const drawer = /^[1-6]$/.test(key) && !twice ? SHELVES[Number(key) - 1]! : null;
+      const drawer = single && /^[1-6]$/.test(key) && !twice ? SHELVES[Number(key) - 1]! : null;
       // With a drawer open, the waiting paper is left exactly as it is.
       if (opened) {
         if (key === 'Escape') backToDesk();
@@ -274,17 +306,27 @@ export default function App() {
         return;
       }
       if (live.view !== 'desk') return;
-      if (key === 'j' || key === 'ArrowDown' || key === 'ArrowRight') {
+      // In the list of waiting papers the keyboard stays in the list, on the paper moved to.
+      const inList = event.target instanceof Element && !!event.target.closest('.pile-list');
+      const stay = () => {
+        if (!inList) focusDesk();
+      };
+      if ((key === 'j' && single) || key === 'ArrowDown' || key === 'ArrowRight') {
         event.preventDefault();
         store.step(1);
-        focusDesk();
-      } else if (key === 'k' || key === 'ArrowUp' || key === 'ArrowLeft') {
+        stay();
+      } else if ((key === 'k' && single) || key === 'ArrowUp' || key === 'ArrowLeft') {
         event.preventDefault();
         store.step(-1);
-        focusDesk();
-      } else if (/^[1-6]$/.test(key)) {
+        stay();
+      } else if (inList && (key === 'Home' || key === 'End')) {
+        event.preventDefault();
+        const papers = store.papers();
+        const edge = papers[key === 'Home' ? 0 : papers.length - 1];
+        if (edge) store.select(edge.id);
+      } else if (single && /^[1-6]$/.test(key)) {
         store.chooseShelf(SHELVES[Number(key) - 1]!);
-        focusDesk();
+        stay();
       } else if (key === 'Enter') {
         event.preventDefault();
         store.file(flight);

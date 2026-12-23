@@ -20,7 +20,7 @@ html.film #film-back{display:block;position:absolute;inset:0;width:100%;height:1
 html.film #film-back.ready{opacity:1}
 html.film .view>.sr{display:block}
 /* a wash of the wall's own light behind the words, so they stay legible on moving sun */
-html.film .view::before{content:"";position:absolute;z-index:1;pointer-events:none;left:0;top:0;width:calc(var(--words-right,34rem) + 16rem);height:calc(var(--words-bottom,28rem) + 8rem);background:radial-gradient(farthest-side at 0 50%,color-mix(in srgb,var(--wash) 86%,transparent) 58%,color-mix(in srgb,var(--wash) 60%,transparent) 76%,transparent)}
+html.film .view::before{content:"";position:absolute;z-index:1;pointer-events:none;left:0;top:0;width:min(100%,calc(var(--words-right,34rem) + 16rem));height:calc(var(--words-bottom,28rem) + 8rem);background:radial-gradient(farthest-side at 0 50%,color-mix(in srgb,var(--wash) 86%,transparent) 58%,color-mix(in srgb,var(--wash) 60%,transparent) 76%,transparent)}
 /* the header sits in a band of the same light */
 
 html.film .intro{position:absolute;z-index:2;left:0;top:var(--topbar-height);display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-4);padding:clamp(10px,4vh,44px) var(--gutter) 0;max-width:min(100%,44rem);pointer-events:none}
@@ -64,13 +64,18 @@ html.film .skip-film:not(:focus-visible){position:absolute;width:1px;height:1px;
  html.film .lede{display:none}
 }
 
+/* a laptop zoomed to 200% is short and wide too: what Ligpit is stays on the page */
+@media (orientation:landscape) and (min-height:360px) and (max-height:600px) and (pointer:fine){
+ html.film .lede{display:block;font-size:.9375rem;line-height:1.45}
+}
+
 /* shorter than the room's usual least height: the buttons must still be on the screen */
 @media (orientation:landscape) and (max-height:440px){
  html.film .view{min-height:0}
 }
 @media (orientation:landscape) and (max-height:500px){
  html.film .intro{padding-left:max(var(--gutter),env(safe-area-inset-left))}
- html.film .bar{padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
+ html.film .bar{padding-left:max(var(--gutter),env(safe-area-inset-left));padding-right:max(var(--gutter),env(safe-area-inset-right))}
 }
 
 @media (max-aspect-ratio:19/20){
@@ -100,4 +105,10 @@ html.still .intro :is(.lede,.status,.textlink){color:var(--color-ink);text-shado
 }
 @media (prefers-color-scheme:dark) and (max-aspect-ratio:19/20){
  html.still .intro{background-image:url(/img/still-dark-tall.webp)}
+}
+
+/* forced colours drop fills and shadows: buttons keep an edge, and the pressed one stays marked */
+@media (forced-colors:active){
+ .film-button,.primary,.secondary,.file,.years button,.stamper{border:1px solid ButtonBorder}
+ .years button[aria-pressed="true"]{border:3px solid Highlight;text-decoration:underline}
 }

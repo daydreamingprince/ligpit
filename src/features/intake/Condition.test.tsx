@@ -12,13 +12,15 @@ afterEach(() => {
   clearMocks();
 });
 
+// jsdom is not a Mac.
+const SHOW = 'Show in Explorer';
 const click = (name: string) => act(async () => fireEvent.click(screen.getByRole('button', { name })));
 
 describe('the next step for a paper with trouble', () => {
   it('shows a locked PDF in its folder, and promises nothing more', async () => {
     const core = installFakeCore({ inbox: [fake(1, 'locked')] });
     render(<TroubleStep trouble="locked" id={1} />);
-    await click('Show in folder');
+    await click(SHOW);
     expect(core.called('show_in_folder')).toEqual([{ id: 1 }]);
   });
 
@@ -26,21 +28,15 @@ describe('the next step for a paper with trouble', () => {
     const core = installFakeCore({ inbox: [fake(1, 'unreadable')] });
     const changed = vi.fn();
     render(<TroubleStep trouble="unreadable" id={1} onChanged={changed} />);
-    await click('Read this page again');
+    await click('Read it again');
     expect(core.called('read_again')).toEqual([{ id: 1 }]);
     expect(changed).toHaveBeenCalledOnce();
-  });
-
-  it('offers to read a damaged PDF again as a PDF', async () => {
-    installFakeCore({ inbox: [fake(1, 'unreadable', { ext: 'pdf' })] });
-    render(<TroubleStep trouble="unreadable" id={1} ext="pdf" onChanged={() => {}} />);
-    await click('Read this PDF again');
   });
 
   it('says so when that does not work', async () => {
     installFakeCore({ inbox: [fake(1, 'unsupported')], failures: { show_in_folder: 'notFound' } });
     render(<TroubleStep trouble="unsupported" id={1} />);
-    await click('Show in folder');
+    await click(SHOW);
     expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t show this file.');
   });
 });

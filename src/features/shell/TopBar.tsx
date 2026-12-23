@@ -39,7 +39,6 @@ export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, m
           <button
             type="button"
             className="tb"
-            aria-pressed={mute}
             aria-label={mute ? 'Sound off' : 'Sound on'}
             onClick={onMute}
           >

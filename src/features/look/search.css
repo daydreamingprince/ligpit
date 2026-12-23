@@ -17,11 +17,27 @@
 .hit-drawer { color: var(--color-ink); font-weight: var(--weight-semibold); }
 .search .hit-words { grid-column: 3; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .hit-why { color: var(--color-ink-secondary); }
-.search .hit-note { grid-column: 3 / -1; color: var(--color-ink); }
+.search .hit-note { grid-column: 3 / -1; color: var(--color-ink); font-weight: var(--weight-semibold); }
+.search .hit i, .search .hit-thumb { grid-row: 1 / span 4; }
+/* Rows out of sight are not laid out or painted, so a list of hundreds stays quick to type over. */
+.search .hit { content-visibility: auto; contain-intrinsic-size: auto 62px; flex: none; }
+/* A small kraft tag, as on a folder, for a paper whose words could not have matched. */
+.hit-state { grid-column: 3; justify-self: start; margin-top: 2px; padding: 1px var(--space-2); border-radius: 3px; background: var(--color-kraft); color: var(--color-kraft-ink); font-size: var(--text-xs); }
+.hits-more { padding: var(--space-2); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-xs); color: var(--color-ink-secondary); }
+/* The close word sits above the list, where it is read before the results it explains. */
+.search-close { flex: none; padding: var(--space-2) var(--space-3); border-left: 3px solid var(--color-accent); border-radius: 3px; background: var(--color-desk); font-size: var(--text-sm); color: var(--color-ink); overflow-wrap: anywhere; }
+/* Kept in the page while empty so a screen reader hears it arrive, and takes no room. */
+.search-close:empty { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); }
+/* A short window for its text size, such as the smallest one at 200%: the room goes to the results. */
+.scrim:has(> .search) { container: find / size; }
+@container find (max-height: 30rem) {
+  .search { gap: var(--space-2); }
+  .search-keys { display: none; }
+}
 @container (max-width: 30rem) {
   .search .hit { grid-template-columns: 5px 34px minmax(0, 1fr); }
   .search .hit-place { grid-column: 3; grid-row: auto; flex-direction: row; flex-wrap: wrap; justify-content: flex-start; gap: 0 var(--space-2); white-space: normal; }
-  .search .hit i, .search .hit-thumb { grid-row: 1 / span 3; }
+  .search .hit i, .search .hit-thumb { grid-row: 1 / span 5; }
 }
 .search-also { margin-top: calc(-1 * var(--space-2)); font-size: var(--text-sm); color: var(--color-ink-secondary); text-align: center; }
 .search-state:not(.alone) + .search-also { padding: 0 var(--space-2); text-align: start; }

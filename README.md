@@ -13,37 +13,31 @@
 
 [See the design](#see-the-design) · [What's planned](#planned) · [What's new](CHANGELOG.md) · [How to help](#how-to-help) · [Support](#support-ligpit)
 
-<img src="docs/images/desk.gif" alt="Ligpit in use. A warranty card is read and described in one sentence. One word is changed from hedge trimmer to hedge cutter, Enter is pressed, the paper is stamped and drops into a wooden drawer. A receipt and a water bill follow quickly, and the screen reads &quot;Your desk is clear.&quot;" width="820">
+<img src="docs/images/desk.gif" alt="Ligpit in use. Three files are dropped on an empty desk and read. The warranty card is described in one sentence, hedge trimmer is changed to hedge cutter, and the paper is filed: it is stamped and drops into the Warranties drawer. Then a search for warranty finds it." width="820">
 
-*Ligpit as it is in the source today, with made-up papers.*
+*Ligpit as it is in the source today. Every paper, shop and number in these pictures is made up.*
 
 </div>
 
-Ligpit will be a free, offline desktop app for macOS and Windows that files your receipts, bills, IDs and PDFs into ordinary folders you own, with no account.
+Ligpit will be a free, offline desktop app for macOS and Windows that files your receipts, bills, warranties, IDs and PDFs into ordinary folders you own, with no account.
 
 **There is nothing to download yet.** Ligpit is in early development and has no release.
 
-## The name
-
-Ligpit (say "leeg-PEET") is a Tagalog word for clearing things away and putting them back where they belong. It is what you do with the table after a meal, and what this app is meant to do with your papers.
-
 ## See it
-
-The app as it is in the source today. Every paper, shop and number in these pictures is made up.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/see-desk-dark.webp">
-  <img src="docs/images/see-desk-light.webp" alt="The desk. Four papers wait on the left, a warranty card lies in the middle, and beside it one sentence says what it is, who it is from, when it was bought and which drawer it goes in. Six wooden drawers run along the bottom." width="820">
+  <img src="docs/images/see-desk-light.webp" alt="The desk. Four papers wait on the left and a warranty card lies in the middle. Beside it, one sentence says what it is, who it is from, when it was bought, which drawer it goes in and when the cover ends, above the file name it will get and a File it button. Six wooden drawers run along the bottom." width="820">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/see-drawer-dark.webp">
-  <img src="docs/images/see-drawer-light.webp" alt="The open Warranties drawer. A list of filed papers is on the left, the chosen warranty card is in the middle, and a menu of the six drawers is open over its sentence to move it." width="820">
+  <img src="docs/images/see-drawer-light.webp" alt="The open Warranties drawer with nine papers. A dated list is on the left, the chosen warranty card is in the middle, and beside it a sentence says where it is filed and what date to remember, with its folder path and buttons to look closer, show the text or show it in Finder." width="820">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/see-search-dark.webp">
-  <img src="docs/images/see-search-light.webp" alt="Search, with the word receipt typed. Three filed receipts are listed, each with its drawer, year and date." width="820">
+  <img src="docs/images/see-search-light.webp" alt="Search, with december 2026 typed. Under Dated Dec 2026, a groceries receipt and a water bill are listed, each with its drawer and date." width="820">
 </picture>
 
 ## Where it stands
@@ -53,14 +47,13 @@ The app as it is in the source today. Every paper, shop and number in these pict
 | Design | Approved. You can [try the preview](#see-the-design). |
 | App | Importing, text reading, naming, filing, undo and search work when built from source. [See what's new](CHANGELOG.md). |
 | macOS and Windows | Automated checks build and test the app on both. It has not been tried by hand on Windows. |
-| Release | None yet. There is nothing to download. |
 
 ## Planned
 
-There is nothing to download yet. Filing and search already work in the source; much of the rest of this list is still to be built.
+Filing and search already work in the source; much of the rest of this list is still to be built.
 
 - Drop in a photo, scan or PDF. Ligpit suggests a name, a date and one of six drawers: Receipts, Warranties, Bills, IDs, Medical and Important. You check it and press Enter.
-- Search by file name or by the words on the page.
+- Search by file name, by the words on the page or by a date. A misspelled word finds the closest word in your papers.
 - Reminders for things that expire or need paying.
 - Send a photo from your phone over your home Wi-Fi.
 - Shrink, merge, clean up, visually sign and black out PDFs.
@@ -108,6 +101,10 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - Offer to test on your computer once there is something to test.
 
 Outside code is not accepted yet; [CONTRIBUTING.md](CONTRIBUTING.md) explains why and what is welcome. Please never attach a real document to an issue. For security problems, follow [SECURITY.md](SECURITY.md). Everyone here is expected to follow the [code of conduct](CODE_OF_CONDUCT.md).
+
+## The name
+
+Ligpit (say "leeg-PEET") is a Tagalog word for clearing things away and putting them back where they belong. It is what you do with the table after a meal, and what this app is meant to do with your papers.
 
 ## Who makes this
 

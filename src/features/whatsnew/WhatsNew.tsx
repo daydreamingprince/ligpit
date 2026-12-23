@@ -189,8 +189,10 @@ export function WhatsNew({ onBack }: { onBack: () => void }) {
       onBack();
     } else if (event.key === 'Tab') {
       const stops = [...screen.current!.querySelectorAll<HTMLElement>('button, summary')];
-      const edge = event.shiftKey ? stops[0] : stops[stops.length - 1];
-      if (document.activeElement === edge || document.activeElement === screen.current) {
+      const at = document.activeElement!;
+      // A heading jumped to is not a stop: it is at the edge when no stop lies beyond it.
+      const beyond = event.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+      if (at === screen.current || !stops.some((stop) => stop !== at && at.compareDocumentPosition(stop) & beyond)) {
         event.preventDefault();
         (event.shiftKey ? stops[stops.length - 1] : stops[0])!.focus();
       }

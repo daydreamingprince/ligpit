@@ -1,5 +1,6 @@
 @import './fonts.css';
 @import './tokens.css';
+@import './contrast.css';
 
 *,
 *::before,
@@ -369,6 +370,8 @@ button.ed { cursor: pointer; line-height: 1.35; font-weight: var(--weight-regula
   .hint { display: none; }
   .say.nudge .hint,
   .say.unread .hint { display: block; }
+  /* With text made larger the help stays: the sentence above it scrolls. */
+  :root[style*='font-size'] .hint { display: block; }
   .clear h1 { font-size: min(2.1rem, 9cqh); }
   .fan { margin-bottom: 16px; }
   .blanks { margin-bottom: 20px; zoom: 0.8; }
@@ -434,4 +437,13 @@ button.ed { cursor: pointer; line-height: 1.35; font-weight: var(--weight-regula
   *::after { animation: none !important; transition: none !important; }
   .scan { display: none; }
   .drawer.got .card { box-shadow: 0 0 0 2px var(--color-accent), 0 0 0 3.5px var(--color-sheet); }
+}
+/* Text far larger than a sixth of the window holds: two rows of three, and the words grow in full. */
+@container (max-width: 48rem) {
+  .cabinet { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: minmax(min-content, 1fr); height: auto; row-gap: 8px; padding-top: 14px; padding-bottom: 10px; }
+  .front { padding-top: 6px; padding-bottom: 5px; }
+  .label { font-size: var(--text-sm); }
+  .label em { font-size: var(--text-xs); }
+  .pull > kbd { font-size: 0.6875rem; }
+  .verb { font-size: var(--text-xs); }
 }

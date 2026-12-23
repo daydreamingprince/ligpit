@@ -102,12 +102,12 @@ test('each underlined word can be changed in place and Escape puts the old value
   await replaceText(page, page.getByRole('textbox', { name: 'Item' }), 'leaf blower', 'Enter');
   await expect(page.locator('.sentence')).toContainText('for the leaf blower');
   await expect(saved).toHaveText('2026-03-04_Harbourside_leaf-blower-warranty.pdf');
-  await expect(page.locator('.win')).toBeFocused();
+  await expect(page.locator('.say')).toBeFocused();
 
   await replaceText(page, page.getByRole('textbox', { name: 'Store or issuer' }), 'Harbour Tools', 'Enter');
   await expect(page.locator('.sentence')).toContainText('from Harbour Tools');
   await expect(saved).toHaveText('2026-03-04_Harbour-Tools_leaf-blower-warranty.pdf');
-  await expect(page.locator('.win')).toBeFocused();
+  await expect(page.locator('.say')).toBeFocused();
 
   const date = page.getByRole('textbox', { name: 'Date', exact: true });
   await date.click();
@@ -117,16 +117,16 @@ test('each underlined word can be changed in place and Escape puts the old value
   await page.keyboard.press('Escape');
   await expect(page.locator('.sentence')).toContainText('bought 4 Mar 2026');
   await expect(saved).toHaveText('2026-03-04_Harbour-Tools_leaf-blower-warranty.pdf');
-  await expect(page.locator('.win')).toBeFocused();
+  await expect(page.locator('.say')).toBeFocused();
 
   await replaceText(page, page.getByRole('textbox', { name: 'Date', exact: true }), '5 Mar 2026', 'Enter');
   await expect(page.locator('.sentence')).toContainText('bought 5 Mar 2026');
   await expect(saved).toHaveText('2026-03-05_Harbour-Tools_leaf-blower-warranty.pdf');
-  await expect(page.locator('.win')).toBeFocused();
+  await expect(page.locator('.say')).toBeFocused();
 
   await replaceText(page, page.getByRole('textbox', { name: 'Date to remember' }), '5 Mar 2028', 'Enter');
   await expect(page.locator('.sentence')).toContainText('Cover ends on 5 Mar 2028.');
-  await expect(page.locator('.win')).toBeFocused();
+  await expect(page.locator('.say')).toBeFocused();
   expect(await devFiled(page)).toEqual([]);
 
   await pressKey(page, 'j');
@@ -136,7 +136,7 @@ test('each underlined word can be changed in place and Escape puts the old value
   await replaceText(page, name, 'Garden note', 'Enter');
   await expect(page.locator('.sentence')).toContainText('Call it Garden note, dated 22 Dec 2026.');
   await expect(saved).toHaveText('2026-12-22_Garden-note.pdf');
-  await expect(page.locator('.win')).toBeFocused();
+  await expect(page.locator('.say')).toBeFocused();
   expect(await devFiled(page)).toEqual([]);
 });
 
@@ -157,7 +157,7 @@ test('an unreadable date waits for a fix and Escape puts the old date back', asy
   await expect(page.locator('.note')).toContainText('Ligpit can’t read that date. Write it like 4 Mar 2026.');
   await expect(page.getByRole('button', { name: /File it/ })).toHaveAttribute('aria-disabled', 'true');
   await expect(page.locator('.hint')).toHaveText('Change the date, or press Esc to put the old one back.');
-  await expect(page.locator('.win')).toBeFocused();
+  await expect(page.locator('.say')).toBeFocused();
 
   await pressKey(page, 'Enter');
   await pressKey(page, 'Enter');

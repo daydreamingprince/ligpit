@@ -4,7 +4,14 @@ import { isMac } from './platform';
 import { onTextSize, resetTextSize, STEPS, stepTextSize, textSize, textSizeUnsaved } from './textSize';
 import './textSize.css';
 
-function Card({ mac, size, onClose }: { mac: boolean; size: number; onClose: (refocus: boolean) => void }) {
+interface CardProps {
+  mac: boolean;
+  size: number;
+  onClose: (refocus: boolean) => void;
+  opener: () => HTMLButtonElement | null;
+}
+
+function Card({ mac, size, onClose, opener }: CardProps) {
   const card = useRef<HTMLDivElement>(null);
   const command = mac ? '⌘' : 'Ctrl';
   const unsaved = useSyncExternalStore(onTextSize, textSizeUnsaved);
@@ -21,7 +28,19 @@ function Card({ mac, size, onClose }: { mac: boolean; size: number; onClose: (re
     // Cmd and Ctrl keys belong to the whole app. The rest stay here, away from the desk.
     if (event.metaKey || event.ctrlKey) return;
     event.stopPropagation();
-    if (event.key === 'Escape') onClose(true);
+    if (event.key === 'Escape') return onClose(true);
+    if (event.key !== 'Tab') return;
+    // The card is drawn at the end of the window, so Tab is told where it belongs: after its button.
+    const stops = card.current!.querySelectorAll('button');
+    const at = document.activeElement;
+    if (event.shiftKey && (at === card.current || at === stops[0])) {
+      event.preventDefault();
+      opener()?.focus();
+    } else if (!event.shiftKey && at === stops[stops.length - 1]) {
+      // Not prevented: the browser carries on from the button to what follows it.
+      opener()?.focus();
+      onClose(false);
+    }
   };
 
   return (
@@ -80,6 +99,11 @@ export function TextSizeButton({ mac = isMac() }: { mac?: boolean }) {
         aria-label={`Text size, ${size}%`}
         aria-expanded={open}
         title="Text size"
+        onKeyDown={(event) => {
+          if (!open || event.key !== 'Tab' || event.shiftKey) return;
+          event.preventDefault();
+          document.querySelector<HTMLElement>('.size-card')?.focus();
+        }}
         onClick={() => {
           if (open) return close(true);
           before.current = document.activeElement as HTMLElement | null;
@@ -91,7 +115,7 @@ export function TextSizeButton({ mac = isMac() }: { mac?: boolean }) {
         </span>
         <span className="size-now mono">{size}%</span>
       </button>
-      {open && createPortal(<Card mac={mac} size={size} onClose={close} />, document.querySelector('.win') ?? document.body)}
+      {open && createPortal(<Card mac={mac} size={size} onClose={close} opener={() => button.current} />, document.querySelector('.win') ?? document.body)}
     </>
   );
 }

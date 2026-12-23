@@ -169,6 +169,15 @@ describe('Sentence', () => {
   });
 });
 
+describe('a paper that cannot be read yet', () => {
+  it('never shows the reader’s own reason', () => {
+    const paper = fake(1, 'waiting');
+    paper.view = { ...paper.view, ocrDetail: 'index is not available' };
+    render(<Harness paper={paper} />);
+    expect(document.body).not.toHaveTextContent('index is not available');
+  });
+});
+
 describe('what goes to the engine', () => {
   it('is the drawer and only what was changed', () => {
     const paper = fake(1, 'warranty');

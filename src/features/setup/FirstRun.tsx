@@ -106,14 +106,14 @@ export function FirstRun({ settingsUnreadable, onDone }: Props) {
           </p>
         )}
         {inUse && (
-          <p className="first-state">
+          <p id="first-state" className="first-state">
             {folder.isVault
               ? 'This is already a Ligpit folder. Ligpit will open it as it is, and your files stay where they are.'
               : 'This folder already has files. Ligpit will leave them where they are and add any missing folders. It only reads what is in Inbox and the six drawers.'}
           </p>
         )}
         <div className="first-where">
-          <p className="pathbox mono"><PathText path={path || '…'} /></p>
+          <p id="first-path" className="pathbox mono"><PathText path={path || '…'} /></p>
           <button ref={another} type="button" className="secondary" onClick={choose} disabled={busy}>
             Choose another folder
           </button>
@@ -133,11 +133,17 @@ export function FirstRun({ settingsUnreadable, onDone }: Props) {
             <p className="fine">Plus a folder called Inbox.</p>
           </div>
         )}
-        {folder?.syncKind && !blocked && <SyncNote kind={folder.syncKind} />}
+        {folder?.syncKind && !blocked && (
+          // Only so that the button can point at the note.
+          <div id="first-sync">
+            <SyncNote kind={folder.syncKind} />
+          </div>
+        )}
         <button
           ref={primary}
           type="button"
           className="primary large"
+          aria-describedby={['first-path', inUse && 'first-state', folder?.syncKind && !blocked && 'first-sync'].filter(Boolean).join(' ')}
           onClick={create}
           disabled={busy || blocked || !looked}
         >

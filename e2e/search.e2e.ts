@@ -225,7 +225,8 @@ test('a typed date still finds page words, model numbers and waiting papers', as
       { id: 1, key: 'warranty', overrides: { store: 'Harbourside', item: 'valid until March 2024' } },
       { id: 2, key: 'receipt', overrides: { store: 'Cobble Cycles', item: 'model 2024-A' } },
       { id: 3, key: 'receipt', overrides: { store: 'Lanternline', item: 'amount 1,2024.00' } },
-      { id: 4, key: 'waiting', overrides: { store: 'Northlight', item: 'waiting page March 2024' } },
+      // On the desk and not filed yet, with its words read.
+      { id: 4, key: 'waiting', overrides: { store: 'Northlight', item: 'waiting page March 2024' }, view: { ocrState: 'done' } },
       {
         id: 5,
         key: 'receipt',

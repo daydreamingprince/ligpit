@@ -85,3 +85,31 @@ describe('the text size control', () => {
     expect(screen.queryByRole('group', { name: 'Text size' })).toBeNull();
   });
 });
+
+describe('the sound button', () => {
+  it('has a changing name and no pressed state', () => {
+    render(<TopBar mute onMute={() => {}} onSearch={() => {}} onAddFiles={() => {}} />);
+    expect(screen.getByRole('button', { name: 'Sound off' })).not.toHaveAttribute('aria-pressed');
+  });
+});
+
+describe('the text size card, from the keyboard', () => {
+  it('sits after its button in the Tab order', async () => {
+    mockIPC(() => ({}));
+    render(<TopBar {...props} mac />);
+    const button = screen.getByRole('button', { name: /^Text size/ });
+    fireEvent.click(button);
+    const card = screen.getByRole('group', { name: 'Text size' });
+    fireEvent.keyDown(card, { key: 'Tab', shiftKey: true });
+    expect(button).toHaveFocus();
+    fireEvent.keyDown(button, { key: 'Tab' });
+    expect(card).toHaveFocus();
+    screen.getByRole('button', { name: 'Bigger text' }).focus();
+    fireEvent.click(screen.getByRole('button', { name: 'Bigger text' }));
+    const last = screen.getByRole('button', { name: 'Back to 100%' });
+    last.focus();
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(button).toHaveFocus();
+    expect(screen.queryByRole('group', { name: 'Text size' })).toBeNull();
+  });
+});

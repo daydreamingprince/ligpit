@@ -108,6 +108,30 @@ describe('a paper in an open drawer', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
+  it('keeps a name being typed when a slow filing answers', async () => {
+    const core = installFakeCore({ inbox: [fake(1, 'warranty')], shelves: [[0, null], [2, null]] });
+    const release = core.hold('file_file');
+    render(<App />);
+    await screen.findByRole('button', { name: /File it/ });
+    await press('Enter');
+    await click(button(/^Open Warranties/));
+    const name = await screen.findByRole('textbox', { name: 'Name' });
+    await act(async () => name.focus());
+    name.textContent = 'Half a na';
+    await act(async () => release());
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3));
+    expect(word('Name')).toBe(name);
+    expect(name).toHaveFocus();
+    expect(name).toHaveTextContent('Half a na');
+  });
+
+  it('says a rename that saved nothing left the file unchanged', async () => {
+    const core = await drawer();
+    core.fail('rename_file', 'metadataFailed');
+    await write('Name', 'Hedge cutter cover');
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('couldn’t be renamed, so it’s unchanged'));
+  });
+
   it('says a refused move under the sentence and keeps the paper', async () => {
     const core = await drawer();
     core.fail('move_file', 'fileInUse');

@@ -25,14 +25,14 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - A paper you file, move or rename while it waits its turn is still read, and a page you turned is read the right way up.
 - A paper with a huge amount of text keeps the first part of its words, so you can still search for it.
 - The first photo after installing or updating can take a few minutes on a Mac. Ligpit now says why, and that you can file by hand while you wait.
-- A locked PDF, a damaged file, a page with no words or a file type Ligpit can't read is marked on the paper itself, with a next step.
+- A locked PDF, a damaged file, a page with no words or a file type Ligpit can't read is marked on the paper itself, with a next step. A paper that can't be read yet says why in plain words.
 - Add hundreds of files at once. Ligpit counts them as it copies, and the first papers are on your desk while the rest are still coming. A second drop waits its turn.
 - Drop a file you already have, and Ligpit tells you where it is and can show it. It checks first that the saved copy is still the same.
 - When some files can't be added, Ligpit says how many and why, and keeps saying so until you close the message.
 - Papers that need a look have a tab in the waiting pile and in See all.
 - If a paper is changed outside Ligpit while it waits, Ligpit reads it again and you can file it straight away.
 - Two copies of the same receipt share the details you typed, and the second one shows them before you file it.
-- The details you typed stay with their paper, also when filing fails, when you undo it, or when another file is saved in its place.
+- The details you typed stay with their paper, also when filing fails, when you undo it, when another file is saved in its place, when reading finishes while you type, or when a drive comes back.
 - If a sync service leaves two versions of a paper's details, Ligpit keeps both.
 - If the name is already taken in the drawer, the paper gets the next number, and you see that name before you file it.
 - If the computer stops in the middle of filing, your paper is still there when you open Ligpit again.
@@ -46,6 +46,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Type a date or a month, like "March 2024", to see the papers from it, then any paper with those words on the page. Search says why each paper matched, and what to try when nothing does.
 - Misspelled words find the closest word in your papers, and search tells you which word it used. It never guesses at numbers.
 - Search shows how many papers match and loads more as you go down the list. Short words like "TV" are found inside papers too.
+- Search says when a paper has not been read yet, so only its name can match, and marks a file that is no longer in its folder.
 - Search shows a waiting paper under the name it has on your desk, and finds it by its file name too, like `IMG_4801`.
 - A large preview of any paper, with zoom, pages and the text Ligpit read. Long receipts open at a size you can read.
 - A PDF that gets stuck no longer holds up your other papers. Ligpit tries it twice, then says it couldn't be read.
@@ -72,6 +73,8 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Your search index and settings can be opened only by your own account on a Mac.
 - Make the words bigger, up to twice the size, with Cmd or Ctrl and + or the Aa button at the top.
 - Light and dark, and the main steps work from the keyboard. Press ? to see the keys that work where you are. Sounds can be turned off with M.
+- Easier with a keyboard or a screen reader: you keep your place in the waiting list, and a letter or number pressed on a button does nothing by mistake. With very large text the drawers make two rows, so their names fit.
+- Windows high contrast shows the edges of papers and drawers, the paper you picked, the drawer it is going to and the word you searched for.
 - Close a search, a drawer or the large preview, and the keyboard is back where you were.
 - A logo: a receipt folded into an L, on a honey wood drawer.
 - An About screen with the version, the license and a few words from the maker. Its source code and support links open in your browser.

@@ -4,6 +4,9 @@ Ligpit is a free desktop app that puts your receipts, bills, IDs and PDFs into
 ordinary folders you choose. It works offline, has no account, and does not
 send your papers anywhere. Version 0.1.0 is an early preview.
 
+**Ligpit is not out yet. There is nothing to download.** These steps show how
+it will go.
+
 Ligpit does not have a paid signing certificate yet. That means macOS and
 Windows show a warning the first time you open it. This page tells you what
 warning to expect, why it appears, and how to open Ligpit anyway after you
@@ -170,11 +173,12 @@ papers on your own computer and works without the internet.
 
 When you choose a folder, your filed papers live there as ordinary files that
 you can open with or without Ligpit. Ligpit also keeps a hidden `.ligpit`
-folder inside your chosen folder for the search index text, notes and dates.
+folder inside your chosen folder with the words read from your papers, plus your
+notes and dates.
 **Keep `.ligpit` with your papers when you copy or back up the folder.** Deleting
 it does not delete your papers, but the notes and dates you typed and the pages
-you turned are lost. Ligpit can only read the papers again. Removing Ligpit does
-not remove your papers folder.
+you turned are lost. Ligpit can read the papers again, but it cannot bring those
+back. Removing Ligpit does not remove your papers folder.
 
 ## Remove Ligpit
 
@@ -186,7 +190,7 @@ Your papers stay in the folder you chose when you remove the app.
 2. Open **Finder**, then **Applications**.
 3. Drag **Ligpit** to the Trash and empty the Trash.
 
-Ligpit also keeps its settings and a search index, which holds the words read
+Ligpit also keeps its settings and a search list, which holds the words read
 from your papers, in `~/Library/Application Support/app.ligpit.desktop`. Delete
 that folder too if you want those removed. The part of macOS that draws the
 window may also leave folders named `app.ligpit.desktop` in `~/Library/Caches`
@@ -200,7 +204,7 @@ real install.) Your papers folder is not touched.
    **Apps & features** (Windows 10).
 3. Find **Ligpit**, choose **Uninstall**, and follow the uninstaller.
 
-Ligpit also keeps its settings and a search index, which holds the words read
+Ligpit also keeps its settings and a search list, which holds the words read
 from your papers, in `%APPDATA%\app.ligpit.desktop`. Delete that folder too if
 you want those removed. The part of Windows that draws the window may also leave
 a folder at `%LOCALAPPDATA%\app.ligpit.desktop`; delete it if it is there. (Not

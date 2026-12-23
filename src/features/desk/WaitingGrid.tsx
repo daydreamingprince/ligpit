@@ -137,7 +137,8 @@ export function WaitingGrid({ papers, currentId, filter, reading, onFilter, onBa
         </div>
         {reading && <Meter done={reading.done} total={reading.total} />}
       </div>
-      {shown.length === 0 && <p className="none-here">Nothing needs a look.</p>}
+      {/* Always there, so that the words are spoken when they arrive. */}
+      <div role="status">{shown.length === 0 && <p className="none-here">Nothing needs a look.</p>}</div>
       <ul ref={list} className="grid" role="listbox" aria-label="Waiting papers" onKeyDown={keys}>
         {shown.map((paper) => (
           <Card

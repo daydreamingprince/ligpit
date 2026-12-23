@@ -8,8 +8,17 @@ export function useLayer(onKey: (event: KeyboardEvent) => void) {
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
-    if (!root.current!.contains(before)) root.current!.focus();
-    return () => (before?.isConnected ? before : document.querySelector<HTMLElement>('.win'))?.focus();
+    const layer = root.current!;
+    if (!layer.contains(before)) layer.focus();
+    // WebKit says nothing when a button with the keyboard is removed, and keys would reach the desk.
+    const watch = new MutationObserver(() => {
+      if (layer.isConnected && document.activeElement === document.body) layer.focus();
+    });
+    watch.observe(layer, { childList: true, subtree: true });
+    return () => {
+      watch.disconnect();
+      (before?.isConnected ? before : document.querySelector<HTMLElement>('.win'))?.focus();
+    };
   }, []);
 
   const onKeyDown = (event: KeyboardEvent) => {

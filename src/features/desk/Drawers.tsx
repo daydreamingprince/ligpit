@@ -27,7 +27,7 @@ export function Drawers({ drawers, chosen, opened, rise, onOpen, got }: Props) {
     <div className={`cabinet${rise ? ' rise' : ''}`} role="group" aria-label="Drawers">
       {drawers.map(({ shelf, count, last }, i) => {
         const goes = !opened && shelf === chosen;
-        const label = `${shelf}, ${papers(count)}${goes ? '. This paper goes here' : shelf === opened ? '. Open now' : ''}`;
+        const label = `${shelf}, ${papers(count)}${last ? `. Last filed: ${last}` : ''}${goes ? '. This paper goes here' : shelf === opened ? '. Open now' : ''}`;
         const inside = (
           <>
             <span className="peek" aria-hidden="true">

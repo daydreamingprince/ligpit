@@ -51,6 +51,12 @@ test('a page turned to "out" has its sizes filled in', () => {
   if (/<html[^>]* data-release="out"/.test(html)) assert.doesNotMatch(html, /SIZE NOT FILLED/);
 });
 
+test('once the page is "out", nothing else says there is no release', async () => {
+  if (!/<html[^>]* data-release="out"/.test(html)) return;
+  for (const file of ['../SECURITY.md', '../README.md', '../docs/install.md', './public/index.html', './public/help/index.html'])
+    assert.doesNotMatch(await readFile(at(file), 'utf8'), /no releases yet|nothing to download|not out yet|not released/i, file);
+});
+
 test('plain words, no inline style or script, under 150 KB with no outside request', async () => {
   const { context, seen } = await open();
   await context.close();

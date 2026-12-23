@@ -29,3 +29,8 @@ describe('Drawers', () => {
     expect(document.querySelectorAll('.drawer.got')).toHaveLength(1);
   });
 });
+
+it('names the last filed title with its drawer', () => {
+  render(<Drawers drawers={[{ shelf: 'Bills', count: 1, last: 'Water bill' }]} chosen={null} onOpen={() => {}} />);
+  expect(screen.getByRole('button')).toHaveAccessibleName('Open Bills, 1 paper. Last filed: Water bill');
+});

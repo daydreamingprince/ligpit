@@ -120,7 +120,7 @@ describe('the desk', () => {
   it('remembers Mute through the engine', async () => {
     const core = await open({ inbox: two() });
     await press('m');
-    expect(screen.getByRole('button', { name: 'Sound off' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Sound off' })).not.toHaveAttribute('aria-pressed');
     expect(core.called('set_mute')).toEqual([{ mute: true }]);
   });
 
@@ -253,7 +253,7 @@ describe('a button that goes away when it is used', () => {
 
   it('returns it to the desk when a page is read again', async () => {
     await open({ inbox: [fake(1, 'unreadable')] });
-    const again = screen.getByRole('button', { name: 'Read this page again' });
+    const again = screen.getByRole('button', { name: 'Read it again' });
     await use(again);
     await waitFor(() => expect(again).not.toBeInTheDocument());
     expect(document.querySelector('.win')).toHaveFocus();

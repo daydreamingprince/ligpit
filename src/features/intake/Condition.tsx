@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { readAgain, showInFolder, type FileView } from '../../lib/ipc';
 import type { PaperState } from '../desk/paperModel';
 import { Icon } from '../shell/Icon';
+import { isMac } from '../shell/platform';
 import './firstRun.css';
 
 export type Trouble = 'locked' | 'unreadable' | 'noText' | 'unsupported';
@@ -30,7 +31,7 @@ export function Condition({ trouble, ext }: { trouble: Trouble; ext: string }) {
 }
 
 /** The one next step the app has for this paper. */
-export function TroubleStep({ trouble, id, ext, onChanged }: { trouble: Trouble; id: number; ext?: string; onChanged?: (file: FileView) => void }) {
+export function TroubleStep({ trouble, id, onChanged }: { trouble: Trouble; id: number; ext?: string; onChanged?: (file: FileView) => void }) {
   const [failed, setFailed] = useState(false);
   const again = trouble === 'unreadable' || trouble === 'noText';
   if (again && !onChanged) return null;
@@ -48,9 +49,11 @@ export function TroubleStep({ trouble, id, ext, onChanged }: { trouble: Trouble;
   return (
     <p className="step">
       <button type="button" className="secondary" data-keep-focus onClick={(event) => go(event.currentTarget)}>
-        {again ? (ext?.toLowerCase() === 'pdf' ? 'Read this PDF again' : 'Read this page again') : 'Show in folder'}
+        {again ? 'Read it again' : `Show in ${isMac() ? 'Finder' : 'Explorer'}`}
       </button>
-      {failed && <span role="alert">{again ? 'Couldn’t start reading it again.' : 'Couldn’t show this file.'}</span>}
+      {failed && <span role="alert">{again
+        ? 'Couldn’t start reading it again. Your file is unchanged. Try again in a moment.'
+        : 'Couldn’t show this file. It’s unchanged. Look for it in your folder.'}</span>}
     </p>
   );
 }

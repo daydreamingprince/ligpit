@@ -1,0 +1,93 @@
+/* Windows high contrast and "more contrast". Nothing here applies to the ordinary look.
+   Shadows and background colours are dropped in forced colours, so every edge that was
+   drawn with one needs a real line. !important because feature sheets load later. */
+@media (forced-colors: active) {
+  /* paper: popups, cards, pages */
+  .pop,
+  .search,
+  .keys-card,
+  .size-card,
+  .slip,
+  .sheet-card,
+  .news-page,
+  .about-letter,
+  .preview-gone,
+  .shelfview .shelf-empty,
+  .shelfview .shelf-index,
+  .shelfview .tray,
+  .shelfview .filed-scroll { border: 1px solid CanvasText !important; }
+  .page,
+  .blank,
+  .drop-stack::before,
+  .drop-stack::after { outline: 1px solid CanvasText; }
+  .slip.pointed::after { border-top-color: CanvasText; }
+
+  /* drawers: the grain is noise here; the front and its handle are lines */
+  .grain { display: none; }
+  .front { border: 1px solid CanvasText; }
+  .mini-drawers,
+  .mini-drawers > span,
+  .mini-drawers > li { border: 1px solid CanvasText; }
+  .mini-drawers.gap span:nth-child(3) { border-style: dashed; }
+  .pull b,
+  .mini-drawers b { forced-color-adjust: none; background: CanvasText !important; box-shadow: none; }
+  /* where the paper is going */
+  .drawer.goes .front { border: 3px solid Highlight; }
+  .drawer.goes .verb { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+
+  /* what is selected, chosen or pressed: filled, so it is not mistaken for the focus ring */
+  .pile-list li[aria-selected='true'],
+  .grid li[aria-selected='true'],
+  .shelf-row[aria-selected='true'],
+  .hit[aria-selected='true'],
+  .pop > button[aria-checked='true'],
+  .seg button[aria-pressed='true'] { forced-color-adjust: none; background: Highlight !important; color: HighlightText !important; box-shadow: none !important; }
+  .pile-list li[aria-selected='true'] :not(.page, .page *, .slip-on, .slip-on *),
+  .grid li[aria-selected='true'] :not(.page, .page *, .slip-on, .slip-on *),
+  .shelf-row[aria-selected='true'] :not(.page, .page *),
+  .hit[aria-selected='true'] :not(.page, .page *, i),
+  .pop > button[aria-checked='true'] :not(i),
+  .seg button[aria-pressed='true'] * { color: HighlightText !important; }
+  .pile-list li[aria-selected='true']::before { display: none; }
+  .pile-list li[aria-selected='true']:focus-visible,
+  .grid li[aria-selected='true']:focus-visible,
+  .shelf-row[aria-selected='true']:focus-visible,
+  .pop > button[aria-checked='true']:focus-visible { outline-color: HighlightText !important; }
+  .seg button:focus-visible { outline-color: CanvasText; }
+
+  /* the drawer chosen in the sentence */
+  .chip.on { border: 1.5px solid CanvasText; }
+
+  /* off is grey and dashed or plain, never only faded */
+  button:disabled,
+  .primary[aria-disabled='true'],
+  .size-card [aria-disabled='true'] { color: GrayText !important; border-color: GrayText !important; }
+  .preview .tb:disabled { opacity: 1; }
+
+  /* small marks made only of a background colour */
+  .meter { border: 1px solid CanvasText; height: 6px; }
+  .meter i,
+  .reading-now b,
+  .news-section li::before,
+  .blank i,
+  .pile-list li.look-at .thumb .mini::after,
+  .grid li.look-at .thumb .mini::after { forced-color-adjust: none; background: CanvasText !important; }
+  .twins b { border: 1px solid CanvasText; }
+
+  /* the searched word */
+  .hit mark,
+  .preview-text mark { color: inherit; text-decoration-color: currentColor !important; }
+  .hit:not([aria-selected='true']) mark,
+  .preview-text mark { color: CanvasText; }
+}
+
+@media (prefers-contrast: more) {
+  :root:root {
+    --color-ink-secondary: light-dark(#3F3A32, #D6CFC3);
+    --color-control-border: light-dark(#3F3A32, #D6CFC3);
+    --color-hairline: light-dark(#8A8072, #7A7266);
+    --color-accent: light-dark(#8F3620, #EC8A6E);
+    --color-focus: light-dark(#8F3620, #EC8A6E);
+    --color-expiry: light-dark(#6E440F, #E0A04A);
+  }
+}

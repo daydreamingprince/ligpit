@@ -120,3 +120,10 @@ describe('FirstRun', () => {
     expect(screen.getByText(/check that the drive is plugged in/)).toBeInTheDocument();
   });
 });
+
+describe('the folder, for a screen reader', () => {
+  it('is in the description of Continue', async () => {
+    await open();
+    expect(screen.getByRole('button', { name: 'Continue' })).toHaveAccessibleDescription('/made-up/Documents/Ligpit Vault');
+  });
+});

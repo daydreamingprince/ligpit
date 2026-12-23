@@ -34,7 +34,8 @@ export function loadPage(key: string, id: number, maxPx: number, first = false, 
           code: null,
         }))
         .catch((error: unknown) => {
-          if (errorCode(error) === 'vaultChanged') cache.delete(cacheKey);
+          // Only pictures are kept: the file may be back, or free, the next time it is asked for.
+          if (cache.get(cacheKey) === promise) cache.delete(cacheKey);
           return { bitmap: null, code: errorCode(error) };
         })
         .then((result) => {

@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { SHELVES, type Shelf } from '../../lib/ipc';
 import { Icon } from '../shell/Icon';
 import { formatDate, parseDate } from './format';
-import { NOTES, SLOT_LABEL, split, type Slot } from './messages';
+import { NOTES, readerNote, SLOT_LABEL, split, type MessageKey, type Slot } from './messages';
 import { placeholderFor, plainSentence, slotValue, type Edits, type Paper } from './paperModel';
 
 interface Props {
@@ -163,6 +163,8 @@ function sizeFor(length: number) {
 export function Sentence(props: Props) {
   const { paper, edits, menuOpen, nudge, slowRead, alone, onEdit, onRestore, onShelf, onMenu, onByHand, onFile, onDone } = props;
   const before = useRef<Edits>({});
+  // While the name is being typed its sentence stays, whatever reading finds meanwhile.
+  const [naming, setNaming] = useState<{ id: number; keys: MessageKey[] } | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const reading = paper.state === 'reading';
   const pdf = paper.file.ext.toLowerCase() === 'pdf';
@@ -242,7 +244,14 @@ export function Sentence(props: Props) {
     };
     const unreadHere = dateLike && paper.unread[slot] !== null;
     return (
-      <span key={`${paper.id}-${slot}`} onFocus={() => (before.current = edits)}>
+      <span
+        key={`${paper.id}-${slot}`}
+        onFocus={() => {
+          before.current = edits;
+          if (slot === 'name') setNaming({ id: paper.id, keys: paper.keys });
+        }}
+        onBlur={() => setNaming(null)}
+      >
         <Editable
           field={slot}
           value={slotValue(paper, slot)}
@@ -302,7 +311,8 @@ export function Sentence(props: Props) {
     return field(name);
   };
 
-  const words = paper.keys.map((key) => {
+  const keys = naming?.id === paper.id ? naming.keys : paper.keys;
+  const words = keys.map((key) => {
     const parts = split(alone && key === 'reading' ? 'reading.only' : key);
     const out: ReactNode[] = [];
     for (let i = 0; i < parts.length; i += 1) {
@@ -332,7 +342,7 @@ export function Sentence(props: Props) {
     unread ? NOTES.badDate
     : paper.state === 'locked' ? NOTES.locked
     : paper.state === 'unreadable' ? (pdf ? NOTES.unreadablePdf : NOTES.unreadable)
-    : paper.state === 'waiting' ? paper.file.ocrDetail
+    : paper.state === 'waiting' ? readerNote(paper.file.ocrDetail)
     : paper.doubts.has('date') ? (paper.altDate ? NOTES.dateDoubt : NOTES.dateGuess)
     : paper.doubts.has('store') || paper.doubts.has('item') ? NOTES.wordDoubt
     : paper.doubts.has('shelf') ? NOTES.shelfDoubt

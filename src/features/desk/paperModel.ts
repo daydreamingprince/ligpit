@@ -110,6 +110,13 @@ export function buildPaper(
     main = kind;
   }
 
+  // A typed name is never dropped for a sentence with no word for it, as when reading finishes.
+  if (edits.name !== undefined && !split(main).some((part) => part.slot === 'name')) {
+    main = 'unknown';
+    doubts.delete('store');
+    doubts.delete('item');
+  }
+
   // Until the engine has described the paper there is nothing true to say about it.
   const keys: MessageKey[] = reading ? ['reading'] : known ? [main] : [];
   if (known) {

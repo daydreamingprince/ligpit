@@ -32,3 +32,8 @@ describe('WaitingGrid', () => {
     expect(options.map((option) => option.classList.contains('look-at'))).toEqual(papers.map((paper) => paper.needsLook));
   });
 });
+
+it('says when nothing needs a look', () => {
+  render(<WaitingGrid papers={[]} currentId={null} filter="look" reading={null} onFilter={() => {}} onBack={() => {}} onOpen={() => {}} />);
+  expect(screen.getByRole('status')).toHaveTextContent('Nothing needs a look.');
+});

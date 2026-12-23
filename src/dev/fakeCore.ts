@@ -677,7 +677,9 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         const view = viewOf(p.view.id) ?? p.view;
         const filed = moved.has(p.view.id) ? moved.get(p.view.id)!.shelf : null;
         return {
-          p, view, filed, name: view.filename, body: textOf(p.view.id),
+          p, view, filed, name: view.filename,
+          // A paper not read yet, or one that could not be read, can match on its name only.
+          body: ['done', 'partial', 'noText'].includes(view.ocrState) ? textOf(p.view.id) : '',
           date: view.date ?? null,
         };
       });

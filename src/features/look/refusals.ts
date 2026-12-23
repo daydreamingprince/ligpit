@@ -4,9 +4,9 @@ import { NOTES } from '../desk/messages';
 /** What was asked, as in "couldn't be moved". */
 export type Deed = 'moved' | 'renamed' | 'turned' | 'read again' | 'shown';
 
-/** The move happened, but a later check of the paper or its details did not finish. */
+/** The move, or its Undo, happened, but a later check of the paper or its details did not finish. */
 export function movedButNotChecked(code: string, message?: string | null): boolean {
-  return code === 'moveFailed' && !!message?.startsWith('This file moved, but ');
+  return code === 'moveFailed' && /^This file moved( back)?, but /.test(message ?? '');
 }
 
 export function refusal(code: string, deed: Deed, message?: string | null): string {
@@ -31,9 +31,10 @@ export function refusal(code: string, deed: Deed, message?: string | null): stri
     case 'showFailed':
       return 'Couldn’t show this file in its folder. It’s unchanged.';
     case 'metadataFailed':
+      // Nothing moved: a failure after a move comes back as moveFailed.
       return deed === 'turned'
         ? 'This turn couldn’t be saved. Your file is unchanged.'
-        : `The file was ${deed}, but Ligpit couldn’t save its details. It will repair this when it next starts.`;
+        : `This file couldn’t be ${deed}, so it’s unchanged.`;
     case 'indexFailed':
       return NOTES.indexError;
     case 'moveFailed':

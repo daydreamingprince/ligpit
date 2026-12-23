@@ -27,7 +27,7 @@ export const GROUPS = {
   },
   waiting: {
     title: 'Waiting papers', from: 'app',
-    rows: [row('Next paper', 'ArrowDown', 'ArrowRight', 'j'), row('Previous paper', 'ArrowUp', 'ArrowLeft', 'k')],
+    rows: [row('Next paper', 'ArrowDown', 'ArrowRight', 'j'), row('Previous paper', 'ArrowUp', 'ArrowLeft', 'k'), row('First or last paper', 'Home', 'End')],
   },
   anywhere: {
     title: 'Anywhere', from: 'app',

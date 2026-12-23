@@ -115,6 +115,9 @@ const WHY: Record<string, string> = {
   notDownloaded: 'They aren’t downloaded yet. Download them, then add them again.',
   tooLarge: 'They are too large.',
   notFound: 'They aren’t there any more.',
+  notFile: 'They aren’t files that can be added.',
+  vaultChanged: 'Your folder changed. Add them again.',
+  indexFailed: 'Ligpit couldn’t add them. Your originals are unchanged. Add them again.',
 };
 
 const initial = (): State => ({
@@ -144,6 +147,8 @@ export class DeskStore {
   private generation = 0;
   /** What was not added, from every drop since the notice was last dismissed. */
   private leftOut: ImportedFile[] = [];
+  /** Where each of those was dropped from: two files can share a name. */
+  private from = new WeakMap<ImportedFile, string>();
   private built = new WeakMap<FileView, { from: readonly unknown[]; paper: Paper }>();
   /** Lists of waiting papers asked for, and the newest one shown: an older one is dropped. */
   private lists = 0;
@@ -251,6 +256,9 @@ export class DeskStore {
 
   /** Shows the desk for the folder that is now open. */
   async open(vaultPath?: string) {
+    // The same folder again, as after a drive comes back: typed words and Undo still stand.
+    const same = !!this.state.vaultPath && (vaultPath ?? this.state.vaultPath) === this.state.vaultPath;
+    const before = same ? this.state.files : [];
     this.generation += 1;
     this.cancelImporting();
     this.markToken += 1;
@@ -267,15 +275,26 @@ export class DeskStore {
     this.heard.clear();
     this.moves.clear();
     this.returning.clear();
-    this.change = null;
+    if (!same) this.change = null;
     forgetPages();
     if (this.state.phase === 'problem' || this.state.phase === 'missing') this.set({ phase: 'loading' });
     this.set({
-      files: [], suggestions: {}, filenames: {}, edits: {}, byHand: {}, currentId: null, filed: [], pending: {}, slip: null, mark: null,
+      ...(same ? {} : { files: [], edits: {}, byHand: {}, currentId: null, filed: [] }),
+      suggestions: {}, filenames: {}, pending: {}, slip: null, mark: null,
       shelves: [], pages: {}, notice: null, progress: null, problem: null, view: 'desk', vaultPath: vaultPath ?? this.state.vaultPath,
     });
     await this.reload();
-    if (this.state.phase !== 'problem' && this.state.phase !== 'missing') this.set({ phase: 'desk' });
+    if (this.state.phase !== 'problem' && this.state.phase !== 'missing') {
+      // An id may name another file by now: words stay only with the file they were typed on.
+      const changed = before.filter((old) => !this.state.files.some((f) => f.id === old.id && f.sha256 === old.sha256));
+      const edits = { ...this.state.edits };
+      const byHand = { ...this.state.byHand };
+      for (const { id } of changed) {
+        delete edits[id];
+        delete byHand[id];
+      }
+      this.set({ phase: 'desk', edits, byHand });
+    }
   }
 
   /** Try again: ask how the folder is before doing anything to it. */
@@ -318,7 +337,10 @@ export class DeskStore {
       this.set({ syncKind: choice.syncKind });
       await this.open(choice.vault);
     } catch (error) {
-      this.fail(error);
+      if (errorCode(error) !== 'settingsWriteFailed') return this.fail(error);
+      const problem = 'Ligpit couldn’t save your choice. Check free space and try again.';
+      if (this.state.phase === 'desk') this.say(problem, undefined, 12000);
+      else this.set({ phase: 'problem', problem });
     }
   }
 
@@ -668,16 +690,19 @@ export class DeskStore {
       }
       const added = results.filter((r) => r.status === 'imported').length;
       const said = noticeFor(results)?.lines ?? [];
+      // One result comes back for each path, in order.
+      results.forEach((r, i) => this.from.set(r, job.paths[i] ?? r.sourceName));
+      const from = (r: ImportedFile) => this.from.get(r) ?? r.sourceName;
       // The same file left out twice is still one file.
-      const key = (r: ImportedFile) => `${r.status} ${r.code} ${r.sourceName}`;
+      const key = (r: ImportedFile) => `${r.status} ${r.code} ${from(r)}`;
       const unread = results.filter((r) => r.status !== 'imported' || r.id === null);
       const again = new Set(unread.map(key));
       // A file added after all is no longer left out.
-      const nowIn = new Set(results.filter((r) => r.status === 'imported').map((r) => r.sourceName));
-      this.leftOut = [...this.leftOut.filter((r) => !again.has(key(r)) && !nowIn.has(r.sourceName)), ...unread];
+      const nowIn = new Set(results.filter((r) => r.status === 'imported').map(from));
+      this.leftOut = [...this.leftOut.filter((r) => !again.has(key(r)) && !nowIn.has(from(r))), ...unread];
       this.set({ notice: noticeFor(this.leftOut) });
       await this.reload();
-      const count = added === 1 ? 'Added 1 file to Inbox' : added ? `Added ${added} files to Inbox` : '';
+      const count = added === 1 ? 'Added 1 paper to your desk' : added ? `Added ${added} papers to your desk` : '';
       const words = [count && said.length ? `${count}.` : count, ...said].filter(Boolean).join(' ');
       if (words) this.announce(words);
     } catch (error) {
@@ -844,6 +869,8 @@ export class DeskStore {
         if (generation !== this.generation) return 'drawer';
         filing.title = titleFromFilename(result.file.filename);
         filing.at = result.file.path;
+        // Undo goes with this slip: a drawer change answered meanwhile is older than this filing.
+        if (!filing.undone) this.change = null;
         this.set({
           filed: [...this.state.filed],
           slip: filing.undone ? this.state.slip : { id: ++this.counter, message: `Filed in ${shelf}.`, shelf, ms: 8000, undo: true },
@@ -911,7 +938,7 @@ export class DeskStore {
         } else if (code === 'detailsWaiting') {
           this.say(refusal(code, 'moved'), shelf, 12000);
           void this.reload();
-        } else this.say(NOTES.moveFailed, shelf, 12000);
+        } else this.say(code === 'fileInUse' ? refusal(code, 'moved') : NOTES.moveFailed, shelf, 12000);
         return 'desk';
       },
     );
@@ -964,12 +991,14 @@ export class DeskStore {
       } catch (error) {
         if (generation !== this.generation) return 'drawer';
         const code = errorCode(error);
-        if (code === 'indexFailed') {
-          // The file is back; only the index is behind.
+        const message = (error as { message?: string }).message;
+        if (code === 'indexFailed' || movedButNotChecked(code, message)) {
+          // The file is back; only the index or a later step is behind.
           this.returning.delete(id);
-          this.say(NOTES.indexError, shelf, 12000);
+          this.say(code === 'indexFailed' ? NOTES.indexError : message!, shelf, 12000);
           this.touch(id);
           void this.settle(shelf, -1);
+          if (code !== 'indexFailed') void this.reload();
           return 'desk';
         }
         this.leaveInDrawer(id);
@@ -980,7 +1009,7 @@ export class DeskStore {
           filing.undone = false;
           filing.done = Promise.resolve('drawer');
           this.set({ filed: [...this.state.filed, filing] });
-          this.fail(error);
+          this.failedUndo(error, shelf);
         }
         return 'drawer';
       }
@@ -1054,18 +1083,32 @@ export class DeskStore {
     this.announce(message);
   }
 
-  private async takeBack({ id, back }: { id: number; back: string }) {
+  private failedUndo(error: unknown, shelf?: Shelf) {
+    const code = errorCode(error);
+    if (code !== 'fileInUse' && code !== 'moveFailed') return this.fail(error);
+    this.say(refusal(code, 'moved', (error as { message?: string }).message), shelf, 12000);
+  }
+
+  private async takeBack(change: { id: number; back: string }) {
+    const { id, back } = change;
+    const token = this.markToken;
     try {
       const { file, restoredName } = await undoFiling(id);
       await this.moved(file);
       this.say(restoredName === 'changed' ? `Put back as ${safeName(file.filename)}, because the old name was taken.` : back, file.shelf ?? undefined);
     } catch (error) {
       const code = errorCode(error);
-      if (code === 'indexFailed') {
-        this.set({ touched: { n: this.state.touched.n + 1, id } });
-        this.say(NOTES.indexError, undefined, 12000);
+      const message = (error as { message?: string }).message;
+      if (code === 'indexFailed' || movedButNotChecked(code, message)) {
+        this.touch(id);
+        this.say(code === 'indexFailed' ? NOTES.indexError : message!, undefined, 12000);
+        if (code !== 'indexFailed') void this.reload();
       } else if (code === 'undoUnavailable') this.say(NOTES.undoRefused, undefined, 20_000);
-      else this.fail(error);
+      else {
+        // It may work later, unless something newer has taken its place.
+        if (this.markToken === token) this.change = change;
+        this.failedUndo(error);
+      }
     }
   }
 
@@ -1121,7 +1164,10 @@ export function noticeFor(results: ImportedFile[]): Notice | null {
   if (unsupported.length === 1) lines.push(`${unsupported[0]!.sourceName} wasn’t added. ${TAKES}`);
   else if (unsupported.length > 1) lines.push(`${unsupported.length} files weren’t added. ${TAKES}`);
   const failed = refused.filter((r) => r.code === 'copyFailed' || r.code === 'readFailed' || r.code === 'changedDuringCopy');
-  if (failed.length === 1) lines.push(`${failed[0]!.sourceName} couldn’t be copied. Your original is unchanged. Check free space and try again.`);
+  const only = failed[0];
+  if (failed.length === 1 && only!.code === 'readFailed') lines.push(`Ligpit couldn’t read ${only!.sourceName}, so it wasn’t added. Open it to check it works, then add it again.`);
+  else if (failed.length === 1 && only!.code === 'changedDuringCopy') lines.push(`${only!.sourceName} changed while it was being copied, so it wasn’t added. Add it again.`);
+  else if (failed.length === 1) lines.push(`${only!.sourceName} couldn’t be copied. Your original is unchanged. Check free space and try again.`);
   else if (failed.length > 1) lines.push(`${failed.length} files couldn’t be copied. Your originals are unchanged. Check free space and try again.`);
   const others = refused.filter((r) => !unsupported.includes(r) && !failed.includes(r));
   for (const code of new Set(others.map((r) => r.code))) {

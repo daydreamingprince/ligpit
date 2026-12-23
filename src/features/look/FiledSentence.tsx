@@ -48,7 +48,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
         const message = (error as { message?: string }).message;
         setProblem(refusal(code, deed, message));
         // The file did move; only Ligpit's own notes are behind.
-        if (code === 'metadataFailed' || code === 'indexFailed' || movedButNotChecked(code, message)) {
+        if (code === 'indexFailed' || movedButNotChecked(code, message)) {
           await store.moved(file);
         }
       } finally {

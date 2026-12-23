@@ -112,7 +112,7 @@ To flip it when the release is published:
 
 `node site/serve.mjs` serves `site/public` with the `_headers` rules at http://localhost:8788/. Cloudflare Pages can publish `site/public` as it is, with no build step.
 
-The link preview image, `site/public/preview.png`, is a screenshot of the first screen at 1200x630, without the small controls. Retake it if that screen changes.
+The link preview image, `site/public/preview.jpg`, is a screenshot of the first screen at 1200x630, without the small controls. Retake it if that screen changes.
 
 ## Pace
 

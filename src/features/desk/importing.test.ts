@@ -66,7 +66,7 @@ describe('adding many files', () => {
     await Promise.all([first, second]);
     expect(store.getState().adding).toBeNull();
     expect(store.getState().addingShown).toBe(false);
-    expect(store.getState().announcement.text).toContain('Added 1 file to Inbox');
+    expect(store.getState().announcement.text).toContain('Added 1 paper to your desk');
   });
 
   it('clears the line and ignores the old answer when the folder changes', async () => {

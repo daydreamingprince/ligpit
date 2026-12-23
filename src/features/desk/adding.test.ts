@@ -33,7 +33,7 @@ describe('adding files', () => {
     await adding;
     expect(store.getState().adding).toBeNull();
     expect(store.getState().addingShown).toBe(false);
-    expect(store.getState().announcement.text).toContain('Added 10 files');
+    expect(store.getState().announcement.text).toContain('Added 10 papers');
   });
 
   it('does not flash the line for a small drop', async () => {

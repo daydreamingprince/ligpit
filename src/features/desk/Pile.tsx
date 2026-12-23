@@ -52,6 +52,8 @@ const Row = memo(function Row({ paper, selected, unavailable, big, thumb, onSele
       tabIndex={selected ? 0 : -1}
       aria-selected={selected}
       aria-label={note ? `${paper.title}, ${note}` : paper.title}
+      // Enter here does not open the row: it files the paper, so the row says so.
+      aria-describedby={selected && paper.ready ? 'pile-enter' : undefined}
       title={paper.title}
       data-keep-focus
       onClick={() => onSelect(paper.id)}
@@ -87,10 +89,13 @@ export function Pile({ papers, currentId, reading, height, onSelect, onSeeAll }:
   const look = papers.filter((paper) => paper.needsLook).length;
   const { missing, remember } = useMissing();
 
+  // Whether the keyboard is in the list. A filed row is removed without saying it lost focus.
+  const held = useRef(false);
   useEffect(() => {
     const selected = list.current?.querySelector<HTMLElement>('[aria-selected="true"]');
     selected?.scrollIntoView?.({ block: 'nearest' });
-    if (list.current?.contains(document.activeElement)) selected?.focus();
+    const lost = held.current && document.activeElement === document.body;
+    if (lost || list.current?.contains(document.activeElement)) selected?.focus();
   }, [currentId, count]);
 
   if (count < 2 && !reading) return null;
@@ -108,7 +113,12 @@ export function Pile({ papers, currentId, reading, height, onSelect, onSeeAll }:
           </button>
         )}
       </div>
-      <ul ref={list} className={`pile-list ${big ? 'big' : 'rows'}`} role="listbox" aria-labelledby="pile-title">
+      <ul ref={list} className={`pile-list ${big ? 'big' : 'rows'}`} role="listbox" aria-labelledby="pile-title"
+        onFocus={() => (held.current = true)}
+        onBlur={(event) => {
+          if (event.relatedTarget && !list.current!.contains(event.relatedTarget)) held.current = false;
+        }}
+      >
         {papers.map((paper) => (
           <Row
             key={paper.id}
@@ -122,6 +132,9 @@ export function Pile({ papers, currentId, reading, height, onSelect, onSeeAll }:
           />
         ))}
       </ul>
+      <span id="pile-enter" hidden>
+        Press Enter to file this paper.
+      </span>
       {count > 5 && (
         <button type="button" className="tb all" data-keep-focus onClick={() => onSeeAll('all')}>
           <Icon name="grid" />

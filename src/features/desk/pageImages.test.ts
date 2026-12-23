@@ -22,4 +22,11 @@ describe('page pictures', () => {
     await Promise.all(all);
     expect(keys.filter((key) => peekPage(key, 1800))).toHaveLength(6);
   });
+
+  it('asks again for a picture that failed once', async () => {
+    vi.spyOn(ipc, 'getPageImage').mockRejectedValueOnce({ code: 'fileMissing' }).mockResolvedValue(new ArrayBuffer(1));
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 1, height: 1 }));
+    expect((await loadPage('back', 1, 1800)).code).toBe('fileMissing');
+    expect((await loadPage('back', 1, 1800)).bitmap).not.toBeNull();
+  });
 });

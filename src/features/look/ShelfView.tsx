@@ -41,7 +41,7 @@ export function ShelfView({ shelf, store, count, onLook, onBack }: Props) {
   const [at, setAt] = useState(0);
   const { missing, remember } = useMissing();
   const list = useRef<HTMLDivElement>(null);
-  const back = useRef<HTMLButtonElement>(null);
+  const view = useRef<HTMLDivElement>(null);
 
   const { touched } = useDesk(store);
   const [leaving, setLeaving] = useState<number | null>(null);
@@ -55,18 +55,20 @@ export function ShelfView({ shelf, store, count, onLook, onBack }: Props) {
     setAt(0);
     held.current = null;
     wanted.current = true;
-    back.current?.focus();
+    view.current?.focus();
   }, [shelf]);
 
   useEffect(() => {
     let live = true;
     const changed = touched.n !== seen.current;
-    const want = changed ? touched.id : held.current;
     seen.current = touched.n;
     listShelf(shelf)
       .then((found) => {
         if (!live) return;
         found.forEach((f) => rememberName(f.id, f.filename));
+        // A word being typed belongs to the paper in front, so that one stays.
+        const typing = !!document.activeElement?.closest('.shelfview [role="textbox"]');
+        const want = changed && !typing ? touched.id : held.current;
         const index = found.findIndex((f) => f.id === want);
         setAt((now) => (index >= 0 ? index : Math.max(0, Math.min(now, found.length - 1))));
         // Focus follows the paper that Undo brings back.
@@ -100,7 +102,7 @@ export function ShelfView({ shelf, store, count, onLook, onBack }: Props) {
     if (!wanted.current || !files) return;
     wanted.current = false;
     if (files.length) toRow();
-    else back.current?.focus();
+    else view.current?.focus();
   }, [files, at]);
 
   const leave = async (id: number) => {
@@ -126,9 +128,9 @@ export function ShelfView({ shelf, store, count, onLook, onBack }: Props) {
   };
 
   return (
-    <div className={`shelfview p-${shelf.toLowerCase()}`}>
+    <div ref={view} className={`shelfview p-${shelf.toLowerCase()}`} role="region" aria-label={`${shelf} drawer`} tabIndex={-1}>
       <div className="viewhead">
-        <button ref={back} type="button" className="tb" onClick={onBack}>Back to desk <kbd>Esc</kbd></button>
+        <button type="button" className="tb" onClick={onBack}>Back to desk <kbd>Esc</kbd></button>
         <h1>{shelf}</h1>
         {files && <span className="mono">{files.length === 1 ? '1 paper' : `${files.length} papers`}</span>}
       </div>

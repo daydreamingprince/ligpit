@@ -68,6 +68,18 @@ describe('What’s new', () => {
     window.removeEventListener('keydown', outside);
   });
 
+  it('keeps Tab inside from the last heading jumped to', async () => {
+    const dialog = await open(async () =>
+      parseChangelog('# T\n\n## [0.2.0] - 2027-02-02\n\n### Added\n\n- One.\n\n### Fixed\n\n- Two.\n').versions,
+    );
+    await act(async () => {});
+    const heading = await screen.findByRole('heading', { level: 3, name: 'Fixed' });
+    heading.focus();
+    fireEvent.keyDown(heading, { key: 'Tab' });
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    expect(heading).not.toHaveFocus();
+  });
+
   it('opens the newest version, folds the older ones and the developer notes', async () => {
     await open(async () => sample());
     const newer = screen.getByRole('button', { name: /Version 0\.2\.0, 2 February 2027/ });
