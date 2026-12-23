@@ -24,6 +24,8 @@ function start(scenario: Scenario = {}): FakeCore {
   render(<App />);
   return core;
 }
+// Two papers in every drawer, so each line has a real paper to open.
+const DRAWERS: Scenario['shelves'] = [[2, null], [2, null], [2, null], [2, null], [2, null], [2, null]];
 const openList = async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Coming Up' }));
   await screen.findByRole('heading', { name: 'Coming Up' });
@@ -128,10 +130,24 @@ describe('the list', () => {
   });
 
   it('opens the paper a line belongs to', async () => {
-    const core = start({ reminders: { items: ITEMS } });
+    const core = start({ shelves: DRAWERS, reminders: { items: ITEMS } });
     await openList();
     fireEvent.click(await screen.findByRole('button', { name: /^Juniper Home kettle warranty/ }));
-    await waitFor(() => expect(core.called('get_file').length + core.called('get_page_image').length).toBeGreaterThan(0));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(core.called('list_shelf')).toEqual([{ shelf: 'Warranties' }]);
+  });
+
+  it('closes the sheet of times first, and the large view before the list', async () => {
+    start({ shelves: DRAWERS, reminders: { items: ITEMS } });
+    await openList();
+    fireEvent.click(screen.getByRole('button', { name: 'When to tell you' }));
+    fireEvent.keyDown(await screen.findByRole('switch'), { key: 'Escape' });
+    expect(screen.queryByRole('switch')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Juniper Home kettle warranty/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByRole('heading', { name: 'Coming Up' })).toBeTruthy();
   });
 
   it('holds 60 papers', async () => {

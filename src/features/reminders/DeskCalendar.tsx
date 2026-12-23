@@ -1,4 +1,5 @@
-import { dueWords } from './dates';
+import { useEffect } from 'react';
+import { dueWords, todayIso } from './dates';
 import { Leaf } from './Leaf';
 import { useReminders, type RemindersStore } from './store';
 import './reminders.css';
@@ -6,6 +7,13 @@ import './reminders.css';
 /** The day calendar standing on the cabinet. It is not there when nothing is due soon. */
 export function DeskCalendar({ store, onOpen }: { store: RemindersStore; onOpen: () => void }) {
   const { soon, today } = useReminders(store);
+  // Ligpit can stay open past midnight, when "today" becomes "overdue".
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (todayIso() !== store.getState().today) void store.load();
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [store]);
   const first = soon[0];
   if (!first) return null;
   const due = dueWords(first.dueDate, today);

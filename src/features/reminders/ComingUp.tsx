@@ -187,7 +187,8 @@ export function ComingUp({ store, onBack, onLook }: { store: RemindersStore; onB
     const keys = (event: globalThis.KeyboardEvent) => {
       const command = event.metaKey || event.ctrlKey;
       const field = event.target instanceof HTMLElement && event.target.matches('input, textarea, select');
-      if (command && event.key.toLowerCase() === 'z' && !event.shiftKey && !field) {
+      const over = document.querySelector('[role="dialog"]');
+      if (command && event.key.toLowerCase() === 'z' && !event.shiftKey && !field && !over) {
         // Here Undo means the last Paid or Later, never a filing behind this list.
         event.preventDefault();
         if (!event.repeat) void store.undo();
@@ -258,7 +259,15 @@ export function ComingUp({ store, onBack, onLook }: { store: RemindersStore; onB
             </section>
           ))}
         </div>
-        {times && <ReminderTimes store={store} />}
+        {times && (
+          <ReminderTimes
+            store={store}
+            onClose={() => {
+              setTimes(false);
+              timesButton.current?.focus();
+            }}
+          />
+        )}
       </div>
       <div ref={slip} className={`slip coming-slip${message ? ' on' : ''}`} role="status">
         {message?.text}

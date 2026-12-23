@@ -38,7 +38,7 @@ export const DENIED =
   'Desktop notifications are off for Ligpit. Reminders still show here. You can turn them on in your system settings.';
 
 /** When to be told, for each kind of paper, on a sheet beside the list. */
-export function ReminderTimes({ store }: { store: RemindersStore }) {
+export function ReminderTimes({ store, onClose }: { store: RemindersStore; onClose: () => void }) {
   const { settings, asking } = useReminders(store);
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -48,7 +48,17 @@ export function ReminderTimes({ store }: { store: RemindersStore }) {
   const on = !!settings?.notices;
   const blocked = on && settings.permission === 'denied';
   return (
-    <section className="times" aria-labelledby="times-title">
+    <section
+      className="times"
+      aria-labelledby="times-title"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return;
+        // Escape puts the sheet away first; a second one goes back to the desk.
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}
+    >
       <h2 id="times-title" ref={title} tabIndex={-1}>When to tell you</h2>
       {!settings && <p className="fine">Ligpit couldn’t read these settings.</p>}
       {settings && (
