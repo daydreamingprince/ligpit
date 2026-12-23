@@ -320,7 +320,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
 
         {state.status === 'ready' && state.records.length > 0 && (
           <div className="qr-body">
-            <nav className="qr-list" aria-label="Codes by kind">
+            <nav className={`qr-list${state.records.length > 60 ? ' long' : ''}`} aria-label="Codes by kind">
               {!found.length && <p className="qr-none">No code matches that. Try a name, an app or a kind.</p>}
               {KINDS.map((kind) => {
                 const these = found.filter((r) => r.kind === kind);
