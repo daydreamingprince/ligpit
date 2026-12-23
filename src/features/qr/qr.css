@@ -130,7 +130,7 @@
 .qr-slip.qr-card.c2 { --qr-c: var(--stamp-medical); }
 @media (hover: hover) { .qr-card:hover { transform: translateY(-4px); } }
 .qr-card-app { font-size: clamp(1.4rem, 4.2vh, 2.1rem); font-weight: var(--weight-semibold); color: var(--qr-c); line-height: 1.15; overflow-wrap: anywhere; }
-.qr-card-tail { font: var(--weight-medium) clamp(2.25rem, 8vh, 4rem) / 1.05 var(--font-mono); }
+.qr-card-tail { font: var(--weight-medium) clamp(2.25rem, 8vh, 4rem) / 1.2 var(--font-mono); }
 .qr-card .qr-pic { width: min(100%, 28vh); aspect-ratio: 1; }
 .qr-card kbd { font-size: var(--text-lg); padding: 3px 14px; }
 .qr-pick-how { font-size: var(--text-md); }
