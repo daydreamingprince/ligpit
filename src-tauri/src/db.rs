@@ -163,6 +163,15 @@ pub struct FileRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReminderIndexRow {
+    pub sha256: String,
+    pub vault_rel_path: String,
+    pub due_date: String,
+    pub state: String,
+    pub snoozed_until: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReminderRow {
     pub id: i64,
     pub sha256: String,
@@ -882,6 +891,32 @@ impl Db {
         for row in rows {
             let (id, text) = row?;
             out.insert(id, text);
+        }
+        Ok(out)
+    }
+
+    /// Open reminders as projected in the index, with their current paths and
+    /// dates, so ticks can choose candidates without reading every metadata file.
+    pub fn reminder_index_rows(&self) -> Result<Vec<ReminderIndexRow>, DbError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT sha256, vault_rel_path, due_date, state, snoozed_until
+             FROM files
+             WHERE due_date IS NOT NULL AND state IN ('pending', 'snoozed')
+             ORDER BY due_date, sha256, vault_rel_path",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ReminderIndexRow {
+                sha256: row.get(0)?,
+                vault_rel_path: row.get(1)?,
+                due_date: row.get(2)?,
+                state: row.get(3)?,
+                snoozed_until: row.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
         }
         Ok(out)
     }
