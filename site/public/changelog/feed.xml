@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Written by site/changelog.mjs from CHANGELOG.md. -->
+<feed xmlns="http://www.w3.org/2005/Atom">
+<title>What's new in Ligpit</title>
+<id>https://ligpit.princegrivialde.dev/changelog/</id>
+<link href="https://ligpit.princegrivialde.dev/changelog/"/>
+<link rel="self" type="application/atom+xml" href="https://ligpit.princegrivialde.dev/changelog/feed.xml"/>
+<updated>2026-12-22T23:24:18Z</updated>
+<author><name>Ligpit</name></author>
+<entry>
+<title>In progress, not released yet</title>
+<id>https://ligpit.princegrivialde.dev/changelog/#unreleased</id>
+<link href="https://ligpit.princegrivialde.dev/changelog/#unreleased"/>
+<updated>2026-12-22T23:24:18Z</updated>
+<content type="html">&lt;p&gt;&lt;strong&gt;There is nothing to download yet.&lt;/strong&gt; This is what already works in the source code and will be in the first version, 0.1.0.&lt;/p&gt;
+&lt;section class=&quot;section&quot;&gt;
+&lt;h3&gt;Added&lt;/h3&gt;
+&lt;h4&gt;Filing&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;Drop in photos, scans and PDFs, or pick them. Ligpit copies them, so your originals stay where they were.&lt;/li&gt;
+&lt;li&gt;Ligpit reads each paper on your own computer and writes one sentence about it: what it is, who it's from, its date and which drawer it should go in. Every underlined word can be changed.&lt;/li&gt;
+&lt;li&gt;Six drawers: Receipts, Warranties, Bills, IDs, Medical and Important. Press Enter and the paper is stamped and filed.&lt;/li&gt;
+&lt;li&gt;Filed papers go into ordinary folders by drawer and year, with names you can read, like &lt;code&gt;Receipts/2026/2026-12-18_Fennel-and-Rye_receipt.png&lt;/code&gt;. You can open them without Ligpit.&lt;/li&gt;
+&lt;li&gt;Undo puts a filed paper back on your desk under its old name. If the file has changed since, Ligpit leaves it alone and tells you.&lt;/li&gt;
+&lt;li&gt;Messy scans are read more carefully: swapped letters and numbers in dates, missing spaces and Filipino wording such as &amp;quot;isang taon&amp;quot; are understood.&lt;/li&gt;
+&lt;li&gt;Receipts are named after the first thing you bought, like &amp;quot;Hex key set&amp;quot;, when the paper lists its items.&lt;/li&gt;
+&lt;li&gt;Due dates are told apart from adverts. A promo or points that expire no longer hide the day a bill is due.&lt;/li&gt;
+&lt;li&gt;When Ligpit isn't sure about a date or a word, it marks it so you can check. If you type a date it can't read, it waits for you to fix it before filing.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Finding&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;Search by file name or by the words inside a paper, with Cmd+K on a Mac or Ctrl+K on Windows.&lt;/li&gt;
+&lt;li&gt;Search shows the papers you filed last, before you type anything.&lt;/li&gt;
+&lt;li&gt;Papers still waiting keep their own file name in search, like &lt;code&gt;IMG_4801&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;A large preview of any paper, with zoom, pages and the text Ligpit read.&lt;/li&gt;
+&lt;li&gt;Open a drawer to see its papers by year.&lt;/li&gt;
+&lt;li&gt;Fix a paper after filing it: change its name, date or drawer right in the sentence, with Undo.&lt;/li&gt;
+&lt;li&gt;Turn a sideways page left or right. Your file isn't changed; Ligpit remembers the turn and reads the page again.&lt;/li&gt;
+&lt;li&gt;Ask Ligpit to read a paper again, or show it in Finder or Explorer.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Your folder&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;Choose where your papers live. Ligpit tells you first if the folder already has files, syncs to a cloud service or can't be written to.&lt;/li&gt;
+&lt;li&gt;If the folder goes missing, for example when a drive is unplugged, Ligpit says so and carries on when it's back.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;The app itself&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;Works without the internet and without an account.&lt;/li&gt;
+&lt;li&gt;Reading large scans and photos uses much less memory. The part that reads text closes after five quiet minutes and starts again when you need it.&lt;/li&gt;
+&lt;li&gt;Your search index and settings can be opened only by your own account on a Mac.&lt;/li&gt;
+&lt;li&gt;Light and dark, and the main steps work from the keyboard. Sounds can be turned off with M.&lt;/li&gt;
+&lt;li&gt;Close a search, a drawer or the large preview, and the keyboard is back where you were.&lt;/li&gt;
+&lt;li&gt;A logo: a receipt folded into an L, on a honey wood drawer.&lt;/li&gt;
+&lt;li&gt;An About screen with the version, the license and a few words from the maker. Its source code and support links open in your browser.&lt;/li&gt;
+&lt;li&gt;A What’s new screen, opened from About, that lists the changes in your version and older ones.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;
+&lt;section class=&quot;section known&quot;&gt;
+&lt;h3&gt;Known problems&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;On a Mac, reading can pause for about a minute, and sometimes for several. Apple's text reader freezes now and then; Ligpit restarts it and reads the page again. You can file papers by hand while you wait.&lt;/li&gt;
+&lt;li&gt;Ligpit has not been tried by hand on Windows yet. Automated checks build and test it there.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;
+&lt;details class=&quot;section dev&quot;&gt;
+&lt;summary&gt;For developers&lt;/summary&gt;
+&lt;ul&gt;
+&lt;li&gt;Built with Tauri 2, Rust, React and TypeScript. The window has five narrow permissions and cannot open files by itself or load anything from the internet.&lt;/li&gt;
+&lt;li&gt;Licensed under GPL-3.0-or-later. Bundled fonts and libraries are listed with their licenses in &lt;code&gt;docs/licenses/&lt;/code&gt;.&lt;/li&gt;
+&lt;li&gt;Every change is built and tested on macOS and Windows before it is added.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/details&gt;</content>
+</entry>
+</feed>

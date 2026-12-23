@@ -11,7 +11,7 @@
   };
 
   /* ---- it reads, you check: the name follows the words ---- */
-  const item = $('#f-item'), store = $('#f-store'), shelf = $('#f-shelf'), swap = $('#f-swap'), check = $('#check'), mine = $('#mine');
+  const item = $('#f-item'), store = $('#f-store'), shelf = $('#f-shelf'), swap = $('#f-swap'), check = $('#check'), mine = $('#mine'), yearMine = $('#yr-mine');
   const dates = [['4 Mar 2026', '2026-03-04'], ['3 Apr 2026', '2026-04-03']];
   let reading = 0;
   /* the same clean-up the app plans: no characters a file system would refuse */
@@ -23,6 +23,7 @@
     const file = [dates[reading][1], slug(store.value), what].filter(Boolean).join('_') + '.jpg';
     breakable($('#f-name'), `${shelf.value}/2026/${file}`);
     breakable(mine, file);
+    breakable(yearMine, file);
     const target = $(`.vault details[data-shelf="${shelf.value}"] ul`);
     if (mine.parentNode !== target) target.append(mine);
   }
@@ -87,11 +88,15 @@
     return c;
   };
 
+  /* the room, when there is one, shows the same things */
+  const tell = (type, detail) => { window.ligpitSaid = { ...window.ligpitSaid, [type]: detail }; dispatchEvent(new CustomEvent(type, { detail })); };
+
   /* draw the page large, with a marker stroke behind each match */
   function show(p, needle) {
+    tell('ligpit:found', { svg: p.svg, needle, where: p.where });
     const svg = copy(p.svg);
     shown.replaceChildren(svg);
-    if (!needle) return;
+    if (!needle || !shown.getClientRects().length) return; /* hidden while the room shows it */
     $$('text', svg).forEach(t => {
       t.textContent = t.textContent.replace(/\s+/g, ' ');
       const text = t.textContent.toLowerCase();
@@ -109,13 +114,19 @@
     });
   }
 
+  const upright = matchMedia('(max-aspect-ratio:19/20)');
+  upright.addEventListener('change', () => search());
   function search() {
     const needle = q.value.trim().replace(/\s+/g, ' ').toLowerCase();
     const names = needle ? library.filter(p => p.name.toLowerCase().includes(needle)) : [];
     const inside = needle ? library.filter(p => !names.includes(p) && p.lines.some(l => l.toLowerCase().includes(needle))) : [];
     const rows = [];
     let first;
-    const group = (title, list) => {
+    /* on a slip in the room only whole results are shown, and never a list to scroll within it */
+    let room = !/\b(film|still)\b/.test(document.documentElement.className) ? Infinity : upright.matches ? 2 : 3;
+    const group = (title, all) => {
+      const list = all.slice(0, room);
+      room -= list.length;
       if (!list.length) return;
       rows.push(el('li', 'group', title));
       list.forEach(p => {
@@ -138,10 +149,12 @@
       });
     };
     if (needle) { group('Names', names); group('Words inside', inside); } else group('Recent', library.slice(0, 4));
+    const more = (needle ? names.length + inside.length : 0) - rows.filter(r => r.querySelector('.hit')).length;
+    if (more > 0) rows.push(el('li', 'none', `And ${more} more. Another word narrows it down.`));
     if (!rows.length) rows.push(el('li', 'none', `No files match “${q.value.trim()}”. Try fewer words, or part of a name.`));
     results.replaceChildren(...rows);
     results.scrollTop = 0;
-    if (first) first(); else shown.replaceChildren();
+    if (first) first(); else { shown.replaceChildren(); tell('ligpit:found', null); }
     const n = names.length + inside.length;
     $('#q-status').textContent = needle ? `${n} ${n === 1 ? 'paper' : 'papers'} found` : '';
   }
@@ -152,15 +165,40 @@
   /* measure text only once the fonts are in */
   document.fonts.ready.then(search);
 
+  /* ---- the folders: pull a year forward ---- */
+  const years = {
+    2026: ['2026-12-18_Fennel-and-Rye_groceries-receipt.jpg', null],
+    2025: ['2025-11-02_Meridian-Water_water-bill.pdf', '2025-06-14_Fennel-and-Rye_groceries-receipt.jpg'],
+    2024: ['2024-03-04_Quay-Hardware_ladder-receipt.jpg'],
+    2023: ['2023-09-21_Harbourside_kettle-receipt.jpg']
+  };
+  const yearList = $('#yr-files');
+  let opened = '2026';
+  const line = name => { const li = el('li'); breakable(li, name); return li; };
+  function year(y) {
+    opened = y;
+    $('#yr').textContent = y;
+    $('#yr-drawer').textContent = shelf.value;
+    /* Receipts has a few years behind it; the other drawers hold what the made-up desk put in them */
+    const names = shelf.value === 'Receipts' ? years[y]
+      : $$(`.vault details[data-shelf="${shelf.value}"] li`).filter(li => li !== mine && li.textContent.startsWith(y)).map(li => li.textContent);
+    if (y === '2026' && shelf.value !== 'Receipts') names.push(null);
+    yearList.replaceChildren(...(names.length ? names.map(n => n === null ? yearMine : line(n)) : [el('li', 'none', `Nothing from ${y} in this drawer.`)]));
+    $$('.years button').forEach(b => b.setAttribute('aria-pressed', b.textContent === y));
+    tell('ligpit:year', { year: y });
+  }
+  shelf.addEventListener('change', () => { tell('ligpit:shelf', { shelf: shelf.value }); year(opened); });
+  $$('.years button').forEach(b => b.addEventListener('click', () => year(b.textContent)));
+
   /* ---- the calendar page ---- */
   const due = [
-    ['Dec', '29', 'Water bill, Meridian Water', 'Due in 7 days'],
-    ['Jan', '17', 'Resident pass, Valley of Nowhere', 'Runs out in 26 days']
+    ['Dec', '29', 'Water bill, Meridian Water', 'Due 29 Dec 2026', 'b'],
+    ['Jan', '17', 'Resident pass, Valley of Nowhere', 'Runs out 17 Jan 2027', 'i']
   ];
   let done = 0;
   const doneButton = $('#cal-done'), undoButton = $('#cal-undo');
   function calendar(message) {
-    const [month, day, title, when] = due[done] || ['', '', 'Nothing due in the next 30 days.', 'Reminders you add to papers show up here.'];
+    const [month, day, title, when] = due[done] || ['', '', 'Nothing else due.', 'Reminders you add to papers show up here.'];
     $('#cal-m').textContent = month;
     $('#cal-d').textContent = day;
     $('#cal-t').textContent = title;
@@ -168,12 +206,31 @@
     doneButton.hidden = done === due.length;
     undoButton.hidden = !done;
     $('#cal-msg').textContent = message;
+    pinned();
     const leaf = $('#cal .leaf');
     leaf.classList.remove('torn');
     void leaf.offsetWidth;
     leaf.classList.add('torn');
   }
+  const pinned = () => tell('ligpit:calendar', { done, paper: due[done] ? fromDesk(due[done][4]) : null, papers: due.map(d => fromDesk(d[4])) });
+  pinned();
   doneButton.hidden = false;
   doneButton.addEventListener('click', () => { done++; calendar('Marked done.'); if (doneButton.hidden) undoButton.focus(); });
   undoButton.addEventListener('click', () => { done--; calendar('Put back.'); if (undoButton.hidden) doneButton.focus(); });
 })();
+
+/* at the very end of the desk: a note to stamp, if you care to */
+{
+  const stamp = document.querySelector('#stamper'), mark = document.querySelector('#salamat');
+  if (stamp) {
+    stamp.hidden = false;
+    stamp.addEventListener('click', () => {
+      mark.textContent = '';
+      mark.classList.remove('down');
+      void mark.offsetWidth;
+      mark.textContent = 'Salamat';
+      mark.classList.add('down');
+      dispatchEvent(new Event('ligpit:thump'));
+    });
+  }
+}

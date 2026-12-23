@@ -1,0 +1,163 @@
+/* The page is the room: each section is a place in it, and its words are a slip of paper laid there.
+   Only with the film; without it the page is as before. */
+html:not(.film):not(.still) .in-film{display:none}
+html:is(.film,.still) .in-still{display:none}
+
+html.film main{overflow-x:visible;overflow:visible}
+html.film body{background:var(--film-wall)}
+/* one picture behind the whole page */
+html.film #film-back{position:fixed;left:0;top:0;width:100%;height:100vh;height:100lvh;z-index:-1}
+html.film .screen{height:200vh;height:200svh;background:none}
+html.film .view{overflow:visible}
+html.film .screen + .check{margin-top:0;border-radius:0;box-shadow:none;background:none}
+
+html:is(.film,.still) .stop,html:is(.film,.still) .night>section{background:none;border:0;box-shadow:none}
+html:is(.film,.still) .litter,html:is(.film,.still) .check-paper,html:is(.film,.still) .shown,html:is(.film,.still) .vault,html:is(.film,.still) .closed{display:none}
+
+/* a stop: the slip stays put while the camera looks, then leaves with the page */
+html.film .stop{height:130vh;height:130svh;pointer-events:none}
+html.film .stop>.wrap{position:sticky;top:0;height:100vh;height:100svh;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:0;max-width:none;margin:0;padding:var(--space-5) var(--gutter)}
+/* the words are on paper from the same stock as the rest: it takes the colour of the hour and throws a shadow where the light says */
+html:is(.film,.still) .stop>.wrap>div:not(.check-paper),html:is(.film,.still) .night .wrap{
+ --color-ink:#1F1C18;--color-ink-secondary:#474034;--color-paper:var(--slip,#F9F1DE);--color-window:#F9F3E3;--color-hairline:rgb(96 74 40/.24);--color-control-border:#5E5444;
+ --color-accent:#8A321E;--color-on-accent:#FDF8EC;--color-focus:#8A321E;--color-kraft:#D9C69C;--color-kraft-ink:#3A3226;--color-expiry:#6E440F;--color-expiry-surface:rgb(150 96 27/.1);--color-sheet:#FBF6E9;--color-sheet-ink:#231F1A;--color-on-pigment:#FDFBF7;
+ --pigment-receipts:#855814;--pigment-warranties:#A4472F;--pigment-bills:#2F5D73;--pigment-ids:#6B4A6E;--pigment-medical:#3B6B54;--pigment-important:#8A3A45;
+ --shadow-low:0 1px 1px rgb(58 38 14/.22),0 2px 6px rgb(58 38 14/.14);
+ color-scheme:light;pointer-events:auto;color:var(--color-ink);border-radius:2px;
+ background:url(/img/grain.webp),linear-gradient(252deg,rgb(255 236 190/.2),rgb(255 236 190/0) 46%,rgb(70 46 18/.05)),var(--color-paper);
+ box-shadow:0 1px 0 rgb(122 96 56/.55),0 2px 3px rgb(34 18 4/var(--slip-shade,.4)),var(--slip-x,-9px) var(--slip-y,13px) var(--slip-blur,24px) -8px rgb(28 14 2/var(--slip-shade,.42))}
+html:is(.film,.still) .stop>.wrap>div:not(.check-paper){width:min(100%,29rem);max-height:calc(100svh - 2 * var(--space-5));overflow:auto;padding:clamp(20px,2.6vw,34px);order:0}
+html:is(.film,.still) .night .textlink,html:is(.film,.still) .stop .textlink{color:var(--color-ink);text-shadow:none}
+html:is(.film,.still) .stop h2{font-size:clamp(1.6rem,3vw,2.25rem)}
+html:is(.film,.still) .stop .sub{font-size:1.0625rem;margin-top:var(--space-3)}
+html:is(.film,.still) .check-say .sentence{margin-top:var(--space-4);line-height:2;font-size:1.3125rem}
+html:is(.film,.still) .check .saved{margin-top:var(--space-4)}
+
+html:is(.film,.still) .intro2{gap:0}
+html:is(.film,.still) .pull-year{margin-top:var(--space-4)}
+.pull-year .path{font:500 var(--text-md) var(--font-mono)}
+.files{list-style:none;margin:var(--space-3) 0;display:flex;flex-direction:column;gap:6px;min-height:6.5rem}
+.files li{border-left:3px solid var(--pigment-receipts);background:var(--color-sheet);color:var(--color-sheet-ink);padding:7px 10px;font:400 12px/1.5 var(--font-mono);overflow-wrap:anywhere;box-shadow:var(--shadow-low)}
+.years{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+.years button{min-height:44px;min-width:68px;border-radius:var(--radius-md);background:var(--color-kraft);color:var(--color-kraft-ink);font:600 var(--text-md) var(--font-mono)}
+.years button[aria-pressed="true"]{background:var(--color-ink);color:var(--color-window)}
+
+html:is(.film,.still) .seek .sub{margin:var(--space-3) 0 var(--space-4)}
+html:is(.film,.still) .results{height:auto;max-height:none;overflow:visible}
+
+html:is(.film,.still) .remind{border:0;padding:clamp(20px,2.6vw,34px);flex-direction:column;align-items:stretch;gap:var(--space-4)}
+html:is(.film,.still) .remind h2{font-size:clamp(1.6rem,3vw,2.25rem)}
+html:is(.film,.still) .cal{flex:none}
+html:is(.film,.still) .leaf{rotate:none;box-shadow:var(--shadow-low);background:var(--color-window)}
+
+/* night: the desk is cleared, and what is left to say stands in one column, clear of the cabinet */
+html.film .night{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-4);padding:4vh var(--gutter) 0;pointer-events:none}
+html:is(.film,.still) .night>section{padding:0;width:min(100%,27rem);position:relative;z-index:1}
+html:is(.film,.still) .night .wrap{max-width:none;margin:0;padding:clamp(20px,2.4vw,30px);text-align:left}
+html:is(.film,.still) .night h2{font-size:1.5rem}
+/* the lamp is low by now: the small print is set in a darker ink */
+html:is(.film,.still) .night .wrap{--color-ink-secondary:#2A241B}
+html:is(.film,.still) .night .offline p{font-size:1rem;margin-top:var(--space-3)}
+html:is(.film,.still) .stands .sheet{background:none;box-shadow:none;padding:0}
+html:is(.film,.still) .night .sheet dl div{grid-template-columns:7.5rem minmax(0,1fr);gap:var(--space-3);padding:var(--space-2) 0;font-size:.9375rem}
+html:is(.film,.still) .night .sheet h2{margin-bottom:var(--space-3)}
+html:is(.film,.still) .night .go{margin-top:var(--space-3)}
+html:is(.film,.still) .night .support>.wrap{padding:var(--space-5);gap:var(--space-2);text-align:left;align-items:flex-start;margin:0}
+html:is(.film,.still) .night .support>.wrap p{font-size:1rem}
+html.film .night>.end{width:auto;align-self:stretch;min-height:104vh;min-height:104svh;z-index:auto}
+/* laid onto the last sheet by the camera (see stops.js) */
+html.film .end h2{position:fixed;left:0;top:0;width:600px;height:220px;margin:0;display:flex;align-items:center;justify-content:center;transform-origin:0 0;font-size:56px;line-height:1.05;text-align:center;color:#231F1A;opacity:0;pointer-events:auto;z-index:0}
+html.film .foot{position:relative;pointer-events:auto;z-index:1}
+
+@media (max-aspect-ratio:19/20){
+ /* the picture is above, the slip below */
+ html.film .stop>.wrap{justify-content:flex-end;align-items:center;padding:var(--space-3) var(--space-3) max(var(--space-3),env(safe-area-inset-bottom))}
+ html:is(.film,.still) .stop>.wrap>div:not(.check-paper){width:100%;max-height:56svh;padding:18px}
+ html:is(.film,.still) .stop h2{font-size:1.5rem}
+ html:is(.film,.still) .stop .sub{font-size:.9375rem;margin-top:var(--space-2)}
+ html:is(.film,.still) .check-say .sentence{font-size:1.0625rem;line-height:1.9;margin-top:var(--space-2)}
+ html:is(.film,.still) .seek .sub{display:none}
+ html:is(.film,.still) .stop>.wrap>div.seek{max-height:none}
+}
+@media (max-aspect-ratio:19/20){
+ html.film .stop{height:118vh;height:118svh}
+ /* at night each card waits at the foot of the screen, and the cabinet stays above it */
+ html.film .night{padding:0 var(--space-3);gap:0;align-items:stretch}
+ html:is(.film,.still) .night>section{width:auto}
+ html.film .night>.offline,html.film .night>.stands{display:flex;flex-direction:column;justify-content:flex-end;height:102vh;height:102svh}
+ html.film .night>.offline>.wrap,html.film .night>.stands>.wrap{position:sticky;bottom:var(--space-3);padding:18px}
+ html:is(.film,.still) .night h2{font-size:1.25rem}
+ html:is(.film,.still) .night .offline p{font-size:.875rem;margin-top:var(--space-2)}
+ html:is(.film,.still) .night .sheet h2{margin-bottom:var(--space-2)}
+ html:is(.film,.still) .night .sheet dl div{grid-template-columns:6.5rem minmax(0,1fr);padding:5px 0;font-size:.8125rem}
+ html:is(.film,.still) .night .support>.wrap{margin-top:var(--space-4);padding:18px}
+ html:is(.film,.still) .night .support>.wrap p{font-size:.9375rem}
+ html.film .night>.end{margin:0 calc(-1 * var(--space-3));min-height:104vh;min-height:104svh}
+ html.film .end h2{width:340px;height:125px;font-size:34px}
+}
+
+/* No film: each stop is a still of the room with the same paper laid on it. */
+html.still .stop,html.still .night>section{margin:0;border-radius:0;max-width:none}
+html.still .stop{position:relative;background:#2A1B10 var(--still) right center/cover no-repeat}
+html.still .stop>.wrap{min-height:max(46rem,min(62.5vw,100svh));display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:0;max-width:none;margin:0;padding:var(--space-6) var(--gutter)}
+html.still .stop>.wrap>div:not(.check-paper){width:min(100%,29rem);padding:clamp(20px,2.6vw,34px);order:0}
+html.still .check{--still:url(/img/stop-lamp-light.webp)}
+html.still #folders{--still:url(/img/stop-drawer-light.webp)}
+html.still #search{--still:url(/img/stop-search-light.webp);--slip:#F1E2C2}
+html.still #calendar{--still:url(/img/stop-calendar-light.webp);--slip:#E6D5B5}
+html.still .night{--slip:#D3C2A2;display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-4);padding:var(--space-6) 0 0;background:#1C130C var(--night) top center/100% auto no-repeat}
+html.still .night>section:not(.end){width:min(100% - 2 * var(--gutter),27rem);margin-left:var(--gutter);padding:0}
+html.still .night{--night:url(/img/stop-night-light.webp)}
+html.still .night .wrap{max-width:none;margin:0;padding:clamp(20px,2.4vw,30px);text-align:left}
+html.still .night>section.support>.wrap{padding:var(--space-5);gap:var(--space-2);text-align:left;align-items:flex-start}
+html.still .night>.end{position:relative;align-self:stretch;width:auto;min-height:0;aspect-ratio:1440/900;padding:0;background:url(/img/stop-end-light.webp) top center/100% auto no-repeat}
+html.still .end h2{position:absolute;left:50.4%;top:74.3%;translate:-50% -50%;margin:0;white-space:nowrap;font-size:3.1vw;color:#231F1A}
+@media (prefers-color-scheme:dark){
+ html.still .check{--still:url(/img/stop-lamp-dark.webp)}
+ html.still #folders{--still:url(/img/stop-drawer-dark.webp)}
+ html.still #search{--still:url(/img/stop-search-dark.webp)}
+ html.still #calendar{--still:url(/img/stop-calendar-dark.webp)}
+ html.still .night{--night:url(/img/stop-night-dark.webp)}
+ html.still .night>.end{background-image:url(/img/stop-end-dark.webp)}
+}
+@media (max-aspect-ratio:19/20){
+ html.still .stop{background-position:top center;background-size:100% auto}
+ html.still .stop>.wrap{min-height:216vw;justify-content:flex-end;padding:var(--space-3)}
+ html.still .stop>.wrap>div:not(.check-paper){width:100%;max-height:none}
+ html.still .check{--still:url(/img/stop-lamp-light-tall.webp)}
+ html.still #folders{--still:url(/img/stop-drawer-light-tall.webp)}
+ html.still #search{--still:url(/img/stop-search-light-tall.webp)}
+ html.still #calendar{--still:url(/img/stop-calendar-light-tall.webp)}
+ html.still .night{--night:url(/img/stop-night-light-tall.webp);padding-top:112vw}
+ html.still .night>section:not(.end){width:auto;align-self:stretch;margin:0 var(--space-3)}
+ html.still .night>.end{aspect-ratio:390/720;background-image:url(/img/stop-end-light-tall.webp)}
+ html.still .end h2{left:51.7%;top:155vw;font-size:6.2vw}
+}
+@media (max-aspect-ratio:19/20) and (prefers-color-scheme:dark){
+ html.still .check{--still:url(/img/stop-lamp-dark-tall.webp)}
+ html.still #folders{--still:url(/img/stop-drawer-dark-tall.webp)}
+ html.still #search{--still:url(/img/stop-search-dark-tall.webp)}
+ html.still #calendar{--still:url(/img/stop-calendar-dark-tall.webp)}
+ html.still .night{--night:url(/img/stop-night-dark-tall.webp)}
+ html.still .night>.end{background-image:url(/img/stop-end-dark-tall.webp)}
+}
+
+
+/* a tablet held upright: the slips are a comfortable column, not a band across the glass */
+@media (max-aspect-ratio:19/20) and (min-width:600px){
+ html:is(.film,.still) .stop>.wrap>div:not(.check-paper),html.still .stop>.wrap>div:not(.check-paper){width:min(100%,36rem);padding:24px 28px}
+ html:is(.film,.still) .stop .sub{font-size:1.0625rem}
+ html:is(.film,.still) .check-say .sentence{font-size:1.25rem;max-width:none;margin-left:0;margin-right:0}
+ html.film .night>.offline,html.film .night>.stands,html.film .night>.support{width:min(100%,36rem);align-self:center}
+ html.still .night>section:not(.end){width:min(100% - 2 * var(--space-3),36rem);align-self:center;margin:0}
+ html.film .stop>.wrap{padding-bottom:var(--space-5)}
+}
+/* a large window: everything on paper grows with it */
+@media (min-width:1500px) and (min-height:850px){
+ html.film,html.still{font-size:clamp(100%,min(1.05vw,1.85vh),150%);--text-xs:.75rem;--text-sm:.875rem}
+ html:is(.film,.still) .primary{font-size:.9375rem;min-height:2.75rem}
+ html:is(.film,.still) .files li{font-size:.75rem}
+ html:is(.film,.still) .bar .word{font-size:1.25rem}
+ html:is(.film,.still) .bar .say-it{font-size:.75rem}
+ html:is(.film,.still) .check .saved{font-size:.72rem}
+}

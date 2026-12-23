@@ -1,0 +1,97 @@
+<!doctype html>
+<!-- Written by site/changelog.mjs from CHANGELOG.md. Change that file, then run the script. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>What’s new in Ligpit</title>
+<meta name="description" content="Every change you would notice in Ligpit, newest first, in plain words.">
+<meta name="color-scheme" content="light dark">
+<link rel="canonical" href="https://ligpit.princegrivialde.dev/changelog/">
+<link rel="alternate" type="application/atom+xml" href="/changelog/feed.xml" title="What’s new in Ligpit">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/tokens.css">
+<link rel="stylesheet" href="/css/changelog.css">
+</head>
+<body>
+<header class="top"><a class="brand" href="/"><img src="/favicon.svg" alt="" width="24" height="24"><span>Ligpit</span></a></header>
+<main class="logbook">
+<div class="head">
+<h1>What's new in Ligpit</h1>
+<p><a href="/changelog/feed.xml">Follow with a feed reader</a></p>
+</div>
+<div class="about">
+<p>Every change you would notice, newest first, in plain words. Each version you can download gets its own entry here, with its date.</p>
+<p>Version numbers follow <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>, and the layout follows <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>.</p>
+</div>
+<article class="entry" id="unreleased">
+<div class="margin" aria-hidden="true"><p class="stamp draft">In progress<small>not released yet</small></p></div>
+<div class="body">
+<h2>Unreleased<span class="sr">, in progress</span></h2>
+<p><strong>There is nothing to download yet.</strong> This is what already works in the source code and will be in the first version, 0.1.0.</p>
+<p class="jumps"><a href="#unreleased-added">Added <span>27</span></a> <a class="known" href="#unreleased-known-problems">Known problems <span>2</span></a></p>
+<section class="section">
+<h3 id="unreleased-added">Added</h3>
+<h4>Filing</h4>
+<ul>
+<li>Drop in photos, scans and PDFs, or pick them. Ligpit copies them, so your originals stay where they were.</li>
+<li>Ligpit reads each paper on your own computer and writes one sentence about it: what it is, who it's from, its date and which drawer it should go in. Every underlined word can be changed.</li>
+<li>Six drawers: Receipts, Warranties, Bills, IDs, Medical and Important. Press Enter and the paper is stamped and filed.</li>
+<li>Filed papers go into ordinary folders by drawer and year, with names you can read, like <code>Receipts/2026/2026-12-18_Fennel-and-Rye_receipt.png</code>. You can open them without Ligpit.</li>
+<li>Undo puts a filed paper back on your desk under its old name. If the file has changed since, Ligpit leaves it alone and tells you.</li>
+<li>Messy scans are read more carefully: swapped letters and numbers in dates, missing spaces and Filipino wording such as &quot;isang taon&quot; are understood.</li>
+<li>Receipts are named after the first thing you bought, like &quot;Hex key set&quot;, when the paper lists its items.</li>
+<li>Due dates are told apart from adverts. A promo or points that expire no longer hide the day a bill is due.</li>
+<li>When Ligpit isn't sure about a date or a word, it marks it so you can check. If you type a date it can't read, it waits for you to fix it before filing.</li>
+</ul>
+<h4>Finding</h4>
+<ul>
+<li>Search by file name or by the words inside a paper, with Cmd+K on a Mac or Ctrl+K on Windows.</li>
+<li>Search shows the papers you filed last, before you type anything.</li>
+<li>Papers still waiting keep their own file name in search, like <code>IMG_4801</code>.</li>
+<li>A large preview of any paper, with zoom, pages and the text Ligpit read.</li>
+<li>Open a drawer to see its papers by year.</li>
+<li>Fix a paper after filing it: change its name, date or drawer right in the sentence, with Undo.</li>
+<li>Turn a sideways page left or right. Your file isn't changed; Ligpit remembers the turn and reads the page again.</li>
+<li>Ask Ligpit to read a paper again, or show it in Finder or Explorer.</li>
+</ul>
+<h4>Your folder</h4>
+<ul>
+<li>Choose where your papers live. Ligpit tells you first if the folder already has files, syncs to a cloud service or can't be written to.</li>
+<li>If the folder goes missing, for example when a drive is unplugged, Ligpit says so and carries on when it's back.</li>
+</ul>
+<h4>The app itself</h4>
+<ul>
+<li>Works without the internet and without an account.</li>
+<li>Reading large scans and photos uses much less memory. The part that reads text closes after five quiet minutes and starts again when you need it.</li>
+<li>Your search index and settings can be opened only by your own account on a Mac.</li>
+<li>Light and dark, and the main steps work from the keyboard. Sounds can be turned off with M.</li>
+<li>Close a search, a drawer or the large preview, and the keyboard is back where you were.</li>
+<li>A logo: a receipt folded into an L, on a honey wood drawer.</li>
+<li>An About screen with the version, the license and a few words from the maker. Its source code and support links open in your browser.</li>
+<li>A What’s new screen, opened from About, that lists the changes in your version and older ones.</li>
+</ul>
+</section>
+<section class="section known">
+<h3 id="unreleased-known-problems">Known problems</h3>
+<ul>
+<li>On a Mac, reading can pause for about a minute, and sometimes for several. Apple's text reader freezes now and then; Ligpit restarts it and reads the page again. You can file papers by hand while you wait.</li>
+<li>Ligpit has not been tried by hand on Windows yet. Automated checks build and test it there.</li>
+</ul>
+</section>
+<details class="section dev">
+<summary>For developers</summary>
+<ul>
+<li>Built with Tauri 2, Rust, React and TypeScript. The window has five narrow permissions and cannot open files by itself or load anything from the internet.</li>
+<li>Licensed under GPL-3.0-or-later. Bundled fonts and libraries are listed with their licenses in <code>docs/licenses/</code>.</li>
+<li>Every change is built and tested on macOS and Windows before it is added.</li>
+</ul>
+</details>
+</div>
+</article>
+</main>
+<footer class="foot"><a href="/">Back to Ligpit</a><a href="https://github.com/daydreamingprince/ligpit">GitHub</a></footer>
+</body>
+</html>

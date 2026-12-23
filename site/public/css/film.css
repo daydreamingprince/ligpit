@@ -1,0 +1,94 @@
+/* The opening film. Without it (no script, reduced motion, no WebGL) the page is the desk as before. */
+.view{display:contents}
+.skip-film,.film-bar,#film-back,#film-front,.view>.sr{display:none}
+
+html.film .bar{position:absolute;left:0;right:0;top:0;z-index:5;background:none}
+html.film .bar .quiet,html.film .bar .say-it{color:var(--color-ink)}
+html.film .bar .quiet:hover{background:color-mix(in srgb,var(--color-paper) 74%,transparent)}
+html.film .bar .say-it,html.film .bar .quiet{text-shadow:0 0 10px var(--wash),0 0 3px var(--wash)}
+/* a little paper-coloured light behind the two things in the header, and nothing across the sheets between */
+html.film .bar .brand,html.film .bar .quiet{border-radius:999px;background:color-mix(in srgb,var(--wash) 52%,transparent);box-shadow:0 0 14px 10px color-mix(in srgb,var(--wash) 52%,transparent)}
+html.film .screen{display:block}
+html.film .view{display:block;position:sticky;top:0;height:100vh;height:100svh;overflow:hidden;cursor:default;min-height:420px;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+html.film .view.pickable{cursor:pointer}
+html.film{overflow-anchor:none}
+html.film #desk{display:none}
+html{--film-wall:#C7AB83;--wash:#EBD9B8}
+@media (prefers-color-scheme:dark){html{--film-wall:#1D1C1E;--wash:#161517}}
+
+html.film #film-back{display:block;position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .9s var(--ease-out)}
+html.film #film-back.ready{opacity:1}
+html.film .view>.sr{display:block}
+/* a wash of the wall's own light behind the words, so they stay legible on moving sun */
+html.film .view::before{content:"";position:absolute;z-index:1;pointer-events:none;left:0;top:0;width:calc(var(--words-right,34rem) + 16rem);height:calc(var(--words-bottom,28rem) + 8rem);background:radial-gradient(farthest-side at 0 50%,color-mix(in srgb,var(--wash) 86%,transparent) 58%,color-mix(in srgb,var(--wash) 60%,transparent) 76%,transparent)}
+/* the header sits in a band of the same light */
+
+html.film .intro{position:absolute;z-index:2;left:0;top:var(--topbar-height);display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-4);padding:clamp(10px,4vh,44px) var(--gutter) 0;max-width:min(100%,44rem);pointer-events:none}
+html.film .intro h1 .h-mid{white-space:nowrap}
+html.film .intro h1{display:grid;font-size:clamp(2.75rem,min(5.8vw,10vh),5.5rem);line-height:1;max-width:8.6em}
+/* at the peak and while the drawers fill, only the headline stays with the picture */
+html.film .intro .lede,html.film .intro .actions,html.film .intro .status{transition:opacity .4s ease,visibility 0s}
+html.film .view[data-state~="quiet"] :is(.lede,.actions,.status){opacity:0;visibility:hidden;transition:opacity .2s ease,visibility 0s .2s}
+@property --words-bottom{syntax:"<length>";inherits:true;initial-value:448px}
+html.film .view{transition:--words-bottom .4s ease}
+
+/* one line at a time: the old one is gone before the next arrives */
+html.film .intro h1>span{grid-area:1/1;opacity:0;visibility:hidden;translate:0 10px;transition:opacity .18s ease,translate .18s ease,visibility 0s .18s}
+.h-mid,.h-end{pointer-events:none}
+html:not(.film) .h-mid,html:not(.film) .h-end{display:none}
+html.film .view:not([data-state~="mid"],[data-state~="end"]) .h-start,html.film .view[data-state~="mid"] .h-mid,html.film .view[data-state~="end"] .h-end{opacity:1;visibility:visible;translate:none;transition:opacity .4s var(--ease-out) .2s,translate .4s var(--ease-out) .2s,visibility 0s .2s}
+html.film .view:not([data-state]) .h-start{opacity:1;visibility:visible;translate:none}
+html.film .pitch{max-width:27rem;gap:var(--space-4)}
+html.film .pitch>*{pointer-events:auto}
+html.film .lede{font-size:1.1875rem;line-height:1.55}
+html.film .actions{gap:var(--space-3) var(--space-5)}
+html.film .textlink{font-size:1rem}
+html.film .status{font-size:.9375rem}
+html.film .lede,html.film .status,html.film .textlink{color:var(--color-ink);text-shadow:0 0 14px var(--wash),0 0 4px var(--wash)}
+
+/* one group of controls, along the bottom */
+html.film .film-bar{display:flex;position:absolute;z-index:4;left:0;right:0;bottom:max(16px,env(safe-area-inset-bottom));align-items:center;justify-content:center;flex-wrap:wrap;gap:var(--space-2) var(--space-3);padding:0 var(--gutter)}
+/* the way past the film is for the keyboard: it shows when it is reached */
+html.film .skip-film{display:inline-flex;align-items:center;min-height:44px;font-size:.9375rem;color:var(--color-ink);background:var(--color-paper);border-radius:99px;padding:0 18px;text-underline-offset:3px}
+html.film .skip-film:not(:focus-visible){position:absolute;width:1px;height:1px;min-height:0;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.film-button{min-height:44px;padding:0 20px;border-radius:99px;background:var(--color-ink);color:var(--color-window);font-weight:600;font-size:.9375rem;box-shadow:var(--shadow-float);transition:transform var(--duration-press) var(--ease-out)}
+.film-button.second{background:var(--color-paper);color:var(--color-ink)}
+.film-button:active{transform:scale(.96)}
+.film-button{display:none}
+.view[data-state~="can"] #film-file,.view[data-state~="more"] #film-rest,.view[data-state~="done"] #film-again{display:inline-block}
+
+@media (orientation:landscape) and (max-height:600px){
+ html.film .intro h1{font-size:clamp(2rem,9vh,3.5rem)}
+ html.film .intro{gap:var(--space-2);padding-top:0}
+ html.film .pitch{gap:var(--space-2)}
+ html.film .lede{display:none}
+}
+
+@media (max-aspect-ratio:19/20){
+ html.film .view::before{width:100%;height:calc(var(--words-bottom,24rem) + 4rem);background:linear-gradient(color-mix(in srgb,var(--wash) 86%,transparent) calc(100% - 5rem),transparent)}
+ html.film .intro{right:0;gap:var(--space-3);max-width:none;padding-top:var(--space-2)}
+ html.film .intro h1{font-size:clamp(2.25rem,11vw,4.25rem)}
+ html.film .pitch{gap:var(--space-3);max-width:24rem}
+ html.film .lede{font-size:1.0625rem;line-height:1.5}
+ html.film .primary{min-height:44px;padding:0 18px}
+ html.film .film-bar{bottom:max(10px,env(safe-area-inset-bottom))}
+ .film-button{min-width:10rem;flex:1 0 auto;max-width:16rem}
+}
+
+/* No film (reduced motion, no WebGL, or the drawing was lost): one still of the room, then the working desk. */
+html.still .screen{height:auto;min-height:0}
+html.still .desk{flex:none;height:clamp(560px,calc(100svh - var(--topbar-height)),900px)}
+html.still .intro{display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:var(--space-3);min-height:max(460px,62vw);max-height:none;padding-top:clamp(16px,4vh,44px);padding-bottom:var(--space-5);background:url(/img/still-light.webp) center bottom/cover no-repeat}
+html.still .intro h1{font-size:clamp(2.75rem,min(6.4vw,11vh),6rem);line-height:.98;max-width:8.5em}
+html.still .pitch{max-width:26rem}
+html.still .intro{position:relative;isolation:isolate;overflow:hidden}
+html.still .intro::before{content:"";position:absolute;z-index:-1;left:-30%;top:-20%;width:min(130%,70rem);height:80%;background:radial-gradient(closest-side,color-mix(in srgb,var(--film-wall) 82%,transparent),transparent)}
+html.still .intro :is(.lede,.status,.textlink){color:var(--color-ink);text-shadow:0 0 12px var(--film-wall),0 0 4px var(--film-wall)}
+@media (min-width:900px){html.still .intro{min-height:min(62.5vw,calc(100svh - var(--topbar-height)));max-height:none}}
+@media (max-aspect-ratio:19/20){html.still .intro{min-height:max(640px,170vw);background-image:url(/img/still-light-tall.webp)}html.still .desk{height:auto}html.still .intro::before{left:0;top:0;width:100%;height:26rem;background:linear-gradient(color-mix(in srgb,var(--film-wall) 84%,transparent) 76%,transparent)}}
+@media (prefers-color-scheme:dark){
+ html.still .intro{background-image:url(/img/still-dark.webp)}
+}
+@media (prefers-color-scheme:dark) and (max-aspect-ratio:19/20){
+ html.still .intro{background-image:url(/img/still-dark-tall.webp)}
+}
