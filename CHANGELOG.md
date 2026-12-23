@@ -19,6 +19,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Undo puts a filed paper back on your desk under its old name. If the file has changed since, Ligpit leaves it alone and tells you.
 - Messy scans are read more carefully: swapped letters and numbers in dates, missing spaces and Filipino wording such as "isang taon" are understood.
 - Receipts are named after the first thing you bought, like "Hex key set", when the paper lists its items.
+- The shop is told apart from titles like "Sales Invoice", and quantities and currency signs are left out of item names.
 - Due dates are told apart from adverts. A promo or points that expire no longer hide the day a bill is due.
 - The first photo after installing or updating can take a few minutes on a Mac. Ligpit now says why, and that you can file by hand while you wait.
 - A locked PDF, a damaged file, a page with no words or a file type Ligpit can't read is marked on the paper itself, with a next step.

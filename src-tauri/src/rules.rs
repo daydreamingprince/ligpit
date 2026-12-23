@@ -301,6 +301,13 @@ const RULE_DEFS: &[RuleDef] = &[
         strength: 3,
     },
     RuleDef {
+        id: "bill_gas",
+        pattern: r"(?i)\b(?:gas[ \t]*bill|gas[ \t]*utility|gas[ \t]*company|natural[ \t]*gas[ \t]*(?:bill|utility))\b",
+        shelf: ShelfKind::Bills,
+        doc_kind: DocKind::Bill,
+        strength: 3,
+    },
+    RuleDef {
         id: "bill_internet",
         pattern: r"(?i)\b(?:internet[ \t]*bill|fiber[ \t]*internet|internet[ \t]*service|broadband[ \t]*bill|dsl[ \t]*bill|cable[ \t]*bill|postpaid[ \t]*(?:mobile[ \t]*)?bill|mobile[ \t]*bill|phone[ \t]*bill)\b",
         shelf: ShelfKind::Bills,
@@ -937,6 +944,365 @@ fn normalize_for_rules(input: &str) -> String {
 // ---------------------------------------------------------------------------
 
 const MONTH_NAMES: &str = "enero|pebrero|marso|abril|mayo|hunyo|hulyo|agosto|setyembre|oktubre|nobyembre|disyembre|january|february|september|november|december|october|august|march|april|june|july|sept|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|ene|peb|abr|hun|hul|ago|set|okt|nob|dis";
+
+static WRAP_DAY_MONTH_END_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)(?:^|[^0-9A-Za-z])(?:ika[- ]?)?(?P<d>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?[ \t,._-]+(?:day[ \t]+of[ \t]+)?(?:of[ \t]+|de[ \t]+|ng[ \t]+)?(?P<mon>{MONTH_NAMES})\b\.?[ \t]*$"
+    ))
+    .expect("wrapped day month suffix regex should compile")
+});
+
+static WRAP_MONTH_DAY_END_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)\b(?P<mon>{MONTH_NAMES})\b\.?[ \t,._-]+(?P<d>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?[ \t,]*$"
+    ))
+    .expect("wrapped month day suffix regex should compile")
+});
+
+static WRAP_DAY_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[^0-9A-Za-z.])(?P<d>[0-9OoIl]{1,2})(?:st|nd|rd|th)?[ \t:.,-]*$")
+        .expect("wrapped day suffix regex should compile")
+});
+
+static WRAP_MONTH_SUFFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)(?:^|[^A-Za-z])(?P<mon>{MONTH_NAMES})\b\.?[ \t:.,-]*$"
+    ))
+    .expect("wrapped month suffix regex should compile")
+});
+
+static WRAP_DAY_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[ \t]*(?P<d>[0-9OoIl]{1,2})(?:st|nd|rd|th)?[ \t]*$")
+        .expect("wrapped day line regex should compile")
+});
+
+static WRAP_MONTH_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?i)^[ \t]*(?P<mon>{MONTH_NAMES})\b\.?[ \t]*$"))
+        .expect("wrapped month line regex should compile")
+});
+
+static WRAP_YEAR_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[ \t]*(?P<y>[12][0-9OoIl]{3})\.?[ \t]*$")
+        .expect("wrapped year line regex should compile")
+});
+
+static WRAP_MONTH_YEAR_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)^[ \t]*(?P<mon>{MONTH_NAMES})\b\.?[ \t,._-]+(?P<y>[12][0-9OoIl]{{3}})\.?[ \t]*$"
+    ))
+    .expect("wrapped month year line regex should compile")
+});
+
+static WRAP_DAY_YEAR_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[ \t]*(?P<d>[0-9OoIl]{1,2})(?:st|nd|rd|th)?[ \t,._-]+(?P<y>[12][0-9OoIl]{3})\.?[ \t]*$")
+        .expect("wrapped day year line regex should compile")
+});
+
+static WRAP_LABEL_HINT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:due|date|petsa|bayad|bayar\w*|payment|pay|paid|before|bago|by|until|hanggang|expir\w*|valid|coverage|cover|ends?|purchase\w*|bought|issued?|statement|bill|invoice|receipt|born|birth|takdang|dapat|settle|deadline|renew\w*|accept|confirm)\b")
+        .expect("wrapped date label hint regex should compile")
+});
+
+fn wrapped_date_from_caps(
+    day: Option<regex::Match<'_>>,
+    month: Option<regex::Match<'_>>,
+    year: Option<regex::Match<'_>>,
+) -> Option<NaiveDate> {
+    let month = month_number(month?.as_str())?;
+    let day = parse_digits(day)?;
+    let year = parse_fixed_year(year)?;
+    valid_date(year, month, day)
+}
+
+fn day_only_left_caps(left: &str) -> Option<u32> {
+    if let Some(caps) = WRAP_DAY_LINE_RE.captures(left) {
+        return parse_digits(caps.name("d"));
+    }
+    let caps = WRAP_DAY_SUFFIX_RE.captures(left)?;
+    let whole = caps.get(0)?;
+    let prefix = left[..whole.start()].trim();
+    if prefix.is_empty()
+        || prefix.chars().any(|ch| ch.is_ascii_digit())
+        || !WRAP_LABEL_HINT_RE.is_match(prefix)
+    {
+        return None;
+    }
+    parse_digits(caps.name("d"))
+}
+
+fn month_only_left_caps(left: &str) -> Option<u32> {
+    if let Some(caps) = WRAP_MONTH_LINE_RE.captures(left) {
+        return month_number(caps.name("mon")?.as_str());
+    }
+    let caps = WRAP_MONTH_SUFFIX_RE.captures(left)?;
+    let whole = caps.get(0)?;
+    let prefix = left[..whole.start()].trim();
+    if prefix.is_empty()
+        || prefix.chars().any(|ch| ch.is_ascii_digit())
+        || !WRAP_LABEL_HINT_RE.is_match(prefix)
+    {
+        return None;
+    }
+    month_number(caps.name("mon")?.as_str())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JoinedDateKind {
+    Birth,
+    DueOrExpiry,
+    Plain,
+}
+
+fn joined_date_kind(context: &str) -> JoinedDateKind {
+    let mut kind = JoinedDateKind::Plain;
+    let mut best_end = 0usize;
+    for found in BIRTH_LABEL_RE.find_iter(context) {
+        if found.end() > best_end {
+            kind = JoinedDateKind::Birth;
+            best_end = found.end();
+        }
+    }
+    for regex in [&EXPIRY_LABEL_RE, &DUE_LABEL_RE, &STRONG_DEADLINE_RE] {
+        for found in regex.find_iter(context) {
+            if found.end() > best_end {
+                kind = JoinedDateKind::DueOrExpiry;
+                best_end = found.end();
+            }
+        }
+    }
+    kind
+}
+
+fn joined_year_is_reasonable(
+    year: i32,
+    context: &str,
+    reference_min: i32,
+    reference_max: i32,
+) -> bool {
+    match joined_date_kind(context) {
+        JoinedDateKind::Birth => year <= reference_max + 1,
+        JoinedDateKind::DueOrExpiry | JoinedDateKind::Plain => {
+            year >= reference_min - 2 && year <= reference_max + 20
+        }
+    }
+}
+
+fn date_suffix_prefix_ok(left: &str, caps: &regex::Captures<'_>) -> bool {
+    let Some(whole) = caps.get(0) else {
+        return false;
+    };
+    let prefix = left[..whole.start()].trim();
+    if prefix.is_empty() {
+        return true;
+    }
+    !prefix.chars().any(|ch| ch.is_ascii_digit()) && WRAP_LABEL_HINT_RE.is_match(prefix)
+}
+
+fn try_join_date_pair(
+    left: &str,
+    right: &str,
+    context: &str,
+    reference_min: i32,
+    reference_max: i32,
+) -> Option<String> {
+    let left = left.trim_end();
+    let right = right.trim();
+    if left.is_empty() || right.is_empty() {
+        return None;
+    }
+    if let Some(year_caps) = WRAP_YEAR_LINE_RE.captures(right) {
+        let year = parse_fixed_year(year_caps.name("y"))?;
+        if !joined_year_is_reasonable(year, context, reference_min, reference_max) {
+            return None;
+        }
+        if let Some(caps) = WRAP_DAY_MONTH_END_RE.captures(left) {
+            if !date_suffix_prefix_ok(left, &caps) {
+                return None;
+            }
+            if wrapped_date_from_caps(caps.name("d"), caps.name("mon"), year_caps.name("y"))
+                .is_some()
+            {
+                return Some(format!("{left} {right}"));
+            }
+        }
+        if let Some(caps) = WRAP_MONTH_DAY_END_RE.captures(left) {
+            if !date_suffix_prefix_ok(left, &caps) {
+                return None;
+            }
+            if wrapped_date_from_caps(caps.name("d"), caps.name("mon"), year_caps.name("y"))
+                .is_some()
+            {
+                return Some(format!("{left} {right}"));
+            }
+        }
+        return None;
+    }
+    if let Some(right_caps) = WRAP_MONTH_YEAR_LINE_RE.captures(right) {
+        if let Some(day) = day_only_left_caps(left) {
+            let month = right_caps
+                .name("mon")
+                .and_then(|m| month_number(m.as_str()));
+            let year = parse_fixed_year(right_caps.name("y"));
+            if let (Some(month), Some(year)) = (month, year) {
+                if joined_year_is_reasonable(year, context, reference_min, reference_max)
+                    && valid_date(year, month, day).is_some()
+                {
+                    return Some(format!("{left} {right}"));
+                }
+            }
+        }
+    }
+    if let Some(right_caps) = WRAP_DAY_YEAR_LINE_RE.captures(right) {
+        if let Some(month) = month_only_left_caps(left) {
+            let day = parse_digits(right_caps.name("d"));
+            let year = parse_fixed_year(right_caps.name("y"));
+            if let (Some(day), Some(year)) = (day, year) {
+                if joined_year_is_reasonable(year, context, reference_min, reference_max)
+                    && valid_date(year, month, day).is_some()
+                {
+                    return Some(format!("{left} {right}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn try_join_date_triple(
+    left: &str,
+    middle: &str,
+    right: &str,
+    context: &str,
+    reference_min: i32,
+    reference_max: i32,
+) -> Option<String> {
+    let left = left.trim();
+    let middle = middle.trim();
+    let right = right.trim();
+    if left.is_empty() || middle.is_empty() || right.is_empty() {
+        return None;
+    }
+    if let (Some(day), Some(month_caps), Some(year_caps)) = (
+        day_only_left_caps(left),
+        WRAP_MONTH_LINE_RE.captures(middle),
+        WRAP_YEAR_LINE_RE.captures(right),
+    ) {
+        let month = month_caps
+            .name("mon")
+            .and_then(|m| month_number(m.as_str()));
+        let year = parse_fixed_year(year_caps.name("y"));
+        if let (Some(month), Some(year)) = (month, year) {
+            if joined_year_is_reasonable(year, context, reference_min, reference_max)
+                && valid_date(year, month, day).is_some()
+            {
+                return Some(format!("{left} {middle} {right}"));
+            }
+        }
+    }
+    if let (Some(month), Some(day_caps), Some(year_caps)) = (
+        month_only_left_caps(left),
+        WRAP_DAY_LINE_RE.captures(middle),
+        WRAP_YEAR_LINE_RE.captures(right),
+    ) {
+        let day = parse_digits(day_caps.name("d"));
+        let year = parse_fixed_year(year_caps.name("y"));
+        if let (Some(day), Some(year)) = (day, year) {
+            if joined_year_is_reasonable(year, context, reference_min, reference_max)
+                && valid_date(year, month, day).is_some()
+            {
+                return Some(format!("{left} {middle} {right}"));
+            }
+        }
+    }
+    None
+}
+
+fn date_reference_years(text: &str, today: NaiveDate) -> (i32, i32) {
+    let mut min = today.year();
+    let mut max = today.year();
+    let mut add = |year: i32| {
+        if (1900..=2100).contains(&year) {
+            min = min.min(year);
+            max = max.max(year);
+        }
+    };
+    for caps in ISO_DATE_RE.captures_iter(text) {
+        if let Some(year) = parse_fixed_year(caps.name("y")) {
+            add(year);
+        }
+    }
+    for caps in NUMERIC_DATE_RE.captures_iter(text) {
+        if let Some(year) = parse_fixed_year(caps.name("y")) {
+            add(year);
+        }
+    }
+    for caps in DAY_MONTH_YEAR_RE.captures_iter(text) {
+        if let Some(year) = parse_fixed_year(caps.name("y")) {
+            add(year);
+        }
+    }
+    for caps in MONTH_DAY_YEAR_RE.captures_iter(text) {
+        if let Some(year) = parse_fixed_year(caps.name("y")) {
+            add(year);
+        }
+    }
+    (min, max)
+}
+
+fn join_wrapped_date_lines(text: &str, today: NaiveDate) -> Cow<'_, str> {
+    if !text.contains('\n') {
+        return Cow::Borrowed(text);
+    }
+    let (reference_min, reference_max) = date_reference_years(text, today);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut changed = false;
+    let mut index = 0usize;
+    while index < lines.len() {
+        let mut context = String::new();
+        for line in &lines[index.saturating_sub(3)..index] {
+            context.push_str(line);
+            context.push(' ');
+        }
+        context.push_str(lines[index]);
+        if index + 2 < lines.len() {
+            if let Some(joined) = try_join_date_triple(
+                lines[index],
+                lines[index + 1],
+                lines[index + 2],
+                &context,
+                reference_min,
+                reference_max,
+            ) {
+                out.push(joined);
+                index += 3;
+                changed = true;
+                continue;
+            }
+        }
+        if index + 1 < lines.len() {
+            if let Some(joined) = try_join_date_pair(
+                lines[index],
+                lines[index + 1],
+                &context,
+                reference_min,
+                reference_max,
+            ) {
+                out.push(joined);
+                index += 2;
+                changed = true;
+                continue;
+            }
+        }
+        out.push(lines[index].to_string());
+        index += 1;
+    }
+    if changed {
+        Cow::Owned(out.join("\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
 
 static ISO_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -1917,7 +2283,21 @@ fn is_money_due(segment: &str, found: regex::Match<'_>) -> bool {
     )
 }
 
+fn flatten_line_breaks(segment: &str) -> Cow<'_, str> {
+    if segment.contains(['\n', '\r']) {
+        Cow::Owned(
+            segment
+                .chars()
+                .map(|ch| if ch == '\n' || ch == '\r' { ' ' } else { ch })
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(segment)
+    }
+}
+
 fn labels_in_segment(segment: &str) -> Vec<LabelHit> {
+    let flat_segment = flatten_line_breaks(segment);
     let patterns: [(&LazyLock<Regex>, DateCategory); 4] = [
         (&BIRTH_LABEL_RE, DateCategory::Birth),
         (&EXPIRY_LABEL_RE, DateCategory::DueExpiry),
@@ -1926,9 +2306,9 @@ fn labels_in_segment(segment: &str) -> Vec<LabelHit> {
     ];
     let mut hits: Vec<(usize, usize, DateCategory, u8)> = Vec::new();
     for (regex, category) in patterns {
-        for found in regex.find_iter(segment) {
+        for found in regex.find_iter(&flat_segment) {
             if category == DateCategory::DueExpiry {
-                if is_money_due(segment, found) {
+                if is_money_due(&flat_segment, found) {
                     continue;
                 }
                 let after_same_line = segment[found.end()..]
@@ -2246,8 +2626,13 @@ static PARTY_STORE_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static ITEM_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^[ \t]*(?:item|items|description|particulars|product|purchase[ \t]+item|merchandise|binili|subject|re|regarding)(?:[ \t]*[:\-][ \t]*|[ \t]+)([^\r\n]{1,80})$")
+    Regex::new(r"(?im)^[ \t]*(?:(?:item|items|product|purchase[ \t]+item)[ \t]*[:\-][ \t]*|(?:description|particulars|merchandise|binili|subject|re|regarding)(?:[ \t]*[:\-][ \t]*|[ \t]+))([^\r\n]{1,80})$")
         .expect("item label regex should compile")
+});
+
+static PLAIN_PRODUCT_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)^[ \t]*product[ \t]+([^\r\n]{1,80})$")
+        .expect("plain product label regex should compile")
 });
 
 static PRODUCT_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -2260,6 +2645,13 @@ static PRICED_AMOUNT_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("priced amount token regex should compile")
 });
 
+static ITEM_AMOUNT_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:[0-9OoIl]{1,3}(?:,[0-9OoIl]{3})+(?:\.[0-9OoIl]{1,2})?|[0-9OoIl]*[0-9][0-9OoIl]*\.[0-9OoIl]{1,2})",
+    )
+    .expect("item amount token regex should compile")
+});
+
 static AGENCY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:department[ \t]+of[ \t]+foreign[ \t]+affairs|land[ \t]+transportation[ \t]+office|philippine[ \t]+statistics[ \t]+authority|professional[ \t]+regulation[ \t]+commission|social[ \t]+security[ \t]+system|pag-?ibig(?:[ \t]+fund)?|philhealth|bureau[ \t]+of[ \t]+internal[ \t]+revenue|commission[ \t]+on[ \t]+elections|city[ \t]+government[ \t]+of[ \t]+[A-Za-z][A-Za-z ]{1,30}|municipality[ \t]+of[ \t]+[A-Za-z][A-Za-z ]{1,30})\b")
         .expect("agency regex should compile")
@@ -2269,6 +2661,18 @@ static GENERIC_DOC_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:(?:official\s+|opisyal\s+na\s+|sales\s+|commercial\s+|billing\s+|cash\s+)?(?:receipt|resibo|invoice|bill)|(?:electricity|electric|power|water|internet|phone|utility|billing)?\s*bill|statement\s+of\s+account|billing\s+statement|credit\s+card\s+statement|warranty(?:\s+(?:card|certificate))?|certificate\s+of\s+warranty|limited\s+warranty|passport|pasaporte|driver['’]?s?\s+licen[cs]e|unified\s+multi-?purpose\s+id|umid|national\s+id|government\s+id|resident\s+pass|philippine\s+identification(?:\s+card)?|philippine\s+id|prescription|reseta|laboratory\s+(?:result|report)|lab\s+(?:result|report)|medical\s+(?:certificate|abstract)|certificate\s+of\s+live\s+birth|certificate\s+of\s+birth|live\s+birth(?:\s+certificate)?|birth\s+certificate|marriage\s+certificate|certificate\s+of\s+marriage|diploma|land\s+title|certificate\s+of\s+title|transfer\s+certificate\s+of\s+title|certificate\s+of\s+registration|registration\s+certificate|(?:admission|acceptance|enrollment|school|scholarship)?\s*letter(?:\s+of\s+.*)?|lease\s+agreement|rental\s+agreement|(?:rental|lease)[ \t]*contract|contract(?:\s+of\s+lease)?|page\s+\d+|republic\s+of\s+the\s+philippines|republika\s+ng\s+pilipinas|republica\s+de\s+filipinas|original|duplicate|customer\s+copy|acknowledg(?:e)?ment\s+receipt|summary|details?|document|documents|paper|scan|file|attachment|untitled|form|(?:pamilihan[ \t]*/[ \t]*)?(?:grocery|shopping)[ \t]*list|to-?do[ \t]*list|(?:final|past\s+due|overdue|rent|payment|urgent|important|reminder|renewal|expiry|disconnection)?\s*(?:notice|reminder|demand)|payslip|pay\s*slip|timesheet|time\s*sheet|boarding\s+pass|(?:gym|membership|loyalty|discount)\s+card|(?:order|purchase)[ \t]*confirmation|purchase[ \t]*order|(?:tax|repair|service|charge|delivery)[ \t]*invoice|(?:sales|delivery)[ \t]*receipt|warranty[ \t]*(?:card|certificate)|certificate[ \t]*of[ \t]*warranty|limited[ \t]*warranty|extended[ \t]*warranty|discharge[ \t]*summary|pathology[ \t]*report|laboratory[ \t]*(?:result|report)|lab[ \t]*(?:result|report)|medical[ \t]*(?:report|certificate|abstract)|barangay[ \t]*clearance|business[ \t]*permit|mayor['’]?s?[ \t]*permit|transcript[ \t]*of[ \t]*records|demand[ \t]*letter|(?:rental|lease)[ \t]*agreement|contract[ \t]*of[ \t]*lease|insurance[ \t]*policy|policy[ \t]*schedule|government[ \t]*notice|notice[ \t]*(?:of[ \t]*assessment)?|tax[ \t]*assessment|statement[ \t]*of[ \t]*account|billing[ \t]*statement|credit[ \t]*card[ \t]*statement|bank[ \t]*statement|account[ \t]*statement)$")
         .expect("generic title regex should compile")
 });
+
+static DOCUMENT_TITLE_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[ \t]*(?:(?:sales|official|service|billing|commercial|cash|delivery|acknowledg(?:e)?ment)[ \t]+)?(?:invoice|receipt)(?:[ \t]*(?:(?:no\.?|number|nr\.?|#)[ \t]*)?[A-Za-z0-9][A-Za-z0-9./-]{0,24})?[ \t]*$|^[ \t]*statement[ \t]+of[ \t]+account(?:[ \t]*(?:(?:no\.?|number|nr\.?|#)[ \t]*)?[A-Za-z0-9][A-Za-z0-9./-]{0,24})?[ \t]*$")
+        .expect("document title line regex should compile")
+});
+
+fn is_document_title_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    DOCUMENT_TITLE_LINE_RE.is_match(trimmed)
+        || GENERIC_DOC_TITLE_RE.is_match(trimmed)
+        || RECEIPT_TITLE_RE.is_match(trimmed)
+}
 
 static ID_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:passport|pasaporte|driver['’]?s?\s+licen[cs]e|resident\s+pass|unified\s+multi-?purpose\s+id|umid|national\s+id|government\s+id|philippine\s+identification(?:\s+card)?|philippine\s+id|phil-?id|philsys|philhealth\s+id|pag-?ibig\s+id|sss\s+id|prc\s+id|voter['’]?s?\s+(?:id|card)|postal\s+id|senior\s+citizen\s+id|tin\s+id|identification\s+card|identity\s+card)$")
@@ -2858,12 +3262,655 @@ fn is_title_like_item(value: &str) -> bool {
                 || lower == "warranties"))
 }
 
+fn is_table_number_line(line: &str) -> bool {
+    let tokens: Vec<String> = line
+        .split_whitespace()
+        .map(|token| {
+            token
+                .trim_matches(|ch: char| !ch.is_alphanumeric())
+                .to_ascii_lowercase()
+        })
+        .filter(|token| !token.is_empty())
+        .collect();
+    tokens.len() == 3
+        && tokens[0] == "table"
+        && tokens[1].chars().all(|ch| ch.is_ascii_digit())
+        && tokens[2].chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn is_table_number_prefix(prefix: &str) -> bool {
+    let tokens: Vec<&str> = prefix.split_whitespace().collect();
+    tokens.len() == 3
+        && tokens[0].eq_ignore_ascii_case("table")
+        && tokens[1]
+            .trim_matches(|ch: char| !ch.is_alphanumeric())
+            .chars()
+            .all(|ch| ch.is_ascii_digit())
+        && tokens[2]
+            .trim_matches(|ch: char| !ch.is_alphanumeric())
+            .chars()
+            .all(|ch| ch.is_ascii_digit())
+        && !tokens[1]
+            .trim_matches(|ch: char| !ch.is_alphanumeric())
+            .is_empty()
+        && !tokens[2]
+            .trim_matches(|ch: char| !ch.is_alphanumeric())
+            .is_empty()
+}
+
+fn trim_currency_token(token: &str) -> &str {
+    token.trim_matches(|ch: char| {
+        !ch.is_alphanumeric()
+            && !matches!(
+                ch,
+                '$' | '€'
+                    | '£'
+                    | '¥'
+                    | '₱'
+                    | '฿'
+                    | '₹'
+                    | '₩'
+                    | '₽'
+                    | '₪'
+                    | '₫'
+                    | '₦'
+                    | '₴'
+                    | '₺'
+            )
+    })
+}
+
+fn is_currency_token_loose(token: &str) -> bool {
+    let trimmed = trim_currency_token(token);
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "p" | "p."
+            | "php"
+            | "php."
+            | "₱"
+            | "$"
+            | "us$"
+            | "usd"
+            | "€"
+            | "eur"
+            | "£"
+            | "gbp"
+            | "¥"
+            | "jpy"
+            | "sgd"
+            | "s$"
+            | "cny"
+            | "rmb"
+            | "inr"
+            | "₹"
+            | "idr"
+            | "rp"
+            | "myr"
+            | "rm"
+            | "thb"
+            | "฿"
+            | "vnd"
+            | "₫"
+            | "krw"
+            | "₩"
+            | "aud"
+            | "a$"
+            | "au$"
+            | "cad"
+            | "c$"
+            | "ca$"
+            | "nzd"
+            | "nz$"
+            | "hkd"
+            | "hk$"
+            | "twd"
+            | "nt$"
+            | "chf"
+            | "sek"
+            | "nok"
+            | "dkk"
+            | "pln"
+            | "zł"
+            | "czk"
+            | "kč"
+            | "huf"
+            | "ron"
+            | "bgn"
+            | "try"
+            | "₺"
+            | "rub"
+            | "₽"
+            | "uah"
+            | "₴"
+            | "aed"
+            | "sar"
+            | "qar"
+            | "kwd"
+            | "bhd"
+            | "omr"
+            | "ils"
+            | "₪"
+            | "zar"
+            | "ngn"
+            | "₦"
+            | "kes"
+            | "egp"
+            | "mad"
+            | "brl"
+            | "r$"
+            | "mxn"
+            | "ars"
+            | "clp"
+            | "cop"
+            | "pen"
+            | "uyu"
+            | "kr"
+            | "fr"
+    )
+}
+
+fn is_currency_token_strict(token: &str, attached: bool, preceding_words: usize) -> bool {
+    let trimmed = trim_currency_token(token);
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "p" | "p.") {
+        return attached || preceding_words >= 2;
+    }
+    is_currency_token_loose(trimmed)
+}
+
+fn is_quantity_unit_word(word: &str) -> bool {
+    matches!(
+        word,
+        "box"
+            | "boxes"
+            | "pc"
+            | "pcs"
+            | "piece"
+            | "pieces"
+            | "pack"
+            | "packs"
+            | "packet"
+            | "packets"
+            | "bottle"
+            | "bottles"
+            | "can"
+            | "cans"
+            | "caps"
+            | "capsule"
+            | "capsules"
+            | "tab"
+            | "tabs"
+            | "tablet"
+            | "tablets"
+            | "kg"
+            | "g"
+            | "l"
+            | "ml"
+            | "liter"
+            | "liters"
+            | "litre"
+            | "litres"
+            | "m"
+            | "cm"
+            | "mm"
+            | "km"
+            | "ft"
+            | "in"
+            | "lb"
+            | "lbs"
+            | "oz"
+            | "night"
+            | "nights"
+            | "hour"
+            | "hours"
+            | "day"
+            | "days"
+            | "pair"
+            | "pairs"
+            | "dozen"
+    )
+}
+
+fn is_attached_x_quantity(token: &str) -> bool {
+    let lower = token
+        .trim_matches(|ch: char| !ch.is_alphanumeric())
+        .to_ascii_lowercase();
+    if lower.len() < 2 {
+        return false;
+    }
+    let digits_like = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|ch| ch.is_ascii_digit() || matches!(ch, 'l' | 'i' | 'o'))
+            && text.chars().any(|ch| ch.is_ascii_digit())
+    };
+    if let Some(rest) = lower.strip_prefix('x') {
+        return digits_like(rest);
+    }
+    if let Some(rest) = lower.strip_suffix('x') {
+        return digits_like(rest);
+    }
+    false
+}
+
+fn is_decimal_measurement_token(token: &str) -> bool {
+    let cleaned = token
+        .trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '.')
+        .to_ascii_lowercase();
+    let prefix_len: usize = cleaned
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit() || *ch == '.')
+        .map(char::len_utf8)
+        .sum();
+    if prefix_len == 0 || prefix_len >= cleaned.len() {
+        return false;
+    }
+    let prefix = &cleaned[..prefix_len];
+    let unit = &cleaned[prefix_len..];
+    prefix.contains('.')
+        && prefix.chars().any(|ch| ch.is_ascii_digit())
+        && is_quantity_unit_word(unit)
+}
+
+fn is_quantity_token(token: &str) -> bool {
+    let cleaned = token.trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '|');
+    if cleaned.is_empty() {
+        return true;
+    }
+    if cleaned.chars().all(|ch| ch.is_ascii_digit()) {
+        return true;
+    }
+    if cleaned
+        .chars()
+        .all(|ch| ch.is_ascii_digit() || ch == '.' || ch == ',')
+        && cleaned.chars().any(|ch| ch.is_ascii_digit())
+    {
+        return true;
+    }
+    cleaned.chars().count() == 1 && matches!(cleaned, "l" | "L" | "I" | "i" | "O" | "o" | "|")
+}
+
+fn strip_trailing_quantity_tokens(tokens: &mut Vec<&str>) -> bool {
+    let mut stripped = false;
+    while let Some(last) = tokens.last() {
+        let cleaned = last.trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '|');
+        let lower = cleaned.to_ascii_lowercase();
+        if lower == "x" && tokens.len() >= 2 && is_quantity_token(tokens[tokens.len() - 2]) {
+            tokens.pop();
+            tokens.pop();
+            stripped = true;
+            continue;
+        }
+        if is_attached_x_quantity(cleaned) {
+            tokens.pop();
+            stripped = true;
+            continue;
+        }
+        if is_decimal_measurement_token(cleaned) && tokens.len() >= 2 {
+            tokens.pop();
+            stripped = true;
+            continue;
+        }
+        if is_quantity_token(cleaned) {
+            tokens.pop();
+            stripped = true;
+            continue;
+        }
+        if is_quantity_unit_word(&lower) && tokens.len() >= 2 {
+            let previous = tokens[tokens.len() - 2];
+            if is_quantity_token(previous) {
+                tokens.pop();
+                tokens.pop();
+                stripped = true;
+                continue;
+            }
+        }
+        break;
+    }
+    stripped
+}
+
+fn strip_leading_quantity_tokens(tokens: &mut Vec<&str>) -> bool {
+    let mut stripped = false;
+    loop {
+        if tokens.len() < 2 {
+            break;
+        }
+        let first = tokens[0].trim_matches(|ch: char| !ch.is_alphanumeric());
+        let second = tokens[1].trim_matches(|ch: char| !ch.is_alphanumeric());
+        let first_lower = first.to_ascii_lowercase();
+        let second_lower = second.to_ascii_lowercase();
+        if first_lower == "x" && is_quantity_token(second) {
+            tokens.remove(0);
+            tokens.remove(0);
+            stripped = true;
+            continue;
+        }
+        if is_attached_x_quantity(first) {
+            tokens.remove(0);
+            stripped = true;
+            continue;
+        }
+        if is_quantity_token(first) && (second_lower == "x" || is_quantity_unit_word(&second_lower))
+        {
+            tokens.remove(0);
+            tokens.remove(0);
+            stripped = true;
+            continue;
+        }
+        break;
+    }
+    stripped
+}
+
+fn strip_trailing_currency_tokens(tokens: &mut Vec<&str>, before: &str) -> bool {
+    let attached = !before.ends_with(char::is_whitespace);
+    let mut stripped = false;
+    while let Some(last) = tokens.last() {
+        let last_trimmed = trim_currency_token(last);
+        let lower = last_trimmed.to_ascii_lowercase();
+        if tokens.len() >= 2 && matches!(lower.as_str(), "$" | "€" | "£" | "¥") {
+            let previous = trim_currency_token(tokens[tokens.len() - 2]).to_ascii_lowercase();
+            if matches!(
+                previous.as_str(),
+                "us" | "s" | "au" | "a" | "c" | "ca" | "hk" | "nt" | "nz" | "r"
+            ) {
+                tokens.pop();
+                tokens.pop();
+                stripped = true;
+                continue;
+            }
+        }
+        if is_currency_token_strict(last, attached, tokens.len().saturating_sub(1)) {
+            tokens.pop();
+            stripped = true;
+            continue;
+        }
+        if lower == "@" || (lower == "at" && stripped) {
+            tokens.pop();
+            stripped = true;
+            continue;
+        }
+        break;
+    }
+    stripped
+}
+
+fn is_measurement_unit_word(word: &str) -> bool {
+    is_quantity_unit_word(word)
+}
+
+fn find_item_amount(text: &str) -> Option<regex::Match<'_>> {
+    let mut chosen = None;
+    for found in ITEM_AMOUNT_TOKEN_RE.find_iter(text) {
+        let after = &text[found.end()..];
+        if let Some(next) = after.chars().next() {
+            if next.is_alphabetic() {
+                let token_end = after
+                    .find(|ch: char| {
+                        !ch.is_alphanumeric() && !matches!(ch, '$' | '€' | '£' | '¥' | '₱')
+                    })
+                    .unwrap_or(after.len());
+                let piece = &after[..token_end];
+                if !is_currency_token_loose(piece) {
+                    continue;
+                }
+            } else if next.is_whitespace() {
+                let rest = after.trim_start();
+                let token_end = rest
+                    .find(|ch: char| !ch.is_alphanumeric())
+                    .unwrap_or(rest.len());
+                let piece = &rest[..token_end];
+                if is_measurement_unit_word(&piece.to_ascii_lowercase())
+                    && !is_currency_token_loose(piece)
+                {
+                    continue;
+                }
+            }
+        }
+        chosen = Some(found);
+    }
+    chosen
+}
+
+fn looks_like_address_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if ADDRESS_LINE_RE.is_match(trimmed) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect();
+    let has_number = trimmed.chars().any(|ch| ch.is_ascii_digit());
+    if !has_number {
+        return false;
+    }
+    let full_address = tokens.iter().any(|token| {
+        matches!(
+            *token,
+            "street"
+                | "road"
+                | "avenue"
+                | "lane"
+                | "drive"
+                | "boulevard"
+                | "highway"
+                | "purok"
+                | "barangay"
+                | "brgy"
+                | "blk"
+                | "block"
+        )
+    });
+    let short_address = tokens.iter().any(|token| {
+        matches!(
+            *token,
+            "st" | "rd" | "ave" | "dr" | "blvd" | "hwy" | "lot" | "unit" | "floor"
+        )
+    });
+    let starts_number = trimmed
+        .chars()
+        .next()
+        .map(|ch| ch.is_ascii_digit())
+        .unwrap_or(false);
+    if starts_number && (full_address || short_address) {
+        return true;
+    }
+    let starts_address_word = lower.starts_with("unit ")
+        || lower.starts_with("blk ")
+        || lower.starts_with("block ")
+        || lower.starts_with("lot ")
+        || lower.starts_with("purok ");
+    starts_address_word
+        && (trimmed.contains(',')
+            || tokens.iter().any(|token| {
+                matches!(
+                    *token,
+                    "street"
+                        | "road"
+                        | "avenue"
+                        | "lane"
+                        | "drive"
+                        | "boulevard"
+                        | "highway"
+                        | "purok"
+                        | "barangay"
+                        | "brgy"
+                )
+            }))
+}
+
+fn is_summary_word(word: &str) -> bool {
+    matches!(
+        word,
+        "total"
+            | "subtotal"
+            | "sub"
+            | "cash"
+            | "change"
+            | "vat"
+            | "tax"
+            | "discount"
+            | "less"
+            | "amount"
+            | "balance"
+            | "paid"
+            | "payment"
+            | "due"
+            | "date"
+            | "statement"
+            | "bill"
+            | "invoice"
+            | "order"
+            | "receipt"
+            | "page"
+            | "continued"
+            | "tel"
+            | "phone"
+            | "telephone"
+            | "mobile"
+            | "time"
+            | "promo"
+            | "offer"
+            | "valid"
+            | "terms"
+            | "note"
+            | "notes"
+            | "room"
+            | "floor"
+            | "unit"
+            | "lot"
+            | "blk"
+            | "block"
+            | "address"
+            | "street"
+            | "road"
+            | "avenue"
+            | "barangay"
+            | "brgy"
+            | "tin"
+            | "reg"
+            | "to"
+            | "ship"
+            | "customer"
+            | "cashier"
+            | "account"
+            | "meter"
+            | "issued"
+            | "service"
+            | "charge"
+            | "shipping"
+            | "delivery"
+            | "card"
+            | "credit"
+            | "debit"
+            | "gcash"
+            | "maya"
+            | "paymaya"
+            | "paypal"
+            | "grabpay"
+            | "visa"
+            | "mastercard"
+            | "amex"
+            | "jcb"
+            | "e-wallet"
+            | "instapay"
+            | "pesonet"
+            | "deposit"
+            | "rounding"
+            | "tip"
+            | "gratuity"
+            | "parking"
+            | "late"
+            | "processing"
+            | "transaction"
+            | "convenience"
+            | "membership"
+            | "annual"
+            | "fee"
+            | "fees"
+            | "interest"
+            | "penalty"
+            | "surcharge"
+            | "senior"
+            | "member"
+            | "qty"
+            | "quantity"
+            | "description"
+            | "descr"
+            | "particulars"
+            | "item"
+            | "items"
+            | "product"
+            | "purchase"
+            | "name"
+            | "plan"
+            | "out"
+            | "in"
+            | "price"
+            | "ttc"
+    )
+}
+
+fn tokens_before_amount_are_summary(before: &str) -> bool {
+    if before.contains('%') {
+        return true;
+    }
+    let mut saw_word = false;
+    for raw in before.split_whitespace() {
+        let token = raw
+            .trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '-')
+            .trim_matches('-')
+            .to_ascii_lowercase();
+        if token.is_empty() || !token.chars().any(|ch| ch.is_alphabetic()) {
+            continue;
+        }
+        if token.chars().count() == 1 && matches!(token.as_str(), "l" | "i" | "o") {
+            continue;
+        }
+        if is_currency_token_loose(&token) {
+            continue;
+        }
+        saw_word = true;
+        if !is_summary_word(&token) {
+            return false;
+        }
+    }
+    saw_word
+}
+
+fn line_is_summary_only(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(found) = find_item_amount(trimmed) {
+        if tokens_before_amount_are_summary(&trimmed[..found.start()]) {
+            return true;
+        }
+    }
+    tokens_before_amount_are_summary(trimmed)
+}
+
 fn clean_item_value(raw: &str, max_chars: usize) -> Option<String> {
     if raw.trim_end().ends_with('-') {
         return None;
     }
     let collapsed = collapse_spaces(raw);
     let trimmed = trim_field_punctuation(&collapsed);
+    if find_item_amount(trimmed).is_some() {
+        return None;
+    }
     let scrubbed = scrub_sensitive_numbers(trimmed);
     let collapsed = collapse_spaces(&scrubbed);
     let trimmed = trim_field_punctuation(&collapsed);
@@ -2871,7 +3918,7 @@ fn clean_item_value(raw: &str, max_chars: usize) -> Option<String> {
     if trimmed.is_empty()
         || is_table_header_value(trimmed)
         || is_title_like_item(trimmed)
-        || PRICED_AMOUNT_TOKEN_RE.is_match(trimmed)
+        || find_item_amount(trimmed).is_some()
         || lower_check.starts_with("sold")
         || lower_check.starts_with("count")
     {
@@ -2908,116 +3955,210 @@ fn clean_item_value(raw: &str, max_chars: usize) -> Option<String> {
     }
 }
 
-fn first_priced_item_line(text: &str) -> Option<String> {
-    const SKIP_PREFIXES: &[&str] = &[
-        "total",
-        "subtotal",
-        "cash",
-        "change",
-        "vat",
-        "tax",
-        "discount",
-        "amount due",
-        "balance",
-        "paid",
-        "payment",
-        "delivery fee",
-        "service charge",
-        "deposit",
-        "page ",
-        "continued",
-        "tel",
-        "tin",
-        "order",
-        "invoice",
-        "receipt",
-        "bill to",
-        "ship to",
-        "date",
-        "issued",
-        "statement",
-        "billing",
-        "account",
-        "meter",
-        "customer",
-        "name:",
-        "address:",
-        "room:",
-        "plan:",
-        "promo",
-        "terms",
-        "note",
-        "notes",
-        "qty",
-        "description",
-        "item ",
-        "phone",
-        "time",
-    ];
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.len() < 3 || trimmed.starts_with('-') || trimmed.starts_with('=') {
+fn clean_labeled_item_value(raw: &str, max_chars: usize) -> Option<String> {
+    let mut base = raw.trim();
+    if let Some(found) = find_item_amount(base) {
+        base = base[..found.start()].trim_end();
+    }
+    let mut tokens: Vec<&str> = base.split_whitespace().collect();
+    strip_trailing_currency_tokens(&mut tokens, base);
+    strip_trailing_quantity_tokens(&mut tokens);
+    strip_leading_quantity_tokens(&mut tokens);
+    if tokens.is_empty() {
+        return None;
+    }
+    clean_item_value(&tokens.join(" "), max_chars)
+}
+
+enum PricedLineOutcome {
+    NotItemLine,
+    Product(String, bool),
+    Doubt,
+}
+
+fn priced_line_outcome(line: &str) -> PricedLineOutcome {
+    let trimmed = line.trim();
+    if trimmed.len() < 3 || trimmed.starts_with('-') || trimmed.starts_with('=') {
+        return PricedLineOutcome::NotItemLine;
+    }
+    let Some(amount_match) = find_item_amount(trimmed) else {
+        return PricedLineOutcome::NotItemLine;
+    };
+    let before = &trimmed[..amount_match.start()];
+    if looks_like_address_line(trimmed)
+        || is_table_number_line(trimmed)
+        || is_table_number_prefix(before)
+        || tokens_before_amount_are_summary(before)
+    {
+        return PricedLineOutcome::NotItemLine;
+    }
+    if !before.chars().any(|ch| ch.is_alphabetic()) {
+        return PricedLineOutcome::NotItemLine;
+    }
+    let mut tokens: Vec<&str> = before.split_whitespace().collect();
+    let mut had_quantity = strip_trailing_currency_tokens(&mut tokens, before);
+    had_quantity |= strip_trailing_quantity_tokens(&mut tokens);
+    had_quantity |= strip_leading_quantity_tokens(&mut tokens);
+    while let Some(first) = tokens.first() {
+        let low = first
+            .trim_matches(|ch: char| !ch.is_alphanumeric())
+            .to_ascii_lowercase();
+        if low.is_empty() {
+            tokens.remove(0);
             continue;
         }
-        let lower = trimmed.to_ascii_lowercase();
-        if SKIP_PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
-            || lower.contains("total amount")
-            || lower.contains("subtotal")
-        {
-            continue;
-        }
-        let Some(amount_match) = PRICED_AMOUNT_TOKEN_RE.find(trimmed) else {
-            continue;
-        };
-        let before = &trimmed[..amount_match.start()];
-        if !before.chars().any(|ch| ch.is_alphabetic()) {
-            continue;
-        }
-        let mut tokens: Vec<&str> = before.split_whitespace().collect();
-        const UNIT_WORDS: &[&str] = &[
-            "box", "boxes", "pc", "pcs", "pack", "packs", "packet", "packets", "bottle", "bottles",
-            "can", "cans", "caps", "capsule", "capsules", "tab", "tabs", "tablet", "tablets", "kg",
-            "g", "l", "ml", "liter", "liters", "litre", "litres",
-        ];
-        while let Some(last) = tokens.last() {
-            let cleaned = last.trim_matches(|ch: char| !ch.is_alphanumeric());
-            if !cleaned.is_empty() && cleaned.chars().all(|ch| ch.is_ascii_digit()) {
-                tokens.pop();
-                continue;
-            }
-            let lower_last = cleaned.to_ascii_lowercase();
-            if UNIT_WORDS.contains(&lower_last.as_str()) && tokens.len() >= 2 {
-                let previous =
-                    tokens[tokens.len() - 2].trim_matches(|ch: char| !ch.is_alphanumeric());
-                if !previous.is_empty() && previous.chars().all(|ch| ch.is_ascii_digit()) {
-                    tokens.pop();
-                    tokens.pop();
-                    continue;
-                }
-            }
+        if low.chars().all(|ch| ch.is_ascii_digit()) || month_number(&low).is_some() {
+            tokens.remove(0);
+        } else {
             break;
         }
-        while let Some(first) = tokens.first() {
-            let low = first
-                .trim_matches(|ch: char| !ch.is_alphanumeric())
-                .to_ascii_lowercase();
-            if low.is_empty() {
-                tokens.remove(0);
-                continue;
-            }
-            if low.chars().all(|ch| ch.is_ascii_digit()) || month_number(&low).is_some() {
-                tokens.remove(0);
-            } else {
-                break;
-            }
+    }
+    if tokens.is_empty() {
+        return PricedLineOutcome::Doubt;
+    }
+    match clean_item_value(&tokens.join(" "), MAX_ITEM_CHARS) {
+        Some(name) => PricedLineOutcome::Product(name, had_quantity),
+        None => PricedLineOutcome::Doubt,
+    }
+}
+
+fn first_priced_item_line(text: &str) -> Option<String> {
+    for line in text.lines() {
+        match priced_line_outcome(line) {
+            PricedLineOutcome::NotItemLine => continue,
+            PricedLineOutcome::Product(name, _) => return Some(name),
+            PricedLineOutcome::Doubt => return None,
         }
-        if tokens.is_empty() {
+    }
+    None
+}
+
+fn first_simple_item_line(text: &str) -> Option<String> {
+    for line in text.lines() {
+        match priced_line_outcome(line) {
+            PricedLineOutcome::NotItemLine => continue,
+            PricedLineOutcome::Product(name, _) => {
+                if name.chars().any(|ch| ch.is_ascii_digit()) {
+                    return None;
+                }
+                return Some(name);
+            }
+            PricedLineOutcome::Doubt => return None,
+        }
+    }
+    None
+}
+
+fn first_quantity_item_line(text: &str) -> Option<String> {
+    for line in text.lines() {
+        match priced_line_outcome(line) {
+            PricedLineOutcome::NotItemLine => continue,
+            PricedLineOutcome::Product(name, true) => return Some(name),
+            PricedLineOutcome::Product(_, false) | PricedLineOutcome::Doubt => return None,
+        }
+    }
+    None
+}
+
+fn currency_piece_is_empty(piece: &str) -> bool {
+    let trimmed = piece
+        .trim()
+        .trim_matches(|ch: char| matches!(ch, '(' | ')' | ','));
+    if trimmed.is_empty() {
+        return true;
+    }
+    is_currency_token_loose(trimmed)
+}
+
+fn price_only_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Some(found) = find_item_amount(trimmed) else {
+        return false;
+    };
+    currency_piece_is_empty(&trimmed[..found.start()])
+        && currency_piece_is_empty(&trimmed[found.end()..])
+}
+
+fn clean_price_block_name(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty()
+        || looks_like_address_line(trimmed)
+        || is_table_number_line(trimmed)
+        || line_is_summary_only(trimmed)
+        || find_item_amount(trimmed).is_some()
+        || line_is_mostly_date(trimmed)
+        || GENERIC_FIELD_LINE_RE.is_match(trimmed)
+        || FIELD_START_RE.is_match(trimmed)
+        || is_document_title_line(trimmed)
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let first_word = lower
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_matches(|ch: char| !ch.is_alphanumeric());
+    if matches!(
+        first_word,
+        "cashier"
+            | "server"
+            | "customer"
+            | "guest"
+            | "patient"
+            | "tel"
+            | "phone"
+            | "date"
+            | "address"
+            | "member"
+            | "name"
+            | "plan"
+    ) {
+        return None;
+    }
+    let mut tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    strip_leading_quantity_tokens(&mut tokens);
+    strip_trailing_quantity_tokens(&mut tokens);
+    if tokens.is_empty() {
+        return None;
+    }
+    clean_item_value(&tokens.join(" "), MAX_ITEM_CHARS)
+}
+
+fn item_from_price_block(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut index = 0usize;
+    while index < lines.len() {
+        if !price_only_line(lines[index]) {
+            index += 1;
             continue;
         }
-        let raw = tokens.join(" ");
-        if let Some(cleaned) = clean_item_value(&raw, MAX_ITEM_CHARS) {
-            return Some(cleaned);
+        let price_start = index;
+        let mut price_end = index;
+        while price_end < lines.len() && price_only_line(lines[price_end]) {
+            price_end += 1;
         }
+        let price_count = price_end - price_start;
+        if price_count > 0 && price_count <= 20 {
+            let mut name_start = price_start;
+            while name_start > 0 && clean_price_block_name(lines[name_start - 1]).is_some() {
+                name_start -= 1;
+            }
+            if price_start - name_start == price_count {
+                if let Some(first) = clean_price_block_name(lines[name_start]) {
+                    return Some(first);
+                }
+            }
+            return None;
+        }
+        index = price_end;
     }
     None
 }
@@ -3093,7 +4234,7 @@ fn has_item_table_header(text: &str) -> bool {
         {
             continue;
         }
-        if let Some(amount_match) = PRICED_AMOUNT_TOKEN_RE.find(trimmed) {
+        if let Some(amount_match) = find_item_amount(trimmed) {
             if trimmed[..amount_match.start()]
                 .chars()
                 .any(|ch| ch.is_alphabetic())
@@ -3259,7 +4400,8 @@ fn id_heading_store(text: &str) -> Option<String> {
         if trimmed.chars().count() > MAX_LINE_CHARS
             || looks_like_sentence(trimmed)
             || line_is_mostly_date(trimmed)
-            || ADDRESS_LINE_RE.is_match(trimmed)
+            || looks_like_address_line(trimmed)
+            || line_is_summary_only(trimmed)
             || GENERIC_FIELD_LINE_RE.is_match(trimmed)
             || FIELD_START_RE.is_match(trimmed)
         {
@@ -3268,7 +4410,7 @@ fn id_heading_store(text: &str) -> Option<String> {
         if ID_TITLE_RE.is_match(trimmed) {
             break;
         }
-        if RECEIPT_TITLE_RE.is_match(trimmed) || GENERIC_DOC_TITLE_RE.is_match(trimmed) {
+        if is_document_title_line(trimmed) {
             continue;
         }
         let was_all_caps = is_all_uppercase_heading(trimmed);
@@ -3308,21 +4450,30 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
         }
         if looks_like_sentence(trimmed)
             || line_is_mostly_date(trimmed)
-            || ADDRESS_LINE_RE.is_match(trimmed)
+            || looks_like_address_line(trimmed)
+            || line_is_summary_only(trimmed)
         {
             continue;
         }
-        if GENERIC_FIELD_LINE_RE.is_match(trimmed) || FIELD_START_RE.is_match(trimmed) {
+        let field_start = FIELD_START_RE.is_match(trimmed);
+        let first_line_name_without_amount = non_empty == 1
+            && field_start
+            && !trimmed.contains(':')
+            && !trimmed.chars().any(|ch| ch.is_ascii_digit())
+            && find_item_amount(trimmed).is_none();
+        if GENERIC_FIELD_LINE_RE.is_match(trimmed)
+            || (field_start && !first_line_name_without_amount)
+        {
             continue;
         }
-        if RECEIPT_TITLE_RE.is_match(trimmed) || GENERIC_DOC_TITLE_RE.is_match(trimmed) {
+        if is_document_title_line(trimmed) {
             continue;
         }
         let was_all_caps = is_all_uppercase_heading(trimmed);
         let Some(cleaned) = clean_store_value(trimmed, MAX_STORE_CHARS) else {
             continue;
         };
-        if GENERIC_DOC_TITLE_RE.is_match(&cleaned) {
+        if is_document_title_line(&cleaned) {
             continue;
         }
         let words = cleaned.split_whitespace().count();
@@ -3411,20 +4562,48 @@ fn detect_id_item(text: &str) -> &'static str {
 }
 
 fn extract_item(text: &str, doc_kind: DocKind) -> ExtractedField {
-    let mut labeled =
-        collect_labeled_values(text, &ITEM_LABEL_RE, clean_item_value, MAX_ITEM_CHARS);
+    let mut labeled = collect_labeled_values(
+        text,
+        &ITEM_LABEL_RE,
+        clean_labeled_item_value,
+        MAX_ITEM_CHARS,
+    );
     if labeled.value.is_none() {
-        labeled = collect_labeled_values(text, &PRODUCT_LABEL_RE, clean_item_value, MAX_ITEM_CHARS);
+        labeled = collect_labeled_values(
+            text,
+            &PRODUCT_LABEL_RE,
+            clean_labeled_item_value,
+            MAX_ITEM_CHARS,
+        );
+    }
+    if labeled.value.is_none() {
+        labeled = collect_labeled_values(
+            text,
+            &PLAIN_PRODUCT_LABEL_RE,
+            clean_item_value,
+            MAX_ITEM_CHARS,
+        );
     }
     if labeled.value.is_some() {
         return labeled;
     }
     let lower = text.to_ascii_lowercase();
-    if doc_kind == DocKind::Receipt
-        && looks_like_purchase_title(text)
-        && has_item_table_header(text)
-    {
-        if let Some(item) = first_priced_item_line(text) {
+    let purchase_title = looks_like_purchase_title(text);
+    if doc_kind == DocKind::Receipt && purchase_title {
+        let item = if has_item_table_header(text) {
+            first_priced_item_line(text).or_else(|| item_from_price_block(text))
+        } else {
+            first_simple_item_line(text).or_else(|| item_from_price_block(text))
+        };
+        if let Some(item) = item {
+            return ExtractedField {
+                value: Some(item),
+                conflict: false,
+            };
+        }
+    }
+    if doc_kind == DocKind::Receipt && !purchase_title && looks_like_till_receipt(text) {
+        if let Some(item) = first_quantity_item_line(text) {
             return ExtractedField {
                 value: Some(item),
                 conflict: false,
@@ -3796,6 +4975,7 @@ pub fn suggest(input: SuggestInput<'_>) -> Suggestion {
     let text_clean = text_fixed.as_ref();
 
     let (shelf, doc_kind, shelf_doubtful) = match_shelf_rules(text_clean, filename_raw);
+    let date_text = join_wrapped_date_lines(text_clean, input.today);
 
     let mut candidates: Vec<DateCandidate> = Vec::new();
     let mut unclear_range = false;
@@ -3807,7 +4987,7 @@ pub fn suggest(input: SuggestInput<'_>) -> Suggestion {
         &mut candidates,
     );
     collect_candidates(
-        text_clean,
+        date_text.as_ref(),
         DateSource::Text,
         input.date_order,
         &mut unclear_range,
