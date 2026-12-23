@@ -1,5 +1,6 @@
 // The pretend core for reminders, for the development page and tests. Every name here is invented.
-import type { FileView, Shelf } from '../../lib/ipc';
+import { SHELVES, type FileView, type Shelf } from '../../lib/ipc';
+import { titleFromFilename } from '../desk/format';
 import { addDays, daysUntil, todayIso } from './dates';
 import type { Lead, PermissionState, ReminderKind, ReminderRow, ReminderSettings } from './ipc';
 
@@ -74,7 +75,23 @@ export function fakeReminders(seed: FakeReminders = {}, listShelf: (shelf: Shelf
     coming_up: (a: Record<string, unknown>) => open(a.today as string, 30),
     list_reminders: (a: Record<string, unknown>) => open(a.today as string),
     set_reminder: (a: Record<string, unknown>) => {
-      Object.assign(find(a.sha256), { dueDate: a.dueDate, note: a.note, state: 'pending', snoozedUntil: null });
+      const next = { dueDate: a.dueDate as string, note: a.note as string | null, state: 'pending', snoozedUntil: null };
+      const row = find(a.sha256);
+      if (row) Object.assign(row, next);
+      else {
+        // A first reminder on a paper already in a drawer.
+        for (const shelf of SHELVES) {
+          const file = listShelf(shelf).find((f) => f.sha256 === a.sha256);
+          if (!file) continue;
+          rows.push({ sha256: file.sha256, path: file.path, title: titleFromFilename(file.filename), shelf, ...next });
+          break;
+        }
+      }
+      return null;
+    },
+    remove_reminder: (a: Record<string, unknown>) => {
+      const at = rows.findIndex((r) => r.sha256 === a.sha256);
+      if (at >= 0) rows.splice(at, 1);
       return null;
     },
     snooze_reminder: (a: Record<string, unknown>) => {

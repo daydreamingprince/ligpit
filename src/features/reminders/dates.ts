@@ -27,12 +27,18 @@ export function shortDate(iso: string, today: string): string {
   return iso.slice(0, 4) === today.slice(0, 4) ? full.slice(0, -5) : full;
 }
 
-/** "Due today", "Due in 5 days", "Was due 19 Dec". */
-export function dueWords(iso: string, today: string): string {
+const WORDS: Partial<Record<string, { will: string; did: string; short: string }>> = {
+  Warranties: { will: 'Cover ends', did: 'Cover ended', short: 'Ends' },
+  IDs: { will: 'Expires', did: 'Expired', short: 'Expires' },
+};
+
+/** "Due today", "Cover ends in 5 days", "Expired 19 Dec": the words fit the drawer the paper is in. */
+export function dueWords(iso: string, today: string, shelf: string | null = null): string {
+  const { will, did } = WORDS[shelf ?? ''] ?? { will: 'Due', did: 'Was due' };
   const days = daysUntil(today, iso);
-  if (days < 0) return `Was due ${shortDate(iso, today)}`;
-  if (days === 0) return 'Due today';
-  if (days === 1) return 'Due tomorrow';
-  if (days <= 30) return `Due in ${days} days`;
-  return `Due ${shortDate(iso, today)}`;
+  if (days < 0) return `${did} ${shortDate(iso, today)}`;
+  if (days === 0) return `${will} today`;
+  if (days === 1) return `${will} tomorrow`;
+  if (days <= 30) return `${will} in ${days} days`;
+  return `${will} ${shortDate(iso, today)}`;
 }
