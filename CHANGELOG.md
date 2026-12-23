@@ -74,6 +74,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 **Your folder**
 
+- A paper you edit several times in another app keeps its date, shop and other details. Two copies of one paper keep theirs too when you turn, move or undo one of them.
 - The first screen shows the drawers Ligpit will make in your folder.
 - Choose where your papers live. Ligpit tells you first if the folder already has files, syncs to a cloud service or can't be written to.
 - When saved names or dates in your folder need a look, for example after two computers synced, a small tag above the drawers says what happened and what to do.

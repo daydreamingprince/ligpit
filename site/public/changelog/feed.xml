@@ -5,13 +5,13 @@
 <id>https://ligpit.princegrivialde.dev/changelog/</id>
 <link href="https://ligpit.princegrivialde.dev/changelog/"/>
 <link rel="self" type="application/atom+xml" href="https://ligpit.princegrivialde.dev/changelog/feed.xml"/>
-<updated>2026-12-23T19:26:38Z</updated>
+<updated>2026-12-23T20:30:25Z</updated>
 <author><name>Ligpit</name></author>
 <entry>
 <title>In progress, not released yet</title>
 <id>https://ligpit.princegrivialde.dev/changelog/#unreleased</id>
 <link href="https://ligpit.princegrivialde.dev/changelog/#unreleased"/>
-<updated>2026-12-23T19:26:38Z</updated>
+<updated>2026-12-23T20:30:25Z</updated>
 <content type="html">&lt;p&gt;&lt;strong&gt;There is nothing to download yet.&lt;/strong&gt; This is what already works in the source code and will be in the first version, 0.1.0.&lt;/p&gt;
 &lt;section class=&quot;section&quot;&gt;
 &lt;h3&gt;Added&lt;/h3&gt;
@@ -79,6 +79,7 @@
 &lt;/ul&gt;
 &lt;h4&gt;Your folder&lt;/h4&gt;
 &lt;ul&gt;
+&lt;li&gt;A paper you edit several times in another app keeps its date, shop and other details. Two copies of one paper keep theirs too when you turn, move or undo one of them.&lt;/li&gt;
 &lt;li&gt;The first screen shows the drawers Ligpit will make in your folder.&lt;/li&gt;
 &lt;li&gt;Choose where your papers live. Ligpit tells you first if the folder already has files, syncs to a cloud service or can't be written to.&lt;/li&gt;
 &lt;li&gt;When saved names or dates in your folder need a look, for example after two computers synced, a small tag above the drawers says what happened and what to do.&lt;/li&gt;

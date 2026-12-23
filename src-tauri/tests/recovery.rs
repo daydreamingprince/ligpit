@@ -1825,6 +1825,101 @@ fn undo_of_both_copies_in_reverse_order_restores_each_saved_record() {
 }
 
 #[test]
+fn undo_of_a_rename_after_the_other_copy_moved_keeps_the_metadata_path_valid() {
+    let temp = temp_dir("ligpit-undo-rename-shared-moved");
+    let app_data = temp.path().join("app");
+    let (root, state, ids, sha) =
+        inbox_copies(temp.path(), &app_data, TWIN_RECEIPT, &["a.png", "b.png"]);
+    let (a_id, b_id) = (ids[0], ids[1]);
+    let a_filed = state
+        .file_file(a_id, shelf_only("Receipts"))
+        .expect("file a")
+        .file;
+    state.file_file(b_id, shelf_only("Bills")).expect("file b");
+    let a_renamed = state
+        .rename_file(a_id, "renamed.png")
+        .expect("rename a")
+        .file;
+    let b_moved = state
+        .move_file(b_id, "Important", None)
+        .expect("move b")
+        .file;
+    state.rotate_file(a_id, true).expect("turn a");
+    assert!(state.wait_until_ocr_idle(Duration::from_secs(30)));
+
+    let undone = state.undo_filing(a_id).expect("undo the rename");
+    assert_eq!(undone.file.path, a_filed.path);
+    assert_ne!(a_filed.path, a_renamed.path);
+    let stored = metadata::read_metadata(&root, &sha)
+        .expect("metadata read")
+        .expect("shared record");
+    let a_after = state.get_file(a_id).expect("a row");
+    let b_after = state.get_file(b_id).expect("b row");
+    assert_eq!(b_after.path, b_moved.path);
+    assert!(
+        metadata::same_rel_path(&stored.last_known_rel_path, &a_after.path)
+            || metadata::same_rel_path(&stored.last_known_rel_path, &b_after.path),
+        "metadata path {} should be one of {} or {}",
+        stored.last_known_rel_path,
+        a_after.path,
+        b_after.path
+    );
+    assert_eq!(stored.rotation_deg(), 90, "the later turn stays");
+}
+
+#[test]
+fn undo_of_a_date_change_restores_details_after_another_copy_is_turned() {
+    let temp = temp_dir("ligpit-undo-shared-turn-details");
+    let app_data = temp.path().join("app");
+    let (root, state, ids, sha) =
+        inbox_copies(temp.path(), &app_data, TWIN_RECEIPT, &["a.png", "b.png"]);
+    let (a_id, b_id) = (ids[0], ids[1]);
+    let shared_details = |shelf: &str| FileEdits {
+        shelf: Some(shelf.to_string()),
+        date: Some("2026-12-21".to_string()),
+        store: Some("Shop 45".to_string()),
+        item: Some("Item 45".to_string()),
+        ..FileEdits::default()
+    };
+    state
+        .file_file(a_id, shared_details("Receipts"))
+        .expect("file a");
+    let b_filed = state
+        .file_file(b_id, shared_details("Bills"))
+        .expect("file b")
+        .file;
+    let moved = state
+        .move_file(b_id, "Bills", Some("2024-10-11"))
+        .expect("change b date");
+    assert_eq!(moved.file.date.as_deref(), Some("2024-10-11"));
+    let turned = state.rotate_file(a_id, true).expect("turn other copy");
+    assert_eq!(turned.rotated_deg, 90);
+    assert!(state.wait_until_ocr_idle(Duration::from_secs(30)));
+
+    let undone = state.undo_filing(b_id).expect("undo the date change");
+    assert_eq!(undone.file.path, b_filed.path);
+    assert_eq!(
+        undone.file.date.as_deref(),
+        Some("2026-12-21"),
+        "date should return to the value before the move"
+    );
+    assert_eq!(undone.file.store.as_deref(), Some("Shop 45"));
+    assert_eq!(undone.file.item.as_deref(), Some("Item 45"));
+    assert_eq!(undone.file.rotated_deg, 90, "the later turn stays");
+    let stored = metadata::read_metadata(&root, &sha)
+        .expect("metadata read")
+        .expect("shared record");
+    assert_eq!(stored.date.as_deref(), Some("2026-12-21"));
+    assert_eq!(stored.store.as_deref(), Some("Shop 45"));
+    assert_eq!(stored.item.as_deref(), Some("Item 45"));
+    assert_eq!(stored.rotation_deg(), 90);
+    let a_row = state.get_file(a_id).expect("other copy row");
+    assert_eq!(a_row.date.as_deref(), Some("2026-12-21"));
+    assert_eq!(a_row.store.as_deref(), Some("Shop 45"));
+    assert_eq!(a_row.rotated_deg, 90);
+}
+
+#[test]
 fn undo_of_one_copy_keeps_shared_record_changed_by_edit_or_turn() {
     for case in ["move", "turn"] {
         let temp = temp_dir(&format!("ligpit-undo-keep-{case}"));

@@ -824,6 +824,32 @@ struct KnownFile {
     mtime_ms: i64,
 }
 
+fn known_files_from_rows(rows: &[db::FileRow]) -> HashMap<String, KnownFile> {
+    rows.iter()
+        .map(|row| {
+            (
+                metadata::normalize_rel_path(&row.vault_rel_path),
+                KnownFile {
+                    sha256: row.sha256.clone(),
+                    bytes: row.bytes.max(0) as u64,
+                    mtime_ms: row.mtime_ms,
+                },
+            )
+        })
+        .collect()
+}
+
+fn previous_sha_by_path(rows: &[db::FileRow]) -> HashMap<String, String> {
+    rows.iter()
+        .map(|row| {
+            (
+                metadata::normalize_rel_path(&row.vault_rel_path),
+                row.sha256.clone(),
+            )
+        })
+        .collect()
+}
+
 struct RecordCache {
     stamps: HashMap<String, db::RecordStamp>,
     metadata: HashMap<String, Metadata>,
@@ -2084,13 +2110,14 @@ fn migration_deferred(
 }
 
 pub fn scan_vault(root: impl AsRef<Path>) -> Result<VaultScan, VaultError> {
-    Ok(scan_vault_inner(root, None, None)?.0)
+    Ok(scan_vault_inner(root, None, None, None)?.0)
 }
 
 fn scan_vault_inner(
     root: impl AsRef<Path>,
     known: Option<HashMap<String, KnownFile>>,
     cache: Option<&RecordCache>,
+    predecessor_by_path: Option<&HashMap<String, String>>,
 ) -> Result<(VaultScan, Vec<db::RecordStamp>), VaultError> {
     #[cfg(debug_assertions)]
     testing::record_scan_call();
@@ -2211,15 +2238,33 @@ fn scan_vault_inner(
                     .collect()
             })
             .unwrap_or_default();
-        if candidates.len() > 1 {
-            let issue = VaultIssue {
-                kind: IssueKind::AmbiguousMetadata,
-                rel_path: Some(file.rel_path.clone()),
-                detail: "multiple metadata records match this path".to_string(),
-            };
-            issues.push(issue.clone());
-            recovery.push(issue);
-        } else if let Some(old) = candidates.into_iter().next().cloned() {
+        let old_candidate = if candidates.len() == 1 {
+            Some(candidates[0].clone())
+        } else if candidates.len() > 1 {
+            let previous_sha = predecessor_by_path
+                .and_then(|predecessors| predecessors.get(&normalized_path))
+                .map(String::as_str);
+            let matching: Vec<&Metadata> = candidates
+                .iter()
+                .copied()
+                .filter(|record| Some(record.sha256.as_str()) == previous_sha)
+                .collect();
+            if matching.len() == 1 {
+                Some(matching[0].clone())
+            } else {
+                let issue = VaultIssue {
+                    kind: IssueKind::AmbiguousMetadata,
+                    rel_path: Some(file.rel_path.clone()),
+                    detail: "multiple metadata records match this path".to_string(),
+                };
+                issues.push(issue.clone());
+                recovery.push(issue);
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(old) = old_candidate {
             let old_hash_held_elsewhere = present_hashes.contains(old.sha256.as_str())
                 || known_files.as_ref().is_some_and(|known| {
                     known.iter().any(|(path, known)| {
@@ -2648,7 +2693,9 @@ fn path_proved_gone(
 }
 
 pub fn rebuild_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, VaultError> {
-    let (mut scan, record_stamps) = scan_vault_inner(root, None, None)?;
+    let previous_rows_before_scan = db.files()?;
+    let predecessors = previous_sha_by_path(&previous_rows_before_scan);
+    let (mut scan, record_stamps) = scan_vault_inner(root, None, None, Some(&predecessors))?;
     let root = scan.root.clone();
     let conn = db.lock_conn()?;
     let result: Result<(usize, usize), db::DbError> = (|| {
@@ -2855,19 +2902,8 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
     let previous_rows = db.files()?;
     let stamps = db.record_stamps()?;
     let fts_ocr_by_id = db.fts_ocr_by_id()?;
-    let known: HashMap<String, KnownFile> = previous_rows
-        .iter()
-        .map(|row| {
-            (
-                metadata::normalize_rel_path(&row.vault_rel_path),
-                KnownFile {
-                    sha256: row.sha256.clone(),
-                    bytes: row.bytes.max(0) as u64,
-                    mtime_ms: row.mtime_ms,
-                },
-            )
-        })
-        .collect();
+    let known = known_files_from_rows(&previous_rows);
+    let predecessors = previous_sha_by_path(&previous_rows);
     let mut cached_metadata: HashMap<String, Metadata> = HashMap::new();
     let mut cached_ocr: HashMap<String, (OcrRecord, Option<i32>)> = HashMap::new();
     for row in &previous_rows {
@@ -2900,7 +2936,8 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
         metadata: cached_metadata,
         ocr: cached_ocr,
     };
-    let (scan, stamp_updates) = scan_vault_inner(&root, Some(known), Some(&cache))?;
+    let (scan, stamp_updates) =
+        scan_vault_inner(&root, Some(known), Some(&cache), Some(&predecessors))?;
     let result: Result<(usize, usize), db::DbError> = (|| {
         let conn = db.lock_conn()?;
 

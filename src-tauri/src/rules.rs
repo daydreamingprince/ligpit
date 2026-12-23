@@ -215,6 +215,15 @@ macro_rules! receipt_money_signs {
     };
 }
 
+#[cfg(test)]
+#[test]
+fn receipt_money_sign_pattern_matches_the_shared_trailing_signs() {
+    assert_eq!(
+        receipt_money_signs!(),
+        crate::ocr::group::TRAILING_CURRENCY_SIGNS.join("|")
+    );
+}
+
 const FOREIGN_RECEIPT_TITLE_PATTERN: &str = r"(?im)^[ \t]*(?:factura[ \t]+simplificada|ticket[ \t]+de[ \t]+caisse|kassenbon|quittung|scontrino|documento[ \t]+commerciale|cupom[ \t]+fiscal|recibo|kassabon|struk(?:[ \t]+pembelian)?|resit)[ \t]*[:.\-]?[ \t]*$";
 
 const RULE_DEFS: &[RuleDef] = &[
@@ -7431,9 +7440,10 @@ fn safe_extension(filename: &str) -> String {
         return String::new();
     }
     let lower = extension.to_ascii_lowercase();
-    match lower.as_str() {
-        "pdf" | "jpg" | "jpeg" | "png" | "webp" | "tif" | "tiff" | "heic" => format!(".{lower}"),
-        _ => String::new(),
+    if crate::intake::is_accepted_extension(&lower) {
+        format!(".{lower}")
+    } else {
+        String::new()
     }
 }
 

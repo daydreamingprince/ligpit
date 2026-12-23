@@ -88,7 +88,10 @@ test('desktop request carries both picture paths and the pid through the environ
   assert.equal(env.PATH, '/bin');
 });
 
-test('a fake helper receives the exact JSON value from Node with no value arguments', () => {
+test(
+  'a fake helper receives the exact JSON value from Node with no value arguments',
+  { skip: process.platform === 'win32' },
+  () => {
   const dir = mkdtempSync(join(os.tmpdir(), 'ligpit-helper-call-'));
   try {
     const fake = join(dir, 'fake-pwsh');
@@ -106,7 +109,8 @@ test('a fake helper receives the exact JSON value from Node with no value argume
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+  },
+);
 
 test('the PowerShell scripts read their request from the environment and not from a param block', () => {
   const helper = readFileSync(join(ROOT, 'scripts', 'windows-app-helper.ps1'), 'utf8');

@@ -1231,6 +1231,65 @@ fn unrelated_root_folder_does_not_hold_migration() {
 }
 
 #[test]
+fn repeated_edits_at_one_path_keep_migrated_details() {
+    let fixture = fixture("ligpit-index-repeated-edit");
+    let rel = "Receipts/2026/statement.pdf";
+    let path = fixture
+        .vault
+        .join("Receipts")
+        .join("2026")
+        .join("statement.pdf");
+    write_file(&path, b"first statement bytes");
+    let first_hash = hash_file(&path);
+    metadata::write_metadata(&fixture.vault, &metadata_for(&first_hash, rel)).expect("metadata");
+    let db = open_db(&fixture);
+    vault::rebuild_index(&fixture.vault, &db).expect("first rebuild");
+
+    write_file(&path, b"second statement bytes");
+    let second_hash = hash_file(&path);
+    let report = vault::rebuild_index(&fixture.vault, &db).expect("second rebuild");
+    assert_eq!(report.migrations.len(), 1);
+    assert_eq!(
+        metadata::read_metadata(&fixture.vault, &second_hash)
+            .expect("second read")
+            .expect("second migrated")
+            .store
+            .as_deref(),
+        Some("Acme Hardware")
+    );
+
+    write_file(&path, b"third statement bytes");
+    let third_hash = hash_file(&path);
+    let report = vault::rebuild_index(&fixture.vault, &db).expect("third rebuild");
+    assert!(
+        !report
+            .issues
+            .iter()
+            .any(|issue| issue.kind == IssueKind::AmbiguousMetadata),
+        "issues: {:?}",
+        report.issues
+    );
+    assert_eq!(
+        report.migrations.len(),
+        1,
+        "issues: {:?}, recovery: {:?}",
+        report.issues,
+        report.recovery
+    );
+    let migrated = metadata::read_metadata(&fixture.vault, &third_hash)
+        .expect("third read")
+        .expect("third migrated");
+    assert_eq!(migrated.store.as_deref(), Some("Acme Hardware"));
+    assert_eq!(migrated.item.as_deref(), Some("Receipt"));
+    assert_eq!(migrated.due_date.as_deref(), Some("2026-04-01"));
+    let rows = db.files().expect("files");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].sha256, third_hash);
+    assert_eq!(rows[0].store_text.as_deref(), Some("Acme Hardware"));
+    assert_eq!(rows[0].due_date.as_deref(), Some("2026-04-01"));
+}
+
+#[test]
 fn another_paper_at_the_same_path_keeps_the_old_record_for_when_it_returns() {
     let fixture = fixture("ligpit-index-replaced-paper");
     let rel = "Receipts/2026/statement.pdf";

@@ -88,6 +88,34 @@ fn detects_dropbox_paths() {
 }
 
 #[test]
+fn detects_account_folders_but_not_similar_notes_folders() {
+    let temp = temp_dir("ligpit-sync-account-folders");
+    for (folder, expected) in [
+        ("Dropbox (Personal)", Some(SyncKind::Dropbox)),
+        ("Dropbox (Company Name)", Some(SyncKind::Dropbox)),
+        ("Dropbox backup notes", None),
+        ("OneDrive - Company", Some(SyncKind::OneDrive)),
+        ("OneDrive (Work)", Some(SyncKind::OneDrive)),
+        ("OneDrive backup notes", None),
+        ("Google Drive - Company", Some(SyncKind::GoogleDrive)),
+        ("Google Drive backup notes", None),
+        ("iCloud Drive - Company", Some(SyncKind::ICloudDrive)),
+        ("iCloud Drive backup notes", None),
+    ] {
+        let vault = temp.path().join(folder).join("Ligpit Vault");
+        assert_eq!(
+            detect_synced_root(&vault),
+            expected,
+            "folder {folder:?} should be classified as {expected:?}"
+        );
+    }
+    assert_eq!(
+        detect_synced_root(Path::new("fake/onedrive backup notes/Vault")),
+        None
+    );
+}
+
+#[test]
 fn detects_onedrive_paths() {
     let temp = temp_dir("ligpit-sync-onedrive");
     let personal = temp.path().join("OneDrive - Personal").join("Documents");

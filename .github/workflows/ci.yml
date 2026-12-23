@@ -64,6 +64,8 @@ jobs:
         run: npm run typecheck
       - name: Test frontend
         run: npm test
+      - name: Test maintenance scripts
+        run: npm run test:scripts
       - name: Check versions
         run: node scripts/check-version.mjs
       - name: Check Rust formatting
@@ -133,6 +135,8 @@ jobs:
         run: npm run typecheck
       - name: Test frontend
         run: npm test
+      - name: Test maintenance scripts
+        run: npm run test:scripts
       - name: Check versions
         run: node scripts/check-version.mjs
       - name: Check Rust formatting

@@ -488,18 +488,26 @@ fn clean_token(token: &str) -> String {
         "A" | "B" | "E" | "N" | "T" | "V" | "X" | "Z"
     ) && index >= 3
         && matches!(chars[index - 3], '.' | ',');
-    if !tax_mark && KEPT_TAILS.contains(&suffix.as_str()) {
+    if !tax_mark
+        && (TRAILING_CURRENCY_SIGNS.contains(&suffix.as_str())
+            || KEPT_TAILS.contains(&suffix.as_str()))
+    {
         return token.to_string();
     }
     let core: String = chars[..index].iter().collect();
     format!("{prefix}{core}")
 }
 
+/// Currency signs that stay attached after an amount. Shared with the filing
+/// rules so both amount cleaning and receipt matching accept the same signs.
+pub const TRAILING_CURRENCY_SIGNS: &[&str] = &[
+    "zł", "Kč", "₹", "₩", "₫", "฿", "€", "£", "¥", "₱", "¢", "₺", "₽", "₪",
+];
+
 const KEPT_TAILS: &[&str] = &[
-    "€", "£", "¥", "₱", "₩", "₹", "₫", "฿", "¢", "₺", "₽", "₪", "zł", "Kč", "l", "L", "ml", "mL",
-    "ML", "g", "kg", "KG", "mg", "lb", "oz", "km", "m", "cm", "mm", "in", "ft", "V", "W", "kW",
-    "kWh", "Wh", "Ah", "mAh", "A", "Hz", "kHz", "MHz", "GHz", "MB", "GB", "TB", "pc", "pcs", "x",
-    "yr", "yrs", "mo", "AM", "PM", "am", "pm", "°C",
+    "l", "L", "ml", "mL", "ML", "g", "kg", "KG", "mg", "lb", "oz", "km", "m", "cm", "mm", "in",
+    "ft", "V", "W", "kW", "kWh", "Wh", "Ah", "mAh", "A", "Hz", "kHz", "MHz", "GHz", "MB", "GB",
+    "TB", "pc", "pcs", "x", "yr", "yrs", "mo", "AM", "PM", "am", "pm", "°C",
 ];
 
 /// Removes stray non-digit junk attached to the end of a complete decimal
@@ -918,6 +926,10 @@ mod tests {
         assert_eq!(clean_amount_junk("289.00Ś"), "289.00");
         assert_eq!(clean_amount_junk("590.5îŘŚł₴"), "590.5");
         assert_eq!(clean_amount_junk("289.00V"), "289.00");
+        for sign in TRAILING_CURRENCY_SIGNS {
+            let line = format!("12,99{sign}");
+            assert_eq!(clean_amount_junk(&line), line, "sign {sign}");
+        }
     }
 
     #[test]

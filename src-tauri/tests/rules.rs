@@ -2856,10 +2856,7 @@ fn a_total_followed_by_a_currency_sign_still_reads_as_a_till_receipt() {
 
 #[test]
 fn the_same_receipt_with_and_without_each_trailing_sign_gives_the_same_shelf() {
-    const SIGNS: &[&str] = &[
-        "zł", "Kč", "₹", "₩", "₫", "฿", "€", "£", "¥", "₱", "¢", "₺", "₽", "₪",
-    ];
-    for sign in SIGNS {
+    for sign in ligpit_lib::ocr::group::TRAILING_CURRENCY_SIGNS {
         let plain_till = "Greenleaf Grocery\n11 Dec 2026\nBread 49.99\nTotal 49.99\n";
         let signed_till =
             format!("Greenleaf Grocery\n11 Dec 2026\nBread 49.99\nTotal 49.99{sign}\n");
