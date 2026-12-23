@@ -14,6 +14,8 @@ use crate::db::{Db, DbError};
 use crate::fsops;
 use crate::metadata;
 use crate::ocr::{self, OcrEngine, OcrError, OcrOutcome};
+use crate::qr;
+use crate::qr_detect::{detect_codes, DetectedCode};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
@@ -595,7 +597,13 @@ fn fit_reading_for_save(reading: &Reading) -> Reading {
     saved
 }
 
-fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) -> bool {
+fn finish_reading(
+    inner: &Inner,
+    job: &Job,
+    sha256: &str,
+    reading: &Reading,
+    codes: &[DetectedCode],
+) -> bool {
     if inner.is_cancelled() {
         return false;
     }
@@ -611,6 +619,20 @@ fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) -> 
         },
         _ => reading.clone(),
     };
+    let fallback_codes;
+    let effective_codes = if codes.is_empty() && !reading.text.is_empty() {
+        match read_file_capped(&job.path) {
+            Ok(bytes) => {
+                let rotation = saved_rotation(&inner.vault, sha256);
+                fallback_codes = detect_codes_in_bytes(&bytes, rotation);
+                &fallback_codes
+            }
+            Err(_) => codes,
+        }
+    } else {
+        codes
+    };
+    let reading = sanitize_reading(reading, effective_codes);
     let reading = fit_reading_for_save(&reading);
     if inner.is_cancelled() {
         return false;
@@ -703,10 +725,10 @@ fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) -> 
 
 fn preserve_or_fail(inner: &Inner, job: &Job, sha256: &str, detail: String) {
     if let Some(cached) = cached_reading_any(&inner.vault, sha256) {
-        let _ = finish_reading(inner, job, sha256, &cached);
+        let _ = finish_reading(inner, job, sha256, &cached, &[]);
     } else {
         let rotation = rotation_header(saved_rotation(&inner.vault, sha256));
-        let _ = finish_reading(inner, job, sha256, &Reading::failed(detail, rotation));
+        let _ = finish_reading(inner, job, sha256, &Reading::failed(detail, rotation), &[]);
     }
 }
 
@@ -800,39 +822,471 @@ fn engine_with_retry<E: OcrEngine + ?Sized>(
     }
 }
 
-fn ocr_bytes_rotated<E: OcrEngine + ?Sized>(
+fn looks_like_pdf_bytes(bytes: &[u8]) -> bool {
+    let prefix = &bytes[..bytes.len().min(1024)];
+    prefix.windows(5).any(|window| window == b"%PDF-")
+}
+
+fn detect_codes_on_image(image: &image::DynamicImage) -> Vec<DetectedCode> {
+    detect_codes(image).unwrap_or_default()
+}
+
+fn push_detected_codes(target: &mut Vec<DetectedCode>, found: Vec<DetectedCode>) {
+    for code in found {
+        if target.len() >= crate::qr_detect::MAX_CODES {
+            break;
+        }
+        target.push(code);
+    }
+}
+
+fn detect_codes_in_pdf(bytes: &[u8], degrees: i32) -> Vec<DetectedCode> {
+    let mut found = Vec::new();
+    let Ok(mut reader) = crate::pdf::PdfSession::start_for_reading() else {
+        return found;
+    };
+    let page_count = match reader.open(bytes) {
+        Ok(crate::pdf::PdfOpen::Ok(info)) => info.pages,
+        _ => return found,
+    };
+    for index in 0..page_count {
+        if found.len() >= crate::qr_detect::MAX_CODES {
+            break;
+        }
+        let Ok(image) = reader.render_page(index, ocr::PDF_RENDER_DPI) else {
+            continue;
+        };
+        let turned = ocr::rotate_image(image, degrees);
+        push_detected_codes(&mut found, detect_codes_on_image(&turned));
+    }
+    found
+}
+
+/// Finds codes on a page picture made from raw file bytes, used when a saved
+/// reading is reused without calling the text engine.
+fn detect_codes_in_bytes(bytes: &[u8], degrees: i32) -> Vec<DetectedCode> {
+    if bytes.len() as u64 > ocr::MAX_INPUT_BYTES {
+        return Vec::new();
+    }
+    let degrees = degrees.rem_euclid(360);
+    if looks_like_pdf_bytes(bytes) {
+        return detect_codes_in_pdf(bytes, degrees);
+    }
+    let Ok(image) = crate::decode::decode_bytes(bytes) else {
+        return Vec::new();
+    };
+    let turned = ocr::rotate_image(image, degrees);
+    detect_codes_on_image(&turned)
+}
+
+fn image_with_codes<E: OcrEngine + ?Sized>(
     bytes: &[u8],
     engine: &E,
     degrees: i32,
     cancelled: &dyn Fn() -> bool,
-) -> ocr::Result<ocr::OcrBytesResult> {
-    let normalized = degrees.rem_euclid(360);
-    if normalized == 0 {
-        return ocr::ocr_bytes_cancellable(bytes, engine, cancelled);
-    }
+) -> (ocr::Result<ocr::OcrBytesResult>, Vec<DetectedCode>) {
     if bytes.len() as u64 > ocr::MAX_INPUT_BYTES {
-        return Err(OcrError::FileTooLarge);
+        return (Err(OcrError::FileTooLarge), Vec::new());
     }
-    let prefix = &bytes[..bytes.len().min(1024)];
-    if prefix.windows(5).any(|window| window == b"%PDF-") {
-        return ocr::ocr_pdf(bytes, engine, cancelled, Instant::now(), normalized);
-    }
-    let image = crate::decode::decode_bytes(bytes)?;
+    let image = match crate::decode::decode_bytes(bytes) {
+        Ok(image) => image,
+        Err(error) => return (Err(error.into()), Vec::new()),
+    };
     if cancelled() {
-        return Err(OcrError::Cancelled);
+        return (Err(OcrError::Cancelled), Vec::new());
     }
-    let rotated = ocr::rotate_image(image, normalized);
-    let output = engine_with_retry(engine, &rotated, cancelled)?;
+    let turned = ocr::rotate_image(image, degrees.rem_euclid(360));
+    let codes = detect_codes_on_image(&turned);
+    let output = match engine_with_retry(engine, &turned, cancelled) {
+        Ok(output) => output,
+        Err(error) => return (Err(error), codes),
+    };
     if ocr::alnum_count(&output.text) < ocr::MIN_TEXT_ALNUM {
-        return Ok(ocr::OcrBytesResult {
-            outcome: ocr::OcrOutcome::NoText,
-            partial: false,
-        });
+        return (
+            Ok(ocr::OcrBytesResult {
+                outcome: ocr::OcrOutcome::NoText,
+                partial: false,
+            }),
+            codes,
+        );
     }
-    Ok(ocr::OcrBytesResult {
-        outcome: ocr::OcrOutcome::Done(output),
-        partial: false,
-    })
+    (
+        Ok(ocr::OcrBytesResult {
+            outcome: ocr::OcrOutcome::Done(output),
+            partial: false,
+        }),
+        codes,
+    )
+}
+
+/// The PDF page loop from `ocr::ocr_pdf`, keeping each rendered turned page so
+/// codes can be found on the same picture before text is saved.
+fn pdf_with_codes<E: OcrEngine + ?Sized>(
+    bytes: &[u8],
+    engine: &E,
+    cancelled: &dyn Fn() -> bool,
+    started: Instant,
+    degrees: i32,
+) -> (ocr::Result<ocr::OcrBytesResult>, Vec<DetectedCode>) {
+    let mut detected: Vec<DetectedCode> = Vec::new();
+    let mut reader = match crate::pdf::PdfSession::start_for_reading() {
+        Ok(reader) => reader,
+        Err(error) => return (Err(error.into()), detected),
+    };
+    match reader.open(bytes) {
+        Ok(crate::pdf::PdfOpen::NeedsPassword) => {
+            return (
+                Ok(ocr::OcrBytesResult {
+                    outcome: ocr::OcrOutcome::NeedsPassword,
+                    partial: false,
+                }),
+                detected,
+            )
+        }
+        Ok(crate::pdf::PdfOpen::Invalid) => {
+            return (Err(crate::pdf::PdfError::Invalid.into()), detected)
+        }
+        Ok(crate::pdf::PdfOpen::Ok(info)) => {
+            if info.pages == 0 {
+                return (
+                    Ok(ocr::OcrBytesResult {
+                        outcome: ocr::OcrOutcome::NoText,
+                        partial: false,
+                    }),
+                    detected,
+                );
+            }
+        }
+        Err(error) => return (Err(error.into()), detected),
+    }
+    let pages = match reader.extract_pages() {
+        Ok(pages) => pages,
+        Err(crate::pdf::PdfError::NeedsPassword) => {
+            return (
+                Ok(ocr::OcrBytesResult {
+                    outcome: ocr::OcrOutcome::NeedsPassword,
+                    partial: false,
+                }),
+                detected,
+            )
+        }
+        Err(error) => return (Err(error.into()), detected),
+    };
+
+    let mut sections: Vec<String> = Vec::new();
+    let mut all_lines: Vec<ocr::OcrLine> = Vec::new();
+    let mut used_text_layer = false;
+    let mut engine_ids: Vec<String> = Vec::new();
+    let mut failed_pages = 0usize;
+    let mut saw_unavailable = false;
+    let mut last_page_error: Option<OcrError> = None;
+
+    for (index, page_text) in pages.iter().enumerate() {
+        if cancelled() {
+            return (Err(OcrError::Cancelled), detected);
+        }
+        let own_text_alnum = ocr::alnum_count(page_text);
+        let has_text = own_text_alnum >= ocr::MIN_TEXT_ALNUM;
+        let mut needs_ocr = !has_text;
+        if has_text && own_text_alnum < ocr::PDF_OCR_IMAGE_MAX_TEXT_ALNUM {
+            match reader.page_image_coverage(index) {
+                Ok(coverage) => {
+                    if coverage >= ocr::PDF_OCR_IMAGE_MIN_COVERAGE {
+                        needs_ocr = true;
+                    }
+                }
+                Err(
+                    error @ (crate::pdf::PdfError::TimedOut | crate::pdf::PdfError::HelperLost),
+                ) => return (Err(error.into()), detected),
+                Err(_) => {}
+            }
+        }
+
+        let own_trimmed = page_text.trim();
+        let own_lines = if has_text {
+            used_text_layer = true;
+            ocr::text_layer_lines(own_trimmed)
+        } else {
+            Vec::new()
+        };
+        if !needs_ocr {
+            if !own_trimmed.is_empty() {
+                sections.push(own_trimmed.to_string());
+                all_lines.extend(own_lines);
+            }
+            continue;
+        }
+
+        let image = match reader.render_page(index, ocr::PDF_RENDER_DPI) {
+            Ok(image) => ocr::rotate_image(image, degrees),
+            Err(crate::pdf::PdfError::NeedsPassword) => {
+                return (
+                    Ok(ocr::OcrBytesResult {
+                        outcome: ocr::OcrOutcome::NeedsPassword,
+                        partial: false,
+                    }),
+                    detected,
+                )
+            }
+            Err(error @ (crate::pdf::PdfError::TimedOut | crate::pdf::PdfError::HelperLost)) => {
+                return (Err(error.into()), detected)
+            }
+            Err(error) => {
+                failed_pages += 1;
+                last_page_error = Some(error.into());
+                if has_text && !own_trimmed.is_empty() {
+                    sections.push(own_trimmed.to_string());
+                    all_lines.extend(own_lines);
+                }
+                continue;
+            }
+        };
+        if cancelled() {
+            return (Err(OcrError::Cancelled), detected);
+        }
+        push_detected_codes(&mut detected, detect_codes_on_image(&image));
+        match ocr::ocr_engine_with_retry(engine, &image, cancelled) {
+            Ok(output) => {
+                let (ocr_lines, engine_id) = ocr::engine_lines(output);
+                if !engine_id.is_empty() && !engine_ids.iter().any(|id| id == &engine_id) {
+                    engine_ids.push(engine_id);
+                }
+                let ocr_keys: HashSet<String> = ocr_lines
+                    .iter()
+                    .filter_map(|line| ocr::normalized_line_key(&line.text))
+                    .collect();
+                let unique_own: Vec<ocr::OcrLine> = own_lines
+                    .into_iter()
+                    .filter(|line| {
+                        ocr::normalized_line_key(&line.text)
+                            .is_none_or(|key| !ocr_keys.contains(&key))
+                    })
+                    .collect();
+                let ocr_text = ocr::lines_text(&ocr_lines);
+                let own_text = ocr::lines_text(&unique_own);
+                if !ocr_text.is_empty() {
+                    sections.push(ocr_text);
+                }
+                if !own_text.is_empty() {
+                    sections.push(own_text);
+                }
+                all_lines.extend(ocr_lines);
+                all_lines.extend(unique_own);
+            }
+            Err(OcrError::Cancelled) => return (Err(OcrError::Cancelled), detected),
+            Err(OcrError::Unavailable) => {
+                failed_pages += 1;
+                saw_unavailable = true;
+                if has_text && !own_trimmed.is_empty() {
+                    sections.push(own_trimmed.to_string());
+                    all_lines.extend(own_lines);
+                }
+            }
+            Err(error) => {
+                failed_pages += 1;
+                last_page_error = Some(error);
+                if has_text && !own_trimmed.is_empty() {
+                    sections.push(own_trimmed.to_string());
+                    all_lines.extend(own_lines);
+                }
+            }
+        }
+    }
+
+    let mut combined_engines: Vec<String> = Vec::new();
+    if used_text_layer {
+        combined_engines.push("pdf_text".to_string());
+    }
+    for id in engine_ids {
+        if !combined_engines.iter().any(|existing| existing == &id) {
+            combined_engines.push(id);
+        }
+    }
+    let engine_id = if combined_engines.is_empty() {
+        "none".to_string()
+    } else {
+        combined_engines.join("+")
+    };
+    let text = sections.join("\n");
+    let has_usable_text = ocr::alnum_count(&text) >= ocr::MIN_TEXT_ALNUM;
+
+    if failed_pages > 0 {
+        if has_usable_text {
+            return (
+                Ok(ocr::OcrBytesResult {
+                    outcome: ocr::OcrOutcome::Done(ocr::OcrOutput {
+                        text,
+                        lines: all_lines,
+                        engine: engine_id,
+                        duration_ms: started.elapsed().as_millis() as u64,
+                    }),
+                    partial: true,
+                }),
+                detected,
+            );
+        }
+        if saw_unavailable && last_page_error.is_none() {
+            return (Err(OcrError::Unavailable), detected);
+        }
+        return (Err(last_page_error.unwrap_or(OcrError::Engine)), detected);
+    }
+
+    if !has_usable_text {
+        return (
+            Ok(ocr::OcrBytesResult {
+                outcome: ocr::OcrOutcome::NoText,
+                partial: false,
+            }),
+            detected,
+        );
+    }
+    (
+        Ok(ocr::OcrBytesResult {
+            outcome: ocr::OcrOutcome::Done(ocr::OcrOutput {
+                text,
+                lines: all_lines,
+                engine: engine_id,
+                duration_ms: started.elapsed().as_millis() as u64,
+            }),
+            partial: false,
+        }),
+        detected,
+    )
+}
+
+fn read_with_codes<E: OcrEngine + ?Sized>(
+    bytes: &[u8],
+    engine: &E,
+    degrees: i32,
+    cancelled: &dyn Fn() -> bool,
+) -> (ocr::Result<ocr::OcrBytesResult>, Vec<DetectedCode>) {
+    if bytes.len() as u64 > ocr::MAX_INPUT_BYTES {
+        return (Err(OcrError::FileTooLarge), Vec::new());
+    }
+    let normalized = degrees.rem_euclid(360);
+    if looks_like_pdf_bytes(bytes) {
+        return pdf_with_codes(bytes, engine, cancelled, Instant::now(), normalized);
+    }
+    image_with_codes(bytes, engine, normalized, cancelled)
+}
+
+fn line_names_password(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    if lower.contains("password") || lower.contains("passphrase") || lower.contains("passcode") {
+        return true;
+    }
+    if lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .any(|word| matches!(word, "password" | "passphrase" | "passcode" | "pwd" | "pw"))
+    {
+        return true;
+    }
+    let trimmed = lower.trim_start();
+    if trimmed.starts_with("pass:")
+        || trimmed.starts_with("pass =")
+        || trimmed.starts_with("pass is")
+        || trimmed.starts_with("pw:")
+        || trimmed.starts_with("pw =")
+    {
+        return true;
+    }
+    let compact: String = lower.chars().filter(|ch| ch.is_alphanumeric()).collect();
+    compact.contains("password") || compact.contains("passphrase") || compact.contains("passcode")
+}
+
+fn remove_secret_occurrences(text: &str, secret: &str) -> String {
+    let secret_key: String = secret
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .flat_map(|ch| ch.to_lowercase())
+        .collect();
+    if secret_key.is_empty() {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let significant: Vec<usize> = chars
+        .iter()
+        .enumerate()
+        .filter(|(_, ch)| !ch.is_whitespace())
+        .map(|(index, _)| index)
+        .collect();
+    if significant.is_empty() {
+        return text.to_string();
+    }
+    let mut removed = vec![false; chars.len()];
+    let mut cursor = 0usize;
+    while cursor < significant.len() {
+        let mut candidate = String::new();
+        let mut end = cursor;
+        while end < significant.len() && candidate.chars().count() < secret_key.chars().count() {
+            for lowered in chars[significant[end]].to_lowercase() {
+                candidate.push(lowered);
+            }
+            end += 1;
+        }
+        if candidate == secret_key {
+            let first = significant[cursor];
+            let last = significant[end - 1];
+            for slot in &mut removed[first..=last] {
+                *slot = true;
+            }
+            cursor = end;
+        } else {
+            cursor += 1;
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    for (index, ch) in chars.into_iter().enumerate() {
+        if !removed[index] {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn sanitize_reading(mut reading: Reading, codes: &[DetectedCode]) -> Reading {
+    let mut sign_in = false;
+    let mut has_wifi = false;
+    let mut secrets: Vec<qr::Secret> = Vec::new();
+    for code in codes {
+        let payload = code.payload.expose();
+        match qr::understand(payload).kind {
+            qr::QrKind::SignInCode => sign_in = true,
+            qr::QrKind::Wifi => has_wifi = true,
+            _ => {}
+        }
+        secrets.extend(qr::secrets_to_remove(payload));
+    }
+    if sign_in {
+        reading.state = OcrFileState::Done;
+        reading.state_name = "done";
+        reading.text.clear();
+        reading.detail = None;
+        return reading;
+    }
+    let mut lines: Vec<&str> = Vec::new();
+    for line in reading.text.split('\n') {
+        if line.to_lowercase().contains("otpauth") {
+            continue;
+        }
+        if has_wifi && line_names_password(line) {
+            continue;
+        }
+        lines.push(line);
+    }
+    let mut text = lines.join("\n");
+    for secret in &secrets {
+        text = remove_secret_occurrences(&text, secret.expose());
+    }
+    if text != reading.text || has_wifi || !secrets.is_empty() {
+        let cleaned: Vec<&str> = text
+            .split('\n')
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        text = cleaned.join("\n");
+    }
+    reading.text = text;
+    reading
 }
 
 fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) -> bool {
@@ -901,12 +1355,14 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         cached_reading_current(&inner.vault, &sha256)
     };
     let mut slept_during_reading = false;
+    let mut detected_codes: Vec<DetectedCode> = Vec::new();
     let reading = if let Some(cached) = cached {
+        detected_codes = detect_codes_in_bytes(&bytes, rotation);
         Ok(cached)
     } else {
         let attempt = || {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                ocr_bytes_rotated(&bytes, inner.engine.as_ref(), rotation, &|| {
+                read_with_codes(&bytes, inner.engine.as_ref(), rotation, &|| {
                     inner.is_cancelled()
                 })
             }))
@@ -919,9 +1375,9 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
                 break;
             }
             let retry = match &outcome {
-                Ok(Err(OcrError::Pdf(crate::pdf::PdfError::TimedOut))) => retries == 0,
-                Ok(Err(OcrError::Pdf(crate::pdf::PdfError::HelperLost))) => retries < 2,
-                Ok(Err(error))
+                Ok((Err(OcrError::Pdf(crate::pdf::PdfError::TimedOut)), _)) => retries == 0,
+                Ok((Err(OcrError::Pdf(crate::pdf::PdfError::HelperLost)), _)) => retries < 2,
+                Ok((Err(error), _))
                     if error.is_temporary()
                         && clock::woke_from_sleep(started, inner.clock.sample()) =>
                 {
@@ -937,7 +1393,8 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         }
         slept_during_reading = clock::woke_from_sleep(started, inner.clock.sample());
         match outcome {
-            Ok(Ok(result)) => {
+            Ok((Ok(result), codes)) => {
+                detected_codes = codes;
                 if inner.is_cancelled() {
                     Err(OcrError::Cancelled)
                 } else {
@@ -950,7 +1407,10 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
                     })
                 }
             }
-            Ok(Err(error)) => Err(error),
+            Ok((Err(error), codes)) => {
+                detected_codes = codes;
+                Err(error)
+            }
             Err(_) => Ok(Reading::failed(
                 "this file could not be read".to_string(),
                 header,
@@ -999,7 +1459,7 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     if inner.is_cancelled() {
         return false;
     }
-    let needs_rerun = finish_reading(inner, job, &sha256, &reading);
+    let needs_rerun = finish_reading(inner, job, &sha256, &reading, &detected_codes);
     drop(guard);
     needs_rerun
 }
@@ -1276,7 +1736,32 @@ impl OcrQueue {
         for row in rows {
             let path = self.inner.vault.join(&row.vault_rel_path);
             if saved_ocr_hashes.contains(&row.sha256) {
-                if let Some(reading) = cached_reading_current(&self.inner.vault, &row.sha256) {
+                if let Some(original) = cached_reading_current(&self.inner.vault, &row.sha256) {
+                    let rotation = saved_rotation(&self.inner.vault, &row.sha256);
+                    let codes = if queue_is_cloud_placeholder(&path) {
+                        Vec::new()
+                    } else {
+                        match read_file_capped(&path) {
+                            Ok(bytes) => detect_codes_in_bytes(&bytes, rotation),
+                            Err(_) => Vec::new(),
+                        }
+                    };
+                    let reading = sanitize_reading(original.clone(), &codes);
+                    if reading.text != original.text
+                        || reading.state_name != original.state_name
+                        || reading.detail != original.detail
+                    {
+                        let _ = metadata::write_ocr_record_with_rotation(
+                            &self.inner.vault,
+                            &row.sha256,
+                            &metadata::OcrRecord {
+                                engine: reading.engine.clone(),
+                                state: reading.state_name.to_string(),
+                                text: reading.text.clone(),
+                            },
+                            reading.rotation,
+                        );
+                    }
                     let search_text = if reading.state_name == "done" {
                         reading.text.as_str()
                     } else {

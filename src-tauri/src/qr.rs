@@ -1509,6 +1509,79 @@ impl WifiState {
     }
 }
 
+fn push_wifi_password_field(key: &str, value: &str, out: &mut Vec<Secret>) {
+    if !key.trim().eq_ignore_ascii_case("P") || value.is_empty() {
+        return;
+    }
+    let stripped = strip_matching_quotes(value);
+    if stripped != value && !stripped.is_empty() {
+        out.push(Secret::from_string(stripped.to_string()));
+    }
+    out.push(Secret::from_string(value.to_string()));
+}
+
+/// Returns the Wi-Fi passwords carried by a payload so saved page text can
+/// remove them. It is in-memory only and returns no secrets for other kinds.
+/// Malformed `WIFI:` payloads are scanned too, because a password printed
+/// beside a damaged code is still a secret.
+pub fn secrets_to_remove(payload: impl AsRef<[u8]>) -> Vec<Secret> {
+    let bytes = payload.as_ref();
+    if bytes.is_empty() || bytes.len() > MAX_PAYLOAD_BYTES {
+        return Vec::new();
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    let text = text.trim();
+    let Some(rest) = strip_prefix_ci(text, "WIFI:") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut key = String::new();
+    let mut value = String::new();
+    let mut in_value = false;
+    let mut escaped = false;
+    let mut fields = 0usize;
+    for ch in rest.chars() {
+        if escaped {
+            if in_value {
+                value.push(ch);
+            } else {
+                key.push(ch);
+            }
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            ':' if !in_value => in_value = true,
+            ';' => {
+                if in_value {
+                    fields += 1;
+                    if fields > 16 {
+                        break;
+                    }
+                    push_wifi_password_field(&key, &value, &mut out);
+                }
+                key.clear();
+                value.clear();
+                in_value = false;
+            }
+            _ => {
+                if in_value {
+                    value.push(ch);
+                } else {
+                    key.push(ch);
+                }
+            }
+        }
+    }
+    if !escaped && in_value && fields < 16 {
+        push_wifi_password_field(&key, &value, &mut out);
+    }
+    out
+}
+
 fn parse_wifi(text: &str) -> Option<Understanding> {
     let rest = strip_prefix_ci(text, "WIFI:")?;
     let mut state = WifiState::default();
