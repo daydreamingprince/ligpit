@@ -27,7 +27,8 @@ export function CodePicture({ store, sha256, maxPx, crop, className, lazy }: Pro
     const read = async () => {
       if (cut) return store.picture(sha256, maxPx);
       const held = await store.open(sha256);
-      if (held === 'failed') return null;
+      // A picture that has since left the screen is not read.
+      if (!live || held === 'failed') return null;
       if (held.codes.length > 1 && held.codes.some((code) => code.kind === 'sign_in_code')) return 'sealed' as const;
       return store.picture(sha256, maxPx);
     };
