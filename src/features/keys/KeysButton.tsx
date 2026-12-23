@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { canRemove } from '../remove/ready';
 import { isMac } from '../shell/platform';
 import { cap, GROUPS, PLACES, placeNow, type Place } from './keys';
 import './keys.css';
@@ -22,7 +23,7 @@ function Card({ place, mac, onClose }: { place: Place; mac: boolean; onClose: ()
           <button type="button" className="tb" onClick={onClose}>Close <kbd>Esc</kbd></button>
         </header>
         <div className="keys-list" tabIndex={0} role="region" aria-label="All keys">
-          {groups.map((name) => (
+          {groups.filter((name) => name !== 'remove' || canRemove()).map((name) => (
             <section key={name}>
               <h2>{GROUPS[name].title}</h2>
               <dl>

@@ -274,6 +274,8 @@ struct State {
     queue: VecDeque<Job>,
     cancelled: bool,
     active: usize,
+    active_paths: HashSet<PathBuf>,
+    cancelled_paths: HashSet<PathBuf>,
     scheduled_paths: HashSet<PathBuf>,
     known: HashMap<PathBuf, OcrFileProgress>,
     order: Vec<PathBuf>,
@@ -293,6 +295,8 @@ impl State {
             queue: VecDeque::new(),
             cancelled: false,
             active: 0,
+            active_paths: HashSet::new(),
+            cancelled_paths: HashSet::new(),
             scheduled_paths: HashSet::new(),
             known: HashMap::new(),
             order: Vec::new(),
@@ -361,6 +365,10 @@ impl Inner {
 
     fn is_cancelled(&self) -> bool {
         lock_state(self).cancelled
+    }
+
+    fn is_path_cancelled(&self, path: &Path) -> bool {
+        lock_state(self).cancelled_paths.contains(path)
     }
 
     fn sha_lock(&self, sha256: &str) -> Arc<Mutex<()>> {
@@ -444,9 +452,12 @@ fn schedule_jobs(inner: &Inner, jobs: Vec<Job>) {
         }
         let mut added_paths = Vec::new();
         for job in jobs {
+            let was_cancelled = state.cancelled_paths.remove(&job.path);
             if !state.scheduled_paths.insert(job.path.clone()) {
-                // Scheduled but no longer waiting in line: a worker holds it.
-                if !state.queue.iter().any(|queued| queued.path == job.path) {
+                if was_cancelled && state.active_paths.contains(&job.path) {
+                    state.rerun_after.insert(job.path.clone());
+                } else if !state.queue.iter().any(|queued| queued.path == job.path) {
+                    // Scheduled but no longer waiting in line: a worker holds it.
                     state.recheck_after.insert(job.path.clone());
                 }
                 continue;
@@ -596,7 +607,7 @@ fn fit_reading_for_save(reading: &Reading) -> Reading {
 }
 
 fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) -> bool {
-    if inner.is_cancelled() {
+    if inner.is_cancelled() || inner.is_path_cancelled(&job.path) {
         return false;
     }
     // Never overwrite an existing good reading with a failure from another
@@ -616,6 +627,10 @@ fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) -> 
         return false;
     }
     let rotation_guard = metadata::lock_rotation_gate();
+    if inner.is_path_cancelled(&job.path) {
+        drop(rotation_guard);
+        return false;
+    }
     let current_rotation = saved_rotation(&inner.vault, sha256);
     if reading.fresh && reading.rotation.unwrap_or(0) != current_rotation {
         drop(rotation_guard);
@@ -711,7 +726,7 @@ fn preserve_or_fail(inner: &Inner, job: &Job, sha256: &str, detail: String) {
 }
 
 fn fail_job_without_hash(inner: &Inner, job: &Job, error: OcrError) {
-    if inner.is_cancelled() {
+    if inner.is_cancelled() || inner.is_path_cancelled(&job.path) {
         return;
     }
     if matches!(error, OcrError::Io) {
@@ -743,7 +758,7 @@ fn fail_job_without_hash(inner: &Inner, job: &Job, error: OcrError) {
 }
 
 fn handle_job_panic(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) {
-    if inner.is_cancelled() {
+    if inner.is_cancelled() || inner.is_path_cancelled(&job.path) {
         return;
     }
     let sha = observed_hash
@@ -836,6 +851,9 @@ fn ocr_bytes_rotated<E: OcrEngine + ?Sized>(
 }
 
 fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) -> bool {
+    if inner.is_cancelled() || inner.is_path_cancelled(&job.path) {
+        return false;
+    }
     if queue_is_cloud_placeholder(&job.path) {
         {
             let mut state = lock_state(inner);
@@ -860,7 +878,7 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     *observed_hash
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sha256.clone());
-    if inner.is_cancelled() {
+    if inner.is_cancelled() || inner.is_path_cancelled(&job.path) {
         return false;
     }
     let rotation = saved_rotation(&inner.vault, &sha256);
@@ -878,7 +896,7 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         }
         None => return false,
     }
-    if inner.is_cancelled() {
+    if inner.is_cancelled() || inner.is_path_cancelled(&job.path) {
         return false;
     }
     emit(inner, &job.path, OcrFileState::Running, None);
@@ -904,10 +922,11 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     let reading = if let Some(cached) = cached {
         Ok(cached)
     } else {
+        let job_path = &job.path;
         let attempt = || {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 ocr_bytes_rotated(&bytes, inner.engine.as_ref(), rotation, &|| {
-                    inner.is_cancelled()
+                    inner.is_cancelled() || inner.is_path_cancelled(job_path)
                 })
             }))
         };
@@ -996,7 +1015,7 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         }
         Err(error) => Reading::from_error(error, header),
     };
-    if inner.is_cancelled() {
+    if inner.is_cancelled() || inner.is_path_cancelled(&job.path) {
         return false;
     }
     let needs_rerun = finish_reading(inner, job, &sha256, &reading);
@@ -1106,6 +1125,7 @@ fn worker_loop(inner: Arc<Inner>) {
                 }
                 if let Some(job) = state.queue.pop_front() {
                     state.active += 1;
+                    state.active_paths.insert(job.path.clone());
                     break job;
                 }
                 state = match inner.changed.wait(state) {
@@ -1137,11 +1157,14 @@ fn worker_loop(inner: Arc<Inner>) {
         {
             let mut state = lock_state(&inner);
             state.active = state.active.saturating_sub(1);
+            state.active_paths.remove(&job.path);
             state.scheduled_paths.remove(&job.path);
             // Both are taken here, so a request made during the check above still counts.
             let asked = state.rerun_after.remove(&job.path);
             let late = state.recheck_after.remove(&job.path);
-            let rerun = (needs_rerun || content_changed || asked || late) && !state.cancelled;
+            let rerun = (needs_rerun || content_changed || asked || late)
+                && !state.cancelled
+                && !state.cancelled_paths.contains(&job.path);
             if rerun && state.scheduled_paths.insert(job.path.clone()) {
                 if let Some(entry) = state.known.get_mut(&job.path) {
                     let old_state = entry.state;
@@ -1233,6 +1256,38 @@ impl OcrQueue {
             return Err(error);
         }
         Ok(queue)
+    }
+
+    /// Stops work for one path that is being removed. A queued job is dropped;
+    /// a running job is told to finish without saving its reading. Nothing is
+    /// written for this path unless it is queued again later.
+    pub fn cancel_path(&self, path: &Path) {
+        let resolved = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.inner.vault.join(path)
+        };
+        {
+            let mut state = lock_state(&self.inner);
+            if state.cancelled {
+                return;
+            }
+            state.cancelled_paths.insert(resolved.clone());
+            state.force_paths.remove(&resolved);
+            state.rerun_after.remove(&resolved);
+            state.recheck_after.remove(&resolved);
+            state.queue.retain(|job| job.path != resolved);
+            if !state.active_paths.contains(&resolved) {
+                state.scheduled_paths.remove(&resolved);
+            }
+            if let Some(entry) = state.known.remove(&resolved) {
+                if is_done_state(entry.state) {
+                    state.completed = state.completed.saturating_sub(1);
+                }
+            }
+            state.order.retain(|entry| entry != &resolved);
+        }
+        self.inner.changed.notify_all();
     }
 
     /// Adds files to the queue without waiting for reading. Paths already

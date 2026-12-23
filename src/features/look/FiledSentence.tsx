@@ -1,5 +1,6 @@
 // What a paper in a drawer says about itself: the desk's sentence, with the same
 // editable words and drawer chip, and the few things that can be done with it.
+import { RemoveButton } from '../remove/RemoveButton';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { errorCode, moveFile, renameFile, showInFolder, type FileView, type Shelf } from '../../lib/ipc';
 import type { DeskStore } from '../desk/deskStore';
@@ -191,6 +192,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
             </button>
           </span>
         </div>
+        <RemoveButton id={file.id} title={name} />
       </div>
       {menu && <DrawerMenu chosen={shelf} onShelf={move} onClose={() => setMenu(false)} />}
     </div>

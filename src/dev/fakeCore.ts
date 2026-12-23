@@ -36,6 +36,10 @@ export interface Scenario {
   documents?: string;
   /** Simulates a slow copy: one file lands every this many milliseconds, with progress events. */
   importDelayMs?: number;
+  /** Papers Ligpit found in the folder instead of copying in. */
+  onlyCopy?: number[];
+  /** The drive has no Trash or Recycle Bin. */
+  noTrash?: boolean;
 }
 
 export interface FakeCore {
@@ -97,6 +101,8 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   // Made-up papers already in the drawers, so an opened drawer holds as many as it counts.
   const drawn = new Map<number, FakePaper>();
   const paperFor = (id: number) => papers.get(id) ?? drawn.get(id);
+  /** Removed papers, with what it takes to put each one back. */
+  const binned = new Map<number, { view: FileView; entry?: MovedPaper; waiting: boolean; title: string | null }>();
   const cloneMoved = (entry: MovedPaper): MovedPaper => ({
     ...entry, view: { ...entry.view }, current: { ...entry.current },
   });
@@ -224,7 +230,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     const views: FileView[] = [];
     for (let i = 0; views.length < needed; i += 1) {
       const id = 10_000 * (at + 1) + i;
-      if (moved.has(id)) continue;
+      if (moved.has(id) || binned.has(id)) continue;
       const date = new Date(Date.UTC(2026, 10, 28) - i * 23 * 86_400_000).toISOString().slice(0, 10);
       const made = drawn.get(id) ?? fake(id, INSIDE[shelf]!, { date, store: STORES[(i + at) % STORES.length] });
       drawn.set(id, made);
@@ -236,6 +242,8 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     }
     return views;
   };
+  const sameAs = (view: FileView) =>
+    [...inbox, ...[...moved.values()].map((m) => m.current)].filter((f) => f.id !== view.id && f.sha256 === view.sha256).length;
   const findDrawn = (id: number): { view: FileView; shelf: Shelf } | undefined => {
     for (const shelf of SHELVES) {
       const view = already(shelf).find((candidate) => candidate.id === id);
@@ -266,6 +274,9 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     moved.set(id, entry);
     return entry;
   };
+  /** A paper in a drawer as filed, not as it was before. */
+  const asKept = (id: number): FileView | undefined =>
+    moved.get(id)?.current ?? findDrawn(id)?.view ?? resolveView(id);
   const textOf = (id: number) => {
     const p = paperFor(id)!;
     return [p.suggestion.store, p.suggestion.item, 'Total 12.00', 'Keep this for your records.'].filter(Boolean).join('\n');
@@ -574,6 +585,49 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       scheduleReading(id);
       return resolveView(id)!;
     },
+    removal_check: (a) => {
+      const id = a.id as number;
+      const view = binned.has(id) ? undefined : asKept(id);
+      if (!view) return failure('notFound');
+      return {
+        name: view.filename,
+        onlyCopy: !!scenario.onlyCopy?.includes(id),
+        otherCopies: sameAs(view),
+        reading: view.ocrState === 'queued' || view.ocrState === 'running',
+        canTrash: !scenario.noTrash,
+      };
+    },
+    remove_file: (a) => {
+      const id = a.id as number;
+      if (scenario.noTrash) return failure('noTrash');
+      const view = binned.has(id) ? undefined : asKept(id);
+      if (!view) return failure('notFound');
+      const waiting = inbox.some((f) => f.id === id);
+      const entry = waiting ? undefined : ensureFiled(id);
+      const summary = entry && shelves.find((s) => s.shelf === entry.shelf)!;
+      binned.set(id, { view, entry, waiting, title: summary?.lastFiledTitle ?? null });
+      if (summary) {
+        summary.count -= 1;
+        if (summary.lastFiledTitle === entry.filename) summary.lastFiledTitle = null;
+      }
+      inbox = inbox.filter((f) => f.id !== id);
+      moved.delete(id);
+      return { file: view };
+    },
+    restore_removed: (a) => {
+      const id = a.id as number;
+      const kept = binned.get(id);
+      if (!kept) return failure('undoUnavailable');
+      binned.delete(id);
+      if (kept.entry) {
+        moved.set(id, kept.entry);
+        const summary = shelves.find((s) => s.shelf === kept.entry!.shelf)!;
+        summary.count += 1;
+        summary.lastFiledTitle = kept.title;
+      }
+      if (kept.waiting) inbox = [...inbox, kept.view].sort((x, y) => x.id - y.id);
+      return { file: kept.view, restoredName: 'original' };
+    },
     show_in_folder: (a) => {
       const id = a.id as number;
       if (!resolveView(id)) return failure('notFound');
@@ -679,7 +733,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const typedActive = typedFrom !== null || typedTo !== null;
       const range = narrowFrom !== null || narrowTo !== null;
       if (!raw && !range && !typedActive) return [];
-      const docs = [...papers.values()].map((p) => {
+      const docs = [...papers.values()].filter((p) => !binned.has(p.view.id)).map((p) => {
         const view = viewOf(p.view.id) ?? p.view;
         const filed = moved.has(p.view.id) ? moved.get(p.view.id)!.shelf : null;
         return {
@@ -875,7 +929,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       return page(correctedHits.hits, { typed: raw, used: corrected.join(' ') }, correctedHits.groups);
     },
     get_file: (a) => {
-      const view = resolveView(a.id as number);
+      const view = asKept(a.id as number);
       if (!view) return failure('notFound');
       return view;
     },

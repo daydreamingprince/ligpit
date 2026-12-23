@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
   errorCode, getFile, getPageCount, getPreviewText, onOcrProgress, readAgain, rotateFile, type FileView, type PreviewText,
 } from '../../lib/ipc';
+import { RemoveButton } from '../remove/RemoveButton';
 import { isGone, PageCanvas } from '../desk/PageCanvas';
 import { safeName } from '../desk/format';
 import { NOTES } from '../desk/messages';
@@ -280,6 +281,7 @@ export function Preview({ id, withText, query, onClose, onChanged, onNoFolder }:
             {folder}
             <span className="preview-now" role="status">{now && !showText && ` · ${now}`}</span>
           </p>
+          {file && !gone && <RemoveButton id={id} title={shownName} />}
         </div>
         {!gone && !locked && (
           <div className="preview-tools">

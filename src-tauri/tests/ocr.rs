@@ -1352,6 +1352,37 @@ fn progress_for_one_paper_is_found_however_its_accents_are_written() {
 }
 
 #[test]
+fn a_paper_removed_while_it_is_read_is_not_read_again() {
+    let fixture = queue_fixture("ligpit-queue-removed");
+    let path = write_inbox(&fixture, "gone.png", &synthetic_png(77));
+    let gate = Gate::new();
+    let engine = mock_engine(
+        "mock",
+        "REMOVED 7777",
+        EngineOptions {
+            gate: Some(Arc::clone(&gate)),
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    rebuild(&fixture);
+    queue.enqueue(vec![path.clone()]);
+    assert!(gate.wait_for_waiters(1), "the paper should be being read");
+    queue.enqueue(vec![path.clone()]);
+    queue.cancel_path(&path);
+    fs::remove_file(&path).expect("remove the paper");
+    gate.release();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    assert!(queue.progress_for("Inbox/gone.png").is_none());
+}
+
+#[test]
 fn file_edited_while_being_read_stays_queued_and_saves_the_old_hash_reading() {
     let fixture = queue_fixture("ligpit-queue-edit-race");
     let old_bytes = synthetic_png(31);

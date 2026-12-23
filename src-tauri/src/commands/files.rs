@@ -375,7 +375,7 @@ fn existing_vault_file(session: &VaultSession, rel_path: &str) -> Result<PathBuf
     Ok(path)
 }
 
-fn resolve_row(session: &VaultSession, id: i64) -> Result<FileRow, CommandError> {
+pub(crate) fn resolve_row(session: &VaultSession, id: i64) -> Result<FileRow, CommandError> {
     let row = session
         .db
         .file_by_id(id)
@@ -482,7 +482,7 @@ fn file_view_with_lookup(row: &FileRow, lookup: &OcrLookup) -> FileView {
     }
 }
 
-fn file_view(session: &VaultSession, row: &FileRow) -> FileView {
+pub(crate) fn file_view(session: &VaultSession, row: &FileRow) -> FileView {
     let lookup = OcrLookup::for_row(session, row);
     file_view_with_lookup(row, &lookup)
 }
@@ -1270,6 +1270,8 @@ impl AppState {
                 .and_then(|value| value.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
+            let _ = super::remove::record_copied_in(&session.root, &sha);
+            self.mark_copied_in(&sha);
 
             let mut ocr_state = "queued".to_string();
             if ext == "pdf" {

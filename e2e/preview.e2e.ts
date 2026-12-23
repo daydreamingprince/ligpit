@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import {
-  devCalls, devFail, devHold, devRelease, openApp, pressKey, SHELF_COUNTS,
+  devCalls, devFail, devHold, devRelease, openApp, pretend, pressKey, SHELF_COUNTS,
 } from './support';
 
 test('the large view zooms, turns pages, shows the text, reads again and returns focus', async ({ page }) => {
@@ -178,12 +178,14 @@ test('a file that vanishes under an open drawer is said to be gone, by name', as
   await expect(preview.locator('h1')).toContainText(title!.split(', ')[1]!.replaceAll(' ', '-'));
 });
 
-test('a locked PDF says it needs its password and offers only Close', async ({ page }) => {
+test('a locked PDF says it needs its password and offers only Remove and Close', async ({ page }) => {
+  await pretend(page, 'mac');
   await openApp(page, { inbox: [{ id: 1, key: 'locked' }] });
   await page.locator('button.sheet').click();
   const preview = page.locator('.preview');
   await expect(preview).toContainText('This PDF needs its password');
-  await expect(preview.getByRole('button')).toHaveCount(1);
+  await expect(preview.getByRole('button')).toHaveCount(2);
+  await expect(preview.getByRole('button', { name: /Remove/ })).toBeVisible();
   await expect(preview.getByRole('button', { name: /Close/ })).toBeVisible();
 });
 

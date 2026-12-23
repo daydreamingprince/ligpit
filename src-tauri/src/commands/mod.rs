@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 pub mod files;
 pub mod links;
+pub mod remove;
 pub mod search;
 pub mod vault;
 
@@ -26,6 +27,7 @@ pub use files::{
     FileEdits, FileResult, FileView, PageImage, PreviewText, ReminderView, ShelfSummary,
     SuggestionView, UndoResult,
 };
+pub use remove::{RemovalCheck, RemoveResult};
 pub use search::SearchResult;
 pub use vault::{SettingsView, VaultChoice, VaultInspect, VaultState, VaultStatus};
 
@@ -294,6 +296,8 @@ pub(crate) struct Inner {
     session_created_year_dirs: HashSet<String>,
     shown_names: HashMap<i64, ShownName>,
     own_filenames: HashSet<String>,
+    removed: HashMap<i64, remove::RemovalRecord>,
+    copied_in: HashSet<String>,
 }
 
 enum InitPhase {
@@ -305,6 +309,7 @@ enum InitPhase {
 pub struct AppState {
     pub(crate) app_data_dir: PathBuf,
     pub(crate) engine: Arc<dyn OcrEngine + Send + Sync>,
+    pub(crate) trash: Arc<dyn crate::trash::Trash>,
     pub(crate) sink: ProgressSink,
     pub(crate) import_sink: ImportProgressSink,
     pub(crate) inner: Mutex<Inner>,
@@ -340,7 +345,37 @@ impl AppState {
         sink: ProgressSink,
         import_sink: ImportProgressSink,
     ) -> Self {
-        let state = Self::with_parts(app_data_dir.into(), engine, sink, import_sink);
+        Self::with_trash_sinks(
+            app_data_dir,
+            engine,
+            sink,
+            import_sink,
+            crate::trash::system_trash(),
+        )
+    }
+
+    pub fn new_with_trash(
+        app_data_dir: impl Into<PathBuf>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        trash: Arc<dyn crate::trash::Trash>,
+    ) -> Self {
+        Self::with_trash_sinks(
+            app_data_dir,
+            engine,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            trash,
+        )
+    }
+
+    fn with_trash_sinks(
+        app_data_dir: impl Into<PathBuf>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        sink: ProgressSink,
+        import_sink: ImportProgressSink,
+        trash: Arc<dyn crate::trash::Trash>,
+    ) -> Self {
+        let state = Self::with_parts(app_data_dir.into(), engine, sink, import_sink, trash);
         state.initialize();
         state
     }
@@ -367,6 +402,7 @@ impl AppState {
             engine,
             sink,
             import_sink,
+            crate::trash::system_trash(),
         ));
         let background = Arc::clone(&state);
         let spawned = std::thread::Builder::new()
@@ -383,10 +419,12 @@ impl AppState {
         engine: Arc<dyn OcrEngine + Send + Sync>,
         sink: ProgressSink,
         import_sink: ImportProgressSink,
+        trash: Arc<dyn crate::trash::Trash>,
     ) -> Self {
         Self {
             app_data_dir,
             engine,
+            trash,
             sink,
             import_sink,
             inner: Mutex::new(Inner {
@@ -405,6 +443,8 @@ impl AppState {
                 session_created_year_dirs: HashSet::new(),
                 shown_names: HashMap::new(),
                 own_filenames: HashSet::new(),
+                removed: HashMap::new(),
+                copied_in: HashSet::new(),
             }),
             init: Mutex::new(InitPhase::Pending),
             init_cv: Condvar::new(),
@@ -515,6 +555,8 @@ impl AppState {
                     session_created_year_dirs,
                     shown_names: HashMap::new(),
                     own_filenames: HashSet::new(),
+                    removed: HashMap::new(),
+                    copied_in: HashSet::new(),
                 };
             }
             Err(error) => {
@@ -624,6 +666,8 @@ impl AppState {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             inner.shown_names.clear();
             inner.own_filenames.clear();
+            inner.removed.clear();
+            inner.copied_in.clear();
         }
         let queue = Arc::new(
             OcrQueue::with_engine(&root, Arc::clone(&db), Arc::clone(&self.engine))
@@ -1035,6 +1079,70 @@ impl AppState {
                 }
             }
         }
+    }
+
+    pub(crate) fn last_filed_title(&self, shelf: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .last_filed
+            .get(shelf)
+            .cloned()
+    }
+
+    pub(crate) fn set_last_filed_title(&self, shelf: &str, title: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .last_filed
+            .insert(shelf.to_string(), title.to_string());
+    }
+
+    pub(crate) fn store_removed(&self, record: remove::RemovalRecord) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner
+            .session
+            .as_ref()
+            .is_some_and(|session| session.root == record.vault_root)
+        {
+            inner.removed.insert(record.row.id, record);
+        }
+    }
+
+    pub(crate) fn removed_record(&self, id: i64) -> Option<remove::RemovalRecord> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .removed
+            .get(&id)
+            .cloned()
+    }
+
+    pub(crate) fn forget_removed(&self, id: i64) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .removed
+            .remove(&id);
+    }
+
+    pub(crate) fn mark_copied_in(&self, sha256: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .copied_in
+            .insert(sha256.to_string());
+    }
+
+    pub(crate) fn was_copied_in_session(&self, sha256: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .copied_in
+            .contains(sha256)
     }
 
     pub(crate) fn remember_own_filing(&self, shelf: &str, year: i32, filename: &str) {

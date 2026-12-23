@@ -964,6 +964,89 @@ impl Db {
         Ok(changed > 0)
     }
 
+    /// Re-inserts a paper brought back from the Trash with its old id, fields
+    /// and saved OCR words. Any stale row at the same id or path is replaced.
+    pub fn restore_removed_row(&self, row: &FileRow, ocr_text: &str) -> Result<bool, DbError> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        let conflicting: Vec<i64> = {
+            let mut stmt =
+                tx.prepare("SELECT id FROM files WHERE id = ?1 OR vault_rel_path = ?2")?;
+            let mapped = stmt.query_map(params![row.id, row.vault_rel_path], |result| {
+                result.get::<_, i64>(0)
+            })?;
+            let mut ids = Vec::new();
+            for id in mapped {
+                ids.push(id?);
+            }
+            ids
+        };
+        for id in conflicting {
+            tx.execute("DELETE FROM files_fts WHERE rowid = ?1", [id])?;
+            tx.execute("DELETE FROM files WHERE id = ?1", [id])?;
+        }
+        tx.execute(
+            "INSERT INTO files (
+                id, vault_rel_path, sha256, bytes, mtime_ms, ext, shelf, year,
+                date_text, store_text, item_text, due_date, reminder_note,
+                state, snoozed_until, ocr_state, ocr_engine, rotated_deg, filed_at_us
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+            params![
+                row.id,
+                row.vault_rel_path,
+                row.sha256,
+                row.bytes,
+                row.mtime_ms,
+                row.ext,
+                row.shelf,
+                row.year,
+                row.date_text,
+                row.store_text,
+                row.item_text,
+                row.due_date,
+                row.reminder_note,
+                row.state,
+                row.snoozed_until,
+                row.ocr_state,
+                row.ocr_engine,
+                row.rotated_deg,
+                row.filed_at_us,
+            ],
+        )?;
+        let name = crate::search::index_text(basename(&row.vault_rel_path));
+        let ocr_text = crate::search::index_text(ocr_text);
+        tx.execute(
+            "INSERT INTO files_fts (rowid, file_id, name, ocr_text) VALUES (?1, ?1, ?2, ?3)",
+            params![row.id, name, ocr_text],
+        )?;
+        if let Some(due_date) = row.due_date.as_deref() {
+            tx.execute("DELETE FROM reminders WHERE sha256 = ?1", [&row.sha256])?;
+            tx.execute(
+                "INSERT OR IGNORE INTO reminders (sha256, due_date, note, state, snoozed_until)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    row.sha256,
+                    due_date,
+                    row.reminder_note,
+                    row.state.as_deref().unwrap_or("none"),
+                    row.snoozed_until,
+                ],
+            )?;
+        } else {
+            let other: i64 = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM files WHERE sha256 = ?1 AND id != ?2)",
+                params![row.sha256, row.id],
+                |result| result.get(0),
+            )?;
+            if other == 0 {
+                tx.execute("DELETE FROM reminders WHERE sha256 = ?1", [&row.sha256])?;
+            }
+        }
+        tx.commit()?;
+        self.bump_index_generation();
+        Ok(true)
+    }
+
     /// Copies the shared content record's saved details to every other row with
     /// the same hash, leaving each row's path, shelf and year alone.
     pub fn update_shared_metadata_fields(

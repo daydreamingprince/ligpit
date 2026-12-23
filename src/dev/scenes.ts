@@ -50,6 +50,8 @@ export const SCENES: Record<string, Scene> = {
   'first-run-vault': { title: 'First run, already a Ligpit folder', scenario: { status: { state: 'noVault', vault: null }, folders: { '/made-up/Documents/Ligpit Vault': { exists: true, hasFiles: true, isVault: true, syncKind: 'iCloudDrive' } } } },
   'undo-refused': { title: 'Undo refused (press Enter, then Cmd+Z)', scenario: { ...desk('warranty'), failures: { undo_filing: 'undoUnavailable' } } },
   'undo-renamed': { title: 'Undo finds the name taken (press Enter, then Cmd+Z)', scenario: { ...desk('warranty'), nameTaken: true } },
+  'remove-only': { title: 'Remove a file that was already in the folder', scenario: { ...desk('warranty'), onlyCopy: [1] } },
+  'remove-no-bin': { title: 'Remove on a drive with no Trash', scenario: { ...desk('warranty'), noTrash: true } },
   settings: { title: 'Settings cannot be read', scenario: { status: { state: 'error', code: 'settingsUnreadable', vault: null } } },
   'vault-missing': { title: 'The folder is missing', scenario: { status: { state: 'missing', code: 'vaultMissing' } } },
   'index-error': { title: 'Index error', scenario: { failures: { list_inbox: 'indexFailed' } } },

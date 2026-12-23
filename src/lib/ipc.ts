@@ -250,6 +250,20 @@ export const moveFile = (id: number, shelf: Shelf, date?: string | null) =>
   invoke<FileResult>('move_file', { id, shelf, date: date ?? null });
 export const renameFile = (id: number, name: string) =>
   invoke<FileResult>('rename_file', { id, name });
+/** What the person must be told before a paper is removed. */
+export interface RemovalCheck {
+  name: string;
+  /** Ligpit did not copy this file in, so it may be the only one. */
+  onlyCopy: boolean;
+  /** Other papers in Ligpit with exactly the same contents. */
+  otherCopies: number;
+  reading: boolean;
+  /** False where the drive has no Trash or Recycle Bin. */
+  canTrash: boolean;
+}
+export const removalCheck = (id: number) => invoke<RemovalCheck>('removal_check', { id });
+export const removeFile = (id: number) => invoke<{ file: FileView }>('remove_file', { id });
+export const restoreRemoved = (id: number) => invoke<UndoResult>('restore_removed', { id });
 export const rotateFile = (id: number, clockwise: boolean) =>
   invoke<FileView>('rotate_file', { id, clockwise });
 export const readAgain = (id: number) => invoke<FileView>('read_again', { id });

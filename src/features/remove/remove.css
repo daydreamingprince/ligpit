@@ -1,0 +1,45 @@
+.remove-ask { display: inline-flex; align-items: center; gap: 7px; min-height: var(--control-height); padding: 0 10px; border-radius: var(--radius-md); font-size: var(--text-sm); color: var(--color-ink-secondary); white-space: nowrap; }
+.remove-ask:hover { background: var(--color-paper); color: var(--color-ink); }
+.sheet-wrap > .remove-ask { margin-top: -6px; }
+.filed > .remove-ask, .filed-scroll > .remove-ask { align-self: flex-start; margin: var(--space-5) 0 0 -10px; }
+.preview-name > .remove-ask { margin-left: -10px; }
+.viewhead > .remove-ask { margin-left: auto; }
+
+.remove-scrim { position: fixed; inset: 0; z-index: 60; display: flex; padding: var(--space-4); background: var(--color-scrim); overflow: auto; }
+.remove-card { margin: auto; width: min(30rem, 100%); padding: var(--space-5) var(--space-5) var(--space-4); border-radius: var(--radius-lg); background: var(--color-paper); color: var(--color-ink); box-shadow: var(--shadow-float); border-top: 6px solid var(--color-wood); }
+.remove-card:focus { outline: none; }
+.remove-card h2 { font-size: var(--text-xl); line-height: var(--leading-tight); }
+.remove-card p { margin-top: var(--space-3); line-height: var(--leading-body); }
+.remove-name { font-size: var(--text-sm); color: var(--color-ink-secondary); overflow-wrap: anywhere; }
+.remove-only { font-weight: var(--weight-semibold); border-left: 3px solid var(--color-accent); padding-left: var(--space-3); }
+.remove-acts { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-5); }
+.remove-acts [aria-disabled='true'] { opacity: 0.55; }
+.remove-do { color: var(--color-accent); border-color: var(--color-accent); }
+
+.remove-ghost { position: fixed; z-index: 70; pointer-events: none; background: var(--color-sheet); box-shadow: var(--shadow-sheet); border-radius: 3px; }
+/* A basket of the drawers' honey wood: its back half lies under the paper, its front over it. */
+.remove-basket { position: fixed; left: 24px; width: 160px; height: 132px; pointer-events: none; }
+.remove-basket.remove-far { z-index: 69; }
+.remove-basket.remove-near { z-index: 71; }
+.remove-basket svg { display: block; width: 100%; height: 100%; overflow: visible; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.remove-basket .shade { fill: rgb(40 24 6 / 0.24); }
+.remove-basket .inside { fill: var(--color-cabinet); }
+.remove-basket .wood { fill: var(--color-wood); }
+.remove-basket .side { fill: rgb(70 30 0 / 0.22); }
+.remove-basket .gap { stroke: rgb(60 26 0 / 0.55); stroke-width: 2; }
+.remove-basket .grain { stroke: var(--color-wood-grain); stroke-width: 1.2; }
+.remove-basket .band { stroke: var(--color-brass); stroke-width: 5; }
+.remove-basket .rim { stroke: var(--color-cabinet-lip); stroke-width: 9; }
+.remove-basket .shine { stroke: var(--color-wood-shine); stroke-width: 2.5; }
+.remove-basket .label { fill: var(--color-paper); }
+.remove-basket .mark { stroke: var(--color-accent); stroke-width: 4; stroke-linecap: butt; }
+.remove-basket .line { stroke: var(--color-ink-secondary); stroke-width: 1.5; }
+
+@media (forced-colors: active) {
+  .remove-card { border: 1px solid CanvasText; border-top-width: 6px; }
+  .remove-only { border-left-color: CanvasText; }
+  .remove-ghost { outline: 1px solid CanvasText; }
+  .remove-basket :is(.shade, .side, .grain, .shine) { display: none; }
+  .remove-basket :is(.inside, .wood, .label) { fill: Canvas; stroke: CanvasText; stroke-width: 2; }
+  .remove-basket :is(.gap, .band, .rim, .mark, .line) { stroke: CanvasText; }
+}

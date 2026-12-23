@@ -17,6 +17,7 @@ pub mod search;
 pub mod settings;
 pub mod single_instance;
 pub mod sync;
+pub mod trash;
 pub mod vault;
 
 use std::sync::Arc;
@@ -88,6 +89,9 @@ pub fn run() {
             commands::files::read_again,
             commands::files::show_in_folder,
             commands::files::undo_filing,
+            commands::remove::removal_check,
+            commands::remove::remove_file,
+            commands::remove::restore_removed,
             commands::files::get_preview_text,
             commands::files::get_page_image,
             commands::files::get_page_count,
