@@ -11,6 +11,7 @@ pub mod leftovers;
 pub mod memory;
 pub mod metadata;
 pub mod money;
+pub mod money_backfill;
 pub mod ocr;
 pub mod paths;
 pub mod pdf;
@@ -88,6 +89,7 @@ pub fn run() {
             commands::files::file_file,
             commands::files::move_file,
             commands::files::rename_file,
+            commands::files::money_set_currency,
             commands::files::rotate_file,
             commands::files::read_again,
             commands::files::show_in_folder,

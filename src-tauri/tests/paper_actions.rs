@@ -310,6 +310,9 @@ fn file_paper(state: &AppState, id: i64, shelf: &str, date: &str, filename: &str
                 filename: Some(filename.to_string()),
                 due_date: Some("2028-03-04".to_string()),
                 reminder_note: Some("Keep the receipt".to_string()),
+                total_minor: None,
+                currency: None,
+                money_direction: None,
             },
         )
         .expect("filing should succeed")

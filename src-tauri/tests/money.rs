@@ -79,6 +79,13 @@ fn add_paper_and_metadata(vault: &Path, index: u64, rel_path: &str) {
     metadata::write_metadata(vault, &meta).expect("metadata writes");
 }
 
+fn seed_moved_metadata(vault: &Path, sha256: &str, rel_path: &str) {
+    let mut meta = metadata::Metadata::new(sha256, rel_path);
+    meta.store = Some("Moved shop".to_string());
+    meta.item = Some("Receipt".to_string());
+    metadata::write_metadata(vault, &meta).expect("moved metadata writes");
+}
+
 #[test]
 fn record_roundtrip_uses_vault_money_path_and_fields() {
     let vault = temp_dir("money-record-roundtrip");
@@ -1162,7 +1169,7 @@ fn set_currency_refuses_overflow_without_changing_the_record_or_file() {
 }
 
 #[test]
-fn set_saved_currency_updates_valid_record_and_keeps_source() {
+fn set_saved_currency_marks_a_chosen_currency_as_typed_and_none_keeps_source() {
     let vault = temp_dir("money-set-saved");
     let mut record = sample_record(85, "Receipts/2026/a.png");
     record.total_minor = Some("198000".to_string());
@@ -1177,11 +1184,79 @@ fn set_saved_currency_updates_valid_record_and_keeps_source() {
     assert_eq!(updated.total_minor.as_deref(), Some("1980"));
     assert_eq!(updated.places, 0);
     assert_eq!(updated.currency.as_deref(), Some("JPY"));
-    assert_eq!(updated.source, MoneySource::Backfill);
+    assert_eq!(
+        updated.source,
+        MoneySource::Typed,
+        "choosing a currency is a typed answer"
+    );
     assert_eq!(read(vault.path(), &record.sha256).unwrap(), Some(updated));
     assert_eq!(
         serde_json::from_slice::<Value>(&read_file(&path)).unwrap()["total_minor"],
         "1980"
+    );
+
+    // A previously read record becomes typed when the person picks for it.
+    let mut read_record = sample_record(87, "Receipts/2026/read.png");
+    read_record.total_minor = Some("150000".to_string());
+    read_record.places = 2;
+    read_record.currency = None;
+    read_record.source = MoneySource::Read;
+    write(vault.path(), &read_record).expect("read record writes");
+    let updated = set_saved_currency(vault.path(), &read_record.sha256, Some("JPY"))
+        .expect("set read currency")
+        .expect("record exists");
+    assert_eq!(updated.currency.as_deref(), Some("JPY"));
+    assert_eq!(updated.total_minor.as_deref(), Some("1500"));
+    assert_eq!(updated.places, 0);
+    assert_eq!(updated.source, MoneySource::Typed);
+    // A later read/backfill write is refused once typed.
+    let mut reread = MoneyRecord::from_backfill(
+        read_record.sha256.clone(),
+        "Receipts/2026/read.png",
+        DocKind::Receipt,
+        &reading(
+            Some(999),
+            Some("USD"),
+            Some(CoreDirection::Out),
+            false,
+            false,
+        ),
+    );
+    reread.source = MoneySource::Backfill;
+    assert!(matches!(
+        write(vault.path(), &reread),
+        Err(MoneyStoreError::WouldReplaceTyped)
+    ));
+    assert_eq!(
+        read(vault.path(), &read_record.sha256).unwrap(),
+        Some(updated)
+    );
+
+    // Choosing None is not a typed choice: the source stays as it was.
+    let mut none_read = sample_record(88, "Receipts/2026/none.png");
+    none_read.total_minor = Some("1200".to_string());
+    none_read.places = 2;
+    none_read.currency = Some("PHP".to_string());
+    none_read.source = MoneySource::Read;
+    write(vault.path(), &none_read).expect("none read writes");
+    let updated = set_saved_currency(vault.path(), &none_read.sha256, None)
+        .expect("clear read currency")
+        .expect("record exists");
+    assert_eq!(updated.currency, None);
+    assert_eq!(updated.source, MoneySource::Read);
+    let mut none_backfill = sample_record(89, "Receipts/2026/none-backfill.png");
+    none_backfill.currency = None;
+    none_backfill.source = MoneySource::Backfill;
+    write(vault.path(), &none_backfill).expect("none backfill writes");
+    let before = read_file(&record_path(vault.path(), &none_backfill.sha256));
+    let updated = set_saved_currency(vault.path(), &none_backfill.sha256, None)
+        .expect("choose nothing for backfill")
+        .expect("record exists");
+    assert_eq!(updated.source, MoneySource::Backfill);
+    assert_eq!(
+        read_file(&record_path(vault.path(), &none_backfill.sha256)),
+        before,
+        "choosing nothing leaves the saved record alone"
     );
 
     // Typed stays typed; lossy stays marked and still saves.
@@ -1200,6 +1275,19 @@ fn set_saved_currency_updates_valid_record_and_keeps_source() {
     assert!(updated.amount_needs_check);
     assert_eq!(updated.source, MoneySource::Typed);
     assert_eq!(read(vault.path(), &record.sha256).unwrap(), Some(updated));
+}
+
+#[test]
+fn set_currency_marks_typed_only_when_a_currency_is_chosen() {
+    let mut record = money_record("1200", 2, Some("PHP"), false);
+    record.source = MoneySource::Read;
+    set_currency(&mut record, None).expect("clear currency");
+    assert_eq!(record.source, MoneySource::Read);
+    set_currency(&mut record, Some("USD")).expect("choose currency");
+    assert_eq!(record.source, MoneySource::Typed);
+    let mut bad = record.clone();
+    assert!(set_currency(&mut bad, Some("ZZZ")).is_err());
+    assert_eq!(bad.source, MoneySource::Typed);
 }
 
 #[test]
@@ -1539,12 +1627,17 @@ fn recover_left_behind_finds_a_unique_typed_record_for_a_moved_paper() {
     let old_path = record_path(vault.path(), &old_sha);
     let old_bytes = read_file(&old_path);
 
+    seed_moved_metadata(vault.path(), &new_sha, rel_path);
     let recovered =
         recover_left_behind(vault.path(), &[(&new_sha, rel_path)]).expect("recovery runs");
     assert_eq!(recovered.len(), 1);
     assert_eq!(recovered[0].sha256, new_sha);
     assert_eq!(recovered[0].last_known_rel_path, rel_path);
     assert_eq!(recovered[0].source, MoneySource::Typed);
+    assert!(
+        recovered[0].amount_needs_check,
+        "a recovered amount must be checked"
+    );
     assert_eq!(recovered[0].total_minor, old.total_minor);
     assert_eq!(recovered[0].kind_type, old.kind_type);
     assert_eq!(recovered[0].extra, old.extra);
@@ -1562,6 +1655,93 @@ fn recover_left_behind_finds_a_unique_typed_record_for_a_moved_paper() {
     assert!(again.is_empty());
     assert_eq!(read_file(&record_path(vault.path(), &new_sha)), new_bytes);
     assert_eq!(read_file(&old_path), old_bytes);
+}
+
+#[test]
+fn recover_left_behind_requires_moved_metadata_and_marks_amount_to_check() {
+    let vault = temp_dir("money-recover-metadata");
+    let old_sha = invented_sha(150);
+    let new_sha = invented_sha(151);
+    let rel_path = "Receipts/2026/same-name.png";
+    let old = sample_record(150, rel_path);
+    write(vault.path(), &old).expect("orphan writes");
+    let old_bytes = read_file(&record_path(vault.path(), &old_sha));
+
+    // No metadata for the new hash: the old paper was deleted and a new one
+    // took its name, so nothing is carried over.
+    let recovered = recover_left_behind(vault.path(), &[(&new_sha, rel_path)])
+        .expect("missing new metadata recovery");
+    assert!(recovered.is_empty());
+    assert!(!record_path(vault.path(), &new_sha).exists());
+    assert_eq!(read_file(&record_path(vault.path(), &old_sha)), old_bytes);
+
+    // New metadata exists, but the old paper's metadata is still left behind:
+    // the cases cannot be told apart safely, so nothing is guessed.
+    seed_moved_metadata(vault.path(), &new_sha, rel_path);
+    let mut old_metadata = metadata::Metadata::new(old_sha.clone(), rel_path);
+    old_metadata.store = Some("Old deleted shop".to_string());
+    metadata::write_metadata(vault.path(), &old_metadata).expect("old metadata writes");
+    let recovered = recover_left_behind(vault.path(), &[(&new_sha, rel_path)])
+        .expect("old metadata left recovery");
+    assert!(recovered.is_empty());
+    assert!(!record_path(vault.path(), &new_sha).exists());
+    assert_eq!(read_file(&record_path(vault.path(), &old_sha)), old_bytes);
+
+    // Another metadata record still claims the same path: not ours to give.
+    metadata::remove_metadata(vault.path(), &old_sha).expect("old metadata removed");
+    let other_sha = invented_sha(152);
+    let mut other_metadata = metadata::Metadata::new(&other_sha, rel_path);
+    other_metadata.store = Some("Another shop".to_string());
+    metadata::write_metadata(vault.path(), &other_metadata).expect("other metadata writes");
+    let recovered =
+        recover_left_behind(vault.path(), &[(&new_sha, rel_path)]).expect("other owner recovery");
+    assert!(recovered.is_empty());
+    assert!(!record_path(vault.path(), &new_sha).exists());
+
+    // Only when the old metadata is gone, the new one is at the path, and no
+    // other record claims it does the typed amount follow and get marked.
+    metadata::remove_metadata(vault.path(), &other_sha).expect("other metadata removed");
+    let recovered =
+        recover_left_behind(vault.path(), &[(&new_sha, rel_path)]).expect("clean moved recovery");
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].sha256, new_sha);
+    assert_eq!(recovered[0].last_known_rel_path, rel_path);
+    assert_eq!(recovered[0].source, MoneySource::Typed);
+    assert!(recovered[0].amount_needs_check);
+    assert_eq!(recovered[0].total_minor, old.total_minor);
+    assert_eq!(read_file(&record_path(vault.path(), &old_sha)), old_bytes);
+
+    // A metadata record for the new hash with only its path still counts as
+    // "one exists for the new hash"; the old one is gone and no one else claims it.
+    let minimal_vault = temp_dir("money-recover-minimal");
+    write(minimal_vault.path(), &old).expect("orphan writes");
+    let minimal_new_sha = invented_sha(153);
+    metadata::write_metadata(
+        minimal_vault.path(),
+        &metadata::Metadata::new(&minimal_new_sha, rel_path),
+    )
+    .expect("minimal new metadata writes");
+    let recovered = recover_left_behind(minimal_vault.path(), &[(&minimal_new_sha, rel_path)])
+        .expect("minimal metadata recovery");
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].sha256, minimal_new_sha);
+    assert!(recovered[0].amount_needs_check);
+
+    // A metadata record for another hash that cannot be read safely might
+    // still own the path, so metadata cannot tell the cases apart: skip.
+    let damaged_vault = temp_dir("money-recover-damaged-other");
+    write(damaged_vault.path(), &old).expect("orphan writes");
+    let damaged_new_sha = invented_sha(154);
+    seed_moved_metadata(damaged_vault.path(), &damaged_new_sha, rel_path);
+    let unknown_owner_sha = invented_sha(155);
+    write_file(
+        &metadata::metadata_path(damaged_vault.path(), &unknown_owner_sha),
+        b"{damaged",
+    );
+    let recovered = recover_left_behind(damaged_vault.path(), &[(&damaged_new_sha, rel_path)])
+        .expect("damaged other owner recovery");
+    assert!(recovered.is_empty());
+    assert!(!record_path(damaged_vault.path(), &damaged_new_sha).exists());
 }
 
 #[test]
@@ -1679,11 +1859,13 @@ fn recover_left_behind_skips_damaged_newer_and_read_records_without_stopping() {
     write(vault.path(), &read_orphan).expect("read orphan writes");
     let read_bytes = read_file(&record_path(vault.path(), &read_orphan.sha256));
 
+    seed_moved_metadata(vault.path(), &new_sha, rel_path);
     let recovered =
         recover_left_behind(vault.path(), &[(&new_sha, rel_path)]).expect("mixed recovery runs");
     assert_eq!(recovered.len(), 1);
     assert_eq!(recovered[0].sha256, new_sha);
     assert_eq!(recovered[0].source, MoneySource::Typed);
+    assert!(recovered[0].amount_needs_check);
     assert_eq!(
         read_file(&record_path(vault.path(), &old_good.sha256)),
         old_good_bytes
@@ -2084,6 +2266,7 @@ fn random_recovery_copies_only_a_unique_typed_orphan() {
                 record.last_known_rel_path = path.clone();
                 record.source = MoneySource::Typed;
                 write(vault.path(), &record).expect("unique orphan writes");
+                seed_moved_metadata(vault.path(), &new_sha, &path);
                 let old_bytes = read_file(&record_path(vault.path(), &old_sha));
                 let recovered = recover_left_behind(vault.path(), &[(&new_sha, path.as_str())])
                     .expect("unique recovery");
@@ -2091,6 +2274,7 @@ fn random_recovery_copies_only_a_unique_typed_orphan() {
                 assert_eq!(recovered[0].sha256, new_sha);
                 assert_eq!(recovered[0].last_known_rel_path, path);
                 assert_eq!(recovered[0].source, MoneySource::Typed);
+                assert!(recovered[0].amount_needs_check);
                 assert_eq!(recovered[0].total_minor, record.total_minor);
                 assert_eq!(recovered[0].kind_type, record.kind_type);
                 assert_eq!(recovered[0].extra, record.extra);
@@ -2225,6 +2409,7 @@ fn papers_and_metadata_are_byte_identical_after_all_store_operations() {
     let recovered = recover_left_behind(vault.path(), &papers_refs).expect("recovery");
     assert_eq!(recovered.len(), 1);
     assert_eq!(recovered[0].sha256, invented_sha(202));
+    assert!(recovered[0].amount_needs_check);
     let listed = list(vault.path()).expect("list");
     assert!(!listed.is_empty());
 

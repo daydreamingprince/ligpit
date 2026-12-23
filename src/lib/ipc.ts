@@ -51,6 +51,21 @@ export interface CommandErrorEnvelope {
   message: string;
 }
 
+/** Names as in src-tauri/src/amounts.rs. */
+export type MoneyDirection = 'out' | 'in' | 'notPayment';
+
+export interface AmountReading {
+  /**
+   * Whole smallest units (the core's i64) as text, so very large totals keep every digit.
+   * With no currency, the number is in hundredths.
+   */
+  totalMinor: string | null;
+  currency: string | null;
+  moneyDirection: MoneyDirection | null;
+  amountNeedsCheck: boolean;
+  currencyIsGuess: boolean;
+}
+
 export interface SuggestionView {
   date: string;
   dateNeedsCheck: boolean;
@@ -64,6 +79,8 @@ export interface SuggestionView {
   docKind: DocKind;
   doubtfulFields: string[];
   altDate: string | null;
+  /** What the paper says about money, from its saved record first, else its saved text. */
+  money?: AmountReading | null;
 }
 
 export interface FileEdits {
@@ -73,6 +90,9 @@ export interface FileEdits {
   item?: string;
   filename?: string;
   dueDate?: string;
+  totalMinor?: string;
+  currency?: string;
+  moneyDirection?: MoneyDirection;
 }
 
 export interface ImportProgress {

@@ -562,6 +562,9 @@ fn filing_a_changed_inbox_paper_takes_it_in_so_the_next_press_works() {
         filename: Some("filed.png".to_string()),
         due_date: Some("2028-03-04".to_string()),
         reminder_note: Some("Keep the receipt".to_string()),
+        total_minor: None,
+        currency: None,
+        money_direction: None,
     };
     let first = state.file_file(id, edits.clone());
     let error = first.expect_err("the changed file is taken in first");
@@ -729,6 +732,9 @@ fn changed_inbox_paper_keeps_an_identical_filed_twins_details() {
         filename: Some("edited.png".to_string()),
         due_date: Some("2029-04-05".to_string()),
         reminder_note: Some("Edited note".to_string()),
+        total_minor: None,
+        currency: None,
+        money_direction: None,
     };
     let error = state
         .file_file(inbox_id, edits)
@@ -850,6 +856,9 @@ fn changed_inbox_paper_matching_another_papers_bytes_shares_typed_details_for_bo
         filename: Some("edited.png".to_string()),
         due_date: Some("2030-01-01".to_string()),
         reminder_note: Some("Inbox note".to_string()),
+        total_minor: None,
+        currency: None,
+        money_direction: None,
     };
     let first = state.file_file(inbox_id, edits.clone());
     let error = first.expect_err("the changed paper is taken in first");
@@ -1078,6 +1087,9 @@ fn shared_copy_fixture(temp: &Path, app_data: &Path) -> (PathBuf, AppState, i64,
                 filename: Some("first.png".to_string()),
                 due_date: Some("2028-03-04".to_string()),
                 reminder_note: Some("First note".to_string()),
+                total_minor: None,
+                currency: None,
+                money_direction: None,
             },
         )
         .expect("first copy files");
@@ -1378,6 +1390,9 @@ fn undo_of_first_shared_filing_clears_both_rows_and_reminders() {
                 due_date: Some("2028-03-04".to_string()),
                 reminder_note: Some("First note".to_string()),
                 filename: Some("first.png".to_string()),
+                total_minor: None,
+                currency: None,
+                money_direction: None,
             },
         )
         .expect("file first copy");

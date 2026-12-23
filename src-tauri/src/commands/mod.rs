@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
@@ -204,16 +204,27 @@ pub(crate) struct VaultSession {
     pub(crate) queue: Arc<OcrQueue>,
     pub(crate) waiting_details: Arc<Mutex<HashMap<String, String>>>,
     progress_thread: Mutex<Option<JoinHandle<()>>>,
+    backfill_cancel: Arc<AtomicBool>,
+    backfill_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl VaultSession {
     /// Stops the reading queue and progress thread without waiting for a long
     /// reading to return.
     pub(crate) fn stop_reading(&self) {
+        self.backfill_cancel.store(true, Ordering::SeqCst);
         self.queue.close();
         crate::pdf::worker::end_cached_document();
         let handle = self
             .progress_thread
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+        let handle = self
+            .backfill_thread
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
@@ -274,6 +285,8 @@ pub(crate) struct FilingUndoRecord {
     pub(crate) previous_row: crate::db::FileRow,
     pub(crate) previous_metadata: Option<crate::metadata::Metadata>,
     pub(crate) written_metadata: Option<crate::metadata::Metadata>,
+    pub(crate) previous_money: Option<crate::money::MoneyRecord>,
+    pub(crate) written_money: Option<crate::money::MoneyRecord>,
     pub(crate) year_dir_rel: String,
     pub(crate) filing_completed: bool,
 }
@@ -310,10 +323,7 @@ pub struct AppState {
     pub(crate) inner: Mutex<Inner>,
     init: Mutex<InitPhase>,
     init_cv: Condvar,
-    file_gate: Mutex<HashSet<i64>>,
-    file_gate_cv: Condvar,
-    content_gate: Mutex<HashSet<String>>,
-    content_gate_cv: Condvar,
+    pub(crate) gates: Arc<Gates>,
     storage_gate: Mutex<()>,
     import_gate: Mutex<()>,
     filed_at_clock: AtomicI64,
@@ -408,10 +418,7 @@ impl AppState {
             }),
             init: Mutex::new(InitPhase::Pending),
             init_cv: Condvar::new(),
-            file_gate: Mutex::new(HashSet::new()),
-            file_gate_cv: Condvar::new(),
-            content_gate: Mutex::new(HashSet::new()),
-            content_gate_cv: Condvar::new(),
+            gates: Arc::new(Gates::new()),
             storage_gate: Mutex::new(()),
             import_gate: Mutex::new(()),
             filed_at_clock: AtomicI64::new(0),
@@ -645,6 +652,17 @@ impl AppState {
             message: None,
             recovery,
         };
+        let backfill_cancel = Arc::new(AtomicBool::new(false));
+        let backfill_thread = {
+            let root = root.clone();
+            let db = Arc::clone(&db);
+            let gates = Arc::clone(&self.gates);
+            let cancel = Arc::clone(&backfill_cancel);
+            std::thread::Builder::new()
+                .name("ligpit-money-backfill".to_string())
+                .spawn(move || crate::money_backfill::run(&root, &db, &gates, &cancel))
+                .ok()
+        };
         Ok((
             VaultSession {
                 root,
@@ -652,6 +670,8 @@ impl AppState {
                 queue,
                 waiting_details,
                 progress_thread: Mutex::new(Some(progress_thread)),
+                backfill_cancel,
+                backfill_thread: Mutex::new(backfill_thread),
             },
             status,
         ))
@@ -868,37 +888,20 @@ impl AppState {
         Ok(report)
     }
 
-    pub(crate) fn acquire_file_gate<'a>(&'a self, id: i64) -> FileGateGuard<'a> {
-        let mut held = self
-            .file_gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        while held.contains(&id) {
-            held = self
-                .file_gate_cv
-                .wait(held)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-        held.insert(id);
-        FileGateGuard { state: self, id }
+    pub(crate) fn acquire_file_gate(&self, id: i64) -> FileGateGuard {
+        self.gates.acquire_file(id)
     }
 
-    pub(crate) fn acquire_content_gate(&self, sha256: &str) -> ContentGateGuard<'_> {
-        let mut held = self
-            .content_gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        while held.contains(sha256) {
-            held = self
-                .content_gate_cv
-                .wait(held)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-        held.insert(sha256.to_string());
-        ContentGateGuard {
-            state: self,
-            sha256: sha256.to_string(),
-        }
+    pub(crate) fn acquire_content_gate(&self, sha256: &str) -> ContentGateGuard {
+        self.gates.acquire_content(sha256)
+    }
+
+    pub(crate) fn acquire_sha_gates(
+        &self,
+        db: &Db,
+        sha256: &str,
+    ) -> Result<ShaGates, crate::db::DbError> {
+        self.gates.acquire_sha(db, sha256)
     }
 
     /// Microseconds since the Unix epoch, strictly increasing in this process
@@ -1068,37 +1071,117 @@ impl AppState {
     }
 }
 
-pub(crate) struct FileGateGuard<'a> {
-    state: &'a AppState,
-    id: i64,
+pub(crate) struct Gates {
+    file: Mutex<HashSet<i64>>,
+    file_cv: Condvar,
+    content: Mutex<HashSet<String>>,
+    content_cv: Condvar,
 }
 
-impl Drop for FileGateGuard<'_> {
-    fn drop(&mut self) {
+impl Gates {
+    pub(crate) fn acquire_sha(
+        self: &Arc<Self>,
+        db: &Db,
+        sha256: &str,
+    ) -> Result<ShaGates, crate::db::DbError> {
+        let rows = db.files()?;
+        let mut ids: Vec<i64> = rows
+            .into_iter()
+            .filter(|row| row.sha256 == sha256)
+            .map(|row| row.id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let files = ids.into_iter().map(|id| self.acquire_file(id)).collect();
+        let content = self.acquire_content(sha256);
+        Ok(ShaGates {
+            _files: files,
+            _content: content,
+        })
+    }
+
+    fn new() -> Self {
+        Self {
+            file: Mutex::new(HashSet::new()),
+            file_cv: Condvar::new(),
+            content: Mutex::new(HashSet::new()),
+            content_cv: Condvar::new(),
+        }
+    }
+
+    fn acquire_file(self: &Arc<Self>, id: i64) -> FileGateGuard {
         let mut held = self
-            .state
-            .file_gate
+            .file
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        held.remove(&self.id);
-        self.state.file_gate_cv.notify_all();
+        while held.contains(&id) {
+            held = self
+                .file_cv
+                .wait(held)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        held.insert(id);
+        FileGateGuard {
+            gates: Arc::clone(self),
+            id,
+        }
+    }
+
+    fn acquire_content(self: &Arc<Self>, sha256: &str) -> ContentGateGuard {
+        let mut held = self
+            .content
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while held.contains(sha256) {
+            held = self
+                .content_cv
+                .wait(held)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        held.insert(sha256.to_string());
+        ContentGateGuard {
+            gates: Arc::clone(self),
+            sha256: sha256.to_string(),
+        }
     }
 }
 
-pub(crate) struct ContentGateGuard<'a> {
-    state: &'a AppState,
+pub(crate) struct ShaGates {
+    _files: Vec<FileGateGuard>,
+    _content: ContentGateGuard,
+}
+
+pub(crate) struct FileGateGuard {
+    gates: Arc<Gates>,
+    id: i64,
+}
+
+impl Drop for FileGateGuard {
+    fn drop(&mut self) {
+        let mut held = self
+            .gates
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        held.remove(&self.id);
+        self.gates.file_cv.notify_all();
+    }
+}
+
+pub(crate) struct ContentGateGuard {
+    gates: Arc<Gates>,
     sha256: String,
 }
 
-impl Drop for ContentGateGuard<'_> {
+impl Drop for ContentGateGuard {
     fn drop(&mut self) {
         let mut held = self
-            .state
-            .content_gate
+            .gates
+            .content
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         held.remove(&self.sha256);
-        self.state.content_gate_cv.notify_all();
+        self.gates.content_cv.notify_all();
     }
 }
 
@@ -1305,6 +1388,8 @@ pub mod testing {
     thread_local! {
         static FAIL_NEXT_INDEX_UPDATE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_POST_MOVE_METADATA_WRITE: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT_MONEY_WRITE: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT_POST_MOVE_MONEY_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_IMPORT_INDEX_INSERT: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_SETTINGS_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_LIVE_INDEX_MOVE: Cell<bool> = const { Cell::new(false) };
@@ -1472,6 +1557,16 @@ pub mod testing {
         FAIL_NEXT_POST_MOVE_METADATA_WRITE.with(|flag| flag.set(true));
     }
 
+    /// Makes the next money record write on this thread fail.
+    pub fn fail_next_money_write() {
+        FAIL_NEXT_MONEY_WRITE.with(|flag| flag.set(true));
+    }
+
+    /// Makes the next money record write after a move on this thread fail.
+    pub fn fail_next_post_move_money_write() {
+        FAIL_NEXT_POST_MOVE_MONEY_WRITE.with(|flag| flag.set(true));
+    }
+
     /// Makes the next `import_paths` index insert on this thread fail after
     /// the copy into Inbox.
     pub fn fail_next_import_index_insert() {
@@ -1498,6 +1593,22 @@ pub mod testing {
 
     pub(crate) fn take_fail_next_post_move_metadata_write() -> bool {
         FAIL_NEXT_POST_MOVE_METADATA_WRITE.with(|flag| {
+            let value = flag.get();
+            flag.set(false);
+            value
+        })
+    }
+
+    pub(crate) fn take_fail_next_money_write() -> bool {
+        FAIL_NEXT_MONEY_WRITE.with(|flag| {
+            let value = flag.get();
+            flag.set(false);
+            value
+        })
+    }
+
+    pub(crate) fn take_fail_next_post_move_money_write() -> bool {
+        FAIL_NEXT_POST_MOVE_MONEY_WRITE.with(|flag| {
             let value = flag.get();
             flag.set(false);
             value
@@ -1540,6 +1651,16 @@ pub(crate) fn take_fail_next_post_move_metadata_write() -> bool {
 }
 
 #[cfg(not(debug_assertions))]
+pub(crate) fn take_fail_next_money_write() -> bool {
+    false
+}
+
+#[cfg(not(debug_assertions))]
+pub(crate) fn take_fail_next_post_move_money_write() -> bool {
+    false
+}
+
+#[cfg(not(debug_assertions))]
 pub(crate) fn take_fail_next_import_index_insert() -> bool {
     false
 }
@@ -1557,6 +1678,7 @@ pub(crate) fn take_fail_next_live_index_move() -> bool {
 #[cfg(debug_assertions)]
 pub(crate) use testing::{
     take_fail_next_import_index_insert, take_fail_next_index_update,
-    take_fail_next_live_index_move, take_fail_next_post_move_metadata_write,
+    take_fail_next_live_index_move, take_fail_next_money_write,
+    take_fail_next_post_move_metadata_write, take_fail_next_post_move_money_write,
     take_fail_next_settings_write,
 };

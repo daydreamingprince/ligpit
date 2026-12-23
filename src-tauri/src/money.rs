@@ -498,6 +498,25 @@ fn validate_record_fields(record: &MoneyRecord, path: &Path) -> Result<(), Money
 /// Writes a money record atomically. A damaged, newer or typed record is never
 /// replaced by a read or backfill record.
 pub fn write(vault: &Path, record: &MoneyRecord) -> Result<(), MoneyError> {
+    write_record(vault, record, false)
+}
+
+/// Puts a previous record back exactly as it was, for Undo and failed filings.
+/// This may replace a typed record because the caller is restoring an older
+/// answer, not reading or filling in an amount.
+pub(crate) fn restore(vault: &Path, record: &MoneyRecord) -> Result<(), MoneyError> {
+    write_record(vault, record, true)
+}
+
+pub(crate) fn parse_total_minor_text(raw: &str) -> Option<i64> {
+    canonical_i64(raw)
+}
+
+fn write_record(
+    vault: &Path,
+    record: &MoneyRecord,
+    allow_replace_typed: bool,
+) -> Result<(), MoneyError> {
     let path = record_path(vault, &record.sha256);
     validate_record_fields(record, &path)?;
     let Some(_dir) = check_money_subdir(vault, true)? else {
@@ -513,7 +532,7 @@ pub fn write(vault: &Path, record: &MoneyRecord) -> Result<(), MoneyError> {
                 .as_ref()
                 .is_some_and(|existing| existing.source == MoneySource::Typed)
                 && record.source != MoneySource::Typed;
-            if replaces_typed {
+            if replaces_typed && !allow_replace_typed {
                 return Err(MoneyError::WouldReplaceTyped);
             }
         }
@@ -724,9 +743,13 @@ pub fn set_currency(record: &mut MoneyRecord, currency: Option<&str>) -> Result<
             reason: "expected 0 to 4 decimal places".to_string(),
         });
     }
+    let mark_typed = new_currency.is_some();
     let Some(total) = record.total_minor.as_deref() else {
         record.currency = new_currency;
         record.places = new_places;
+        if mark_typed {
+            record.source = MoneySource::Typed;
+        }
         return Ok(());
     };
     let Some(value) = canonical_i64(total) else {
@@ -746,6 +769,9 @@ pub fn set_currency(record: &mut MoneyRecord, currency: Option<&str>) -> Result<
         record.total_minor = Some(scaled.to_string());
         record.places = new_places;
         record.currency = new_currency;
+        if mark_typed {
+            record.source = MoneySource::Typed;
+        }
         return Ok(());
     }
     if new_places < old_places {
@@ -755,15 +781,24 @@ pub fn set_currency(record: &mut MoneyRecord, currency: Option<&str>) -> Result<
         if value % divisor != 0 {
             record.currency = new_currency;
             record.amount_needs_check = true;
+            if mark_typed {
+                record.source = MoneySource::Typed;
+            }
             return Ok(());
         }
         record.total_minor = Some((value / divisor).to_string());
         record.places = new_places;
         record.currency = new_currency;
+        if mark_typed {
+            record.source = MoneySource::Typed;
+        }
         return Ok(());
     }
     record.places = new_places;
     record.currency = new_currency;
+    if mark_typed {
+        record.source = MoneySource::Typed;
+    }
     Ok(())
 }
 
@@ -790,6 +825,16 @@ pub fn carry_over(
     new_sha256: &str,
     new_rel_path: &str,
 ) -> Result<Option<MoneyRecord>, MoneyError> {
+    carry_over_record(vault, old_sha256, new_sha256, new_rel_path, false)
+}
+
+fn carry_over_record(
+    vault: &Path,
+    old_sha256: &str,
+    new_sha256: &str,
+    new_rel_path: &str,
+    mark_for_check: bool,
+) -> Result<Option<MoneyRecord>, MoneyError> {
     if !metadata::is_valid_sha256(old_sha256) || !metadata::is_valid_sha256(new_sha256) {
         return Err(MoneyError::InvalidHash);
     }
@@ -803,8 +848,16 @@ pub fn carry_over(
     };
     if old_sha256 == new_sha256 {
         let mut updated = old;
+        let mut changed = false;
         if updated.last_known_rel_path != new_rel_path {
             updated.last_known_rel_path = new_rel_path.to_string();
+            changed = true;
+        }
+        if mark_for_check && !updated.amount_needs_check {
+            updated.amount_needs_check = true;
+            changed = true;
+        }
+        if changed {
             write(vault, &updated)?;
         }
         return Ok(Some(updated));
@@ -822,8 +875,54 @@ pub fn carry_over(
     let mut copied = old;
     copied.sha256 = new_sha256.to_string();
     copied.last_known_rel_path = new_rel_path.to_string();
+    if mark_for_check {
+        copied.amount_needs_check = true;
+    }
     write(vault, &copied)?;
     Ok(Some(copied))
+}
+
+/// Conservative check used by recovery: a valid metadata record for another
+/// hash whose path matches, or any record that cannot be read safely, means
+/// metadata cannot prove who owns the path, so nothing is carried over.
+fn metadata_could_own_path(vault: &Path, normalized_rel_path: &str, except_sha256: &str) -> bool {
+    let dir = metadata::metadata_dir(vault);
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+        Ok(_) => return true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    }
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(_) => return true,
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(stem) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if stem == except_sha256 || !metadata::is_valid_sha256(stem) {
+            continue;
+        }
+        match metadata::read_metadata(vault, stem) {
+            Ok(Some(record)) => {
+                if metadata::normalize_rel_path(&record.last_known_rel_path) == normalized_rel_path
+                {
+                    return true;
+                }
+            }
+            Ok(None) => {}
+            Err(_) => return true,
+        }
+    }
+    false
 }
 
 /// Finds money records left behind when an older Ligpit moved details to a
@@ -884,7 +983,28 @@ pub fn recover_left_behind(
             continue;
         }
         let (new_sha256, new_rel_path) = owners[0];
-        if let Some(new_record) = carry_over(vault, &record.sha256, new_sha256, new_rel_path)? {
+        // Only carry over when the details really moved: the old metadata
+        // record is gone, the new hash has a detailed record at the same path,
+        // and no other metadata record still claims that path.
+        let old_metadata_gone = matches!(metadata::read_metadata(vault, &record.sha256), Ok(None));
+        if !old_metadata_gone {
+            continue;
+        }
+        let new_metadata_moved = match metadata::read_metadata(vault, new_sha256) {
+            Ok(Some(metadata)) => {
+                metadata::normalize_rel_path(&metadata.last_known_rel_path) == key
+            }
+            _ => false,
+        };
+        if !new_metadata_moved {
+            continue;
+        }
+        if metadata_could_own_path(vault, &key, new_sha256) {
+            continue;
+        }
+        if let Some(new_record) =
+            carry_over_record(vault, &record.sha256, new_sha256, new_rel_path, true)?
+        {
             copied.push(new_record);
         }
     }

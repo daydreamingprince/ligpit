@@ -8,6 +8,7 @@ use crate::decode::{self, DecodeError};
 use crate::fsops::{self, EntryKind};
 use crate::intake::{self, ImportStatus, ImportedFile};
 use crate::metadata::{self, Metadata};
+use crate::money::{self, DocKind as MoneyDocKind, MoneyDirection, MoneyRecord, MoneySource};
 use crate::paths::{self, ShelfKind};
 use crate::pdf::{self, PdfError, PdfOpen};
 use crate::rules::{
@@ -115,6 +116,9 @@ pub struct FileEdits {
     pub filename: Option<String>,
     pub due_date: Option<String>,
     pub reminder_note: Option<String>,
+    pub total_minor: Option<String>,
+    pub currency: Option<String>,
+    pub money_direction: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +146,16 @@ pub struct ReminderView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MoneyView {
+    pub total_minor: Option<String>,
+    pub currency: Option<String>,
+    pub money_direction: Option<MoneyDirection>,
+    pub amount_needs_check: bool,
+    pub currency_is_guess: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SuggestionView {
     pub date: String,
     pub date_needs_check: bool,
@@ -154,6 +168,7 @@ pub struct SuggestionView {
     pub doc_kind: String,
     pub doubtful_fields: Vec<String>,
     pub alt_date: Option<String>,
+    pub money: Option<MoneyView>,
 }
 
 /// One answer from describing a list of papers. A paper that fails has an error
@@ -628,7 +643,11 @@ fn shown_name_for(
     }
 }
 
-fn suggestion_view(suggestion: Suggestion, base_filename: &str) -> SuggestionView {
+fn suggestion_view(
+    suggestion: Suggestion,
+    base_filename: &str,
+    money: Option<MoneyView>,
+) -> SuggestionView {
     SuggestionView {
         date: format_date(suggestion.date),
         date_needs_check: suggestion.date_needs_check,
@@ -658,6 +677,7 @@ fn suggestion_view(suggestion: Suggestion, base_filename: &str) -> SuggestionVie
         doc_kind: suggestion.doc_kind.as_str().to_string(),
         doubtful_fields: suggestion.doubtful_fields,
         alt_date: suggestion.alt_date.map(format_date),
+        money,
     }
 }
 
@@ -668,6 +688,9 @@ struct PreparedEdits {
     item: Option<Option<String>>,
     due_date: Option<Option<String>>,
     reminder_note: Option<Option<String>>,
+    money_total: Option<Option<String>>,
+    money_currency: Option<String>,
+    money_direction: Option<MoneyDirection>,
 }
 
 impl PreparedEdits {
@@ -677,7 +700,26 @@ impl PreparedEdits {
             || self.item.is_some()
             || self.due_date.is_some()
             || self.reminder_note.is_some()
+            || self.has_money()
     }
+
+    fn has_money(&self) -> bool {
+        self.money_total.is_some()
+            || self.money_currency.is_some()
+            || self.money_direction.is_some()
+    }
+}
+
+fn invalid_amount() -> CommandError {
+    CommandError::new("invalidAmount", "That amount isn't valid.")
+}
+
+fn invalid_currency() -> CommandError {
+    CommandError::new("invalidAmount", "That currency isn't valid.")
+}
+
+fn invalid_direction() -> CommandError {
+    CommandError::new("invalidAmount", "That money direction isn't valid.")
 }
 
 fn prepare_edits(edits: &FileEdits) -> Result<PreparedEdits, CommandError> {
@@ -711,12 +753,45 @@ fn prepare_edits(edits: &FileEdits) -> Result<PreparedEdits, CommandError> {
             Some(value.trim().to_string())
         }
     });
+    let money_total = match edits.total_minor.as_deref() {
+        None => None,
+        Some("") => Some(None),
+        Some(raw) => {
+            let Some(value) = money::parse_total_minor_text(raw) else {
+                return Err(invalid_amount());
+            };
+            Some(Some(value.to_string()))
+        }
+    };
+    let money_currency = match edits.currency.as_deref() {
+        None => None,
+        Some(raw) => {
+            if raw.len() != 3 || !raw.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+                return Err(invalid_currency());
+            }
+            let code = raw.to_ascii_uppercase();
+            if crate::amounts::decimal_places(&code).is_none() {
+                return Err(invalid_currency());
+            }
+            Some(code)
+        }
+    };
+    let money_direction = match edits.money_direction.as_deref() {
+        None => None,
+        Some("out") => Some(MoneyDirection::Out),
+        Some("in") => Some(MoneyDirection::In),
+        Some("notPayment") | Some("not_payment") => Some(MoneyDirection::NotPayment),
+        Some(_) => return Err(invalid_direction()),
+    };
     Ok(PreparedEdits {
         date,
         store,
         item,
         due_date,
         reminder_note,
+        money_total,
+        money_currency,
+        money_direction,
     })
 }
 
@@ -835,6 +910,156 @@ fn apply_prepared_edits(record: &mut Metadata, prepared: &PreparedEdits) {
     }
 }
 
+fn apply_money_edits_to_record(
+    record: &mut MoneyRecord,
+    prepared: &PreparedEdits,
+) -> Result<(), CommandError> {
+    if !prepared.has_money() {
+        return Ok(());
+    }
+    record.source = MoneySource::Typed;
+    let total_edited = prepared.money_total.is_some();
+    if let Some(currency) = prepared.money_currency.as_deref() {
+        if total_edited {
+            let places = crate::amounts::decimal_places(currency).ok_or_else(invalid_currency)?;
+            record.currency = Some(currency.to_string());
+            record.places = places;
+        } else {
+            money::set_currency(record, Some(currency)).map_err(|error| match error {
+                money::MoneyError::InvalidCurrency => invalid_currency(),
+                _ => invalid_amount(),
+            })?;
+        }
+    }
+    if let Some(total) = &prepared.money_total {
+        match total {
+            Some(value) => {
+                record.total_minor = Some(value.clone());
+                record.amount_needs_check = false;
+                if prepared.money_currency.is_none() {
+                    record.places = record
+                        .currency
+                        .as_deref()
+                        .and_then(crate::amounts::decimal_places)
+                        .unwrap_or(2);
+                }
+            }
+            None => {
+                record.total_minor = None;
+                record.amount_needs_check = false;
+            }
+        }
+    }
+    if let Some(direction) = prepared.money_direction {
+        record.money_direction = Some(direction);
+    }
+    Ok(())
+}
+
+fn money_doc_kind(doc_kind: DocKind) -> MoneyDocKind {
+    crate::money_backfill::money_doc_kind(doc_kind)
+}
+
+fn money_reading_for_row(
+    root: &Path,
+    row: &FileRow,
+    doc_kind: DocKind,
+) -> Option<crate::amounts::AmountReading> {
+    let text = crate::money_backfill::read_text(root, &row.sha256);
+    let saved_shop = metadata::read_metadata(root, &row.sha256)
+        .ok()
+        .flatten()
+        .and_then(|record| record.store)
+        .or_else(|| row.store_text.clone());
+    let (shop_currency, usual_currency) =
+        crate::money_backfill::typed_currency_choices(root, saved_shop.as_deref());
+    let choices = crate::amounts::CurrencyChoices {
+        shop_currency: shop_currency.as_deref(),
+        usual_currency: usual_currency.as_deref(),
+    };
+    crate::money_backfill::read_money_from_text(&text, doc_kind, &choices)
+}
+
+fn money_view_from_reading(reading: &crate::amounts::AmountReading) -> MoneyView {
+    MoneyView {
+        total_minor: reading.total_minor.map(|value| value.to_string()),
+        currency: reading.currency.clone(),
+        money_direction: reading.money_direction.map(MoneyDirection::from),
+        amount_needs_check: reading.amount_needs_check,
+        currency_is_guess: reading.currency_is_guess,
+    }
+}
+
+fn money_view_from_record(
+    record: &MoneyRecord,
+    reading: Option<&crate::amounts::AmountReading>,
+) -> MoneyView {
+    let guess = if record.currency.is_none() && record.source != MoneySource::Typed {
+        reading
+            .filter(|reading| reading.currency_is_guess)
+            .and_then(|reading| reading.currency.clone())
+    } else {
+        None
+    };
+    MoneyView {
+        total_minor: record.total_minor.clone(),
+        currency: record.currency.clone().or(guess.clone()),
+        money_direction: record.money_direction,
+        amount_needs_check: record.amount_needs_check,
+        currency_is_guess: guess.is_some(),
+    }
+}
+
+fn money_view_for_row(
+    session: &VaultSession,
+    row: &FileRow,
+    doc_kind: DocKind,
+    prepared: Option<&PreparedEdits>,
+) -> Result<Option<MoneyView>, CommandError> {
+    let existing = money::read(&session.root, &row.sha256).ok().flatten();
+    let reading = money_reading_for_row(&session.root, row, doc_kind);
+    if let Some(prepared) = prepared.filter(|prepared| prepared.has_money()) {
+        let mut record = existing.clone().unwrap_or_else(|| {
+            reading
+                .as_ref()
+                .map(|reading| {
+                    MoneyRecord::from_reading(
+                        row.sha256.clone(),
+                        row.vault_rel_path.clone(),
+                        money_doc_kind(doc_kind),
+                        reading,
+                    )
+                })
+                .unwrap_or_else(|| {
+                    MoneyRecord::new(
+                        row.sha256.clone(),
+                        row.vault_rel_path.clone(),
+                        money_doc_kind(doc_kind),
+                        MoneySource::Read,
+                    )
+                })
+        });
+        apply_money_edits_to_record(&mut record, prepared)?;
+        return Ok(Some(money_view_from_record(&record, reading.as_ref())));
+    }
+    if let Some(record) = existing {
+        if record.doc_kind == MoneyDocKind::Other && record.total_minor.is_none() {
+            return Ok(None);
+        }
+        return Ok(Some(money_view_from_record(&record, reading.as_ref())));
+    }
+    let Some(reading) = reading else {
+        return Ok(None);
+    };
+    if matches!(doc_kind, DocKind::Unknown)
+        && reading.total_minor.is_none()
+        && !reading.currency_is_guess
+    {
+        return Ok(None);
+    }
+    Ok(Some(money_view_from_reading(&reading)))
+}
+
 fn normalize_requested_filename(raw: &str, original_ext: &str) -> String {
     let trimmed = raw.trim();
     if original_ext.is_empty() {
@@ -944,6 +1169,15 @@ fn map_metadata_read_error(error: metadata::MetadataError) -> CommandError {
     }
 }
 
+fn map_money_read_error(error: money::MoneyError) -> CommandError {
+    match error {
+        money::MoneyError::UnsupportedVersion { .. } => {
+            CommandError::new("newerLigpit", NEWER_LIGPIT_MESSAGE)
+        }
+        _ => CommandError::new("moneyFailed", "This paper's amount couldn't be read."),
+    }
+}
+
 fn map_move_error(error: &fsops::FsError) -> CommandError {
     if matches!(error, fsops::FsError::CaseRenameUnsupported { .. }) {
         CommandError::new(
@@ -1007,16 +1241,60 @@ fn metadata_changed_apart_from_turn(written: &Metadata, current: Option<&Metadat
     }
 }
 
-fn restore_previous_metadata(
+fn map_money_write_error(_error: money::MoneyError) -> CommandError {
+    CommandError::new("moneyFailed", "This paper's amount couldn't be saved.")
+}
+
+fn write_money_record(root: &Path, record: &MoneyRecord) -> Result<(), CommandError> {
+    if super::take_fail_next_money_write() {
+        return Err(map_money_write_error(money::MoneyError::Io {
+            path: root.to_path_buf(),
+            source: std::io::Error::other("injected money write stop"),
+        }));
+    }
+    money::write(root, record).map_err(map_money_write_error)
+}
+
+/// Puts metadata and (when asked) the money record back as they were before a
+/// filing attempt. Used by every failure path of filing so no half state stays.
+fn restore_previous_details(
     session: &VaultSession,
     sha256: &str,
-    previous: Option<&Metadata>,
+    previous_metadata: Option<&Metadata>,
+    previous_money: Option<Option<&MoneyRecord>>,
 ) -> Result<(), CommandError> {
-    match previous {
+    let metadata_result = match previous_metadata {
         Some(metadata) => metadata::write_metadata(&session.root, metadata),
         None => metadata::remove_metadata(&session.root, sha256).map(|_| ()),
     }
-    .map_err(|_| CommandError::new("metadataFailed", "This file's details couldn't be saved."))
+    .map_err(|_| CommandError::new("metadataFailed", "This file's details couldn't be saved."));
+    let money_result = match previous_money {
+        None => Ok(()),
+        Some(previous) => match money::read(&session.root, sha256) {
+            Ok(current) => match previous {
+                Some(previous) if current.as_ref() != Some(previous) => {
+                    money::restore(&session.root, previous).map_err(map_money_write_error)
+                }
+                Some(_) => Ok(()),
+                None => money::remove(&session.root, sha256)
+                    .map(|_| ())
+                    .map_err(map_money_write_error),
+            },
+            Err(_) => Ok(()),
+        },
+    };
+    metadata_result.and(money_result)
+}
+
+fn restore_previous_money(
+    root: &Path,
+    previous: Option<&MoneyRecord>,
+    sha256: &str,
+) -> Result<(), money::MoneyError> {
+    match previous {
+        Some(record) => money::restore(root, record),
+        None => money::remove(root, sha256).map(|_| ()),
+    }
 }
 
 /// Turns a Windows verbatim path into the ordinary form Explorer accepts:
@@ -1417,6 +1695,7 @@ impl AppState {
         ensure_row_path_inside_vault(&session, &row)?;
         let (mut suggestion, base_filename) = suggestion_for_row(&session, &row);
         let shelf = suggestion.shelf;
+        let money = money_view_for_row(&session, &row, suggestion.doc_kind, None)?;
         let shown = shown_name_for(&session, shelf, suggestion.date, &base_filename);
         suggestion.filename = shown.clone();
         self.remember_shown(
@@ -1425,7 +1704,7 @@ impl AppState {
             &shown,
             shelf.map(|shelf| shelf.folder_name().to_string()),
         );
-        Ok(suggestion_view(suggestion, &base_filename))
+        Ok(suggestion_view(suggestion, &base_filename, money))
     }
 
     pub fn suggest_file_with_edits(
@@ -1499,6 +1778,7 @@ impl AppState {
         suggestion
             .doubtful_fields
             .retain(|field| field != "store" && field != "item");
+        let money = money_view_for_row(&session, &row, suggestion.doc_kind, Some(&prepared))?;
         let shown = shown_name_for(&session, chosen_shelf, details.date, &base_filename);
         suggestion.filename = shown.clone();
         self.remember_shown(
@@ -1507,7 +1787,7 @@ impl AppState {
             &shown,
             chosen_shelf.map(|shelf| shelf.folder_name().to_string()),
         );
-        Ok(suggestion_view(suggestion, &base_filename))
+        Ok(suggestion_view(suggestion, &base_filename, money))
     }
 
     fn ingest_changed_inbox_file(
@@ -1558,6 +1838,80 @@ impl AppState {
             metadata::read_metadata(&session.root, &row.sha256).map_err(map_metadata_read_error)?;
         let existing_new =
             metadata::read_metadata(&session.root, actual_sha).map_err(map_metadata_read_error)?;
+        let old_money = money::read(&session.root, &row.sha256).map_err(map_money_read_error)?;
+        let existing_new_money =
+            money::read(&session.root, actual_sha).map_err(map_money_read_error)?;
+        let previous_new_money = existing_new_money.clone();
+        let mut new_money = existing_new_money.clone();
+        if let Some(old_typed) = old_money
+            .as_ref()
+            .filter(|record| record.source == MoneySource::Typed)
+        {
+            let replace = new_money
+                .as_ref()
+                .is_none_or(|record| record.source != MoneySource::Typed);
+            if replace {
+                let mut copied = old_typed.clone();
+                copied.sha256 = actual_sha.to_string();
+                copied.last_known_rel_path = row.vault_rel_path.clone();
+                new_money = Some(copied);
+            }
+        }
+        let mut write_new_money = false;
+        if prepared.has_money() {
+            let mut record = match new_money.clone() {
+                Some(record) => record,
+                None => {
+                    let text = crate::money_backfill::read_text(&session.root, actual_sha);
+                    let suggestion = crate::money_backfill::suggestion_for_parts(
+                        basename(&row.vault_rel_path),
+                        &text,
+                        mtime_ms,
+                    );
+                    let saved_shop = existing_new
+                        .as_ref()
+                        .and_then(|record| record.store.clone())
+                        .or_else(|| {
+                            old_metadata
+                                .as_ref()
+                                .and_then(|record| record.store.clone())
+                        })
+                        .or_else(|| row.store_text.clone());
+                    let (shop_currency, usual_currency) =
+                        crate::money_backfill::typed_currency_choices(
+                            &session.root,
+                            saved_shop.as_deref(),
+                        );
+                    let choices = crate::amounts::CurrencyChoices {
+                        shop_currency: shop_currency.as_deref(),
+                        usual_currency: usual_currency.as_deref(),
+                    };
+                    match crate::money_backfill::read_money_from_text(
+                        &text,
+                        suggestion.doc_kind,
+                        &choices,
+                    ) {
+                        Some(reading) => MoneyRecord::from_reading(
+                            actual_sha,
+                            row.vault_rel_path.clone(),
+                            money_doc_kind(suggestion.doc_kind),
+                            &reading,
+                        ),
+                        None => MoneyRecord::new(
+                            actual_sha,
+                            row.vault_rel_path.clone(),
+                            money_doc_kind(suggestion.doc_kind),
+                            MoneySource::Read,
+                        ),
+                    }
+                }
+            };
+            apply_money_edits_to_record(&mut record, &prepared)?;
+            new_money = Some(record);
+            write_new_money = true;
+        } else if new_money.is_some() && new_money != existing_new_money {
+            write_new_money = true;
+        }
         let shared_existing = existing_new
             .as_ref()
             .is_some_and(Metadata::has_filed_details);
@@ -1593,15 +1947,36 @@ impl AppState {
             };
         {
             let _rotation = metadata::lock_rotation_gate();
-            if write_metadata {
-                metadata::write_metadata(&session.root, &record).map_err(|_| {
-                    CommandError::new("metadataFailed", "This file's details couldn't be saved.")
-                })?;
+            if write_new_money {
+                if let Some(record) = new_money.as_ref() {
+                    if let Err(error) = write_money_record(&session.root, record) {
+                        let _ = restore_previous_money(
+                            &session.root,
+                            previous_new_money.as_ref(),
+                            actual_sha,
+                        );
+                        return Err(error);
+                    }
+                }
             }
-            if old_metadata.is_some() && !old_holder {
-                metadata::remove_metadata(&session.root, &row.sha256).map_err(|_| {
-                    CommandError::new("metadataFailed", "This file's details couldn't be saved.")
-                })?;
+            if write_metadata && metadata::write_metadata(&session.root, &record).is_err() {
+                let _ =
+                    restore_previous_money(&session.root, previous_new_money.as_ref(), actual_sha);
+                return Err(CommandError::new(
+                    "metadataFailed",
+                    "This file's details couldn't be saved.",
+                ));
+            }
+            if old_metadata.is_some()
+                && !old_holder
+                && metadata::remove_metadata(&session.root, &row.sha256).is_err()
+            {
+                let _ =
+                    restore_previous_money(&session.root, previous_new_money.as_ref(), actual_sha);
+                return Err(CommandError::new(
+                    "metadataFailed",
+                    "This file's details couldn't be saved.",
+                ));
             }
         }
         let changed = session
@@ -1633,10 +2008,20 @@ impl AppState {
     }
 
     pub fn file_file(&self, id: i64, edits: FileEdits) -> Result<FileResult, CommandError> {
-        let _gate = self.acquire_file_gate(id);
         let session = self.session()?;
+        let initial = resolve_row(&session, id)?;
+        ensure_row_path_inside_vault(&session, &initial)?;
+        let _gates = self
+            .acquire_sha_gates(&session.db, &initial.sha256)
+            .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
         let row = resolve_row(&session, id)?;
         ensure_row_path_inside_vault(&session, &row)?;
+        if row.sha256 != initial.sha256 {
+            return Err(CommandError::new(
+                "fileChanged",
+                "This file changed, so it was read again. Press File again.",
+            ));
+        }
         #[cfg(debug_assertions)]
         if let Some(pause) = super::testing::take_filing_pause_for(&row.vault_rel_path) {
             pause.enter_and_wait();
@@ -1664,6 +2049,7 @@ impl AppState {
             })?;
         let shelf = shelf_from_str(shelf_raw)
             .ok_or_else(|| CommandError::new("invalidShelf", "Choose one of the six drawers."))?;
+        let prepared = prepare_edits(&edits)?;
 
         let previous_row = row.clone();
         let source_path = match existing_vault_file(&session, &row.vault_rel_path) {
@@ -1696,11 +2082,33 @@ impl AppState {
             };
             return Err(CommandError::new("fileChanged", message));
         }
-        let prepared = prepare_edits(&edits)?;
         let previous_metadata =
             metadata::read_metadata(&session.root, &row.sha256).map_err(map_metadata_read_error)?;
+        let previous_money =
+            money::read(&session.root, &row.sha256).map_err(map_money_read_error)?;
         let suggestion = raw_suggestion_for_row(&session, &row);
         let details = resolve_filing_details(previous_metadata.as_ref(), &suggestion, &prepared);
+        let mut written_money = match previous_money.clone() {
+            Some(record) => record,
+            None => {
+                let reading = money_reading_for_row(&session.root, &row, suggestion.doc_kind);
+                match reading {
+                    Some(reading) => MoneyRecord::from_reading(
+                        row.sha256.clone(),
+                        row.vault_rel_path.clone(),
+                        money_doc_kind(suggestion.doc_kind),
+                        &reading,
+                    ),
+                    None => MoneyRecord::new(
+                        row.sha256.clone(),
+                        row.vault_rel_path.clone(),
+                        money_doc_kind(suggestion.doc_kind),
+                        MoneySource::Read,
+                    ),
+                }
+            }
+        };
+        apply_money_edits_to_record(&mut written_money, &prepared)?;
         let original_filename = basename(&row.vault_rel_path).to_string();
         let original_ext = Path::new(&original_filename)
             .extension()
@@ -1751,6 +2159,19 @@ impl AppState {
         metadata::write_metadata(&session.root, &metadata_record).map_err(|_| {
             CommandError::new("metadataFailed", "This file's details couldn't be saved.")
         })?;
+        let write_money_pre =
+            previous_money.as_ref() != Some(&written_money) || previous_money.is_none();
+        if write_money_pre {
+            if let Err(error) = write_money_record(&session.root, &written_money) {
+                let _ = restore_previous_details(
+                    &session,
+                    &row.sha256,
+                    previous_metadata.as_ref(),
+                    Some(previous_money.as_ref()),
+                );
+                return Err(error);
+            }
+        }
 
         let year = details.date.year();
         let year_dir_rel = format!("{}/{}", shelf.folder_name(), year);
@@ -1764,10 +2185,11 @@ impl AppState {
             let filing_dir = match fsops::ensure_filing_dir(&session.root, shelf, year) {
                 Ok(dir) => dir,
                 Err(error) => {
-                    let _ = restore_previous_metadata(
+                    let _ = restore_previous_details(
                         &session,
                         &row.sha256,
                         previous_metadata.as_ref(),
+                        Some(previous_money.as_ref()),
                     );
                     if error.is_sharing_violation() {
                         return Err(map_move_error(&error));
@@ -1865,6 +2287,11 @@ impl AppState {
                             .unwrap_or_else(|_| metadata_record.last_known_rel_path.clone());
                         metadata_record.last_known_rel_path = published_rel.clone();
                         let _ = metadata::write_metadata(&session.root, &metadata_record);
+                        let mut moved_money = written_money.clone();
+                        if moved_money.last_known_rel_path == row.vault_rel_path {
+                            moved_money.last_known_rel_path = published_rel.clone();
+                            let _ = money::restore(&session.root, &moved_money);
+                        }
                         return Err(CommandError::new(
                             "moveFailed",
                             "This file moved, but Ligpit couldn't finish checking it. Its details are saved.",
@@ -1873,10 +2300,11 @@ impl AppState {
                     if moved_back {
                         remove_empty_created_year_dir(&session, self, &year_dir_rel);
                     }
-                    let _ = restore_previous_metadata(
+                    let _ = restore_previous_details(
                         &session,
                         &row.sha256,
                         previous_metadata.as_ref(),
+                        Some(previous_money.as_ref()),
                     );
                     if error.is_sharing_violation() {
                         Err(map_move_error(&error))
@@ -1934,13 +2362,23 @@ impl AppState {
                 ));
             }
             remove_empty_created_year_dir(&session, self, &year_dir_rel);
-            let _ = restore_previous_metadata(&session, &row.sha256, previous_metadata.as_ref());
+            let _ = restore_previous_details(
+                &session,
+                &row.sha256,
+                previous_metadata.as_ref(),
+                Some(previous_money.as_ref()),
+            );
             return Err(CommandError::new(
                 "fileChanged",
                 "This file changed while it was being filed. Nothing was filed.",
             ));
         }
         metadata_record.last_known_rel_path = new_rel_path.clone();
+        let update_money_path = written_money.last_known_rel_path == row.vault_rel_path
+            && written_money.last_known_rel_path != new_rel_path;
+        if update_money_path {
+            written_money.last_known_rel_path = new_rel_path.clone();
+        }
         self.record_filing(super::FilingUndoRecord {
             vault_root: session.root.clone(),
             id,
@@ -1954,12 +2392,21 @@ impl AppState {
             previous_row,
             previous_metadata,
             written_metadata: Some(metadata_record.clone()),
+            previous_money: previous_money.clone(),
+            written_money: Some(written_money.clone()),
             year_dir_rel,
             filing_completed: false,
         });
 
-        let details_saved = !super::take_fail_next_post_move_metadata_write()
+        let metadata_saved = !super::take_fail_next_post_move_metadata_write()
             && metadata::write_metadata(&session.root, &metadata_record).is_ok();
+        let money_post_saved = if update_money_path {
+            !super::take_fail_next_post_move_money_write()
+                && write_money_record(&session.root, &written_money).is_ok()
+        } else {
+            true
+        };
+        let details_saved = metadata_saved && money_post_saved;
 
         let mut updated = row.clone();
         updated.vault_rel_path = new_rel_path.clone();
@@ -2044,8 +2491,12 @@ impl AppState {
     }
 
     fn edit_filed_paper(&self, id: i64, edit: PaperEdit) -> Result<FileResult, CommandError> {
-        let _gate = self.acquire_file_gate(id);
         let session = self.session()?;
+        let initial = resolve_row(&session, id)?;
+        ensure_row_path_inside_vault(&session, &initial)?;
+        let _gates = self
+            .acquire_sha_gates(&session.db, &initial.sha256)
+            .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
         let row = resolve_row(&session, id)?;
         ensure_row_path_inside_vault(&session, &row)?;
         let current_shelf = filed_shelf_kind(&row).ok_or_else(|| {
@@ -2188,10 +2639,11 @@ impl AppState {
                 );
                 let filing_dir = fsops::ensure_filing_dir(&session.root, target_shelf, target_year)
                     .map_err(|error| {
-                        let _ = restore_previous_metadata(
+                        let _ = restore_previous_details(
                             &session,
                             &row.sha256,
                             previous_metadata.as_ref(),
+                            None,
                         );
                         map_move_error(&error)
                     })?;
@@ -2276,10 +2728,11 @@ impl AppState {
                         fsops::entry_kind_no_follow(&source_path),
                         Ok(Some(EntryKind::File))
                     );
-                    let _ = restore_previous_metadata(
+                    let _ = restore_previous_details(
                         &session,
                         &row.sha256,
                         previous_metadata.as_ref(),
+                        None,
                     );
                     if !file_at_source && !source_still_there {
                         return Err(CommandError::new(
@@ -2319,7 +2772,8 @@ impl AppState {
                 ));
             }
             remove_empty_created_year_dir(&session, self, &target_dir_rel);
-            let _ = restore_previous_metadata(&session, &row.sha256, previous_metadata.as_ref());
+            let _ =
+                restore_previous_details(&session, &row.sha256, previous_metadata.as_ref(), None);
             return Err(CommandError::new(
                 "fileChanged",
                 "This file changed while it was being moved. Nothing was moved.",
@@ -2352,6 +2806,8 @@ impl AppState {
             previous_row: row.clone(),
             previous_metadata: previous_metadata.clone(),
             written_metadata: Some(metadata_record.clone()),
+            previous_money: None,
+            written_money: None,
             year_dir_rel: target_dir_rel.clone(),
             filing_completed: false,
         });
@@ -2425,6 +2881,55 @@ impl AppState {
         let (program, args) = reveal_command_for(&canonical);
         launch(&program, &args)
             .map_err(|_| CommandError::new("showFailed", "Couldn't show this file in its folder."))
+    }
+
+    pub fn money_set_currency(&self, id: i64, currency: Option<&str>) -> Result<(), CommandError> {
+        let session = self.session()?;
+        let initial = resolve_row(&session, id)?;
+        ensure_row_path_inside_vault(&session, &initial)?;
+        let _gates = self
+            .acquire_sha_gates(&session.db, &initial.sha256)
+            .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
+        let row = resolve_row(&session, id)?;
+        ensure_row_path_inside_vault(&session, &row)?;
+        if row.sha256 != initial.sha256 {
+            return Err(CommandError::new(
+                "fileChanged",
+                "This file changed, so nothing was changed.",
+            ));
+        }
+        let _storage = self.lock_storage();
+        let existing = money::read(&session.root, &row.sha256).map_err(map_money_read_error)?;
+        let mut record = match existing {
+            Some(record) => record,
+            None => {
+                if filed_shelf_kind(&row).is_none() && row.shelf.is_none() {
+                    return Err(CommandError::new(
+                        "notFiled",
+                        "File this paper first, then change its amount.",
+                    ));
+                }
+                if currency.is_none() {
+                    return Ok(());
+                }
+                let doc_kind = raw_suggestion_for_row(&session, &row).doc_kind;
+                MoneyRecord::new(
+                    row.sha256.clone(),
+                    row.vault_rel_path.clone(),
+                    money_doc_kind(doc_kind),
+                    MoneySource::Typed,
+                )
+            }
+        };
+        let before = record.clone();
+        money::set_currency(&mut record, currency).map_err(|error| match error {
+            money::MoneyError::InvalidCurrency => invalid_currency(),
+            _ => invalid_amount(),
+        })?;
+        if record == before {
+            return Ok(());
+        }
+        write_money_record(&session.root, &record)
     }
 
     pub fn rotate_file(&self, id: i64, clockwise: bool) -> Result<FileView, CommandError> {
@@ -2610,6 +3115,8 @@ impl AppState {
             .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
         let current_metadata = metadata::read_metadata(&session.root, &record.sha256)
             .map_err(map_metadata_read_error)?;
+        let current_money =
+            money::read(&session.root, &record.sha256).map_err(map_money_read_error)?;
         let (restored_rel_path, restored_filename) = {
             let _storage = self.lock_storage();
             let restore_year_rel = crate::vault::is_year_dir_rel(&restore_parent_rel)
@@ -2671,10 +3178,48 @@ impl AppState {
         }
         .to_string();
         self.finish_undo_record(id, &record.shelf, &record.filed_filename);
-        let mut details_saved = !super::take_fail_next_post_move_metadata_write();
+        let metadata_writable = !super::take_fail_next_post_move_metadata_write();
+        let mut details_saved = metadata_writable;
         let mut shared_ok = true;
         let mut pending_restore: Option<Option<Metadata>> = None;
 
+        if let Some(written) = record.written_money.as_ref() {
+            let changed_apart = match current_money.as_ref() {
+                Some(current) => {
+                    let mut expected = written.clone();
+                    expected.last_known_rel_path.clear();
+                    let mut actual = current.clone();
+                    actual.last_known_rel_path.clear();
+                    expected != actual
+                }
+                None => false,
+            };
+            if !changed_apart {
+                let money_saved = if other_holder {
+                    let unchanged = current_money
+                        .as_ref()
+                        .is_none_or(|current| current == written);
+                    if unchanged {
+                        match &record.previous_money {
+                            Some(previous) => money::restore(&session.root, previous).is_ok(),
+                            None => money::remove(&session.root, &record.sha256).is_ok(),
+                        }
+                    } else {
+                        true
+                    }
+                } else {
+                    match &record.previous_money {
+                        Some(previous) => {
+                            let mut restored_money = previous.clone();
+                            restored_money.last_known_rel_path = restored_rel_path.clone();
+                            money::restore(&session.root, &restored_money).is_ok()
+                        }
+                        None => money::remove(&session.root, &record.sha256).is_ok(),
+                    }
+                };
+                details_saved &= money_saved;
+            }
+        }
         let changed_apart_from_turn = record.written_metadata.as_ref().is_some_and(|written| {
             metadata_changed_apart_from_turn(written, current_metadata.as_ref())
         });
@@ -2692,7 +3237,7 @@ impl AppState {
             if unchanged {
                 let restored = match &record.previous_metadata {
                     Some(previous) => {
-                        let saved = details_saved
+                        let saved = metadata_writable
                             && metadata::write_metadata(&session.root, previous).is_ok();
                         details_saved &= saved;
                         if !details_saved {
@@ -2701,7 +3246,7 @@ impl AppState {
                         previous.clone()
                     }
                     None => {
-                        let saved = details_saved
+                        let saved = metadata_writable
                             && metadata::remove_metadata(&session.root, &record.sha256).is_ok();
                         details_saved &= saved;
                         if !details_saved {
@@ -2729,7 +3274,7 @@ impl AppState {
                     if current_rotation.is_some() {
                         restored_metadata.rotated_deg = current_rotation;
                     }
-                    let saved = details_saved
+                    let saved = metadata_writable
                         && metadata::write_metadata(&session.root, &restored_metadata).is_ok();
                     details_saved &= saved;
                     if !details_saved {
@@ -2743,14 +3288,14 @@ impl AppState {
                     if let Some(rotation) = current_rotation {
                         let mut kept = Metadata::new(&record.sha256, &restored_rel_path);
                         kept.set_rotation_deg(rotation);
-                        let saved =
-                            details_saved && metadata::write_metadata(&session.root, &kept).is_ok();
+                        let saved = metadata_writable
+                            && metadata::write_metadata(&session.root, &kept).is_ok();
                         details_saved &= saved;
                         if !details_saved {
                             pending_restore = Some(Some(kept));
                         }
                     } else {
-                        let saved = details_saved
+                        let saved = metadata_writable
                             && metadata::remove_metadata(&session.root, &record.sha256).is_ok();
                         details_saved &= saved;
                         if !details_saved {
@@ -3220,6 +3765,18 @@ pub async fn rename_file(
 ) -> Result<FileResult, CommandError> {
     let state = shared(&state);
     tauri::async_runtime::spawn_blocking(move || state.rename_file(id, name))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn money_set_currency(
+    state: State<'_, Arc<AppState>>,
+    id: i64,
+    currency: Option<String>,
+) -> Result<(), CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.money_set_currency(id, currency.as_deref()))
         .await
         .map_err(|_| CommandError::internal())?
 }

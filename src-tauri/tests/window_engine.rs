@@ -645,6 +645,9 @@ fn undo_restores_metadata_and_row_fields_that_existed_before_filing() {
                 due_date: Some(String::new()),
                 reminder_note: Some("New note".to_string()),
                 filename: Some("filed.png".to_string()),
+                total_minor: None,
+                currency: None,
+                money_direction: None,
             },
         )
         .expect("file with edits");
@@ -2140,6 +2143,9 @@ fn undo_restores_details_when_the_saved_record_is_gone() {
                 due_date: Some(String::new()),
                 reminder_note: Some("New note".to_string()),
                 filename: Some("filed.png".to_string()),
+                total_minor: None,
+                currency: None,
+                money_direction: None,
             },
         )
         .expect("file with edits");

@@ -42,6 +42,8 @@ Command error codes:
 | `invalidShelf` | The drawer is not one of the six. |
 | `invalidDate` | A date was not a real `YYYY-MM-DD` date. |
 | `metadataFailed` | The file's metadata could not be saved. |
+| `invalidAmount` | A money field was not a valid amount, currency code or direction. Nothing was changed. |
+| `moneyFailed` | The paper's money record could not be read or saved. Nothing was changed. |
 | `moveFailed` | A move failed and nothing was lost. For `file_file` the file is still in Inbox; for a filed paper the message names a read-only folder or says nothing was changed. |
 | `notFiled` | `move_file` or `rename_file` was called on a paper still in Inbox. |
 | `invalidName` | `rename_file` was called with an empty name. |
@@ -156,7 +158,10 @@ arrive at once.
   "item": "Claw Hammer",
   "filename": "2026-03-14_Acme-Hardware_claw-hammer-receipt.png",
   "dueDate": null,
-  "reminderNote": null
+  "reminderNote": null,
+  "totalMinor": null,
+  "currency": null,
+  "moneyDirection": null
 }
 ```
 
@@ -164,7 +169,13 @@ Every field is optional on the wire. `shelf` is required by `file_file`. An
 absent `date`, `store`, `item` or `filename` uses the suggestion; an empty
 string clears an optional value or falls back to the suggested date/name.
 `filename` is always passed through the same safe naming rules as suggestions.
-The year folder comes from the chosen date.
+The year folder comes from the chosen date. `totalMinor` is whole smallest
+units as text in the chosen currency's scale; an empty string removes the
+amount. `currency` is a three-letter ISO 4217 code (uppercased) or an empty
+string is invalid; when `totalMinor` is also present it is taken to be in that
+currency's scale, otherwise the saved amount is rescaled. `moneyDirection` is
+`out`, `in` or `notPayment`. Invalid values return `invalidAmount` before
+anything changes. Any money edit is saved as a `typed` answer.
 
 ### `FileResult`
 
@@ -428,12 +439,23 @@ No network, no model, no default shelf.
   "reminder": null,
   "docKind": "receipt",
   "doubtfulFields": [],
-  "altDate": null
+  "altDate": null,
+  "money": {
+    "totalMinor": "125000",
+    "currency": "PHP",
+    "moneyDirection": "out",
+    "amountNeedsCheck": false,
+    "currencyIsGuess": false
+  }
 }
 ```
 
 `docKind` is `receipt`, `warranty`, `bill`, `id`, `medical`, `letter` or
-`unknown`. `doubtfulFields` names fields to check (for example `date`,
+`unknown`. `money` is `null` when the paper has no amount reading; otherwise
+it holds the saved money record first, or an amount worked out from the saved
+text when no record exists. A guessed currency is shown with
+`currencyIsGuess: true` and is never saved; an amount with no currency yet is
+in hundredths (`currency: null`). `doubtfulFields` names fields to check (for example `date`,
 `shelf`, `store`, `item`). When an ambiguous numeric date has two readings,
 `dateNeedsCheck` is true and `altDate` holds the other reading (also listed as
 `date` in `doubtfulFields`). `reminder` is `null` or
@@ -485,8 +507,11 @@ overwritten and a collision gets a numbered suffix. Metadata `.ligpit` JSON is
 written before and after the move; if the index update fails after the move,
 the file and metadata are still correct after a rebuild and the command returns
 `indexFailed`. A file still being read can be filed, and its OCR result lands on
-the new row by content hash. Calling `file_file` twice quickly files once: the
-second call returns the same filed file with `from` set to the new path.
+the new row by content hash. Money edits are checked and the money record is
+written beside the pre-move metadata; if writing money fails, papers, metadata
+and money are left as they were and nothing moves. Calling `file_file` twice
+quickly files once: the second call returns the same filed file with `from` set
+to the new path.
 
 ### `undo_filing(id)`
 
@@ -558,9 +583,33 @@ stays as it is. If the old year folder was created by the move and is now
 empty, it is removed; drawer folders are never removed. The command is safe
 for a double call, for undo right after `file_file`, `move_file` or
 `rename_file` returns, for undo while another paper is being moved, and for
-filing the same paper again after undo. If the move back succeeds but the index
-update fails, it returns `indexFailed`; the file and metadata are already
-restored and the next start shows the file correctly.
+filing the same paper again after undo. Undo also puts back or removes the
+money record written by filing; if the money record was changed after filing
+it is kept. If the move back succeeds but the index update fails, it returns
+`indexFailed`; the file and metadata are already restored and the next start
+shows the file correctly.
+
+### `money_set_currency(id, currency?)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `id` | number | Index id of a filed paper. |
+| `currency` | string or null | Three-letter ISO 4217 code, or `null` to clear the chosen currency. |
+
+Result: none (`null` on the wire).
+
+The record is rescaled to the new currency's decimal places using whole-number
+arithmetic; a change that cannot be exact keeps the old total and places and
+sets `amountNeedsCheck`. Choosing a currency makes the answer `typed`, so
+reading or backfill never replaces it. Invalid codes return `invalidAmount`
+and change nothing. The command takes the file gates for every index row with
+the same content hash in ascending id order, then the content gate, then the
+shared folder lock, before writing. Only filed papers can be changed; an
+unfiled paper with no saved record returns `notFiled`. Choosing `null` clears
+the currency without changing the record's source, and when there is no saved
+record it changes nothing.
 
 ### `move_file(id, shelf, date?)`
 
