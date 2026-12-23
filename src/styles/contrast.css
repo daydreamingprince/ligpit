@@ -114,6 +114,7 @@
   .qr-which [aria-pressed='true'],
   .qr-kind[aria-pressed='true'],
   .placehead > .tb[aria-pressed='true'],
+  .placehead > .tb[aria-expanded='true'],
   .switch[aria-checked='true'] i { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .rc-line[aria-pressed='true'] *,
   .cur-menu button[aria-pressed='true'] * { color: HighlightText; }
