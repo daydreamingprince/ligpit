@@ -318,16 +318,20 @@ fn load_papers() -> Vec<ExamPaper> {
             expect: parse_expect(first_line),
         });
     }
-    assert_eq!(papers.len(), 220, "exam should hold 220 papers");
+    assert_eq!(papers.len(), 265, "exam should hold 265 papers");
     papers
 }
 
 fn run_paper(paper: &ExamPaper) -> Suggestion {
+    run_paper_with_order(paper, paper.order)
+}
+
+fn run_paper_with_order(paper: &ExamPaper, date_order: DateOrder) -> Suggestion {
     suggest(SuggestInput {
         filename: "scan.pdf",
         text: &paper.text,
         today: today(),
-        date_order: paper.order,
+        date_order,
         exif_date: None,
         modified_date: None,
     })
@@ -1149,5 +1153,103 @@ fn cause13_small_item_faults_are_cleaned() {
             ("E118", Field::Item, Outcome::Right),
             ("E11", Field::Item, Outcome::Right),
         ],
+    );
+}
+
+#[test]
+fn q35_exam_runs_once_day_first_and_once_month_first() {
+    let papers = load_papers();
+    let mut failures = Vec::new();
+    for (label, order) in [
+        ("day-first", DateOrder::Dmy),
+        ("month-first", DateOrder::Mdy),
+    ] {
+        let mut outcomes = Vec::new();
+        for paper in &papers {
+            let got = run_paper_with_order(paper, order);
+            let outcome = score(&got, &paper.expect);
+            if outcome.date == Outcome::WrongSure {
+                failures.push(format!(
+                    "{label} {} date {} is surely wrong",
+                    paper.id, got.date
+                ));
+            }
+            if !paper.expect.date_dates.is_empty()
+                && !paper.expect.date_dates.contains(&got.date)
+                && !got.date_needs_check
+                && !is_doubtful(&got, "date")
+            {
+                failures.push(format!(
+                    "{label} {} date {} differs without a check",
+                    paper.id, got.date
+                ));
+            }
+            outcomes.push(outcome);
+        }
+        let scores = Scores::from_outcomes(&outcomes);
+        println!("{label} pass:");
+        print_table(&scores);
+    }
+
+    for order in [DateOrder::Dmy, DateOrder::Mdy] {
+        for (id, want_date, want_reminder, want_check) in [
+            (
+                "E176",
+                NaiveDate::from_ymd_opt(2026, 3, 5).expect("valid date"),
+                NaiveDate::from_ymd_opt(2029, 3, 4).expect("valid date"),
+                true,
+            ),
+            (
+                "E183",
+                NaiveDate::from_ymd_opt(2026, 3, 2).expect("valid date"),
+                NaiveDate::from_ymd_opt(2026, 3, 22).expect("valid date"),
+                false,
+            ),
+        ] {
+            let got = run_paper_with_order(paper(&papers, id), order);
+            if got.date != want_date
+                || got.date_needs_check != want_check
+                || got.reminder.as_ref().map(|entry| entry.date) != Some(want_reminder)
+            {
+                failures.push(format!(
+                    "{id} under {order:?}: date={} check={} reminder={:?}, want {want_date} {want_reminder} check={want_check}",
+                    got.date,
+                    got.date_needs_check,
+                    got.reminder.as_ref().map(|entry| entry.date)
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "q35 both order exam runs:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+#[ignore = "measures this computer's speed; run by hand"]
+fn q35b_thousand_suggest_calls_stay_close_to_main() {
+    let papers = load_papers();
+    let longest = papers
+        .iter()
+        .max_by_key(|paper| paper.text.len())
+        .expect("papers exist");
+    let elapsed = best_cpu_duration(3, "1000 suggest calls", || {
+        for _ in 0..1000 {
+            let _ = run_paper(longest);
+        }
+    });
+    let per_call = elapsed / 1000;
+    println!(
+        "perf 1000 calls {} ({} bytes): {:?} total {:?} per call",
+        longest.id,
+        longest.text.len(),
+        elapsed,
+        per_call
+    );
+    assert!(
+        per_call <= Duration::from_micros(1541),
+        "1000 suggest calls took {per_call:?} per call, over 20% slower than main's 1.285ms"
     );
 }

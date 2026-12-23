@@ -7202,3 +7202,1050 @@ fn tagalog_water_notice_is_a_bill() {
         Some(d(2026, 3, 20))
     );
 }
+
+#[test]
+fn q35_non_shop_headings_and_sample_marks_never_name_the_shop() {
+    let mut failures = Vec::new();
+    let document_titles = [
+        "AGREEMENT",
+        "AGREEMENT TO SELL",
+        "CERTIFICATE OF EMPLOYMENT",
+        "CERTIFICATE",
+        "PASSPORT",
+        "BUSINESS PERMIT",
+        "PERMIT",
+        "DRIVING LICENCE",
+        "LICENCE",
+        "APPLICATION FORM",
+        "FORM",
+        "BANK STATEMENT",
+        "STATEMENT",
+        "OFFICIAL RECEIPT",
+        "KASUNDUAN SA PAGBIBILI",
+        "SERTIPIKO NG KATAPATAN",
+        "PASAPORTE",
+        "PAHINTULOT SA NEGOSYO",
+        "LISENSYA SA PAGMAMANEHO",
+        "PORMA NG APLIKASYON",
+        "PAHAYAG NG ACCOUNT",
+        "CONTRATO DE ALQUILER",
+        "CERTIFICADO DE EMPLEO",
+        "PERMISO DE CONDUCIR",
+        "LICENCIA DE NEGOCIO",
+        "FORMULARIO DE SOLICITUD",
+        "ESTADO DE CUENTA",
+        "CONTRAT DE LOCATION",
+        "CERTIFICAT DE TRAVAIL",
+        "PERMIS DE CONDUIRE",
+        "FORMULAIRE DE DEMANDE",
+        "RELEVE DE COMPTE",
+        "VERTRAG",
+        "BESCHEINIGUNG",
+        "FUHRERSCHEIN",
+        "ANTRAG",
+        "FORMULAR",
+        "KONTOAUSZUG",
+        "CONTRATTO DI LAVORO",
+        "CERTIFICATO",
+        "PERMESSO",
+        "PATENTE",
+        "MODULO",
+        "ESTRATTO CONTO",
+        "CONTRATO",
+        "CERTIDAO DE NASCIMENTO",
+        "LICENCA DE FUNCIONAMENTO",
+        "FORMULARIO DE PEDIDO",
+        "EXTRATO DE CONTA",
+        "OVEREENKOMST",
+        "CERTIFICAAT",
+        "VERGUNNING",
+        "RIJBEWIJS",
+        "FORMULIER",
+        "AFSCHRIFT",
+        "PERJANJIAN KERJA",
+        "SERTIFIKAT",
+        "IZIN TINGGAL",
+        "FORMULIR PENDAFTARAN",
+        "LAPORAN KEUANGAN",
+    ];
+    let body_tail = "Date: 11 Dec 2026\nClaw Hammer 1 450.00\nTotal 450.00\n";
+    for title in document_titles {
+        let only = format!("{title}\n{body_tail}");
+        let got = checked_suggest(input("scan.pdf", &only));
+        if got.store.is_some() {
+            failures.push(format!("title-only {title:?}: got {:?}", got.store));
+        }
+        let named = format!("{title}\nLAKESIDE BOOKS\n{body_tail}");
+        let got = checked_suggest(input("scan.pdf", &named));
+        if got.store.as_deref() != Some("Lakeside Books") {
+            failures.push(format!("title {title:?} before name: got {:?}", got.store));
+        }
+    }
+
+    let headings = [
+        ("PAYMENT", "Lakeside Books"),
+        ("PAYMENT: CASH", "Lakeside Books"),
+        ("PAYMENT METHOD: GCASH", "Lakeside Books"),
+        ("MODE OF PAYMENT", "Lakeside Books"),
+        ("PAYMENT RECEIVED", "Lakeside Books"),
+        ("PAID BY CARD", "Lakeside Books"),
+        ("PARKING AREA", "Harbor Point Mall"),
+        ("PARKING TICKET NO. 0045", "Harbor Point Mall"),
+        ("TICKET NO 0045", "Harbor Point Mall"),
+        ("ADMISSION TICKET", "Harbor Point Mall"),
+        ("BIG SALE TODAY", "Lakeside Books"),
+        ("SALE", "Lakeside Books"),
+        ("PROMO", "Lakeside Books"),
+        ("50% OFF", "Lakeside Books"),
+        ("BUY 1 TAKE 1", "Lakeside Books"),
+        ("CLEARANCE SALE", "Lakeside Books"),
+        ("SAMPLE", "Lakeside Cafe"),
+        ("SPECIMEN", "Lakeside Cafe"),
+        ("SAMPLE COPY", "Lakeside Cafe"),
+        ("SAMPLE ONLY", "Lakeside Cafe"),
+    ];
+    for (heading, name) in headings {
+        let only = format!("{heading}\n{body_tail}");
+        let got = checked_suggest(input("scan.pdf", &only));
+        if got.store.as_deref() != Some(name) && got.store.is_some() {
+            failures.push(format!("heading-only {heading:?}: got {:?}", got.store));
+        }
+        let named = format!("{heading}\n{name}\n{body_tail}");
+        let got = checked_suggest(input("scan.pdf", &named));
+        if got.store.as_deref() != Some(name) {
+            failures.push(format!(
+                "heading {heading:?} before {name:?}: got {:?}",
+                got.store
+            ));
+        }
+    }
+
+    let sample_label = checked_suggest(input(
+        "scan.pdf",
+        "Store: SAMPLE\nDate: 11 Dec 2026\nClaw Hammer 1 450.00\nTotal 450.00\n",
+    ));
+    if sample_label.store.is_some() {
+        failures.push(format!(
+            "sample-only store label: got {:?}",
+            sample_label.store
+        ));
+    }
+
+    for (name, body) in [
+        (
+            "SM Parking",
+            "SM PARKING\nTicket No 0045\nDate: 11 Dec 2026\nTotal 50.00\n",
+        ),
+        (
+            "City Parking",
+            "City Parking\nParking fee 60.00\nDate: 11 Dec 2026\nTotal 60.00\n",
+        ),
+    ] {
+        let got = checked_suggest(input("scan.pdf", body));
+        if got.store.as_deref() != Some(name) {
+            failures.push(format!("real name {name:?}: got {:?}", got.store));
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "q35 shop names:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35_split_heading_joins_the_next_line_or_stays_empty() {
+    let mut failures = Vec::new();
+    for (heading, continuation, want) in [
+        ("State of", "California", Some("State of California")),
+        ("Government of", "Canada", Some("Government of Canada")),
+        (
+            "Office of",
+            "City Treasurer",
+            Some("Office of City Treasurer"),
+        ),
+        ("STATE OF", "NEW YORK", Some("State of New York")),
+        (
+            "Office of the",
+            "City Treasurer",
+            Some("Office of the City Treasurer"),
+        ),
+        ("Province of", "Ontario", Some("Province of Ontario")),
+        ("Estado de", "California", Some("Estado de California")),
+    ] {
+        let text = format!(
+            "{heading}\n{continuation}\nRECEIPT\nDate: 11 Dec 2026\nClaw Hammer 1 450.00\nTotal 450.00\n"
+        );
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.store.as_deref() != want {
+            failures.push(format!(
+                "{heading:?} + {continuation:?}: got {:?}, want {:?}",
+                got.store, want
+            ));
+        }
+        // Also in a paper that names itself with a receipt title.
+        let text = format!(
+            "{heading}\n{continuation}\nSALES RECEIPT\nDate: 11 Dec 2026\nClaw Hammer 1 450.00\nTotal 450.00\n"
+        );
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.store.as_deref() != want {
+            failures.push(format!(
+                "{heading:?} + {continuation:?} with receipt title: got {:?}, want {:?}",
+                got.store, want
+            ));
+        }
+    }
+
+    for (heading, following) in [
+        ("State of", "Date: 11 Dec 2026"),
+        ("Government of", "SAMPLE"),
+        ("Office of", "42 Sample Street"),
+        ("State of", ""),
+        ("Office of the", "PAYMENT: CASH"),
+    ] {
+        let text = format!("{heading}\n{following}\nClaw Hammer 1 450.00\nTotal 450.00\n");
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.store.is_some() {
+            failures.push(format!(
+                "{heading:?} with bad continuation {following:?}: got {:?}, want None",
+                got.store
+            ));
+        }
+    }
+
+    let id_text = "PASSPORT\nOffice of the\nCity Civil Registrar\nSurname: SAMPLE\nGiven Name: Robin\nDate of Birth: 14 Feb 1990\n";
+    let got = checked_suggest(input("scan.pdf", id_text));
+    if got.store.as_deref() != Some("Office of the City Civil Registrar") {
+        failures.push(format!(
+            "passport split office heading: got {:?}",
+            got.store
+        ));
+    }
+
+    let label = checked_suggest(input(
+        "scan.pdf",
+        "Store: State of\nDate: 11 Dec 2026\nClaw Hammer 1 450.00\nTotal 450.00\n",
+    ));
+    if label.store.is_some() {
+        failures.push(format!(
+            "labeled incomplete heading: got {:?}, want None",
+            label.store
+        ));
+    }
+
+    assert!(
+        failures.is_empty(),
+        "q35 split headings:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35_branch_codes_brackets_and_company_endings_clean_the_same_everywhere() {
+    let mut failures = Vec::new();
+    let mut check = |name: &str, text: &str, want: &str| {
+        let got = checked_suggest(input("scan.pdf", text));
+        if got.store.as_deref() != Some(want) {
+            failures.push(format!(
+                "{name}: got {:?}, want {:?}\n  text: {text:?}",
+                got.store, want
+            ));
+        }
+    };
+    let tail = "RECEIPT\nDate: 11 Dec 2026\nClaw Hammer 1 450.00\nTotal 450.00\n";
+
+    check(
+        "labeled branch",
+        &format!("Store: Acme Tools Branch 12\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "labeled branch number word",
+        &format!("Store: Acme Tools Branch No. 12\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading branch number",
+        &format!("ACME TOOLS BRANCH 12\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading store code hash",
+        &format!("ACME TOOLS STORE #12\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading store code words",
+        &format!("ACME TOOLS STORE CODE 004\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading store code no",
+        &format!("ACME TOOLS STORE NO. 004\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading outlet code",
+        &format!("ACME TOOLS OUTLET 7\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading bare hash code",
+        &format!("ACME TOOLS #12\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading unclosed bracket branch",
+        &format!("ACME TOOLS (BRANCH 12\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading unclosed bracket",
+        &format!("ACME TOOLS (MAIN\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "labeled unclosed bracket branch",
+        &format!("Store: Acme Tools (BRANCH 12\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading closed bracket branch",
+        &format!("ACME TOOLS (BRANCH 12)\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading closed bracket place kept",
+        &format!("ACME TOOLS (WEST)\n{tail}"),
+        "Acme Tools (West)",
+    );
+    check(
+        "party branch number",
+        "Order Receipt\nSeller: Acme Tools Branch 12\nDate: 11 Dec 2026\nClaw Hammer 1 450.00\nTotal 450.00\n",
+        "Acme Tools",
+    );
+    check(
+        "heading named branch with address",
+        &format!("ACME TOOLS BRANCH MAKATI\n{tail}12 Makati City\n"),
+        "Acme Tools",
+    );
+    check(
+        "labeled named branch with address",
+        &format!("Store: Acme Tools Branch Makati\n{tail}12 Makati City\n"),
+        "Acme Tools",
+    );
+
+    for (name, heading, want) in [
+        ("company ltd", "ACME TOOLS LTD", "Acme Tools Ltd"),
+        (
+            "company pty ltd",
+            "ACME TOOLS PTY LTD",
+            "Acme Tools Pty Ltd",
+        ),
+        (
+            "company sdn bhd",
+            "ACME TOOLS SDN BHD",
+            "Acme Tools Sdn Bhd",
+        ),
+        ("company gmbh", "ACME TOOLS GMBH", "Acme Tools GmbH"),
+        ("company inc", "ACME TOOLS INC", "Acme Tools Inc"),
+        ("company corp", "ACME TOOLS CORP", "Acme Tools Corp"),
+        ("company co", "ACME TOOLS CO", "Acme Tools Co"),
+        ("company llc", "ACME TOOLS LLC", "Acme Tools LLC"),
+        (
+            "company ending before branch",
+            "ACME TOOLS INC BRANCH 12",
+            "Acme Tools Inc",
+        ),
+        (
+            "company co before store code",
+            "ACME TOOLS CO. STORE #12",
+            "Acme Tools Co",
+        ),
+        (
+            "company ltd unclosed bracket",
+            "ACME TOOLS LTD (BRANCH 12",
+            "Acme Tools Ltd",
+        ),
+    ] {
+        check(name, &format!("{heading}\n{tail}"), want);
+    }
+    check(
+        "labeled company ending before branch",
+        &format!("Store: Acme Tools Ltd Branch 12\n{tail}"),
+        "Acme Tools Ltd",
+    );
+    check(
+        "known company ending kept",
+        &format!("Harbor Insurance Inc\n{tail}"),
+        "Harbor Insurance Inc",
+    );
+    check(
+        "known co ending kept",
+        &format!("Miller Feed Co\n{tail}"),
+        "Miller Feed Co",
+    );
+    check(
+        "olive branch cafe kept",
+        "Olive Branch Cafe\nOfficial Receipt\nDate: 11 Dec 2026\nFlat white 1 150.00\nTotal 150.00\n",
+        "Olive Branch Cafe",
+    );
+
+    assert!(
+        failures.is_empty(),
+        "q35 store cleaning:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35_date_pieces_foreign_totals_and_grades_are_not_items() {
+    let mut failures = Vec::new();
+    let receipt_head = "ACME HARDWARE\nRECEIPT\nDate: 14 Mar 2026\n";
+
+    for candidate in [
+        "14 Mar 2026",
+        "March 2026",
+        "2026",
+        "Mar",
+        "14/03/2026",
+        "14 de Marzo de 2026",
+        "Kabuuan",
+        "Kabuuang halaga",
+        "Summe",
+        "Gesamtbetrag",
+        "Montant",
+        "Importe",
+        "Totale",
+        "Valor",
+        "Jumlah",
+        "Totaal",
+        "TTC",
+        "Diesel",
+        "Premium",
+        "Regular",
+        "Unleaded",
+        "RON 95",
+        "XL",
+        "Large",
+        "Medium",
+        "Small",
+        "Size 10",
+        "M",
+        "US 9",
+        "42",
+        "3XL",
+        "Extra Large",
+        "One Size",
+    ] {
+        let text = format!("{receipt_head}Item: {candidate}\nTotal 120.00\n");
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.item.is_some() {
+            failures.push(format!(
+                "labeled Item: {candidate:?}: got {:?}, want None",
+                got.item
+            ));
+        }
+    }
+
+    for (name, line) in [
+        ("date day month year", "14 Mar 2026 120.00"),
+        ("date month year", "March 2026 120.00"),
+        ("date numeric", "14/03/2026 120.00"),
+        ("date range", "14-15 Mar 2026 120.00"),
+        ("filipino total", "KABUUAN 120.00"),
+        ("filipino total phrase", "KABUUANG HALAGA 120.00"),
+        ("filipino bayad", "BAYAD 120.00"),
+        ("german summe", "SUMME 120.00"),
+        ("german phrase", "GESAMTBETRAG 120.00"),
+        ("german zu zahlen", "ZU ZAHLEN 120.00"),
+        ("french montant", "MONTANT 120.00"),
+        ("french ttc", "TOTAL TTC 120.00"),
+        ("french a payer", "NET A PAYER 120.00"),
+        ("spanish importe", "IMPORTE 120.00"),
+        ("spanish a pagar", "TOTAL A PAGAR 120.00"),
+        ("italian totale", "TOTALE 120.00"),
+        ("italian euro", "TOTALE EURO 120.00"),
+        ("italian da pagare", "DA PAGARE 120.00"),
+        ("portuguese valor", "VALOR A PAGAR 120.00"),
+        ("portuguese total geral", "TOTAL GERAL 120.00"),
+        ("dutch te betalen", "TE BETALEN 120.00"),
+        ("malay jumlah", "JUMLAH PERLU DIBAYAR 120.00"),
+        ("indonesian jumlah", "JUMLAH BAYAR 120.00"),
+        ("fuel diesel", "DIESEL 120.00"),
+        ("fuel premium", "PREMIUM 120.00"),
+        ("fuel regular", "REGULAR 120.00"),
+        ("fuel unleaded", "UNLEADED 120.00"),
+        ("fuel ron 95", "RON 95 120.00"),
+        ("fuel petrol", "PETROL 120.00"),
+        ("size xl", "XL 120.00"),
+        ("size large", "LARGE 120.00"),
+        ("size medium", "MEDIUM 120.00"),
+        ("size small", "SMALL 120.00"),
+        ("size number", "SIZE 10 120.00"),
+        ("size us", "US 9 120.00"),
+        ("size 3xl", "3XL 120.00"),
+        ("size extra large", "EXTRA LARGE 120.00"),
+        ("size one size", "ONE SIZE 120.00"),
+    ] {
+        let text = format!("{receipt_head}{line}\nTotal 120.00\nCash 150.00\n");
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.item.is_some() {
+            failures.push(format!(
+                "priced {name} ({line:?}): got {:?}, want None",
+                got.item
+            ));
+        }
+    }
+
+    for (name, lines, want) in [
+        (
+            "real item after date piece",
+            "March 2026 120.00\nSoy candle 2 240.00\nTotal 240.00\n",
+            "Soy candle",
+        ),
+        (
+            "real item after foreign total",
+            "KABUUAN 50.00\nSoap 50.00\nTotal 50.00\n",
+            "Soap",
+        ),
+        (
+            "real item after fuel grade",
+            "DIESEL 120.00\nEngine oil 120.00\nTotal 240.00\n",
+            "Engine oil",
+        ),
+        (
+            "real item after size grade",
+            "XL 120.00\nCotton shirt 120.00\nTotal 240.00\n",
+            "Cotton shirt",
+        ),
+    ] {
+        let text = format!("{receipt_head}{lines}");
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.item.as_deref() != Some(want) {
+            failures.push(format!("{name}: got {:?}, want Some({want:?})", got.item));
+        }
+    }
+
+    for keep in [
+        "Diesel Engine Oil",
+        "Premium Coffee",
+        "Regular Milk",
+        "XL shirt",
+        "Large Pizza",
+        "Size 10 Shoes",
+        "March Bar",
+        "May Bar",
+        "12V Battery",
+        "Total Care Shampoo",
+        "Value Pack",
+    ] {
+        let text = format!("{receipt_head}Item: {keep}\nTotal 120.00\n");
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.item.as_deref() != Some(keep) {
+            failures.push(format!("kept item {keep:?}: got {:?}", got.item));
+        }
+        let priced = format!("{receipt_head}{keep} 1 250.00\nTotal 250.00\n");
+        let got = checked_suggest(input("scan.pdf", &priced));
+        if got.item.as_deref() != Some(keep) {
+            failures.push(format!("kept priced item {keep:?}: got {:?}", got.item));
+        }
+    }
+
+    assert!(failures.is_empty(), "q35 items:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn q35_paper_date_order_clue_and_due_date_share_order() {
+    let mut failures = Vec::new();
+
+    for order in [DateOrder::Mdy, DateOrder::Dmy] {
+        let got = checked_suggest(country_input(
+            "ACME HARDWARE\nSALES INVOICE\nInvoice Date: 03/04/2026\nDelivery: 25/04/2026\n",
+            order,
+        ));
+        if got.date != d(2026, 4, 3)
+            || got.date_needs_check
+            || got.doubtful_fields.iter().any(|field| field == "date")
+        {
+            failures.push(format!(
+                "day>12 proves Dmy under {order:?}: date={} check={} doubtful={:?}",
+                got.date, got.date_needs_check, got.doubtful_fields
+            ));
+        }
+    }
+
+    for order in [DateOrder::Dmy, DateOrder::Mdy] {
+        let got = checked_suggest(country_input(
+            "ACME HARDWARE\nSALES INVOICE\nInvoice Date: 03/04/2026\nDelivery: 04/25/2026\n",
+            order,
+        ));
+        if got.date != d(2026, 3, 4)
+            || got.date_needs_check
+            || got.doubtful_fields.iter().any(|field| field == "date")
+        {
+            failures.push(format!(
+                "month>12 proves Mdy under {order:?}: date={} check={} doubtful={:?}",
+                got.date, got.date_needs_check, got.doubtful_fields
+            ));
+        }
+    }
+
+    for (name, text, injected, want, want_check) in [
+        (
+            "country France suggests day-first but asks for a check",
+            "ACME HARDWARE\n12 Rue de la Gare\nFRANCE\nSALES INVOICE\nInvoice Date: 03/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "country United States suggests month-first but asks for a check",
+            "ACME HARDWARE\nUNITED STATES\nSALES INVOICE\nInvoice Date: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "city Quezon City suggests Philippine order but asks for a check",
+            "ACE HARDWARE\nQuezon City\nRECEIPT\nDate: 03/02/2026\n",
+            DateOrder::Dmy,
+            d(2026, 3, 2),
+            true,
+        ),
+        (
+            "currency PHP suggests Philippine order but asks for a check",
+            "ACME XPRESS\nRECEIPT\nDate: 03/02/2026\nTotal PHP 50.00\n",
+            DateOrder::Dmy,
+            d(2026, 3, 2),
+            true,
+        ),
+        (
+            "country Germany suggests day-first but asks for a check",
+            "MUSTER LADEN\nGERMANY\nRECHNUNG\nDatum: 03/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "country clue cannot overrule another date with month above 12",
+            "ACME HARDWARE\nFRANCE\nSALES INVOICE\nInvoice Date: 03/04/2026\nDelivery: 04/25/2026\n",
+            DateOrder::Dmy,
+            d(2026, 3, 4),
+            false,
+        ),
+        (
+            "no clue keeps injected Mdy and asks for a check",
+            "ACME HARDWARE\nSALES INVOICE\nInvoice Date: 03/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "no clue keeps injected Dmy and asks for a check",
+            "ACME HARDWARE\nSALES INVOICE\nInvoice Date: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "named date day above 12 does not prove numeric order",
+            "PINE UTILITY\nBILL\nBill Date: 03/04/2026\nVisit: 23 February 2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "ordinary word try is not a Turkish lira clue",
+            "PINE UTILITY\nBILL\nTry our new tea shop\nBill Date: 03/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 4),
+            true,
+        ),
+    ] {
+        let got = checked_suggest(country_input(text, injected));
+        let has_date_doubt = got.doubtful_fields.iter().any(|field| field == "date");
+        if got.date != want || got.date_needs_check != want_check || has_date_doubt != want_check {
+            failures.push(format!(
+                "{name}: date={} check={} doubtful={:?}, want {want} check={want_check}",
+                got.date, got.date_needs_check, got.doubtful_fields
+            ));
+        }
+    }
+
+    for (name, text, injected, want_date, want_reminder, want_check) in [
+        (
+            "no proof both ambiguous follow injected Mdy",
+            "PINE UTILITY\nBILL\nBill Date: 03/04/2026\nDue Date: 05/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 4),
+            d(2026, 5, 4),
+            true,
+        ),
+        (
+            "no proof both ambiguous follow injected Dmy",
+            "PINE UTILITY\nBILL\nBill Date: 03/04/2026\nDue Date: 05/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 4, 3),
+            d(2026, 4, 5),
+            true,
+        ),
+        (
+            "paper day>12 makes due date day-first too",
+            "PINE UTILITY\nBILL\nBill Date: 25/03/2026\nDue Date: 03/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 25),
+            d(2026, 4, 3),
+            false,
+        ),
+        (
+            "due date day>12 proves the paper date day-first",
+            "PINE UTILITY\nBILL\nBill Date: 03/04/2026\nDue Date: 25/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 4, 3),
+            d(2026, 4, 25),
+            false,
+        ),
+        (
+            "country clue makes due date follow the same order and asks",
+            "PINE UTILITY\nUNITED KINGDOM\nBILL\nBill Date: 03/04/2026\nDue Date: 05/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 4, 3),
+            d(2026, 4, 5),
+            true,
+        ),
+        (
+            "country clue marks an ambiguous due date on a sure paper date",
+            "PINE UTILITY\nUNITED KINGDOM\nBILL\nBill Date: 14 March 2026\nDue Date: 05/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 14),
+            d(2026, 4, 5),
+            true,
+        ),
+        (
+            "no clue marks an ambiguous due date on a sure paper date",
+            "PINE UTILITY\nBILL\nBill Date: 14 March 2026\nDue Date: 05/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 14),
+            d(2026, 5, 4),
+            true,
+        ),
+    ] {
+        let got = checked_suggest(country_input(text, injected));
+        let reminder = got.reminder.as_ref().map(|entry| entry.date);
+        if got.date != want_date
+            || reminder != Some(want_reminder)
+            || got.date_needs_check != want_check
+        {
+            failures.push(format!(
+                "{name}: date={} reminder={reminder:?} check={}, want {want_date} {want_reminder} check={want_check}",
+                got.date, got.date_needs_check
+            ));
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "q35 date order:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35b_places_only_hint_and_only_a_same_style_date_proves_order() {
+    let mut failures = Vec::new();
+
+    for (name, text, injected, want_date, want_check) in [
+        (
+            "Canadian paper with food and address",
+            "SAMPLE FOODS, Toronto, ON Canada, 03/04/2026\nRECEIPT\nBread 1 5.00\nTotal 5.00\n",
+            DateOrder::Dmy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "Made in USA on a paper from Cebu City",
+            "SARI-SARI STORE\nCebu City\nMade in USA\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "shop named Texas Chicken gives no place clue",
+            "TEXAS CHICKEN\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "shop named Hamilton Books gives no place clue",
+            "HAMILTON BOOKS\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "US address with state letters and ZIP suggests month-first",
+            "ACME HARDWARE\nAustin, TX 78701\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "Quezon City suggests month-first and asks",
+            "ACME HARDWARE\nQuezon City\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "Metro Manila suggests month-first and asks",
+            "ACME HARDWARE\nMetro Manila\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "two countries that disagree use the setting",
+            "ACME HARDWARE\nCANADA\nGERMANY\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "two countries that disagree use the setting in month-first",
+            "ACME HARDWARE\nCANADA\nGERMANY\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "day above 12 in another separator is not proof",
+            "ACME HARDWARE\nSALES INVOICE\nInvoice Date: 03/04/2026\nDelivery: 25.04.2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "month above 12 in another separator is not proof",
+            "ACME HARDWARE\nSALES INVOICE\nInvoice Date: 03/04/2026\nDelivery: 04.25.2026\n",
+            DateOrder::Dmy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "ISO date is not proof for a slash date",
+            "ACME HARDWARE\nSALES INVOICE\nInvoice Date: 03/04/2026\nExpires: 2026-04-25\n",
+            DateOrder::Dmy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "same style day above 12 proves day-first even against a country",
+            "ACME HARDWARE\nUNITED STATES\nSALES INVOICE\nInvoice Date: 03/04/2026\nDelivery: 25/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 4, 3),
+            false,
+        ),
+    ] {
+        let got = checked_suggest(country_input(text, injected));
+        let has_date_doubt = got.doubtful_fields.iter().any(|field| field == "date");
+        if got.date != want_date || got.date_needs_check != want_check || has_date_doubt != want_check {
+            failures.push(format!(
+                "{name}: date={} check={} doubtful={:?}, want {want_date} check={want_check}",
+                got.date, got.date_needs_check, got.doubtful_fields
+            ));
+        }
+    }
+
+    for place in [
+        "HAMILTON",
+        "WASHINGTON",
+        "VIRGINIA",
+        "PHOENIX",
+        "OXFORD",
+        "NAGA",
+        "ROXAS",
+        "IMUS",
+        "TEXAS",
+        "TORONTO",
+        "MANILA",
+        "CALIFORNIA",
+        "NEW YORK",
+        "LONDON",
+        "PARIS",
+        "TOKYO",
+        "BERLIN",
+    ] {
+        let text = format!("ACME HARDWARE\n{place}\nRECEIPT\nDate: 03/04/2026\n");
+        let got = checked_suggest(country_input(&text, DateOrder::Dmy));
+        if got.date != d(2026, 4, 3) || !got.date_needs_check {
+            failures.push(format!(
+                "{place} must not choose an order: date={} check={}",
+                got.date, got.date_needs_check
+            ));
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "q35b places and proof:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35b_business_endings_make_document_word_names_shops() {
+    let tail = "RECEIPT\nDate: 14 Mar 2026\nClaw Hammer 1 450.00\nTotal 450.00\n";
+    let mut failures = Vec::new();
+    for (heading, want) in [
+        ("PASSPORT OFFICE", Some("Passport Office")),
+        ("LICENSING OFFICE", Some("Licensing Office")),
+        ("CERTIFICATE FRAMES CO", Some("Certificate Frames Co")),
+        ("BOOKS AND TOYS", Some("Books and Toys")),
+        ("PASSPORT APPLICATION FORM", None),
+        ("STATEMENT OF ACCOUNT", None),
+    ] {
+        let text = format!("{heading}\n{tail}");
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.store.as_deref() != want {
+            failures.push(format!("{heading}: store={:?}, want {:?}", got.store, want));
+        }
+    }
+    for heading in [
+        "PASSPORT OFFICE",
+        "LICENSING OFFICE",
+        "CERTIFICATE FRAMES CO",
+    ] {
+        let text = format!("{heading}\n{tail}");
+        let got = checked_suggest(input("scan.pdf", &text));
+        let expected = match heading {
+            "PASSPORT OFFICE" => "Passport Office",
+            "LICENSING OFFICE" => "Licensing Office",
+            _ => "Certificate Frames Co",
+        };
+        if got.store.as_deref() != Some(expected) {
+            failures.push(format!("{heading}: store={:?}, want {expected}", got.store));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "q35b business endings:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35b_ordinary_english_total_words_with_quantity_are_items() {
+    let mut failures = Vec::new();
+    for (name, text, want) in [
+        (
+            "Pin without a Dutch sign is an item",
+            "ACME HARDWARE\nRECEIPT\nDate: 14 Mar 2026\n2 Pin 45.00\nTotal 45.00\n",
+            Some("Pin"),
+        ),
+        (
+            "Bar without a German sign is an item",
+            "ACME HARDWARE\nRECEIPT\nDate: 14 Mar 2026\n3 Bar 45.00\nTotal 45.00\n",
+            Some("Bar"),
+        ),
+        (
+            "Pin with a Dutch sign elsewhere is a total word",
+            "ACME HARDWARE\nFACTUUR\nDatum: 14 Mar 2026\n2 Pin 45.00\nTotaal 45.00\n",
+            None,
+        ),
+        (
+            "Bar with a German sign elsewhere is a total word",
+            "ACME HARDWARE\nRECHNUNG\nDatum: 14 Mar 2026\n2 Bar 45.00\nSumme 45.00\n",
+            None,
+        ),
+        (
+            "Pin standing among totals is a total word",
+            "ACME HARDWARE\nRECEIPT\nDate: 14 Mar 2026\nTotal 100.00\n2 Pin 45.00\n",
+            None,
+        ),
+    ] {
+        let got = checked_suggest(input("scan.pdf", text));
+        if got.item.as_deref() != want {
+            failures.push(format!("{name}: item={:?}, want {want:?}", got.item));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "q35b ordinary English total words:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35b_foreign_articles_and_company_endings_keep_ordinary_capitals() {
+    let tail = "RECEIPT\nDate: 14 Mar 2026\nClaw Hammer 1 450.00\nTotal 450.00\n";
+    let mut failures = Vec::new();
+    for (heading, want) in [
+        ("TACOS EL REY", "Tacos El Rey"),
+        ("LE PAIN", "Le Pain"),
+        ("SAS SHOES", "Sas Shoes"),
+        ("ACME TOOLS SAS", "Acme Tools SAS"),
+        ("TACOS LA REY", "Tacos La Rey"),
+        ("CASA DE MANILA", "Casa De Manila"),
+        ("MÜLLER WERKZEUGE GMBH (BRANCH 4)", "Müller Werkzeuge GmbH"),
+        (
+            "KEDAI RUNCIT JAYA SDN BHD STORE CODE 007",
+            "Kedai Runcit Jaya Sdn Bhd",
+        ),
+    ] {
+        let text = format!("{heading}\n{tail}");
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.store.as_deref() != Some(want) {
+            failures.push(format!("{heading}: store={:?}, want {want:?}", got.store));
+        }
+    }
+    let mixed = format!("Tacos EL Rey\n{tail}");
+    let got = checked_suggest(input("scan.pdf", &mixed));
+    if got.store.as_deref() != Some("Tacos EL Rey") {
+        failures.push(format!("mixed-case Tacos EL Rey: store={:?}", got.store));
+    }
+    assert!(
+        failures.is_empty(),
+        "q35b capitals:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35b_summary_and_total_words_share_one_list() {
+    let source = include_str!("../src/rules.rs");
+    assert!(
+        source.contains("const COMMON_TOTAL_WORDS"),
+        "summary and total words should share one common list"
+    );
+    assert!(
+        source.contains("const SUMMARY_EXTRA_WORDS"),
+        "summary-only words should live in a short differing list"
+    );
+    let total_start = source
+        .find("fn is_total_word(word: &str) -> bool {")
+        .expect("is_total_word exists");
+    let total_end = total_start
+        + source[total_start..]
+            .find("\n}\n")
+            .expect("is_total_word closes");
+    let total_body = &source[total_start..total_end];
+    assert!(
+        total_body.contains("COMMON_TOTAL_WORDS"),
+        "is_total_word should read the shared list"
+    );
+    let summary_start = source
+        .find("fn is_summary_word(word: &str) -> bool {")
+        .expect("is_summary_word exists");
+    let summary_end = summary_start
+        + source[summary_start..]
+            .find("\n}\n")
+            .expect("is_summary_word closes");
+    let summary_body = &source[summary_start..summary_end];
+    assert!(
+        summary_body.contains("COMMON_TOTAL_WORDS") && summary_body.contains("SUMMARY_EXTRA_WORDS"),
+        "is_summary_word should read both lists without duplicating words"
+    );
+}

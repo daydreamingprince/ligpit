@@ -511,7 +511,7 @@ For month: Dec 2026
 Amount Payable $64.50
 Payment Due Date: 31 Dec 2026
 =====
-E58 Receipts; date 12 Dec 2026; shop Bäckerei Sonnenkorn; item Brot; no reminder
+E58 Receipts; date 12 Dec 2026 ask; shop Bäckerei Sonnenkorn; item Brot; no reminder
 Bäckerei Sonnenkorn
 Musterstraße 1
 12.12.2026  08:05
@@ -538,7 +538,7 @@ Staubsauger V2     149,00
 Gesamt             149,00
 2 Jahre Garantie ab Kaufdatum
 =====
-E61 no drawer; date 8 Dec 2026; shop Tischlerei Holzwurm; item blank; no reminder
+E61 no drawer; date 8 Dec 2026 ask; shop Tischlerei Holzwurm; item blank; no reminder
 Tischlerei Holzwurm
 ANGEBOT
 Datum 08.12.2026
@@ -571,7 +571,7 @@ TOTAL                10,55
 EFECTIVO             20,00
 CAMBIO                9,45
 =====
-E65 Bills; date 1 Dec 2026; shop Luz del Valle; item blank; due 20 Dec 2026
+E65 Bills; date 1 Dec 2026 ask; shop Luz del Valle; item blank; due 20 Dec 2026
 LUZ DEL VALLE
 Factura de electricidad
 Fecha de emisión: 1 de diciembre de 2026
@@ -935,7 +935,7 @@ Mocha        140
 Ensaymada     65
 Wifi: ask our barista
 =====
-E111 Receipts; date 1 Dec 2026; shop Rapid Spin Fuel; item Diesel; no reminder
+E111 Receipts; date 1 Dec 2026; shop Rapid Spin Fuel; item blank; no reminder
 RAPID SPIN FUEL
 Pump 04
 01/12/2026 06:55
@@ -1035,7 +1035,7 @@ CASH 10.00
 Accreditation No. 0455
 Date Issued: 08/01/2021
 =====
-E123 Receipts; date 3 Feb 2026; shop Sharma General Stores; item Atta; no reminder
+E123 Receipts; date 3 Feb 2026 ask; shop Sharma General Stores; item Atta; no reminder
 SHARMA GENERAL STORES
 MG Road, Pune - 411001
 CASH BILL / RECEIPT
@@ -1053,7 +1053,7 @@ Trans 004512
 TOTAL 8.40
 CASH 10.00
 =====
-E125 Receipts; date 7 Mar 2026; shop Tiong Coffee; item blank; no reminder
+E125 Receipts; date 7 Mar 2026 ask; shop Tiong Coffee; item blank; no reminder
 TIONG COFFEE
 21 Jalan Besar
 RECEIPT
@@ -1173,7 +1173,7 @@ Total 18.00
 Cash 20.00
 Subject to stock availability
 =====
-E138 Receipts; date 2 Mar 2026; shop Ace Hardware; item Nails; no reminder
+E138 Receipts; date 2 Mar 2026 ask; shop Ace Hardware; item Nails; no reminder
 ACE HARDWARE      Date: 03/02/2026
 Quezon City
 OFFICIAL RECEIPT
@@ -1216,7 +1216,7 @@ Bread 3.00
 Total 3.00
 Cash 5.00
 =====
-E143 Receipts; date 3 Feb 2026; shop Aldi; item Butter; no reminder
+E143 Receipts; date 3 Feb 2026 ask; shop Aldi; item Butter; no reminder
 A1di
 RECEIPT
 Datum 03.02.2026
@@ -1468,7 +1468,7 @@ the degree of
 Bachelor of Science in Civil Engineering
 Given this 15th day of April 2024
 =====
-E173 Important; date 3 Mar 2026; shop blank; item contract; no reminder or due 2 Mar 2027
+E173 Important; date 3 Mar 2026 ask; shop blank; item contract; no reminder or due 2 Mar 2027
 EMPLOYMENT CONTRACT
 entered into this 3rd day of March 2026
 between Northwind Trading and Juan Cruz
@@ -1480,14 +1480,14 @@ MOTOR CLAIM FORM
 Claim No CL-22
 Date of loss: 02/14/2026
 =====
-E175 Important; date 2 Mar 2026; shop blank; item birth certificate or blank; no reminder
+E175 Important; date 2 Mar 2026 ask; shop blank; item birth certificate or blank; no reminder
 Republic of the Philippines
 CERTIFICATE OF LIVE BIRTH
 Registry No. 2020-1234
 Date of birth 12 January 1990
 Date issued: 03/02/2026
 =====
-E176 IDs; date 5 Mar 2026; shop blank; item residence permit; due 4 Mar 2029
+E176 IDs; date 5 Mar 2026 ask; shop blank; item residence permit; due 4 Mar 2029
 RESIDENCE PERMIT
 UNITED KINGDOM
 Surname SANTOS
@@ -1543,7 +1543,7 @@ Fecha de emisión: 02/03/2026
 Importe total 54,30 €
 Fecha de vencimiento: 22/03/2026
 =====
-E184 Warranties; date 5 Mar 2026; shop blank; item blank; due 5 Mar 2028
+E184 Warranties; date 5 Mar 2026 ask; shop blank; item blank; due 5 Mar 2028
 TECNOHOGAR
 CERTIFICADO DE GARANTÍA
 Fecha de compra: 05/03/2026
@@ -1572,7 +1572,7 @@ ORDONNANCE
 Le 5 avril 2026
 Paracétamol 1 g
 =====
-E188 Receipts; date 5 Mar 2026; shop blank; item Brötchen; no reminder
+E188 Receipts; date 5 Mar 2026 ask; shop blank; item Brötchen; no reminder
 BÄCKEREI MÜLLER
 Hauptstraße 5
 10115 Berlin
@@ -1581,14 +1581,14 @@ Datum 05.03.2026
 SUMME 1,20 EUR
 BAR 2,00
 =====
-E189 Receipts; date 5 Mar 2026; shop blank; item Kabel or blank; no reminder
+E189 Receipts; date 5 Mar 2026 ask; shop blank; item Kabel or blank; no reminder
 MUSTER TECH GMBH
 Invoice / Rechnung
 Datum 05.03.2026
 2 x Kabel 7,50
 Gesamtbetrag 15,00 EUR
 =====
-E190 Warranties; date 5 Mar 2026; shop blank; item blank; due 5 Mar 2028
+E190 Warranties; date 5 Mar 2026 ask; shop blank; item blank; due 5 Mar 2028
 ELEKTRO HAAS
 GARANTIEKARTE
 Kaufdatum: 05.03.2026
@@ -1609,7 +1609,7 @@ DOCUMENTO COMMERCIALE
 Caffè 1,20
 TOTALE EURO 1,20
 =====
-E193 Receipts; date 14 Mar 2026; shop blank; item Olio or blank; no reminder
+E193 Receipts; date 14 Mar 2026 ask; shop blank; item Olio or blank; no reminder
 OFFICINA ROSSI
 INVOICE / FATTURA
 Via Roma 100
@@ -1640,7 +1640,7 @@ Brood 2,80
 TOTAAL 2,80
 PIN 2,80
 =====
-E197 Receipts; date 3 Mar 2026; shop Fietsen Jansen Shop; item blank; no reminder
+E197 Receipts; date 3 Mar 2026 ask; shop Fietsen Jansen Shop; item blank; no reminder
 FIETSEN JANSEN SHOP
 Factuur / Invoice
 Kerkstraat 12
@@ -1672,14 +1672,14 @@ JUMLAH RM 18.50
 TUNAI RM 20.00
 BAKI RM 1.50
 =====
-E201 Bills; date 2 Mar 2026; shop blank; item blank; due 1 Apr 2026
+E201 Bills; date 2 Mar 2026 ask; shop blank; item blank; due 1 Apr 2026
 TENAGA SELATAN
 BIL ELEKTRIK
 Tarikh bil: 02/03/2026
 Jumlah perlu dibayar RM 120.40
 Bayar sebelum: 01/04/2026
 =====
-E202 Important; date 3 Mar 2026; shop blank; item rental contract; no reminder
+E202 Important; date 3 Mar 2026 ask; shop blank; item rental contract; no reminder
 CONTRATO DE ARRENDAMIENTO
 En Sevilla, a 3 de marzo de 2026
 Arrendador: Luis Gil
@@ -1701,7 +1701,7 @@ Kabuuan 250.00
 Bayad 300.00
 Sukli 50.00
 =====
-E205 Receipts; date 2 Mar 2026; shop Juan Hardware; item Pako; no reminder
+E205 Receipts; date 2 Mar 2026 ask; shop Juan Hardware; item Pako; no reminder
 JUAN HARDWARE
 SALES INVOICE
 Petsa: 03/02/2026
@@ -1732,7 +1732,7 @@ ENTRY BALINTAWAK
 CLASS 1
 FEE 164.00
 =====
-E209 Receipts or no drawer; date 2 Mar 2026; shop BPI; item blank; no reminder
+E209 Receipts or no drawer; date 2 Mar 2026 ask; shop BPI; item blank; no reminder
 BPI
 Fund Transfer
 Transfer to: Juan Cruz
@@ -1823,3 +1823,377 @@ TOTAL
 25.00
 70.00
 CASH 100.00
+=====
+E221 Receipts; date 2 Mar 2026 ask; shop Aling Mila Store; item Sugar; no reminder
+ALING MILA STORE
+OFFICIAL RECEIPT
+Date: 03/02/2026
+Sugar 85.00
+TOTAL PHP 85.00
+CASH 100.00
+=====
+E222 Receipts; date 14 Mar 2026; shop Harbor Tools; item Hammer; no reminder
+HARBOR TOOLS
+SALES RECEIPT
+Date: 03/14/2026
+Hammer 18.00
+TOTAL 18.00
+CARD 18.00
+=====
+E223 Receipts; date 5 Apr 2026 ask; shop Meadow Pharmacy; item Cough syrup; no reminder
+PAYMENT: CASH
+MEADOW PHARMACY
+RECEIPT
+Date: 05/04/2026
+Cough syrup 6.50
+TOTAL GBP 6.50
+CARD 6.50
+=====
+E224 Receipts; date 9 Apr 2026; shop Harbor Parking; item blank; no reminder
+PARKING TICKET
+HARBOR PARKING
+Date: 09/04/2026 10:00
+TOTAL 8.00
+CARD 8.00
+=====
+E225 Receipts; date 6 Apr 2026 ask; shop Maple Bakery; item Bread; no reminder
+BIG SALE TODAY
+50% OFF
+MAPLE BAKERY
+RECEIPT
+Date: 04/06/2026
+Bread 4.00
+TOTAL CAD 4.00
+=====
+E226 Receipts; date 11 Apr 2026; shop Tiong Bakery; item Bun; no reminder
+SAMPLE ONLY
+TIONG BAKERY
+RECEIPT
+Date: 11/04/2026
+Bun 2.00
+TOTAL 2.00
+=====
+E227 Important; date 3 Mar 2026; shop blank; item contract; no reminder
+EMPLOYMENT CONTRACT
+SAMPLE COPY
+Date: 03.03.2026
+between SAMPLE and SAMPLE
+=====
+E228 Bills; date 3 Feb 2026 ask; shop Liwayway Water; item water; due 20 Mar 2026
+PAYMENT: CASH
+LIWAYWAY WATER
+WATER BILL
+Date: 03/02/2026
+Amount Due PHP 320.00
+Due Date: 20/03/2026
+=====
+E229 IDs; date 3 Apr 2026 ask; shop State of California; item residence permit; due 3 Apr 2029
+State of
+California
+RESIDENCE PERMIT
+Surname SAMPLE
+Date of issue 04/03/2026
+Date of expiry 04/03/2029
+=====
+E230 IDs; date 5 Mar 2026 ask; shop Government of Canada; item passport; due 5 Mar 2031
+Government of
+Canada
+PASSPORT
+Surname SAMPLE
+Date of issue 03/05/2026
+Date of expiry 03/05/2031
+=====
+E231 Receipts; date 2 Mar 2026 ask; shop Office of the City Treasurer; item blank; no reminder
+Office of the
+City Treasurer
+OFFICIAL RECEIPT
+Date: 03/02/2026
+Real property tax payment
+TOTAL PHP 500.00
+=====
+E232 IDs; date 3 Apr 2026; shop blank; item passport; due 3 Apr 2031
+PASAPORTE / PASSPORT
+SAMPLE
+Date of issue 03/04/2026
+Date of expiry 03/04/2031
+=====
+E233 Receipts; date 2 Mar 2026 ask; shop Acme Tools Inc; item Drill; no reminder
+ACME TOOLS INC BRANCH 12
+OFFICIAL RECEIPT
+Date: 03/02/2026
+Drill 850.00
+TOTAL PHP 850.00
+=====
+E234 Receipts; date 4 Apr 2026; shop Harbor Supply Co; item Tape; no reminder
+HARBOR SUPPLY CO. STORE NO. 004
+RECEIPT
+Date: 04/04/2026
+Tape 3.00
+TOTAL USD 3.00
+=====
+E235 Receipts; date 5 Apr 2026 ask; shop Acme Tools; item Envelope; no reminder
+ACME TOOLS (MAIN
+RECEIPT
+Date: 05/04/2026
+Envelope 2.00
+TOTAL GBP 2.00
+=====
+E236 Receipts; date 3 Apr 2026 ask; shop Müller Werkzeuge GmbH; item Hammer; no reminder
+MÜLLER WERKZEUGE GMBH (BRANCH 4)
+QUITTUNG
+RECEIPT
+Datum: 03.04.2026
+Hammer 12.00
+SUMME 12.00 EUR
+=====
+E237 Receipts; date 9 Apr 2026 ask; shop Olive Branch Cafe; item Scone; no reminder
+OLIVE BRANCH CAFE
+BRANCH 2
+RECEIPT
+Date: 09/04/2026
+Scone 6.00
+TOTAL AUD 6.00
+=====
+E238 Receipts; date 2 Apr 2026 ask; shop Kedai Runcit Jaya Sdn Bhd; item Rice; no reminder
+KEDAI RUNCIT JAYA SDN BHD STORE CODE 007
+RESIT
+RECEIPT
+Tarikh: 02/04/2026
+Rice 32.00
+JUMLAH 32.00
+=====
+E239 Receipts; date 3 Apr 2026 ask; shop Backerei Sonne; item Brot; no reminder
+BACKEREI SONNE
+QUITTUNG
+RECEIPT
+Datum: 03.04.2026
+2 x Brot 4.50
+SUMME 4.50 EUR
+BAR 5.00
+=====
+E240 Receipts; date 3 Apr 2026 ask; shop Boulangerie Nord; item blank; no reminder
+BOULANGERIE NORD
+TICKET DE CAISSE
+RECEIPT
+Date: 03/04/2026
+MONTANT 6.00
+ESPECES 10.00
+RENDU 4.00
+=====
+E241 Receipts; date 2 Mar 2026 ask; shop Panaderia Sol; item Pan; no reminder
+PANADERIA SOL
+RECIBO
+Fecha: 02/03/2026
+Pan 1.20
+TOTAL 1.20
+IVA incluido
+=====
+E242 Receipts; date 3 Apr 2026 ask; shop Caffe Roma; item Espresso; no reminder
+CAFFE ROMA
+SCONTRINO
+RECEIPT
+Data: 03/04/2026
+Espresso 1.50
+TOTALE 1.50
+CONTANTI 2.00
+=====
+E243 Receipts; date 2 Apr 2026 ask; shop Padaria Central; item Pao; no reminder
+PADARIA CENTRAL
+CUPOM FISCAL
+RECEIPT
+Data: 02/04/2026
+Pao 0.50
+VALOR 0.50
+DINHEIRO 1.00
+=====
+E244 Receipts; date 3 Apr 2026 ask; shop Bakkerij Noord; item Brood; no reminder
+BAKKERIJ NOORD
+KASSABON
+RECEIPT
+Datum: 03.04.2026
+Brood 2.50
+TOTAAL 2.50
+PIN 2.50
+=====
+E245 Receipts; date 2 Mar 2026 ask; shop Sari-Sari ni Aling Bebang; item Bigas; no reminder
+SARI-SARI NI ALING BEBANG
+RESIBO
+Petsa: 03/02/2026
+March 2026 0.00
+KABUUAN 0.00
+Bigas 250.00
+TOTAL PHP 250.00
+=====
+E246 Receipts; date 6 Mar 2026 ask; shop Northwind Auto Parts; item Oil Filter; no reminder
+NORTHWIND AUTO PARTS
+RECEIPT
+Date: 03/06/2026
+DIESEL 0.00
+PREMIUM 0.00
+XL 0.00
+Oil Filter 12.00
+TOTAL USD 12.00
+=====
+E247 Receipts; date 7 Mar 2026 ask; shop Northern Outfitters; item blank; no reminder
+NORTHERN OUTFITTERS
+RECEIPT
+Date: 03/07/2026
+XL 120.00
+DIESEL 80.00
+SIZE 10 60.00
+TOTAL CAD 260.00
+=====
+E248 Receipts; date 8 Mar 2026 ask; shop Crown Market; item Total Care Shampoo; no reminder
+CROWN MARKET
+RECEIPT
+Date: 08/03/2026
+March 2026 0.00
+Total Care Shampoo 5.00
+TOTAL GBP 5.00
+=====
+E249 Receipts; date 9 Mar 2026 ask; shop Quick Fuel Stop; item Engine oil; no reminder
+QUICK FUEL STOP
+RECEIPT
+Date: 09/03/2026
+DIESEL 40.00L @ 1.90
+Engine oil 25.00
+TOTAL AUD 101.00
+=====
+E250 Bills; date 3 Apr 2026; shop Pinecrest Power; item electricity; due 25 Apr 2026
+PINECREST POWER
+ELECTRICITY BILL
+Bill Date: 04/03/2026
+Due Date: 04/25/2026
+Electricity 88.00
+Amount Due USD 88.00
+=====
+E251 Bills; date 25 Mar 2026; shop Thamesbrook Water; item water; due 3 Apr 2026
+THAMESBROOK WATER
+WATER BILL
+UNITED KINGDOM
+Bill Date: 25/03/2026
+Due Date: 03/04/2026
+Water 42.00
+Amount Due 42.00
+=====
+E252 Bills; date ask; shop Bayanihan Power; item electricity; due 4 May 2026
+BAYANIHAN POWER
+ELECTRICITY BILL
+Date: 03/04/2026
+Due Date: 05/04/2026
+Electricity 120.00
+Amount Due 120.00
+=====
+E253 Bills; date 4 Mar 2026 ask; shop Maple Water; item water; due 5 Apr 2026
+MAPLE WATER
+WATER BILL
+Toronto, Ontario
+Date: 03/04/2026
+Due Date: 04/05/2026
+Water 40.00
+Amount Due 40.00
+=====
+E254 Bills; date 3 Apr 2026; shop Lumiere Electricite; item electricity; due 20 Apr 2026
+LUMIERE ELECTRICITE
+FACTURE
+ELECTRICITY BILL
+Paris, France
+Date: 03/04/2026
+Echeance: 20/04/2026
+Electricity 60.00
+Montant 60.00
+=====
+E255 Bills; date 2 Mar 2026; shop Sol Andaluz; item electricity; due 18 Mar 2026
+SOL ANDALUZ
+FACTURA DE ELECTRICIDAD
+ELECTRICITY BILL
+Madrid, Espana
+Fecha de emision: 02/03/2026
+Fecha de vencimiento: 18/03/2026
+Electricity 55.00
+Importe 55.00
+=====
+E256 Bills; date 1 Apr 2026; shop Ganga Power; item electricity; due 16 Apr 2026
+GANGA POWER
+ELECTRICITY BILL
+Mumbai, India
+Date: 01/04/2026
+Due Date: 16/04/2026
+Electricity 310.00
+Amount Due INR 310.00
+=====
+E257 Receipts; date 7 Apr 2026 ask; shop Desert Pearl Trading; item Shawl; no reminder
+DESERT PEARL TRADING
+Dubai, UAE
+RECEIPT
+Date: 07/04/2026
+Shawl 45.00
+TOTAL AED 45.00
+=====
+E258 Receipts; date 2 Apr 2026 ask; shop Sakura Mart; item Tea; no reminder
+SAKURA MART
+Tokyo, Japan
+RECEIPT
+Date: 02/04/2026
+Tea 500.00
+TOTAL JPY 500.00
+=====
+E259 Receipts; date 3 Apr 2026 ask; shop Cape Grocer; item Bread; no reminder
+CAPE GROCER
+Cape Town, South Africa
+RECEIPT
+Date: 03/04/2026
+Bread 20.00
+TOTAL ZAR 20.00
+=====
+E260 Receipts; date 5 Apr 2026 ask; shop Nairobi Fresh; item Milk; no reminder
+NAIROBI FRESH
+Nairobi, Kenya
+RECEIPT
+Date: 05/04/2026
+Milk 60.00
+TOTAL KES 60.00
+=====
+E261 Receipts; date 12 Apr 2026 ask; shop Bay Books; item Novel; no reminder
+BIG SALE TODAY
+BUY 1 TAKE 1
+BAY BOOKS
+SALES RECEIPT
+Date: 04/12/2026
+PAYMENT: CASH
+Novel 9.00
+SUBTOTAL 9.00
+TAX 0.50
+TOTAL USD 9.50
+=====
+E262 Receipts; date 6 Apr 2026 ask; shop Crown Stationery; item Pencil; no reminder
+SPECIMEN
+CROWN STATIONERY
+RECEIPT
+Date: 06/04/2026
+Pencil 2.50
+TOTAL GBP 2.50
+=====
+E263 Receipts; date 3 Apr 2026; shop blank; item Pencil; no reminder
+State of
+DATE: 03/04/2026
+RECEIPT
+Pencil 2.00
+TOTAL 2.00
+=====
+E264 Receipts; date 3 Apr 2026 ask; shop Boucherie Nord Sarl; item Poulet; no reminder
+BOUCHERIE NORD SARL (BRANCH 3
+TICKET DE CAISSE
+RECEIPT
+Date: 03/04/2026
+Poulet 8.50
+TOTAL EUR 8.50
+=====
+E265 Receipts; date 2 Mar 2026; shop Aling Nena Hardware; item Hammer; no reminder
+PAYMENT: CASH
+Store: SAMPLE
+ALING NENA HARDWARE
+RECEIPT
+Date: 03/02/2026
+Hammer 120.00
+TOTAL 120.00

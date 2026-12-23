@@ -747,6 +747,13 @@ fn hostile_inputs(len: usize) -> Vec<(&'static str, String)> {
     dates.truncate(len);
     out.push(("near_miss_dates", dates));
 
+    let mut proving = String::new();
+    while proving.len() < len {
+        proving.push_str("Date: 23/05/2026 or 05/06/2026 ");
+    }
+    proving.truncate(len);
+    out.push(("dates_on_one_line", proving));
+
     let mut labels = String::new();
     while labels.len() < len {
         labels.push_str("due date due date due date due date ");

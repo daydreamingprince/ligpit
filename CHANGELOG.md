@@ -21,6 +21,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - If the drive with your folder is unplugged, a drawer or a paper you are looking at says so. It no longer says the paper is gone.
 - Messy scans are read more carefully: swapped letters and numbers in dates, missing spaces and Filipino wording such as "isang taon" are understood.
 - Receipts are named after the first thing you bought, like "Hex key set", when the paper lists its items.
+- Banners like "Sale" or "Paid", titles cut in two and branch numbers are left out of shop names. A date like 03/04/2026 follows the order of other dates on the same paper; when nothing on the paper proves it, Ligpit asks you to check.
 - The shop is told apart from titles like "Sales Invoice", and quantities and currency signs are left out of item names.
 - Totals with the currency sign after the number, like 24.50 €, count as receipt totals too.
 - Photos of up to 50 megapixels open, the full size many newer phones take.
