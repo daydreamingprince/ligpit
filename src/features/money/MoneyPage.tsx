@@ -179,7 +179,7 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
               <div className="money-paper">
                 {line && <Behind line={line} hidden={hidden} onLook={onLook} onClose={close} />}
               </div>
-              {line && <Thread of={line.key} />}
+              {line?.papers.length === 1 && <Thread of={line.key} />}
             </div>
           )}
           <p className="money-keys">

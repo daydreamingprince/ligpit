@@ -44,7 +44,8 @@ export function MoneyButton({ money, onEdit, inline }: Props) {
   const word = DIRECTIONS.find(([value]) => value === money.direction)![1];
   const close = (focus = true) => {
     setAt(null);
-    if (focus) button.current?.focus();
+    // Once the currency is chosen the question is gone, and the keyboard goes back to the desk.
+    if (focus) setTimeout(() => (button.current ?? document.querySelector<HTMLElement>('.win'))?.focus());
   };
   return (
     <>

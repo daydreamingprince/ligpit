@@ -68,6 +68,15 @@ it.each([{ currency: null }, { currency: 'USD', currencyIsGuess: true }])('asks 
   expect(sent(paper)).toMatchObject({ totalMinor: '1240', currency: 'JPY' });
 });
 
+it('gives the keyboard back to the button when the menu is closed with Escape', async () => {
+  render(<Harness paper={receipt()} />);
+  const button = screen.getByRole('button', { name: 'PHP, money out. Change' });
+  fireEvent.click(button);
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await vi.waitFor(() => expect(document.activeElement).toBe(button));
+});
+
 it('marks a doubtful amount like a doubtful date', () => {
   render(<Harness paper={receipt({ amountNeedsCheck: true })} />);
   expect(screen.getByRole('textbox', { name: 'Amount, please check' }).className).toContain('doubt');
