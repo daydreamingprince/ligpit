@@ -26,6 +26,8 @@ export interface Scenario {
   nameTaken?: boolean;
   /** Papers returned by `recent_filings` before any typing. */
   recent?: FileView[];
+  /** Shop names for the made-up papers in the drawers. */
+  stores?: string[];
 }
 
 export interface FakeCore {
@@ -154,7 +156,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   const INSIDE: Record<string, string> = {
     Receipts: 'receipt', Warranties: 'warranty', Bills: 'bill', IDs: 'idcard', Medical: 'medical', Important: 'letter',
   };
-  const STORES = ['Cobble Cycles', 'Juniper Home', 'Northlight', 'Port Ellery', 'Larkspur Walk', 'Quay Hardware'];
+  const STORES = scenario.stores ?? ['Cobble Cycles', 'Juniper Home', 'Northlight', 'Port Ellery', 'Larkspur Walk', 'Quay Hardware'];
   // Mirrors FTS5 unicode61 with remove_diacritics 2 and the engine's prefix terms.
   const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   const escapeHtml = (text: string) => text

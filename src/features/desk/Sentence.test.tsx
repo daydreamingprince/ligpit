@@ -184,6 +184,8 @@ describe('dates and names', () => {
 
   it('keeps a camera, scanner or arbitrary name as it is without its extension', () => {
     expect(titleFromFilename('IMG_4801.jpg')).toBe('IMG_4801');
+    expect(titleFromFilename('statement-november.pdf')).toBe('statement november');
+    expect(titleFromFilename('scan-2026-12-01.pdf')).toBe('scan-2026-12-01');
     expect(titleFromFilename('scan 7.pdf')).toBe('scan 7');
     expect(titleFromFilename('PXL_20261212_101112.png')).toBe('PXL_20261212_101112');
     expect(titleFromFilename('Screenshot 2026-12-01 at 10.11.12.png')).toBe('Screenshot 2026-12-01 at 10.11.12');

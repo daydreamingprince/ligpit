@@ -219,3 +219,61 @@ describe('the desk', () => {
     expect(core.called('open_link')).toEqual([{ link: 'support' }, { link: 'source' }]);
   });
 });
+
+describe('a button that goes away when it is used', () => {
+  const use = async (element: HTMLElement) => {
+    element.focus();
+    await act(async () => fireEvent.click(element));
+  };
+  const other = () => screen.getByRole('button', { name: /^Use .* instead$/ });
+
+  it('hands the keyboard to File it after the other date is taken', async () => {
+    await open({ inbox: [fake(1, 'doubtful')] });
+    await use(other());
+    expect(screen.getByRole('button', { name: /File it/ })).toHaveFocus();
+  });
+
+  it('hands it to the date while another word still needs a look', async () => {
+    await open({ inbox: [fake(1, 'doubtful', { doubts: ['date', 'store'] })] });
+    await use(other());
+    expect(screen.getByRole('textbox', { name: 'Date' })).toHaveFocus();
+  });
+
+  it('hands it to the drawer when none is chosen, where 1 to 6 still work', async () => {
+    await open({ inbox: [fake(1, 'doubtful', { shelf: undefined })] });
+    await use(other());
+    expect(screen.getByRole('button', { name: /^Drawer:/ })).toHaveFocus();
+  });
+
+  it('goes on to File it after filling in by hand', async () => {
+    await open({ inbox: [fake(1, 'reading')] });
+    await use(screen.getByRole('button', { name: 'Fill it in by hand' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /File it/ })).toHaveFocus());
+  });
+
+  it('returns it to the desk when a page is read again', async () => {
+    await open({ inbox: [fake(1, 'unreadable')] });
+    const again = screen.getByRole('button', { name: 'Read this page again' });
+    await use(again);
+    await waitFor(() => expect(again).not.toBeInTheDocument());
+    expect(document.querySelector('.win')).toHaveFocus();
+  });
+
+  it('returns it to the desk when the last paper is filed with the button', async () => {
+    await open({ inbox: [fake(1, 'warranty')] });
+    await use(screen.getByRole('button', { name: /File it/ }));
+    await screen.findByText('Your desk is clear.');
+    expect(document.querySelector('.win')).toHaveFocus();
+  });
+
+  it('returns it to the desk after a drawer opened with nothing focused', async () => {
+    await open({ inbox: [fake(1, 'warranty')] });
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.click(document.querySelector('.front')!);
+    await screen.findByRole('button', { name: /Back to desk/ });
+    // Let the drawer finish listing its papers, which places the keyboard itself.
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    await press('Escape');
+    expect(document.querySelector('.win')).toHaveFocus();
+  });
+});

@@ -126,6 +126,9 @@ kbd { font: var(--weight-medium) 11px/1 var(--font-mono); border: 1px solid curr
 .page-caption.mark { gap: 0; padding: 0; }
 .page[data-tight='true'] .page-caption .i { width: 16px; height: 16px; }
 .thumb .page-caption.mark .i { display: block; }
+/* A search thumbnail has room for the icon only, at any text size. */
+.hit-thumb .page-caption { font-size: 0; gap: 0; padding: 0; }
+.hit-thumb .page-caption .i { display: block; width: 16px; height: 16px; }
 
 .stage { flex: 1; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: flex-end; padding: 4px var(--space-4) 6px var(--space-3); }
 .desk > .stage:first-child { justify-content: center; }
@@ -149,6 +152,7 @@ button.sheet { cursor: zoom-in; }
 .say > .pop { position: absolute; }
 .say-mid { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; }
 .say-scroll { min-height: 0; overflow-y: auto; flex: 0 1 auto; scrollbar-width: thin; padding: 4px 4px 2px; }
+.say-scroll[data-more] { -webkit-mask-image: linear-gradient(#000 calc(100% - 2rem), transparent); mask-image: linear-gradient(#000 calc(100% - 2rem), transparent); scroll-padding-bottom: 2rem; }
 .sentence { font-size: var(--text-sentence); line-height: var(--leading-sentence); letter-spacing: -0.012em; text-wrap: pretty; overflow-wrap: break-word; }
 .sentence[data-len='compact'] { font-size: var(--text-sentence-compact); }
 .sentence[data-len='dense'] { font-size: var(--text-sentence-dense); line-height: 1.65; }
@@ -280,6 +284,8 @@ button.ed { cursor: pointer; line-height: 1.35; font-weight: var(--weight-regula
 .none-here { padding: var(--space-6); text-align: center; color: var(--color-ink-secondary); }
 .grid { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: var(--space-2); align-content: start; padding: var(--space-3) 20px 0; scrollbar-width: thin; }
 .grid li { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: var(--space-2); border-radius: var(--radius-md); cursor: pointer; text-align: center; min-width: 0; content-visibility: auto; contain-intrinsic-size: auto 176px; }
+/* The last row fades out rather than being sliced, and can be scrolled clear of the fade. */
+.grid { -webkit-mask-image: linear-gradient(#000 calc(100% - 2.5rem), transparent); mask-image: linear-gradient(#000 calc(100% - 2.5rem), transparent); padding-bottom: 2.5rem; scroll-padding-bottom: 2.5rem; }
 .grid li:hover { background: var(--color-paper); }
 .grid li[aria-selected='true'] { background: var(--color-paper); box-shadow: var(--shadow-low), inset 3px 0 0 var(--color-accent); }
 .grid li:focus-visible { outline-offset: -2px; }

@@ -168,6 +168,44 @@ export function Sentence(props: Props) {
   const unread = paper.unread.date !== null || paper.unread.remind !== null;
   const canFile = paper.ready && !!paper.shelf && !unread;
 
+  // Some buttons here go away when they are used. If the keyboard was on one, it is taken on
+  // to whatever comes next: the date while a word needs a look, the drawer while there is none,
+  // otherwise File it. A mouse press never gives these buttons the keyboard.
+  const section = useRef<HTMLElement>(null);
+  const follow = useRef<number | null>(null);
+  const followFrom = (button: HTMLElement) => {
+    if (document.activeElement === button) follow.current = paper.id;
+  };
+  useLayoutEffect(() => {
+    if (follow.current === null) return;
+    const at = document.activeElement;
+    const lost = !at || at === document.body || at.matches('.win') || !!section.current?.contains(at);
+    if (follow.current !== paper.id || !lost) {
+      follow.current = null;
+    } else if (!paper.ready) {
+      // Still being described: wait on the desk, where the keys work.
+      onDone();
+    } else {
+      follow.current = null;
+      const words = unread || paper.doubts.has('date') || paper.doubts.has('store') || paper.doubts.has('item');
+      const next = words
+        ? section.current?.querySelector<HTMLElement>(`[role="textbox"][aria-label^="${SLOT_LABEL.date}"]`)
+        : section.current?.querySelector<HTMLElement>(paper.shelf ? '.acts button' : '.chip');
+      if (next) next.focus();
+      else onDone();
+    }
+  });
+
+  // The last paper takes the whole sentence with it: give the keyboard back to the desk first.
+  const leaving = useRef(onDone);
+  leaving.current = onDone;
+  useLayoutEffect(() => {
+    const here = section.current;
+    return () => {
+      if (here?.contains(document.activeElement)) leaving.current();
+    };
+  }, []);
+
   // Long sentences step down; so does one that would otherwise scroll.
   useLayoutEffect(() => {
     const box = scroll.current;
@@ -176,7 +214,22 @@ export function Sentence(props: Props) {
     const base = sizeFor(plainSentence(paper).length);
     sentence.dataset.len = base;
     if (box.scrollHeight > box.clientHeight + 1) sentence.dataset.len = base === 'compact' ? 'dense' : 'compact';
+    markMore();
   });
+
+  // Text that goes on below fades out, so it is clear there is more to scroll to.
+  const markMore = () => {
+    const box = scroll.current;
+    box?.toggleAttribute('data-more', box.scrollHeight - box.scrollTop - box.clientHeight > 1);
+  };
+  useEffect(() => {
+    const box = scroll.current;
+    if (!box || typeof ResizeObserver === 'undefined') return;
+    const sizes = new ResizeObserver(markMore);
+    sizes.observe(box);
+    for (const child of box.children) sizes.observe(child);
+    return () => sizes.disconnect();
+  }, [paper.id, paper.state]);
 
   const field = (slot: Field): ReactNode => {
     const dateLike = slot === 'date' || slot === 'remind';
@@ -236,7 +289,10 @@ export function Sentence(props: Props) {
           className="ed alt"
           data-keep-focus
           aria-label={`Use ${formatDate(paper.altDate!)} instead`}
-          onClick={() => onEdit({ date: paper.altDate!, altDate: paper.date, badDate: undefined })}
+          onClick={(event) => {
+            followFrom(event.currentTarget);
+            onEdit({ date: paper.altDate!, altDate: paper.date, badDate: undefined });
+          }}
         >
           {formatDate(paper.altDate!)}
         </button>
@@ -282,9 +338,9 @@ export function Sentence(props: Props) {
     : null;
 
   return (
-    <section className={`say${nudge ? ' nudge' : ''}${unread ? ' unread' : ''}`} aria-label="About this paper">
+    <section ref={section} className={`say${nudge ? ' nudge' : ''}${unread ? ' unread' : ''}`} aria-label="About this paper">
       <div className="say-mid">
-        <div className="say-scroll" ref={scroll}>
+        <div className="say-scroll" ref={scroll} onScroll={markMore}>
           <p className="sentence">{words}</p>
           {reading && slowRead && <p className="note"><Icon name="info" /><span>{NOTES.slowFirstRead}</span></p>}
           {!reading && note && (
@@ -301,7 +357,10 @@ export function Sentence(props: Props) {
         </div>
         <div className="acts">
           {!reading && !paper.ready ? null : reading ? (
-            <button type="button" className="secondary" data-keep-focus onClick={onByHand}>
+            <button type="button" className="secondary" data-keep-focus onClick={(event) => {
+              followFrom(event.currentTarget);
+              onByHand();
+            }}>
               Fill it in by hand
             </button>
           ) : (

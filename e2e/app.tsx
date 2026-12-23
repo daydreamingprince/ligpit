@@ -36,6 +36,7 @@ const scenario: Scenario = {
   folders: setup.folders,
   nameTaken: setup.nameTaken,
   recent: setup.recent,
+  stores: setup.stores,
   pageImage: (paper, maxPx) => drawPaper(paper, maxPx),
 };
 

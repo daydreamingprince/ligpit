@@ -13,3 +13,16 @@ export function snippetParts(snippet: string): { text: string; marked: boolean }
   }
   return parts;
 }
+
+/** Letters without their accents or case, as the engine compares them. */
+const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+/** A title, or a page's text, as pieces, marking the words that start with something searched for. */
+export function titleParts(title: string, query: string): { text: string; marked: boolean }[] {
+  const terms = fold(query).match(/[\p{L}\p{N}]+/gu) ?? [];
+  // The capture keeps the words at the odd places, with what lies between them at the even ones.
+  return title
+    .split(/([\p{L}\p{N}\p{M}]+)/u)
+    .map((text, i) => ({ text, marked: i % 2 === 1 && terms.some((term) => fold(text).startsWith(term)) }))
+    .filter((part) => part.text);
+}

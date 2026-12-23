@@ -70,7 +70,8 @@ export function titleFromFilename(filename: string): string {
   const stem = shown.replace(/\.[A-Za-z0-9]{1,8}$/, '');
   // Only Ligpit's own dated names carry a store and item to split apart.
   const dated = /^(\d{4}-\d{2}-\d{2})_(.*)$/.exec(stem);
-  if (!dated || !parseDate(dated[1]!)) return stem;
+  // Hyphens between words read as spaces; those in numbers and dates stay.
+  if (!dated || !parseDate(dated[1]!)) return stem.replace(/(?<=\p{L})-(?=\p{L})/gu, ' ');
   const parts = dated[2]!.split('_').map((part) => part.replaceAll('-', ' ').trim()).filter(Boolean);
   if (parts.length === 0) return stem;
   if (parts.length === 1) return capitalize(parts[0]!);

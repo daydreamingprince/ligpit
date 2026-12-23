@@ -12,7 +12,7 @@ describe('TopBar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sound on' }));
     expect(props.onMute).toHaveBeenCalled();
     expect(screen.getByRole('button', { name: /Search/ })).toHaveTextContent('⌘K');
-    expect(screen.getAllByRole('button')).toHaveLength(4);
+    expect(screen.getAllByRole('button')).toHaveLength(5);
   });
 
   it('writes the Windows keys on Windows', () => {

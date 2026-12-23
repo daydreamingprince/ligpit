@@ -9,6 +9,7 @@ const MONO = '"IBM Plex Mono", monospace';
 const SIZE: Record<Art, [number, number]> = {
   warranty: [440, 600], receipt: [300, 600], bill: [440, 600], idcard: [460, 290], medical: [440, 600],
   letter: [440, 600], photo: [420, 560], crumpled: [320, 560], locked: [440, 600],
+  longReceipt: [300, 1500],
 };
 
 type Ctx = CanvasRenderingContext2D;
@@ -31,6 +32,16 @@ function filler(c: Ctx, x: number, y: number, width: number, count: number) {
 }
 
 const DRAW: Record<Art, (c: Ctx, p: FakePaper) => void> = {
+  longReceipt: (c, p) => {
+    text(c, 150, 54, (p.suggestion.store ?? 'Quay Hardware').toUpperCase().slice(0, 20), 21, { align: 'center', weight: 600 });
+    rule(c, 22, 80, 278, '#9B9283');
+    for (let i = 0; i < 62; i += 1) {
+      text(c, 22, 108 + i * 21, `Item ${String(i + 1).padStart(2, '0')}`, 13, { mono: true });
+      text(c, 278, 108 + i * 21, `${(i % 9) + 1}.50`, 13, { mono: true, align: 'right' });
+    }
+    rule(c, 22, 1420, 278, '#9B9283');
+    text(c, 150, 1456, 'thank you, see you soon', 12, { align: 'center', mono: true });
+  },
   warranty: (c, p) => {
     c.strokeStyle = '#7E988A';
     c.lineWidth = 3;
@@ -180,7 +191,8 @@ const DRAW: Record<Art, (c: Ctx, p: FakePaper) => void> = {
 export async function drawPaper(paper: FakePaper, maxPx: number): Promise<ArrayBuffer> {
   await Promise.all([`400 13px ${SANS}`, `600 13px ${SANS}`, `400 13px ${MONO}`].map((f) => document.fonts.load(f)));
   const [w, h] = SIZE[paper.art];
-  const scale = Math.min(maxPx / Math.max(w, h), 2.5);
+  // As the engine does: the longest side is what is capped, and never past 3500 pixels.
+  const scale = Math.min(Math.min(maxPx, 3500) / Math.max(w, h), 2.5);
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(w * scale);
   canvas.height = Math.round(h * scale);

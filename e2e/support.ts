@@ -23,6 +23,7 @@ export interface Setup {
   folders?: Scenario['folders'];
   nameTaken?: boolean;
   recent?: Scenario['recent'];
+  stores?: Scenario['stores'];
   whatsNew?: 'real' | 'three' | 'long' | 'empty' | 'unreadable';
 }
 

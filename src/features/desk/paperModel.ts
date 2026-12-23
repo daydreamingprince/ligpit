@@ -1,6 +1,6 @@
 // What one waiting paper says: its sentence, title, file name and state line.
 import type { FileEdits, FileView, Shelf, SuggestionView } from '../../lib/ipc';
-import { capitalize, fileNameFor, formatDate, safeName, slug } from './format';
+import { capitalize, fileNameFor, formatDate, safeName, slug, titleFromFilename } from './format';
 import { PLACEHOLDER, STATE_LINE, split, type MessageKey, type Slot } from './messages';
 
 /** What the person changed. `undefined` means "use the suggestion"; dates are ISO. */
@@ -131,8 +131,8 @@ export function buildPaper(
   }
 
   let title: string;
-  if (reading || !known) title = stem(file.filename);
-  else if (named) title = edits.name || (suggestedStem === 'paper' ? stem(file.filename) : suggestedStem.replaceAll('-', ' '));
+  if (reading || !known) title = titleFromFilename(file.filename);
+  else if (named) title = edits.name || (suggestedStem === 'paper' ? titleFromFilename(file.filename) : suggestedStem.replaceAll('-', ' '));
   else {
     const word = kind === 'receipt' || kind === 'warranty' || kind === 'bill' ? kind : '';
     const head = capitalize(word ? [item, word].filter(Boolean).join(' ') : item || 'Paper');

@@ -135,7 +135,8 @@ describe('an open drawer', () => {
     expect(core.called('list_shelf')).toEqual([{ shelf: 'Warranties' }]);
     expect(row).toHaveFocus();
     expect(screen.getByRole('button', { name: /^Open Warranties/ })).toHaveAccessibleName(/Open now$/);
-    await press('3');
+    // The open drawer's own number does nothing.
+    await press('2');
     await press('Enter');
     await screen.findByRole('dialog');
     await press('Escape');

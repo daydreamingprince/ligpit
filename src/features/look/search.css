@@ -1,0 +1,27 @@
+/* Search: what it says before there is anything to list, and the rows. */
+.search-state.alone { padding: var(--space-5) var(--space-5) var(--space-2); text-align: center; color: var(--color-ink); font-size: var(--text-md); text-wrap: balance; overflow-wrap: anywhere; }
+/* A small blank page with a few faint lines, like the ones on the empty desk. */
+.search-state.alone:not(:empty)::before { content: ''; display: block; width: 52px; height: 66px; margin: 0 auto var(--space-4); border-radius: 3px; background: repeating-linear-gradient(transparent 0 8px, rgb(35 31 26 / 0.16) 8px 11px) 50% 100% / 34px 44px no-repeat, var(--color-sheet); box-shadow: var(--shadow-sheet); rotate: -4deg; }
+.search-keys { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-1) var(--space-4); padding-top: var(--space-2); border-top: 1px solid var(--color-hairline); font-size: var(--text-xs); color: var(--color-ink-secondary); }
+.hit:hover { background: var(--color-window); }
+.hit[aria-selected='true']:hover { background: var(--color-desk); }
+.hit:active { box-shadow: inset 0 0 0 1.5px var(--color-control-border); }
+.hit-title mark { background: none; color: inherit; text-decoration: underline 2px var(--color-accent); text-underline-offset: 3px; }
+
+/* The large preview: the name and Close on one line, the tools beside or below them. */
+.preview-head { flex-wrap: nowrap; }
+.preview-head .preview-name { order: 0; }
+.preview-tools { order: 1; flex: 0 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2); }
+.preview-close { order: 2; }
+.preview-head.gone .preview-name { min-height: var(--control-height); }
+@media (max-width: 1080px) {
+  .preview-head { flex-wrap: wrap; }
+  .preview-head .preview-name { flex-basis: 0; }
+  .preview-tools { order: 3; flex-basis: 100%; justify-content: flex-start; }
+}
+.preview-gone { max-width: 400px; padding: var(--space-6); text-align: center; background: var(--color-paper); border-radius: 3px; box-shadow: var(--shadow-sheet); rotate: -0.6deg; }
+.preview-gone p:first-child { font-size: var(--text-lg); font-weight: var(--weight-semibold); line-height: var(--leading-tight); text-wrap: balance; }
+.preview-gone p + p { margin-top: var(--space-3); font-size: var(--text-sm); color: var(--color-ink-secondary); }
+
+/* The words searched for, in the text Ligpit read. */
+.preview-text mark { background: none; color: inherit; font-weight: var(--weight-semibold); text-decoration: underline 2px var(--color-accent); text-underline-offset: 3px; }

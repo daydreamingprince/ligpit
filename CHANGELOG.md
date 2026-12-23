@@ -34,8 +34,10 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Search by file name or by the words inside a paper, with Cmd+K on a Mac or Ctrl+K on Windows.
 - Search shows the papers you filed last, before you type anything.
 - Papers still waiting keep their own file name in search, like `IMG_4801`.
-- A large preview of any paper, with zoom, pages and the text Ligpit read.
-- Open a drawer to see its papers by year.
+- A large preview of any paper, with zoom, pages and the text Ligpit read. Long receipts open at a size you can read.
+- The words you searched for are marked in file names and in the text.
+- If a file was moved or deleted outside Ligpit, or a PDF is locked, Ligpit says so and tells you what to do.
+- Open a drawer by clicking it or pressing 1 to 6. Inside, each year has its own tab, and Page Up, Page Down, Home and End move faster through a long list.
 - Fix a paper after filing it: change its name, date or drawer right in the sentence, with Undo.
 - Turn a sideways page left or right. Your file isn't changed; Ligpit remembers the turn and reads the page again.
 - Ask Ligpit to read a paper again, or show it in Finder or Explorer.
@@ -50,7 +52,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Works without the internet and without an account.
 - Reading large scans and photos uses much less memory. The part that reads text closes after five quiet minutes and starts again when you need it.
 - Your search index and settings can be opened only by your own account on a Mac.
-- Light and dark, and the main steps work from the keyboard. Sounds can be turned off with M.
+- Light and dark, and the main steps work from the keyboard. Press ? to see the keys that work where you are. Sounds can be turned off with M.
 - Close a search, a drawer or the large preview, and the keyboard is back where you were.
 - A logo: a receipt folded into an L, on a honey wood drawer.
 - An About screen with the version, the license and a few words from the maker. Its source code and support links open in your browser.

@@ -122,9 +122,78 @@ test('the preview explains locked, unreadable and no-text papers', async ({ page
   await expect(page.locator('.sentence')).toContainText('This PDF needs its password');
   await expect(page.locator('.sheet .page')).toHaveAccessibleName('Locked PDF');
   await pressKey(page, ' ');
-  await expect(page.getByRole('dialog').locator('.preview-stage .page')).toHaveAccessibleName('Locked PDF');
-  await page.getByRole('dialog').getByRole('button', { name: 'Show the text' }).click();
-  await expect(page.getByRole('dialog').locator('.preview-text')).toContainText('This PDF needs its password, so Ligpit hasn’t read its text.');
+  // A locked file has no page or text to show, so the view says why and offers neither.
+  await expect(page.getByRole('dialog').locator('.preview-stage')).toContainText('This PDF needs its password');
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Show the text' })).toHaveCount(0);
   await pressKey(page, 'Escape');
   await expect(page.locator('.win')).toBeFocused();
+});
+
+test('a paper that has gone says so and keeps only Close', async ({ page }) => {
+  await openApp(page, { inbox: [{ id: 1, key: 'warranty' }] });
+  await expect(page.locator('.sentence')).toContainText('hedge trimmer');
+  await devFail(page, 'get_file', 'notFound');
+  await page.locator('button.sheet').click();
+  const preview = page.locator('.preview');
+  await expect(preview).toContainText('This file isn’t here any more. It may have been moved or renamed.');
+  await expect(preview.getByRole('button')).toHaveCount(1);
+  await expect(preview.getByRole('button', { name: /Close/ })).toBeVisible();
+});
+
+test('a very long receipt keeps a readable width and scrolls', async ({ page }) => {
+  await openApp(page, { inbox: [{ id: 1, key: 'longReceipt' }] });
+  await page.locator('button.sheet').click();
+  const paper = page.locator('.preview-stage .page');
+  await expect.poll(async () => (await paper.boundingBox())?.width ?? 0).toBeGreaterThan(300);
+  await expect.poll(() => page.locator('.preview-stage').evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+});
+
+test('a very long receipt is asked for with enough pixels, up to the engine limit', async ({ page }) => {
+  await openApp(page, { inbox: [{ id: 1, key: 'longReceipt' }] });
+  await page.locator('button.sheet').click();
+  await expect.poll(async () => (await devCalls(page, 'get_page_image')).some((a) => Number(a.maxPx) > 1800)).toBe(true);
+  for (const args of await devCalls(page, 'get_page_image')) expect(Number(args.maxPx)).toBeLessThanOrEqual(3500);
+});
+
+test('an ordinary page is never asked for as a huge picture', async ({ page }) => {
+  await openApp(page, { inbox: [{ id: 1, key: 'warranty' }] });
+  await page.locator('button.sheet').click();
+  await expect(page.locator('.preview-stage .page[data-drawn="true"]')).toBeVisible();
+  for (const args of await devCalls(page, 'get_page_image')) expect(Number(args.maxPx)).toBeLessThanOrEqual(1800);
+});
+
+test('a file that vanishes under an open drawer is said to be gone, by name', async ({ page }) => {
+  await openApp(page, { shelves: SHELF_COUNTS });
+  await page.locator('[data-shelf="Receipts"]').click();
+  const rows = page.getByRole('option');
+  await expect(page.locator('.shelf-paper .page')).toHaveAttribute('data-drawn', 'true');
+  await devFail(page, 'get_page_image', 'fileMissing');
+  await pressKey(page, 'ArrowDown');
+  await expect(page.locator('.shelf-paper').getByRole('img', { name: 'File not found' })).toBeVisible();
+  const title = await rows.nth(1).locator('b').textContent();
+  await devFail(page, 'get_file', 'notFound');
+  await pressKey(page, 'Enter');
+  const preview = page.locator('.preview');
+  await expect(preview).toContainText('This file isn’t here any more.');
+  await expect(preview.locator('h1')).toContainText(title!.split(', ')[1]!.replaceAll(' ', '-'));
+});
+
+test('a locked PDF says it needs its password and offers only Close', async ({ page }) => {
+  await openApp(page, { inbox: [{ id: 1, key: 'locked' }] });
+  await page.locator('button.sheet').click();
+  const preview = page.locator('.preview');
+  await expect(preview).toContainText('This PDF needs its password');
+  await expect(preview.getByRole('button')).toHaveCount(1);
+  await expect(preview.getByRole('button', { name: /Close/ })).toBeVisible();
+});
+
+test('one page has no page controls, and a waiting paper is on your desk', async ({ page }) => {
+  await openApp(page, { inbox: [{ id: 1, key: 'warranty' }] });
+  await page.locator('button.sheet').click();
+  const preview = page.locator('.preview');
+  await expect(preview.getByRole('button', { name: 'Zoom in' })).toBeVisible();
+  await expect(preview.getByRole('button', { name: /page/ })).toHaveCount(0);
+  await expect(preview).not.toContainText('Page 1 of 1');
+  await expect(preview.locator('.preview-name')).toContainText('On your desk');
+  await expect(preview).not.toContainText('Inbox');
 });

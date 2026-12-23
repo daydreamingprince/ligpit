@@ -1,11 +1,30 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { listShelf, type FileView, type Shelf } from '../../lib/ipc';
+import { listShelf, SHELVES, type FileView, type Shelf } from '../../lib/ipc';
 import { formatDate, titleFromFilename } from '../desk/format';
 import { PageCanvas, PDF_UNAVAILABLE } from '../desk/PageCanvas';
 import { useMissing } from '../desk/useMissing';
+import { WoodGrain } from '../desk/WoodGrain';
 import { useDesk, type DeskStore } from '../desk/deskStore';
 import { FiledSentence } from './FiledSentence';
+import { rememberName } from './names';
 import './actions.css';
+import './drawer.css';
+
+/** How far each key moves through a drawer. Home and End are further than any drawer is long. */
+const STEPS: Record<string, number> = {
+  ArrowDown: 1, j: 1, ArrowUp: -1, k: -1, PageDown: 10, PageUp: -10, End: 1e9, Home: -1e9,
+};
+
+/** The papers in runs of one year, keeping each paper's place in the whole drawer. */
+function byYear(files: FileView[]) {
+  const years: { year: number | null; papers: { file: FileView; i: number }[] }[] = [];
+  files.forEach((file, i) => {
+    const last = years[years.length - 1];
+    if (last && last.year === file.year) last.papers.push({ file, i });
+    else years.push({ year: file.year, papers: [{ file, i }] });
+  });
+  return years;
+}
 
 interface Props {
   shelf: Shelf;
@@ -47,6 +66,7 @@ export function ShelfView({ shelf, store, count, onLook, onBack }: Props) {
     listShelf(shelf)
       .then((found) => {
         if (!live) return;
+        found.forEach((f) => rememberName(f.id, f.filename));
         const index = found.findIndex((f) => f.id === want);
         setAt((now) => (index >= 0 ? index : Math.max(0, Math.min(now, found.length - 1))));
         // Focus follows the paper that Undo brings back.
@@ -93,7 +113,7 @@ export function ShelfView({ shelf, store, count, onLook, onBack }: Props) {
   const current = files?.[Math.min(at, files.length - 1)];
   held.current = current?.id ?? held.current;
   const keys = (event: KeyboardEvent) => {
-    const by = event.key === 'ArrowDown' || event.key === 'j' ? 1 : event.key === 'ArrowUp' || event.key === 'k' ? -1 : 0;
+    const by = STEPS[event.key] ?? 0;
     if (by && !event.metaKey && !event.ctrlKey) {
       event.preventDefault();
       wanted.current = true;
@@ -112,40 +132,57 @@ export function ShelfView({ shelf, store, count, onLook, onBack }: Props) {
         <h1>{shelf}</h1>
         {files && <span className="mono">{files.length === 1 ? '1 paper' : `${files.length} papers`}</span>}
       </div>
-      {files === null && <p className="shelf-empty">Ligpit couldn’t read this drawer. Your files are unchanged.</p>}
-      {files?.length === 0 && (
-        <div className="shelf-empty">
-          <h2>Nothing in {shelf} yet.</h2>
-          <p>File a paper here and it will be waiting for you.</p>
-        </div>
-      )}
-      {!!files?.length && (
-        <div className="shelf-body">
-          <div ref={list} className="shelf-list" role="listbox" aria-label={`Papers in ${shelf}`} onKeyDown={keys}>
-            {files.map((file, i) => (
-              <div key={file.id}>
-                {file.year !== files[i - 1]?.year && <h2 role="presentation">{file.year ?? 'No year'}</h2>}
-                <div role="option" tabIndex={i === at ? 0 : -1} aria-selected={i === at} className={`shelf-row${leaving === file.id ? ' leaving' : ''}`} onClick={() => setAt(i)} onDoubleClick={() => onLook(file.id)}>
-                  <PageCanvas file={file} maxPx={240} width={40} height={52} onMissing={(code) => remember(file.id, code)} />
-                  <span>
-                    <b>{titleFromFilename(file.filename)}</b>
-                    <small className="mono">{file.date && formatDate(file.date)}</small>
-                    {missing[file.id] === 'pdfUnavailable' && <small>{PDF_UNAVAILABLE}</small>}
-                  </span>
+      <div className="tray">
+        <WoodGrain seed={SHELVES.indexOf(shelf) + 1} />
+        <div className="tray-floor">
+          {files === null && <p className="shelf-empty">Ligpit couldn’t read this drawer. Your files are unchanged.</p>}
+          {files?.length === 0 && (
+            <div className="shelf-empty">
+              <h2>Nothing in {shelf} yet.</h2>
+              <p>File a paper here and it will be waiting for you.</p>
+            </div>
+          )}
+          {!!files?.length && (
+            <div className="shelf-body">
+              <div className="shelf-index">
+                <div ref={list} className="shelf-list" role="listbox" aria-label={`Papers in ${shelf}`} onKeyDown={keys}>
+                  {byYear(files).map(({ year, papers }) => (
+                    <div key={`${year}-${papers[0]!.i}`} role="group" aria-label={year === null ? 'No year' : String(year)}>
+                      <h2 aria-hidden="true">
+                        {year ?? 'No year'} <span className="mono">{papers.length}</span>
+                      </h2>
+                      {papers.map(({ file, i }) => (
+                        <div key={file.id} role="option" tabIndex={i === at ? 0 : -1} aria-selected={i === at} className={`shelf-row${leaving === file.id ? ' leaving' : ''}`} onClick={() => setAt(i)} onDoubleClick={() => onLook(file.id)}>
+                          <PageCanvas file={file} maxPx={240} width={40} height={52} onMissing={(code) => remember(file.id, code)} />
+                          <span>
+                            <b>{titleFromFilename(file.filename)}</b>
+                            <small className="mono">{file.date && formatDate(file.date)}</small>
+                            {missing[file.id] === 'pdfUnavailable' && <small>{PDF_UNAVAILABLE}</small>}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ))}
                 </div>
+                {files.length > 1 && (
+                  <p className="shelf-at">
+                    <span className="mono">{Math.min(at, files.length - 1) + 1} of {files.length}</span>
+                    {files.length > 10 && <span>Page Up and Page Down jump 10</span>}
+                  </p>
+                )}
               </div>
-            ))}
-          </div>
-          {current && (
-            <>
-              <button ref={setRoom} type="button" className={`shelf-paper${leaving === current.id ? ' leaving' : ''}`} aria-label={`Look closer at ${titleFromFilename(current.filename)}`} onClick={() => onLook(current.id)}>
-                <PageCanvas key={current.id} file={current} maxPx={1400} width={Math.max(120, Math.min(340, size.width - 16))} height={Math.max(120, Math.min(440, size.height - 16))} first onMissing={(code) => remember(current.id, code)} />
-              </button>
-              <FiledSentence key={current.id} file={current} store={store} onLook={onLook} onLeave={leave} onDone={toRow} />
-            </>
+              {current && (
+                <>
+                  <button ref={setRoom} type="button" className={`shelf-paper${leaving === current.id ? ' leaving' : ''}`} aria-label={`Look closer at ${titleFromFilename(current.filename)}`} onClick={() => onLook(current.id)}>
+                    <PageCanvas key={current.id} file={current} maxPx={1400} width={Math.max(120, Math.min(340, size.width - 16))} height={Math.max(120, Math.min(440, size.height - 16))} first onMissing={(code) => remember(current.id, code)} />
+                  </button>
+                  <FiledSentence key={current.id} file={current} store={store} onLook={onLook} onLeave={leave} onDone={toRow} />
+                </>
+              )}
+            </div>
           )}
         </div>
-      )}
+      </div>
     </div>
   );
 }

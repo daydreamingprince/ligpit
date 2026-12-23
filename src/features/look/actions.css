@@ -16,7 +16,6 @@
 .shelf-paper.leaving .page { transform: translateY(45%) scale(0.35) rotate(3deg); opacity: 0; }
 .shelf-row.leaving { transform: translateX(-24px); opacity: 0; }
 
-@media (max-width: 1080px) { .preview-name { flex-basis: 100%; } }
 @media (max-width: 1080px) { .filed { width: 270px; } .filed .sentence { font-size: var(--text-sentence-dense); } }
 
 /* The large preview: turning, and reading again. */

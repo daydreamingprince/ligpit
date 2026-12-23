@@ -16,11 +16,14 @@ interface Props {
   onOpen: (id: number) => void;
 }
 
+/** The paper last moved to, so a visit to a drawer does not lose the place. */
+let lastPlace: number | null = null;
+
 export function WaitingGrid({ papers, currentId, filter, reading, onFilter, onBack, onOpen }: Props) {
   const list = useRef<HTMLUListElement>(null);
   const look = papers.filter((paper) => paper.needsLook);
   const shown = filter === 'look' ? look : papers;
-  const [focused, setFocused] = useState(currentId);
+  const [focused, setFocused] = useState(lastPlace ?? currentId);
   const { missing, remember } = useMissing();
   const active = shown.some((p) => p.id === focused) ? focused : shown[0]?.id;
 
@@ -32,7 +35,10 @@ export function WaitingGrid({ papers, currentId, filter, reading, onFilter, onBa
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat && active !== undefined && active !== null) onOpen(active);
+      if (!event.repeat && active !== undefined && active !== null) {
+        lastPlace = null;
+        onOpen(active);
+      }
       return;
     }
     const items = [...list.current!.children] as HTMLElement[];
@@ -87,8 +93,14 @@ export function WaitingGrid({ papers, currentId, filter, reading, onFilter, onBa
               tabIndex={paper.id === active ? 0 : -1}
               aria-label={`${paper.title}, ${note}`}
               title={paper.title}
-              onFocus={() => setFocused(paper.id)}
-              onClick={() => onOpen(paper.id)}
+              onFocus={() => {
+                lastPlace = paper.id;
+                setFocused(paper.id);
+              }}
+              onClick={() => {
+                lastPlace = null;
+                onOpen(paper.id);
+              }}
             >
               <span className="thumb">
                 <SmallPaper paper={paper}>

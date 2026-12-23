@@ -34,14 +34,20 @@ export function TroubleStep({ trouble, id, onChanged }: { trouble: Trouble; id: 
   const [failed, setFailed] = useState(false);
   const again = trouble === 'unreadable' || trouble === 'noText';
   if (again && !onChanged) return null;
-  const go = () => {
+  const go = (button: HTMLElement) => {
     setFailed(false);
-    const done = again ? readAgain(id).then((file) => onChanged!(file)) : showInFolder(id);
+    const done = again
+      ? readAgain(id).then((file) => {
+          // This button goes away with the trouble: a keyboard that was on it goes to the desk.
+          if (document.activeElement === button) button.closest<HTMLElement>('.win')?.focus();
+          onChanged!(file);
+        })
+      : showInFolder(id);
     done.catch(() => setFailed(true));
   };
   return (
     <p className="step">
-      <button type="button" className="secondary" data-keep-focus onClick={go}>
+      <button type="button" className="secondary" data-keep-focus onClick={(event) => go(event.currentTarget)}>
         {again ? 'Read this page again' : 'Show in folder'}
       </button>
       {failed && <span role="alert">{again ? 'Couldn’t start reading it again.' : 'Couldn’t show this file.'}</span>}

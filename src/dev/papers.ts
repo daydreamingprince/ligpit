@@ -2,7 +2,7 @@
 import type { DocKind, FileView, OcrState, Shelf, SuggestionView } from '../lib/ipc';
 import { fileNameFor } from '../features/desk/format';
 
-export type Art = 'warranty' | 'receipt' | 'bill' | 'idcard' | 'medical' | 'letter' | 'photo' | 'crumpled' | 'locked';
+export type Art = 'warranty' | 'receipt' | 'bill' | 'idcard' | 'medical' | 'letter' | 'photo' | 'crumpled' | 'locked' | 'longReceipt';
 
 export interface FakePaper {
   art: Art;
@@ -33,6 +33,7 @@ export const SAMPLES: Record<string, Sample> = {
   idcard: { art: 'idcard', kind: 'id', item: 'resident pass', store: 'Valley of Nowhere', date: '2022-01-18', ext: 'jpg', remind: '2027-01-17' },
   medical: { art: 'medical', kind: 'medical', item: 'prescription', store: 'Juniper Street Pharmacy', date: '2026-12-18', shelf: 'Medical' },
   letter: { art: 'letter', kind: 'letter', item: 'tenancy letter', store: 'Ashgrove Housing', date: '2026-10-01', shelf: 'Important' },
+  longReceipt: { art: 'longReceipt', kind: 'receipt', item: 'building supplies', store: 'Quay Hardware', date: '2026-12-11', shelf: 'Receipts', ext: 'jpg' },
   doubtful: { art: 'receipt', kind: 'receipt', item: 'paint and brushes', store: 'Quay Hardware', date: '2026-03-04', altDate: '2026-04-03', doubts: ['date'], shelf: 'Receipts', ext: 'jpg' },
   missing: { art: 'warranty', kind: 'warranty', store: 'Northlight', date: '2026-12-22', shelf: 'Warranties', doubts: ['date'] },
   unknown: { art: 'letter', kind: 'unknown', date: '2026-12-22', name: 'paper' },
