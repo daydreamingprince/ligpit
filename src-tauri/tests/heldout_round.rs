@@ -1837,6 +1837,56 @@ fn new_twenty_five_shop_traps_match_expected_fields() {
 }
 
 #[test]
+fn heldout_seven_gaps_match_expected_fields() {
+    let v1 = suggest(input(
+        "scan.jpg",
+        "Bakery ng Bayan\nResibo Blg. 310\n18 Dis 2026\nEnsaymada 6 piraso 210.00\nKabuuan 210.00\nBayad 300.00\nSukli 90.00\n",
+    ));
+    let v2 = suggest(input(
+        "scan.jpg",
+        "Summit Internet Statement\n22 Dec 2026\nTotal due 1,299.00\nDue on 6 Jan 2027\n",
+    ));
+    let v4 = suggest(input(
+        "scan.jpg",
+        "MENU\nReceipt 118\n19 Dec 2026\nPasta 1 240.00\nTotal 240.00\nCash 240.00\n",
+    ));
+    let v8 = suggest(input(
+        "scan.jpg",
+        "Palm Court Residences\nBilling Notice\n1 Jan 2027\nAssociation dues 2,500.00\nPayable until 10 Jan 2027\n",
+    ));
+    assert_eq!(v1.date, d(2026, 12, 18), "V1: {v1:?}");
+    assert_eq!(v1.shelf, Some(ShelfKind::Receipts), "V1: {v1:?}");
+    assert_eq!(v1.store.as_deref(), Some("Bakery ng Bayan"), "V1: {v1:?}");
+    assert_eq!(v1.item.as_deref(), Some("Ensaymada"), "V1: {v1:?}");
+    assert_eq!(v2.date, d(2026, 12, 22), "V2: {v2:?}");
+    assert_eq!(v2.shelf, Some(ShelfKind::Bills), "V2: {v2:?}");
+    assert_eq!(v2.store.as_deref(), Some("Summit Internet"), "V2: {v2:?}");
+    assert_eq!(
+        v2.reminder.as_ref().map(|reminder| reminder.date),
+        Some(d(2027, 1, 6)),
+        "V2: {v2:?}"
+    );
+    assert_eq!(v4.shelf, Some(ShelfKind::Receipts), "V4: {v4:?}");
+    assert_eq!(
+        v4.store, None,
+        "V4: a menu-only heading stays blank: {v4:?}"
+    );
+    assert_eq!(v4.item.as_deref(), Some("Pasta"), "V4: {v4:?}");
+    assert_eq!(v8.date, d(2027, 1, 1), "V8: {v8:?}");
+    assert_eq!(v8.shelf, Some(ShelfKind::Bills), "V8: {v8:?}");
+    assert_eq!(
+        v8.store.as_deref(),
+        Some("Palm Court Residences"),
+        "V8: {v8:?}"
+    );
+    assert_eq!(
+        v8.reminder.as_ref().map(|reminder| reminder.date),
+        Some(d(2027, 1, 10)),
+        "V8: {v8:?}"
+    );
+}
+
+#[test]
 fn heldout_six_papers_match_expected_fields() {
     assert!(
         check_suite("heldout6", &heldout_six()),

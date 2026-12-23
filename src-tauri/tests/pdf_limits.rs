@@ -16,7 +16,7 @@ use ligpit_lib::vault;
 use lopdf::{dictionary, Document, Object, Stream};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Barrier, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 static PDF_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -735,6 +735,299 @@ fn vault_close_ends_cached_page_helper() {
         pdf::testing::active_sessions(),
         0,
         "closing the Vault ends its cached page helper"
+    );
+}
+
+#[test]
+fn ending_the_cached_document_does_not_wait_for_a_slow_open() {
+    let _serial = serial();
+    let _guard = TestGuard;
+    let bytes = text_pdf("Slow open preview 9191");
+    pdf::testing::set_ready_delay(Duration::from_millis(3000));
+    pdf::testing::reset_last_session_pid();
+    let opener = std::thread::spawn(move || pdf::open(&bytes));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pdf::testing::last_session_pid() == 0 {
+        assert!(Instant::now() < deadline, "pdf helper should start");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let started = Instant::now();
+    pdf::testing::clear_cached_document();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "ending the cached document waited {elapsed:?} for a slow open"
+    );
+    let opened = opener.join().expect("open thread");
+    assert!(matches!(
+        opened,
+        Ok(ligpit_lib::pdf::PdfOpen::Ok(
+            ligpit_lib::pdf::PdfDocumentInfo { pages: 1 }
+        ))
+    ));
+    assert_eq!(
+        pdf::testing::active_sessions(),
+        0,
+        "a helper opened during a folder change must not stay cached"
+    );
+}
+
+#[test]
+fn ending_the_cached_document_does_not_wait_for_a_stalled_render() {
+    let _serial = serial();
+    let _guard = TestGuard;
+    let bytes = slow_page_pdf(12_000);
+    pdf::testing::set_operation_timeout(Duration::from_millis(800));
+    pdf::testing::reset_last_session_pid();
+    let renderer = std::thread::spawn(move || pdf::render_page(&bytes, 0, 250));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pdf::testing::last_session_pid() == 0 {
+        assert!(Instant::now() < deadline, "pdf helper should start");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    pdf::testing::clear_cached_document();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(300),
+        "ending the cached document waited {elapsed:?} for a stalled render"
+    );
+    let rendered = renderer.join().expect("render thread");
+    assert!(
+        matches!(rendered, Err(PdfError::TimedOut)),
+        "the slow render should end in a timeout, got {rendered:?}"
+    );
+    assert_eq!(
+        pdf::testing::active_sessions(),
+        0,
+        "a helper that stalled during a folder change must not stay cached"
+    );
+}
+
+#[test]
+fn simultaneous_page_requests_for_one_pdf_start_one_helper() {
+    let _serial = serial();
+    let _guard = TestGuard;
+    let bytes = text_pdf("Shared preview 8181");
+    pdf::testing::set_ready_delay(Duration::from_millis(150));
+    pdf::testing::reset_sessions_started();
+    let barrier = Arc::new(Barrier::new(7));
+    let mut handles = Vec::new();
+    for _ in 0..6 {
+        let bytes = bytes.clone();
+        let barrier = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            let image = pdf::render_page(&bytes, 0, 72).expect("page renders");
+            (image.width(), image.height())
+        }));
+    }
+    barrier.wait();
+    for handle in handles {
+        let dimensions = handle.join().expect("request thread");
+        assert_eq!(dimensions, (612, 792));
+    }
+    assert_eq!(
+        pdf::testing::sessions_started(),
+        1,
+        "six requests for the same PDF should share one helper"
+    );
+}
+
+#[test]
+fn simultaneous_page_requests_for_different_pdfs_never_overlap_helpers() {
+    let _serial = serial();
+    let _guard = TestGuard;
+    let documents: Vec<Vec<u8>> = (0..3)
+        .map(|index| text_pdf(&format!("Preview document {index} 8282")))
+        .collect();
+    pdf::testing::set_ready_delay(Duration::from_millis(120));
+    let barrier = Arc::new(Barrier::new(7));
+    let mut handles = Vec::new();
+    for index in 0..6 {
+        let bytes = documents[index % documents.len()].clone();
+        let barrier = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            let image = pdf::render_page(&bytes, 0, 72).expect("page renders");
+            (image.width(), image.height())
+        }));
+    }
+    let stop = Arc::new(AtomicUsize::new(0));
+    let max_alive = Arc::new(AtomicUsize::new(0));
+    let monitor = {
+        let stop = Arc::clone(&stop);
+        let max_alive = Arc::clone(&max_alive);
+        std::thread::spawn(move || {
+            while stop.load(Ordering::SeqCst) == 0 {
+                let alive = pdf::testing::active_sessions();
+                max_alive.fetch_max(alive, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+    };
+    barrier.wait();
+    for handle in handles {
+        let dimensions = handle.join().expect("request thread");
+        assert_eq!(dimensions, (612, 792));
+    }
+    stop.store(1, Ordering::SeqCst);
+    monitor.join().expect("monitor thread");
+    let peak = max_alive.load(Ordering::SeqCst);
+    assert!(
+        peak <= 1,
+        "preview helpers overlapped: {peak} were alive at the same time"
+    );
+}
+
+#[test]
+fn waiting_request_after_folder_change_does_not_cache_old_document() {
+    let _serial = serial();
+    let _guard = TestGuard;
+    let old_bytes = slow_page_pdf(12_000);
+    let waiter_bytes = old_bytes.clone();
+    pdf::testing::set_operation_timeout(Duration::from_millis(1500));
+    pdf::testing::reset_last_session_pid();
+    pdf::testing::reset_sessions_started();
+    let old_render = std::thread::spawn(move || pdf::render_page(&old_bytes, 0, 250));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pdf::testing::last_session_pid() == 0 {
+        assert!(Instant::now() < deadline, "pdf helper should start");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let (entered_sender, entered_receiver) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _ = entered_sender.send(());
+        pdf::open(&waiter_bytes)
+    });
+    entered_receiver.recv().expect("waiter starts");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pdf::testing::preview_waiters() == 0 {
+        assert!(Instant::now() < deadline, "waiter should wait its turn");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    pdf::testing::clear_cached_document();
+    let waited = waiter.join().expect("waiter thread");
+    assert!(
+        matches!(
+            waited,
+            Ok(ligpit_lib::pdf::PdfOpen::Ok(
+                ligpit_lib::pdf::PdfDocumentInfo { pages: 1 }
+            ))
+        ),
+        "the waiting request should still answer, got {waited:?}"
+    );
+    let old_result = old_render.join().expect("old render thread");
+    assert!(
+        matches!(old_result, Err(PdfError::TimedOut)),
+        "the stalled old render should end, got {old_result:?}"
+    );
+    assert_eq!(
+        pdf::testing::active_sessions(),
+        0,
+        "a request waiting through a folder change must not put the old document back in the cache"
+    );
+}
+
+#[test]
+fn first_preview_in_a_new_folder_does_not_wait_for_a_stalled_old_render() {
+    let _serial = serial();
+    let _guard = TestGuard;
+    let old_bytes = slow_page_pdf(12_000);
+    let new_bytes = text_pdf("New folder preview 9292");
+    pdf::testing::set_operation_timeout(Duration::from_millis(2000));
+    pdf::testing::reset_last_session_pid();
+    let old_render = std::thread::spawn(move || pdf::render_page(&old_bytes, 0, 250));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pdf::testing::last_session_pid() == 0 {
+        assert!(Instant::now() < deadline, "pdf helper should start");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let sessions_before = pdf::testing::sessions_started();
+    let new_preview = std::thread::spawn(move || pdf::render_page(&new_bytes, 0, 72));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pdf::testing::preview_waiters() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "new preview should wait its turn"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let clear_started = Instant::now();
+    pdf::testing::clear_cached_document();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pdf::testing::sessions_started() <= sessions_before {
+        assert!(
+            Instant::now() < deadline,
+            "the new folder preview did not start its own helper"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let wait_for_helper = clear_started.elapsed();
+    let result = new_preview.join().expect("new preview thread");
+    let image = result.expect("new folder preview should render");
+    assert_eq!(image.dimensions(), (612, 792));
+    let old_result = old_render.join().expect("old render thread");
+    assert!(
+        matches!(old_result, Err(PdfError::TimedOut)),
+        "the stalled old render should end, got {old_result:?}"
+    );
+    assert!(
+        wait_for_helper < Duration::from_millis(500),
+        "a new folder preview waited {wait_for_helper:?} for a stalled old render"
+    );
+}
+
+#[test]
+fn first_preview_in_a_new_folder_does_not_wait_for_a_slow_open() {
+    let _serial = serial();
+    let _guard = TestGuard;
+    let old_bytes = text_pdf("Old slow open preview 9393");
+    let new_bytes = text_pdf("New folder preview after slow open 9494");
+    pdf::testing::set_ready_delay(Duration::from_millis(1500));
+    pdf::testing::reset_last_session_pid();
+    let old_open = std::thread::spawn(move || pdf::open(&old_bytes));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pdf::testing::last_session_pid() == 0 {
+        assert!(Instant::now() < deadline, "pdf helper should start");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let sessions_before = pdf::testing::sessions_started();
+    let new_preview = std::thread::spawn(move || pdf::render_page(&new_bytes, 0, 72));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pdf::testing::preview_waiters() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "new preview should wait its turn"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let clear_started = Instant::now();
+    pdf::testing::clear_cached_document();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pdf::testing::sessions_started() <= sessions_before {
+        assert!(
+            Instant::now() < deadline,
+            "the new folder preview did not start its own helper"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let wait_for_helper = clear_started.elapsed();
+    let result = new_preview.join().expect("new preview thread");
+    let image = result.expect("new folder preview should render");
+    assert_eq!(image.dimensions(), (612, 792));
+    let old_result = old_open.join().expect("old open thread");
+    assert!(
+        matches!(old_result, Err(PdfError::TimedOut)),
+        "the old open should end when a new folder preview is waiting, got {old_result:?}"
+    );
+    assert!(
+        wait_for_helper < Duration::from_millis(500),
+        "a new folder preview waited {wait_for_helper:?} for a slow old open"
     );
 }
 

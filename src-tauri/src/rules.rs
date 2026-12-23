@@ -205,13 +205,13 @@ struct RuleDef {
     strength: u8,
 }
 
-const RECEIPT_TITLE_PATTERN: &str = r"(?im)^[ \t]*(?:[A-Za-z][A-Za-z0-9&.'/ -]{0,48}[ \t]+)?(?:receipt|resibo)(?:[ \t]*/[ \t]*[A-Za-z][A-Za-z ]{0,30})?(?:[ \t]+(?:no\.?|number|#)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?[ \t]*$";
+const RECEIPT_TITLE_PATTERN: &str = r"(?im)^[ \t]*(?:[A-Za-z][A-Za-z0-9&.'/ -]{0,48}[ \t]+)?(?:receipt|resibo)(?:[ \t]*/[ \t]*[A-Za-z][A-Za-z ]{0,30})?(?:[ \t]+(?:no\.?|number|#|blg\.?)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?[ \t]*$";
 
 const RULE_DEFS: &[RuleDef] = &[
     // Receipts
     RuleDef {
         id: "receipt_official",
-        pattern: r"(?im)^[ \t]*(?:official[ \t]*receipt|opisyal[ \t]*na[ \t]*resibo|sales[ \t]*receipt|resibo|cash[ \t]*receipt|acknowledg(?:e)?ment[ \t]*receipt)(?:[ \t]+(?:no\.?|number|#)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?[ \t]*$",
+        pattern: r"(?im)^[ \t]*(?:official[ \t]*receipt|opisyal[ \t]*na[ \t]*resibo|sales[ \t]*receipt|resibo|cash[ \t]*receipt|acknowledg(?:e)?ment[ \t]*receipt)(?:[ \t]+(?:no\.?|number|#|blg\.?)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?[ \t]*$",
         shelf: ShelfKind::Receipts,
         doc_kind: DocKind::Receipt,
         strength: 3,
@@ -225,7 +225,7 @@ const RULE_DEFS: &[RuleDef] = &[
     },
     RuleDef {
         id: "receipt_word",
-        pattern: r"(?im)^[ \t]*receipt(?:[ \t]+(?:no\.?|number|#)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?[ \t]*$",
+        pattern: r"(?im)^[ \t]*receipt(?:[ \t]+(?:no\.?|number|#|blg\.?)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?[ \t]*$",
         shelf: ShelfKind::Receipts,
         doc_kind: DocKind::Receipt,
         strength: 3,
@@ -606,12 +606,12 @@ static PRESCRIPTION_WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static STRONG_DEADLINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:due[ \t]*date|payment[ \t]*due(?:[ \t]*date)?|pay[ \t]*by|pay[ \t]*before|deadline|on[ \t]*or[ \t]*before|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|accept|confirm)\b")
+    Regex::new(r"(?i)\b(?:due[ \t]*date|payment[ \t]*due(?:[ \t]*date)?|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|deadline|on[ \t]*or[ \t]*before|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|accept|confirm)\b")
         .expect("strong deadline regex should compile")
 });
 
 static DUE_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:due(?:[ \t]*date)?|payment[ \t]*due(?:[ \t]*date)?|pay[ \t]*by|pay[ \t]*before|payable[ \t]*on|on[ \t]*or[ \t]*before|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid|settle(?:d)?(?:[ \t]*(?:by|before|on[ \t]*or[ \t]*before))?|accept|confirm|dapat[ \t]*bayaran|bayaran|takdang[ \t]*petsa)\b")
+    Regex::new(r"(?i)\b(?:due(?:[ \t]*date)?|payment[ \t]*due(?:[ \t]*date)?|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|on[ \t]*or[ \t]*before|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid|settle(?:d)?(?:[ \t]*(?:by|before|on[ \t]*or[ \t]*before))?|accept|confirm|dapat[ \t]*bayaran|bayaran|takdang[ \t]*petsa)\b")
         .expect("due label regex should compile")
 });
 
@@ -631,7 +631,7 @@ static NON_PAYMENT_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static OWED_PHRASE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:payment[ \t]*(?:due(?:[ \t]*date)?)|minimum[ \t]*amount[ \t]*due|amount[ \t]*due|due[ \t]*date|balance[ \t]*due|unpaid|past[ \t]*due|overdue|pay[ \t]+(?:by|before)|payable(?:[ \t]+(?:on|by))?|please[ \t]+pay|must[ \t]+be[ \t]+paid)\b")
+    Regex::new(r"(?i)\b(?:payment[ \t]*(?:due(?:[ \t]*date)?)|minimum[ \t]*amount[ \t]*due|amount[ \t]*due|due[ \t]*date|due[ \t]+on|balance[ \t]*due|unpaid|past[ \t]*due|overdue|pay[ \t]+(?:by|before)|payable(?:[ \t]+(?:on|by|until))?|please[ \t]+pay|must[ \t]+be[ \t]+paid)\b")
         .expect("owed phrase regex should compile")
 });
 
@@ -905,8 +905,9 @@ fn owed_signals(text: &str) -> (bool, bool) {
         if !owed_label_in_this_paper(text, found) {
             continue;
         }
-        let weak_phrase =
-            (phrase.contains("amount due") && !phrase.contains("minimum")) || phrase == "unpaid";
+        let weak_phrase = (phrase.contains("amount due") && !phrase.contains("minimum"))
+            || phrase == "unpaid"
+            || phrase == "due on";
         if phrase.contains("amount due") || phrase.contains("balance due") {
             let after = &text[found.end()..];
             if let Some(capture) = LEADING_AMOUNT_RE.captures(after) {
@@ -1342,6 +1343,7 @@ fn match_shelf_rules(text: &str, filename: &str) -> (Option<ShelfKind>, DocKind,
     let lower_text = text.to_ascii_lowercase();
     let has_amount_phrase = lower_text.contains("amount due")
         || lower_text.contains("payment due")
+        || lower_text.contains("due on")
         || lower_text.contains("balance due")
         || lower_text.contains("unpaid")
         || lower_text.contains("past due")
@@ -2100,7 +2102,7 @@ static BIRTH_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static EXPIRY_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:due[ \t]*date|payment[ \t]*due(?:[ \t]*date)?|due|pay[ \t]*by|pay[ \t]*before|payable[ \t]*on|on[ \t]*or[ \t]*before|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid(?:[ \t]*by|[ \t]*on)?|(?:pay|paid|payable|settle|settled|remit|remitted|send|sent|file|filed|submit|submitted|return|returned|complete|completed|clear|cleared|discharge|discharged|renew|renewed|respond|responded|reply|replied|accept|confirm)\b[^\r\n]{0,80}?\b(?:by|before)\b|date[ \t]*of[ \t]*expiry|date[ \t]*of[ \t]*expiration|expiry(?:[ \t]*date)?|expiration(?:[ \t]*date)?|expires?(?:[ \t]*on)?|exp\.?[ \t]*date|valid[ \t]*until|valid[ \t]*thru|valid[ \t]*through|valid[ \t]*til|good[ \t]*until|validity[ \t]*date|warranty[ \t]*ends|warranty[ \t]*until|coverage[ \t]*ends|covered[ \t]*until|(?:replacement[ \t]*)?eligib(?:le|ility)[ \t]*until|renewal(?:[ \t]*date)?|renews?|end[ \t]*date|ends?(?:[ \t]+on)?|best[ \t]*before|follow-?up(?:[ \t]*(?:visit|test|scan|session|appointment))?|next[ \t]*(?:appointment|visit|session|dose|well-?child(?:[ \t]*visit)?|revision)|appointment(?:[ \t]*(?:on|date))?|repeat[ \t]*(?:scan|test|ecg)(?:[ \t]*on)?|hanggang|magtatapos|matatapos|mag-?eexpire|mag-?expire|pag-?expire|takdang[ \t]*petsa|dapat[ \t]*bayaran|bayaran(?:[ \t]*(?:bago|hanggang|sa))?)\b")
+    Regex::new(r"(?i)\b(?:due[ \t]*date|payment[ \t]*due(?:[ \t]*date)?|due|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|on[ \t]*or[ \t]*before|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid(?:[ \t]*by|[ \t]*on)?|(?:pay|paid|payable|settle|settled|remit|remitted|send|sent|file|filed|submit|submitted|return|returned|complete|completed|clear|cleared|discharge|discharged|renew|renewed|respond|responded|reply|replied|accept|confirm)\b[^\r\n]{0,80}?\b(?:by|before)\b|date[ \t]*of[ \t]*expiry|date[ \t]*of[ \t]*expiration|expiry(?:[ \t]*date)?|expiration(?:[ \t]*date)?|expires?(?:[ \t]*on)?|exp\.?[ \t]*date|valid[ \t]*until|valid[ \t]*thru|valid[ \t]*through|valid[ \t]*til|good[ \t]*until|validity[ \t]*date|warranty[ \t]*ends|warranty[ \t]*until|coverage[ \t]*ends|covered[ \t]*until|(?:replacement[ \t]*)?eligib(?:le|ility)[ \t]*until|renewal(?:[ \t]*date)?|renews?|end[ \t]*date|ends?(?:[ \t]+on)?|best[ \t]*before|follow-?up(?:[ \t]*(?:visit|test|scan|session|appointment))?|next[ \t]*(?:appointment|visit|session|dose|well-?child(?:[ \t]*visit)?|revision)|appointment(?:[ \t]*(?:on|date))?|repeat[ \t]*(?:scan|test|ecg)(?:[ \t]*on)?|hanggang|magtatapos|matatapos|mag-?eexpire|mag-?expire|pag-?expire|takdang[ \t]*petsa|dapat[ \t]*bayaran|bayaran(?:[ \t]*(?:bago|hanggang|sa))?)\b")
         .expect("expiry label regex should compile")
 });
 
@@ -4271,6 +4273,7 @@ fn is_quantity_unit_word(word: &str) -> bool {
             | "pair"
             | "pairs"
             | "dozen"
+            | "piraso"
     )
 }
 

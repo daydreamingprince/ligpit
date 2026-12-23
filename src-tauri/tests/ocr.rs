@@ -3233,6 +3233,186 @@ fn composed_and_decomposed_paths_are_matched_and_read() {
     assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
 }
 
+fn rotated_reading_fixture(
+    name: &str,
+    file_name: &str,
+    bytes: &[u8],
+) -> (QueueFixture, PathBuf, String) {
+    let fixture = queue_fixture(name);
+    let rel = format!("Inbox/{file_name}");
+    let path = write_inbox(&fixture, file_name, bytes);
+    let hash = sha256_hex(bytes);
+    let mut meta = metadata::Metadata::new(hash.clone(), rel.clone());
+    meta.set_rotation_deg(90);
+    metadata::write_metadata(&fixture.vault, &meta).expect("rotated metadata");
+    rebuild(&fixture);
+    assert_eq!(row(&fixture, &rel).rotated_deg, 90);
+    (fixture, path, rel)
+}
+
+fn read_rotated_paper_twice(
+    fixture: &QueueFixture,
+    path: &Path,
+    rel: &str,
+    engine: &Arc<CountingEngine>,
+    expected_state: &str,
+    expected_calls: usize,
+) {
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(engine),
+    )
+    .expect("queue");
+    queue.enqueue(vec![path.to_path_buf()]);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    let first = row(fixture, rel);
+    assert_eq!(first.ocr_state, expected_state);
+    let record = metadata::read_ocr_record_with_rotation(&fixture.vault, &first.sha256)
+        .expect("record")
+        .expect("reading saved");
+    assert_eq!(
+        record.1,
+        Some(90),
+        "a reading of a turned page should remember its turn"
+    );
+    drop(queue);
+
+    for restart in 0..2 {
+        let report = vault::reconcile_index(&fixture.vault, &fixture.db).expect("reconcile");
+        assert_eq!(
+            report.requeued_ocr, 0,
+            "{restart}: a finished reading must not be queued again after restart"
+        );
+        let later = OcrQueue::with_engine(
+            &fixture.vault,
+            Arc::clone(&fixture.db),
+            trait_engine(engine),
+        )
+        .expect("later queue");
+        assert!(later.wait_until_idle(WAIT_TIMEOUT));
+        drop(later);
+        assert_eq!(row(fixture, rel).ocr_state, expected_state);
+    }
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        expected_calls,
+        "a turned page with a finished reading must not be read again on restart"
+    );
+}
+
+#[test]
+fn turned_paper_end_states_are_not_read_again_on_restart() {
+    let locked_bytes = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("locked.pdf"),
+    )
+    .expect("locked fixture");
+    let done_bytes = synthetic_png(221);
+    let (fixture, path, rel) = rotated_reading_fixture("ligpit-turn-done", "done.png", &done_bytes);
+    let engine = mock_engine("mock", "ROTATED DONE 8111", EngineOptions::default());
+    read_rotated_paper_twice(&fixture, &path, &rel, &engine, "done", 1);
+
+    let partial_bytes = synthetic_png(222);
+    let (fixture, path, rel) =
+        rotated_reading_fixture("ligpit-turn-partial", "partial.png", &partial_bytes);
+    let mut long_text = String::from("ROTATED PARTIAL 8222\n");
+    long_text.push_str(&"filler words on every line\n".repeat(350_000));
+    assert!(long_text.len() > metadata::MAX_OCR_BYTES as usize);
+    let engine = mock_engine("mock", &long_text, EngineOptions::default());
+    read_rotated_paper_twice(&fixture, &path, &rel, &engine, "partial", 1);
+
+    let no_text_bytes = synthetic_png(223);
+    let (fixture, path, rel) =
+        rotated_reading_fixture("ligpit-turn-no-text", "no-text.png", &no_text_bytes);
+    let engine = mock_engine("mock", "tiny", EngineOptions::default());
+    read_rotated_paper_twice(&fixture, &path, &rel, &engine, "no_text", 1);
+
+    let failed_bytes = synthetic_png(224);
+    let (fixture, path, rel) =
+        rotated_reading_fixture("ligpit-turn-failed", "failed.png", &failed_bytes);
+    let engine = mock_engine(
+        "mock",
+        "unused",
+        EngineOptions {
+            vision_failure_code: Some(13),
+            ..EngineOptions::default()
+        },
+    );
+    read_rotated_paper_twice(&fixture, &path, &rel, &engine, "failed", 1);
+
+    let (fixture, path, rel) =
+        rotated_reading_fixture("ligpit-turn-locked", "locked.pdf", &locked_bytes);
+    let engine = mock_engine("mock", "unused", EngineOptions::default());
+    read_rotated_paper_twice(&fixture, &path, &rel, &engine, "needs_password", 0);
+
+    let huge_claim = png_header(60_000, 60_000);
+    let (fixture, path, rel) =
+        rotated_reading_fixture("ligpit-turn-too-many", "huge.png", &huge_claim);
+    let engine = mock_engine("mock", "unused", EngineOptions::default());
+    read_rotated_paper_twice(&fixture, &path, &rel, &engine, "failed", 0);
+
+    let panic_bytes = synthetic_png(225);
+    let (fixture, path, rel) =
+        rotated_reading_fixture("ligpit-turn-panic", "panic.png", &panic_bytes);
+    let engine = mock_engine(
+        "mock",
+        "unused",
+        EngineOptions {
+            panic_first: true,
+            ..EngineOptions::default()
+        },
+    );
+    read_rotated_paper_twice(&fixture, &path, &rel, &engine, "failed", 1);
+}
+
+#[test]
+fn oversized_reading_is_saved_as_partial_and_not_read_again() {
+    let fixture = queue_fixture("ligpit-queue-oversized-reading");
+    let path = write_inbox(&fixture, "long.png", &synthetic_png(211));
+    let rel = "Inbox/long.png";
+    rebuild(&fixture);
+    let mut long_text = String::from("OVERSIZEDTOKEN 4242\n");
+    long_text.push_str(&"filler words on every line\n".repeat(350_000));
+    assert!(long_text.len() > 8 * 1024 * 1024);
+    let engine = mock_engine("mock", &long_text, EngineOptions::default());
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    queue.enqueue(vec![path.clone()]);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    let oversized_row = row(&fixture, rel);
+    assert_eq!(oversized_row.ocr_state, "partial");
+    let record = metadata::read_ocr_record(&fixture.vault, &oversized_row.sha256)
+        .expect("read")
+        .expect("partial record");
+    assert_eq!(record.state, "partial");
+    assert!(record.text.starts_with("OVERSIZEDTOKEN 4242"));
+    assert!(
+        record.text.len() <= metadata::MAX_OCR_BYTES as usize,
+        "saved text should fit the record limit: {}",
+        record.text.len()
+    );
+    assert_eq!(
+        search::search(&fixture.db, "OVERSIZEDTOKEN")
+            .expect("search")
+            .len(),
+        1
+    );
+    rebuild(&fixture);
+    assert_eq!(
+        row(&fixture, rel).ocr_state,
+        "partial",
+        "a saved partial reading should not be queued again at the next start"
+    );
+    drop(queue);
+}
+
 #[test]
 fn partial_pdf_keeps_read_pages_and_can_retry() {
     let fixture = queue_fixture("ligpit-queue-partial-pdf");

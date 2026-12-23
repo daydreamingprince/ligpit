@@ -313,6 +313,34 @@ fn finder_rename_reconnects_by_hash_and_updates_last_known_path() {
 }
 
 #[test]
+fn reconcile_queues_a_turned_page_whose_saved_text_is_sideways() {
+    let fixture = fixture("ligpit-index-turn-queue");
+    let rel = "Receipts/2026/2026-03-14_acme.pdf";
+    let document = fixture.vault.join(rel);
+    write_file(&document, b"turned synthetic receipt bytes");
+    let hash = hash_file(&document);
+    let mut meta = metadata_for(&hash, rel);
+    meta.rotated_deg = Some(90);
+    metadata::write_metadata(&fixture.vault, &meta).expect("metadata");
+    metadata::write_ocr_text_with_engine(&fixture.vault, &hash, "vision", "SIDEWAYS OLD WORDS")
+        .expect("ocr");
+
+    let db = open_db(&fixture);
+    let report = vault::reconcile_index(&fixture.vault, &db).expect("reconcile");
+    assert_eq!(report.requeued_ocr, 1);
+    let rows = db.files().expect("files");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].ocr_state, "queued");
+    assert_eq!(rows[0].rotated_deg, 90);
+    assert_eq!(rows[0].ocr_engine.as_deref(), Some("vision"));
+    assert_eq!(search::search(&db, "SIDEWAYS").expect("search").len(), 1);
+    let record = metadata::read_ocr_record(&fixture.vault, &hash)
+        .expect("record")
+        .expect("saved text is kept");
+    assert_eq!(record.text, "SIDEWAYS OLD WORDS");
+}
+
+#[test]
 fn edited_file_migrates_metadata_only_when_old_hash_is_gone_and_never_reuses_ocr() {
     let migrate_fixture = fixture("ligpit-index-migrate");
     let rel = "Receipts/2026/statement.pdf";

@@ -141,14 +141,14 @@ impl Reading {
         }
     }
 
-    fn needs_password() -> Self {
+    fn needs_password(rotation: Option<i32>) -> Self {
         Self {
             state: OcrFileState::NeedsPassword,
             state_name: "needs_password",
             engine: None,
             text: String::new(),
             detail: Some("this PDF needs its password".to_string()),
-            rotation: None,
+            rotation,
             fresh: true,
         }
     }
@@ -192,9 +192,8 @@ fn cached_reading(record: Option<metadata::OcrRecord>, rotation: Option<i32>) ->
             fresh: false,
         }),
         "needs_password" => {
-            let mut reading = Reading::needs_password();
+            let mut reading = Reading::needs_password(rotation);
             reading.fresh = false;
-            reading.rotation = rotation;
             Some(reading)
         }
         _ => None,
@@ -523,6 +522,42 @@ fn queue_is_cloud_placeholder(path: &Path) -> bool {
     fsops::is_cloud_placeholder(path).unwrap_or(false)
 }
 
+fn record_header_len(engine: Option<&str>, state: &str, rotation: Option<i32>) -> usize {
+    let engine = match engine.map(str::trim) {
+        Some(trimmed) if !trimmed.is_empty() && trimmed != "none" => trimmed,
+        _ => "none",
+    };
+    let mut len = "engine: ".len() + engine.len() + 1 + "state: ".len() + state.len() + 1;
+    if let Some(degrees) = rotation {
+        len += "rotation: ".len() + degrees.to_string().len() + 1;
+    }
+    len + 1
+}
+
+fn fit_reading_for_save(reading: &Reading) -> Reading {
+    let limit = metadata::MAX_OCR_BYTES as usize;
+    let mut saved = reading.clone();
+    let header = record_header_len(saved.engine.as_deref(), saved.state_name, saved.rotation);
+    if saved.text.len() + header <= limit {
+        return saved;
+    }
+    if saved.state_name == "done" {
+        saved.state = OcrFileState::Partial;
+        saved.state_name = "partial";
+        saved.detail = Some("this paper had too much text to keep all of it".to_string());
+    }
+    let header = record_header_len(saved.engine.as_deref(), saved.state_name, saved.rotation);
+    let max_text = limit.saturating_sub(header);
+    if saved.text.len() > max_text {
+        let mut end = max_text;
+        while end > 0 && !saved.text.is_char_boundary(end) {
+            end -= 1;
+        }
+        saved.text.truncate(end);
+    }
+    saved
+}
+
 fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) -> bool {
     if inner.is_cancelled() {
         return false;
@@ -537,6 +572,7 @@ fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) -> 
     } else {
         reading.clone()
     };
+    let reading = fit_reading_for_save(&reading);
     if inner.is_cancelled() {
         return false;
     }
@@ -1059,7 +1095,7 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
                             Reading::from_done(output, result.partial, header)
                         }
                         OcrOutcome::NoText => Reading::no_text(None, header),
-                        OcrOutcome::NeedsPassword => Reading::needs_password(),
+                        OcrOutcome::NeedsPassword => Reading::needs_password(header),
                     })
                 }
             }

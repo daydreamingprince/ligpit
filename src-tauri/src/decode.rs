@@ -286,7 +286,46 @@ pub(crate) fn rgb_on_white<'a>(
     ))
 }
 
-#[cfg(target_os = "macos")]
+/// Converts an image to opaque BGRA pixels for the Windows OCR software
+/// bitmap, blending see-through pixels onto white so they do not read as black.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn bgra_on_white(image: &DynamicImage) -> Vec<u8> {
+    let pixel_count = image.width() as usize * image.height() as usize;
+    let mut out = Vec::with_capacity(pixel_count * 4);
+    match image {
+        DynamicImage::ImageRgb8(rgb) => {
+            for chunk in rgb.as_raw().as_chunks::<3>().0 {
+                out.extend_from_slice(&[chunk[2], chunk[1], chunk[0], 255]);
+            }
+        }
+        DynamicImage::ImageRgba8(rgba) => {
+            for chunk in rgba.as_raw().as_chunks::<4>().0 {
+                let alpha = chunk[3];
+                out.extend_from_slice(&[
+                    blend_on_white(chunk[2], alpha),
+                    blend_on_white(chunk[1], alpha),
+                    blend_on_white(chunk[0], alpha),
+                    255,
+                ]);
+            }
+        }
+        other => {
+            let rgba = other.to_rgba8();
+            for chunk in rgba.as_raw().as_chunks::<4>().0 {
+                let alpha = chunk[3];
+                out.extend_from_slice(&[
+                    blend_on_white(chunk[2], alpha),
+                    blend_on_white(chunk[1], alpha),
+                    blend_on_white(chunk[0], alpha),
+                    255,
+                ]);
+            }
+        }
+    }
+    out
+}
+
+#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
 fn blend_on_white(channel: u8, alpha: u8) -> u8 {
     if alpha == 255 {
         channel
@@ -797,6 +836,25 @@ mod tests {
             bottom_right[1] > bottom_right[0] + 40 && bottom_right[1] > bottom_right[2] + 40,
             "bottom-right should be green: {bottom_right:?}"
         );
+    }
+
+    #[test]
+    fn see_through_pixels_are_blended_onto_white_in_bgra_order() {
+        let clear =
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 0])));
+        assert_eq!(bgra_on_white(&clear), vec![255, 255, 255, 255]);
+
+        let half =
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 128])));
+        assert_eq!(bgra_on_white(&half), vec![127, 127, 127, 255]);
+
+        let red =
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255])));
+        assert_eq!(bgra_on_white(&red), vec![0, 0, 255, 255]);
+
+        let rgb =
+            DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 1, image::Rgb([12, 34, 56])));
+        assert_eq!(bgra_on_white(&rgb), vec![56, 34, 12, 255, 56, 34, 12, 255]);
     }
 
     #[test]

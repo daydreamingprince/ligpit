@@ -2500,3 +2500,100 @@ fn copy_fallback_stop_between_publish_and_delete_restarts_as_two_papers() {
         "a stop in the copy fallback leaves two whole copies until the journal"
     );
 }
+
+fn hold_both_workers(engine: &Arc<TestEngine>, fx: &Fixture) -> (Arc<Gate>, Arc<Gate>) {
+    let first = engine.gate_next();
+    let second = engine.gate_next();
+    let _ = import_image(fx, "held-one.png", &synthetic_png(201));
+    assert!(
+        first.wait_started(WAIT_TIMEOUT),
+        "the first OCR worker should reach its gate"
+    );
+    let _ = import_image(fx, "held-two.png", &synthetic_png(202));
+    assert!(
+        second.wait_started(WAIT_TIMEOUT),
+        "the second OCR worker should reach its gate"
+    );
+    (first, second)
+}
+
+#[test]
+fn a_queued_paper_filed_before_its_turn_is_still_read() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine.clone(), "ligpit-queued-file");
+    let (first, second) = hold_both_workers(&engine, &fx);
+    let (id, _, _) = import_image(&fx, "third.png", &synthetic_png(203));
+    file_paper(&fx.state, id, "Receipts", "2026-12-22", "third.png");
+    first.release();
+    second.release();
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let file = fx.state.get_file(id).expect("filed row");
+    assert_eq!(file.ocr_state, OcrState::Done);
+    assert_eq!(
+        fx.state.get_preview_text(id).expect("preview").text,
+        TOKEN_A
+    );
+}
+
+#[test]
+fn a_queued_paper_moved_before_its_turn_is_still_read() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine.clone(), "ligpit-queued-move");
+    let (first, second) = hold_both_workers(&engine, &fx);
+    let (id, _, _) = import_image(&fx, "third.png", &synthetic_png(204));
+    file_paper(&fx.state, id, "Receipts", "2026-12-22", "third.png");
+    let moved = fx
+        .state
+        .move_file(id, "Bills", Some("2026-12-22"))
+        .expect("move");
+    assert_eq!(moved.file.shelf.as_deref(), Some("Bills"));
+    first.release();
+    second.release();
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let file = fx.state.get_file(id).expect("moved row");
+    assert_eq!(file.ocr_state, OcrState::Done);
+    assert_eq!(
+        fx.state.get_preview_text(id).expect("preview").text,
+        TOKEN_A
+    );
+}
+
+#[test]
+fn a_queued_paper_renamed_before_its_turn_is_still_read() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine.clone(), "ligpit-queued-rename");
+    let (first, second) = hold_both_workers(&engine, &fx);
+    let (id, _, _) = import_image(&fx, "third.png", &synthetic_png(205));
+    file_paper(&fx.state, id, "Receipts", "2026-12-22", "third.png");
+    let renamed = fx.state.rename_file(id, "renamed.png").expect("rename");
+    assert_eq!(renamed.file.filename, "renamed.png");
+    first.release();
+    second.release();
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let file = fx.state.get_file(id).expect("renamed row");
+    assert_eq!(file.ocr_state, OcrState::Done);
+    assert_eq!(
+        fx.state.get_preview_text(id).expect("preview").text,
+        TOKEN_A
+    );
+}
+
+#[test]
+fn a_queued_paper_undone_before_its_turn_is_still_read() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine.clone(), "ligpit-queued-undo");
+    let (first, second) = hold_both_workers(&engine, &fx);
+    let (id, _, _) = import_image(&fx, "third.png", &synthetic_png(206));
+    file_paper(&fx.state, id, "Receipts", "2026-12-22", "third.png");
+    let undone = fx.state.undo_filing(id).expect("undo");
+    assert!(undone.file.path.starts_with("Inbox/"));
+    first.release();
+    second.release();
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let file = fx.state.get_file(id).expect("restored row");
+    assert_eq!(file.ocr_state, OcrState::Done);
+    assert_eq!(
+        fx.state.get_preview_text(id).expect("preview").text,
+        TOKEN_A
+    );
+}

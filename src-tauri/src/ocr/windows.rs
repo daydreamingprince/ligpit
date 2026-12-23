@@ -26,13 +26,9 @@ impl WindowsOcrEngine {
 }
 
 fn software_bitmap(image: &DynamicImage) -> std::result::Result<SoftwareBitmap, OcrError> {
-    let rgba = image.to_rgba8();
-    let width = i32::try_from(rgba.width()).map_err(|_| OcrError::Engine)?;
-    let height = i32::try_from(rgba.height()).map_err(|_| OcrError::Engine)?;
-    let mut bgra = Vec::with_capacity(rgba.len());
-    for pixel in rgba.pixels() {
-        bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
-    }
+    let width = i32::try_from(image.width()).map_err(|_| OcrError::Engine)?;
+    let height = i32::try_from(image.height()).map_err(|_| OcrError::Engine)?;
+    let bgra = crate::decode::bgra_on_white(image);
     let writer = DataWriter::new().map_err(|_| OcrError::Engine)?;
     writer.WriteBytes(&bgra).map_err(|_| OcrError::Engine)?;
     let buffer = writer.DetachBuffer().map_err(|_| OcrError::Engine)?;

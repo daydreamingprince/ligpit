@@ -22,6 +22,8 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - The shop is told apart from titles like "Sales Invoice", and quantities and currency signs are left out of item names.
 - Paid receipts, unpaid bills, quotations and price lists are told apart better, also when the shop's own name has a word like Budget or Menu in it.
 - Due dates are told apart from adverts. A promo or points that expire no longer hide the day a bill is due.
+- A paper you file, move or rename while it waits its turn is still read, and a page you turned is read the right way up.
+- A paper with a huge amount of text keeps the first part of its words, so you can still search for it.
 - The first photo after installing or updating can take a few minutes on a Mac. Ligpit now says why, and that you can file by hand while you wait.
 - A locked PDF, a damaged file, a page with no words or a file type Ligpit can't read is marked on the paper itself, with a next step.
 - Drop a file you already have, and Ligpit tells you where it is and can show it. It checks first that the saved copy is still the same.

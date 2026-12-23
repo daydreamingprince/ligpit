@@ -1769,6 +1769,11 @@ impl AppState {
             .map_err(|error| {
                 CommandError::from_db(error, "This file's index entry couldn't be updated.")
             })?;
+        if row.ocr_state == "queued" {
+            session
+                .queue
+                .enqueue(vec![session.root.join(&new_rel_path)]);
+        }
         let fresh = session.db.file_by_id(id).ok().flatten().unwrap_or(updated);
         let view = file_view(&session, &fresh);
         self.mark_filing_completed(id, shelf.folder_name(), &view.filename);
@@ -2086,6 +2091,11 @@ impl AppState {
                 "indexFailed",
                 "This file's index entry couldn't be updated.",
             ));
+        }
+        if row.ocr_state == "queued" {
+            session
+                .queue
+                .enqueue(vec![session.root.join(&new_rel_path)]);
         }
         let fresh = session.db.file_by_id(id).ok().flatten().unwrap_or(updated);
         let view = file_view(&session, &fresh);
@@ -2472,6 +2482,11 @@ impl AppState {
                 "indexFailed",
                 "This file's index entry couldn't be updated.",
             ));
+        }
+        if row.ocr_state == "queued" {
+            session
+                .queue
+                .enqueue(vec![session.root.join(&restored_row.vault_rel_path)]);
         }
         let fresh = session
             .db
