@@ -58,7 +58,10 @@ export const NOTES = {
   shelfDoubt: 'Check the drawer. Ligpit isn’t sure about it.',
   badDate: 'Ligpit can’t read that date. Write it like 4 Mar 2026.',
   slowFirstRead:
-    'The first reading after installing can take more than a minute while your Mac gets ready. You can file by hand now.',
+    'The first reading after installing or updating can take a few minutes while your Mac gets its text reader ready. You can file by hand meanwhile.',
+  slowRead: 'This page is taking longer than most.',
+  'slowRead.one': 'This page is taking longer than most. 1 more is waiting its turn.',
+  'slowRead.more': 'This page is taking longer than most. {n} more are waiting their turn.',
   moveFailed:
     'This file couldn’t be moved. It’s still in Inbox. Check that the folder is available, then try again.',
   indexUnreadable: 'Ligpit couldn’t read its list of your papers. Your files are safe in your folder.',

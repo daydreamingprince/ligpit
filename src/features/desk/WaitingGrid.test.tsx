@@ -21,4 +21,14 @@ describe('WaitingGrid', () => {
     fireEvent.click(screen.getByRole('button', { name: /Need a look/ }));
     expect(onFilter).toHaveBeenCalledWith('look');
   });
+
+  it('jumps to the last and first paper with End and Home, and tabs those that need a look', () => {
+    render(<WaitingGrid papers={papers} currentId={1} filter="all" reading={null} onFilter={() => {}} onBack={() => {}} onOpen={() => {}} />);
+    const options = screen.getAllByRole('option');
+    fireEvent.keyDown(options[0]!, { key: 'End' });
+    expect(options.at(-1)).toHaveFocus();
+    fireEvent.keyDown(options.at(-1)!, { key: 'Home' });
+    expect(options[0]).toHaveFocus();
+    expect(options.map((option) => option.classList.contains('look-at'))).toEqual(papers.map((paper) => paper.needsLook));
+  });
 });

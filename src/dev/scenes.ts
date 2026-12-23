@@ -90,6 +90,17 @@ export const SCENES: Record<string, Scene> = {
     scenario: { ...desk('warranty'), dropped: [refused('notes.txt'), refused('recording.mp3')] },
     after: (core) => core.drag('drop', ['/made-up/notes.txt', '/made-up/recording.mp3']),
   },
+  thirty: { title: 'Thirty waiting', scenario: { shelves: SHELVES, inbox: many(30) } },
+  duplicate: {
+    title: 'A file that is already there',
+    scenario: {
+      ...desk('warranty'),
+      dropped: [
+        { sourceName: 'power.pdf', status: 'duplicate', path: 'Bills/2026/2026-11-28_Northlight_power-bill.pdf', duplicateOf: 'Bills/2026/2026-11-28_Northlight_power-bill.pdf', id: 30000, code: null, message: null },
+      ],
+    },
+    after: (core) => core.drag('drop', ['/made-up/power.pdf']),
+  },
   about: { title: 'About Ligpit', scenario: desk('warranty'), after: () => document.querySelector<HTMLButtonElement>('.about-name')?.click() },
   whatsnew: news('What’s new, the real changelog'),
   'whatsnew-three': news('What’s new, three sample versions', async () => threeVersions()),

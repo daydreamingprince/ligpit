@@ -88,4 +88,10 @@ describe('FirstRun', () => {
     expect(screen.queryByText(/OneDrive/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
   });
+
+  it('puts focus on the way out, and mentions a drive, when a folder that is not there cannot be made', async () => {
+    await open({ folders: { '/made-up/Documents/Ligpit Vault': { writable: false, exists: false } } });
+    expect(screen.getByRole('button', { name: 'Choose another folder' })).toHaveFocus();
+    expect(screen.getByText(/check that the drive is plugged in/)).toBeInTheDocument();
+  });
 });

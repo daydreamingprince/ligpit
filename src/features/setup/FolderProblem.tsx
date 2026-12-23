@@ -1,4 +1,5 @@
 import { pickFolder } from '../../lib/ipc';
+import { MiniDrawers } from '../intake/MiniDrawers';
 
 interface Props {
   /** Missing folder, or a folder, settings or index that cannot be used. */
@@ -17,6 +18,7 @@ export function FolderProblem({ missing, path, message, onRetry, onChoose }: Pro
   return (
     <div className="first">
       <section className="sheet-card" aria-labelledby="problem-title">
+        {missing && <MiniDrawers gap />}
         <h1 id="problem-title">{missing ? 'Ligpit can’t find your folder.' : message}</h1>
         {path && <p className="pathbox mono">{path}</p>}
         <p>

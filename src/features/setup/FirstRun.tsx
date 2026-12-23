@@ -3,6 +3,7 @@ import {
   defaultVaultPath, errorCode, pickFolder, vaultChoose, vaultInspect, type SyncKind, type VaultInspect,
 } from '../../lib/ipc';
 import { AboutIcon } from '../about/AboutIcon';
+import { MiniDrawers } from '../intake/MiniDrawers';
 import { SyncNote } from './SyncNote';
 
 interface Props {
@@ -20,6 +21,7 @@ export function FirstRun({ settingsUnreadable, onDone }: Props) {
   const [answer, setAnswer] = useState<{ path: string; folder: VaultInspect | null } | null>(null);
   const [slow, setSlow] = useState(false);
   const primary = useRef<HTMLButtonElement>(null);
+  const another = useRef<HTMLButtonElement>(null);
   const looked = !!path && answer?.path === path;
   const folder = looked ? answer!.folder : null;
   const blocked = folder?.writable === false || problem === WRITE_FAILED;
@@ -50,9 +52,10 @@ export function FirstRun({ settingsUnreadable, onDone }: Props) {
       .catch(() => setProblem('Ligpit couldn’t find your Documents folder. Choose a folder.'));
   }, []);
 
+  // A button that cannot be pressed cannot hold focus, so it goes to the way out.
   useEffect(() => {
-    primary.current?.focus();
-  }, [path, looked]);
+    (blocked ? another : primary).current?.focus();
+  }, [path, looked, blocked]);
 
   const choose = async () => {
     const chosen = await pickFolder().catch(() => null);
@@ -101,9 +104,10 @@ export function FirstRun({ settingsUnreadable, onDone }: Props) {
               : 'Ligpit makes a plain folder here. Your files stay yours, and you can open them without Ligpit.'}
         </p>
         <p className="pathbox mono">{path || '…'}</p>
-        <button type="button" className="secondary" onClick={choose} disabled={busy}>
+        <button ref={another} type="button" className="secondary" onClick={choose} disabled={busy}>
           Choose another folder
         </button>
+        {!folder?.isVault && !blocked && <MiniDrawers />}
         {!folder?.isVault && (
           <p className="fine">Ligpit will add Inbox and six folders: Receipts, Warranties, Bills, IDs, Medical, Important.</p>
         )}
@@ -113,6 +117,9 @@ export function FirstRun({ settingsUnreadable, onDone }: Props) {
           <p className="boxed" role="alert">
             {blocked ? WRITE_FAILED : problem}
           </p>
+        )}
+        {blocked && folder && !folder.exists && (
+          <p className="fine">If it is on a drive, check that the drive is plugged in.</p>
         )}
         <button
           ref={primary}

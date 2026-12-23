@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
+import { SmallPaper } from '../intake/SmallPaper';
 import { Icon } from '../shell/Icon';
 import { PageCanvas, PDF_UNAVAILABLE } from './PageCanvas';
 import { useMissing } from './useMissing';
@@ -69,6 +70,7 @@ export function Pile({ papers, currentId, reading, height, onSelect, onSeeAll }:
           return (
             <li
               key={paper.id}
+              className={paper.needsLook ? 'look-at' : undefined}
               role="option"
               tabIndex={selected ? 0 : -1}
               aria-selected={selected}
@@ -78,14 +80,16 @@ export function Pile({ papers, currentId, reading, height, onSelect, onSeeAll }:
               onClick={() => onSelect(paper.id)}
             >
               <span className="thumb">
-                <PageCanvas
-                  file={paper.file}
-                  maxPx={240}
-                  width={big ? 128 : 46}
-                  height={big ? thumb : 56}
-                  crop={big ? 1.6 : 0.82}
-                  onMissing={(code) => remember(paper.id, code)}
-                />
+                <SmallPaper paper={paper}>
+                  <PageCanvas
+                    file={paper.file}
+                    maxPx={240}
+                    width={big ? 128 : 46}
+                    height={big ? thumb : 56}
+                    crop={big ? 1.6 : 0.82}
+                    onMissing={(code) => remember(paper.id, code)}
+                  />
+                </SmallPaper>
               </span>
               <span className="cap">
                 <b>{paper.title}</b>

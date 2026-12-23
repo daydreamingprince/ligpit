@@ -11,6 +11,8 @@ import { Sentence } from './features/desk/Sentence';
 import { useSize } from './features/desk/useSize';
 import { WaitingGrid } from './features/desk/WaitingGrid';
 import { DropOverlay } from './features/intake/DropOverlay';
+import { KnownPapers, placeOf } from './features/intake/KnownPapers';
+import { useHasRead } from './features/intake/useHasRead';
 import { FirstRun } from './features/setup/FirstRun';
 import { FolderProblem } from './features/setup/FolderProblem';
 import { SyncNote } from './features/setup/SyncNote';
@@ -49,6 +51,8 @@ function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id
   const at = papers.findIndex((paper) => paper.id === state.currentId);
   const next = papers.slice(at + 1).find((p) => stateOf(p.file, false) !== 'reading')?.file ?? null;
   const closeMenu = useCallback(() => store.openMenu(false), [store]);
+  const hasRead = useHasRead(store, state.progress);
+  const preparing = state.slowRead && !hasRead && isMac();
 
   if (!current) return <EmptyDesk filed={state.filed} onChoose={onChoose} />;
   if (state.view === 'all') {
@@ -74,13 +78,13 @@ function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id
   return (
     <div className="desk" ref={desk}>
       <Pile papers={papers} currentId={state.currentId} reading={reading} height={height} onSelect={store.select} onSeeAll={store.showGrid} />
-      <Paper paper={current} next={next} pageCount={state.pages[current.id]} onLookCloser={onPreview} />
+      <Paper paper={current} next={next} pageCount={state.pages[current.id]} onLookCloser={onPreview} preparing={preparing} queued={state.progress?.queued ?? 0} onChanged={store.turned} />
       <Sentence
         paper={current}
         edits={state.edits[current.id] ?? {}}
         menuOpen={state.menuOpen}
         nudge={state.nudge}
-        slowRead={state.slowRead && isMac()}
+        slowRead={preparing}
         alone={papers.every((p) => stateOf(p.file, false) === 'reading')}
         onEdit={(patch) => store.edit(current.id, patch)}
         onRestore={(previous) => store.restore(current.id, previous)}
@@ -285,6 +289,16 @@ export default function App() {
               {state.notice.lines.map((line) => (
                 <p key={line}>{line}</p>
               ))}
+              <KnownPapers
+                papers={state.notice.known ?? []}
+                onShow={(paper) => {
+                  if (!placeOf(paper.at).waiting) return look(paper.id!);
+                  setOpened(null);
+                  store.showDesk();
+                  store.select(paper.id!);
+                  focusDesk();
+                }}
+              />
               {names && <p className="mono names">{state.notice.names.join(', ')}</p>}
             </div>
             {state.notice.names.length > 0 && (

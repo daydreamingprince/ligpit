@@ -27,6 +27,8 @@ export interface Slip {
 export interface Notice {
   lines: string[];
   names: string[];
+  /** Files that are already in the folder, and where. */
+  known?: { name: string; id: number | null; at: string }[];
 }
 
 export interface Filed {
@@ -753,7 +755,14 @@ export function noticeFor(results: ImportedFile[]): Notice | null {
   if (indexLater?.message) lines.push(indexLater.message);
   if (!lines.length) return null;
   const many = refused.length + known.length > 1;
-  return { lines: lines.slice(0, 3), names: many ? [...refused, ...known].map((r) => r.sourceName) : [] };
+  const found = known.flatMap((r) => {
+    const at = r.duplicateOf ?? r.path;
+    return at ? [{ name: r.sourceName, id: r.id, at }] : [];
+  });
+  return {
+    lines: lines.slice(0, 3), names: many ? [...refused, ...known].map((r) => r.sourceName) : [],
+    ...(found.length ? { known: found } : {}),
+  };
 }
 
 export const createDeskStore = () => new DeskStore();
