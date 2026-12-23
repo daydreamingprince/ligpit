@@ -231,6 +231,19 @@ describe('arriving in a place', () => {
       if (document.querySelector(place)) await press('Escape');
     }
   });
+
+  it('has the way back first in every header, as an open drawer does, and its own keys card', async () => {
+    await open({ inbox: two() });
+    for (const [key, title] of [['u', 'Coming Up'], ['r', 'Money'], ['q', 'QR codes']] as const) {
+      await press(key);
+      const head = await waitFor(() => document.querySelector('.placehead')!);
+      expect(head.firstElementChild!.textContent).toContain('Back to desk');
+      await press('?');
+      expect(screen.getByRole('dialog', { name: `Keys in ${title}` })).toBeTruthy();
+      await press('?');
+      await act(async () => fireEvent.click(head.firstElementChild!));
+    }
+  });
 });
 
 describe('a button that goes away when it is used', () => {

@@ -2,11 +2,12 @@
 .qr { flex: 1; min-height: 0; position: relative; background: var(--color-window); }
 .qr:focus, .qr:focus-visible { outline: none; }
 .qr-base { height: 100%; display: flex; flex-direction: column; }
-.qr-findbox { margin-left: var(--space-4); display: flex; align-items: center; gap: var(--space-2); width: min(420px, 52%); height: 40px; padding: 0 var(--space-3); background: var(--color-paper); border: 1px solid var(--color-control-border); border-radius: var(--radius-md); }
+.qr-count { color: var(--color-ink-secondary); font-size: var(--text-sm); }
+.qr-findbox { display: flex; align-items: center; gap: var(--space-2); width: min(26rem, 100%); flex: 1 1 14rem; max-width: 26rem; min-height: 34px; padding: 0 var(--space-3); background: var(--color-paper); border: 1px solid var(--color-control-border); border-radius: var(--radius-md); }
 .qr-findbox:focus-within { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
 .qr-find { flex: 1; min-width: 0; border: 0; outline: none; background: none; color: inherit; font: inherit; font-size: var(--text-lg); }
 .qr-find::-webkit-search-cancel-button { -webkit-appearance: none; }
-.qr-body { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(244px, 23vw, 280px) minmax(0, 1fr) minmax(300px, 35%); grid-template-rows: minmax(0, 1fr); background: var(--color-desk); }
+.qr-body { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(244px, max(23vw, 15rem), min(34%, 26rem)) minmax(0, 1fr) minmax(300px, 35%); grid-template-rows: minmax(0, 1fr); background: var(--color-desk); }
 
 /* a slip of paper for one code; the same paper in both themes */
 .qr-slip { --qr-c: var(--stamp-bills); position: relative; background: var(--color-sheet); color: var(--color-sheet-ink); border-radius: 3px; box-shadow: var(--shadow-low); }
@@ -38,7 +39,8 @@
 .qr-list section { padding: 0 6px; margin: 0 -6px; }
 /* Skipping off-screen rows is for long lists only: WebKit reads no text from a skipped section. */
 .qr-list.long section { content-visibility: auto; contain-intrinsic-size: auto 600px; }
-.qr-list h2 { font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--color-ink); margin: var(--space-2) 0; }
+.qr-list h2 { display: flex; align-items: baseline; gap: var(--space-2); font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--color-ink); margin: var(--space-2) 0; padding-bottom: 4px; border-bottom: 1px solid color-mix(in srgb, var(--color-ink) 16%, transparent); }
+.qr-list h2 span { font-size: var(--text-xs); color: var(--color-ink-secondary); }
 .qr-row { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: 66px; margin-bottom: var(--space-2); padding: var(--space-2) var(--space-3); transition: transform var(--duration-fast) var(--ease-out); }
 @media (hover: hover) { .qr-row:hover { transform: translateX(3px); } }
 .qr-row[aria-current='true'] { box-shadow: 0 0 0 2px var(--color-accent), var(--shadow-low); transform: translateX(4px); }
@@ -90,12 +92,15 @@
 .qr-facts:empty { display: none; }
 .qr-note { border-left: 3px solid var(--color-expiry); background: var(--color-expiry-surface); padding: var(--space-3) var(--space-4); display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
 .qr-which { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
+.qr-note .secondary { max-width: 100%; height: auto; min-height: var(--control-height); white-space: normal; }
 .qr-which .secondary { max-width: 100%; white-space: normal; height: auto; min-height: var(--control-height); }
 .qr-which [aria-pressed='true'] { box-shadow: inset 3px 0 0 var(--color-accent); border-width: 2px; }
 .qr-link { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
 .qr-url { align-self: stretch; word-break: normal; font-size: var(--text-md); line-height: 1.7; overflow-wrap: anywhere; background: var(--color-paper); border: 1px solid var(--color-control-border); border-radius: var(--radius-md); padding: var(--space-3); max-height: 9.5em; overflow-y: auto; user-select: text; -webkit-user-select: text; unicode-bidi: isolate; }
 .qr-url mark { display: inline-block; max-width: 100%; background: none; color: inherit; font-weight: var(--weight-semibold); font-size: 1.15em; border-bottom: 2.5px solid var(--color-accent); }
 .qr-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
+/* With large text the words scroll, and the way to the code stays in sight. */
+.qr-say-in > .qr-acts:last-child { position: sticky; bottom: calc(-1 * var(--space-4)); z-index: 1; margin-bottom: calc(-1 * var(--space-2)); padding: var(--space-2) 0; background: var(--color-desk); }
 .qr-change.tb { color: var(--color-ink); text-decoration: underline; text-underline-offset: 3px; }
 
 .qr-edit { display: flex; flex-direction: column; gap: var(--space-3); }
@@ -107,7 +112,8 @@
 .qr-edit input { height: 36px; font: inherit; font-weight: var(--weight-regular); color: inherit; background: var(--color-paper); border: 1px solid var(--color-control-border); border-radius: var(--radius-sm); padding: 0 var(--space-3); }
 
 .qr-whole { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3); text-align: center; padding: var(--space-5); background: var(--color-desk); }
-.qr-whole h2 { font-size: var(--text-display); font-weight: var(--weight-semibold); letter-spacing: -0.03em; }
+.qr-whole h2 { font-size: var(--text-xl); font-weight: var(--weight-semibold); }
+.qr-whole > p { color: var(--color-ink-secondary); }
 .qr-blank { position: relative; width: 168px; height: 200px; background: var(--color-sheet); border-radius: 3px; box-shadow: var(--shadow-sheet); rotate: -3deg; margin-bottom: var(--space-4); }
 .qr-blank i { position: absolute; width: 36px; height: 36px; border: 5px solid; border-color: color-mix(in srgb, var(--color-sheet-ink) 30%, var(--color-sheet)); box-shadow: inset 0 0 0 5px var(--color-sheet), inset 0 0 0 18px color-mix(in srgb, var(--color-sheet-ink) 30%, var(--color-sheet)); border-radius: 4px; top: 42px; left: 36px; }
 .qr-blank i:nth-child(2) { left: auto; right: 36px; }

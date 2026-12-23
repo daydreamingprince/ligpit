@@ -291,6 +291,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
               />
             </label>
           )}
+          {state.records.length > 0 && <span className="mono qr-count">{state.records.length === 1 ? '1 code' : `${state.records.length} codes`}</span>}
         </PlaceHead>
 
         {state.status === 'loading' && <p className="qr-whole" role="status">Opening your codes…</p>}
@@ -327,7 +328,9 @@ export function QrView({ onClose, onAddFiles }: Props) {
                 if (!these.length) return null;
                 return (
                   <section key={kind} aria-label={KIND_NAME[kind]}>
-                    <h2>{KIND_NAME[kind]}</h2>
+                    <h2>
+                      {KIND_NAME[kind]} <span className="mono" aria-hidden="true">{these.length}</span>
+                    </h2>
                     {these.map((record) => (
                       <button
                         key={record.sha256}

@@ -76,11 +76,21 @@ export function Receipt(props: Props) {
             </p>
           </div>
         )}
-        {here.length > 0 && month === first && way === 'out' && (
+        {found.length > 0 && (
           <>
-            <div className="rc-blank">
-              <p>Your first month.</p>
-              <p className="rc-dim">{here.length === 1 ? 'One paper so far.' : `${here.length} papers so far.`} Each one you file adds a line.</p>
+            <div role="group" aria-label={way === 'in' ? 'What came in' : 'Where it went'}>
+              {found.map((block) => (
+                <div className="rc-sum" key={block.currency}>
+                  <p className="rc-row">
+                    <span>{currencyName(block.currency)}</span>
+                    <span>{money(block.total, block.currency)}{block.unsure && <span aria-hidden="true"> *</span>}</span>
+                  </p>
+                  <p className="rc-dim">
+                    {block.types.length > 1 ? 'Most on ' : 'All on '}{block.types[0]!.label}
+                    {block.types.length > 1 && `, ${money(block.types[0]!.minor, block.currency)}`}
+                  </p>
+                </div>
+              ))}
             </div>
             <hr />
           </>
@@ -141,6 +151,7 @@ export function Receipt(props: Props) {
         )}
         <hr />
         <footer className="rc-foot">
+          {here.length > 0 && month === first && way === 'out' && <p className="rc-dim">Your first month. Each paper you file adds a line.</p>}
           {here.length > 0 && <p className="rc-dim">{here.length === 1 ? 'Made from 1 paper in your folder.' : `Made from ${here.length} papers in your folder.`}</p>}
           <p className="rc-row"><span>Ligpit</span><span>0.00</span></p>
           <button type="button" className="rc-link" onClick={onAbout}>About Ligpit and support</button>

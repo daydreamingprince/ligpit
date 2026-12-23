@@ -92,6 +92,13 @@ describe('on the desk', () => {
 });
 
 describe('the list', () => {
+  it('says in its header how many are overdue', async () => {
+    start({ reminders: { items: ITEMS } });
+    await openList();
+    await screen.findByText('Ashgrove tenancy letter');
+    expect(document.querySelector('.coming-count')!.textContent).toBe('3 dates · 1 overdue');
+  });
+
   it('marks a bill paid and puts it back with Undo, leaving filings alone', async () => {
     const core = start({ reminders: { items: ITEMS } });
     await openList();

@@ -33,6 +33,9 @@ export function Questions({ data, month, way, hidden, onCurrency, onDouble, onLo
   const asked = questions(data, month, way);
   if (!asked.currency.length && !asked.doubles.length) return null;
   const codes = offered(data);
+  // Three slips at a time: an answered one makes room for the next.
+  const shown = asked.currency.slice(0, 3);
+  const later = asked.currency.length - shown.length;
   return (
     <section className="asks" aria-label="Questions for you">
       <h2 className="side-title">Waiting for your answer</h2>
@@ -59,7 +62,7 @@ export function Questions({ data, month, way, hidden, onCurrency, onDouble, onLo
           </article>
         );
       })}
-      {asked.currency.map((p) => (
+      {shown.map((p) => (
         <article className="ask" key={p.id}>
           <h3>Which currency?</h3>
           <p>
@@ -76,6 +79,7 @@ export function Questions({ data, month, way, hidden, onCurrency, onDouble, onLo
           <OtherCurrency onPick={(code) => onCurrency(p, code)} />
         </article>
       ))}
+      {later > 0 && <p className="asks-more">{later} more after {shown.length === 1 ? 'this one' : 'these'}.</p>}
     </section>
   );
 }

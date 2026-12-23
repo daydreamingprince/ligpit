@@ -244,7 +244,12 @@ export function ComingUp({ store, onBack, onLook }: { store: RemindersStore; onB
           </button>
         }
       >
-        {!!rows?.length && <span className="mono coming-count">{rows.length === 1 ? '1 date' : `${rows.length} dates`}</span>}
+        {!!rows?.length && (
+          <span className="mono coming-count">
+            {rows.length === 1 ? '1 date' : `${rows.length} dates`}
+            {groups[0]?.title === 'Overdue' && <> · <b>{groups[0].count} overdue</b></>}
+          </span>
+        )}
       </PlaceHead>
       <div className="coming-body">
         <div className="coming-list" ref={list} onKeyDown={move}>
@@ -253,7 +258,7 @@ export function ComingUp({ store, onBack, onLook }: { store: RemindersStore; onB
             <div className="coming-empty">
               <Leaf date={today} today={today} shelf={null} />
               <h2>Nothing to remind you about.</h2>
-              <p>Reminders you add to papers show up here.</p>
+              <p>Open a drawer, choose a paper, then Add a reminder.</p>
             </div>
           )}
           {groups.map((g) => (

@@ -77,7 +77,8 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
     arrived.current = true;
     // Unless the person has already gone somewhere else while the figures were coming.
     const at = document.activeElement;
-    if (at === page.current || at?.matches('body, .win')) (page.current?.querySelector<HTMLElement>('.rc-line') ?? page.current)?.focus();
+    // Without scrolling, so that the totals at the head of the receipt are what is seen first.
+    if (at === page.current || at?.matches('body, .win')) (page.current?.querySelector<HTMLElement>('.rc-line') ?? page.current)?.focus({ preventScroll: true });
   }, [data]);
   useEffect(() => {
     if (revision !== undefined) void load();

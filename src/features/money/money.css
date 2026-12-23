@@ -20,14 +20,14 @@
 .cur-other [role='alert'] { width: 100%; color: var(--color-ink); font-weight: var(--weight-semibold); }
 
 /* ----- the page ----- */
-.money { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; font-variant-numeric: tabular-nums; }
+.money { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--color-desk); font-variant-numeric: tabular-nums; }
 .money:focus, .money:focus-visible { outline: none; }
 .money-when { display: flex; align-items: center; gap: 2px; }
 .money-when span { min-width: 132px; text-align: center; font-weight: var(--weight-semibold); }
 .money .slip { left: 50% !important; translate: -50% 0; }
 .money-problem { display: flex; gap: 12px; align-items: center; justify-content: center; padding: 12px; }
 .money-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
-.money-lip { flex: none; height: 18px; background: var(--color-kraft); box-shadow: 0 -4px 10px rgb(40 28 10 / 0.16), inset 0 1px 0 rgb(255 255 255 / 0.22); position: relative; z-index: 2; }
+.money-lip { flex: none; height: 18px; background: var(--color-wood); box-shadow: 0 -4px 10px rgb(40 28 10 / 0.16), inset 0 1px 0 rgb(255 255 255 / 0.22); position: relative; z-index: 2; }
 .money-keys { text-align: center; font-size: 12px; color: var(--color-ink-secondary); padding: 0 16px 20px; }
 
 .money-desk { display: grid; grid-template-columns: minmax(220px, 300px) minmax(340px, 400px) minmax(220px, 300px); justify-content: center; align-items: start; gap: 36px; padding: 26px 24px 36px; }
@@ -53,7 +53,7 @@
 
 /* ----- the receipt ----- */
 .rc-lift { filter: drop-shadow(0 1px 1px rgb(60 45 20 / 0.18)) drop-shadow(0 14px 18px rgb(60 45 20 / 0.16)); transform: rotate(-0.6deg); }
-.rc { --dim: #6E665B; --teeth: 9px; color: var(--color-sheet-ink); padding: 30px 26px 34px; font: var(--text-sm)/1.5 var(--font-mono);
+.rc { --dim: #6E665B; --teeth: 9px; color: var(--color-sheet-ink); padding: 24px 26px 34px; font: var(--text-sm)/1.5 var(--font-mono);
   background: linear-gradient(100deg, rgb(120 95 50 / 0.08), transparent 14%, rgb(255 255 255 / 0.5) 42%, transparent 70%, rgb(120 95 50 / 0.1)), var(--color-sheet);
   -webkit-mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) bottom / 18px 51% repeat-x, conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg) top / 18px 51% repeat-x;
   mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) bottom / 18px 51% repeat-x, conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg) top / 18px 51% repeat-x; }
@@ -61,7 +61,13 @@
 .rc hr { border: 0; border-top: 1px dashed rgb(35 31 26 / 0.42); margin: 12px 0; }
 .rc h2 { font-size: inherit; font-weight: var(--weight-regular); }
 .rc-head, .rc-foot, .rc-blank { text-align: center; }
-.rc-head svg { display: block; margin: 0 auto 4px; }
+.rc-head svg { display: block; width: 22px; height: 25px; margin: 0 auto 2px; }
+/* The answer first: each currency's total and what took most of it. Never one sum for all. */
+.rc-sum + .rc-sum { margin-top: 8px; }
+.rc-sum .rc-row { flex-wrap: wrap; align-items: baseline; font-size: 1.375rem; font-weight: var(--weight-medium); line-height: 1.3; }
+.rc-sum .rc-row > span:first-child { font-size: var(--text-sm); font-weight: var(--weight-regular); }
+.rc-sum .rc-row > span:last-child { margin-left: auto; overflow-wrap: anywhere; min-width: 0; }
+.rc-sum p { overflow-wrap: anywhere; }
 .rc-brand { font: var(--weight-semibold) 1.25rem/1.3 var(--font-sans); letter-spacing: 0.02em; }
 .rc-blank { padding: 10px 0; }
 .rc-dim { color: var(--dim); }
@@ -111,6 +117,7 @@
 /* ----- the year ----- */
 .year { width: min(1100px, 100%); margin: 0 auto; padding: 24px 24px 28px; }
 .year-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; }
+.asks-more { font-size: var(--text-sm); color: var(--color-ink-secondary); }
 .year-head h2 { flex: 1; min-width: 240px; font-size: 15px; font-weight: var(--weight-semibold); }
 .year-none { margin-top: 12px; color: var(--color-ink-secondary); text-align: center; }
 .year-strips { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 6px; list-style: none; margin: 0; padding: 0; align-items: start; }

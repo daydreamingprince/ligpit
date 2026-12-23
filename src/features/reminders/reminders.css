@@ -26,10 +26,11 @@
 /* ---------- the list: pages and slips laid out on the desk ---------- */
 .coming { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--color-desk); }
 .coming-count { color: var(--color-ink-secondary); font-size: var(--text-sm); }
+.coming-count b { color: var(--color-expiry); font-weight: var(--weight-semibold); }
 .coming-body { flex: 1; min-height: 0; display: flex; gap: var(--space-5); padding-right: var(--space-4); }
 .coming-list { flex: 1; min-width: 0; overflow-y: auto; scrollbar-width: thin; padding: 0 var(--space-4) 72px var(--space-5); }
 .coming-list section { max-width: 880px; margin: 0 auto var(--space-5); }
-.coming-list section > h2 { position: sticky; top: 0; z-index: 5; display: flex; align-items: baseline; gap: var(--space-2); font-size: var(--text-md); font-weight: var(--weight-semibold); background: var(--color-desk); padding: var(--space-2) 0 var(--space-1); margin-bottom: var(--space-3); border-bottom: 1px solid color-mix(in srgb, var(--color-ink) 16%, transparent); }
+.coming-list section > h2 { position: sticky; top: 0; z-index: 5; display: flex; align-items: baseline; gap: var(--space-2); font-size: var(--text-sm); font-weight: var(--weight-semibold); background: var(--color-desk); padding: var(--space-2) 0 var(--space-1); margin-bottom: var(--space-3); border-bottom: 1px solid color-mix(in srgb, var(--color-ink) 16%, transparent); }
 .coming-list section > h2 .mono { color: var(--color-ink-secondary); font-size: var(--text-xs); }
 .coming-list .overdue > h2 { color: color-mix(in srgb, var(--color-expiry) 82%, var(--color-ink)); border-bottom: 2px solid var(--color-expiry); }
 .day { display: flex; align-items: flex-start; gap: var(--space-5); margin-bottom: var(--space-4); }
@@ -47,7 +48,7 @@
 .day.several > .leaf { filter: drop-shadow(3px 3px 0 var(--color-kraft)) drop-shadow(3px 3px 0 var(--color-kraft-pressed)) drop-shadow(0 8px 12px rgb(60 45 20 / 0.18)); }
 
 .due { position: relative; display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-3); background: var(--color-paper); border-radius: 3px; box-shadow: var(--shadow-low), 0 8px 18px -8px rgb(60 45 20 / 0.28), inset 0 1px 0 rgb(255 255 255 / 0.06); border-left: 6px solid var(--c, var(--color-kraft-ink)); min-height: 80px; padding: var(--space-2) var(--space-3) var(--space-2) 0; }
-.due-open { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: var(--space-1) var(--space-4); border-radius: var(--radius-sm); }
+.due-open { flex: 1 1 14rem; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: var(--space-1) var(--space-4); border-radius: var(--radius-sm); }
 .due-open:focus-visible { outline-offset: -2px; }
 .due-title { font-size: var(--text-lg); font-weight: var(--weight-semibold); line-height: var(--leading-tight); overflow-wrap: anywhere; }
 .due-open:hover .due-title { text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--color-accent); }
@@ -95,7 +96,7 @@
 .times li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: 6px 0; border-top: 1px solid var(--color-hairline); }
 .times label { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
 .times label::before { content: ''; width: 10px; height: 12px; border-radius: 2px; background: var(--c); }
-.times select { width: 208px; flex: none; font-size: var(--text-xs); }
+.times select { flex: 0 1 208px; min-width: 0; font-size: var(--text-xs); }
 .times-blocked { font-size: var(--text-sm); border-left: 3px solid var(--color-expiry); padding-left: var(--space-3); }
 .switch { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); font-weight: var(--weight-semibold); border-radius: var(--radius-sm); padding: 2px 0; }
 .switch i { flex: none; width: 36px; height: 20px; border-radius: 10px; border: 1px solid var(--color-control-border); position: relative; }
