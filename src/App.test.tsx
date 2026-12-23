@@ -225,7 +225,7 @@ describe('arriving in a place', () => {
     await open({ inbox: two() });
     for (const [key, place] of [['u', '.coming'], ['r', '.money'], ['q', '.qr']] as const) {
       await press(key);
-      await waitFor(() => expect(document.querySelector(place)!.contains(document.activeElement)).toBe(true));
+      await waitFor(() => expect(document.querySelector(place)?.contains(document.activeElement), `${place}: ${document.activeElement?.className}`).toBe(true));
       expect(document.activeElement?.closest('button')?.textContent ?? '').not.toContain('Back to desk');
       await press('Escape');
       if (document.querySelector(place)) await press('Escape');

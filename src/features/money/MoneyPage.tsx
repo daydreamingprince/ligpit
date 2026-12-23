@@ -75,7 +75,9 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
     if (arrived.current) return;
     if (!data) return page.current?.focus();
     arrived.current = true;
-    if (document.activeElement === page.current) page.current?.querySelector<HTMLElement>('.rc-line')?.focus();
+    // Unless the person has already gone somewhere else while the figures were coming.
+    const at = document.activeElement;
+    if (at === page.current || at?.matches('body, .win')) (page.current?.querySelector<HTMLElement>('.rc-line') ?? page.current)?.focus();
   }, [data]);
   useEffect(() => {
     if (revision !== undefined) void load();
