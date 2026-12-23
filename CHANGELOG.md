@@ -26,6 +26,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - A paper with a huge amount of text keeps the first part of its words, so you can still search for it.
 - The first photo after installing or updating can take a few minutes on a Mac. Ligpit now says why, and that you can file by hand while you wait.
 - A locked PDF, a damaged file, a page with no words or a file type Ligpit can't read is marked on the paper itself, with a next step.
+- Add hundreds of files at once. Ligpit counts them as it copies, and the first papers are on your desk while the rest are still coming. A second drop waits its turn.
 - Drop a file you already have, and Ligpit tells you where it is and can show it. It checks first that the saved copy is still the same.
 - When some files can't be added, Ligpit says how many and why, and keeps saying so until you close the message.
 - Papers that need a look have a tab in the waiting pile and in See all.

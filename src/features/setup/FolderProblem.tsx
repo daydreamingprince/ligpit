@@ -1,5 +1,6 @@
 import { pickFolder } from '../../lib/ipc';
 import { MiniDrawers } from '../intake/MiniDrawers';
+import { PathText } from './PathText';
 import './setup.css';
 
 interface Props {
@@ -28,7 +29,7 @@ export function FolderProblem({ missing, path, message, onRetry, onChoose }: Pro
         ) : (
           rest && <p className="first-private">{rest}</p>
         )}
-        {path && <p className="pathbox mono">{path}</p>}
+        {path && <p className="pathbox mono"><PathText path={path} /></p>}
         <p>
           {missing
             ? 'It may have been moved or renamed. If it is on a drive, plug the drive in. Then try again, or choose the folder where it is now.'

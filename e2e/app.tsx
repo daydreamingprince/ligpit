@@ -38,6 +38,8 @@ const scenario: Scenario = {
   nameTaken: setup.nameTaken,
   recent: setup.recent,
   stores: setup.stores,
+  documents: setup.documents,
+  importDelayMs: setup.importDelayMs,
   textSize: setup.textSize,
   pageImage: (paper, maxPx) => drawPaper(paper, maxPx),
 };

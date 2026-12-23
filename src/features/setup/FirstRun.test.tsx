@@ -13,7 +13,7 @@ async function open(scenario: Scenario = {}) {
   const core = installFakeCore(scenario);
   const done = vi.fn();
   render(<FirstRun onDone={done} />);
-  await screen.findByText('/made-up/Documents/Ligpit Vault');
+  await waitFor(() => expect(document.querySelector('.pathbox')?.textContent).toBe('/made-up/Documents/Ligpit Vault'));
   await act(async () => {});
   return { core, done };
 }
@@ -35,7 +35,7 @@ describe('FirstRun', () => {
   it('uses the folder picker, and cancelling keeps the value', async () => {
     const { core } = await open({ picked: null });
     await click('Choose another folder');
-    expect(screen.getByText('/made-up/Documents/Ligpit Vault')).toBeInTheDocument();
+    expect(document.querySelector('.pathbox')).toHaveTextContent('/made-up/Documents/Ligpit Vault');
     await waitFor(() => expect(core.called('plugin:dialog|open')).toHaveLength(1));
   });
 
@@ -83,14 +83,35 @@ describe('FirstRun', () => {
     const core = installFakeCore({ picked: '/made-up/Other', folders: { [path]: { writable: false, syncKind: 'OneDrive' } } });
     const release = core.hold('vault_inspect');
     render(<FirstRun onDone={vi.fn()} />);
-    await screen.findByText(path);
+    await waitFor(() => expect(document.querySelector('.pathbox')?.textContent).toBe(path));
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
     await click('Choose another folder');
     await act(async () => release());
-    await screen.findByText('/made-up/Other');
+    await waitFor(() => expect(document.querySelector('.pathbox')?.textContent).toBe('/made-up/Other'));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByText(/OneDrive/)).toBeNull();
     await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled());
+  });
+
+  it('offers breaks after each slash or backslash, and keeps the path whole to copy', async () => {
+    const pathOnWindows = 'C:\\Users\\Sam\\Documents\\Ligpit Vault';
+    installFakeCore({ documents: 'C:\\Users\\Sam\\Documents' });
+    render(<FirstRun onDone={vi.fn()} />);
+    await waitFor(() => expect(document.querySelector('.pathbox')?.textContent).toBe(pathOnWindows));
+    const box = document.querySelector('.pathbox')!;
+    expect(box.textContent).toBe(pathOnWindows);
+    expect([...box.querySelectorAll('wbr')]).toHaveLength(4);
+    for (const piece of box.querySelectorAll('wbr')) {
+      expect((piece.previousSibling?.textContent ?? '').slice(-1)).toMatch(/[\\/]/);
+    }
+    cleanup();
+    installFakeCore({ documents: '/made-up/OneVeryLongFolderNameThatCannotFitOnOneLine' });
+    render(<FirstRun onDone={vi.fn()} />);
+    const unixPath = '/made-up/OneVeryLongFolderNameThatCannotFitOnOneLine/Ligpit Vault';
+    await waitFor(() => expect(document.querySelector('.pathbox')?.textContent).toBe(unixPath));
+    const unixBox = document.querySelector('.pathbox')!;
+    expect(unixBox.textContent).toBe(unixPath);
+    expect([...unixBox.querySelectorAll('wbr')]).toHaveLength(3);
   });
 
   it('puts focus on the way out, and mentions a drive, when a folder that is not there cannot be made', async () => {

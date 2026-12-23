@@ -301,7 +301,9 @@ button.ed { cursor: pointer; line-height: 1.35; font-weight: var(--weight-regula
 .first { flex: 1; display: flex; background: var(--color-desk); min-height: 0; overflow: auto; padding: var(--space-4); }
 .sheet-card { width: 32.5rem; max-width: 100%; margin: auto; background: var(--color-paper); box-shadow: var(--shadow-sheet), inset 0 1px 0 rgb(255 255 255 / 0.07); border-radius: var(--radius-sm); padding: var(--space-6); display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); rotate: -0.4deg; }
 .sheet-card h1 { font-size: var(--text-xl); font-weight: var(--weight-semibold); line-height: var(--leading-tight); }
-.pathbox { align-self: stretch; border: 1px solid var(--color-control-border); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); overflow-wrap: anywhere; font-size: var(--text-sm); user-select: text; -webkit-user-select: text; }
+.pathbox { align-self: stretch; border: 1px solid var(--color-control-border); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); min-width: 0; max-width: 100%; overflow-wrap: break-word; word-break: normal; hyphens: none; font-size: var(--text-sm); user-select: text; -webkit-user-select: text; }
+.pathbox .path-text { display: inline; }
+.pathbox .path-name { display: inline-block; max-width: 100%; }
 .fine { font-size: var(--text-sm); color: var(--color-ink-secondary); }
 .boxed { border: 1px solid var(--color-control-border); border-radius: var(--radius-md); padding: var(--space-3); font-size: var(--text-sm); }
 .card-head { display: flex; align-items: center; gap: var(--space-4); }

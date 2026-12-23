@@ -52,8 +52,10 @@ describe('Show it, after the waiting paper was filed', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /File it/ }));
     });
+    // The notice now names the file as it was saved, not as it was dropped.
+    expect(screen.queryByRole('button', { name: 'Show a.jpg' })).toBeNull();
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Show a.jpg' }));
+      fireEvent.click(screen.getByRole('button', { name: /^Show \d{4}-\d\d-\d\d_.+\.\w+$/ }));
     });
     expect(document.querySelector('.preview')).not.toBeNull();
   });

@@ -5,6 +5,7 @@ import {
 import { AboutIcon } from '../about/AboutIcon';
 import { MiniDrawers } from '../intake/MiniDrawers';
 import { SyncNote } from './SyncNote';
+import { PathText } from './PathText';
 import './setup.css';
 
 interface Props {
@@ -112,7 +113,7 @@ export function FirstRun({ settingsUnreadable, onDone }: Props) {
           </p>
         )}
         <div className="first-where">
-          <p className="pathbox mono">{path || '…'}</p>
+          <p className="pathbox mono"><PathText path={path || '…'} /></p>
           <button ref={another} type="button" className="secondary" onClick={choose} disabled={busy}>
             Choose another folder
           </button>

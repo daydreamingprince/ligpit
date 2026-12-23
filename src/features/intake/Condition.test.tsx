@@ -5,7 +5,7 @@ import { installFakeCore } from '../../dev/fakeCore';
 import { fake } from '../../dev/papers';
 import { noticeFor } from '../desk/deskStore';
 import { TroubleStep } from './Condition';
-import { placeOf } from './KnownPapers';
+import { papersNow, placeOf } from './KnownPapers';
 
 afterEach(() => {
   cleanup();
@@ -50,6 +50,16 @@ describe('a file that is already there', () => {
     expect(placeOf('Bills/2026/power.pdf')).toMatchObject({ file: 'power.pdf', where: 'in Bills, 2026', waiting: false });
     expect(placeOf('Inbox/IMG_1.jpg')).toMatchObject({ where: 'waiting on your desk', waiting: true });
     expect(placeOf('old scans/a.pdf')).toMatchObject({ where: 'in your folder' });
+  });
+
+  it('says where a waiting copy is now after the original was filed, or drops it when it is gone', () => {
+    const paper = { name: 'a.pdf', id: 4, at: 'Inbox/a.pdf' };
+    expect(papersNow([paper], [{ id: 4, path: 'Inbox/a.pdf' }], [])).toEqual([paper]);
+    expect(papersNow([paper], [], [{ file: { id: 4 }, shelf: 'Bills', at: 'Bills/2026/renamed.pdf' }]))
+      .toEqual([{ ...paper, at: 'Bills/2026/renamed.pdf' }]);
+    expect(papersNow([paper], [], [{ file: { id: 4 }, shelf: 'Bills' }]))
+      .toEqual([{ ...paper, at: 'Bills/a.pdf' }]);
+    expect(papersNow([paper], [], [])).toEqual([]);
   });
 
   it('keeps the place in the notice, and names none when the core gives none', () => {

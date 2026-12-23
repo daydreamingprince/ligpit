@@ -31,10 +31,15 @@ export interface Scenario {
   takenNames?: string[];
   /** Shop names for the made-up papers in the drawers. */
   stores?: string[];
+  /** Documents folder used by the folder picker and default Vault path. */
+  documents?: string;
+  /** Simulates a slow copy: one file lands every this many milliseconds, with progress events. */
+  importDelayMs?: number;
 }
 
 export interface FakeCore {
   calls: { cmd: string; args: Record<string, unknown> }[];
+  timings: { cmd: string; args: Record<string, unknown>; start: number; ms: number }[];
   filed: { id: number; edits: FileEdits }[];
   called: (cmd: string) => Record<string, unknown>[];
   drag: (type: 'enter' | 'leave' | 'drop', paths?: string[]) => Promise<void>;
@@ -54,13 +59,16 @@ const DOCUMENTS = '/made-up/Documents';
 const failure = (code: string) => Promise.reject({ code, message: 'Fake failure.' });
 
 export function installFakeCore(scenario: Scenario = {}): FakeCore {
+  const documents = scenario.documents ?? DOCUMENTS;
+  const windows = documents.includes('\\') && !documents.includes('/');
+  const joinPath = (parts: string[]) => parts.join(windows ? '\\' : '/');
   const papers = new Map((scenario.inbox ?? []).map((p) => [p.view.id, p]));
   let inbox: FileView[] = (scenario.inbox ?? []).map((p) => p.view);
   const shelves: ShelfSummary[] = SHELVES.map((shelf, i) => ({
     shelf, key: i + 1, count: scenario.shelves?.[i]?.[0] ?? 0, lastFiledTitle: scenario.shelves?.[i]?.[1] ?? null,
   }));
   let status: VaultStatus = {
-    state: 'ready', vault: `${DOCUMENTS}/Ligpit Vault`, syncKind: scenario.syncKind ?? null, code: null, message: null, recovery: [],
+    state: 'ready', vault: joinPath([documents, 'Ligpit Vault']), syncKind: scenario.syncKind ?? null, code: null, message: null, recovery: [],
     ...scenario.status,
   };
   let mute = scenario.mute ?? false;
@@ -280,8 +288,35 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       }, 0);
     }, 0);
   };
+  const describeOne = (id: number, edits?: FileEdits): SuggestionView | { error: { code: string; message: string } } => {
+    const paper = papers.get(id);
+    if (!paper) return { error: { code: 'notFound', message: 'This file isn’t in the index any more.' } };
+    const ext = paper.view.ext;
+    const date = edits?.date ?? paper.suggestion.date;
+    const year = Number(date.slice(0, 4));
+    const shelf = (edits?.shelf ?? paper.suggestion.shelf ?? null) as Shelf | null;
+    const reworded = edits !== undefined
+      && (edits.date !== undefined || edits.store !== undefined || edits.item !== undefined);
+    const base = edits?.filename
+      ? sanitizeName(edits.filename, ext)
+      : reworded
+        ? buildPaper(paper.view, paper.suggestion, { date: edits!.date, store: edits!.store, item: edits!.item }, true).filename
+        : paper.suggestion.filename;
+    const filename = shelf ? uniqueName(shelf, year, base, id) : base;
+    shown.set(id, { base, filename, shelf, year });
+    return {
+      ...paper.suggestion,
+      date,
+      store: edits?.store !== undefined ? editOptional(edits.store, paper.suggestion.store) : paper.suggestion.store,
+      item: edits?.item !== undefined ? editOptional(edits.item, paper.suggestion.item) : paper.suggestion.item,
+      shelf,
+      filename,
+      baseFilename: base,
+    };
+  };
   const core: FakeCore = {
     calls: [],
+    timings: [],
     filed: [],
     called: (cmd) => core.calls.filter((c) => c.cmd === cmd).map((c) => c.args),
     drag: (type, paths = []) => emit(`tauri://drag-${type}`, { paths, position: { x: 100, y: 100 } }),
@@ -342,32 +377,19 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     list_inbox: () => inbox,
     shelf_summary: () => shelves.map((s) => ({ ...s })),
     suggest_file: (a) => {
-      const id = a.id as number;
-      const paper = papers.get(id)!;
-      if (!paper) return failure('notFound');
-      const edits = a.edits as FileEdits | undefined;
-      const ext = paper.view.ext;
-      const date = edits?.date ?? paper.suggestion.date;
-      const year = Number(date.slice(0, 4));
-      const shelf = (edits?.shelf ?? paper.suggestion.shelf ?? null) as Shelf | null;
-      const reworded = edits !== undefined
-        && (edits.date !== undefined || edits.store !== undefined || edits.item !== undefined);
-      const base = edits?.filename
-        ? sanitizeName(edits.filename, ext)
-        : reworded
-          ? buildPaper(paper.view, paper.suggestion, { date: edits!.date, store: edits!.store, item: edits!.item }, true).filename
-          : paper.suggestion.filename;
-      const filename = shelf ? uniqueName(shelf, year, base, id) : base;
-      shown.set(id, { base, filename, shelf, year });
-      return {
-        ...paper.suggestion,
-        date,
-        store: edits?.store !== undefined ? editOptional(edits.store, paper.suggestion.store) : paper.suggestion.store,
-        item: edits?.item !== undefined ? editOptional(edits.item, paper.suggestion.item) : paper.suggestion.item,
-        shelf: shelf ?? undefined,
-        filename,
-        baseFilename: base,
-      };
+      const described = describeOne(a.id as number, a.edits as FileEdits | undefined);
+      if ('error' in described) return failure(described.error.code);
+      return described;
+    },
+    describe_files: (a) => {
+      const ids = a.ids as number[];
+      if (ids.length > 100) return failure('tooMany');
+      return ids.map((id) => {
+        const described = describeOne(id);
+        return 'error' in described
+          ? { id, suggestion: null, error: described.error }
+          : { id, suggestion: described, error: null };
+      });
     },
     file_file: (a) => {
       const id = a.id as number;
@@ -586,13 +608,51 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     open_link: () => null,
     import_paths: (a) => {
       if (scenario.dropped) return scenario.dropped;
-      return (a.paths as string[]).map((path, i): ImportedFile => {
-        const paper = fake(900 + papers.size + i, 'receipt');
+      const paths = a.paths as string[];
+      const nextPaper = (path: string): ImportedFile => {
+        let id = 900;
+        while (papers.has(id)) id += 1;
+        const paper = fake(id, 'receipt');
         core.add(paper);
         return {
-          sourceName: path.split('/').pop()!, status: 'imported', path: paper.view.path, duplicateOf: null,
+          sourceName: path.split(/[\\/]/).pop()!, status: 'imported', path: paper.view.path, duplicateOf: null,
           id: paper.view.id, code: null, message: null,
         };
+      };
+      const delay = scenario.importDelayMs ?? 0;
+      if (delay <= 0) return paths.map(nextPaper);
+      return new Promise<ImportedFile[]>((resolve) => {
+        const total = paths.length;
+        let done = 0;
+        let lastEmit = performance.now();
+        const results: ImportedFile[] = [];
+        const tell = (force: boolean) => {
+          const now = performance.now();
+          if (!force && now - lastEmit < 100) return;
+          lastEmit = now;
+          void emit('import-progress', { done, total }).catch(() => undefined);
+        };
+        tell(true);
+        const step = () => {
+          if (done >= total) {
+            tell(true);
+            resolve(results);
+            return;
+          }
+          results.push(nextPaper(paths[done]!));
+          done += 1;
+          tell(done === total);
+          if (done === total) {
+            resolve(results);
+            return;
+          }
+          setTimeout(step, delay);
+        };
+        if (total === 0) {
+          resolve(results);
+          return;
+        }
+        setTimeout(step, delay);
       });
     },
     get_page_image: (a) => {
@@ -820,8 +880,8 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       if (!view) return failure('notFound');
       return { id: view.id, state: view.ocrState, text: view.ocrState === 'done' ? textOf(view.id) : '', engine: 'fake', detail: null };
     },
-    'plugin:path|resolve_directory': () => DOCUMENTS,
-    'plugin:path|join': (a) => (a.paths as string[]).join('/'),
+    'plugin:path|resolve_directory': () => documents,
+    'plugin:path|join': (a) => joinPath(a.paths as string[]),
     'plugin:dialog|open': () => scenario.picked ?? null,
   };
 
@@ -831,14 +891,41 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const payload = (args ?? {}) as Record<string, unknown>;
       core.calls.push({ cmd, args: payload });
       const answer = () => {
+        const started = performance.now();
+        const note = () => {
+          core.timings.push({ cmd, args: payload, start: started, ms: performance.now() - started });
+        };
+        const finish = (value: unknown) => {
+          note();
+          return value;
+        };
         const code = failures[cmd];
-        if (code) return failure(code);
+        if (code) return failure(code).then(finish, (error: unknown) => {
+          note();
+          throw error;
+        });
         const handler = handlers[cmd];
-        if (!handler) return failure('internal');
-        return handler(payload);
+        if (!handler) return failure('internal').then(finish, (error: unknown) => {
+          note();
+          throw error;
+        });
+        let result: unknown;
+        try {
+          result = handler(payload);
+        } catch (error) {
+          note();
+          throw error;
+        }
+        if (result && typeof (result as { then?: unknown }).then === 'function') {
+          return (result as Promise<unknown>).then(finish, (error: unknown) => {
+            note();
+            throw error;
+          });
+        }
+        return finish(result);
       };
       const wait = held[cmd];
-      return wait ? wait.then(answer) : answer();
+      return wait ? wait.then(answer, answer) : answer();
     },
     { shouldMockEvents: true },
   );

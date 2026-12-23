@@ -25,6 +25,8 @@ export interface Setup {
   nameTaken?: boolean;
   recent?: Scenario['recent'];
   stores?: Scenario['stores'];
+  documents?: Scenario['documents'];
+  importDelayMs?: Scenario['importDelayMs'];
   whatsNew?: 'real' | 'three' | 'long' | 'empty' | 'unreadable';
 }
 

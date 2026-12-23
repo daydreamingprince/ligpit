@@ -181,8 +181,22 @@ pub struct OcrProgressPayload {
 
 pub type ProgressSink = Arc<dyn Fn(OcrProgressPayload) + Send + Sync>;
 
+/// Typed payload of the `import-progress` event. It holds counts only, never
+/// a file name or path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportProgressPayload {
+    pub done: usize,
+    pub total: usize,
+}
+
+pub type ImportProgressSink = Arc<dyn Fn(ImportProgressPayload) + Send + Sync>;
+
 /// Single window event name for OCR progress updates.
 pub const OCR_PROGRESS_EVENT: &str = "ocr-progress";
+
+/// Single window event name for adding files progress updates.
+pub const IMPORT_PROGRESS_EVENT: &str = "import-progress";
 
 pub(crate) struct VaultSession {
     pub(crate) root: PathBuf,
@@ -292,6 +306,7 @@ pub struct AppState {
     pub(crate) app_data_dir: PathBuf,
     pub(crate) engine: Arc<dyn OcrEngine + Send + Sync>,
     pub(crate) sink: ProgressSink,
+    pub(crate) import_sink: ImportProgressSink,
     pub(crate) inner: Mutex<Inner>,
     init: Mutex<InitPhase>,
     init_cv: Condvar,
@@ -300,6 +315,7 @@ pub struct AppState {
     content_gate: Mutex<HashSet<String>>,
     content_gate_cv: Condvar,
     storage_gate: Mutex<()>,
+    import_gate: Mutex<()>,
     filed_at_clock: AtomicI64,
     maintenance: Mutex<()>,
 }
@@ -315,7 +331,16 @@ impl AppState {
         engine: Arc<dyn OcrEngine + Send + Sync>,
         sink: ProgressSink,
     ) -> Self {
-        let state = Self::with_parts(app_data_dir.into(), engine, sink);
+        Self::new_with_sinks(app_data_dir, engine, sink, Arc::new(|_| {}))
+    }
+
+    pub fn new_with_sinks(
+        app_data_dir: impl Into<PathBuf>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        sink: ProgressSink,
+        import_sink: ImportProgressSink,
+    ) -> Self {
+        let state = Self::with_parts(app_data_dir.into(), engine, sink, import_sink);
         state.initialize();
         state
     }
@@ -328,7 +353,21 @@ impl AppState {
         engine: Arc<dyn OcrEngine + Send + Sync>,
         sink: ProgressSink,
     ) -> Arc<Self> {
-        let state = Arc::new(Self::with_parts(app_data_dir.into(), engine, sink));
+        Self::deferred_with_sinks(app_data_dir, engine, sink, Arc::new(|_| {}))
+    }
+
+    pub fn deferred_with_sinks(
+        app_data_dir: impl Into<PathBuf>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        sink: ProgressSink,
+        import_sink: ImportProgressSink,
+    ) -> Arc<Self> {
+        let state = Arc::new(Self::with_parts(
+            app_data_dir.into(),
+            engine,
+            sink,
+            import_sink,
+        ));
         let background = Arc::clone(&state);
         let spawned = std::thread::Builder::new()
             .name("ligpit-startup".to_string())
@@ -343,11 +382,13 @@ impl AppState {
         app_data_dir: PathBuf,
         engine: Arc<dyn OcrEngine + Send + Sync>,
         sink: ProgressSink,
+        import_sink: ImportProgressSink,
     ) -> Self {
         Self {
             app_data_dir,
             engine,
             sink,
+            import_sink,
             inner: Mutex::new(Inner {
                 session: None,
                 status: VaultStatus {
@@ -372,6 +413,7 @@ impl AppState {
             content_gate: Mutex::new(HashSet::new()),
             content_gate_cv: Condvar::new(),
             storage_gate: Mutex::new(()),
+            import_gate: Mutex::new(()),
             filed_at_clock: AtomicI64::new(0),
             maintenance: Mutex::new(()),
         }
@@ -1323,6 +1365,7 @@ pub mod testing {
 
     static PAGE_IMAGE_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
     static IMPORT_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
+    static IMPORT_AFTER_PAUSE: Mutex<Option<(Arc<PauseGate>, String, usize)>> = Mutex::new(None);
     static FILING_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
 
     pub fn pause_next_page_image(marker: &str) -> Arc<PauseGate> {
@@ -1349,6 +1392,27 @@ pub mod testing {
         *IMPORT_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) =
             Some((Arc::clone(&gate), marker.to_string()));
         gate
+    }
+
+    pub fn pause_import_after(marker: &str, after: usize) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        *IMPORT_AFTER_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some((Arc::clone(&gate), marker.to_string(), after));
+        gate
+    }
+
+    pub(crate) fn take_import_after_pause_for<I: Iterator<Item = String>>(
+        mut paths: I,
+    ) -> Option<(Arc<PauseGate>, usize)> {
+        let mut slot = IMPORT_AFTER_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
+        let matches = slot
+            .as_ref()
+            .is_some_and(|(_, marker, _)| paths.any(|path| path.contains(marker.as_str())));
+        if matches {
+            slot.take().map(|(gate, _, after)| (gate, after))
+        } else {
+            None
+        }
     }
 
     pub fn pause_next_filing(marker: &str) -> Arc<PauseGate> {

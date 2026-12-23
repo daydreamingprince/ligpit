@@ -40,6 +40,17 @@ export interface FileView {
 
 export type DocKind = 'receipt' | 'warranty' | 'bill' | 'id' | 'medical' | 'letter' | 'unknown';
 
+export interface DescribedFile {
+  id: number;
+  suggestion: SuggestionView | null;
+  error: CommandErrorEnvelope | null;
+}
+
+export interface CommandErrorEnvelope {
+  code: string;
+  message: string;
+}
+
 export interface SuggestionView {
   date: string;
   dateNeedsCheck: boolean;
@@ -62,6 +73,11 @@ export interface FileEdits {
   item?: string;
   filename?: string;
   dueDate?: string;
+}
+
+export interface ImportProgress {
+  done: number;
+  total: number;
 }
 
 export interface ImportedFile {
@@ -226,6 +242,8 @@ export const importPaths = (paths: string[]) => invoke<ImportedFile[]>('import_p
 export const listInbox = () => invoke<FileView[]>('list_inbox');
 export const suggestFile = (id: number, edits?: FileEdits) =>
   invoke<SuggestionView>('suggest_file', edits ? { id, edits } : { id });
+
+export const describeFiles = (ids: number[]) => invoke<DescribedFile[]>('describe_files', { ids });
 export const fileFile = (id: number, edits: FileEdits) =>
   invoke<FileResult>('file_file', { id, edits });
 export const moveFile = (id: number, shelf: Shelf, date?: string | null) =>
@@ -251,6 +269,9 @@ export const shelfSummary = () => invoke<ShelfSummary[]>('shelf_summary');
 
 export const onOcrProgress = (handler: (progress: OcrProgress) => void) =>
   listen<OcrProgress>('ocr-progress', (event) => handler(event.payload));
+
+export const onImportProgress = (handler: (progress: ImportProgress) => void) =>
+  listen<ImportProgress>('import-progress', (event) => handler(event.payload));
 
 export const onFileDrop = (handler: (event: DropEvent) => void) =>
   getCurrentWebview().onDragDropEvent(({ payload }) => {

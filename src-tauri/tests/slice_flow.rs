@@ -1298,6 +1298,306 @@ fn page_images_work_for_images_rotated_photos_heic_and_pdfs() {
 }
 
 #[test]
+fn describe_files_answers_a_list_with_a_limit_and_isolates_a_bad_paper() {
+    let temp = temp_dir("ligpit-slice-describe-list");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let source_dir = temp.path().join("source");
+    let state = AppState::new(&app_data, engine("MADE UP SHOP\nMADE UP ITEM\n12.00"));
+    choose_vault(&state, &vault_root);
+    let mut paths = Vec::new();
+    for index in 0..3u8 {
+        let path = source_dir.join(format!("list-{index}.png"));
+        write_file(&path, &synthetic_png(index.wrapping_add(240)));
+        paths.push(path.to_string_lossy().into_owned());
+    }
+    let imported = state.import_paths(paths).expect("import list");
+    let ids: Vec<i64> = imported.iter().map(|file| file.id.expect("id")).collect();
+    let described = state
+        .describe_files(&[ids[0], 9_999_999, ids[1], ids[2]])
+        .expect("describe list");
+    assert_eq!(described.len(), 4);
+    assert_eq!(described[0].id, ids[0]);
+    assert!(described[0].suggestion.is_some());
+    assert!(described[0].error.is_none());
+    assert_eq!(described[1].id, 9_999_999);
+    assert!(described[1].suggestion.is_none());
+    assert_eq!(
+        described[1].error.as_ref().map(|error| error.code.as_str()),
+        Some("notFound")
+    );
+    assert_eq!(described[2].id, ids[1]);
+    assert!(described[2].suggestion.is_some());
+    assert_eq!(described[3].id, ids[2]);
+    assert!(described[3].suggestion.is_some());
+    assert_eq!(
+        state.suggest_file(ids[0]).expect("single suggestion"),
+        described[0].suggestion.clone().expect("first suggestion")
+    );
+
+    let empty = state.describe_files(&[]).expect("empty list");
+    assert!(empty.is_empty());
+    let too_many = vec![ids[0]; 101];
+    let error = state
+        .describe_files(&too_many)
+        .expect_err("more than the limit is refused");
+    assert_eq!(error.code, "tooMany");
+    let at_limit = state
+        .describe_files(&vec![ids[0]; 100])
+        .expect("100 allowed");
+    assert_eq!(at_limit.len(), 100);
+}
+
+#[test]
+fn copied_files_are_in_inbox_and_reading_while_the_rest_are_still_copying() {
+    let temp = temp_dir("ligpit-slice-import-early");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let source_dir = temp.path().join("source");
+    let gate = Gate::new();
+    let state = Arc::new(AppState::new(
+        &app_data,
+        Arc::new(MockEngine::gated("MADE UP EARLY 77", Arc::clone(&gate))),
+    ));
+    choose_vault(&state, &vault_root);
+
+    let mut paths = Vec::new();
+    for index in 0..4u8 {
+        let path = source_dir.join(format!("slow-{index}.png"));
+        write_file(&path, &synthetic_png(index.wrapping_add(220)));
+        paths.push(path.to_string_lossy().into_owned());
+    }
+    let pause = commands_testing::pause_import_after("slow-", 2);
+    let worker_state = Arc::clone(&state);
+    let worker = std::thread::spawn(move || worker_state.import_paths(paths));
+    assert!(
+        pause.wait_started(Duration::from_secs(60)),
+        "copying should pause after two files"
+    );
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            state.list_inbox().expect("inbox").len() == 2
+        }),
+        "the first two copied files should already be listed"
+    );
+    let early = state.list_inbox().expect("inbox");
+    assert_eq!(early.len(), 2);
+    for file in &early {
+        assert!(
+            matches!(file.ocr_state, OcrState::Queued | OcrState::Running),
+            "a copied file should already be in the reading queue: {file:?}"
+        );
+    }
+    assert!(!worker.is_finished(), "the rest should still be copying");
+    pause.release();
+    gate.release(1_000);
+    let imported = worker
+        .join()
+        .expect("import thread")
+        .expect("import results");
+    assert_eq!(imported.len(), 4);
+    assert!(state.wait_until_ocr_idle(Duration::from_secs(60)));
+    let final_inbox = state.list_inbox().expect("inbox");
+    assert_eq!(final_inbox.len(), 4);
+    assert!(final_inbox
+        .iter()
+        .all(|file| file.ocr_state == OcrState::Done));
+}
+
+#[test]
+fn a_second_drop_waits_its_turn_and_copies_nothing_twice() {
+    let temp = temp_dir("ligpit-slice-import-wait");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let source_dir = temp.path().join("source");
+    let state = Arc::new(AppState::new(
+        &app_data,
+        engine("MADE UP SHOP\nMADE UP ITEM\n12.00"),
+    ));
+    choose_vault(&state, &vault_root);
+
+    let mut first_paths = Vec::new();
+    let mut second_paths = Vec::new();
+    for index in 0..2u8 {
+        let first = source_dir.join(format!("wait-first-{index}.png"));
+        write_file(&first, &synthetic_png(index.wrapping_add(231)));
+        first_paths.push(first.to_string_lossy().into_owned());
+        let second = source_dir.join(format!("wait-second-{index}.png"));
+        write_file(&second, &synthetic_png(index.wrapping_add(235)));
+        second_paths.push(second.to_string_lossy().into_owned());
+    }
+    let pause = commands_testing::pause_next_import("wait-first-");
+    let first_state = Arc::clone(&state);
+    let first_worker = std::thread::spawn(move || first_state.import_paths(first_paths));
+    assert!(pause.wait_started(Duration::from_secs(60)));
+    let second_state = Arc::clone(&state);
+    let second_paths_for_thread = second_paths.clone();
+    let second_done = Arc::new(AtomicUsize::new(0));
+    let done_flag = Arc::clone(&second_done);
+    let second_worker = std::thread::spawn(move || {
+        let result = second_state.import_paths(second_paths_for_thread);
+        done_flag.store(1, Ordering::SeqCst);
+        result
+    });
+    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(
+        second_done.load(Ordering::SeqCst),
+        0,
+        "the second drop should wait for the first"
+    );
+    assert!(
+        state.list_inbox().expect("inbox").is_empty(),
+        "nothing should be copied while the first is paused"
+    );
+    pause.release();
+    let first = first_worker
+        .join()
+        .expect("first thread")
+        .expect("first results");
+    let second = second_worker
+        .join()
+        .expect("second thread")
+        .expect("second results");
+    assert_eq!(first.len(), 2);
+    assert_eq!(second.len(), 2);
+    assert!(first
+        .iter()
+        .all(|r| r.status == intake::ImportStatus::Imported));
+    assert!(second
+        .iter()
+        .all(|r| r.status == intake::ImportStatus::Imported));
+    let inbox = state.list_inbox().expect("inbox");
+    assert_eq!(inbox.len(), 4);
+
+    // Dropping the same files again while the first copy is under way adds no twins.
+    let pause = commands_testing::pause_next_import("wait-first-");
+    let first_state = Arc::clone(&state);
+    let same_first = first_paths_clone(&source_dir);
+    let first_worker = std::thread::spawn(move || first_state.import_paths(same_first));
+    assert!(pause.wait_started(Duration::from_secs(60)));
+    let second_state = Arc::clone(&state);
+    let same_second = first_paths_clone(&source_dir);
+    let second_worker = std::thread::spawn(move || second_state.import_paths(same_second));
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(
+        state.list_inbox().expect("inbox").len(),
+        4,
+        "while the first is paused no twin has landed"
+    );
+    pause.release();
+    let first = first_worker
+        .join()
+        .expect("first same thread")
+        .expect("first same results");
+    let second = second_worker
+        .join()
+        .expect("second same thread")
+        .expect("second same results");
+    assert!(first
+        .iter()
+        .all(|r| r.status == intake::ImportStatus::Duplicate));
+    assert!(second
+        .iter()
+        .all(|r| r.status == intake::ImportStatus::Duplicate));
+    assert_eq!(state.list_inbox().expect("inbox").len(), 4);
+}
+
+fn first_paths_clone(source_dir: &Path) -> Vec<String> {
+    (0..2)
+        .map(|index| {
+            source_dir
+                .join(format!("wait-first-{index}.png"))
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn import_progress_is_throttled_and_always_ends_with_the_total() {
+    let temp = temp_dir("ligpit-slice-import-progress");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let source_dir = temp.path().join("source");
+    let events: Arc<Mutex<Vec<(Instant, ligpit_lib::commands::ImportProgressPayload)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    let import_sink: ligpit_lib::commands::ImportProgressSink = Arc::new(move |payload| {
+        sink_events
+            .lock()
+            .expect("events lock")
+            .push((Instant::now(), payload));
+    });
+    let state = AppState::new_with_sinks(
+        &app_data,
+        engine("MADE UP SHOP\nMADE UP ITEM\n12.00"),
+        Arc::new(|_| {}),
+        import_sink,
+    );
+    choose_vault(&state, &vault_root);
+
+    let mut paths = Vec::new();
+    for index in 0..60u8 {
+        let path = source_dir.join(format!("drop-{index:02}.png"));
+        write_file(&path, &synthetic_png(index.wrapping_add(150)));
+        paths.push(path.to_string_lossy().into_owned());
+    }
+    let started = Instant::now();
+    let imports = state.import_paths(paths).expect("import batch");
+    let elapsed = started.elapsed();
+    assert_eq!(imports.len(), 60);
+    assert_eq!(
+        imports
+            .iter()
+            .filter(|result| result.status == intake::ImportStatus::Imported)
+            .count(),
+        60
+    );
+
+    let captured = events.lock().expect("events lock").clone();
+    assert!(!captured.is_empty(), "progress should be sent");
+    let last = captured.last().expect("last progress");
+    assert_eq!(last.1.done, 60);
+    assert_eq!(last.1.total, 60);
+    for (_, payload) in &captured {
+        assert_eq!(payload.total, 60);
+        assert!(payload.done <= 60);
+    }
+    // Counts only, no names or paths.
+    let json = serde_json::to_value(&last.1).expect("payload json");
+    let object = json.as_object().expect("payload object");
+    assert_eq!(
+        object.len(),
+        2,
+        "payload should hold only done and total: {json}"
+    );
+    assert!(object.contains_key("done"));
+    assert!(object.contains_key("total"));
+
+    let mut previous_done = 0;
+    for (_, payload) in &captured {
+        assert!(
+            payload.done >= previous_done,
+            "done should not go backwards"
+        );
+        previous_done = payload.done;
+    }
+    // Updates are spaced at least about a tenth of a second apart, including the last one.
+    for pair in captured.windows(2) {
+        let gap = pair[1].0.duration_since(pair[0].0);
+        assert!(
+            gap >= Duration::from_millis(80),
+            "progress updates came too close together: {gap:?} (elapsed {elapsed:?})"
+        );
+    }
+    let updates = captured.len() as u64;
+    assert!(
+        updates <= elapsed.as_millis() as u64 / 80 + 2,
+        "too many updates for the time taken: {updates} in {elapsed:?}"
+    );
+}
+
+#[test]
 fn ocr_progress_events_are_throttled_and_always_send_the_last_one() {
     let temp = temp_dir("ligpit-slice-progress");
     let app_data = temp.path().join("app-data");

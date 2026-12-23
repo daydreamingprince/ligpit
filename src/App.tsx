@@ -11,7 +11,7 @@ import { Sentence } from './features/desk/Sentence';
 import { useSize } from './features/desk/useSize';
 import { WaitingGrid } from './features/desk/WaitingGrid';
 import { DropOverlay } from './features/intake/DropOverlay';
-import { KnownPapers, placeOf } from './features/intake/KnownPapers';
+import { KnownPapers, papersNow, placeOf } from './features/intake/KnownPapers';
 import { useHasRead } from './features/intake/useHasRead';
 import { FirstRun } from './features/setup/FirstRun';
 import { FolderProblem } from './features/setup/FolderProblem';
@@ -23,7 +23,7 @@ import { ShelfView } from './features/look/ShelfView';
 import { Preview } from './features/look/Preview';
 import { Search, type Recent } from './features/look/Search';
 import { capitalize, titleFromFilename } from './features/desk/format';
-import { onFileDrop, onOcrProgress, openLink, pickFiles, recentFilings, SHELVES, type AboutLink, type FileView, type Shelf } from './lib/ipc';
+import { onFileDrop, onImportProgress, onOcrProgress, openLink, pickFiles, recentFilings, SHELVES, type AboutLink, type FileView, type Shelf } from './lib/ipc';
 
 const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select, [contenteditable]'));
@@ -164,6 +164,7 @@ export default function App() {
     const stops: (() => void)[] = [];
     const keep = (stop: () => void) => (live ? stops.push(stop) : stop());
     onOcrProgress(store.progress).then(keep).catch(() => {});
+    onImportProgress(store.importProgress).then(keep).catch(() => {});
     onFileDrop((event) => {
       if (event.type === 'enter') setDropping(true);
       else if (event.type === 'leave') setDropping(false);
@@ -311,6 +312,13 @@ export default function App() {
   };
 
   const chosen = desk && state.view === 'desk' ? store.current() : null;
+  const knownNow = papersNow(state.notice?.known ?? [], state.files, state.filed);
+  const noticeLines = state.notice
+    ? (state.notice.known?.length && !knownNow.length
+      ? state.notice.lines.filter((line) => !line.includes('already in your folder, so'))
+      : state.notice.lines)
+    : [];
+  const notice = state.notice && noticeLines.length ? { ...state.notice, lines: noticeLines, known: knownNow } : null;
 
   return (
     <div className="win" tabIndex={-1} onMouseDown={hold}>
@@ -323,14 +331,23 @@ export default function App() {
         onOpenLink={openAboutLink}
       />
       <main className="main">
-        {desk && state.notice && (
+        {desk && state.adding && state.addingShown && (
+          <div className="band adding">
+            <div>
+              <p>
+                Adding {state.adding.done} of {state.adding.total} {state.adding.total === 1 ? 'file' : 'files'}…
+              </p>
+            </div>
+          </div>
+        )}
+        {desk && notice && (
           <div className="band">
             <div>
-              {state.notice.lines.map((line) => (
+              {notice.lines.map((line) => (
                 <p key={line}>{line}</p>
               ))}
               <KnownPapers
-                papers={state.notice.known ?? []}
+                papers={notice.known ?? []}
                 onShow={(paper) => {
                   // Filed since the drop: it is no longer on the desk, so it is shown where it is.
                   if (!placeOf(paper.at).waiting || !state.files.some((f) => f.id === paper.id)) return look(paper.id!);
@@ -340,9 +357,9 @@ export default function App() {
                   focusDesk();
                 }}
               />
-              {names && <p className="mono names">{state.notice.names.join(', ')}</p>}
+              {names && <p className="mono names">{notice.names.join(', ')}</p>}
             </div>
-            {state.notice.names.length > 0 && (
+            {notice.names.length > 0 && (
               <button type="button" className="tb" aria-expanded={names} onClick={() => setNames(!names)}>
                 Show names
               </button>

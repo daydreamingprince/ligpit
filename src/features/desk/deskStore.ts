@@ -2,10 +2,10 @@
 // always sees what the first one did, however fast it follows.
 import { useSyncExternalStore } from 'react';
 import {
-  errorCode, fileFile, getPageCount, getSettings, importPaths, listInbox, setMute, shelfSummary,
+  describeFiles, errorCode, fileFile, getPageCount, getSettings, importPaths, listInbox, setMute, shelfSummary,
   suggestFile, undoFiling, vaultStatus, vaultUseExisting, SHELVES,
-  type FileEdits, type FileView, type ImportedFile, type OcrProgress, type Shelf, type ShelfSummary,
-  type SuggestionView, type SyncKind, type UndoResult,
+  type DescribedFile, type FileEdits, type FileView, type ImportedFile, type ImportProgress, type OcrProgress,
+  type Shelf, type ShelfSummary, type SuggestionView, type SyncKind, type UndoResult,
 } from '../../lib/ipc';
 import { safeName, titleFromFilename } from './format';
 import { NOTES } from './messages';
@@ -36,6 +36,8 @@ export interface Filed {
   file: FileView;
   shelf: Shelf;
   title: string;
+  /** Where the engine says the file is now, once filed or moved. */
+  at?: string;
 }
 
 /** Where a paper's file is once the engine has answered. */
@@ -48,6 +50,12 @@ interface Filing extends Filed {
   moved?: boolean;
   copy: { cancel: () => void } | null;
   undone: boolean;
+}
+
+interface AddJob {
+  paths: string[];
+  resolved: boolean;
+  settle: () => void;
 }
 
 export interface State {
@@ -70,6 +78,8 @@ export interface State {
   /** This session's filings, oldest first: the last one is what Undo takes back. */
   filed: Filing[];
   progress: OcrProgress | null;
+  adding: ImportProgress | null;
+  addingShown: boolean;
   slowRead: boolean;
   pages: Record<number, number>;
   mute: boolean;
@@ -92,6 +102,9 @@ export interface State {
 export type Flight = (paper: Paper, onLanded?: () => void) => { cancel: () => void } | null;
 
 const SLOW_READ_MS = 12_000;
+const ADDING_SHOW_MS = 500;
+const DESCRIBE_BATCH = 100;
+const BATCH_MIN = 5;
 const TAKES = 'Ligpit takes PDF, JPEG, PNG, WebP, TIFF and HEIC files.';
 
 /** Several files refused for one reason share a sentence, after their count. */
@@ -107,7 +120,7 @@ const WHY: Record<string, string> = {
 const initial = (): State => ({
   phase: 'loading', vaultPath: null, syncKind: null, problem: null, settingsUnreadable: false,
   files: [], suggestions: {}, filenames: {}, edits: {}, byHand: {}, currentId: null, shelves: [], pending: {},
-  filed: [], progress: null, slowRead: false, pages: {}, mute: false, muteKnown: false, slip: null, mark: null,
+  filed: [], progress: null, adding: null, addingShown: false, slowRead: false, pages: {}, mute: false, muteKnown: false, slip: null, mark: null,
   notice: null, announcement: { id: 0, text: '' }, view: 'desk', gridFilter: 'all', menuOpen: false, nudge: false,
   touched: { n: 0, id: null },
 });
@@ -119,6 +132,10 @@ export class DeskStore {
   private gone = new Set<number>();
   private asking = new Set<number>();
   private askQueue: number[] = [];
+  private batchIds = new Set<number>();
+  private retryIds = new Set<number>();
+  private batching = false;
+  private batchSeq = 0;
   /** Described before the latest reading: keep showing it, and ask again. */
   private stale = new Set<number>();
   private filenameSeq = new Map<number, number>();
@@ -142,6 +159,15 @@ export class DeskStore {
   private applied = 0;
   private checking = false;
   private slowTimer: ReturnType<typeof setTimeout> | undefined;
+  private addingTimer: ReturnType<typeof setTimeout> | undefined;
+  private addingGeneration = 0;
+  private addJobs: AddJob[] = [];
+  private activeJob: AddJob | null = null;
+  private importing = false;
+  private importDone = 0;
+  private importTotal = 0;
+  private importBaseDone = 0;
+  private importActiveTotal = 0;
   /** Invalidates a flight that lands after its mark has already ended. */
   private markToken = 0;
   /** The last move or rename made in an open drawer: Undo takes that back first. */
@@ -226,10 +252,15 @@ export class DeskStore {
   /** Shows the desk for the folder that is now open. */
   async open(vaultPath?: string) {
     this.generation += 1;
+    this.cancelImporting();
     this.markToken += 1;
     this.gone.clear();
     this.asking.clear();
     this.askQueue = [];
+    this.batchIds.clear();
+    this.retryIds.clear();
+    this.batching = false;
+    this.batchSeq += 1;
     this.stale.clear();
     this.filenameSeq.clear();
     this.leftOut = [];
@@ -302,7 +333,7 @@ export class DeskStore {
     else this.set({ phase: 'problem', problem: NOTES.fault });
   }
 
-  async reload(retry = true): Promise<void> {
+  async reload(retry = true, ask = true): Promise<void> {
     const generation = this.generation;
     const list = ++this.lists;
     const before = this.news;
@@ -321,10 +352,10 @@ export class DeskStore {
         ? this.state.currentId
         : (files.find((f) => stateOf(f, false) !== 'reading') ?? files[0])?.id ?? null;
       this.set({ files, shelves, currentId, view: files.length ? this.state.view : 'desk' });
-      this.gather();
+      if (ask) this.gather();
       this.countPages();
     } catch (error) {
-      if (errorCode(error) === 'vaultChanged' && retry) return this.reload(false);
+      if (errorCode(error) === 'vaultChanged' && retry) return this.reload(false, ask);
       this.fail(error);
     }
   }
@@ -332,15 +363,29 @@ export class DeskStore {
   /* ----- suggestions ----- */
 
   private gather() {
-    const { files, suggestions, byHand, currentId } = this.state;
+    const { files, suggestions, byHand, currentId, view, gridFilter } = this.state;
     const wanted = files.filter(
-      (f) => (!suggestions[f.id] || this.stale.has(f.id)) && !this.asking.has(f.id) && stateOf(f, !!byHand[f.id]) !== 'reading',
+      (f) => (!suggestions[f.id] || this.stale.has(f.id))
+        && !this.asking.has(f.id)
+        && !this.batchIds.has(f.id)
+        && stateOf(f, !!byHand[f.id]) !== 'reading',
     );
     for (const file of wanted) {
       if (!this.askQueue.includes(file.id)) this.askQueue.push(file.id);
     }
-    // The paper on the desk is asked about first.
-    this.askQueue.sort((a, b) => Number(b === currentId) - Number(a === currentId));
+    // Papers in view come first; the one on the desk is first on the desk.
+    const ranks = new Map<number, number>();
+    const order = new Map<number, number>();
+    files.forEach((file, index) => {
+      order.set(file.id, index);
+      if (view === 'all' && gridFilter === 'look') {
+        ranks.set(file.id, this.paper(file.id)?.needsLook ? 0 : file.id === currentId ? 1 : 2);
+      } else {
+        ranks.set(file.id, file.id === currentId ? 0 : 1);
+      }
+    });
+    this.askQueue.sort((a, b) =>
+      (ranks.get(a) ?? 9) - (ranks.get(b) ?? 9) || (order.get(a) ?? 0) - (order.get(b) ?? 0));
     this.ask();
   }
 
@@ -350,40 +395,113 @@ export class DeskStore {
     this.gather();
   }
 
-  private ask() {
-    while (this.asking.size < 4 && this.askQueue.length) {
-      const id = this.askQueue.shift()!;
-      const generation = this.generation;
-      this.asking.add(id);
+  private applySuggestion(id: number, suggestion: SuggestionView) {
+    const draft = this.state.edits[id];
+    if (draft && Object.keys(draft).length > 0) {
+      this.set({ suggestions: { ...this.state.suggestions, [id]: suggestion } });
+      this.refreshFilename(id);
+    } else {
+      this.set({
+        suggestions: { ...this.state.suggestions, [id]: suggestion },
+        filenames: { ...this.state.filenames, [id]: suggestion.filename },
+      });
+    }
+  }
+
+  private startIndividual(id: number) {
+    const generation = this.generation;
+    this.asking.add(id);
+    this.stale.delete(id);
+    const turn = (this.askSeq.get(id) ?? 0) + 1;
+    this.askSeq.set(id, turn);
+    const late = () => generation !== this.generation || this.askSeq.get(id) !== turn;
+    suggestFile(id)
+      .then((suggestion) => {
+        if (late()) return;
+        this.applySuggestion(id, suggestion);
+      })
+      .catch((error: unknown) => {
+        const code = errorCode(error);
+        if (code === 'notFound' || code === 'fileMissing' || code === 'vaultChanged') void this.reload();
+      })
+      .finally(() => {
+        if (late()) return;
+        this.asking.delete(id);
+        // It changed while the answer was on its way.
+        if (this.stale.has(id)) this.gather();
+        else this.ask();
+      });
+  }
+
+  private startBatch() {
+    const ids = this.askQueue.splice(0, DESCRIBE_BATCH);
+    if (!ids.length) return;
+    const generation = this.generation;
+    const token = ++this.batchSeq;
+    const turns = new Map<number, number>();
+    for (const id of ids) {
+      this.batchIds.add(id);
       this.stale.delete(id);
       const turn = (this.askSeq.get(id) ?? 0) + 1;
       this.askSeq.set(id, turn);
-      const late = () => generation !== this.generation || this.askSeq.get(id) !== turn;
-      suggestFile(id)
-        .then((suggestion) => {
-          if (late()) return;
-          const draft = this.state.edits[id];
-          if (draft && Object.keys(draft).length > 0) {
-            this.set({ suggestions: { ...this.state.suggestions, [id]: suggestion } });
-            this.refreshFilename(id);
+      turns.set(id, turn);
+    }
+    this.batching = true;
+    describeFiles(ids)
+      .then((entries: DescribedFile[]) => {
+        if (generation !== this.generation || this.batchSeq !== token) return;
+        let gone = false;
+        for (const entry of entries) {
+          const turn = turns.get(entry.id);
+          if (turn === undefined || this.askSeq.get(entry.id) !== turn) continue;
+          if (entry.suggestion) {
+            this.applySuggestion(entry.id, entry.suggestion);
           } else {
-            this.set({
-              suggestions: { ...this.state.suggestions, [id]: suggestion },
-              filenames: { ...this.state.filenames, [id]: suggestion.filename },
-            });
+            const code = entry.error?.code;
+            gone ||= code === 'notFound' || code === 'fileMissing' || code === 'vaultChanged';
           }
-        })
-        .catch((error: unknown) => {
-          const code = errorCode(error);
-          if (code === 'notFound' || code === 'fileMissing' || code === 'vaultChanged') void this.reload();
-        })
-        .finally(() => {
-          if (late()) return;
-          this.asking.delete(id);
-          // It changed while the answer was on its way.
-          if (this.stale.has(id)) this.gather();
-          else this.ask();
-        });
+        }
+        if (gone) void this.reload();
+      })
+      .catch((error: unknown) => {
+        if (generation !== this.generation || this.batchSeq !== token) return;
+        const code = errorCode(error);
+        if (code === 'notFound' || code === 'fileMissing' || code === 'vaultChanged') void this.reload();
+      })
+      .finally(() => {
+        if (generation !== this.generation || this.batchSeq !== token) return;
+        this.batching = false;
+        for (const id of ids) {
+          if (this.askSeq.get(id) !== turns.get(id)) continue;
+          this.batchIds.delete(id);
+        }
+        // Something changed while the answer was on its way: ask about it again.
+        const missing = this.state.files.some((file) =>
+          this.stale.has(file.id) && !this.asking.has(file.id) && !this.askQueue.includes(file.id));
+        if (missing) this.gather();
+        else this.ask();
+      });
+  }
+
+  private ask() {
+    // A paper that changed while its batch answer was on its way is asked again now.
+    while (this.asking.size < 4 && this.retryIds.size) {
+      const id = this.retryIds.values().next().value as number;
+      this.retryIds.delete(id);
+      const index = this.askQueue.indexOf(id);
+      if (index >= 0) this.askQueue.splice(index, 1);
+      if (!this.state.files.some((f) => f.id === id) || this.asking.has(id)) continue;
+      this.startIndividual(id);
+    }
+    if (this.batching) return;
+    if (this.askQueue.length >= BATCH_MIN) {
+      this.startBatch();
+      return;
+    }
+    while (this.asking.size < 4 && this.askQueue.length) {
+      const id = this.askQueue.shift()!;
+      if (!this.state.files.some((f) => f.id === id) || this.asking.has(id) || this.batchIds.has(id)) continue;
+      this.startIndividual(id);
     }
   }
 
@@ -430,11 +548,15 @@ export class DeskStore {
       files[index] = { ...file, ocrState: update.state, ocrDetail: update.detail };
       this.stale.add(file.id);
       this.asking.delete(file.id);
+      if (this.batchIds.delete(file.id)) {
+        this.retryIds.add(file.id);
+        this.askSeq.set(file.id, (this.askSeq.get(file.id) ?? 0) + 1);
+      }
       changed = true;
     }
     this.set({ progress, files });
     this.watchSlowReading(progress);
-    if (unknown) void this.reload();
+    if (unknown) void this.reload(true, !this.importing);
     else if (changed) this.refreshWaiting();
   };
 
@@ -451,14 +573,99 @@ export class DeskStore {
 
   /* ----- adding files ----- */
 
-  async add(paths: string[]) {
-    if (!paths.length || this.state.phase !== 'desk') return;
+  private addingWords(total: number) {
+    return total === 1 ? 'Adding 1 file…' : `Adding ${total} files…`;
+  }
+
+  private endAdding() {
+    if (this.addingTimer !== undefined) {
+      clearTimeout(this.addingTimer);
+      this.addingTimer = undefined;
+    }
+    this.addingGeneration = 0;
+    this.importDone = 0;
+    this.importTotal = 0;
+    this.importBaseDone = 0;
+    this.importActiveTotal = 0;
+    if (this.state.adding !== null || this.state.addingShown) this.set({ adding: null, addingShown: false });
+  }
+
+  private cancelImporting() {
+    for (const job of this.addJobs) job.settle();
+    this.addJobs = [];
+    this.activeJob?.settle();
+    this.activeJob = null;
+    this.importing = false;
+    this.endAdding();
+  }
+
+  importProgress = (progress: ImportProgress) => {
+    if (!this.importing || !this.state.adding || this.addingGeneration !== this.generation) return;
+    if (progress.total !== this.importActiveTotal) return;
+    const total = Math.max(0, progress.total);
+    const doneInJob = Math.max(0, Math.min(progress.done, total));
+    const done = Math.min(this.importTotal, this.importBaseDone + doneInJob);
+    if (done <= this.importDone) return;
+    this.importDone = done;
+    this.set({ adding: { done, total: this.importTotal } });
+    // Already-copied papers come onto the desk while the rest are still copying.
+    void this.reload(true, false);
+  };
+
+  add(paths: string[]): Promise<void> {
+    if (!paths.length || this.state.phase !== 'desk') return Promise.resolve();
     if (!this.state.mute) playSound('arrive');
+    return new Promise<void>((resolve) => {
+      const job: AddJob = {
+        paths: [...paths],
+        resolved: false,
+        settle: () => {
+          if (job.resolved) return;
+          job.resolved = true;
+          resolve();
+        },
+      };
+      this.addJobs.push(job);
+      this.importTotal += job.paths.length;
+      if (this.state.adding) {
+        this.set({ adding: { done: this.importDone, total: this.importTotal } });
+      } else {
+        this.addingGeneration = this.generation;
+        this.set({ adding: { done: 0, total: this.importTotal }, addingShown: false });
+      }
+      if (!this.importing) void this.runNextImport();
+    });
+  }
+
+  private async runNextImport() {
+    if (this.importing) return;
+    const job = this.addJobs.shift();
+    if (!job) return;
+    this.importing = true;
+    this.activeJob = job;
     const generation = this.generation;
+    this.addingGeneration = generation;
+    if (!this.state.adding) {
+      this.set({ adding: { done: this.importDone, total: this.importTotal }, addingShown: false });
+    }
+    this.importBaseDone = this.importDone;
+    this.importActiveTotal = job.paths.length;
+    if (this.addingTimer === undefined && !this.state.addingShown) {
+      this.addingTimer = setTimeout(() => {
+        this.addingTimer = undefined;
+        if (!this.state.adding || this.addingGeneration !== this.generation) return;
+        this.set({ addingShown: true });
+        this.announce(this.addingWords(this.state.adding.total));
+      }, ADDING_SHOW_MS);
+    }
     try {
-      const results = await importPaths(paths);
+      const results = await importPaths(job.paths);
       // Another folder is open now: what was said about this drop is not about it.
       if (generation !== this.generation) return;
+      this.importDone = Math.min(this.importTotal, this.importBaseDone + job.paths.length);
+      if (this.state.adding) {
+        this.set({ adding: { done: this.importDone, total: this.importTotal } });
+      }
       const added = results.filter((r) => r.status === 'imported').length;
       const said = noticeFor(results)?.lines ?? [];
       // The same file left out twice is still one file.
@@ -474,7 +681,17 @@ export class DeskStore {
       const words = [count && said.length ? `${count}.` : count, ...said].filter(Boolean).join(' ');
       if (words) this.announce(words);
     } catch (error) {
-      this.fail(error);
+      if (generation === this.generation) this.fail(error);
+    } finally {
+      if (generation !== this.generation) {
+        job.settle();
+      } else {
+        job.settle();
+        this.activeJob = null;
+        this.importing = false;
+        if (this.addJobs.length) void this.runNextImport();
+        else this.endAdding();
+      }
     }
   }
 
@@ -539,7 +756,10 @@ export class DeskStore {
 
   openMenu = (menuOpen: boolean) => this.set({ menuOpen });
 
-  showGrid = (gridFilter: 'all' | 'look' = 'all') => this.set({ view: 'all', gridFilter, menuOpen: false });
+  showGrid = (gridFilter: 'all' | 'look' = 'all') => {
+    this.set({ view: 'all', gridFilter, menuOpen: false });
+    this.gather();
+  };
   showDesk = () => this.set({ view: 'desk' });
 
   async toggleMute() {
@@ -623,6 +843,7 @@ export class DeskStore {
       (result): Where => {
         if (generation !== this.generation) return 'drawer';
         filing.title = titleFromFilename(result.file.filename);
+        filing.at = result.file.path;
         this.set({
           filed: [...this.state.filed],
           slip: filing.undone ? this.state.slip : { id: ++this.counter, message: `Filed in ${shelf}.`, shelf, ms: 8000, undo: true },
@@ -816,7 +1037,9 @@ export class DeskStore {
   async moved(file: FileView) {
     const shelf = file.shelf!;
     for (const filing of this.state.filed) {
-      if (filing.file.id === file.id) Object.assign(filing, { moved: true, shelf, title: titleFromFilename(file.filename) });
+      if (filing.file.id === file.id) {
+        Object.assign(filing, { moved: true, shelf, title: titleFromFilename(file.filename), at: file.path });
+      }
     }
     this.set({ filed: [...this.state.filed], touched: { n: this.state.touched.n + 1, id: file.id } });
     this.refreshWaiting();

@@ -53,7 +53,16 @@ pub fn run() {
             let sink: commands::ProgressSink = Arc::new(move |payload| {
                 let _ = handle.emit(commands::OCR_PROGRESS_EVENT, payload);
             });
-            let state = commands::AppState::deferred(app_data_dir, ocr::default_engine(), sink);
+            let handle = app.handle().clone();
+            let import_sink: commands::ImportProgressSink = Arc::new(move |payload| {
+                let _ = handle.emit(commands::IMPORT_PROGRESS_EVENT, payload);
+            });
+            let state = commands::AppState::deferred_with_sinks(
+                app_data_dir,
+                ocr::default_engine(),
+                sink,
+                import_sink,
+            );
             let _ = app.manage(state);
 
             Ok(())
@@ -71,6 +80,7 @@ pub fn run() {
             commands::files::list_inbox,
             commands::files::get_file,
             commands::files::suggest_file,
+            commands::files::describe_files,
             commands::files::file_file,
             commands::files::move_file,
             commands::files::rename_file,

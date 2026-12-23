@@ -25,8 +25,11 @@ test('the desk sentence fades while there is more of it below, at large text', a
   await large(page);
   await expect(box).toHaveAttribute('data-more', '');
   expect(await fades(page, '.say-scroll')).toContain('gradient');
-  await box.evaluate((el) => { el.scrollTop = el.scrollHeight; });
-  await expect(box).not.toHaveAttribute('data-more');
+  // The text can still grow for a moment on a busy computer, so go to the end again until it stays there.
+  await expect(async () => {
+    await box.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await expect(box).not.toHaveAttribute('data-more', { timeout: 500 });
+  }).toPass({ timeout: 10_000 });
 });
 
 test('See all fades its cut row, and the last paper scrolls clear of the fade', async ({ page }) => {

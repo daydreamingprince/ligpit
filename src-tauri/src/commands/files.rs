@@ -1,6 +1,8 @@
 //! Intake, waiting-pile, suggestion, filing and preview commands.
 
-use super::{AppState, CommandError, OcrState, VaultSession};
+use super::{
+    AppState, CommandError, ImportProgressPayload, ImportProgressSink, OcrState, VaultSession,
+};
 use crate::db::FileRow;
 use crate::decode::{self, DecodeError};
 use crate::fsops::{self, EntryKind};
@@ -21,10 +23,63 @@ use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::State;
 
 const MAX_EXIF_READ_BYTES: u64 = 8 * 1024 * 1024;
+const IMPORT_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Sends adding progress at most about ten times a second and always once at
+/// the end. Counts only.
+struct ImportProgress<'a> {
+    sink: &'a ImportProgressSink,
+    total: usize,
+    started: Instant,
+    last_sent: Option<Instant>,
+}
+
+impl<'a> ImportProgress<'a> {
+    fn new(sink: &'a ImportProgressSink, total: usize) -> Self {
+        Self {
+            sink,
+            total,
+            started: Instant::now(),
+            last_sent: None,
+        }
+    }
+
+    fn send(&mut self, done: usize) {
+        (self.sink)(ImportProgressPayload {
+            done,
+            total: self.total,
+        });
+        self.last_sent = Some(Instant::now());
+    }
+
+    fn update(&mut self, done: usize) {
+        if done == 0 {
+            return;
+        }
+        let waited = match self.last_sent {
+            Some(last) => last.elapsed(),
+            None => self.started.elapsed(),
+        };
+        if waited < IMPORT_PROGRESS_INTERVAL {
+            return;
+        }
+        self.send(done);
+    }
+
+    fn finish(&mut self, done: usize) {
+        if let Some(last) = self.last_sent {
+            let waited = last.elapsed();
+            if waited < IMPORT_PROGRESS_INTERVAL {
+                std::thread::sleep(IMPORT_PROGRESS_INTERVAL - waited);
+            }
+        }
+        self.send(done);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +155,19 @@ pub struct SuggestionView {
     pub doubtful_fields: Vec<String>,
     pub alt_date: Option<String>,
 }
+
+/// One answer from describing a list of papers. A paper that fails has an error
+/// and does not stop the others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DescribedFile {
+    pub id: i64,
+    pub suggestion: Option<SuggestionView>,
+    pub error: Option<CommandError>,
+}
+
+/// Most papers one describe list call may ask about.
+pub const DESCRIBE_FILES_LIMIT: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -962,23 +1030,38 @@ impl AppState {
         paths: Vec<T>,
     ) -> Result<Vec<ImportedFile>, CommandError> {
         let session = self.session()?;
+        let _import_guard = self
+            .import_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         #[cfg(debug_assertions)]
-        {
+        let after_pause = {
             let path_strings = paths
                 .iter()
-                .map(|path| path.as_ref().to_string_lossy().into_owned());
-            if let Some(pause) = super::testing::take_import_pause_for(path_strings) {
+                .map(|path| path.as_ref().to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            if let Some(pause) = super::testing::take_import_pause_for(path_strings.iter().cloned())
+            {
                 pause.enter_and_wait();
             }
-        }
+            super::testing::take_import_after_pause_for(path_strings.into_iter())
+        };
         let inbox_dir = session.root.join("Inbox");
         fsops::ensure_dir(&inbox_dir).map_err(|_| CommandError::vault_unavailable())?;
         let root_canon =
             fs::canonicalize(&session.root).map_err(|_| CommandError::vault_missing())?;
-        let mut results = Vec::with_capacity(paths.len());
-        let mut queue_paths = Vec::new();
+        let total = paths.len();
+        let mut results = Vec::with_capacity(total);
+        let mut progress = ImportProgress::new(&self.import_sink, total);
 
-        for raw in paths {
+        for (processed, raw) in paths.into_iter().enumerate() {
+            #[cfg(debug_assertions)]
+            if let Some((gate, after)) = after_pause.as_ref() {
+                if processed == *after {
+                    gate.enter_and_wait();
+                }
+            }
+            progress.update(processed);
             let source = raw.as_ref().to_path_buf();
             let check = match intake::check_import_source(&source) {
                 Ok(check) => check,
@@ -1135,7 +1218,7 @@ impl AppState {
                     result.bytes = Some(bytes);
                     results.push(result);
                     if ocr_state == "queued" {
-                        queue_paths.push(published.path.clone());
+                        session.queue.enqueue(vec![published.path.clone()]);
                     }
                 }
                 Err(error) => {
@@ -1161,9 +1244,7 @@ impl AppState {
                 }
             }
         }
-        if !queue_paths.is_empty() {
-            session.queue.enqueue(queue_paths);
-        }
+        progress.finish(total);
         Ok(results)
     }
 
@@ -1200,6 +1281,35 @@ impl AppState {
                     shelf,
                 },
             );
+    }
+
+    pub fn describe_files(&self, ids: &[i64]) -> Result<Vec<DescribedFile>, CommandError> {
+        if ids.len() > DESCRIBE_FILES_LIMIT {
+            return Err(CommandError::new(
+                "tooMany",
+                "Ask about at most 100 papers at once.",
+            ));
+        }
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let _session = self.session()?;
+        let mut described = Vec::with_capacity(ids.len());
+        for &id in ids {
+            match self.suggest_file(id) {
+                Ok(suggestion) => described.push(DescribedFile {
+                    id,
+                    suggestion: Some(suggestion),
+                    error: None,
+                }),
+                Err(error) => described.push(DescribedFile {
+                    id,
+                    suggestion: None,
+                    error: Some(error),
+                }),
+            }
+        }
+        Ok(described)
     }
 
     pub fn suggest_file(&self, id: i64) -> Result<SuggestionView, CommandError> {
@@ -2839,6 +2949,17 @@ pub async fn suggest_file(
     })
     .await
     .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn describe_files(
+    state: State<'_, Arc<AppState>>,
+    ids: Vec<i64>,
+) -> Result<Vec<DescribedFile>, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.describe_files(&ids))
+        .await
+        .map_err(|_| CommandError::internal())?
 }
 
 #[tauri::command]

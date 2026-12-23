@@ -1,4 +1,4 @@
-import { SHELVES } from '../../lib/ipc';
+import { SHELVES, type Shelf } from '../../lib/ipc';
 import './firstRun.css';
 
 export interface KnownPaper {
@@ -17,6 +17,23 @@ export function placeOf(at: string) {
   const year = shelf && parts.length === 3 ? parts[1] : null;
   const where = parts[0] === 'Inbox' ? 'waiting on your desk' : shelf ? `in ${shelf}${year ? `, ${year}` : ''}` : 'in your folder';
   return { file, shelf, where, waiting: parts[0] === 'Inbox' };
+}
+
+/** Where each waiting copy is now: still on the desk, filed since, or gone. */
+export function papersNow(
+  papers: KnownPaper[],
+  files: readonly { id: number; path?: string }[],
+  filed: readonly { file: { id: number }; shelf: Shelf; at?: string }[],
+): KnownPaper[] {
+  return papers.flatMap((paper) => {
+    if (!placeOf(paper.at).waiting || paper.id === null) return [paper];
+    const waiting = files.find((file) => file.id === paper.id);
+    if (waiting) return [paper];
+    const filing = filed.find((entry) => entry.file.id === paper.id);
+    if (!filing) return [];
+    // Filing usually gives the file a new name, so its whole new place is used.
+    return [{ ...paper, at: filing.at ?? `${filing.shelf}/${paper.at.split('/').at(-1)!}` }];
+  });
 }
 
 /** For each file already there: two copies of one sheet, and where the first one is. */
