@@ -100,6 +100,36 @@ async function started(scenario: Parameters<typeof installFakeCore>[0]) {
 }
 
 describe('a filing that fails', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('says matching is still under way and reads the lists again', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    core.fail('file_file', 'detailsWaiting');
+    const before = core.called('list_inbox').length;
+    store.file();
+    await vi.waitFor(() =>
+      expect(store.getState().slip?.message).toBe(
+        'Ligpit is still matching this paper to its details. Try again in a moment.',
+      ),
+    );
+    await vi.waitFor(() => expect(core.called('list_inbox').length).toBeGreaterThan(before));
+    expect(store.getState().files).toHaveLength(1);
+    expect(store.getState().files[0]!.id).toBe(1);
+    expect(store.getState().slip?.message).not.toMatch(/still in Inbox/);
+  });
+
+  it('does not put a moved paper back in Inbox when its later check failed', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    const backendMessage = "This file moved, but Ligpit couldn't finish checking it. Its details are saved.";
+    vi.spyOn(ipc, 'fileFile').mockRejectedValueOnce({ code: 'moveFailed', message: backendMessage });
+    const before = core.called('list_inbox').length;
+    store.file();
+    await vi.waitFor(() => expect(store.getState().slip?.message).toBe(backendMessage));
+    await vi.waitFor(() => expect(core.called('list_inbox').length).toBeGreaterThan(before));
+    expect(store.getState().files).toHaveLength(0);
+    expect(store.getState().slip?.message).not.toMatch(/still in Inbox/);
+  });
+
   it('leaves an open list of drawers on the paper it was opened for', async () => {
     const { core, store } = await started({ inbox: [receipt(1), receipt(2)] });
     const release = core.hold('file_file');

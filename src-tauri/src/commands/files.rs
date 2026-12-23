@@ -829,6 +829,25 @@ enum PaperEdit {
     },
 }
 
+fn metadata_changed_apart_from_turn(written: &Metadata, current: Option<&Metadata>) -> bool {
+    match current {
+        Some(current) => {
+            let mut expected = written.clone();
+            expected.rotated_deg = None;
+            expected.last_known_rel_path.clear();
+            expected.filed_at_us = None;
+            let mut actual = current.clone();
+            actual.rotated_deg = None;
+            actual.last_known_rel_path.clear();
+            actual.filed_at_us = None;
+            expected != actual
+        }
+        // A missing record file (deleted or not yet synced) is treated as the
+        // filing's own record unchanged, so Undo restores what was there before.
+        None => false,
+    }
+}
+
 fn restore_previous_metadata(
     session: &VaultSession,
     sha256: &str,
@@ -996,11 +1015,21 @@ impl AppState {
             match session.db.find_file_by_sha(&pre_hash) {
                 Ok(Some(existing)) => {
                     let existing_path = session.root.join(&existing.vault_rel_path);
-                    let exists = metadata::is_valid_rel_path(&existing.vault_rel_path)
-                        && fs::symlink_metadata(&existing_path)
-                            .map(|meta| meta.is_file())
-                            .unwrap_or(false);
-                    if exists {
+                    let same_bytes_now = metadata::is_valid_rel_path(&existing.vault_rel_path)
+                        && match fs::symlink_metadata(&existing_path) {
+                            Ok(meta) if meta.is_file() => {
+                                fs::symlink_metadata(&source)
+                                    .map(|source_meta| {
+                                        source_meta.is_file() && source_meta.len() == meta.len()
+                                    })
+                                    .unwrap_or(false)
+                                    && fsops::sha256_file(&existing_path)
+                                        .map(|hash| hash == pre_hash)
+                                        .unwrap_or(false)
+                            }
+                            _ => false,
+                        };
+                    if same_bytes_now {
                         results.push(ImportedFile::duplicate(
                             check.source_name,
                             existing.vault_rel_path,
@@ -1393,6 +1422,10 @@ impl AppState {
         let session = self.session()?;
         let row = resolve_row(&session, id)?;
         ensure_row_path_inside_vault(&session, &row)?;
+        #[cfg(debug_assertions)]
+        if let Some(pause) = super::testing::take_filing_pause_for(&row.vault_rel_path) {
+            pause.enter_and_wait();
+        }
 
         let in_inbox = row
             .vault_rel_path
@@ -1576,14 +1609,43 @@ impl AppState {
                         fsops::entry_kind_no_follow(&source_path),
                         Ok(Some(EntryKind::File))
                     );
+                    let mut moved_back = source_still_there;
+                    let mut kept_at_published = None;
                     if let Some(published_path) = error.published_path() {
-                        if source_still_there
-                            && !matches!(error, fsops::FsError::PublishedChanged { .. })
-                        {
+                        if matches!(error, fsops::FsError::PublishedChanged { .. }) {
+                            // The source is still kept when a published copy changed.
+                        } else if source_still_there {
                             let _ = fsops::discard_published_file(published_path, &row.sha256);
+                        } else if matches!(
+                            fsops::entry_kind_no_follow(published_path),
+                            Ok(Some(EntryKind::File))
+                        ) {
+                            let restored = source_path.parent().and_then(|parent| {
+                                fsops::move_into_dir(published_path, parent, &original_filename)
+                                    .ok()
+                            });
+                            if restored.is_some() {
+                                moved_back = true;
+                            } else {
+                                kept_at_published = Some(published_path.to_path_buf());
+                            }
                         }
                     }
-                    remove_empty_created_year_dir(&session, self, &year_dir_rel);
+                    if let Some(published_path) = kept_at_published.as_ref() {
+                        let published_rel = published_path
+                            .strip_prefix(&session.root)
+                            .map(path_components_join)
+                            .unwrap_or_else(|_| metadata_record.last_known_rel_path.clone());
+                        metadata_record.last_known_rel_path = published_rel.clone();
+                        let _ = metadata::write_metadata(&session.root, &metadata_record);
+                        return Err(CommandError::new(
+                            "moveFailed",
+                            "This file moved, but Ligpit couldn't finish checking it. Its details are saved.",
+                        ));
+                    }
+                    if moved_back {
+                        remove_empty_created_year_dir(&session, self, &year_dir_rel);
+                    }
                     let _ = restore_previous_metadata(
                         &session,
                         &row.sha256,
@@ -1593,6 +1655,11 @@ impl AppState {
                         Err(CommandError::new(
                             "filenameTaken",
                             "That name was taken while you waited. Press File again to use the new name.",
+                        ))
+                    } else if !moved_back && !source_still_there {
+                        Err(CommandError::new(
+                            "moveFailed",
+                            "This file moved, but Ligpit couldn't finish checking it.",
                         ))
                     } else {
                         Err(CommandError::new(
@@ -1642,6 +1709,7 @@ impl AppState {
         metadata_record.last_known_rel_path = new_rel_path.clone();
         metadata_record.filed_at_us = Some(filed_at_us);
         self.record_filing(super::FilingUndoRecord {
+            vault_root: session.root.clone(),
             id,
             sequence: 0,
             kind: super::UndoKind::Filing,
@@ -1788,6 +1856,17 @@ impl AppState {
             metadata::read_metadata(&session.root, &row.sha256).map_err(|_| {
                 CommandError::new("metadataFailed", "This file's details couldn't be saved.")
             })?;
+        if previous_metadata.is_none()
+            && metadata::has_record_for_path(&session.root, &row.vault_rel_path, &row.sha256)
+                .map_err(|_| {
+                    CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+                })?
+        {
+            return Err(CommandError::new(
+                "detailsWaiting",
+                "This paper's details are still being matched. Try again after Ligpit checks the folder.",
+            ));
+        }
         let mut metadata_record = previous_metadata
             .clone()
             .unwrap_or_else(|| metadata_from_row(&row));
@@ -1954,6 +2033,7 @@ impl AppState {
 
         metadata_record.last_known_rel_path = new_rel_path.clone();
         self.record_filing(super::FilingUndoRecord {
+            vault_root: session.root.clone(),
             id,
             sequence: 0,
             kind: undo_kind,
@@ -2139,6 +2219,9 @@ impl AppState {
         let record = self
             .undo_record(id)
             .ok_or_else(CommandError::undo_unavailable)?;
+        if record.vault_root != session.root {
+            return Err(CommandError::undo_unavailable());
+        }
         let _content_gate = self.acquire_content_gate(&record.sha256);
         let row = session
             .db
@@ -2251,14 +2334,24 @@ impl AppState {
             .db
             .has_other_row_with_sha(&record.sha256, id)
             .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
-        let shared_restore = if other_holder {
-            let current = metadata::read_metadata(&session.root, &record.sha256).map_err(|_| {
+        let current_metadata =
+            metadata::read_metadata(&session.root, &record.sha256).map_err(|_| {
                 CommandError::new("metadataFailed", "This file's details couldn't be saved.")
             })?;
-            let unchanged = record
-                .written_metadata
-                .as_ref()
-                .is_some_and(|written| current.as_ref() == Some(written));
+        let changed_apart_from_turn = record.written_metadata.as_ref().is_some_and(|written| {
+            metadata_changed_apart_from_turn(written, current_metadata.as_ref())
+        });
+        let current_for_restore = current_metadata
+            .clone()
+            .unwrap_or_else(|| Metadata::new(&record.sha256, &restored_rel_path));
+        let shared_restore = if changed_apart_from_turn {
+            Some(current_for_restore)
+        } else if other_holder {
+            let unchanged = record.written_metadata.as_ref().is_some_and(|written| {
+                current_metadata
+                    .as_ref()
+                    .is_none_or(|current| current == written)
+            });
             if unchanged {
                 let restored = match &record.previous_metadata {
                     Some(previous) => {
@@ -2288,16 +2381,15 @@ impl AppState {
                     })?;
                 Some(restored)
             } else {
-                Some(current.unwrap_or_else(|| Metadata::new(&record.sha256, &restored_rel_path)))
+                Some(current_for_restore)
             }
         } else {
             match &record.previous_metadata {
                 Some(previous) => {
                     let mut restored_metadata = previous.clone();
                     restored_metadata.last_known_rel_path = restored_rel_path.clone();
-                    let current_rotation = metadata::read_metadata(&session.root, &record.sha256)
-                        .ok()
-                        .flatten()
+                    let current_rotation = current_metadata
+                        .as_ref()
                         .and_then(|current| current.rotated_deg);
                     if current_rotation.is_some() {
                         restored_metadata.rotated_deg = current_rotation;
@@ -2310,12 +2402,26 @@ impl AppState {
                     })?;
                 }
                 None => {
-                    metadata::remove_metadata(&session.root, &record.sha256).map_err(|_| {
-                        CommandError::new(
-                            "metadataFailed",
-                            "This file's details couldn't be saved.",
-                        )
-                    })?;
+                    let current_rotation = current_metadata
+                        .as_ref()
+                        .and_then(|current| current.rotated_deg);
+                    if let Some(rotation) = current_rotation {
+                        let mut kept = Metadata::new(&record.sha256, &restored_rel_path);
+                        kept.set_rotation_deg(rotation);
+                        metadata::write_metadata(&session.root, &kept).map_err(|_| {
+                            CommandError::new(
+                                "metadataFailed",
+                                "This file's details couldn't be saved.",
+                            )
+                        })?;
+                    } else {
+                        metadata::remove_metadata(&session.root, &record.sha256).map_err(|_| {
+                            CommandError::new(
+                                "metadataFailed",
+                                "This file's details couldn't be saved.",
+                            )
+                        })?;
+                    }
                 }
             }
             None

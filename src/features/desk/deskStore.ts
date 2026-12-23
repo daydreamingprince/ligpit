@@ -9,6 +9,7 @@ import {
 } from '../../lib/ipc';
 import { safeName, titleFromFilename } from './format';
 import { NOTES } from './messages';
+import { movedButNotChecked, refusal } from '../look/refusals';
 import { buildPaper, editsForEngine, plainSentence, stateOf, type Edits, type Paper } from './paperModel';
 import { forgetPages } from './pageImages';
 import { playSound } from './sounds';
@@ -634,11 +635,20 @@ export class DeskStore {
       (error: unknown): Where => {
         if (generation !== this.generation) return 'desk';
         const code = errorCode(error);
+        const message = (error as { message?: string }).message;
         if (code === 'indexFailed') {
           // The file has moved; only the index is behind.
           this.refreshWaiting();
           this.say(NOTES.indexError, shelf, 12000);
           void this.settle(shelf, 1);
+          return 'drawer';
+        }
+        if (movedButNotChecked(code, message)) {
+          // The file has moved; only a later check is behind. Do not put it back in Inbox.
+          this.refreshWaiting();
+          this.say(refusal(code, 'moved', message), shelf, 12000);
+          void this.settle(shelf, 1);
+          void this.reload();
           return 'drawer';
         }
         this.adjust(shelf, -1);
@@ -676,6 +686,9 @@ export class DeskStore {
           void this.reload();
         } else if (code === 'fileMissing' || code === 'notFound') {
           this.say(NOTES.fileGone, undefined, 12000);
+          void this.reload();
+        } else if (code === 'detailsWaiting') {
+          this.say(refusal(code, 'moved'), shelf, 12000);
           void this.reload();
         } else this.say(NOTES.moveFailed, shelf, 12000);
         return 'desk';

@@ -9,9 +9,9 @@ use ligpit_lib::commands::{
     testing as commands_testing, AppState, FileEdits, FileResult, VaultState,
 };
 #[cfg(debug_assertions)]
-use ligpit_lib::db;
-#[cfg(debug_assertions)]
 use ligpit_lib::db::testing as db_testing;
+#[cfg(debug_assertions)]
+use ligpit_lib::db::{self, Db};
 use ligpit_lib::fsops;
 use ligpit_lib::metadata::{self, Metadata};
 use ligpit_lib::ocr::{OcrEngine, OcrLine, OcrOutput};
@@ -1807,4 +1807,600 @@ fn restart_cleans_only_empty_year_folders_ligpit_made_and_keeps_tracking_them() 
         "a year folder made after the first restart is cleaned later"
     );
     let _ = final_state.vault_status();
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn filing_after_direct_rename_failure_puts_the_paper_back_or_keeps_its_details() {
+    use ligpit_lib::fsops::testing::{self as fsops_testing, FaultPoint};
+
+    // First: the move can be put back, so the paper is in the Inbox again.
+    let temp = temp_dir("ligpit-file-direct-rename-back");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let (id, original_rel, sha) = import_ready(&state, temp.path(), "photo.png", 71);
+    let bytes = synthetic_png(71);
+    let mut failed_after_rename = false;
+    fsops_testing::set_fault(move |point| {
+        if point == FaultPoint::AfterDirectPublish && !failed_after_rename {
+            failed_after_rename = true;
+            return Some(std::io::Error::other("injected post-rename check failure"));
+        }
+        None
+    });
+    let error = state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-03-14".to_string()),
+                store: Some("Acme".to_string()),
+                item: Some("Hammer".to_string()),
+                filename: Some("photo.png".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect_err("the post-rename check fails");
+    fsops_testing::clear();
+    assert_eq!(error.code, "moveFailed");
+    assert_eq!(
+        error.message,
+        "This file couldn't be moved and is still in Inbox."
+    );
+    assert_eq!(read_file(&vault_path(&vault_root, &original_rel)), bytes);
+    assert!(!vault_path(&vault_root, "Receipts/2026/photo.png").exists());
+    assert!(!vault_path(&vault_root, "Receipts/2026").exists());
+    assert!(metadata::read_metadata(&vault_root, &sha)
+        .expect("metadata read")
+        .is_none());
+    let row = state.get_file(id).expect("row");
+    assert_eq!(row.path, original_rel);
+    assert_eq!(row.shelf, None);
+    drop(state);
+
+    // Second: if putting it back also fails, the paper and its typed details stay together.
+    let temp = temp_dir("ligpit-file-direct-rename-kept");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let (id, original_rel, sha) = import_ready(&state, temp.path(), "photo.png", 72);
+    let bytes = synthetic_png(72);
+    let mut failed_after_rename = false;
+    let mut failed_move_back = false;
+    fsops_testing::set_fault(move |point| {
+        if point == FaultPoint::AfterDirectPublish && !failed_after_rename {
+            failed_after_rename = true;
+            return Some(std::io::Error::other("injected post-rename check failure"));
+        }
+        if point == FaultPoint::BeforePublish && failed_after_rename && !failed_move_back {
+            failed_move_back = true;
+            return Some(std::io::Error::other("injected move-back failure"));
+        }
+        None
+    });
+    let error = state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-03-14".to_string()),
+                store: Some("Acme".to_string()),
+                item: Some("Hammer".to_string()),
+                filename: Some("photo.png".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect_err("both checks fail");
+    fsops_testing::clear();
+    assert_eq!(error.code, "moveFailed");
+    assert!(
+        !error.message.contains("still in Inbox"),
+        "message must not claim the paper is in the Inbox: {}",
+        error.message
+    );
+    let filed_rel = "Receipts/2026/photo.png";
+    assert_eq!(read_file(&vault_path(&vault_root, filed_rel)), bytes);
+    assert!(!vault_path(&vault_root, &original_rel).exists());
+    let stored = metadata::read_metadata(&vault_root, &sha)
+        .expect("metadata read")
+        .expect("details survive at the published path");
+    assert_eq!(stored.last_known_rel_path, filed_rel);
+    assert_eq!(stored.store.as_deref(), Some("Acme"));
+    assert_eq!(stored.item.as_deref(), Some("Hammer"));
+    assert_eq!(stored.date.as_deref(), Some("2026-03-14"));
+    drop(state);
+
+    let restarted = AppState::new(&app_data, engine());
+    assert_eq!(restarted.vault_status().state, VaultState::Ready);
+    let shelf = restarted.list_shelf("Receipts").expect("receipts shelf");
+    let row = shelf
+        .iter()
+        .find(|file| file.id == id)
+        .expect("paper is in Receipts");
+    assert_eq!(row.path, filed_rel);
+    assert_eq!(row.store.as_deref(), Some("Acme"));
+    assert_eq!(row.item.as_deref(), Some("Hammer"));
+    assert_eq!(row.date.as_deref(), Some("2026-03-14"));
+    assert!(restarted.list_inbox().expect("inbox").is_empty());
+    assert_eq!(restarted.search("WINDOW").expect("search").len(), 1);
+}
+
+#[test]
+fn import_checks_the_bytes_on_disk_before_calling_a_filed_paper_a_duplicate() {
+    let temp = temp_dir("ligpit-import-changed-filed-copy");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let source = temp.path().join("photo.png");
+    let bytes = synthetic_png(73);
+    write_file(&source, &bytes);
+    let first = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("first import");
+    assert_eq!(first[0].status, ligpit_lib::intake::ImportStatus::Imported);
+    let id = first[0].id.expect("id");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let filed = file_into(&state, id, "Receipts", "2026-03-14", "Acme", "Hammer");
+    let filed_path = vault_path(&vault_root, &filed.file.path);
+
+    let still_same = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("duplicate import");
+    assert_eq!(
+        still_same[0].status,
+        ligpit_lib::intake::ImportStatus::Duplicate
+    );
+
+    let mut changed = bytes.clone();
+    let last = changed.len() - 1;
+    changed[last] ^= 0x55;
+    write_file(&filed_path, &changed);
+    let after_change = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import after the filed copy changed");
+    assert_eq!(
+        after_change[0].status,
+        ligpit_lib::intake::ImportStatus::Imported,
+        "a saved copy whose bytes changed is not a duplicate: {after_change:?}"
+    );
+    assert_eq!(
+        after_change[0].sha256.as_deref(),
+        Some(first[0].sha256.as_deref().expect("sha"))
+    );
+    assert_eq!(read_file(&filed_path), changed);
+}
+
+#[test]
+fn edited_paper_keeps_its_details_and_rename_when_an_unrelated_folder_sits_at_the_root() {
+    let temp = temp_dir("ligpit-edit-unrelated-root");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let (id, _, _) = import_ready(&state, temp.path(), "photo.png", 80);
+    let filed = file_into(&state, id, "Receipts", "2026-03-14", "Acme", "Hammer");
+    let filed_rel = filed.file.path.clone();
+    let old_hash = fsops::sha256_file(&vault_path(&vault_root, &filed_rel)).expect("old hash");
+    write_file(&vault_path(&vault_root, &filed_rel), &synthetic_png(81));
+    let new_hash = fsops::sha256_file(&vault_path(&vault_root, &filed_rel)).expect("new hash");
+    assert_ne!(old_hash, new_hash);
+    write_file(
+        &vault_path(&vault_root, "Taxes/notes.txt"),
+        b"unrelated notes",
+    );
+    drop(state);
+
+    let restarted = AppState::new(&app_data, engine());
+    assert_eq!(restarted.vault_status().state, VaultState::Ready);
+    let row = restarted.get_file(id).expect("row after edit");
+    assert_eq!(row.path, filed_rel);
+    assert_eq!(row.store.as_deref(), Some("Acme"));
+    assert_eq!(row.item.as_deref(), Some("Hammer"));
+    assert_eq!(row.date.as_deref(), Some("2026-03-14"));
+    let stored = metadata::read_metadata(&vault_root, &new_hash)
+        .expect("metadata read")
+        .expect("details moved to the edited paper");
+    assert_eq!(stored.last_known_rel_path, filed_rel);
+    assert_eq!(stored.store.as_deref(), Some("Acme"));
+
+    let renamed = restarted
+        .rename_file(id, "renamed.png")
+        .expect("rename keeps the details");
+    assert!(renamed.file.path.ends_with("/renamed.png"));
+    assert_eq!(renamed.file.store.as_deref(), Some("Acme"));
+    assert_eq!(renamed.file.item.as_deref(), Some("Hammer"));
+    assert_eq!(renamed.file.date.as_deref(), Some("2026-03-14"));
+    let renamed_rel = renamed.file.path.clone();
+    drop(restarted);
+
+    let again = AppState::new(&app_data, engine());
+    assert_eq!(again.vault_status().state, VaultState::Ready);
+    let row = again.get_file(id).expect("row after rename");
+    assert_eq!(row.path, renamed_rel);
+    assert_eq!(row.store.as_deref(), Some("Acme"));
+    assert_eq!(row.item.as_deref(), Some("Hammer"));
+    assert_eq!(row.date.as_deref(), Some("2026-03-14"));
+}
+
+#[test]
+fn rename_waits_when_details_matching_is_still_put_off() {
+    let temp = temp_dir("ligpit-edit-deferred-move");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let (id, _, _) = import_ready(&state, temp.path(), "photo.png", 82);
+    let filed = file_into(&state, id, "Receipts", "2026-03-14", "Acme", "Hammer");
+    let filed_rel = filed.file.path.clone();
+    let new_bytes = synthetic_png(83);
+    write_file(&vault_path(&vault_root, &filed_rel), &new_bytes);
+    let blocker = vault_path(&vault_root, "Inbox/blocked.png");
+    write_file(&blocker, &synthetic_png(84));
+    drop(state);
+
+    vault::testing::fail_hash_for(&blocker, std::io::ErrorKind::PermissionDenied);
+    let waiting = AppState::new(&app_data, engine());
+    vault::testing::clear();
+    assert_eq!(waiting.vault_status().state, VaultState::Ready);
+    assert_eq!(waiting.get_file(id).expect("row").store, None);
+    let error = waiting
+        .rename_file(id, "renamed.png")
+        .expect_err("rename waits for details matching");
+    assert_eq!(error.code, "detailsWaiting");
+    assert_eq!(read_file(&vault_path(&vault_root, &filed_rel)), new_bytes);
+    assert!(!vault_path(&vault_root, "Receipts/2026/renamed.png").exists());
+    drop(waiting);
+
+    let ready = AppState::new(&app_data, engine());
+    assert_eq!(ready.vault_status().state, VaultState::Ready);
+    let row = ready.get_file(id).expect("row");
+    assert_eq!(row.store.as_deref(), Some("Acme"));
+    assert_eq!(row.item.as_deref(), Some("Hammer"));
+    let renamed = ready
+        .rename_file(id, "renamed.png")
+        .expect("rename once matching is complete");
+    assert_eq!(renamed.file.store.as_deref(), Some("Acme"));
+    assert_eq!(renamed.file.item.as_deref(), Some("Hammer"));
+}
+
+#[test]
+fn undo_of_filing_keeps_a_page_turn_made_after_filing() {
+    let temp = temp_dir("ligpit-undo-keeps-turn");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let (id, original_rel, sha) = import_ready(&state, temp.path(), "photo.png", 85);
+    file_into(&state, id, "Receipts", "2026-03-14", "Acme", "Hammer");
+    let turned = state.rotate_file(id, true).expect("turn after filing");
+    assert_eq!(turned.rotated_deg, 90);
+    let undone = state.undo_filing(id).expect("undo after turn");
+    assert_eq!(undone.file.path, original_rel);
+    assert_eq!(undone.file.rotated_deg, 90);
+    let kept = metadata::read_metadata(&vault_root, &sha)
+        .expect("metadata read")
+        .expect("a record with the rotation stays");
+    assert_eq!(kept.rotation_deg(), 90);
+    assert_eq!(kept.store, None);
+    assert_eq!(kept.item, None);
+    assert_eq!(kept.date, None);
+    drop(state);
+
+    let restarted = AppState::new(&app_data, engine());
+    assert_eq!(restarted.vault_status().state, VaultState::Ready);
+    let row = restarted.get_file(id).expect("row after restart");
+    assert_eq!(row.path, original_rel);
+    assert_eq!(row.rotated_deg, 90);
+    assert_eq!(row.store, None);
+    assert_eq!(row.item, None);
+    assert_eq!(row.date, None);
+}
+
+#[test]
+fn undo_restores_details_when_the_saved_record_is_gone() {
+    // A record that existed before filing stays the source of the details that Undo restores,
+    // even if the saved record file was deleted or has not arrived on this computer yet.
+    let temp = temp_dir("ligpit-undo-missing-record-old");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let (id, original_rel, sha) = import_ready(&state, temp.path(), "photo.png", 86);
+    let old_metadata = Metadata {
+        version: 1,
+        sha256: sha.clone(),
+        last_known_rel_path: original_rel.clone(),
+        store: Some("Old Store".to_string()),
+        item: Some("Old Item".to_string()),
+        date: Some("2025-12-31".to_string()),
+        due_date: Some("2026-01-15".to_string()),
+        reminder_note: Some("Old note".to_string()),
+        state: "pending".to_string(),
+        snoozed_until: Some("2026-01-10".to_string()),
+        filed_at_us: None,
+        rotated_deg: None,
+    };
+    metadata::write_metadata(&vault_root, &old_metadata).expect("seed metadata");
+    drop(state);
+    let state = AppState::new(&app_data, engine());
+    state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Bills".to_string()),
+                date: Some("2026-06-01".to_string()),
+                store: Some("New Store".to_string()),
+                item: Some("New Item".to_string()),
+                due_date: Some(String::new()),
+                reminder_note: Some("New note".to_string()),
+                filename: Some("filed.png".to_string()),
+            },
+        )
+        .expect("file with edits");
+    let record_path = vault_root
+        .join(".ligpit")
+        .join("metadata")
+        .join(format!("{sha}.json"));
+    assert!(
+        record_path.is_file(),
+        "the filing writes the record before undo"
+    );
+    fs::remove_file(&record_path).expect("record file goes missing");
+
+    let undone = state.undo_filing(id).expect("undo with the record gone");
+    assert_eq!(undone.file.path, original_rel);
+    assert_eq!(undone.file.store.as_deref(), Some("Old Store"));
+    assert_eq!(undone.file.item.as_deref(), Some("Old Item"));
+    assert_eq!(undone.file.date.as_deref(), Some("2025-12-31"));
+    assert_eq!(undone.file.due_date.as_deref(), Some("2026-01-15"));
+    assert_eq!(undone.file.reminder_note.as_deref(), Some("Old note"));
+    assert_eq!(undone.file.state.as_deref(), Some("pending"));
+    assert_eq!(undone.file.snoozed_until.as_deref(), Some("2026-01-10"));
+    assert_eq!(
+        metadata::read_metadata(&vault_root, &sha)
+            .expect("metadata read")
+            .expect("undo writes the old details back"),
+        old_metadata
+    );
+    drop(state);
+
+    let restarted = AppState::new(&app_data, engine());
+    assert_eq!(restarted.vault_status().state, VaultState::Ready);
+    let row = restarted.get_file(id).expect("row after restart");
+    assert_eq!(row.path, original_rel);
+    assert_eq!(row.store.as_deref(), Some("Old Store"));
+    assert_eq!(row.item.as_deref(), Some("Old Item"));
+    assert_eq!(row.date.as_deref(), Some("2025-12-31"));
+
+    // With no earlier details, Undo leaves no details behind and no record file at all.
+    let temp = temp_dir("ligpit-undo-missing-record-new");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let (id, original_rel, sha) = import_ready(&state, temp.path(), "photo.png", 87);
+    state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-03-14".to_string()),
+                store: Some("Acme".to_string()),
+                item: Some("Hammer".to_string()),
+                filename: Some("filed.png".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("file typed details");
+    let record_path = vault_root
+        .join(".ligpit")
+        .join("metadata")
+        .join(format!("{sha}.json"));
+    fs::remove_file(&record_path).expect("record file goes missing");
+    let undone = state.undo_filing(id).expect("undo with the record gone");
+    assert_eq!(undone.file.path, original_rel);
+    assert_eq!(undone.file.store, None);
+    assert_eq!(undone.file.item, None);
+    assert_eq!(undone.file.date, None);
+    assert!(
+        metadata::read_metadata(&vault_root, &sha)
+            .expect("metadata read")
+            .is_none(),
+        "no empty record when there were no earlier details"
+    );
+}
+
+#[test]
+fn undo_keeps_a_details_change_made_elsewhere_since_filing() {
+    let temp = temp_dir("ligpit-undo-keeps-other-change");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let (id, original_rel, sha) = import_ready(&state, temp.path(), "photo.png", 86);
+    let filed = state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-03-14".to_string()),
+                store: Some("Acme".to_string()),
+                item: Some("Hammer".to_string()),
+                filename: Some("receipt.png".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("file paper");
+    let filed_rel = filed.file.path.clone();
+    let mut from_elsewhere = metadata::read_metadata(&vault_root, &sha)
+        .expect("metadata read")
+        .expect("filed record");
+    from_elsewhere.date = Some("2026-03-20".to_string());
+    from_elsewhere.store = Some("Changed Shop".to_string());
+    metadata::write_metadata(&vault_root, &from_elsewhere).expect("another computer's change");
+
+    let result = state.undo_filing(id);
+    let edited = metadata::read_metadata(&vault_root, &sha)
+        .expect("metadata read")
+        .expect("the changed record is kept");
+    assert_eq!(edited.date.as_deref(), Some("2026-03-20"));
+    assert_eq!(edited.store.as_deref(), Some("Changed Shop"));
+    match result {
+        Ok(undone) => {
+            assert_eq!(undone.file.path, original_rel);
+            assert_eq!(undone.file.date.as_deref(), Some("2026-03-20"));
+            assert_eq!(undone.file.store.as_deref(), Some("Changed Shop"));
+            assert!(!vault_path(&vault_root, &filed_rel).exists());
+        }
+        Err(error) => {
+            assert_eq!(error.code, "undoUnavailable");
+            assert!(vault_path(&vault_root, &filed_rel).is_file());
+            assert!(!vault_path(&vault_root, &original_rel).exists());
+        }
+    }
+    drop(state);
+
+    let restarted = AppState::new(&app_data, engine());
+    assert_eq!(restarted.vault_status().state, VaultState::Ready);
+    let row = restarted.get_file(id).expect("row after restart");
+    assert_eq!(row.date.as_deref(), Some("2026-03-20"));
+    assert_eq!(row.store.as_deref(), Some("Changed Shop"));
+}
+
+#[test]
+fn damaged_files_page_is_set_aside_and_rebuilt_once() {
+    let temp = temp_dir("ligpit-damaged-files-page");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let (id, _, _) = import_ready(&state, temp.path(), "photo.png", 87);
+    file_into(&state, id, "Receipts", "2026-03-14", "Acme", "Hammer");
+    drop(state);
+
+    let index = db::index_path(&app_data);
+    let (page_size, root_page): (i64, i64) = {
+        let conn = rusqlite::Connection::open(&index).expect("inspect index");
+        let page_size: i64 = conn
+            .query_row("PRAGMA page_size", [], |row| row.get(0))
+            .expect("page size");
+        let root_page: i64 = conn
+            .query_row(
+                "SELECT rootpage FROM sqlite_master WHERE name = 'files'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("files root page");
+        (page_size, root_page)
+    };
+    assert!(page_size > 0 && root_page > 0);
+    let mut bytes = fs::read(&index).expect("read index");
+    let start = ((root_page - 1) * page_size) as usize;
+    assert_eq!(bytes[start], 0x0d, "files root is a table leaf page");
+    let old_cells = [bytes[start + 3], bytes[start + 4]];
+    bytes[start + 3] = 0xff;
+    bytes[start + 4] = 0xff;
+    write_file(&index, &bytes);
+
+    let raw = Db::open(&app_data).expect("open-time checks pass on the damaged page");
+    let error = raw.files().expect_err("reading files later fails");
+    assert!(
+        format!("{error}").to_lowercase().contains("malformed")
+            || format!("{error}").to_lowercase().contains("corrupt"),
+        "unexpected error: {error}"
+    );
+    drop(raw);
+    assert_eq!([bytes[start + 3], bytes[start + 4]], [0xff, 0xff]);
+    let _ = old_cells;
+    write_file(
+        &PathBuf::from(format!("{}-wal", index.display())),
+        b"damaged recovery wal bytes",
+    );
+    write_file(
+        &PathBuf::from(format!("{}-shm", index.display())),
+        b"damaged recovery shm bytes",
+    );
+
+    let restarted = AppState::new(&app_data, engine());
+    let status = restarted.vault_status();
+    assert_eq!(
+        status.state,
+        VaultState::Ready,
+        "damaged index recovered: {status:?}"
+    );
+    let names = entry_names(&app_data);
+    let set_aside = names
+        .iter()
+        .find(|name| {
+            name.starts_with("index.sqlite3.corrupt")
+                && !name.ends_with("-wal")
+                && !name.ends_with("-shm")
+        })
+        .unwrap_or_else(|| panic!("damaged index is set aside: {names:?}"));
+    for (suffix, old) in [
+        ("-wal", b"damaged recovery wal bytes".as_slice()),
+        ("-shm", b"damaged recovery shm bytes".as_slice()),
+    ] {
+        let live = PathBuf::from(format!("{}{suffix}", index.display()));
+        if let Ok(bytes) = fs::read(&live) {
+            assert_ne!(
+                bytes, old,
+                "stale {suffix} bytes must not stay at the live index path"
+            );
+        }
+        let saved = app_data.join(format!("{set_aside}{suffix}"));
+        if saved.exists() {
+            assert_eq!(read_file(&saved), old);
+        }
+    }
+    let receipts = restarted
+        .list_shelf("Receipts")
+        .expect("receipts after rebuild");
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].id, id);
+    assert_eq!(restarted.search("WINDOW").expect("search").len(), 1);
+}
+
+#[test]
+fn startup_tells_the_window_about_a_conflict_copy_of_a_record() {
+    let temp = temp_dir("ligpit-start-conflict-copy");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let (id, _, sha) = import_ready(&state, temp.path(), "photo.png", 88);
+    let filed = file_into(&state, id, "Receipts", "2026-03-14", "Acme", "Hammer");
+    assert_eq!(filed.file.store.as_deref(), Some("Acme"));
+    drop(state);
+
+    let canonical = metadata::read_metadata(&vault_root, &sha)
+        .expect("read metadata")
+        .expect("canonical record");
+    let conflict_path =
+        metadata::metadata_dir(&vault_root).join(format!("{sha} (conflicted copy).json"));
+    let mut other = canonical.clone();
+    other.store = Some("Other Shop".to_string());
+    let conflict_bytes = serde_json::to_vec_pretty(&other).expect("conflict json");
+    write_file(&conflict_path, &conflict_bytes);
+
+    let restarted = AppState::new(&app_data, engine());
+    let status = restarted.vault_status();
+    assert_eq!(status.state, VaultState::Ready);
+    let as_json = serde_json::to_value(&status)
+        .expect("status json")
+        .to_string();
+    assert!(
+        as_json.contains("(conflicted copy).json"),
+        "the window must be told about the conflict copy through the startup report: {as_json}"
+    );
+    assert_eq!(read_file(&conflict_path), conflict_bytes);
+    let row = restarted.get_file(id).expect("row after restart");
+    assert_eq!(row.store.as_deref(), Some("Acme"));
+    assert_eq!(row.item.as_deref(), Some("Hammer"));
+    let receipts = restarted.list_shelf("Receipts").expect("receipts");
+    assert_eq!(receipts.len(), 1);
 }

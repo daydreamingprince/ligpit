@@ -74,12 +74,26 @@ export interface ImportedFile {
   message: string | null;
 }
 
+export type VaultIssueKind =
+  | 'unreadable' | 'unavailable' | 'vanished' | 'skippedLink' | 'unsupportedEntry'
+  | 'directoryUnreadable' | 'invalidMetadataName' | 'corruptMetadata' | 'newerMetadata'
+  | 'invalidMetadata' | 'oversizedMetadata' | 'corruptOcr' | 'invalidOcr' | 'oversizedOcr'
+  | 'ambiguousMetadata' | 'migrationDeferred' | 'migrationFailed' | 'metadataWriteFailed';
+
+export interface VaultIssue {
+  kind: VaultIssueKind;
+  relPath: string | null;
+  detail: string;
+}
+
 export interface VaultStatus {
   state: 'noVault' | 'ready' | 'missing' | 'error';
   vault: string | null;
   syncKind: SyncKind | null;
   code: string | null;
   message: string | null;
+  /** Startup findings the window may show as a recovery notice. */
+  recovery: VaultIssue[];
 }
 
 export interface VaultChoice {

@@ -4,7 +4,12 @@ import { NOTES } from '../desk/messages';
 /** What was asked, as in "couldn't be moved". */
 export type Deed = 'moved' | 'renamed' | 'turned' | 'read again' | 'shown';
 
-export function refusal(code: string, deed: Deed): string {
+/** The move happened, but a later check of the paper or its details did not finish. */
+export function movedButNotChecked(code: string, message?: string | null): boolean {
+  return code === 'moveFailed' && !!message?.startsWith('This file moved, but ');
+}
+
+export function refusal(code: string, deed: Deed, message?: string | null): string {
   switch (code) {
     case 'fileMissing':
     case 'notFound':
@@ -32,7 +37,10 @@ export function refusal(code: string, deed: Deed): string {
     case 'indexFailed':
       return NOTES.indexError;
     case 'moveFailed':
+      if (movedButNotChecked(code, message)) return message!;
       return `This file couldn’t be ${deed}, so it’s unchanged. Check that its folder can be written to.`;
+    case 'detailsWaiting':
+      return 'Ligpit is still matching this paper to its details. Try again in a moment.';
     default:
       return `This file couldn’t be ${deed}. Your file is unchanged.`;
   }

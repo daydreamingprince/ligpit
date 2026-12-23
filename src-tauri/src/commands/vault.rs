@@ -6,7 +6,7 @@ use crate::fsops::{self, EntryKind};
 use crate::paths;
 use crate::settings;
 use crate::sync::{self, SyncKind};
-use crate::vault as vault_mod;
+use crate::vault::{self as vault_mod, VaultIssue};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -31,6 +31,8 @@ pub struct VaultStatus {
     pub sync_kind: Option<SyncKind>,
     pub code: Option<String>,
     pub message: Option<String>,
+    /// Startup findings the window may show as a recovery notice.
+    pub recovery: Vec<VaultIssue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,6 +337,7 @@ impl AppState {
                 sync_kind: None,
                 code: None,
                 message: None,
+                recovery: Vec::new(),
             };
             inner.last_filed = HashMap::new();
             inner.undo_records = HashMap::new();
@@ -393,11 +396,13 @@ impl AppState {
         let stage_path = self
             .app_data_dir
             .join(format!("index.sqlite3.stage-{nonce:016x}"));
+        let mut startup_recovery = Vec::new();
         let stage_result: Result<(), CommandError> = (|| {
             let staged_db = Db::open_at(&stage_path)
                 .map_err(|_| CommandError::new("indexFailed", "The index couldn't be opened."))?;
-            vault_mod::rebuild_index(&layout.root, &staged_db)
+            let report = vault_mod::rebuild_index(&layout.root, &staged_db)
                 .map_err(|_| CommandError::new("indexFailed", "The index couldn't be rebuilt."))?;
+            startup_recovery = report.recovery;
             let _ = staged_db.checkpoint_wal();
             Ok(())
         })();
@@ -477,17 +482,23 @@ impl AppState {
                 ));
             }
         };
-        let (session, status) = match self.attach_session(root.clone(), new_db) {
-            Ok(pair) => pair,
-            Err(error) => {
-                remove_index_files(&live_index);
-                if old_index_saved {
-                    let _ = move_index_files(&backup_path, &live_index);
+        let (session, status) =
+            match self.attach_session_with_recovery(root.clone(), new_db, startup_recovery) {
+                Ok(pair) => pair,
+                Err(error) => {
+                    remove_index_files(&live_index);
+                    if old_index_saved {
+                        let _ = move_index_files(&backup_path, &live_index);
+                    }
+                    self.reopen_previous_session(
+                        &live_index,
+                        &backup_path,
+                        false,
+                        &previous_settings,
+                    );
+                    return Err(error);
                 }
-                self.reopen_previous_session(&live_index, &backup_path, false, &previous_settings);
-                return Err(error);
-            }
-        };
+            };
         let choice = VaultChoice {
             vault: status
                 .vault
@@ -570,6 +581,7 @@ impl AppState {
                     sync_kind: None,
                     code: None,
                     message: None,
+                    recovery: Vec::new(),
                 };
             }
         }

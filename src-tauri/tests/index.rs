@@ -345,9 +345,11 @@ fn edited_file_migrates_metadata_only_when_old_hash_is_gone_and_never_reuses_ocr
     assert_eq!(report.migrations[0].new_sha256, new_hash);
     assert_eq!(report.migrations[0].rel_path, rel);
 
-    assert!(metadata::read_metadata(&migrate_fixture.vault, &old_hash)
+    let kept_old = metadata::read_metadata(&migrate_fixture.vault, &old_hash)
         .expect("old read")
-        .is_none());
+        .expect("the old record stays so putting the old paper back restores it");
+    assert_eq!(kept_old.store.as_deref(), Some("Acme Hardware"));
+    assert_eq!(kept_old.last_known_rel_path, rel);
     let migrated = metadata::read_metadata(&migrate_fixture.vault, &new_hash)
         .expect("new read")
         .expect("migrated metadata");
@@ -615,9 +617,10 @@ fn unreadable_vanished_and_cloud_files_are_reported_and_block_migration() {
         let report = vault::rebuild_index(&fixture.vault, &db).expect("complete rebuild");
         assert!(report.complete);
         assert_eq!(report.migrations.len(), 1);
-        assert!(metadata::read_metadata(&fixture.vault, &old_hash)
+        let kept_old = metadata::read_metadata(&fixture.vault, &old_hash)
             .expect("old read")
-            .is_none());
+            .expect("the old record stays");
+        assert_eq!(kept_old.store.as_deref(), Some("Acme Hardware"));
         assert!(metadata::read_metadata(&fixture.vault, &new_hash)
             .expect("new read")
             .is_some());
@@ -748,6 +751,51 @@ fn corrupt_index_is_set_aside_and_rebuilt() {
     write_file(&vault.join("Inbox").join("doc.pdf"), b"document bytes");
     let report = vault::rebuild_index(&vault, &db).expect("rebuild into fresh index");
     assert_eq!(report.files_indexed, 1);
+}
+
+#[test]
+fn set_aside_corrupt_index_takes_its_wal_and_shm_sidecars() {
+    let temp = temp_dir("ligpit-index-corrupt-sidecars");
+    let app_data = temp.path().join("app-data");
+    fs::create_dir_all(&app_data).expect("app data");
+    let index_path = db::index_path(&app_data);
+    write_file(&index_path, b"not a sqlite database at all");
+    write_file(
+        &PathBuf::from(format!("{}-wal", index_path.display())),
+        b"old corrupt wal bytes",
+    );
+    write_file(
+        &PathBuf::from(format!("{}-shm", index_path.display())),
+        b"old corrupt shm bytes",
+    );
+
+    let db = Db::open(&app_data).expect("corrupt index opens fresh");
+    assert!(db.files().expect("files").is_empty());
+    let names = entry_names(&app_data);
+    let set_aside = names
+        .iter()
+        .find(|name| {
+            name.starts_with("index.sqlite3.corrupt")
+                && !name.ends_with("-wal")
+                && !name.ends_with("-shm")
+        })
+        .unwrap_or_else(|| panic!("set-aside file missing in {names:?}"));
+    for (suffix, old) in [
+        ("-wal", b"old corrupt wal bytes".as_slice()),
+        ("-shm", b"old corrupt shm bytes".as_slice()),
+    ] {
+        let live = PathBuf::from(format!("{}{suffix}", index_path.display()));
+        if let Ok(bytes) = fs::read(&live) {
+            assert_ne!(
+                bytes, old,
+                "stale {suffix} bytes must not stay at the live index path"
+            );
+        }
+        let saved = app_data.join(format!("{set_aside}{suffix}"));
+        if saved.exists() {
+            assert_eq!(read_file(&saved), old);
+        }
+    }
 }
 
 #[test]
@@ -1044,67 +1092,128 @@ fn non_utf8_name_makes_scan_incomplete_and_reports() {
 }
 
 #[test]
-fn missing_shelf_or_unscanned_root_folder_holds_migration_until_complete() {
-    for extra_root in [false, true] {
-        let fixture = fixture(if extra_root {
-            "ligpit-index-extra-root"
-        } else {
-            "ligpit-index-missing-shelf"
-        });
-        let rel = "Receipts/2026/statement.pdf";
-        let path = fixture
-            .vault
-            .join("Receipts")
-            .join("2026")
-            .join("statement.pdf");
-        write_file(&path, b"old bytes before edit");
-        let old_hash = hash_file(&path);
-        metadata::write_metadata(&fixture.vault, &metadata_for(&old_hash, rel)).expect("metadata");
-        write_file(&path, b"new bytes after edit");
-        let new_hash = hash_file(&path);
+fn missing_shelf_holds_migration_until_complete() {
+    let fixture = fixture("ligpit-index-missing-shelf");
+    let rel = "Receipts/2026/statement.pdf";
+    let path = fixture
+        .vault
+        .join("Receipts")
+        .join("2026")
+        .join("statement.pdf");
+    write_file(&path, b"old bytes before edit");
+    let old_hash = hash_file(&path);
+    metadata::write_metadata(&fixture.vault, &metadata_for(&old_hash, rel)).expect("metadata");
+    write_file(&path, b"new bytes after edit");
+    let new_hash = hash_file(&path);
+    fs::remove_dir_all(fixture.vault.join("Bills")).expect("remove shelf");
 
-        if extra_root {
-            write_file(
-                &fixture.vault.join("Old Stuff").join("unscanned.pdf"),
-                b"unscanned bytes",
-            );
-        } else {
-            fs::remove_dir_all(fixture.vault.join("Bills")).expect("remove shelf");
-        }
+    let db = open_db(&fixture);
+    let report = vault::rebuild_index(&fixture.vault, &db).expect("held rebuild");
+    assert!(report.migrations.is_empty());
+    assert!(report.recovery.iter().any(|issue| {
+        issue.kind == IssueKind::MigrationDeferred && issue.rel_path.as_deref() == Some(rel)
+    }));
+    assert!(metadata::read_metadata(&fixture.vault, &old_hash)
+        .expect("old read")
+        .is_some());
+    assert!(metadata::read_metadata(&fixture.vault, &new_hash)
+        .expect("new read")
+        .is_none());
+    assert!(db
+        .reminders()
+        .expect("reminders")
+        .iter()
+        .any(|reminder| reminder.sha256 == old_hash));
 
-        let db = open_db(&fixture);
-        let report = vault::rebuild_index(&fixture.vault, &db).expect("held rebuild");
-        assert!(report.migrations.is_empty());
-        assert!(report.recovery.iter().any(|issue| {
-            issue.kind == IssueKind::MigrationDeferred && issue.rel_path.as_deref() == Some(rel)
-        }));
-        assert!(metadata::read_metadata(&fixture.vault, &old_hash)
-            .expect("old read")
-            .is_some());
-        assert!(metadata::read_metadata(&fixture.vault, &new_hash)
-            .expect("new read")
-            .is_none());
-        assert!(db
-            .reminders()
-            .expect("reminders")
-            .iter()
-            .any(|reminder| reminder.sha256 == old_hash));
+    fs::create_dir_all(fixture.vault.join("Bills")).expect("restore shelf");
+    let report = vault::rebuild_index(&fixture.vault, &db).expect("complete rebuild");
+    assert_eq!(report.migrations.len(), 1);
+    assert!(metadata::read_metadata(&fixture.vault, &old_hash)
+        .expect("old read")
+        .is_some());
+    let migrated = metadata::read_metadata(&fixture.vault, &new_hash)
+        .expect("new read")
+        .expect("migrated");
+    assert_eq!(migrated.store.as_deref(), Some("Acme Hardware"));
+}
 
-        if extra_root {
-            fs::remove_dir_all(fixture.vault.join("Old Stuff")).expect("remove extra folder");
-        } else {
-            fs::create_dir_all(fixture.vault.join("Bills")).expect("restore shelf");
-        }
-        let report = vault::rebuild_index(&fixture.vault, &db).expect("complete rebuild");
-        assert_eq!(report.migrations.len(), 1);
-        assert!(metadata::read_metadata(&fixture.vault, &old_hash)
-            .expect("old read")
-            .is_none());
-        let migrated = metadata::read_metadata(&fixture.vault, &new_hash)
-            .expect("new read")
-            .expect("migrated");
-        assert_eq!(migrated.store.as_deref(), Some("Acme Hardware"));
-    }
+#[test]
+fn unrelated_root_folder_does_not_hold_migration() {
+    let fixture = fixture("ligpit-index-extra-root");
+    let rel = "Receipts/2026/statement.pdf";
+    let path = fixture
+        .vault
+        .join("Receipts")
+        .join("2026")
+        .join("statement.pdf");
+    write_file(&path, b"old bytes before edit");
+    let old_hash = hash_file(&path);
+    metadata::write_metadata(&fixture.vault, &metadata_for(&old_hash, rel)).expect("metadata");
+    write_file(&path, b"new bytes after edit");
+    let new_hash = hash_file(&path);
+    write_file(
+        &fixture.vault.join("Old Stuff").join("unscanned.pdf"),
+        b"unscanned bytes",
+    );
+
+    let db = open_db(&fixture);
+    let report = vault::rebuild_index(&fixture.vault, &db).expect("rebuild");
+    assert_eq!(report.migrations.len(), 1);
+    assert!(metadata::read_metadata(&fixture.vault, &old_hash)
+        .expect("old read")
+        .is_some());
+    let migrated = metadata::read_metadata(&fixture.vault, &new_hash)
+        .expect("new read")
+        .expect("migrated");
+    assert_eq!(migrated.store.as_deref(), Some("Acme Hardware"));
+}
+
+#[test]
+fn another_paper_at_the_same_path_keeps_the_old_record_for_when_it_returns() {
+    let fixture = fixture("ligpit-index-replaced-paper");
+    let rel = "Receipts/2026/statement.pdf";
+    let path = fixture
+        .vault
+        .join("Receipts")
+        .join("2026")
+        .join("statement.pdf");
+    let old_bytes = b"old statement bytes";
+    write_file(&path, old_bytes);
+    let old_hash = hash_file(&path);
+    metadata::write_metadata(&fixture.vault, &metadata_for(&old_hash, rel)).expect("metadata");
+    let db = open_db(&fixture);
+    vault::rebuild_index(&fixture.vault, &db).expect("first rebuild");
+
+    fs::remove_file(&path).expect("delete old paper");
+    write_file(&path, b"a different paper saved under the same name");
+    let new_hash = hash_file(&path);
+    assert_ne!(old_hash, new_hash);
+    let report = vault::rebuild_index(&fixture.vault, &db).expect("rebuild with new paper");
+    assert_eq!(report.migrations.len(), 1);
+    let kept_old = metadata::read_metadata(&fixture.vault, &old_hash)
+        .expect("old record read")
+        .expect("the old record is kept");
+    assert_eq!(kept_old.store.as_deref(), Some("Acme Hardware"));
+    assert_eq!(kept_old.item.as_deref(), Some("Receipt"));
+    assert_eq!(kept_old.due_date.as_deref(), Some("2026-04-01"));
+
+    fs::remove_file(&path).expect("remove the other paper");
+    write_file(&path, old_bytes);
+    vault::rebuild_index(&fixture.vault, &db).expect("rebuild with old paper back");
+    let row = db
+        .files()
+        .expect("files")
+        .into_iter()
+        .find(|row| row.sha256 == old_hash)
+        .expect("old paper row");
+    assert_eq!(row.vault_rel_path, rel);
+    assert_eq!(row.store_text.as_deref(), Some("Acme Hardware"));
+    assert_eq!(row.item_text.as_deref(), Some("Receipt"));
+    assert_eq!(row.due_date.as_deref(), Some("2026-04-01"));
+    assert_eq!(row.state.as_deref(), Some("pending"));
+    let reminders = db.reminders().expect("reminders");
+    assert_eq!(reminders.len(), 1);
+    assert_eq!(reminders[0].sha256, old_hash);
 }
 
 #[test]
@@ -1144,7 +1253,7 @@ fn complete_scan_migrates_into_existing_empty_new_record_after_held_scan() {
     assert_eq!(report.migrations.len(), 1);
     assert!(metadata::read_metadata(&fixture.vault, &old_hash)
         .expect("old read")
-        .is_none());
+        .is_some());
     let migrated = metadata::read_metadata(&fixture.vault, &new_hash)
         .expect("new read")
         .expect("migrated");
@@ -1867,4 +1976,71 @@ fn rebuilt_fts_rowids_match_file_ids() {
         .expect("matched count");
     assert_eq!(files, 3);
     assert_eq!(matched, files);
+}
+
+#[test]
+fn conflict_copy_of_a_record_is_reported_and_kept_without_merging() {
+    let fixture = fixture("ligpit-index-conflict-copy");
+    let rel = "Receipts/2026/doc.pdf";
+    let doc = fixture.vault.join("Receipts").join("2026").join("doc.pdf");
+    write_file(&doc, b"conflict copy document");
+    let hash = hash_file(&doc);
+    let canonical = metadata_for(&hash, rel);
+    metadata::write_metadata(&fixture.vault, &canonical).expect("canonical metadata");
+    let conflict_path = fixture
+        .vault
+        .join(".ligpit")
+        .join("metadata")
+        .join(format!("{hash} (conflicted copy).json"));
+    let mut other = canonical.clone();
+    other.store = Some("Other Shop".to_string());
+    other.item = Some("Other Item".to_string());
+    other.due_date = Some("2029-09-09".to_string());
+    let conflict_bytes = serde_json::to_vec_pretty(&other).expect("conflict json");
+    write_file(&conflict_path, &conflict_bytes);
+
+    let db = open_db(&fixture);
+    let report = vault::rebuild_index(&fixture.vault, &db).expect("rebuild with conflict copy");
+    assert!(
+        report.recovery.iter().any(|issue| {
+            issue.kind == IssueKind::AmbiguousMetadata
+                && issue
+                    .rel_path
+                    .as_deref()
+                    .is_some_and(|path| path.ends_with(&format!("{hash} (conflicted copy).json")))
+        }),
+        "expected a conflict-copy recovery warning, got: {:?}",
+        report.recovery
+    );
+    assert!(
+        report.issues.iter().any(|issue| {
+            issue.kind == IssueKind::AmbiguousMetadata
+                && issue
+                    .rel_path
+                    .as_deref()
+                    .is_some_and(|path| path.ends_with("(conflicted copy).json"))
+        }),
+        "expected a conflict-copy issue, got: {:?}",
+        report.issues
+    );
+    assert_eq!(
+        read_file(&conflict_path),
+        conflict_bytes,
+        "the conflict copy is kept as it was"
+    );
+    let kept = metadata::read_metadata(&fixture.vault, &hash)
+        .expect("read canonical")
+        .expect("canonical metadata exists");
+    assert_eq!(kept.store.as_deref(), Some("Acme Hardware"));
+    assert_eq!(kept.item.as_deref(), Some("Receipt"));
+    assert_eq!(kept.due_date.as_deref(), Some("2026-04-01"));
+    let rows = db.files().expect("files");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].sha256, hash);
+    assert_eq!(rows[0].store_text.as_deref(), Some("Acme Hardware"));
+    assert_eq!(rows[0].item_text.as_deref(), Some("Receipt"));
+    assert_eq!(rows[0].due_date.as_deref(), Some("2026-04-01"));
+    let reminders = db.reminders().expect("reminders");
+    assert_eq!(reminders.len(), 1);
+    assert_eq!(reminders[0].due_date, "2026-04-01");
 }

@@ -7,7 +7,7 @@ import { formatDate, parseDate, safeName, titleFromFilename } from '../desk/form
 import { NOTES, split, type MessageKey } from '../desk/messages';
 import { DrawerMenu, Editable } from '../desk/Sentence';
 import { isMac } from '../shell/platform';
-import { refusal, type Deed } from './refusals';
+import { movedButNotChecked, refusal, type Deed } from './refusals';
 
 const DATED = /^\d{4}-\d{2}-\d{2}_/;
 
@@ -45,9 +45,12 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
         await work();
       } catch (error) {
         const code = errorCode(error);
-        setProblem(refusal(code, deed));
+        const message = (error as { message?: string }).message;
+        setProblem(refusal(code, deed, message));
         // The file did move; only Ligpit's own notes are behind.
-        if (code === 'metadataFailed' || code === 'indexFailed') await store.moved(file);
+        if (code === 'metadataFailed' || code === 'indexFailed' || movedButNotChecked(code, message)) {
+          await store.moved(file);
+        }
       } finally {
         setDraft({});
       }

@@ -1992,7 +1992,7 @@ fn migration_keeps_saved_details_when_new_hash_has_only_a_turn() {
     assert_eq!(migrated.rotation_deg(), 180);
     assert!(metadata::read_metadata(&root, &old_sha)
         .expect("old metadata read")
-        .is_none());
+        .is_some());
     let new_row = state
         .get_file(state.list_shelf("Receipts").expect("shelf")[0].id)
         .expect("twin row");

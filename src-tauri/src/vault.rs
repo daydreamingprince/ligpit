@@ -37,6 +37,12 @@ pub enum VaultError {
     Db(#[from] db::DbError),
 }
 
+impl VaultError {
+    pub(crate) fn is_index_corruption(&self) -> bool {
+        matches!(self, VaultError::Db(error) if db::is_index_corruption(error))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultLayout {
     pub root: PathBuf,
@@ -55,7 +61,8 @@ impl VaultLayout {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum IssueKind {
     Unreadable,
     Unavailable,
@@ -77,7 +84,8 @@ pub enum IssueKind {
     MetadataWriteFailed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VaultIssue {
     pub kind: IssueKind,
     pub rel_path: Option<String>,
@@ -1225,6 +1233,37 @@ fn metadata_error_issue_kind(error: &MetadataError, for_ocr: bool) -> IssueKind 
     }
 }
 
+/// A sync service conflict copy keeps the canonical hash at the front of the
+/// name, followed by a marker such as " (conflicted copy)" or ".sync-conflict-".
+/// It is kept on disk and reported, never read as another version of the record.
+fn metadata_conflict_copy_hash(name: &str) -> Option<&str> {
+    if let Some((base, _)) = name.split_once(".json.sync-conflict-") {
+        if metadata::is_valid_sha256(base) {
+            return Some(base);
+        }
+    }
+    let stem = name.strip_suffix(".json")?;
+    if stem.len() <= 64 {
+        return None;
+    }
+    let hash = stem.get(..64)?;
+    if !metadata::is_valid_sha256(hash) {
+        return None;
+    }
+    let rest = &stem[64..];
+    let lower = rest.to_ascii_lowercase();
+    let is_conflict_copy = lower.contains("conflict")
+        || lower.starts_with(" (")
+        || lower.starts_with(" -")
+        || lower.starts_with('-')
+        || lower.starts_with(".sync-conflict");
+    if is_conflict_copy {
+        Some(hash)
+    } else {
+        None
+    }
+}
+
 fn load_metadata_records(
     vault: &Path,
     issues: &mut Vec<VaultIssue>,
@@ -1293,6 +1332,18 @@ fn load_metadata_records(
             continue;
         };
         if is_ignored_name(name) {
+            continue;
+        }
+        if let Some(canonical_hash) = metadata_conflict_copy_hash(name) {
+            let issue = VaultIssue {
+                kind: IssueKind::AmbiguousMetadata,
+                rel_path: Some(format!(".ligpit/metadata/{name}")),
+                detail: format!(
+                    "conflict copy of metadata record {canonical_hash}; kept and not merged"
+                ),
+            };
+            issues.push(issue.clone());
+            recovery.push(issue);
             continue;
         }
         let Some(stem) = name.strip_suffix(".json") else {
@@ -1931,11 +1982,6 @@ fn scan_vault_inner(
     let mut recovery = Vec::new();
     let mut initial_complete = true;
 
-    let known_root_keys: Vec<String> = paths::shelves()
-        .into_iter()
-        .map(|shelf| paths::collision_key(shelf.folder_name()))
-        .chain(std::iter::once(paths::collision_key("Inbox")))
-        .collect();
     let mut migration_possible_old_hash = false;
     for shelf in paths::shelves() {
         if !require_dir_if_exists(&paths::shelf_dir(&root, shelf))? {
@@ -1964,9 +2010,6 @@ fn scan_vault_inner(
         };
         if is_ignored_name(name) {
             continue;
-        }
-        if !known_root_keys.contains(&paths::collision_key(name)) {
-            migration_possible_old_hash = true;
         }
     }
 
@@ -2169,12 +2212,28 @@ fn scan_vault_inner(
         readable_hashes.insert(file.sha256.clone());
         readable_paths.insert(metadata::normalize_rel_path(&file.rel_path));
     }
+    let mut hashes_by_path: HashMap<String, HashSet<&str>> = HashMap::new();
+    for file in &files {
+        hashes_by_path
+            .entry(metadata::normalize_rel_path(&file.rel_path))
+            .or_default()
+            .insert(file.sha256.as_str());
+    }
+    let hashes_with_records: HashSet<String> = metadata_records.keys().cloned().collect();
     let mut reminder_metadata: Vec<Metadata> = metadata_records
         .into_values()
         .filter(|record| {
             let content_found = readable_hashes.contains(&record.sha256);
+            let normalized_path = metadata::normalize_rel_path(&record.last_known_rel_path);
             let path_gone = listed_path_proved_gone(&listed_dirs, &record.last_known_rel_path);
-            !(!content_found && path_gone && migration_complete)
+            let path_holds_other_paper_with_record =
+                hashes_by_path.get(&normalized_path).is_some_and(|hashes| {
+                    hashes
+                        .iter()
+                        .any(|hash| *hash != record.sha256 && hashes_with_records.contains(*hash))
+                });
+            !((!content_found && path_gone && migration_complete)
+                || (!content_found && path_holds_other_paper_with_record))
         })
         .collect();
     let metadata_index: HashMap<&str, usize> = reminder_metadata

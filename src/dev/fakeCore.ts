@@ -60,7 +60,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     shelf, key: i + 1, count: scenario.shelves?.[i]?.[0] ?? 0, lastFiledTitle: scenario.shelves?.[i]?.[1] ?? null,
   }));
   let status: VaultStatus = {
-    state: 'ready', vault: `${DOCUMENTS}/Ligpit Vault`, syncKind: scenario.syncKind ?? null, code: null, message: null,
+    state: 'ready', vault: `${DOCUMENTS}/Ligpit Vault`, syncKind: scenario.syncKind ?? null, code: null, message: null, recovery: [],
     ...scenario.status,
   };
   let mute = scenario.mute ?? false;
@@ -318,7 +318,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   };
 
   const choose = (path: string) => {
-    status = { ...status, state: 'ready', vault: path, code: null, message: null };
+    status = { ...status, state: 'ready', vault: path, code: null, message: null, recovery: [] };
     return { vault: path, syncKind: status.syncKind };
   };
 

@@ -280,6 +280,158 @@ fn copy_keeps_metadata_timestamps_where_the_platform_allows_it() {
     assert_eq!(dest_meta.created().expect("created"), created);
 }
 
+#[cfg(debug_assertions)]
+fn set_read_only(path: &Path) {
+    let metadata = fs::metadata(path).expect("metadata for read-only edit");
+    let mut permissions = metadata.permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(path, permissions).expect("make file read-only");
+}
+
+#[cfg(all(debug_assertions, unix))]
+fn set_writable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = fs::metadata(path).expect("metadata for writable edit");
+    let mut permissions = metadata.permissions();
+    permissions.set_mode(permissions.mode() | 0o200);
+    fs::set_permissions(path, permissions).expect("make file writable");
+}
+
+#[cfg(all(debug_assertions, not(unix)))]
+#[allow(clippy::permissions_set_readonly_false)]
+fn set_writable(path: &Path) {
+    let metadata = fs::metadata(path).expect("metadata for writable edit");
+    let mut permissions = metadata.permissions();
+    permissions.set_readonly(false);
+    fs::set_permissions(path, permissions).expect("make file writable");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn copy_keeps_times_for_a_read_only_paper() {
+    testing::clear();
+    let temp = temp_dir("ligpit-readonly-times");
+    let src_dir = temp.path().join("source");
+    let dest_dir = temp.path().join("dest");
+    fs::create_dir_all(&dest_dir).expect("destination should be created");
+    let src = src_dir.join("dated.pdf");
+    write_file(&src, b"synthetic read-only timestamped document");
+
+    let accessed = SystemTime::UNIX_EPOCH + Duration::from_secs(1_650_000_000);
+    let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let created = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    set_file_times(&src, accessed, modified, created);
+    set_read_only(&src);
+
+    let hook_dest = dest_dir.clone();
+    testing::set_fault(move |point| {
+        if point == FaultPoint::BeforePublish {
+            let partial = partial_names(&hook_dest)
+                .into_iter()
+                .next()
+                .expect("partial should exist before publishing");
+            set_read_only(&hook_dest.join(partial));
+        }
+        None
+    });
+    let published =
+        fsops::copy_into_dir(&src, &dest_dir, "dated.pdf").expect("copy should succeed");
+    testing::clear();
+
+    let dest_meta = fs::metadata(&published.path).expect("metadata");
+    assert_eq!(dest_meta.modified().expect("modified"), modified);
+    assert_eq!(dest_meta.accessed().expect("accessed"), accessed);
+    #[cfg(any(target_os = "macos", windows))]
+    assert_eq!(dest_meta.created().expect("created"), created);
+    assert!(
+        dest_meta.permissions().readonly(),
+        "setting times must not make the published paper writable"
+    );
+    set_writable(&published.path);
+    set_writable(&src);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn cross_volume_copy_keeps_times_for_a_read_only_paper() {
+    testing::clear();
+    testing::set_publish_strategy(PublishStrategy::ForceReserveFallback);
+    let temp = temp_dir("ligpit-readonly-cross-volume");
+    let src_dir = temp.path().join("source");
+    let dest_dir = temp.path().join("dest");
+    fs::create_dir_all(&dest_dir).expect("destination should be created");
+    let src = src_dir.join("dated.pdf");
+    write_file(&src, b"synthetic read-only cross-volume document");
+    let accessed = SystemTime::UNIX_EPOCH + Duration::from_secs(1_650_000_000);
+    let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let created = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    set_file_times(&src, accessed, modified, created);
+    set_read_only(&src);
+
+    let published = fsops::copy_into_dir(&src, &dest_dir, "dated.pdf").expect("cross-volume copy");
+    testing::clear();
+    let dest_meta = fs::metadata(&published.path).expect("metadata");
+    assert_eq!(dest_meta.modified().expect("modified"), modified);
+    assert_eq!(dest_meta.accessed().expect("accessed"), accessed);
+    #[cfg(any(target_os = "macos", windows))]
+    assert_eq!(dest_meta.created().expect("created"), created);
+    set_writable(&published.path);
+    set_writable(&src);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn partial_keeps_a_recent_time_while_it_is_still_being_written() {
+    testing::clear();
+    let temp = temp_dir("ligpit-partial-recent-time");
+    let src_dir = temp.path().join("source");
+    let dest_dir = temp.path().join("dest");
+    fs::create_dir_all(&dest_dir).expect("destination should be created");
+    let src = src_dir.join("old-paper.pdf");
+    write_file(&src, b"synthetic old paper");
+
+    let old_accessed = SystemTime::UNIX_EPOCH + Duration::from_secs(1_650_000_000);
+    let old_modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let old_created = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    set_file_times(&src, old_accessed, old_modified, old_created);
+
+    let partial_age = Arc::new(Mutex::new(None));
+    let hook_age = Arc::clone(&partial_age);
+    let hook_dest = dest_dir.clone();
+    testing::set_fault(move |point| {
+        if point == FaultPoint::BeforePublish {
+            let partial = partial_names(&hook_dest)
+                .into_iter()
+                .next()
+                .expect("partial should exist before publishing");
+            let modified = fs::metadata(hook_dest.join(partial))
+                .expect("partial metadata")
+                .modified()
+                .expect("partial modified time");
+            *hook_age.lock().expect("lock") = Some(
+                SystemTime::now()
+                    .duration_since(modified)
+                    .unwrap_or_default(),
+            );
+        }
+        None
+    });
+    let published =
+        fsops::copy_into_dir(&src, &dest_dir, "old-paper.pdf").expect("copy should succeed");
+    testing::clear();
+
+    let age = partial_age
+        .lock()
+        .expect("lock")
+        .expect("observed partial before publish");
+    assert!(
+        age < Duration::from_secs(60 * 60),
+        "a partial still being written must not look old: age {age:?}"
+    );
+    let dest_meta = fs::metadata(&published.path).expect("published metadata");
+    assert_eq!(dest_meta.modified().expect("modified"), old_modified);
+}
+
 fn set_file_times(path: &Path, accessed: SystemTime, modified: SystemTime, created: SystemTime) {
     let file = fs::OpenOptions::new()
         .write(true)

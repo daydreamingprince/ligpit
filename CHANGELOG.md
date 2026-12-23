@@ -24,11 +24,13 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Due dates are told apart from adverts. A promo or points that expire no longer hide the day a bill is due.
 - The first photo after installing or updating can take a few minutes on a Mac. Ligpit now says why, and that you can file by hand while you wait.
 - A locked PDF, a damaged file, a page with no words or a file type Ligpit can't read is marked on the paper itself, with a next step.
-- Drop a file you already have, and Ligpit tells you where it is and can show it.
+- Drop a file you already have, and Ligpit tells you where it is and can show it. It checks first that the saved copy is still the same.
 - When some files can't be added, Ligpit says how many and why, and keeps saying so until you close the message.
 - Papers that need a look have a tab in the waiting pile and in See all.
 - If a paper is changed outside Ligpit while it waits, Ligpit reads it again and you can file it straight away.
 - Two copies of the same receipt share the details you typed, and the second one shows them before you file it.
+- The details you typed stay with their paper, also when filing fails, when you undo it, or when another file is saved in its place.
+- If a sync service leaves two versions of a paper's details, Ligpit keeps both.
 - If the name is already taken in the drawer, the paper gets the next number, and you see that name before you file it.
 - If the computer stops in the middle of filing, your paper is still there when you open Ligpit again.
 - A half-copied file left behind by a crash comes back to your desk if it is the only copy. Other leftovers are cleared a day later.

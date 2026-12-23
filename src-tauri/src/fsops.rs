@@ -408,6 +408,7 @@ pub enum FaultPoint {
     BeforePublish,
     AfterReserveCreate,
     AfterPublish,
+    AfterDirectPublish,
     DeleteSource,
 }
 
@@ -1367,6 +1368,42 @@ fn apply_times(file: &File, meta: &Metadata) {
     let _ = file.set_times(times_from(meta));
 }
 
+#[cfg(unix)]
+fn apply_times_to_path(path: &Path, meta: &Metadata) {
+    // A read-only paper can still have its times set by its owner without
+    // opening it for writing, so never make it writable to restore its dates.
+    if let Ok(file) = File::open(path) {
+        apply_times(&file, meta);
+        let _ = file.sync_all();
+    }
+}
+
+#[cfg(windows)]
+fn apply_times_to_path(path: &Path, meta: &Metadata) {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+    const FILE_SHARE_READ_WRITE_DELETE: u32 = 0x1 | 0x2 | 0x4;
+    // Setting file times needs only the right to write attributes, which a
+    // read-only file still grants; opening for write would be refused.
+    if let Ok(file) = OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ_WRITE_DELETE)
+        .open(path)
+    {
+        apply_times(&file, meta);
+        let _ = file.sync_all();
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn apply_times_to_path(path: &Path, meta: &Metadata) {
+    if let Ok(file) = OpenOptions::new().write(true).open(path) {
+        apply_times(&file, meta);
+        let _ = file.sync_all();
+    }
+}
+
 fn copy_stream(
     src: &Path,
     src_file: &mut File,
@@ -1773,10 +1810,10 @@ fn try_reserve_publish(
         let _ = dest_guard.remove_now();
         return Err(error);
     }
-    if let Ok(file) = OpenOptions::new().write(true).open(candidate) {
-        apply_times(&file, source_meta);
+    apply_times_to_path(candidate, source_meta);
+    // Windows knows this copy by its creation time, which was just restored.
+    if let Ok(file) = File::open(candidate) {
         dest_guard.refresh_from_file(&file);
-        let _ = file.sync_all();
     }
     if let Some(journal) = journal.as_mut() {
         if let Err(error) = journal.set_complete(true) {
@@ -2296,6 +2333,13 @@ fn try_direct_move(
         };
         match rename_result {
             Ok(()) => {
+                if let Err(source) = check_fault(FaultPoint::AfterDirectPublish) {
+                    return Err(FsError::MovePublished {
+                        path: src.to_path_buf(),
+                        published: candidate_path,
+                        reason: format!("injected failure after direct rename: {source}"),
+                    });
+                }
                 let actual = match hash_regular_file(&candidate_path) {
                     Ok(hash) => hash,
                     Err(error) => {
@@ -2492,7 +2536,8 @@ fn copy_or_move_attempt(
                 path: partial_path.clone(),
                 source,
             })?;
-        apply_times(&file, &source_meta);
+        // Keep the source's old times off the partial until it is published,
+        // so a partial still being written never looks stale to another computer.
         set_published_permissions(&file, &source_meta).map_err(|source| {
             FsError::DestinationWrite {
                 path: partial_path.clone(),
@@ -2530,6 +2575,7 @@ fn copy_or_move_attempt(
         exact,
     )?;
     let published_path = published_entry.path;
+    apply_times_to_path(&published_path, &source_meta);
     let published_identity = identity_token(&published_path);
     let _journal = published_entry.journal;
 

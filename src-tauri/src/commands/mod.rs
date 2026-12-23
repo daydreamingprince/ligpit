@@ -6,11 +6,11 @@ use crate::ocr::queue::{OcrFileState, OcrProgressEvent, OcrQueue};
 use crate::ocr::OcrEngine;
 use crate::settings;
 use crate::sync;
-use crate::vault::{self as vault_mod, VaultLayout};
+use crate::vault::{self as vault_mod, VaultIssue, VaultLayout};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
@@ -248,6 +248,7 @@ pub(crate) enum UndoKind {
 
 #[derive(Debug, Clone)]
 pub(crate) struct FilingUndoRecord {
+    pub(crate) vault_root: PathBuf,
     pub(crate) id: i64,
     pub(crate) sequence: u64,
     pub(crate) kind: UndoKind,
@@ -355,6 +356,7 @@ impl AppState {
                     sync_kind: None,
                     code: None,
                     message: None,
+                    recovery: Vec::new(),
                 },
                 last_filed: HashMap::new(),
                 undo_records: HashMap::new(),
@@ -432,6 +434,7 @@ impl AppState {
                     sync_kind: None,
                     code: Some("settingsUnreadable".to_string()),
                     message: Some(SETTINGS_UNREADABLE_MESSAGE.to_string()),
+                    recovery: Vec::new(),
                 });
                 return;
             }
@@ -449,6 +452,7 @@ impl AppState {
                     sync_kind: None,
                     code: Some("vaultMissing".to_string()),
                     message: Some(VAULT_MISSING_MESSAGE.to_string()),
+                    recovery: Vec::new(),
                 });
                 return;
             }
@@ -481,6 +485,7 @@ impl AppState {
                         sync_kind: None,
                         code: Some(error.code),
                         message: Some(error.message),
+                        recovery: Vec::new(),
                     });
                 } else {
                     self.set_status_no_session(VaultStatus {
@@ -489,6 +494,7 @@ impl AppState {
                         sync_kind: None,
                         code: Some("vaultMissing".to_string()),
                         message: Some(VAULT_MISSING_MESSAGE.to_string()),
+                        recovery: Vec::new(),
                     });
                 }
             }
@@ -502,6 +508,37 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         inner.session = None;
         inner.status = status;
+    }
+
+    fn open_reconciled_db(&self, root: &Path) -> Result<(Arc<Db>, Vec<VaultIssue>), CommandError> {
+        let db = Db::open_with_status(&self.app_data_dir)
+            .map_err(|_| CommandError::new("indexFailed", "The index couldn't be opened."))?
+            .0;
+        match vault_mod::reconcile_index(root, &db) {
+            Ok(report) => Ok((Arc::new(db), report.recovery)),
+            Err(error) if error.is_index_corruption() => {
+                db.close();
+                let index_path = crate::db::index_path(&self.app_data_dir);
+                if std::fs::symlink_metadata(&index_path).is_ok() {
+                    crate::db::set_aside_index(&self.app_data_dir, &index_path).map_err(|_| {
+                        CommandError::new("indexFailed", "The index couldn't be rebuilt.")
+                    })?;
+                }
+                let fresh = Db::open_with_status(&self.app_data_dir)
+                    .map_err(|_| {
+                        CommandError::new("indexFailed", "The index couldn't be rebuilt.")
+                    })?
+                    .0;
+                let report = vault_mod::reconcile_index(root, &fresh).map_err(|_| {
+                    CommandError::new("indexFailed", "The index couldn't be rebuilt.")
+                })?;
+                Ok((Arc::new(fresh), report.recovery))
+            }
+            Err(_) => Err(CommandError::new(
+                "indexFailed",
+                "The index couldn't be rebuilt.",
+            )),
+        }
     }
 
     /// Opens a Vault session, reconciling the index with the Vault on every start.
@@ -518,13 +555,8 @@ impl AppState {
             crate::leftovers::cleanup_vault_work_files(&layout.root);
             let _ = vault_mod::prepare_created_year_dirs(&layout.root);
         }
-        let db = Db::open_with_status(&self.app_data_dir)
-            .map_err(|_| CommandError::new("indexFailed", "The index couldn't be opened."))?
-            .0;
-        let db = Arc::new(db);
-        vault_mod::reconcile_index(&layout.root, &db)
-            .map_err(|_| CommandError::new("indexFailed", "The index couldn't be rebuilt."))?;
-        self.attach_session(layout.root, db)
+        let (db, recovery) = self.open_reconciled_db(&layout.root)?;
+        self.attach_session_with_recovery(layout.root, db, recovery)
     }
 
     /// Starts the reading queue and progress forwarding for an already indexed
@@ -533,6 +565,15 @@ impl AppState {
         &self,
         root: PathBuf,
         db: Arc<Db>,
+    ) -> Result<(VaultSession, VaultStatus), CommandError> {
+        self.attach_session_with_recovery(root, db, Vec::new())
+    }
+
+    pub(crate) fn attach_session_with_recovery(
+        &self,
+        root: PathBuf,
+        db: Arc<Db>,
+        recovery: Vec<VaultIssue>,
     ) -> Result<(VaultSession, VaultStatus), CommandError> {
         {
             let mut inner = self
@@ -560,6 +601,7 @@ impl AppState {
             sync_kind,
             code: None,
             message: None,
+            recovery,
         };
         Ok((
             VaultSession {
@@ -589,13 +631,8 @@ impl AppState {
             crate::leftovers::cleanup_vault_work_files(&root);
             let _ = vault_mod::prepare_created_year_dirs(&root);
         }
-        let db = Db::open_with_status(&self.app_data_dir)
-            .map_err(|_| CommandError::new("indexFailed", "The index couldn't be opened."))?
-            .0;
-        let db = Arc::new(db);
-        vault_mod::reconcile_index(&root, &db)
-            .map_err(|_| CommandError::new("indexFailed", "The index couldn't be rebuilt."))?;
-        self.attach_session(root, db)
+        let (db, recovery) = self.open_reconciled_db(&root)?;
+        self.attach_session_with_recovery(root, db, recovery)
     }
 
     pub(crate) fn session(&self) -> Result<Arc<VaultSession>, CommandError> {
@@ -672,6 +709,7 @@ impl AppState {
                     sync_kind: None,
                     code: Some("vaultMissing".to_string()),
                     message: Some(VAULT_MISSING_MESSAGE.to_string()),
+                    recovery: Vec::new(),
                 };
                 let session = {
                     let mut inner = self
@@ -728,6 +766,7 @@ impl AppState {
                                 sync_kind: None,
                                 code: Some(error.code),
                                 message: Some(error.message),
+                                recovery: Vec::new(),
                             }
                         } else {
                             VaultStatus {
@@ -736,6 +775,7 @@ impl AppState {
                                 sync_kind: None,
                                 code: Some("vaultMissing".to_string()),
                                 message: Some(VAULT_MISSING_MESSAGE.to_string()),
+                                recovery: Vec::new(),
                             }
                         };
                         let mut inner = self
@@ -882,6 +922,13 @@ impl AppState {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner
+            .session
+            .as_ref()
+            .is_none_or(|session| session.root != record.vault_root)
+        {
+            return;
+        }
         let sequence = inner.next_filing_seq;
         inner.next_filing_seq = inner.next_filing_seq.saturating_add(1);
         record.sequence = sequence;
@@ -1276,6 +1323,7 @@ pub mod testing {
 
     static PAGE_IMAGE_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
     static IMPORT_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
+    static FILING_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
 
     pub fn pause_next_page_image(marker: &str) -> Arc<PauseGate> {
         let gate = Arc::new(PauseGate::new());
@@ -1301,6 +1349,25 @@ pub mod testing {
         *IMPORT_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) =
             Some((Arc::clone(&gate), marker.to_string()));
         gate
+    }
+
+    pub fn pause_next_filing(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        *FILING_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub(crate) fn take_filing_pause_for(path: &str) -> Option<Arc<PauseGate>> {
+        let mut slot = FILING_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
+        let matches = slot
+            .as_ref()
+            .is_some_and(|(_, marker)| path.contains(marker.as_str()));
+        if matches {
+            slot.take().map(|(gate, _)| gate)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn take_import_pause_for<I: Iterator<Item = String>>(

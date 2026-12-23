@@ -344,15 +344,32 @@ fn verify_schema(conn: &Connection) -> Result<(), DbError> {
     Ok(())
 }
 
-fn should_set_aside(error: &DbError) -> bool {
+pub(crate) fn is_index_corruption(error: &DbError) -> bool {
     match error {
-        DbError::NewerSchema { .. } | DbError::WrongSchema { .. } => true,
-        DbError::Sqlite(rusqlite::Error::SqliteFailure(sqlite, _)) => matches!(
-            sqlite.code,
-            rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
-        ),
+        DbError::WrongSchema { .. } => true,
+        DbError::Sqlite(rusqlite::Error::SqliteFailure(sqlite, message)) => {
+            matches!(
+                sqlite.code,
+                rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+            ) || message.as_deref().is_some_and(|message| {
+                let message = message.to_lowercase();
+                message.contains("malformed")
+                    || message.contains("not a database")
+                    || message.contains("corrupt")
+            })
+        }
+        DbError::Sqlite(error) => {
+            let message = error.to_string().to_lowercase();
+            message.contains("malformed")
+                || message.contains("not a database")
+                || message.contains("corrupt")
+        }
         _ => false,
     }
+}
+
+fn should_set_aside(error: &DbError) -> bool {
+    matches!(error, DbError::NewerSchema { .. }) || is_index_corruption(error)
 }
 
 fn verify_fts_integrity(conn: &Connection) -> Result<(), DbError> {
@@ -398,7 +415,7 @@ fn next_backup_path(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("index.sqlite3.corrupt")
 }
 
-fn set_aside_index(app_data_dir: &Path, index_path: &Path) -> Result<PathBuf, DbError> {
+pub(crate) fn set_aside_index(app_data_dir: &Path, index_path: &Path) -> Result<PathBuf, DbError> {
     let target = next_backup_path(app_data_dir);
     fs::rename(index_path, &target).map_err(|source| DbError::Io {
         path: index_path.to_path_buf(),
@@ -408,7 +425,13 @@ fn set_aside_index(app_data_dir: &Path, index_path: &Path) -> Result<PathBuf, Db
         let sidecar = PathBuf::from(format!("{}{suffix}", index_path.display()));
         if fs::symlink_metadata(&sidecar).is_ok() {
             let sidecar_target = PathBuf::from(format!("{}{suffix}", target.display()));
-            let _ = fs::rename(&sidecar, sidecar_target);
+            if fs::rename(&sidecar, &sidecar_target).is_err() {
+                // Never leave an old sidecar where a fresh index could join it.
+                fs::remove_file(&sidecar).map_err(|source| DbError::Io {
+                    path: sidecar,
+                    source,
+                })?;
+            }
         }
     }
     Ok(target)
@@ -1273,4 +1296,43 @@ fn insert_file_row_in(
 
 fn basename(rel_path: &str) -> &str {
     rel_path.rsplit('/').next().unwrap_or(rel_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_aside_index_moves_wal_and_shm_with_it() {
+        let dir = std::env::temp_dir().join(format!(
+            "ligpit-db-set-aside-{}-{:016x}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        fs::create_dir_all(&dir).expect("temp app data");
+        let index = index_path(&dir);
+        let wal = PathBuf::from(format!("{}-wal", index.display()));
+        let shm = PathBuf::from(format!("{}-shm", index.display()));
+        fs::write(&index, b"damaged index").expect("write index");
+        fs::write(&wal, b"old wal").expect("write wal");
+        fs::write(&shm, b"old shm").expect("write shm");
+
+        let target = set_aside_index(&dir, &index).expect("set aside index");
+        assert!(!index.exists());
+        assert_eq!(
+            fs::read(&target).expect("read set-aside index"),
+            b"damaged index"
+        );
+        assert_eq!(
+            fs::read(format!("{}-wal", target.display())).expect("read set-aside wal"),
+            b"old wal"
+        );
+        assert_eq!(
+            fs::read(format!("{}-shm", target.display())).expect("read set-aside shm"),
+            b"old shm"
+        );
+        assert!(!wal.exists());
+        assert!(!shm.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

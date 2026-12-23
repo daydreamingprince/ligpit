@@ -797,6 +797,43 @@ pub fn remove_metadata(vault: &Path, sha256: &str) -> Result<bool, MetadataError
     }
 }
 
+/// True when a saved record for another content hash still claims this path.
+/// Used when a move or rename must wait for an earlier matching pass.
+pub fn has_record_for_path(
+    vault: &Path,
+    rel_path: &str,
+    except_sha256: &str,
+) -> Result<bool, MetadataError> {
+    if check_ligpit_subdir(vault, "metadata", false)?.is_none() {
+        return Ok(false);
+    }
+    let dir = metadata_dir(vault);
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => return Err(MetadataError::Io { path: dir, source }),
+    };
+    let target = normalize_rel_path(rel_path);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(stem) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if stem == except_sha256 || !is_valid_sha256(stem) {
+            continue;
+        }
+        if let Ok(Some(record)) = read_metadata(vault, stem) {
+            if normalize_rel_path(&record.last_known_rel_path) == target {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub fn read_metadata(vault: &Path, sha256: &str) -> Result<Option<Metadata>, MetadataError> {
     note_metadata_read();
     if !is_valid_sha256(sha256) {
@@ -875,7 +912,7 @@ pub fn migrate_metadata(
         migrated.rotated_deg = Some(rotation);
     }
     write_metadata(vault, &migrated)?;
-    let _ = remove_metadata(vault, old_sha256)?;
+    // Keep the earlier record so putting the earlier paper back restores its details.
     Ok(migrated)
 }
 

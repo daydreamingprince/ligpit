@@ -2977,3 +2977,70 @@ fn real_vision_reads_an_imported_synthetic_receipt() {
     let totals = state.search("total").expect("search total");
     assert_eq!(totals.len(), 1);
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn undo_record_from_old_vault_never_acts_on_new_vault() {
+    let temp = temp_dir("ligpit-slice-switch-filing-undo");
+    let app_data = temp.path().join("app-data");
+    let vault_a = temp.path().join("A");
+    let vault_b = temp.path().join("B");
+    let state = Arc::new(AppState::new(&app_data, engine("LOREM IPSUM 4711")));
+    choose_vault(&state, &vault_a);
+    let bytes = synthetic_png(77);
+    let source = temp.path().join("pause-filing-photo.png");
+    write_file(&source, &bytes);
+    let imports = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import");
+    let id = imports[0].id.expect("id");
+    let sha = imports[0].sha256.clone().expect("sha");
+    assert!(state.wait_until_ocr_idle(Duration::from_secs(60)));
+
+    write_file(&vault_b.join("Receipts/2026/filed.png"), &bytes);
+    let pause = commands_testing::pause_next_filing("pause-filing-photo.png");
+    let worker_state = Arc::clone(&state);
+    let worker = std::thread::spawn(move || {
+        worker_state.file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-03-14".to_string()),
+                store: Some("Acme Hardware".to_string()),
+                item: Some("Claw Hammer".to_string()),
+                filename: Some("filed.png".to_string()),
+                ..FileEdits::default()
+            },
+        )
+    });
+    assert!(pause.wait_started(Duration::from_secs(60)));
+    state
+        .vault_choose(&vault_b)
+        .expect("switch to B while filing");
+    pause.release();
+    let _ = worker.join().expect("filing thread");
+
+    let b_row = state
+        .list_shelf("Receipts")
+        .expect("B receipts")
+        .into_iter()
+        .find(|row| row.sha256 == sha)
+        .expect("B has its own paper with the same bytes");
+    assert_eq!(
+        b_row.id, id,
+        "both Vaults number their first paper the same"
+    );
+    let error = state
+        .undo_filing(id)
+        .expect_err("an undo entry from A must not act on B's paper");
+    assert_eq!(error.code, "undoUnavailable");
+    assert_eq!(
+        read_file(&vault_b.join("Receipts/2026/filed.png")),
+        bytes,
+        "B's paper stays where it is"
+    );
+    assert!(
+        !vault_b.join("Inbox/pause-filing-photo.png").exists(),
+        "B's paper must not be moved into B's Inbox"
+    );
+}
