@@ -32,6 +32,7 @@ export const comingUp = (today: string) => invoke<ReminderRow[]>('coming_up', { 
 export const listReminders = (today: string) => invoke<ReminderRow[]>('list_reminders', { today });
 export const setReminder = (sha256: string, dueDate: string, note: string | null) =>
   invoke<void>('set_reminder', { sha256, dueDate, note });
+export const removeReminder = (sha256: string) => invoke<void>('remove_reminder', { sha256 });
 export const snoozeReminder = (sha256: string, until: string) => invoke<void>('snooze_reminder', { sha256, until });
 export const doneReminder = (sha256: string) => invoke<void>('done_reminder', { sha256 });
 export const undoDone = (sha256: string) => invoke<void>('undo_done', { sha256 });

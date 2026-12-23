@@ -1,5 +1,10 @@
 // Development only: made-up dates for the Coming Up screens.
+import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import type { Scene } from '../../dev/scenes';
+import { listShelf } from '../../lib/ipc';
+import { addDays, todayIso } from './dates';
+import { ReminderEditor } from './ReminderEditor';
 import type { FakeReminder, FakeReminders } from './fake';
 
 const FEW: FakeReminder[] = [
@@ -28,11 +33,28 @@ async function press(label: RegExp) {
 }
 const list = async () => press(/^Coming Up$/);
 
+/** Puts the editor under the sentence of the first bill, where the drawer view will have it. */
+async function editor(withDate: boolean) {
+  for (let i = 0; i < 30 && !document.querySelector('.drawer[data-shelf="Bills"]'); i += 1) await wait(100);
+  document.querySelector<HTMLElement>('.drawer[data-shelf="Bills"]')?.click();
+  for (let i = 0; i < 30 && !document.querySelector('.filed-scroll'); i += 1) await wait(100);
+  const [file] = await listShelf('Bills');
+  const host = document.querySelector('.filed-scroll')?.appendChild(document.createElement('div'));
+  if (!file || !host) return;
+  createRoot(host).render(
+    createElement(ReminderEditor, {
+      file: withDate ? { ...file, dueDate: addDays(todayIso(), 9), reminderNote: 'Pay at the counter on Quay Lane' } : file,
+    }),
+  );
+}
+
 export function reminderScenes(base: Scene['scenario']): Record<string, Scene> {
   const scene = (title: string, reminders: FakeReminders, after?: Scene['after'], empty?: boolean): Scene => ({
     title, scenario: { ...(empty ? { shelves: base.shelves } : base), reminders }, after,
   });
   return {
+    'due-editor': scene('Reminder on a filed paper', { items: FEW }, () => editor(true)),
+    'due-editor-add': scene('Reminder on a filed paper, none yet', {}, () => editor(false)),
     'due-desk': scene('Something is due', { items: FEW }),
     'due-empty-desk': scene('Something is due, clear desk', { items: FEW }, undefined, true),
     'due-list': scene('Coming Up', { items: FEW }, list),

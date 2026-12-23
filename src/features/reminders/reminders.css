@@ -23,21 +23,30 @@
 .deskcal-more { color: var(--color-ink-secondary); flex: none; border-left: 1px solid var(--color-control-border); padding-left: var(--space-3); }
 .deskcal:hover .leaf { transform: rotate(-6deg) translateY(-3px); }
 
-/* ---------- the list ---------- */
-.coming { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+/* ---------- the list: pages and slips laid out on the desk ---------- */
+.coming { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--color-desk); }
 .coming-count { color: var(--color-ink-secondary); font-size: var(--text-sm); }
 .coming-body { flex: 1; min-height: 0; display: flex; gap: var(--space-5); padding-right: var(--space-4); }
 .coming-list { flex: 1; min-width: 0; overflow-y: auto; scrollbar-width: thin; padding: 0 var(--space-4) 72px var(--space-5); }
-.coming-list section { max-width: 860px; margin: 0 auto var(--space-5); }
-.coming-list section > h2 { position: sticky; top: 0; z-index: 5; display: flex; align-items: baseline; gap: var(--space-2); font-size: var(--text-md); font-weight: var(--weight-semibold); background: var(--color-window); padding: var(--space-2) 0; margin-bottom: var(--space-2); border-bottom: 1px solid var(--color-hairline); }
+.coming-list section { max-width: 880px; margin: 0 auto var(--space-5); }
+.coming-list section > h2 { position: sticky; top: 0; z-index: 5; display: flex; align-items: baseline; gap: var(--space-2); font-size: var(--text-md); font-weight: var(--weight-semibold); background: var(--color-desk); padding: var(--space-2) 0 var(--space-1); margin-bottom: var(--space-3); border-bottom: 1px solid color-mix(in srgb, var(--color-ink) 16%, transparent); }
 .coming-list section > h2 .mono { color: var(--color-ink-secondary); font-size: var(--text-xs); }
-.coming-list .overdue > h2 { color: var(--color-expiry); border-bottom: 2px solid var(--color-expiry); }
-.day { display: flex; align-items: flex-start; gap: var(--space-4); margin-bottom: var(--space-3); }
-.day > .leaf { margin-top: 2px; }
+.coming-list .overdue > h2 { color: color-mix(in srgb, var(--color-expiry) 82%, var(--color-ink)); border-bottom: 2px solid var(--color-expiry); }
+.day { display: flex; align-items: flex-start; gap: var(--space-5); margin-bottom: var(--space-4); }
 .day > ul { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); }
 
-.due { position: relative; display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-3); background: var(--color-paper); border-radius: var(--radius-sm); box-shadow: var(--shadow-low); border-left: 5px solid var(--c, var(--color-kraft-ink)); min-height: 80px; padding: var(--space-2) var(--space-3) var(--space-2) 0; content-visibility: auto; contain-intrinsic-size: auto 80px; }
-.due:focus-within, .due.stamped, .due:has(.due-more) { content-visibility: visible; }
+.win:has(.coming) .ledge { background: var(--color-desk); }
+
+/* each day is a page off a block calendar, held by two brass pins */
+.day > .leaf { width: 78px; margin-top: 4px; rotate: -1.6deg; }
+.day:nth-of-type(even) > .leaf { rotate: 1.4deg; }
+.day > .leaf .leaf-month { padding: 9px 0 3px; letter-spacing: 0.08em; text-transform: uppercase; }
+.day > .leaf .leaf-day { font-size: 2.25rem; }
+.day > .leaf::before { content: ''; position: absolute; top: 3px; left: 17px; width: 6px; height: 6px; border-radius: 50%; background: var(--color-brass-light); box-shadow: 38px 0 0 var(--color-brass-light), inset 0 -1px 1px var(--color-brass); }
+/* a day with several papers is a thicker stack */
+.day.several > .leaf { filter: drop-shadow(3px 3px 0 var(--color-kraft)) drop-shadow(3px 3px 0 var(--color-kraft-pressed)) drop-shadow(0 8px 12px rgb(60 45 20 / 0.18)); }
+
+.due { position: relative; display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-3); background: var(--color-paper); border-radius: 3px; box-shadow: var(--shadow-low), 0 8px 18px -8px rgb(60 45 20 / 0.28), inset 0 1px 0 rgb(255 255 255 / 0.06); border-left: 6px solid var(--c, var(--color-kraft-ink)); min-height: 80px; padding: var(--space-2) var(--space-3) var(--space-2) 0; }
 .due-open { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: var(--space-1) var(--space-4); border-radius: var(--radius-sm); }
 .due-open:focus-visible { outline-offset: -2px; }
 .due-title { font-size: var(--text-lg); font-weight: var(--weight-semibold); line-height: var(--leading-tight); overflow-wrap: anywhere; }
@@ -56,9 +65,21 @@
 .due-more label { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
 .due-more input, .times select { font: inherit; color: var(--color-ink); background: var(--color-paper); border: 1px solid var(--color-control-border); border-radius: var(--radius-md); height: var(--control-height); padding: 0 var(--space-2); }
 
-/* Paid: the ink stamp comes down on the slip. */
-.due-stamp.stamp { left: 60%; top: 50%; font-size: 18px; pointer-events: none; color: var(--c, var(--color-ink)); border-color: currentColor; box-shadow: inset 0 0 0 1px currentColor; background: color-mix(in srgb, var(--color-paper) 82%, transparent); animation: inked var(--duration-stamp) var(--ease-out); }
-@keyframes inked { from { scale: 1.6; opacity: 0; } }
+/* Paid: the ink stamp comes down, the slip takes the weight, then it is lifted off. */
+.due-stamp.stamp { left: 56%; top: 50%; font-size: 20px; pointer-events: none; color: var(--c, var(--color-ink)); border-color: currentColor; box-shadow: inset 0 0 0 1px currentColor; background: color-mix(in srgb, var(--color-paper) 82%, transparent); }
+@media (prefers-reduced-motion: no-preference) {
+  .due-stamp.stamp { animation: inked 130ms cubic-bezier(0.5, 0, 0.9, 0.4) backwards; }
+  .due.stamped { animation: thud 120ms var(--ease-out) 120ms; }
+  .due.leaving { translate: 40px 0; opacity: 0; transition: translate 180ms var(--ease-drop), opacity 180ms var(--ease-drop); }
+  /* the last paper of a day takes its calendar page with it */
+  .day:has(.due.leaving:only-child) > .leaf { translate: 0 22px; rotate: -12deg; opacity: 0; transition: translate 180ms var(--ease-drop), rotate 180ms var(--ease-drop), opacity 180ms var(--ease-drop); }
+  .coming-list .day { animation: laid 200ms var(--ease-out) backwards; }
+  .coming-list .day:nth-of-type(3) { animation-delay: 30ms; }
+  .coming-list .day:nth-of-type(n + 4) { animation-delay: 60ms; }
+}
+@keyframes inked { from { scale: 2.2; rotate: -24deg; opacity: 0; } }
+@keyframes thud { 40% { translate: 0 3px; } }
+@keyframes laid { from { opacity: 0; translate: 0 -8px; } }
 
 .coming-empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 6px; }
 .coming-empty .leaf { zoom: 1.7; rotate: -3deg; margin-bottom: var(--space-4); }
@@ -93,3 +114,11 @@
   .times { gap: var(--space-2); padding-top: var(--space-3); }
   .times li { padding: 3px 0; }
 }
+
+/* ---------- the reminder on one filed paper ---------- */
+.reminder { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); overflow-wrap: anywhere; }
+.reminder .sentence { font-size: var(--text-sentence-compact); line-height: var(--leading-sentence); }
+.filed .reminder { margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px dashed var(--color-control-border); }
+.filed .reminder .sentence { font-size: var(--text-sentence-dense); }
+.reminder-said { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); font-size: var(--text-sm); }
+.reminder-said:empty { display: none; }

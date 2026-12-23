@@ -43,6 +43,7 @@ function Item({ row, today, open, onOpen, store, onLook }: {
 }) {
   const [date, setDate] = useState('');
   const [stamped, setStamped] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const later = useRef<HTMLButtonElement>(null);
   const change = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -66,9 +67,14 @@ function Item({ row, today, open, onOpen, store, onLook }: {
   const finish = async () => {
     const wait = stampTime();
     setStamped(true);
-    // The stamp is on the paper while the change is saved; nothing else waits for it.
-    await new Promise((done) => setTimeout(done, wait));
-    if (!(await store.done(row))) setStamped(false);
+    // The stamp lands, then the slip is lifted off. Nothing else waits for it.
+    await new Promise((done) => setTimeout(done, wait * 0.65));
+    setLeaving(wait > 0);
+    await new Promise((done) => setTimeout(done, wait * 0.35));
+    if (!(await store.done(row))) {
+      setStamped(false);
+      setLeaving(false);
+    }
   };
   const putOff = (until: string) => {
     onOpen(null);
@@ -81,12 +87,12 @@ function Item({ row, today, open, onOpen, store, onLook }: {
   const usable = isDate(date) && (what === 'date' || date > today);
 
   return (
-    <li className={`due p-${(row.shelf ?? 'none').toLowerCase()}${overdue ? ' over' : ''}${stamped ? ' stamped' : ''}`}>
+    <li className={`due p-${(row.shelf ?? 'none').toLowerCase()}${overdue ? ' over' : ''}${stamped ? ' stamped' : ''}${leaving ? ' leaving' : ''}`}>
       <button type="button" className="due-open" onClick={() => void look()}>
         <span className="due-title">{row.title}</span>
         <span className="due-when">
           <span className="due-shelf">{row.shelf ?? 'Inbox'}</span>
-          <span>{dueWords(row.dueDate, today)}</span>
+          <span>{dueWords(row.dueDate, today, row.shelf)}</span>
         </span>
         {row.note && <span className="due-note">{row.note}</span>}
         <span className="sr">Open the paper</span>
@@ -245,7 +251,7 @@ export function ComingUp({ store, onBack, onLook }: { store: RemindersStore; onB
                 {g.title} <span className="mono">{g.count}</span>
               </h2>
               {g.days.map((day) => (
-                <div className="day" key={day.date}>
+                <div className={`day${day.rows.length > 1 ? ' several' : ''}`} key={day.date}>
                   <Leaf date={day.date} today={today} shelf={day.rows.every((r) => r.shelf === day.rows[0]!.shelf) ? day.rows[0]!.shelf : null} />
                   <ul>
                     {day.rows.map((row) => (

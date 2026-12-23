@@ -16,7 +16,7 @@ export function DeskCalendar({ store, onOpen }: { store: RemindersStore; onOpen:
   }, [store]);
   const first = soon[0];
   if (!first) return null;
-  const due = dueWords(first.dueDate, today);
+  const due = dueWords(first.dueDate, today, first.shelf);
   const more = soon.length - 1;
   return (
     <button

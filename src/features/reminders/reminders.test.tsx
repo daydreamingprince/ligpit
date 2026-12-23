@@ -4,6 +4,7 @@ import App from '../../App';
 import { installFakeCore, type FakeCore, type Scenario } from '../../dev/fakeCore';
 import { fake } from '../../dev/papers';
 import { group } from './ComingUp';
+import { ReminderEditor } from './ReminderEditor';
 import { addDays, dueWords, todayIso } from './dates';
 import { PROPOSED_TIMES, type FakeReminder } from './fake';
 import type { ReminderRow } from './ipc';
@@ -54,6 +55,10 @@ describe('dates', () => {
     expect(dueWords('2026-12-23', '2026-12-23')).toBe('Due today');
     expect(dueWords('2026-12-24', '2026-12-23')).toBe('Due tomorrow');
     expect(dueWords('2028-03-04', '2026-12-23')).toBe('Due 4 Mar 2028');
+    expect(dueWords('2026-12-27', '2026-12-23', 'Warranties')).toBe('Cover ends in 4 days');
+    expect(dueWords('2026-12-27', '2026-12-23', 'IDs')).toBe('Expires in 4 days');
+    expect(dueWords('2026-12-19', '2026-12-23', 'Warranties')).toBe('Cover ended 19 Dec');
+    expect(dueWords('2026-12-19', '2026-12-23', 'IDs')).toBe('Expired 19 Dec');
   });
 
   it('words the proposed times', () => {
@@ -163,6 +168,48 @@ describe('the list', () => {
     for (const key of ['Enter', '1', 'Escape']) fireEvent.keyDown(document.body, { key });
     expect(await screen.findByRole('button', { name: /File it/ })).toBeTruthy();
     expect(core.filed).toHaveLength(0);
+  });
+});
+
+describe('the reminder on a filed paper', () => {
+  const paper = fake(9, 'bill').view;
+  const write = (name: string, text: string) => {
+    const word = screen.getByRole('textbox', { name });
+    word.focus();
+    word.textContent = text;
+    fireEvent.blur(word);
+  };
+
+  it('adds a date and a note, and takes each back with Undo', async () => {
+    const core = installFakeCore({ shelves: DRAWERS });
+    render(<ReminderEditor file={{ ...paper, shelf: 'Bills' }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add a reminder' }));
+    write('Date to remember', '4 Jan 2027');
+    expect(await screen.findByText('Reminder set for 4 Jan 2027.')).toBeTruthy();
+    write('Note', 'Pay at the counter');
+    expect(await screen.findByText('Note saved.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+    expect(await screen.findByText('Put back.')).toBeTruthy();
+    expect(core.called('set_reminder').at(-1)).toMatchObject({ dueDate: '2027-01-04', note: null });
+  });
+
+  it('removes a reminder and puts it back', async () => {
+    const core = installFakeCore({ shelves: DRAWERS });
+    render(<ReminderEditor file={{ ...paper, shelf: 'Bills', dueDate: '2027-01-04', reminderNote: 'Cash' }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove reminder' }));
+    expect(await screen.findByText('Reminder removed.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add a reminder' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+    expect(await screen.findByText('Put back.')).toBeTruthy();
+    expect(core.called('set_reminder')).toEqual([{ sha256: paper.sha256, dueDate: '2027-01-04', note: 'Cash' }]);
+  });
+
+  it('refuses a date it cannot read and saves nothing', async () => {
+    const core = installFakeCore({ shelves: DRAWERS });
+    render(<ReminderEditor file={{ ...paper, shelf: 'IDs', dueDate: '2027-01-04' }} />);
+    write('Date to remember', '1/2/27');
+    expect(await screen.findByText(/date/i, { selector: '.reminder-said' })).toBeTruthy();
+    expect(core.called('set_reminder')).toHaveLength(0);
   });
 });
 
