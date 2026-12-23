@@ -54,6 +54,7 @@ fn metadata_for(hash: &str, rel_path: &str) -> Metadata {
         snoozed_until: None,
         filed_at_us: None,
         rotated_deg: None,
+        extra: Default::default(),
     }
 }
 

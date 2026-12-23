@@ -15,8 +15,9 @@ export interface Scenario {
   mute?: boolean;
   textSize?: number;
   syncKind?: VaultStatus['syncKind'];
-  /** Commands that fail, with the error code they fail with. */
-  failures?: Partial<Record<string, string>>;
+  /** Commands that fail, with the error code and optional message they fail with. */
+  failures?: Partial<Record<string, string | { code: string; message?: string }>>;
+
   dropped?: ImportedFile[];
   pageImage?: (paper: FakePaper, maxPx: number) => Promise<ArrayBuffer>;
   picked?: string | string[] | null;
@@ -46,7 +47,7 @@ export interface FakeCore {
   progress: (progress: Partial<OcrProgress>) => Promise<void>;
   add: (paper: FakePaper) => void;
   finishReading: (id: number) => Promise<void>;
-  fail: (cmd: string, code: string | null) => void;
+  fail: (cmd: string, code: string | null, message?: string) => void;
   /** Keeps a command unanswered until the returned function is called. */
   hold: (cmd: string) => () => void;
   /** Adds a name taken by another program after the first suggestion was shown. */
@@ -56,7 +57,7 @@ export interface FakeCore {
 }
 
 const DOCUMENTS = '/made-up/Documents';
-const failure = (code: string) => Promise.reject({ code, message: 'Fake failure.' });
+const failure = (code: string, message = 'Fake failure.') => Promise.reject({ code, message });
 
 export function installFakeCore(scenario: Scenario = {}): FakeCore {
   const documents = scenario.documents ?? DOCUMENTS;
@@ -73,7 +74,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   };
   let mute = scenario.mute ?? false;
   let textSize = scenario.textSize ?? 100;
-  const failures: Partial<Record<string, string>> = { ...scenario.failures };
+  const failures: Partial<Record<string, string | { code: string; message?: string }>> = { ...scenario.failures };
   const held: Partial<Record<string, Promise<void>>> = {};
   interface MovedPaper {
     /** The original Inbox view, used when undoing a filing. */
@@ -137,15 +138,20 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     return at > 0 ? [name.slice(0, at), name.slice(at)] : [name, ''];
   };
   const sanitizeName = (raw: string, ext: string): string => {
-    let name = raw
+    const suffix = ext ? `.${ext}` : '';
+    const wanted = raw
       .normalize('NFC')
       .replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ')
       .replace(/\s+/g, ' ')
-      .trim()
-      .replace(/[. ]+$/g, '');
-    if (!name || name === '.' || name === '..') name = 'untitled';
-    const suffix = ext ? `.${ext}` : '';
-    if (suffix && !name.toLowerCase().endsWith(suffix.toLowerCase())) name = `${name}${suffix}`;
+      .trim();
+    const keepsSuffix = !!suffix && wanted.toLowerCase().endsWith(suffix.toLowerCase());
+    let name = wanted.replace(/^[. ]+|[. ]+$/g, '');
+    if (keepsSuffix) {
+      if (!name.toLowerCase().endsWith(suffix.toLowerCase())) name = `untitled${suffix}`;
+    } else {
+      if (!name || name === '.' || name === '..') name = 'untitled';
+      if (suffix && !name.toLowerCase().endsWith(suffix.toLowerCase())) name = `${name}${suffix}`;
+    }
     if (name.length > 120) {
       const [stem, tail] = splitExtension(name);
       name = `${stem.slice(0, Math.max(1, 120 - tail.length - 4)).trimEnd()}${tail}`;
@@ -331,8 +337,8 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       inbox = inbox.map((f) => (f.id === id ? paper.view : f));
       await core.progress({ files: [{ relPath: paper.view.path, state: 'done', detail: null }], total: 1, completed: 1 });
     },
-    fail: (cmd, code) => {
-      if (code) failures[cmd] = code;
+    fail: (cmd, code, message) => {
+      if (code) failures[cmd] = message ? { code, message } : code;
       else delete failures[cmd];
     },
     hold: (cmd) => {
@@ -901,11 +907,27 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
           note();
           return value;
         };
-        const code = failures[cmd];
-        if (code) return failure(code).then(finish, (error: unknown) => {
-          note();
-          throw error;
-        });
+        const configured = failures[cmd];
+        if (configured) {
+          const spec = typeof configured === 'string' ? { code: configured } : configured;
+          if (spec.code === 'moveFailed' && spec.message?.startsWith('This file moved')) {
+            const handler = handlers[cmd];
+            if (handler) {
+              try {
+                const result = handler(payload);
+                if (result && typeof (result as { then?: unknown }).then === 'function') {
+                  void (result as Promise<unknown>).catch(() => undefined);
+                }
+              } catch {
+                // The answer still reports that the file moved.
+              }
+            }
+          }
+          return failure(spec.code, spec.message).then(finish, (error: unknown) => {
+            note();
+            throw error;
+          });
+        }
         const handler = handlers[cmd];
         if (!handler) return failure('internal').then(finish, (error: unknown) => {
           note();

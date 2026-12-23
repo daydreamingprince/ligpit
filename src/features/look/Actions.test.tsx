@@ -144,6 +144,19 @@ describe('a paper in an open drawer', () => {
     await click(button(/^Show in (Finder|Explorer)$/));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t show this file in its folder.'));
   });
+
+  it('says a move whose details could not be saved left the paper unchanged', async () => {
+    const core = await drawer();
+    core.fail('move_file', 'metadataFailed');
+    await click(button('Drawer: Warranties. Move'));
+    await press('3');
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'This file couldn’t be moved, so it’s unchanged. Ligpit couldn’t save its details.',
+      ),
+    );
+    expect(screen.getByRole('heading', { name: 'Warranties' })).toBeInTheDocument();
+  });
 });
 
 describe('turning and reading again', () => {

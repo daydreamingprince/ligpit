@@ -55,7 +55,9 @@ export async function auditPage(page: Page): Promise<AuditIssue[]> {
       }
       if (el instanceof HTMLImageElement && el.alt.trim()) return el.alt.trim();
       const title = el.getAttribute('title');
-      const text = collapse((el as HTMLElement).innerText ?? el.textContent ?? '');
+      // Rows out of sight are not laid out (content-visibility), so innerText is empty there although the name is not.
+      const skipped = getComputedStyle(el).contentVisibility === 'auto' && !(el as HTMLElement).innerText;
+      const text = collapse((skipped ? el.textContent : (el as HTMLElement).innerText) ?? '');
       if (text) return text;
       if (title && collapse(title)) return collapse(title);
       return '';

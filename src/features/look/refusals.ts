@@ -34,7 +34,7 @@ export function refusal(code: string, deed: Deed, message?: string | null): stri
       // Nothing moved: a failure after a move comes back as moveFailed.
       return deed === 'turned'
         ? 'This turn couldn’t be saved. Your file is unchanged.'
-        : `This file couldn’t be ${deed}, so it’s unchanged.`;
+        : `This file couldn’t be ${deed}, so it’s unchanged. Ligpit couldn’t save its details.`;
     case 'indexFailed':
       return NOTES.indexError;
     case 'moveFailed':

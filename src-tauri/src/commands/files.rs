@@ -784,7 +784,15 @@ fn normalize_requested_filename(raw: &str, original_ext: &str) -> String {
         .to_ascii_lowercase()
         .ends_with(&suffix.to_ascii_lowercase())
     {
-        return paths::sanitize_full_component(trimmed);
+        let kept = paths::sanitize_full_component(trimmed);
+        return if kept
+            .to_ascii_lowercase()
+            .ends_with(&suffix.to_ascii_lowercase())
+        {
+            kept
+        } else {
+            format!("untitled.{original_ext}")
+        };
     }
     let sanitized = paths::sanitize_component(trimmed);
     let combined = format!("{sanitized}.{original_ext}");
@@ -1046,6 +1054,7 @@ impl AppState {
             }
             super::testing::take_import_after_pause_for(path_strings.into_iter())
         };
+        canonical_vault_root(&session)?;
         let inbox_dir = session.root.join("Inbox");
         fsops::ensure_dir(&inbox_dir).map_err(|_| CommandError::vault_unavailable())?;
         let root_canon =
@@ -1806,8 +1815,14 @@ impl AppState {
         let filed_filename = basename(&new_rel_path).to_string();
         if published.sha256 != row.sha256 {
             self.forget_own_filing(shelf.folder_name(), year, &filed_filename);
-            if let Some(parent) = source_path.parent() {
-                let _ = fsops::move_into_dir(&published.path, parent, &original_filename);
+            let moved_back = source_path.parent().is_some_and(|parent| {
+                fsops::move_into_dir(&published.path, parent, &original_filename).is_ok()
+            });
+            if !moved_back {
+                return Err(CommandError::new(
+                    "moveFailed",
+                    "This file moved, but Ligpit couldn't finish checking it.",
+                ));
             }
             remove_empty_created_year_dir(&session, self, &year_dir_rel);
             let _ = restore_previous_metadata(&session, &row.sha256, previous_metadata.as_ref());
@@ -1835,15 +1850,8 @@ impl AppState {
             filing_completed: false,
         });
 
-        if super::take_fail_next_post_move_metadata_write() {
-            return Err(CommandError::new(
-                "metadataFailed",
-                "This file's details couldn't be saved.",
-            ));
-        }
-        metadata::write_metadata(&session.root, &metadata_record).map_err(|_| {
-            CommandError::new("metadataFailed", "This file's details couldn't be saved.")
-        })?;
+        let details_saved = !super::take_fail_next_post_move_metadata_write()
+            && metadata::write_metadata(&session.root, &metadata_record).is_ok();
 
         let mut updated = row.clone();
         updated.vault_rel_path = new_rel_path.clone();
@@ -1858,27 +1866,12 @@ impl AppState {
         updated.snoozed_until = metadata_record.snoozed_until.clone();
         updated.filed_at_us = Some(filed_at_us);
 
-        if super::take_fail_next_index_update() {
-            return Err(CommandError::new(
-                "indexFailed",
-                "This file's index entry couldn't be updated.",
-            ));
-        }
-        let changed = session.db.update_filed_row(id, &updated).map_err(|error| {
-            CommandError::from_db(error, "This file's index entry couldn't be updated.")
-        })?;
-        if !changed {
-            return Err(CommandError::new(
-                "indexFailed",
-                "This file's index entry couldn't be updated.",
-            ));
-        }
-        session
-            .db
-            .update_shared_metadata_fields(&row.sha256, id, &metadata_record)
-            .map_err(|error| {
-                CommandError::from_db(error, "This file's index entry couldn't be updated.")
-            })?;
+        let listed = !super::take_fail_next_index_update()
+            && matches!(session.db.update_filed_row(id, &updated), Ok(true))
+            && session
+                .db
+                .update_shared_metadata_fields(&row.sha256, id, &metadata_record)
+                .is_ok();
         if row.ocr_state == "queued" {
             session
                 .queue
@@ -1886,7 +1879,21 @@ impl AppState {
         }
         let fresh = session.db.file_by_id(id).ok().flatten().unwrap_or(updated);
         let view = file_view(&session, &fresh);
-        self.mark_filing_completed(id, shelf.folder_name(), &view.filename);
+        if listed {
+            self.mark_filing_completed(id, shelf.folder_name(), &view.filename);
+        }
+        if !listed {
+            return Err(CommandError::new(
+                "moveFailed",
+                "This file moved, but Ligpit couldn't update its list of your papers. Your files are safe in your folder.",
+            ));
+        }
+        if !details_saved {
+            return Err(CommandError::new(
+                "moveFailed",
+                "This file moved, but Ligpit couldn't save all its details. It will repair this when it next starts.",
+            ));
+        }
         Ok(FileResult {
             file: view,
             from: row.vault_rel_path,
@@ -1946,6 +1953,7 @@ impl AppState {
             .unwrap_or("")
             .to_ascii_lowercase();
 
+        let is_rename = matches!(edit, PaperEdit::Rename { .. });
         let (target_shelf, requested_date, undo_kind) = match &edit {
             PaperEdit::Move { shelf, date } => (*shelf, *date, super::UndoKind::Move),
             PaperEdit::Rename { .. } => (current_shelf, None, super::UndoKind::Rename),
@@ -2034,7 +2042,14 @@ impl AppState {
                     .map(|date| date.year())
             })
             .unwrap_or_else(|| suggestion_for_row(&session, &row).0.date.year());
-        let target_dir_rel = format!("{}/{}", target_shelf.folder_name(), target_year);
+        let target_dir_rel = if is_rename {
+            original_rel_path
+                .rsplit_once('/')
+                .map(|(parent, _)| parent.to_string())
+                .unwrap_or_default()
+        } else {
+            format!("{}/{}", target_shelf.folder_name(), target_year)
+        };
         let target_rel_path = format!("{target_dir_rel}/{target_name}");
         if target_rel_path == original_rel_path && !date_changed {
             return Ok(FileResult {
@@ -2053,23 +2068,34 @@ impl AppState {
 
         let move_result = (|| -> Result<fsops::PublishedFile, CommandError> {
             let _storage = self.lock_storage();
-            let target_dir_path = paths::filing_dir(&session.root, target_shelf, target_year);
-            let year_existed = matches!(
-                fsops::entry_kind_no_follow(&target_dir_path),
-                Ok(Some(EntryKind::Dir))
-            );
-            let filing_dir = fsops::ensure_filing_dir(&session.root, target_shelf, target_year)
-                .map_err(|error| {
-                    let _ = restore_previous_metadata(
-                        &session,
-                        &row.sha256,
-                        previous_metadata.as_ref(),
-                    );
-                    map_move_error(&error)
+            let (filing_dir, year_existed) = if is_rename {
+                let parent = source_path.parent().map(Path::to_path_buf).ok_or_else(|| {
+                    CommandError::new(
+                        "moveFailed",
+                        "This file couldn't be moved. Nothing was changed.",
+                    )
                 })?;
-            if !year_existed {
-                self.mark_session_created_year_dir(&session, &target_dir_rel);
-            }
+                (parent, true)
+            } else {
+                let target_dir_path = paths::filing_dir(&session.root, target_shelf, target_year);
+                let year_existed = matches!(
+                    fsops::entry_kind_no_follow(&target_dir_path),
+                    Ok(Some(EntryKind::Dir))
+                );
+                let filing_dir = fsops::ensure_filing_dir(&session.root, target_shelf, target_year)
+                    .map_err(|error| {
+                        let _ = restore_previous_metadata(
+                            &session,
+                            &row.sha256,
+                            previous_metadata.as_ref(),
+                        );
+                        map_move_error(&error)
+                    })?;
+                if !year_existed {
+                    self.mark_session_created_year_dir(&session, &target_dir_rel);
+                }
+                (filing_dir, year_existed)
+            };
             match fsops::move_into_dir(&source_path, &filing_dir, &target_name) {
                 Ok(published) => Ok(published),
                 Err(error) => {
@@ -2125,8 +2151,14 @@ impl AppState {
             });
         let new_filename = basename(&new_rel_path).to_string();
         if move_result.sha256 != row.sha256 {
-            if let Some(parent) = source_path.parent() {
-                let _ = fsops::move_into_dir(&move_result.path, parent, &original_filename);
+            let moved_back = source_path.parent().is_some_and(|parent| {
+                fsops::move_into_dir(&move_result.path, parent, &original_filename).is_ok()
+            });
+            if !moved_back {
+                return Err(CommandError::new(
+                    "moveFailed",
+                    "This file moved, but Ligpit couldn't finish checking it.",
+                ));
             }
             remove_empty_created_year_dir(&session, self, &target_dir_rel);
             let _ = restore_previous_metadata(&session, &row.sha256, previous_metadata.as_ref());
@@ -2135,7 +2167,9 @@ impl AppState {
                 "This file changed while it was being moved. Nothing was moved.",
             ));
         }
-        self.remember_own_filing(target_shelf.folder_name(), target_year, &new_filename);
+        if target_dir_rel == format!("{}/{}", target_shelf.folder_name(), target_year) {
+            self.remember_own_filing(target_shelf.folder_name(), target_year, &new_filename);
+        }
         let old_year_dir_rel = original_rel_path
             .rsplit_once('/')
             .map(|(parent, _)| parent.to_string())
@@ -2164,20 +2198,17 @@ impl AppState {
             filing_completed: false,
         });
 
-        if super::take_fail_next_post_move_metadata_write() {
-            return Err(CommandError::new(
-                "metadataFailed",
-                "This file's details couldn't be saved.",
-            ));
-        }
-        metadata::write_metadata(&session.root, &metadata_record).map_err(|_| {
-            CommandError::new("metadataFailed", "This file's details couldn't be saved.")
-        })?;
+        let details_saved = !super::take_fail_next_post_move_metadata_write()
+            && metadata::write_metadata(&session.root, &metadata_record).is_ok();
 
         let mut updated = row.clone();
         updated.vault_rel_path = new_rel_path.clone();
         updated.shelf = Some(target_shelf.folder_name().to_string());
-        updated.year = Some(target_year);
+        updated.year = if is_rename {
+            row.year
+        } else {
+            Some(target_year)
+        };
         updated.date_text = metadata_record.date.clone();
         updated.store_text = metadata_record.store.clone();
         updated.item_text = metadata_record.item.clone();
@@ -2187,21 +2218,12 @@ impl AppState {
         updated.snoozed_until = metadata_record.snoozed_until.clone();
         updated.filed_at_us = metadata_record.filed_at_us;
 
-        if super::take_fail_next_index_update() {
-            return Err(CommandError::new(
-                "indexFailed",
-                "This file's index entry couldn't be updated.",
-            ));
-        }
-        let changed = session.db.update_filed_row(id, &updated).map_err(|error| {
-            CommandError::from_db(error, "This file's index entry couldn't be updated.")
-        })?;
-        if !changed {
-            return Err(CommandError::new(
-                "indexFailed",
-                "This file's index entry couldn't be updated.",
-            ));
-        }
+        let listed = !super::take_fail_next_index_update()
+            && matches!(session.db.update_filed_row(id, &updated), Ok(true))
+            && session
+                .db
+                .update_shared_metadata_fields(&row.sha256, id, &metadata_record)
+                .is_ok();
         if row.ocr_state == "queued" {
             session
                 .queue
@@ -2209,6 +2231,18 @@ impl AppState {
         }
         let fresh = session.db.file_by_id(id).ok().flatten().unwrap_or(updated);
         let view = file_view(&session, &fresh);
+        if !listed {
+            return Err(CommandError::new(
+                "moveFailed",
+                "This file moved, but Ligpit couldn't update its list of your papers. Your files are safe in your folder.",
+            ));
+        }
+        if !details_saved {
+            return Err(CommandError::new(
+                "moveFailed",
+                "This file moved, but Ligpit couldn't save all its details. It will repair this when it next starts.",
+            ));
+        }
         Ok(FileResult {
             file: view,
             from: original_rel_path,
@@ -2382,6 +2416,14 @@ impl AppState {
         } else {
             "This file couldn't be moved back."
         };
+        let other_holder = session
+            .db
+            .has_other_row_with_sha(&record.sha256, id)
+            .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
+        let current_metadata =
+            metadata::read_metadata(&session.root, &record.sha256).map_err(|_| {
+                CommandError::new("metadataFailed", "This file's details couldn't be saved.")
+            })?;
         let (restored_rel_path, restored_filename) = {
             let _storage = self.lock_storage();
             let restore_year_rel = crate::vault::is_year_dir_rel(&restore_parent_rel)
@@ -2449,15 +2491,9 @@ impl AppState {
         }
         .to_string();
         self.finish_undo_record(id, &record.shelf, &record.filed_filename);
+        let mut details_saved = !super::take_fail_next_post_move_metadata_write();
+        let mut shared_ok = true;
 
-        let other_holder = session
-            .db
-            .has_other_row_with_sha(&record.sha256, id)
-            .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
-        let current_metadata =
-            metadata::read_metadata(&session.root, &record.sha256).map_err(|_| {
-                CommandError::new("metadataFailed", "This file's details couldn't be saved.")
-            })?;
         let changed_apart_from_turn = record.written_metadata.as_ref().is_some_and(|written| {
             metadata_changed_apart_from_turn(written, current_metadata.as_ref())
         });
@@ -2475,30 +2511,22 @@ impl AppState {
             if unchanged {
                 let restored = match &record.previous_metadata {
                     Some(previous) => {
-                        metadata::write_metadata(&session.root, previous).map_err(|_| {
-                            CommandError::new(
-                                "metadataFailed",
-                                "This file's details couldn't be saved.",
-                            )
-                        })?;
+                        let saved = details_saved
+                            && metadata::write_metadata(&session.root, previous).is_ok();
+                        details_saved &= saved;
                         previous.clone()
                     }
                     None => {
-                        metadata::remove_metadata(&session.root, &record.sha256).map_err(|_| {
-                            CommandError::new(
-                                "metadataFailed",
-                                "This file's details couldn't be saved.",
-                            )
-                        })?;
+                        let saved = details_saved
+                            && metadata::remove_metadata(&session.root, &record.sha256).is_ok();
+                        details_saved &= saved;
                         Metadata::new(&record.sha256, &restored_rel_path)
                     }
                 };
-                session
+                shared_ok = session
                     .db
                     .update_shared_metadata_fields(&record.sha256, id, &restored)
-                    .map_err(|error| {
-                        CommandError::from_db(error, "This file's index entry couldn't be updated.")
-                    })?;
+                    .is_ok();
                 Some(restored)
             } else {
                 Some(current_for_restore)
@@ -2514,12 +2542,9 @@ impl AppState {
                     if current_rotation.is_some() {
                         restored_metadata.rotated_deg = current_rotation;
                     }
-                    metadata::write_metadata(&session.root, &restored_metadata).map_err(|_| {
-                        CommandError::new(
-                            "metadataFailed",
-                            "This file's details couldn't be saved.",
-                        )
-                    })?;
+                    let saved = details_saved
+                        && metadata::write_metadata(&session.root, &restored_metadata).is_ok();
+                    details_saved &= saved;
                 }
                 None => {
                     let current_rotation = current_metadata
@@ -2528,19 +2553,13 @@ impl AppState {
                     if let Some(rotation) = current_rotation {
                         let mut kept = Metadata::new(&record.sha256, &restored_rel_path);
                         kept.set_rotation_deg(rotation);
-                        metadata::write_metadata(&session.root, &kept).map_err(|_| {
-                            CommandError::new(
-                                "metadataFailed",
-                                "This file's details couldn't be saved.",
-                            )
-                        })?;
+                        let saved =
+                            details_saved && metadata::write_metadata(&session.root, &kept).is_ok();
+                        details_saved &= saved;
                     } else {
-                        metadata::remove_metadata(&session.root, &record.sha256).map_err(|_| {
-                            CommandError::new(
-                                "metadataFailed",
-                                "This file's details couldn't be saved.",
-                            )
-                        })?;
+                        let saved = details_saved
+                            && metadata::remove_metadata(&session.root, &record.sha256).is_ok();
+                        details_saved &= saved;
                     }
                 }
             }
@@ -2575,28 +2594,25 @@ impl AppState {
             restored_row.filed_at_us = record.previous_row.filed_at_us;
         }
 
-        if super::take_fail_next_index_update() {
-            return Err(CommandError::new(
-                "indexFailed",
-                "This file's index entry couldn't be updated.",
-            ));
-        }
-        let changed = session
-            .db
-            .update_filed_row(id, &restored_row)
-            .map_err(|error| {
-                CommandError::from_db(error, "This file's index entry couldn't be updated.")
-            })?;
-        if !changed {
-            return Err(CommandError::new(
-                "indexFailed",
-                "This file's index entry couldn't be updated.",
-            ));
-        }
+        let index_ok = !super::take_fail_next_index_update()
+            && matches!(session.db.update_filed_row(id, &restored_row), Ok(true));
+        let listed = shared_ok && index_ok;
         if row.ocr_state == "queued" {
             session
                 .queue
                 .enqueue(vec![session.root.join(&restored_row.vault_rel_path)]);
+        }
+        if !listed {
+            return Err(CommandError::new(
+                "moveFailed",
+                "This file moved back, but Ligpit couldn't update its list of your papers. Your files are safe in your folder.",
+            ));
+        }
+        if !details_saved {
+            return Err(CommandError::new(
+                "moveFailed",
+                "This file moved back, but Ligpit couldn't save all its details. It will repair this when it next starts.",
+            ));
         }
         let fresh = session
             .db

@@ -5,13 +5,13 @@
 <id>https://ligpit.princegrivialde.dev/changelog/</id>
 <link href="https://ligpit.princegrivialde.dev/changelog/"/>
 <link rel="self" type="application/atom+xml" href="https://ligpit.princegrivialde.dev/changelog/feed.xml"/>
-<updated>2026-12-23T15:31:18Z</updated>
+<updated>2026-12-23T16:11:36Z</updated>
 <author><name>Ligpit</name></author>
 <entry>
 <title>In progress, not released yet</title>
 <id>https://ligpit.princegrivialde.dev/changelog/#unreleased</id>
 <link href="https://ligpit.princegrivialde.dev/changelog/#unreleased"/>
-<updated>2026-12-23T15:31:18Z</updated>
+<updated>2026-12-23T16:11:36Z</updated>
 <content type="html">&lt;p&gt;&lt;strong&gt;There is nothing to download yet.&lt;/strong&gt; This is what already works in the source code and will be in the first version, 0.1.0.&lt;/p&gt;
 &lt;section class=&quot;section&quot;&gt;
 &lt;h3&gt;Added&lt;/h3&gt;
@@ -37,8 +37,11 @@
 &lt;li&gt;Papers that need a look have a tab in the waiting pile and in See all.&lt;/li&gt;
 &lt;li&gt;If a paper is changed outside Ligpit while it waits, Ligpit reads it again and you can file it straight away.&lt;/li&gt;
 &lt;li&gt;Two copies of the same receipt share the details you typed, and the second one shows them before you file it.&lt;/li&gt;
+&lt;li&gt;Renaming a paper leaves it in the folder it is in, also one you made yourself.&lt;/li&gt;
+&lt;li&gt;If something goes wrong just after a file moves, Ligpit says that it moved, and repairs its records the next time it starts.&lt;/li&gt;
 &lt;li&gt;The details you typed stay with their paper, also when filing fails, when you undo it, when another file is saved in its place, when reading finishes while you type, or when a drive comes back.&lt;/li&gt;
 &lt;li&gt;If a sync service leaves two versions of a paper's details, Ligpit keeps both.&lt;/li&gt;
+&lt;li&gt;If you use a newer Ligpit on another computer with the same folder, this version keeps the details the newer one saved.&lt;/li&gt;
 &lt;li&gt;If the name is already taken in the drawer, the paper gets the next number, and you see that name before you file it.&lt;/li&gt;
 &lt;li&gt;If the computer stops in the middle of filing, your paper is still there when you open Ligpit again.&lt;/li&gt;
 &lt;li&gt;A half-copied file left behind by a crash comes back to your desk if it is the only copy. Other leftovers are cleared a day later.&lt;/li&gt;
@@ -67,6 +70,7 @@
 &lt;ul&gt;
 &lt;li&gt;The first screen shows the drawers Ligpit will make in your folder.&lt;/li&gt;
 &lt;li&gt;Choose where your papers live. Ligpit tells you first if the folder already has files, syncs to a cloud service or can't be written to.&lt;/li&gt;
+&lt;li&gt;When saved names or dates in your folder need a look, for example after two computers synced, a small tag above the drawers says what happened and what to do.&lt;/li&gt;
 &lt;li&gt;If the folder goes missing, for example when a drive is unplugged, Ligpit says so and carries on when it's back.&lt;/li&gt;
 &lt;li&gt;Empty year folders that Ligpit made are removed after an Undo or a move. Folders you made are never touched.&lt;/li&gt;
 &lt;/ul&gt;
@@ -84,7 +88,7 @@
 &lt;li&gt;A logo: a receipt folded into an L, on a honey wood drawer.&lt;/li&gt;
 &lt;li&gt;An About screen with the version, the license and a few words from the maker. Its source code and support links open in your browser.&lt;/li&gt;
 &lt;li&gt;A What’s new screen, opened from About, that lists the changes in your version and older ones.&lt;/li&gt;
-&lt;li&gt;The Mac and Windows installers have Ligpit’s own look.&lt;/li&gt;
+&lt;li&gt;The Mac and Windows installers have Ligpit’s own look. On a Windows computer without Microsoft’s WebView2, the installer downloads it from Microsoft. Ligpit itself never goes online.&lt;/li&gt;
 &lt;li&gt;The website has a Get Ligpit page. It shows how to open Ligpit the first time and file your first paper.&lt;/li&gt;
 &lt;li&gt;The website fits a phone held sideways, is easier to tap, and shows still pictures if you ask your browser to save data.&lt;/li&gt;
 &lt;li&gt;The website has a Help page with answers about your papers, your folder and moving to another computer.&lt;/li&gt;

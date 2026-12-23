@@ -623,6 +623,7 @@ fn undo_restores_metadata_and_row_fields_that_existed_before_filing() {
         snoozed_until: Some("2026-01-10".to_string()),
         filed_at_us: None,
         rotated_deg: None,
+        extra: Default::default(),
     };
     metadata::write_metadata(&vault_root, &old_metadata).expect("seed metadata");
     let restarted = AppState::new(&app_data, engine());
@@ -905,7 +906,7 @@ fn undo_index_failure_still_restores_the_file_for_the_next_start() {
     let error = state
         .undo_filing(id)
         .expect_err("index update failure is reported");
-    assert_eq!(error.code, "indexFailed");
+    assert_eq!(error.code, "moveFailed");
     assert!(!vault_path(&vault_root, &filed.file.path).exists());
     assert_eq!(
         read_file(&vault_path(&vault_root, &original_rel)),
@@ -968,23 +969,23 @@ fn undo_available_after_second_metadata_write_fails() {
             },
         )
         .expect_err("the second metadata write fails");
-    assert_eq!(error.code, "metadataFailed");
+    assert_eq!(error.code, "moveFailed");
     assert_eq!(
         read_file(&vault_path(&vault_root, filed_rel)),
         original_bytes
     );
     assert!(!vault_path(&vault_root, &original_rel).exists());
     let row_after_failure = state.get_file(id).expect("row still readable");
-    assert_eq!(row_after_failure.path, original_rel);
-    assert_eq!(row_after_failure.shelf, None);
+    assert_eq!(row_after_failure.path, filed_rel);
+    assert_eq!(row_after_failure.shelf, Some("Receipts".to_string()));
     let first_metadata = metadata::read_metadata(&vault_root, &sha)
         .expect("metadata read")
         .expect("the first metadata write exists");
     assert_eq!(first_metadata.last_known_rel_path, original_rel);
     assert_eq!(first_metadata.store.as_deref(), Some("Acme"));
     let receipts = shelf_row(&state, "Receipts");
-    assert_eq!(receipts.count, 0);
-    assert_eq!(receipts.last_filed_title, None);
+    assert_eq!(receipts.count, 1);
+    assert_eq!(receipts.last_filed_title.as_deref(), Some("filed.png"));
 
     let undone = state.undo_filing(id).expect("undo after metadata failure");
     assert_eq!(undone.restored_name, "original");
@@ -1073,7 +1074,7 @@ fn undo_available_after_file_file_index_update_fails() {
             },
         )
         .expect_err("the index update fails");
-    assert_eq!(error.code, "indexFailed");
+    assert_eq!(error.code, "moveFailed");
     assert_eq!(
         read_file(&vault_path(&vault_root, filed_rel)),
         original_bytes
@@ -2123,6 +2124,7 @@ fn undo_restores_details_when_the_saved_record_is_gone() {
         snoozed_until: Some("2026-01-10".to_string()),
         filed_at_us: None,
         rotated_deg: None,
+        extra: Default::default(),
     };
     metadata::write_metadata(&vault_root, &old_metadata).expect("seed metadata");
     drop(state);
@@ -2403,4 +2405,76 @@ fn startup_tells_the_window_about_a_conflict_copy_of_a_record() {
     assert_eq!(row.item.as_deref(), Some("Hammer"));
     let receipts = restarted.list_shelf("Receipts").expect("receipts");
     assert_eq!(receipts.len(), 1);
+}
+
+#[test]
+fn undo_with_a_damaged_record_moves_nothing() {
+    let temp = temp_dir("ligpit-undo-damaged-record");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let (id, original_rel, sha) = import_ready(&state, temp.path(), "photo.png", 41);
+    let filed = file_into(&state, id, "Receipts", "2026-03-14", "Acme", "Hammer");
+    write_file(
+        &vault_root
+            .join(".ligpit")
+            .join("metadata")
+            .join(format!("{sha}.json")),
+        b"not json",
+    );
+
+    let error = state.undo_filing(id).expect_err("unreadable details");
+    assert_eq!(error.code, "metadataFailed");
+    assert!(vault_path(&vault_root, &filed.file.path).is_file());
+    assert!(!vault_path(&vault_root, &original_rel).exists());
+}
+
+#[test]
+fn undo_that_cannot_save_details_still_lists_the_paper_in_inbox() {
+    let temp = temp_dir("ligpit-undo-details-after-move");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let (id, original_rel, _) = import_ready(&state, temp.path(), "photo.png", 42);
+    file_into(&state, id, "Receipts", "2026-03-14", "Acme", "Hammer");
+
+    commands_testing::fail_next_post_move_metadata_write();
+    let error = state.undo_filing(id).expect_err("details not saved");
+    assert_eq!(error.code, "moveFailed");
+    assert!(error.message.starts_with("This file moved back, but "));
+    assert_eq!(state.get_file(id).expect("row").path, original_rel);
+}
+
+#[test]
+fn filing_that_cannot_update_its_list_says_the_file_moved() {
+    let temp = temp_dir("ligpit-file-list-after-move");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let (id, _, _) = import_ready(&state, temp.path(), "photo.png", 43);
+    let filed_rel = "Receipts/2026/filed.png";
+
+    commands_testing::fail_next_index_update();
+    let error = state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-03-14".to_string()),
+                store: Some("Acme".to_string()),
+                item: Some("Hammer".to_string()),
+                filename: Some("filed.png".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect_err("list update fails");
+    assert_eq!(error.code, "moveFailed");
+    assert_eq!(
+        error.message,
+        "This file moved, but Ligpit couldn't update its list of your papers. Your files are safe in your folder."
+    );
+    assert!(vault_path(&vault_root, filed_rel).is_file());
 }

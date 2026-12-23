@@ -447,3 +447,7 @@ button.ed { cursor: pointer; line-height: 1.35; font-weight: var(--weight-regula
   .pull > kbd { font-size: 0.6875rem; }
   .verb { font-size: var(--text-xs); }
 }
+/* In a short window with very large text the sentence needs the room more than the standing help. */
+@container (max-width: 48rem) and (max-height: 22rem) {
+  :root[style*='font-size'] .say:not(.nudge, .unread) .hint { display: none; }
+}

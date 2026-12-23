@@ -860,7 +860,13 @@ class AppSession {
           return false;
         }
       }, 300);
-      this.browser = await chromium.connectOverCDP(`http://127.0.0.1:${this.port}`, { timeout: 10_000 });
+      // The port can answer before a busy runner lets the debugger in, so a slow first try gets a second one.
+      const connect = () => chromium.connectOverCDP(`http://127.0.0.1:${this.port}`, { timeout: 10_000 });
+      this.browser = await connect().catch((error) => {
+        if (!/Timeout/.test(String(error))) throw error;
+        log(`debugger did not answer in time, trying once more: ${String(error).split('\n')[0]}`);
+        return connect();
+      });
       this.page = await this.attachPage();
       return this.page;
     } catch (error) {

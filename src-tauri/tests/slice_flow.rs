@@ -1117,7 +1117,7 @@ fn rebuild_after_interrupted_filing_preserves_file_and_metadata() {
             },
         )
         .expect_err("index write is interrupted");
-    assert_eq!(error.code, "indexFailed");
+    assert_eq!(error.code, "moveFailed");
 
     let expected = "Receipts/2026/filed.png";
     assert!(!vault_root.join("Inbox").join("photo.png").exists());
@@ -1313,6 +1313,8 @@ fn describe_files_answers_a_list_with_a_limit_and_isolates_a_bad_paper() {
     }
     let imported = state.import_paths(paths).expect("import list");
     let ids: Vec<i64> = imported.iter().map(|file| file.id.expect("id")).collect();
+    // Both answers below must see the same words, so reading ends first.
+    assert!(state.wait_until_ocr_idle(Duration::from_secs(60)));
     let described = state
         .describe_files(&[ids[0], 9_999_999, ids[1], ids[2]])
         .expect("describe list");
@@ -3139,7 +3141,7 @@ fn restart_after_interrupted_filing_fixes_index() {
             },
         )
         .expect_err("index update fails");
-    assert_eq!(error.code, "indexFailed");
+    assert_eq!(error.code, "moveFailed");
     drop(state);
 
     let restarted = AppState::new(&app_data, engine);
@@ -3343,4 +3345,70 @@ fn undo_record_from_old_vault_never_acts_on_new_vault() {
         !vault_b.join("Inbox/pause-filing-photo.png").exists(),
         "B's paper must not be moved into B's Inbox"
     );
+}
+
+#[test]
+fn import_after_the_vault_folder_was_renamed_creates_nothing() {
+    let temp = temp_dir("ligpit-slice-renamed-vault");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine("RENAMED 1111"));
+    choose_vault(&state, &vault_root);
+    std::fs::rename(&vault_root, temp.path().join("Vault 2026")).expect("rename folder");
+    let source = temp.path().join("lamp.png");
+    write_file(&source, &synthetic_png(77));
+
+    let error = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect_err("a missing folder is not remade");
+    assert_eq!(error.code, "vaultMissing");
+    assert!(!vault_root.exists());
+}
+
+#[test]
+fn import_mid_drop_after_the_vault_folder_was_renamed_creates_nothing() {
+    let temp = temp_dir("ligpit-slice-renamed-mid-drop");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let renamed_root = temp.path().join("Vault 2026");
+    let source_dir = temp.path().join("source");
+    let state = Arc::new(AppState::new(&app_data, engine("RENAMED DROP 2222")));
+    choose_vault(&state, &vault_root);
+
+    let mut paths = Vec::new();
+    for index in 0..3u8 {
+        let path = source_dir.join(format!("drop-{index}.png"));
+        write_file(&path, &synthetic_png(index.wrapping_add(240)));
+        paths.push(path.to_string_lossy().into_owned());
+    }
+    let pause = commands_testing::pause_import_after("drop-", 1);
+    let worker_state = Arc::clone(&state);
+    let worker = std::thread::spawn(move || worker_state.import_paths(paths));
+    assert!(pause.wait_started(Duration::from_secs(60)));
+    assert!(wait_until(Duration::from_secs(60), || {
+        state.list_inbox().expect("inbox").len() == 1
+    }));
+    std::fs::rename(&vault_root, &renamed_root).expect("rename folder");
+    pause.release();
+    let imported = worker
+        .join()
+        .expect("import thread")
+        .expect("import returns its per-file answers");
+    assert_eq!(imported.len(), 3);
+    assert_eq!(imported[0].status, intake::ImportStatus::Imported);
+    assert!(imported[1..]
+        .iter()
+        .all(|result| result.status != intake::ImportStatus::Imported));
+    assert!(
+        !vault_root.exists(),
+        "the old main folder is not made again"
+    );
+    assert_eq!(entry_names(&renamed_root.join("Inbox")), vec!["drop-0.png"]);
+    assert_eq!(
+        read_file(&renamed_root.join("Inbox").join("drop-0.png")),
+        synthetic_png(240)
+    );
+    let inbox = state.list_inbox().expect("inbox");
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].path, "Inbox/drop-0.png");
 }

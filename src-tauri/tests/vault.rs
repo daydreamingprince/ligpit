@@ -29,6 +29,7 @@ fn valid_metadata(hash: &str, rel_path: &str) -> Metadata {
         snoozed_until: None,
         filed_at_us: None,
         rotated_deg: None,
+        extra: Default::default(),
     }
 }
 
@@ -440,9 +441,15 @@ fn metadata_rejects_invalid_hashes_paths_dates_states_and_sizes() {
         }
     }
 
-    for state in ["", "waiting", "PENDING", "nonee"] {
+    for state in [
+        "".to_string(),
+        "a b".to_string(),
+        "Done".to_string(),
+        "PENDING".to_string(),
+        "a".repeat(33),
+    ] {
         let mut meta = good.clone();
-        meta.state = state.to_string();
+        meta.state = state.clone();
         assert!(
             metadata::write_metadata(&root, &meta).is_err(),
             "state {state:?} should be rejected"

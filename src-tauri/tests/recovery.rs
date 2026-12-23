@@ -510,6 +510,7 @@ fn metadata_fields_are_explicitly_listed_when_cache_records_are_written() {
         snoozed_until,
         filed_at_us,
         rotated_deg,
+        extra,
     } = Metadata::new("0".repeat(64), "Inbox/paper.png");
     let _ = (
         version,
@@ -524,6 +525,7 @@ fn metadata_fields_are_explicitly_listed_when_cache_records_are_written() {
         snoozed_until,
         filed_at_us,
         rotated_deg,
+        extra,
     );
 }
 

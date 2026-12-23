@@ -130,6 +130,44 @@ describe('a filing that fails', () => {
     expect(store.getState().slip?.message).not.toMatch(/still in Inbox/);
   });
 
+  it('puts the paper back when filing stops before it moves', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    core.fail('file_file', 'indexFailed');
+    store.file();
+    await vi.waitFor(() => expect(store.getState().files).toHaveLength(1));
+    expect(store.getState().files[0]!.id).toBe(1);
+    expect(store.getState().slip?.message).toContain('still in Inbox');
+  });
+
+  it('shows a paper moved back when undo cannot update the list', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    store.file();
+    await vi.waitFor(() => expect(store.getState().slip?.message).toMatch(/Filed in/));
+    const message = "This file moved back, but Ligpit couldn't update its list of your papers. Your files are safe in your folder.";
+    core.fail('undo_filing', 'moveFailed', message);
+    const before = core.called('list_inbox').length;
+    store.undo();
+    await vi.waitFor(() => expect(store.getState().slip?.message).toBe(message));
+    await vi.waitFor(() => expect(core.called('list_inbox').length).toBeGreaterThan(before));
+    expect(store.getState().files).toHaveLength(1);
+    expect(store.getState().files[0]!.id).toBe(1);
+  });
+
+  it('shows a paper moved back when taking back a change cannot update the list', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    store.file();
+    await vi.waitFor(() => expect(store.getState().slip?.message).toMatch(/Filed in/));
+    const moved = await ipc.moveFile(1, 'Bills', null);
+    await store.moved(moved.file);
+    store.changed(1, 'Moved to Bills.', 'Bills', 'Moved back.');
+    const message = "This file moved back, but Ligpit couldn't update its list of your papers. Your files are safe in your folder.";
+    core.fail('undo_filing', 'moveFailed', message);
+    const before = core.called('list_inbox').length;
+    store.undo();
+    await vi.waitFor(() => expect(store.getState().slip?.message).toBe(message));
+    await vi.waitFor(() => expect(core.called('list_inbox').length).toBeGreaterThan(before));
+  });
+
   it('leaves an open list of drawers on the paper it was opened for', async () => {
     const { core, store } = await started({ inbox: [receipt(1), receipt(2)] });
     const release = core.hold('file_file');

@@ -19,7 +19,7 @@ test('every installer picture named in the settings is in the repository', () =>
 
 test('the Windows setup keeps its per-user install and WebView setting', () => {
   assert.equal(nsis.installMode, 'currentUser');
-  assert.deepEqual(bundle.windows.webviewInstallMode, { type: 'skip' });
+  assert.deepEqual(bundle.windows.webviewInstallMode, { type: 'embedBootstrapper' });
 });
 
 test('the Windows pictures are 24-bit uncompressed BMP in the sizes NSIS asks for', () => {

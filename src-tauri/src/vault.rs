@@ -795,6 +795,7 @@ impl RecordCache {
             snoozed_until: row.snoozed_until.clone(),
             filed_at_us: row.filed_at_us,
             rotated_deg,
+            extra: Default::default(),
         }
     }
 }

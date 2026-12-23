@@ -56,7 +56,7 @@
     },
     "windows": {
       "webviewInstallMode": {
-        "type": "skip"
+        "type": "embedBootstrapper"
       },
       "nsis": {
         "installMode": "currentUser",
