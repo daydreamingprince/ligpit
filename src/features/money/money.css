@@ -53,7 +53,7 @@
 
 /* ----- the receipt ----- */
 .rc-lift { filter: drop-shadow(0 1px 1px rgb(60 45 20 / 0.18)) drop-shadow(0 14px 18px rgb(60 45 20 / 0.16)); transform: rotate(-0.6deg); }
-.rc { --dim: #6E665B; --teeth: 9px; color: var(--color-sheet-ink); padding: 30px 26px 34px; font: 13px/1.5 var(--font-mono);
+.rc { --dim: #6E665B; --teeth: 9px; color: var(--color-sheet-ink); padding: 30px 26px 34px; font: var(--text-sm)/1.5 var(--font-mono);
   background: linear-gradient(100deg, rgb(120 95 50 / 0.08), transparent 14%, rgb(255 255 255 / 0.5) 42%, transparent 70%, rgb(120 95 50 / 0.1)), var(--color-sheet);
   -webkit-mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) bottom / 18px 51% repeat-x, conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg) top / 18px 51% repeat-x;
   mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) bottom / 18px 51% repeat-x, conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg) top / 18px 51% repeat-x; }
@@ -62,7 +62,7 @@
 .rc h2 { font-size: inherit; font-weight: var(--weight-regular); }
 .rc-head, .rc-foot, .rc-blank { text-align: center; }
 .rc-head svg { display: block; margin: 0 auto 4px; }
-.rc-brand { font: var(--weight-semibold) 20px/1.3 var(--font-sans); letter-spacing: 0.02em; }
+.rc-brand { font: var(--weight-semibold) 1.25rem/1.3 var(--font-sans); letter-spacing: 0.02em; }
 .rc-blank { padding: 10px 0; }
 .rc-dim { color: var(--dim); }
 .rc-row { display: flex; justify-content: space-between; gap: 12px; }
@@ -74,7 +74,7 @@
 .rc-line[aria-pressed='true'] { background: #F3D58C; color: #231F1A; }
 .rc-type { margin-top: 8px; font-weight: var(--weight-medium); }
 .rc-shop { padding-left: 18px; }
-.rc-total { margin-top: 10px; font-size: 19px; font-weight: var(--weight-medium); }
+.rc-total { margin-top: 10px; font-size: 1.1875rem; font-weight: var(--weight-medium); }
 .rc-note { font-size: 11.5px; color: var(--dim); margin-top: 4px; }
 .rc-slip { display: block; width: 100%; margin: 0 0 12px; padding: 7px; border-radius: 2px; border-left: 4px solid #B24C32; background: #E4D7BD; color: #3A3228; font-weight: var(--weight-semibold); font-size: 13px; transform: rotate(-1deg); box-shadow: 0 1px 4px rgb(60 45 20 / 0.2); }
 .rc-answer { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 6px; }

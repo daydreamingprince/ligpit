@@ -234,7 +234,8 @@ export default function App() {
       const live = store.getState();
       if (command && key === 'k') {
         event.preventDefault();
-        if (live.phase === 'desk') search();
+        // A code filling the screen stays in front until it is closed.
+        if (live.phase === 'desk' && !document.querySelector('.qr [aria-modal="true"]')) search();
         return;
       }
       if (command && key === 'o') {

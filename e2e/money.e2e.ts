@@ -38,6 +38,16 @@ test('the three places share one header, one way back and the same keys', async 
   }
 });
 
+test('Search opens over a place and Escape comes back to it', async ({ page }) => {
+  await page.goto('/dev.html?scene=qr');
+  await expect(page.locator('.qr-sheet')).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+k');
+  await expect(page.getByRole('dialog', { name: 'Search' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Search' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { level: 1, name: 'QR codes' })).toBeVisible();
+});
+
 for (const [width, zoom] of [[960, '100%'], [960, '200%'], [1200, '200%']] as const) {
   test(`the top bar fits at ${width} wide with ${zoom} text`, async ({ page }) => {
     await page.setViewportSize({ width, height: 640 });
