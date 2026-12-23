@@ -32,12 +32,68 @@ export function shortTail(code: Labelled): string | null {
   return null;
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function plainDate(text: string): string {
+  const match = /^(\d{4})-(\d\d)-(\d\d)/.exec(text);
+  const month = match && MONTHS[Number(match[2]) - 1];
+  return month ? `${Number(match[3])} ${month} ${match[1]}` : text;
+}
+
+const region = (code: string) => {
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'region' }).of(code) ?? code;
+  } catch {
+    return code;
+  }
+};
+
+/**
+ * The stored details in everyday words. A detail with no everyday words is left out, so a
+ * new technical field from the core can never appear on screen by itself.
+ */
+export function plainDetails(code: Labelled): string[] {
+  return code.masked_details.flatMap((detail) => {
+    if (detail === 'hidden network') return ['Its name is hidden from Wi-Fi lists'];
+    const ending = /^(account|phone) ending (\S+)$/.exec(detail);
+    if (ending) return [`${ending[1] === 'phone' ? 'Phone' : 'Account'} number ends in ${ending[2]}`];
+    if (detail === 'account hidden') return ['Account number hidden'];
+    if (detail === 'phone hidden') return ['Phone number hidden'];
+    const at = detail.indexOf(': ');
+    const value = detail.slice(at + 2);
+    switch (at < 0 ? '' : detail.slice(0, at)) {
+      case 'security':
+        return [/^(none|nopass)$/i.test(value) ? 'No password needed' : 'Needs a password'];
+      case 'city':
+        return [value];
+      case 'country':
+        return [/^[A-Z]{2}$/.test(value) ? region(value) : value];
+      case 'currency':
+        return [`Paid in ${value}`];
+      case 'org':
+        return [value];
+      case 'email':
+        return [`Email ${value}`];
+      case 'account':
+        return [`Account ${value}`];
+      case 'location':
+        return [`At ${value}`];
+      case 'starts':
+        return [`Starts ${plainDate(value)}`];
+      case 'issuer':
+        return value === code.app_label ? [] : [`From ${value}`];
+      default:
+        return [];
+    }
+  });
+}
+
 export function markWords(code: Labelled): string[] {
   const { fixed_amount: amount, looks_single_use: once, expiry } = code.marks;
   return [
     amount ? `Fixed amount ${[amount.currency, amount.amount].filter(Boolean).join(' ')}` : null,
     once ? 'Looks single-use' : null,
-    expiry ? `Expires ${expiry.slice(0, 10)}` : null,
+    expiry ? `${code.kind === 'event' ? 'Until' : 'Expires'} ${plainDate(expiry)}` : null,
   ].filter((word): word is string => !!word);
 }
 
@@ -78,8 +134,12 @@ const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLo
 /** Codes that hold every typed word, best name first. Only stored safe fields are searched. */
 export function find(records: readonly QrRecord[], query: string): QrRecord[] {
   const words = fold(query).split(/\s+/).filter(Boolean);
+  const phrase = words.join(' ');
   const score = (record: QrRecord) => {
     const person = fold(record.person_label ?? '');
+    // The typed name itself comes before longer names that merely hold its words.
+    if (person === phrase) return -2;
+    if (person.startsWith(phrase)) return -1;
     if (person.startsWith(words[0]!)) return 0;
     if (person.split(/\s+/).some((part) => part.startsWith(words[0]!))) return 1;
     return person.includes(words[0]!) ? 2 : 3;
@@ -95,8 +155,17 @@ export function find(records: readonly QrRecord[], query: string): QrRecord[] {
 /** Codes of the same kind under the same name: the ones easy to mix up. */
 export function alike(records: readonly QrRecord[], record: QrRecord): QrRecord[] {
   if (!record.person_label || record.kind === 'sign_in_code') return [record];
-  const who = fold(record.person_label);
-  return records.filter((other) => other.kind === record.kind && fold(other.person_label ?? '') === who);
+  // Accents count here: Peña and Pena are two names, though typing "pena" finds both.
+  const same = (name: string | null) => (name ?? '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+  const who = same(record.person_label);
+  return records.filter((other) => other.kind === record.kind && same(other.person_label) === who);
+}
+
+/** The name under an open code, with the last digits only when another code reads the same. */
+export function fullName(records: readonly QrRecord[], record: QrRecord): string {
+  const name = codeName(record);
+  const tail = shortTail(record);
+  return tail && alike(records, record).some((other) => other !== record && codeName(other) === name) ? `${name} · ${tail}` : name;
 }
 
 /** Characters that could hide or reorder part of an address are written out. */

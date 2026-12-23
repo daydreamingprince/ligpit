@@ -26,7 +26,9 @@ export function FullCode({ store, sha256, crop, name, others, marks, onClose }: 
         Close <kbd>Esc</kbd>
       </button>
       <CodePicture store={store} sha256={sha256} crop={crop} maxPx={FULL_PX} />
-      <p className="qr-full-name">{name}</p>
+      <p className="qr-full-name" dir="auto" data-long={name.length > 48}>
+        {name}
+      </p>
       {marks.length > 0 && <p className="qr-full-more">{marks.join(' · ')}</p>}
       {others && <p className="qr-full-more">← → shows the other one</p>}
     </div>

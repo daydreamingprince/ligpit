@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { clearMocks } from '@tauri-apps/api/mocks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SAMPLE_POSTER, SAMPLE_QR, sampleCodes, type FakeQr } from '../../dev/fakeQr';
+import { SAMPLE_POSTER, SAMPLE_QR, sampleCodes, sampleDrop, sampleNames, type FakeQr } from '../../dev/fakeQr';
 import { installFakeCore } from '../../dev/fakeCore';
-import { addressParts, alike, find, sentence, visible } from './model';
+import { clearDrop, offerDrop } from './drop';
+import { addressParts, alike, find, fullName, markWords, plainDetails, sentence, visible } from './model';
 import { QrView } from './QrView';
 
 // jsdom has no canvas; the pictures are looked at in the browser visits.
@@ -11,6 +12,7 @@ beforeEach(() => void vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockRe
 
 afterEach(() => {
   cleanup();
+  clearDrop();
   clearMocks();
 });
 
@@ -98,7 +100,7 @@ describe('the QR view', () => {
     open();
     await type('tita');
     press('Enter');
-    await screen.findByRole('dialog', { name: 'Tita Sample has 2 codes. Which one?' });
+    await screen.findByRole('dialog', { name: '2 codes are named Tita Sample. Which one?' });
     press('2');
     await screen.findByRole('dialog', { name: 'Tita Sample · Example Bank' });
     press('ArrowRight');
@@ -173,5 +175,77 @@ describe('the QR view', () => {
     installFakeCore({ qr: sampleCodes(), failures: { qr_list: 'indexFailed' } });
     render(<QrView onClose={() => {}} onAddFiles={() => {}} />);
     await screen.findByRole('button', { name: 'Try again' });
+  });
+});
+
+describe('plain words', () => {
+  it('leaves no technical field on screen', () => {
+    expect(plainDetails(SAMPLE_QR.wifi.record)).toEqual(['Needs a password']);
+    expect(plainDetails(SAMPLE_QR.login.record)).toEqual([]);
+    expect(plainDetails(SAMPLE_QR.link.record)).toEqual([]);
+    expect(plainDetails(SAMPLE_QR.store.record)).toEqual(['Port Ellery', 'Account number ends in 3105']);
+    expect(plainDetails({ ...SAMPLE_QR.wifi.record, masked_details: ['security: nopass', 'brand new: thing'] })).toEqual(['No password needed']);
+    expect(markWords(SAMPLE_QR.event.record)).toEqual(['Until 9 Jan 2027']);
+  });
+});
+
+describe('names', () => {
+  const names = () => sampleNames().map((code) => code.record);
+
+  it('finds names with accents and in other scripts', () => {
+    expect(find(names(), 'nina').map((r) => r.sha256)).toEqual(['nena']);
+    expect(find(names(), '見本は').map((r) => r.sha256)).toEqual(['hanako']);
+    expect(find(names(), 'سار').map((r) => r.sha256)).toEqual(['sara']);
+    expect(find(names(), 'дар').map((r) => r.sha256)).toEqual(['darya']);
+  });
+
+  it('puts the typed name before a longer one that holds the same words', () => {
+    expect(find(names(), 'maria sample')[0]!.sha256).toBe('maria-1');
+  });
+
+  it('tells two people with one name apart by the last digits', () => {
+    const all = names();
+    const maria = all.find((r) => r.sha256 === 'maria-1')!;
+    expect(alike(all, maria)).toHaveLength(2);
+    expect(fullName(all, maria)).toBe('Maria Sample · Sample Pay · ··6635');
+    expect(fullName(all, all[0]!)).toBe('Aling Niña Peñafrancia · Sample Pay');
+  });
+});
+
+describe('a pile of screenshots', () => {
+  const drop = () => {
+    const codes = sampleDrop();
+    const undo = vi.fn(async () => {});
+    offerDrop({ sha256s: codes.map((c) => c.record.sha256), undo });
+    open(codes);
+    return { undo };
+  };
+
+  it('counts each kind, holds out what needs a person, and Done leaves them filed', async () => {
+    drop();
+    const sorted = await screen.findByRole('dialog', { name: '11 screenshots sorted, 2 held out' });
+    const counts = within(within(sorted).getByRole('list', { name: 'Sorted by kind' })).getAllByRole('listitem');
+    expect(counts.map((item) => item.querySelector('b')!.textContent)).toEqual(['3', '1', '1', '1', '1', '1', '1']);
+    expect(within(sorted).getByText(/Couldn’t be read/)).toBeTruthy();
+    expect(within(sorted).getByText('Needs a name.')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Done'));
+    press('Escape');
+    expect(screen.queryByRole('dialog', { name: /sorted/ })).toBeNull();
+  });
+
+  it('takes the whole drop back with one key', async () => {
+    const { undo } = drop();
+    await screen.findByRole('dialog', { name: /sorted/ });
+    await act(async () => {
+      fireEvent.keyDown(document.activeElement!, { key: 'z', ctrlKey: true });
+    });
+    expect(undo).toHaveBeenCalledOnce();
+    expect(await screen.findAllByText('Undone. 11 screenshots were taken back.')).not.toHaveLength(0);
+  });
+
+  it('opens the name form for one that is held out', async () => {
+    drop();
+    fireEvent.click(await screen.findByRole('button', { name: 'Name it: Payment code ··9051' }));
+    expect(await screen.findByRole('textbox', { name: 'Name' })).toBeTruthy();
   });
 });

@@ -26,11 +26,11 @@ export function EditLabels({ store, record, onDone }: { store: QrStore; record: 
       </fieldset>
       <label>
         Name
-        <input value={person} maxLength={80} autoComplete="off" onChange={(e) => setPerson(e.target.value)} />
+        <input dir="auto" value={person} maxLength={80} autoComplete="off" onChange={(e) => setPerson(e.target.value)} />
       </label>
       <label>
         App
-        <input value={app} maxLength={80} autoComplete="off" onChange={(e) => setApp(e.target.value)} />
+        <input dir="auto" value={app} maxLength={80} autoComplete="off" onChange={(e) => setApp(e.target.value)} />
       </label>
       {failed && (
         <p className="qr-note" role="alert">

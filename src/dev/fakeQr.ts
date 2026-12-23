@@ -1,5 +1,6 @@
 // Pretend QR codes for the development page and tests. The pattern cannot be scanned: two
 // corner squares, no timing or format data, and a band reading SAMPLE across it.
+import { offerDrop } from '../features/qr/drop';
 import type { LinkPreview, Marks, QrFound, QrKind, QrRecord } from '../features/qr/types';
 
 export interface FakeQr {
@@ -49,7 +50,7 @@ export const SAMPLE_QR = {
     link: link('parcel.invalid', 'http://courier.example@parcel.invalid/track/sample', { not_https: true, user_info_before_host: true }),
   }),
   contact: fakeQr('kuya', 'contact', 'Kuya Example', null, ['email: k•••@post.example']),
-  event: fakeQr('reunion', 'event', 'Sample Reunion', null, ['starts: 2027-01-09']),
+  event: fakeQr('reunion', 'event', 'Sample Reunion', null, ['location: Port Ellery Hall'], { marks: { expiry: '2027-01-09' } }),
   login: fakeQr('mail-login', 'sign_in_code', null, 'Sample Mail', ['type: totp']),
   blurry: fakeQr('blurry', 'other', 'Blurry screenshot', null, [], { unread: true }),
 } satisfies Record<string, FakeQr>;
@@ -67,6 +68,33 @@ export const SAMPLE_POSTER: FakeQr = {
 };
 
 export const sampleCodes = (): FakeQr[] => [...Object.values(SAMPLE_QR), SAMPLE_POSTER];
+
+const pay = (id: string, person: string, app: string, tail: string, city?: string) =>
+  fakeQr(id, 'payment', person, app, [...(city ? [`city: ${city}`] : []), `account ending ${tail}`]);
+
+/** Names that test the screens: accents, other scripts, very long, and two people with one name. */
+export const sampleNames = (): FakeQr[] => [
+  pay('nena', 'Aling Niña Peñafrancia', 'Sample Pay', '1180'),
+  pay('hanako', '見本はなこ', 'Sample Pay', '2291'),
+  pay('sara', 'مثال سارة', 'Example Bank', '3302'),
+  pay('darya', 'Дарья Пример', 'Sample Pay', '4413'),
+  pay('long', 'Maria Cristina Concepcion dela Cruz-Santos Example of the Corner Sample Sari-Sari', 'Example Savings and Cooperative Bank', '5524'),
+  pay('maria-1', 'Maria Sample', 'Sample Pay', '6635', 'Port Ellery'),
+  pay('maria-2', 'Maria Sample', 'Sample Pay', '7746', 'Larkspur'),
+];
+
+/** A made-up crowd, for timing: `count` payment codes under different invented names. */
+export function manyCodes(count: number): FakeQr[] {
+  const first = ['Abe', 'Bea', 'Caloy', 'Dina', 'Elmo', 'Fe', 'Gino', 'Hana', 'Ising', 'Jun'];
+  return Array.from({ length: count }, (_, i) => pay(`many-${i}`, `${first[i % 10]} Sample ${i + 1}`, 'Sample Pay', String(1000 + i)));
+}
+
+/** One pretend drop: a mix of kinds, one with no name and one that cannot be read. */
+export const sampleDrop = (): FakeQr[] => [
+  ...[SAMPLE_QR.titaPay, SAMPLE_QR.titaBank, SAMPLE_QR.store, SAMPLE_QR.wifi, SAMPLE_QR.ticket, SAMPLE_QR.link, SAMPLE_QR.contact, SAMPLE_QR.event, SAMPLE_QR.login],
+  fakeQr('nameless', 'payment', null, null, ['account ending 9051']),
+  SAMPLE_QR.blurry,
+];
 
 const seedOf = (text: string) => [...text].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 2147483648, 7);
 
@@ -136,13 +164,24 @@ export async function drawQr(qr: FakeQr, maxPx: number): Promise<ArrayBuffer> {
   } else {
     pattern(c, seedOf(id), 0, 0, side);
   }
-  const blob = await new Promise<Blob>((done) => canvas.toBlob((b) => done(b!), 'image/png'));
-  return blob.arrayBuffer();
+  // Not toBlob: browsers may hold its answer until they are idle, which would be timed as the app's.
+  const encoded = atob(canvas.toDataURL('image/png').split(',')[1]!);
+  return Uint8Array.from(encoded, (c) => c.charCodeAt(0)).buffer;
 }
 
 /** The pretend core's QR commands. */
 export function qrHandlers(codes: FakeQr[]) {
   const by = new Map(codes.map((code) => [code.record.sha256, code]));
+  // The development page and browser visits ask for more with the address: qrnames, qrmany=200, qrdrop.
+  const asked = codes.length ? new URLSearchParams(location.search) : new URLSearchParams();
+  const add = (more: FakeQr[]) => more.forEach((code) => by.set(code.record.sha256, code));
+  if (asked.has('qrnames')) add(sampleNames());
+  if (asked.has('qrmany')) add(manyCodes(Number(asked.get('qrmany'))));
+  if (asked.has('qrdrop')) {
+    add(sampleDrop().filter((code) => !by.has(code.record.sha256)));
+    const sha256s = sampleDrop().map((code) => code.record.sha256);
+    offerDrop({ sha256s, undo: async () => sha256s.forEach((id) => by.delete(id)) });
+  }
   const missing = () => Promise.reject({ code: 'notFound', message: 'Fake failure.' });
   return {
     qr_list: () => [...by.values()].map((code) => code.record),
