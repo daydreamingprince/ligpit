@@ -20,6 +20,9 @@ import { isMac } from './features/shell/platform';
 import { ShelfView } from './features/look/ShelfView';
 import { Preview } from './features/look/Preview';
 import { Search, type Recent } from './features/look/Search';
+import { ComingUp } from './features/reminders/ComingUp';
+import { DeskCalendar } from './features/reminders/DeskCalendar';
+import { createRemindersStore } from './features/reminders/store';
 import { capitalize, titleFromFilename } from './features/desk/format';
 import { onFileDrop, onOcrProgress, openLink, pickFiles, recentFilings, SHELVES, type AboutLink, type FileView, type Shelf } from './lib/ipc';
 
@@ -109,6 +112,7 @@ export default function App() {
     const active = document.activeElement;
     drawerOpener.current = active instanceof HTMLElement ? active : null;
     setOpened(shelf);
+    setComing(false);
   }, []);
   const backToDesk = useCallback(() => {
     const opener = drawerOpener.current;
@@ -125,6 +129,31 @@ export default function App() {
   const [synced, setSynced] = useState(false);
   const [names, setNames] = useState(false);
   const desk = state.phase === 'desk';
+
+  // Coming Up takes the desk's place, like an open drawer.
+  const reminders = useMemo(createRemindersStore, []);
+  const [coming, setComing] = useState(false);
+  const comingOpener = useRef<HTMLElement | null>(null);
+  const openComing = useCallback(() => {
+    comingOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setPreview(null);
+    setOpened(null);
+    setComing(true);
+  }, []);
+  const leaveComing = useCallback(() => {
+    const opener = comingOpener.current;
+    comingOpener.current = null;
+    setComing(false);
+    if (opener?.isConnected) opener.focus();
+    else focusDesk();
+  }, []);
+  useEffect(() => {
+    if (!desk) return;
+    void reminders.load();
+    const again = () => void reminders.load();
+    window.addEventListener('focus', again);
+    return () => window.removeEventListener('focus', again);
+  }, [reminders, desk, state.vaultPath, state.filed, state.touched]);
 
   useEffect(() => {
     if (!searching) return;
@@ -214,6 +243,10 @@ export default function App() {
         if (!event.repeat) void store.toggleMute();
         return;
       }
+      if (coming) {
+        if (key === 'Escape') leaveComing();
+        return;
+      }
       // With a drawer open, the waiting paper is left exactly as it is.
       if (opened) {
         if (key === 'Escape') backToDesk();
@@ -250,7 +283,7 @@ export default function App() {
     };
     window.addEventListener('keydown', keys);
     return () => window.removeEventListener('keydown', keys);
-  }, [store, search, choose, look, opened, backToDesk]);
+  }, [store, search, choose, look, opened, backToDesk, coming, leaveComing]);
 
   useEffect(() => {
     const front = () => void store.checkFolder();
@@ -266,7 +299,7 @@ export default function App() {
     if (active instanceof HTMLElement && active.isContentEditable) active.blur();
   };
 
-  const chosen = desk && state.view === 'desk' ? store.current() : null;
+  const chosen = desk && !coming && state.view === 'desk' ? store.current() : null;
 
   return (
     <div className="win" tabIndex={-1} onMouseDown={hold}>
@@ -277,6 +310,7 @@ export default function App() {
         onSearch={search}
         onAddFiles={() => void choose()}
         onOpenLink={openAboutLink}
+        onComingUp={openComing}
       />
       <main className="main">
         {desk && state.notice && (
@@ -326,12 +360,13 @@ export default function App() {
             }}
           />
         )}
+        {desk && coming && <ComingUp store={reminders} onBack={leaveComing} onLook={look} />}
         {desk && opened && <ShelfView shelf={opened} store={store} count={store.drawers().find((d) => d.shelf === opened)!.count} onLook={look} onBack={backToDesk} />}
-        {desk && !opened && <Desk store={store} onPreview={look} onChoose={() => void choose()} />}
+        {desk && !opened && !coming && <Desk store={store} onPreview={look} onChoose={() => void choose()} />}
       </main>
       {desk && (
         <>
-          <div className="ledge" />
+          <div className="ledge">{!coming && <DeskCalendar store={reminders} onOpen={openComing} />}</div>
           <Drawers drawers={store.drawers()} chosen={chosen?.ready ? chosen.shelf : null} opened={opened} rise={rise} onOpen={openDrawer} got={state.mark} />
         </>
       )}

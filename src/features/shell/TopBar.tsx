@@ -11,10 +11,11 @@ interface Props {
   onSearch: () => void;
   onAddFiles: () => void;
   onOpenLink?: (link: AboutLink) => void | Promise<void>;
+  onComingUp?: () => void;
   mac?: boolean;
 }
 
-export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, mac = isMac() }: Props) {
+export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, onComingUp, mac = isMac() }: Props) {
   return (
     <header className="top">
       {bare ? <span className="word">Ligpit</span> : <AboutName onOpenLink={onOpenLink} />}
@@ -25,6 +26,14 @@ export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, m
             Search <kbd>{shortcut('K', mac)}</kbd>
           </button>
           <span className="grow" />
+          {onComingUp && (
+            <button type="button" className="tb" onClick={onComingUp}>
+              <svg className="i" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path d="M3 3.5h10V13H3zM3 6.5h10M5.5 2v3M10.5 2v3" />
+              </svg>
+              Coming Up
+            </button>
+          )}
           <button type="button" className="tb" onClick={onAddFiles}>
             <Icon name="add" />
             Add files <kbd>{shortcut('O', mac)}</kbd>

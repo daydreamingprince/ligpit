@@ -6,6 +6,7 @@ import {
 } from '../lib/ipc';
 import { buildPaper } from '../features/desk/paperModel';
 import { fake, type FakePaper } from './papers';
+import { fakeReminders, type FakeReminders } from '../features/reminders/fake';
 
 export interface Scenario {
   status?: Partial<VaultStatus>;
@@ -26,6 +27,7 @@ export interface Scenario {
   nameTaken?: boolean;
   /** Papers returned by `recent_filings` before any typing. */
   recent?: FileView[];
+  reminders?: FakeReminders;
 }
 
 export interface FakeCore {
@@ -307,6 +309,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   };
 
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
+    ...fakeReminders(scenario.reminders, already),
     vault_status: () => status,
     vault_inspect: (a): VaultInspect => ({
       path: a.path as string, exists: false, writable: true, hasFiles: false, isVault: false,

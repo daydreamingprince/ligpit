@@ -2,6 +2,7 @@ import type { ChangelogEntry } from '../lib/changelog';
 import type { ImportedFile } from '../lib/ipc';
 import type { FakeCore, Scenario } from './fakeCore';
 import { fake, many } from './papers';
+import { reminderScenes } from '../features/reminders/scenes';
 import { longVersion, threeVersions } from './whatsNewSamples';
 
 const SHELVES: Scenario['shelves'] = [
@@ -43,6 +44,7 @@ const openWhatsNew = async () => {
 const news = (title: string, whatsNew?: Scene['whatsNew']): Scene => ({ title, scenario: desk('warranty'), after: openWhatsNew, whatsNew });
 
 export const SCENES: Record<string, Scene> = {
+  ...reminderScenes(desk('warranty')),
   'first-run': { title: 'First run', scenario: { status: { state: 'noVault', vault: null } } },
   'first-run-sync': { title: 'First run, synced folder', scenario: { status: { state: 'noVault', vault: null }, syncKind: 'GoogleDrive' } },
   'first-run-blocked': { title: 'First run, folder cannot be written', scenario: { status: { state: 'noVault', vault: null }, folders: { '/made-up/Documents/Ligpit Vault': { writable: false } } } },
