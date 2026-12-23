@@ -293,13 +293,13 @@ export function Sentence(props: Props) {
 
   const note =
     unread ? NOTES.badDate
+    : edits.badAmount !== undefined ? NOTES.badAmount
     : paper.state === 'locked' ? NOTES.locked
     : paper.state === 'unreadable' ? NOTES.unreadable
     : paper.state === 'waiting' ? paper.file.ocrDetail
     : paper.doubts.has('date') ? (paper.altDate ? NOTES.dateDoubt : NOTES.dateGuess)
     : paper.doubts.has('store') || paper.doubts.has('item') ? NOTES.wordDoubt
     : paper.doubts.has('shelf') ? NOTES.shelfDoubt
-    : edits.badAmount !== undefined ? NOTES.badAmount
     : paper.money && paper.money.direction !== 'notPayment' && !paper.money.currency ? NOTES.currencyUnknown
     : paper.money?.doubtful ? NOTES.amountDoubt
     : null;
