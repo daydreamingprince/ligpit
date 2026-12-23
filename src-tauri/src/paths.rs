@@ -257,15 +257,28 @@ fn sanitize_with_limits(input: &str, max_units: usize, max_bytes: usize) -> Stri
 }
 
 /// Whether a file name is already a single safe component that fits within
-/// the component limits without further shortening.
+/// the component limits without further shortening. Existing names a person
+/// made by hand are allowed as long as this system can hold them.
 pub(crate) fn is_valid_exact_component(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && units(name) <= MAX_COMPONENT_CHARS
-        && name.len() <= MAX_COMPONENT_BYTES
-        && !is_windows_reserved(name)
-        && sanitize_basic(name) == name
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(['/', '\\', '\0'])
+        || name.eq_ignore_ascii_case(".ligpit")
+        || units(name) > MAX_COMPONENT_CHARS
+        || name.len() > MAX_COMPONENT_BYTES
+    {
+        return false;
+    }
+    if cfg!(windows)
+        && (name.contains(':')
+            || name.ends_with([' ', '.'])
+            || name.chars().any(|ch| ch.is_control())
+            || is_windows_reserved(name))
+    {
+        return false;
+    }
+    true
 }
 
 /// Builds a collision name (`name (2).ext`) inside `max_units` UTF-16 units,

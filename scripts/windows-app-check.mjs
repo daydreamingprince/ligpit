@@ -1608,7 +1608,7 @@ async function troubleScenario(ctx, known) {
     await expect(page.locator('.sentence')).toContainText(/Held Marmalade Jar/i);
     await snap(page, 'trouble-01-held-open-ready');
     await page.keyboard.press('Enter');
-    await expect(page.locator('.slip.on')).toContainText(/couldn.t be moved/i, { timeout: 10_000 });
+    await expect(page.locator('.slip.on')).toContainText('This file is open in another app', { timeout: 10_000 });
     assertFileBytes(heldPath, heldBytes, 'held-open PDF stays in Inbox');
     assert.equal(filesWithHash(join(vaultRoot, 'Receipts'), heldHash).length, 0, 'held-open paper should not appear in Receipts');
     assertNoPartials(vaultRoot);

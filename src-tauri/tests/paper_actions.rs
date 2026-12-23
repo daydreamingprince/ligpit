@@ -2652,6 +2652,275 @@ fn a_new_date_also_reaches_the_identical_copy() {
     assert_eq!(find("copy.png").date.as_deref(), Some("2025-02-03"));
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn a_move_that_cannot_be_put_back_says_the_file_moved() {
+    use std::io;
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine, "ligpit-move-cant-put-back");
+    let (id, _, sha) = import_ready(&fx, "photo.png", 85);
+    file_paper(&fx.state, id, "Receipts", "2026-03-14", "receipt.png");
+    let old_year = vault_path(&fx.root, "Receipts/2026");
+    let moved_path = vault_path(&fx.root, "Bills/2025/receipt.png");
+    fsops_testing::clear();
+    fsops_testing::set_fault(move |point| {
+        if point == fsops_testing::FaultPoint::AfterDirectPublish {
+            if old_year.is_dir() {
+                fs::remove_dir(&old_year).expect("empty old year folder");
+                fs::write(&old_year, b"not a folder").expect("block old year path");
+            }
+            Some(io::Error::other("injected stop after direct rename"))
+        } else {
+            None
+        }
+    });
+    let error = fx
+        .state
+        .move_file(id, "Bills", Some("2025-02-03"))
+        .expect_err("the move back is refused");
+    fsops_testing::clear();
+    assert_eq!(error.code, "moveFailed");
+    assert!(
+        error.message.starts_with("This file moved, but "),
+        "message: {}",
+        error.message
+    );
+    assert!(moved_path.is_file(), "the paper stays where it moved");
+    let stored = metadata::read_metadata(&fx.root, &sha)
+        .expect("metadata")
+        .expect("record exists");
+    assert_eq!(stored.last_known_rel_path, "Bills/2025/receipt.png");
+    assert_eq!(stored.date.as_deref(), Some("2025-02-03"));
+    let row = fx.state.get_file(id).expect("row");
+    assert_eq!(row.path, "Bills/2025/receipt.png");
+    assert_eq!(row.date.as_deref(), Some("2025-02-03"));
+}
+
+#[test]
+fn undo_with_a_failed_details_write_does_not_promise_a_repair() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine.clone(), "ligpit-undo-details-failed");
+    let (id, _, sha) = import_ready(&fx, "photo.png", 86);
+    file_paper(&fx.state, id, "Receipts", "2024-03-14", "receipt.png");
+    fx.state
+        .move_file(id, "Bills", Some("2025-02-03"))
+        .expect("move to 2025");
+    ligpit_lib::commands::testing::fail_next_post_move_metadata_write();
+    let error = fx
+        .state
+        .undo_filing(id)
+        .expect_err("undo details write fails");
+    assert_eq!(error.code, "moveFailed");
+    assert!(
+        error.message.starts_with("This file moved back, but "),
+        "message: {}",
+        error.message
+    );
+    assert!(
+        !error.message.contains("will repair"),
+        "message must not promise a repair it does not do: {}",
+        error.message
+    );
+    let row = fx.state.get_file(id).expect("row after undo");
+    assert_eq!(row.path, "Receipts/2024/receipt.png");
+    assert_eq!(row.date.as_deref(), Some("2024-03-14"));
+    let Fixture {
+        temp: _temp,
+        app_data,
+        root,
+        state,
+    } = fx;
+    drop(state);
+    let restarted = AppState::new(&app_data, engine);
+    assert!(restarted.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let row = restarted.get_file(id).expect("row after restart");
+    assert_eq!(row.path, "Receipts/2024/receipt.png");
+    assert_eq!(row.date.as_deref(), Some("2024-03-14"));
+    let stored = metadata::read_metadata(&root, &sha)
+        .expect("metadata")
+        .expect("record exists");
+    assert_eq!(stored.last_known_rel_path, "Receipts/2024/receipt.png");
+    assert_eq!(stored.date.as_deref(), Some("2024-03-14"));
+}
+
+#[test]
+fn filing_a_deleted_inbox_paper_takes_it_off_the_desk() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine, "ligpit-deleted-inbox-paper");
+    let (id, rel, sha) = import_ready(&fx, "photo.png", 87);
+    let record = metadata::Metadata::new(&sha, &rel);
+    metadata::write_metadata(&fx.root, &record).expect("seed metadata");
+    let record_path = metadata::metadata_path(&fx.root, &sha);
+    let text_path = metadata::ocr_path(&fx.root, &sha);
+    let record_bytes = read_file(&record_path);
+    let text_bytes = read_file(&text_path);
+    fs::remove_file(vault_path(&fx.root, &rel)).expect("delete the Inbox paper");
+
+    let error = fx
+        .state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-03-14".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect_err("deleted paper is gone");
+    assert_eq!(error.code, "fileMissing");
+    assert_eq!(error.message, "This file isn't here any more.");
+    let inbox = fx.state.list_inbox().expect("inbox");
+    assert!(
+        inbox.iter().all(|file| file.id != id),
+        "deleted paper leaves the desk: {inbox:?}"
+    );
+    assert!(fx.state.get_file(id).is_err(), "index row is gone");
+    assert_eq!(read_file(&record_path), record_bytes, "metadata is kept");
+    assert_eq!(read_file(&text_path), text_bytes, "text is kept");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn filing_and_undo_of_a_file_in_use_say_it_is_open() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine, "ligpit-file-in-use");
+    let (id, rel, _) = import_ready(&fx, "photo.png", 90);
+    let inbox_path = vault_path(&fx.root, &rel);
+    let edits = || FileEdits {
+        shelf: Some("Receipts".to_string()),
+        date: Some("2026-03-14".to_string()),
+        filename: Some("receipt.png".to_string()),
+        ..FileEdits::default()
+    };
+    fsops_testing::set_fault(|point| {
+        if point == fsops_testing::FaultPoint::BeforePublish {
+            Some(std::io::Error::from_raw_os_error(32))
+        } else {
+            None
+        }
+    });
+    let error = fx
+        .state
+        .file_file(id, edits())
+        .expect_err("filing an open file is refused");
+    assert_eq!(error.code, "fileInUse");
+    assert!(inbox_path.is_file(), "the open paper stays in Inbox");
+    assert_eq!(fx.state.get_file(id).expect("row").path, rel);
+    fsops_testing::clear();
+
+    let filed = fx.state.file_file(id, edits()).expect("file after close");
+    let filed_path = vault_path(&fx.root, &filed.file.path);
+    fsops_testing::set_fault(|point| {
+        if point == fsops_testing::FaultPoint::BeforePublish {
+            Some(std::io::Error::from_raw_os_error(32))
+        } else {
+            None
+        }
+    });
+    let error = fx
+        .state
+        .undo_filing(id)
+        .expect_err("undo of an open file is refused");
+    fsops_testing::clear();
+    assert_eq!(error.code, "fileInUse");
+    assert!(filed_path.is_file(), "the open paper stays filed");
+    assert_eq!(fx.state.get_file(id).expect("row").path, filed.file.path);
+    let undone = fx.state.undo_filing(id).expect("undo after close");
+    assert_eq!(undone.restored_name, "original");
+    assert_eq!(undone.file.path, rel);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn undo_of_a_cloud_only_paper_says_it_is_not_downloaded() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine, "ligpit-undo-cloud-only");
+    let (id, _, _) = import_ready(&fx, "photo.png", 88);
+    file_paper(&fx.state, id, "Receipts", "2026-03-14", "receipt.png");
+    let filed_path = vault_path(&fx.root, "Receipts/2026/receipt.png");
+    fsops_testing::mark_cloud_placeholder_for(&filed_path);
+    let error = fx
+        .state
+        .undo_filing(id)
+        .expect_err("a cloud-only paper cannot be undone");
+    fsops_testing::clear_cloud_placeholder_for(&filed_path);
+    assert_eq!(error.code, "notDownloaded");
+    assert!(filed_path.is_file(), "the cloud-only paper stays filed");
+    assert_eq!(
+        fx.state.get_file(id).expect("row").path,
+        "Receipts/2026/receipt.png"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn adding_a_paper_that_is_only_in_the_cloud_is_a_duplicate() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine, "ligpit-add-cloud-only");
+    let source = fx.temp.path().join("photo.png");
+    write_file(&source, &synthetic_png(89));
+    let first = fx
+        .state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("first import");
+    assert_eq!(first.len(), 1);
+    let id = first[0].id.expect("id");
+    let rel = first[0].path.clone().expect("rel");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let vault_file = vault_path(&fx.root, &rel);
+    write_file(&vault_file, b"");
+    fsops_testing::mark_cloud_placeholder_for(&vault_file);
+    let second = fx
+        .state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("second import");
+    fsops_testing::clear_cloud_placeholder_for(&vault_file);
+    assert_eq!(second.len(), 1);
+    assert_eq!(
+        second[0].status,
+        ligpit_lib::intake::ImportStatus::Duplicate,
+        "the cloud-only copy is already in the Vault: {second:?}"
+    );
+    assert_eq!(second[0].id, Some(id));
+    let inbox = fx.state.list_inbox().expect("inbox");
+    assert_eq!(inbox.len(), 1, "no second copy is put in Inbox: {inbox:?}");
+}
+
+#[test]
+fn undo_gives_back_a_hand_made_name_exactly() {
+    let temp = temp_dir("ligpit-hand-made-name");
+    let app_data = temp.path().join("app-data");
+    let root = temp.path().join("Vault");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let original_rel = "Inbox/two  spaces.png";
+    write_file(&vault_path(&root, original_rel), &synthetic_png(91));
+    let state = AppState::new(&app_data, TestEngine::fixed(TOKEN_A));
+    state.vault_use_existing(&root).expect("vault opens");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let id = state.list_inbox().expect("inbox")[0].id;
+    let filed = state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-03-14".to_string()),
+                store: Some("Acme Hardware".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("file")
+        .file;
+    assert_ne!(filed.path, original_rel);
+    let undone = state.undo_filing(id).expect("undo");
+    assert_eq!(undone.restored_name, "original");
+    assert_eq!(undone.file.path, original_rel);
+    assert_eq!(
+        read_file(&vault_path(&root, original_rel)),
+        synthetic_png(91),
+        "the hand-made paper is back under its own name"
+    );
+}
+
 #[test]
 fn a_move_that_cannot_save_details_says_it_moved_and_lists_the_new_place() {
     let engine = TestEngine::fixed(TOKEN_A);

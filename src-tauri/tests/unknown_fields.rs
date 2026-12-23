@@ -5,7 +5,7 @@ mod common;
 
 use common::{read_file, temp_dir, write_file, WAIT_TIMEOUT};
 use image::{DynamicImage, Rgb, RgbImage};
-use ligpit_lib::commands::{AppState, FileEdits};
+use ligpit_lib::commands::{AppState, FileEdits, FileView, OcrState};
 use ligpit_lib::db::Db;
 use ligpit_lib::fsops;
 use ligpit_lib::metadata::{self, Metadata};
@@ -96,6 +96,40 @@ fn add_unknown_field(path: &Path, name: &str, value: Value) {
         .expect("record object")
         .insert(name.to_string(), value);
     write_raw_record(path, &record);
+}
+
+const NEWER_MESSAGE: &str =
+    "A newer Ligpit saved this paper's details. Update Ligpit to change it.";
+
+fn write_newer_record(root: &Path, sha: &str, rel: &str) -> Vec<u8> {
+    let bytes = serde_json::to_vec_pretty(&json!({
+        "version": 2,
+        "sha256": sha,
+        "last_known_rel_path": rel,
+        "store": {"name": "Newer Shop"},
+        "tags": ["newer"]
+    }))
+    .expect("newer record json");
+    write_file(&metadata::metadata_path(root, sha), &bytes);
+    bytes
+}
+
+fn file_paper(state: &AppState, id: i64, shelf: &str, date: &str, filename: &str) -> FileView {
+    state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some(shelf.to_string()),
+                date: Some(date.to_string()),
+                store: Some("Acme Hardware".to_string()),
+                item: Some("Claw Hammer".to_string()),
+                filename: Some(filename.to_string()),
+                due_date: Some("2028-03-04".to_string()),
+                reminder_note: Some("Keep the receipt".to_string()),
+            },
+        )
+        .expect("file")
+        .file
 }
 
 fn assert_car_fields(path: &Path) {
@@ -255,6 +289,13 @@ fn a_changed_inbox_paper_carries_unknown_fields() {
     write_file(&inbox_path, &synthetic_png(4));
     let new_sha = fsops::sha256_file(&inbox_path).expect("new hash");
     assert_ne!(new_sha, sha);
+    let new_path = metadata::metadata_path(&root, &new_sha);
+    let mut existing_new = bare_record(&new_sha, &rel);
+    existing_new
+        .as_object_mut()
+        .expect("record object")
+        .insert("from_newer".to_string(), json!({"keep": true}));
+    write_raw_record(&new_path, &existing_new);
     let error = state
         .file_file(
             id,
@@ -268,8 +309,70 @@ fn a_changed_inbox_paper_carries_unknown_fields() {
     assert_eq!(error.code, "fileChanged");
     assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
 
-    let new_path = metadata::metadata_path(&root, &new_sha);
     assert_car_fields(&new_path);
+    let saved = read_raw_record(&new_path);
+    assert_eq!(
+        saved["from_newer"],
+        json!({"keep": true}),
+        "fields already on the record under the new hash stay: {saved}"
+    );
+}
+
+#[test]
+fn taking_in_changed_content_keeps_the_other_records_unknown_fields() {
+    let temp = temp_dir("ligpit-unknown-changed-other");
+    let app_data = temp.path().join("app");
+    let root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, Arc::new(FixedEngine));
+    choose_vault(&state, &root);
+    let (id, rel, old_sha) = import_ready(&state, temp.path(), "photo.png", &synthetic_png(13));
+    let old_path = metadata::metadata_path(&root, &old_sha);
+    let mut old_record = bare_record(&old_sha, &rel);
+    old_record["store"] = json!("Acme Hardware");
+    old_record["date"] = json!("2026-03-14");
+    old_record["old_only"] = json!({"old": true});
+    write_raw_record(&old_path, &old_record);
+
+    let inbox_path = vault_path(&root, &rel);
+    write_file(&inbox_path, &synthetic_png(14));
+    let new_sha = fsops::sha256_file(&inbox_path).expect("new hash");
+    assert_ne!(new_sha, old_sha);
+    let new_path = metadata::metadata_path(&root, &new_sha);
+    let mut existing_new = bare_record(&new_sha, &rel);
+    let object = existing_new.as_object_mut().expect("record object");
+    object.insert("tags".to_string(), json!(["newer"]));
+    object.insert("newer_only".to_string(), json!({"keep": true}));
+    write_raw_record(&new_path, &existing_new);
+
+    let error = state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-03-14".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect_err("changed paper is taken in first");
+    assert_eq!(error.code, "fileChanged");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let saved = read_raw_record(&new_path);
+    assert_eq!(
+        saved["tags"],
+        json!(["newer"]),
+        "the new record's own value stays: {saved}"
+    );
+    assert_eq!(
+        saved["newer_only"],
+        json!({"keep": true}),
+        "keys only the new record had stay: {saved}"
+    );
+    assert_eq!(
+        saved["old_only"],
+        json!({"old": true}),
+        "fields only the old record had are added: {saved}"
+    );
+    assert_eq!(saved["store"], json!("Acme Hardware"));
 }
 
 #[test]
@@ -351,6 +454,186 @@ fn a_newer_record_with_other_types_is_newer_not_damaged() {
         report.issues
     );
     assert_eq!(read_file(&path), bytes, "newer record stays untouched");
+}
+
+#[test]
+fn filing_a_newer_record_answers_newer_ligpit() {
+    let temp = temp_dir("ligpit-newer-filing");
+    let app_data = temp.path().join("app");
+    let root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, Arc::new(FixedEngine));
+    choose_vault(&state, &root);
+    let (id, rel, sha) = import_ready(&state, temp.path(), "photo.png", &synthetic_png(31));
+    let record_path = metadata::metadata_path(&root, &sha);
+    let bytes = write_newer_record(&root, &sha, &rel);
+    let error = state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-03-14".to_string()),
+                store: Some("Acme Hardware".to_string()),
+                filename: Some("filed.png".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect_err("newer record is refused");
+    assert_eq!(error.code, "newerLigpit");
+    assert_eq!(error.message, NEWER_MESSAGE);
+    assert_eq!(
+        read_file(&record_path),
+        bytes,
+        "newer record stays untouched"
+    );
+    assert!(vault_path(&root, &rel).is_file(), "paper stays in Inbox");
+    assert!(!vault_path(&root, "Receipts/2026/filed.png").exists());
+    let row = state.get_file(id).expect("row");
+    assert_eq!(row.path, rel);
+    assert_eq!(row.shelf, None);
+    assert_eq!(row.store, None);
+}
+
+#[test]
+fn moving_a_newer_record_answers_newer_ligpit() {
+    let temp = temp_dir("ligpit-newer-move");
+    let app_data = temp.path().join("app");
+    let root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, Arc::new(FixedEngine));
+    choose_vault(&state, &root);
+    let (id, _, sha) = import_ready(&state, temp.path(), "photo.png", &synthetic_png(32));
+    file_paper(&state, id, "Receipts", "2026-03-14", "receipt.png");
+    let filed_rel = "Receipts/2026/receipt.png";
+    let record_path = metadata::metadata_path(&root, &sha);
+    let bytes = write_newer_record(&root, &sha, filed_rel);
+    let error = state
+        .move_file(id, "Bills", Some("2025-02-03"))
+        .expect_err("newer record is refused");
+    assert_eq!(error.code, "newerLigpit");
+    assert_eq!(error.message, NEWER_MESSAGE);
+    assert_eq!(
+        read_file(&record_path),
+        bytes,
+        "newer record stays untouched"
+    );
+    assert!(vault_path(&root, filed_rel).is_file(), "paper stays put");
+    assert!(!vault_path(&root, "Bills/2025/receipt.png").exists());
+    let row = state.get_file(id).expect("row");
+    assert_eq!(row.path, filed_rel);
+    assert_eq!(row.shelf.as_deref(), Some("Receipts"));
+    assert_eq!(row.date.as_deref(), Some("2026-03-14"));
+}
+
+#[test]
+fn renaming_a_newer_record_answers_newer_ligpit() {
+    let temp = temp_dir("ligpit-newer-rename");
+    let app_data = temp.path().join("app");
+    let root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, Arc::new(FixedEngine));
+    choose_vault(&state, &root);
+    let (id, _, sha) = import_ready(&state, temp.path(), "photo.png", &synthetic_png(33));
+    file_paper(&state, id, "Receipts", "2026-03-14", "receipt.png");
+    let filed_rel = "Receipts/2026/receipt.png";
+    let record_path = metadata::metadata_path(&root, &sha);
+    let bytes = write_newer_record(&root, &sha, filed_rel);
+    let error = state
+        .rename_file(id, "renamed.png")
+        .expect_err("newer record is refused");
+    assert_eq!(error.code, "newerLigpit");
+    assert_eq!(error.message, NEWER_MESSAGE);
+    assert_eq!(
+        read_file(&record_path),
+        bytes,
+        "newer record stays untouched"
+    );
+    assert!(
+        vault_path(&root, filed_rel).is_file(),
+        "paper keeps its name"
+    );
+    assert!(!vault_path(&root, "Receipts/2026/renamed.png").exists());
+    let row = state.get_file(id).expect("row");
+    assert_eq!(row.path, filed_rel);
+    assert_eq!(row.filename, "receipt.png");
+}
+
+#[test]
+fn turning_a_newer_record_answers_newer_ligpit() {
+    let temp = temp_dir("ligpit-newer-turn");
+    let app_data = temp.path().join("app");
+    let root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, Arc::new(FixedEngine));
+    choose_vault(&state, &root);
+    let (id, _, sha) = import_ready(&state, temp.path(), "photo.png", &synthetic_png(34));
+    file_paper(&state, id, "Receipts", "2026-03-14", "receipt.png");
+    let filed_rel = "Receipts/2026/receipt.png";
+    let record_path = metadata::metadata_path(&root, &sha);
+    let bytes = write_newer_record(&root, &sha, filed_rel);
+    let error = state
+        .rotate_file(id, true)
+        .expect_err("newer record is refused");
+    assert_eq!(error.code, "newerLigpit");
+    assert_eq!(error.message, NEWER_MESSAGE);
+    assert_eq!(
+        read_file(&record_path),
+        bytes,
+        "newer record stays untouched"
+    );
+    let row = state.get_file(id).expect("row");
+    assert_eq!(row.rotated_deg, 0);
+    assert_eq!(
+        state.get_preview_text(id).expect("text").text,
+        "KEEP TOKEN 4100"
+    );
+}
+
+#[test]
+fn undoing_a_newer_record_answers_newer_ligpit() {
+    let temp = temp_dir("ligpit-newer-undo");
+    let app_data = temp.path().join("app");
+    let root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, Arc::new(FixedEngine));
+    choose_vault(&state, &root);
+    let (id, original_rel, sha) =
+        import_ready(&state, temp.path(), "photo.png", &synthetic_png(35));
+    file_paper(&state, id, "Receipts", "2026-03-14", "receipt.png");
+    let filed_rel = "Receipts/2026/receipt.png";
+    let record_path = metadata::metadata_path(&root, &sha);
+    let bytes = write_newer_record(&root, &sha, filed_rel);
+    let error = state.undo_filing(id).expect_err("newer record is refused");
+    assert_eq!(error.code, "newerLigpit");
+    assert_eq!(error.message, NEWER_MESSAGE);
+    assert_eq!(
+        read_file(&record_path),
+        bytes,
+        "newer record stays untouched"
+    );
+    assert!(vault_path(&root, filed_rel).is_file(), "paper stays filed");
+    assert!(!vault_path(&root, &original_rel).exists());
+    assert_eq!(state.get_file(id).expect("row").path, filed_rel);
+}
+
+#[test]
+fn rereading_a_newer_record_answers_newer_ligpit() {
+    let temp = temp_dir("ligpit-newer-reread");
+    let app_data = temp.path().join("app");
+    let root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, Arc::new(FixedEngine));
+    choose_vault(&state, &root);
+    let (id, _, sha) = import_ready(&state, temp.path(), "photo.png", &synthetic_png(36));
+    file_paper(&state, id, "Receipts", "2026-03-14", "receipt.png");
+    let filed_rel = "Receipts/2026/receipt.png";
+    let record_path = metadata::metadata_path(&root, &sha);
+    let bytes = write_newer_record(&root, &sha, filed_rel);
+    let error = state.read_again(id).expect_err("newer record is refused");
+    assert_eq!(error.code, "newerLigpit");
+    assert_eq!(error.message, NEWER_MESSAGE);
+    assert_eq!(
+        read_file(&record_path),
+        bytes,
+        "newer record stays untouched"
+    );
+    let row = state.get_file(id).expect("row");
+    assert_eq!(row.ocr_state, OcrState::Done);
+    assert_eq!(row.path, filed_rel);
 }
 
 #[test]

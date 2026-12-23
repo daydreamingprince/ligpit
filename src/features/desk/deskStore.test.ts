@@ -425,6 +425,13 @@ describe('words for what went wrong', () => {
     await vi.waitFor(() => expect(slip(store)).toContain('open in another app'));
   });
 
+  it('says to update when a newer Ligpit saved the details', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    core.fail('file_file', 'newerLigpit');
+    store.file();
+    await vi.waitFor(() => expect(slip(store)).toContain('Update Ligpit'));
+  });
+
   it('says why Undo of a filing was refused', async () => {
     const { core, store } = await started({ inbox: [receipt(1)] });
     store.file();

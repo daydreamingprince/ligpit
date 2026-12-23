@@ -946,7 +946,7 @@ export class DeskStore {
         } else if (code === 'detailsWaiting') {
           this.warn(refusal(code, 'moved'), shelf);
           void this.reload();
-        } else this.warn(code === 'fileInUse' ? refusal(code, 'moved') : NOTES.moveFailed, shelf);
+        } else this.warn(code === 'fileInUse' || code === 'newerLigpit' ? refusal(code, 'moved') : NOTES.moveFailed, shelf);
         return 'desk';
       },
     );

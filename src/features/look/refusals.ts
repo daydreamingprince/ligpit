@@ -35,6 +35,8 @@ export function refusal(code: string, deed: Deed, message?: string | null): stri
       return deed === 'turned'
         ? 'This turn couldn’t be saved. Your file is unchanged.'
         : `This file couldn’t be ${deed}, so it’s unchanged. Ligpit couldn’t save its details.`;
+    case 'newerLigpit':
+      return 'A newer Ligpit saved this paper’s details, so it’s unchanged. Update Ligpit to change it.';
     case 'indexFailed':
       return NOTES.indexError;
     case 'moveFailed':

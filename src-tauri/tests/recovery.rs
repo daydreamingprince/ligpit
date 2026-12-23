@@ -1851,6 +1851,46 @@ fn undo_of_one_copy_keeps_shared_record_changed_by_edit_or_turn() {
 }
 
 #[test]
+fn undo_never_restores_through_a_linked_parent_folder() {
+    let temp = temp_dir("ligpit-undo-linked-parent");
+    let app_data = temp.path().join("app-data");
+    let root = temp.path().join("Vault");
+    let outside = temp.path().join("outside");
+    std::fs::create_dir_all(&outside).expect("outside folder");
+    vault::create_vault(&root).expect("vault");
+    write_file(
+        &vault_path(&root, "Inbox/sub/paper.png"),
+        &synthetic_png(71),
+    );
+    let state = open_existing(&app_data, &root, FixedEngine::new("UNDO LINK TOKEN"));
+    assert!(state.wait_until_ocr_idle(common::WAIT_TIMEOUT));
+    let id = state.list_inbox().expect("inbox")[0].id;
+    let filed = state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("filed");
+    let filed_path = vault_path(&root, &filed.file.path);
+
+    std::fs::rename(root.join("Inbox"), temp.path().join("inbox-aside")).expect("move Inbox");
+    common::make_dir_link(&outside, &root.join("Inbox")).expect("link Inbox outside");
+
+    assert!(
+        state.undo_filing(id).is_err(),
+        "Undo must refuse a linked parent"
+    );
+    assert!(filed_path.is_file(), "the paper stays where it was filed");
+    assert!(
+        common::entry_names(&outside).is_empty(),
+        "nothing is created or moved outside the Vault"
+    );
+}
+
+#[test]
 fn undo_after_restart_between_filings_restores_the_earlier_record() {
     let temp = temp_dir("ligpit-undo-restart-between");
     let app_data = temp.path().join("app");
@@ -1904,6 +1944,85 @@ fn undo_after_restart_between_filings_restores_the_earlier_record() {
         last.get_file(b_id).expect("b after restart").store,
         record_a.store
     );
+}
+
+#[test]
+fn a_filing_whose_last_details_write_failed_is_still_recent_after_restart() {
+    let temp = temp_dir("ligpit-filed-time-failed");
+    let app_data = temp.path().join("app");
+    let root = temp.path().join("Vault");
+    vault::create_vault(&root).expect("vault");
+    write_file(&vault_path(&root, "Inbox/a.png"), &synthetic_png(10));
+    write_file(&vault_path(&root, "Inbox/b.png"), &synthetic_png(11));
+    let state = open_existing(&app_data, &root, FixedEngine::new(TWIN_RECEIPT));
+    assert!(state.wait_until_ocr_idle(Duration::from_secs(30)));
+    let inbox = state.list_inbox().expect("inbox");
+    let id_for = |rel: &str| {
+        inbox
+            .iter()
+            .find(|file| file.path == rel)
+            .expect("inbox row")
+            .id
+    };
+    let a_id = id_for("Inbox/a.png");
+    let b_id = id_for("Inbox/b.png");
+    let edits = |name: &str| FileEdits {
+        shelf: Some("Receipts".to_string()),
+        date: Some("2026-03-14".to_string()),
+        filename: Some(name.to_string()),
+        ..FileEdits::default()
+    };
+    let b = state.file_file(b_id, edits("b.png")).expect("file b");
+
+    ligpit_lib::commands::testing::fail_next_post_move_metadata_write();
+    let error = state
+        .file_file(a_id, edits("a.png"))
+        .expect_err("a last details write fails");
+    assert_eq!(error.code, "moveFailed");
+    assert!(
+        error.message.contains("couldn't save all its details"),
+        "message: {}",
+        error.message
+    );
+    let a = state.get_file(a_id).expect("a row");
+    let order = |state: &AppState| -> Vec<String> {
+        state
+            .recent_filings(10)
+            .expect("recent")
+            .into_iter()
+            .map(|file| file.path)
+            .collect()
+    };
+    assert_eq!(order(&state), vec![a.path.clone(), b.file.path.clone()]);
+    let before_filed_at = {
+        let db = Db::open(&app_data).expect("db");
+        db.files()
+            .expect("rows")
+            .into_iter()
+            .find(|row| row.id == a_id)
+            .expect("a row")
+            .filed_at_us
+    };
+    assert!(before_filed_at.is_some(), "filed time is on the row");
+    drop(state);
+
+    let restarted = open_existing(&app_data, &root, FixedEngine::new(TWIN_RECEIPT));
+    assert!(restarted.wait_until_ocr_idle(Duration::from_secs(30)));
+    assert_eq!(
+        order(&restarted),
+        vec![a.path.clone(), b.file.path.clone()],
+        "a failed last write keeps the paper's recent place after restart"
+    );
+    let after_filed_at = {
+        let db = Db::open(&app_data).expect("db");
+        db.files()
+            .expect("rows")
+            .into_iter()
+            .find(|row| row.id == a_id)
+            .expect("a row")
+            .filed_at_us
+    };
+    assert_eq!(after_filed_at, before_filed_at);
 }
 
 #[test]

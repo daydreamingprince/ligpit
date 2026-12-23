@@ -205,6 +205,44 @@ fn rel_path_to_abs(root: &Path, rel_path: &str) -> PathBuf {
         .fold(root.to_path_buf(), |path, part| path.join(part))
 }
 
+/// Makes sure every folder below the Vault is a real folder, creating missing
+/// ones, and refuses a link or junction at any step.
+fn ensure_real_folders(root: &Path, rel_path: &str) -> Result<(), fsops::FsError> {
+    let mut current = root.to_path_buf();
+    for part in rel_path.split('/').filter(|part| !part.is_empty()) {
+        current.push(part);
+        fsops::ensure_dir(&current)?;
+    }
+    Ok(())
+}
+
+/// Tries to keep a name exactly as the person made it, falling back to the
+/// safe numbered name only when the exact name is refused or already taken.
+fn move_trying_exact_name(
+    source: &Path,
+    dest_dir: &Path,
+    name: &str,
+) -> Result<fsops::PublishedFile, fsops::FsError> {
+    match fsops::move_into_dir_exact(source, dest_dir, name) {
+        Ok(published) => Ok(published),
+        Err(error) => {
+            let fall_back = matches!(
+                &error,
+                fsops::FsError::NameTaken { .. } | fsops::FsError::PathTooLong { .. }
+            ) || matches!(
+                &error,
+                fsops::FsError::Publish { source, .. }
+                    if source.kind() == std::io::ErrorKind::InvalidInput
+            );
+            if fall_back {
+                fsops::move_into_dir(source, dest_dir, name)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
 fn format_date(date: NaiveDate) -> String {
     format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day())
 }
@@ -871,6 +909,18 @@ fn metadata_from_row(row: &FileRow) -> Metadata {
     record
 }
 
+const NEWER_LIGPIT_MESSAGE: &str =
+    "A newer Ligpit saved this paper's details. Update Ligpit to change it.";
+
+fn map_metadata_read_error(error: metadata::MetadataError) -> CommandError {
+    match error {
+        metadata::MetadataError::UnsupportedVersion { .. } => {
+            CommandError::new("newerLigpit", NEWER_LIGPIT_MESSAGE)
+        }
+        _ => CommandError::new("metadataFailed", "This file's details couldn't be saved."),
+    }
+}
+
 fn map_move_error(error: &fsops::FsError) -> CommandError {
     if matches!(error, fsops::FsError::CaseRenameUnsupported { .. }) {
         CommandError::new(
@@ -1107,17 +1157,24 @@ impl AppState {
             match session.db.find_file_by_sha(&pre_hash) {
                 Ok(Some(existing)) => {
                     let existing_path = session.root.join(&existing.vault_rel_path);
+                    let source_len = fs::symlink_metadata(&source)
+                        .ok()
+                        .filter(|meta| meta.is_file())
+                        .map(|meta| meta.len());
+                    let existing_meta = fs::symlink_metadata(&existing_path)
+                        .ok()
+                        .filter(|meta| meta.is_file());
                     let same_bytes_now = metadata::is_valid_rel_path(&existing.vault_rel_path)
-                        && match fs::symlink_metadata(&existing_path) {
-                            Ok(meta) if meta.is_file() => {
-                                fs::symlink_metadata(&source)
-                                    .map(|source_meta| {
-                                        source_meta.is_file() && source_meta.len() == meta.len()
-                                    })
-                                    .unwrap_or(false)
-                                    && fsops::sha256_file(&existing_path)
-                                        .map(|hash| hash == pre_hash)
-                                        .unwrap_or(false)
+                        && match (existing_meta, source_len) {
+                            (Some(meta), Some(source_len)) => {
+                                if fsops::is_cloud_placeholder(&existing_path).unwrap_or(false) {
+                                    source_len == existing.bytes.max(0) as u64
+                                } else {
+                                    source_len == meta.len()
+                                        && fsops::sha256_file(&existing_path)
+                                            .map(|hash| hash == pre_hash)
+                                            .unwrap_or(false)
+                                }
                             }
                             _ => false,
                         };
@@ -1464,12 +1521,10 @@ impl AppState {
                 row.bytes.max(0) as u64,
                 &row.sha256,
             );
-        let old_metadata = metadata::read_metadata(&session.root, &row.sha256).map_err(|_| {
-            CommandError::new("metadataFailed", "This file's details couldn't be saved.")
-        })?;
-        let existing_new = metadata::read_metadata(&session.root, actual_sha).map_err(|_| {
-            CommandError::new("metadataFailed", "This file's details couldn't be saved.")
-        })?;
+        let old_metadata =
+            metadata::read_metadata(&session.root, &row.sha256).map_err(map_metadata_read_error)?;
+        let existing_new =
+            metadata::read_metadata(&session.root, actual_sha).map_err(map_metadata_read_error)?;
         let shared_existing = existing_new
             .as_ref()
             .is_some_and(Metadata::has_filed_details);
@@ -1489,6 +1544,14 @@ impl AppState {
                     .and_then(|existing| existing.rotated_deg)
                 {
                     record.rotated_deg = Some(rotation);
+                }
+                if let Some(existing) = existing_new.as_ref() {
+                    for (key, value) in &existing.extra {
+                        record
+                            .extra
+                            .entry(key.clone())
+                            .or_insert_with(|| value.clone());
+                    }
                 }
                 apply_prepared_edits(&mut record, &prepared);
                 let write =
@@ -1570,7 +1633,16 @@ impl AppState {
             .ok_or_else(|| CommandError::new("invalidShelf", "Choose one of the six drawers."))?;
 
         let previous_row = row.clone();
-        let source_path = existing_vault_file(&session, &row.vault_rel_path)?;
+        let source_path = match existing_vault_file(&session, &row.vault_rel_path) {
+            Ok(path) => path,
+            Err(error) if error.code == "fileMissing" => {
+                session.db.remove_file_row(row.id).map_err(|error| {
+                    CommandError::from_db(error, "The index couldn't be updated.")
+                })?;
+                return Err(CommandError::file_missing());
+            }
+            Err(error) => return Err(error),
+        };
         if fsops::is_cloud_placeholder(&source_path).unwrap_or(false) {
             return Err(CommandError::new(
                 "notDownloaded",
@@ -1593,9 +1665,7 @@ impl AppState {
         }
         let prepared = prepare_edits(&edits)?;
         let previous_metadata =
-            metadata::read_metadata(&session.root, &row.sha256).map_err(|_| {
-                CommandError::new("metadataFailed", "This file's details couldn't be saved.")
-            })?;
+            metadata::read_metadata(&session.root, &row.sha256).map_err(map_metadata_read_error)?;
         let suggestion = raw_suggestion_for_row(&session, &row);
         let details = resolve_filing_details(previous_metadata.as_ref(), &suggestion, &prepared);
         let original_filename = basename(&row.vault_rel_path).to_string();
@@ -1643,6 +1713,8 @@ impl AppState {
         metadata_record.due_date = details.due_date.clone();
         metadata_record.reminder_note = details.reminder_note.clone();
         metadata_record.state = details.state.clone();
+        let filed_at_us = self.next_filed_at_us();
+        metadata_record.filed_at_us = Some(filed_at_us);
         metadata::write_metadata(&session.root, &metadata_record).map_err(|_| {
             CommandError::new("metadataFailed", "This file's details couldn't be saved.")
         })?;
@@ -1658,12 +1730,15 @@ impl AppState {
             );
             let filing_dir = match fsops::ensure_filing_dir(&session.root, shelf, year) {
                 Ok(dir) => dir,
-                Err(_) => {
+                Err(error) => {
                     let _ = restore_previous_metadata(
                         &session,
                         &row.sha256,
                         previous_metadata.as_ref(),
                     );
+                    if error.is_sharing_violation() {
+                        return Err(map_move_error(&error));
+                    }
                     return Err(CommandError::new(
                         "moveFailed",
                         "This file couldn't be moved and is still in Inbox.",
@@ -1770,7 +1845,9 @@ impl AppState {
                         &row.sha256,
                         previous_metadata.as_ref(),
                     );
-                    if matches!(error, fsops::FsError::NameTaken { .. }) {
+                    if error.is_sharing_violation() {
+                        Err(map_move_error(&error))
+                    } else if matches!(error, fsops::FsError::NameTaken { .. }) {
                         Err(CommandError::new(
                             "filenameTaken",
                             "That name was taken while you waited. Press File again to use the new name.",
@@ -1795,7 +1872,6 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .shown_names
             .remove(&id);
-        let filed_at_us = self.next_filed_at_us();
         let new_rel_path = published
             .path
             .strip_prefix(&session.root)
@@ -1832,7 +1908,6 @@ impl AppState {
             ));
         }
         metadata_record.last_known_rel_path = new_rel_path.clone();
-        metadata_record.filed_at_us = Some(filed_at_us);
         self.record_filing(super::FilingUndoRecord {
             vault_root: session.root.clone(),
             id,
@@ -1976,9 +2051,7 @@ impl AppState {
         }
 
         let previous_metadata =
-            metadata::read_metadata(&session.root, &row.sha256).map_err(|_| {
-                CommandError::new("metadataFailed", "This file's details couldn't be saved.")
-            })?;
+            metadata::read_metadata(&session.root, &row.sha256).map_err(map_metadata_read_error)?;
         if previous_metadata.is_none()
             && metadata::has_record_for_path(&session.root, &row.vault_rel_path, &row.sha256)
                 .map_err(|_| {
@@ -2096,13 +2169,14 @@ impl AppState {
                 }
                 (filing_dir, year_existed)
             };
-            match fsops::move_into_dir(&source_path, &filing_dir, &target_name) {
+            match move_trying_exact_name(&source_path, &filing_dir, &target_name) {
                 Ok(published) => Ok(published),
                 Err(error) => {
                     let source_still_there = matches!(
                         fsops::entry_kind_no_follow(&source_path),
                         Ok(Some(EntryKind::File))
                     );
+                    let mut moved_to: Option<PathBuf> = None;
                     if let Some(published_path) = error.published_path() {
                         if !matches!(error, fsops::FsError::PublishedChanged { .. }) {
                             if source_still_there {
@@ -2112,11 +2186,25 @@ impl AppState {
                                 Ok(Some(EntryKind::File))
                             ) {
                                 if let Some(parent) = source_path.parent() {
-                                    let _ = fsops::move_into_dir(
+                                    match fsops::move_into_dir(
                                         published_path,
                                         parent,
                                         &original_filename,
-                                    );
+                                    ) {
+                                        Ok(restored) => {
+                                            if restored.path != source_path {
+                                                moved_to = Some(restored.path);
+                                            }
+                                        }
+                                        Err(_) => {
+                                            if matches!(
+                                                fsops::entry_kind_no_follow(published_path),
+                                                Ok(Some(EntryKind::File))
+                                            ) {
+                                                moved_to = Some(published_path.to_path_buf());
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2124,11 +2212,50 @@ impl AppState {
                     if !year_existed {
                         remove_empty_created_year_dir(&session, self, &target_dir_rel);
                     }
+                    if let Some(final_path) = moved_to {
+                        let final_rel = final_path
+                            .strip_prefix(&session.root)
+                            .map(path_components_join)
+                            .unwrap_or_else(|_| metadata_record.last_known_rel_path.clone());
+                        metadata_record.last_known_rel_path = final_rel.clone();
+                        let _ = metadata::write_metadata(&session.root, &metadata_record);
+                        let mut moved_row = row.clone();
+                        moved_row.vault_rel_path = final_rel.clone();
+                        moved_row.date_text = metadata_record.date.clone();
+                        moved_row.store_text = metadata_record.store.clone();
+                        moved_row.item_text = metadata_record.item.clone();
+                        moved_row.due_date = metadata_record.due_date.clone();
+                        moved_row.reminder_note = metadata_record.reminder_note.clone();
+                        moved_row.state = Some(metadata_record.state.clone());
+                        moved_row.snoozed_until = metadata_record.snoozed_until.clone();
+                        if final_rel
+                            .rsplit_once('/')
+                            .is_some_and(|(parent, _)| parent == target_dir_rel)
+                        {
+                            moved_row.shelf = Some(target_shelf.folder_name().to_string());
+                            moved_row.year = Some(target_year);
+                        }
+                        let _ = session.db.update_filed_row(id, &moved_row);
+                        return Err(CommandError::new(
+                            "moveFailed",
+                            "This file moved, but Ligpit couldn't finish checking it.",
+                        ));
+                    }
+                    let file_at_source = matches!(
+                        fsops::entry_kind_no_follow(&source_path),
+                        Ok(Some(EntryKind::File))
+                    );
                     let _ = restore_previous_metadata(
                         &session,
                         &row.sha256,
                         previous_metadata.as_ref(),
                     );
+                    if !file_at_source && !source_still_there {
+                        return Err(CommandError::new(
+                            "moveFailed",
+                            "This file moved, but Ligpit couldn't finish checking it.",
+                        ));
+                    }
                     Err(map_move_error(&error))
                 }
             }
@@ -2282,9 +2409,7 @@ impl AppState {
         let new_degrees = (row.rotated_deg.rem_euclid(360) + step).rem_euclid(360);
 
         let previous_metadata =
-            metadata::read_metadata(&session.root, &row.sha256).map_err(|_| {
-                CommandError::new("metadataFailed", "This file's details couldn't be saved.")
-            })?;
+            metadata::read_metadata(&session.root, &row.sha256).map_err(map_metadata_read_error)?;
         let mut record = previous_metadata.unwrap_or_else(|| metadata_from_row(&row));
         record.set_rotation_deg(new_degrees);
         {
@@ -2337,6 +2462,11 @@ impl AppState {
         let row = resolve_row(&session, id)?;
         ensure_row_path_inside_vault(&session, &row)?;
         let path = existing_vault_file(&session, &row.vault_rel_path)?;
+        if let Err(error) = metadata::read_metadata(&session.root, &row.sha256) {
+            if matches!(error, metadata::MetadataError::UnsupportedVersion { .. }) {
+                return Err(map_metadata_read_error(error));
+            }
+        }
         let state = OcrState::from_db(&row.ocr_state);
         if state == OcrState::NeedsPassword {
             return Err(CommandError::new(
@@ -2399,8 +2529,17 @@ impl AppState {
                     CommandError::undo_unavailable()
                 }
             })?;
-        let digest =
-            fsops::sha256_file(&source_path).map_err(|_| CommandError::undo_unavailable())?;
+        if fsops::is_cloud_placeholder(&source_path).unwrap_or(false) {
+            return Err(CommandError::new(
+                "notDownloaded",
+                "This file isn't downloaded yet. Download it and try again.",
+            ));
+        }
+        let digest = match fsops::sha256_file(&source_path) {
+            Ok(digest) => digest,
+            Err(error) if error.is_sharing_violation() => return Err(map_move_error(&error)),
+            Err(_) => return Err(CommandError::undo_unavailable()),
+        };
         if digest != record.sha256 {
             return Err(CommandError::undo_unavailable());
         }
@@ -2420,10 +2559,8 @@ impl AppState {
             .db
             .has_other_row_with_sha(&record.sha256, id)
             .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
-        let current_metadata =
-            metadata::read_metadata(&session.root, &record.sha256).map_err(|_| {
-                CommandError::new("metadataFailed", "This file's details couldn't be saved.")
-            })?;
+        let current_metadata = metadata::read_metadata(&session.root, &record.sha256)
+            .map_err(map_metadata_read_error)?;
         let (restored_rel_path, restored_filename) = {
             let _storage = self.lock_storage();
             let restore_year_rel = crate::vault::is_year_dir_rel(&restore_parent_rel)
@@ -2442,28 +2579,22 @@ impl AppState {
             } else {
                 rel_path_to_abs(&session.root, &restore_parent_rel)
             };
-            let ensure_result: Result<(), fsops::FsError> =
-                if restore_parent_rel.eq_ignore_ascii_case("Inbox") {
-                    fsops::ensure_dir(&restore_dir)
-                } else if let Some((shelf_part, year_part)) = restore_parent_rel.split_once('/') {
-                    match (shelf_from_str(shelf_part), year_part.parse::<i32>().ok()) {
-                        (Some(shelf), Some(year)) => {
-                            fsops::ensure_filing_dir(&session.root, shelf, year).map(|_| ())
-                        }
-                        _ => fsops::ensure_dir(&restore_dir),
-                    }
-                } else {
-                    fsops::ensure_dir(&restore_dir)
-                };
-            ensure_result.map_err(|_| CommandError::new("moveFailed", restore_error_message))?;
+            ensure_real_folders(&session.root, &restore_parent_rel)
+                .map_err(|_| CommandError::new("moveFailed", restore_error_message))?;
             if !restore_year_existed {
                 if let Some(rel) = restore_year_rel.as_deref() {
                     self.mark_session_created_year_dir(&session, rel);
                 }
             }
             let published =
-                fsops::move_into_dir(&source_path, &restore_dir, &record.original_filename)
-                    .map_err(|_| CommandError::new("moveFailed", restore_error_message))?;
+                move_trying_exact_name(&source_path, &restore_dir, &record.original_filename)
+                    .map_err(|error| {
+                        if error.is_sharing_violation() {
+                            map_move_error(&error)
+                        } else {
+                            CommandError::new("moveFailed", restore_error_message)
+                        }
+                    })?;
             let restored_rel_path = published
                 .path
                 .strip_prefix(&session.root)
@@ -2493,6 +2624,7 @@ impl AppState {
         self.finish_undo_record(id, &record.shelf, &record.filed_filename);
         let mut details_saved = !super::take_fail_next_post_move_metadata_write();
         let mut shared_ok = true;
+        let mut pending_restore: Option<Option<Metadata>> = None;
 
         let changed_apart_from_turn = record.written_metadata.as_ref().is_some_and(|written| {
             metadata_changed_apart_from_turn(written, current_metadata.as_ref())
@@ -2514,12 +2646,18 @@ impl AppState {
                         let saved = details_saved
                             && metadata::write_metadata(&session.root, previous).is_ok();
                         details_saved &= saved;
+                        if !details_saved {
+                            pending_restore = Some(Some(previous.clone()));
+                        }
                         previous.clone()
                     }
                     None => {
                         let saved = details_saved
                             && metadata::remove_metadata(&session.root, &record.sha256).is_ok();
                         details_saved &= saved;
+                        if !details_saved {
+                            pending_restore = Some(None);
+                        }
                         Metadata::new(&record.sha256, &restored_rel_path)
                     }
                 };
@@ -2545,6 +2683,9 @@ impl AppState {
                     let saved = details_saved
                         && metadata::write_metadata(&session.root, &restored_metadata).is_ok();
                     details_saved &= saved;
+                    if !details_saved {
+                        pending_restore = Some(Some(restored_metadata));
+                    }
                 }
                 None => {
                     let current_rotation = current_metadata
@@ -2556,14 +2697,33 @@ impl AppState {
                         let saved =
                             details_saved && metadata::write_metadata(&session.root, &kept).is_ok();
                         details_saved &= saved;
+                        if !details_saved {
+                            pending_restore = Some(Some(kept));
+                        }
                     } else {
                         let saved = details_saved
                             && metadata::remove_metadata(&session.root, &record.sha256).is_ok();
                         details_saved &= saved;
+                        if !details_saved {
+                            pending_restore = Some(None);
+                        }
                     }
                 }
             }
             None
+        };
+
+        let pending_saved = if details_saved {
+            true
+        } else {
+            match pending_restore.as_ref() {
+                Some(metadata) => metadata::write_pending_restore(
+                    &session.root,
+                    &record.sha256,
+                    metadata.as_ref(),
+                ),
+                None => false,
+            }
         };
 
         let mut restored_row = row.clone();
@@ -2611,7 +2771,11 @@ impl AppState {
         if !details_saved {
             return Err(CommandError::new(
                 "moveFailed",
-                "This file moved back, but Ligpit couldn't save all its details. It will repair this when it next starts.",
+                if pending_saved {
+                    "This file moved back, but Ligpit couldn't undo all its details. It will finish undoing them when it next starts."
+                } else {
+                    "This file moved back, but Ligpit couldn't undo all its details. Check them."
+                },
             ));
         }
         let fresh = session

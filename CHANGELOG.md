@@ -44,6 +44,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Words already read from a paper are kept if reading it again fails. A turned PDF scan keeps its typed text too.
 - If a paper's saved details can't be read for a moment, its name and dates stay as they were.
 - If you use a newer Ligpit on another computer with the same folder, this version keeps the details the newer one saved.
+- Undo puts a paper back under the exact name you gave it, and says so when the paper is open in another app or only in the cloud.
 - If the name is already taken in the drawer, the paper gets the next number, and you see that name before you file it.
 - If the computer stops in the middle of filing, your paper is still there when you open Ligpit again.
 - A half-copied file left behind by a crash comes back to your desk if it is the only copy. Other leftovers are cleared a day later.

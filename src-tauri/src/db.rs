@@ -886,6 +886,34 @@ impl Db {
         Ok(exists != 0)
     }
 
+    /// Removes one paper from the index, its search entry and, when no other
+    /// row shares the content hash, its reminders. Returns whether a row was
+    /// present.
+    pub fn remove_file_row(&self, id: i64) -> Result<bool, DbError> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        let sha256: Option<String> = tx
+            .query_row("SELECT sha256 FROM files WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let Some(sha256) = sha256 else {
+            return Ok(false);
+        };
+        tx.execute("DELETE FROM files_fts WHERE rowid = ?1", [id])?;
+        let changed = tx.execute("DELETE FROM files WHERE id = ?1", [id])?;
+        let other: i64 = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM files WHERE sha256 = ?1)",
+            [&sha256],
+            |row| row.get(0),
+        )?;
+        if other == 0 {
+            tx.execute("DELETE FROM reminders WHERE sha256 = ?1", [&sha256])?;
+        }
+        tx.commit()?;
+        Ok(changed > 0)
+    }
+
     /// Copies the shared content record's saved details to every other row with
     /// the same hash, leaving each row's path, shelf and year alone.
     pub fn update_shared_metadata_fields(

@@ -1990,6 +1990,7 @@ fn scan_vault_inner(
     testing::record_scan_call();
     let root = root.as_ref().to_path_buf();
     validate_scan_structure(&root)?;
+    metadata::apply_pending_restores(&root);
 
     let mut issues = Vec::new();
     let mut recovery = Vec::new();

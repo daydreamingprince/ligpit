@@ -785,6 +785,134 @@ pub fn write_metadata(vault: &Path, metadata: &Metadata) -> Result<(), MetadataE
     atomic_replace_file_locked(&path, &bytes)
 }
 
+const PENDING_RESTORE_DIR: &str = "pending-restore";
+const MAX_PENDING_RESTORE_BYTES: u64 = 2 * MAX_METADATA_BYTES;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingRestore {
+    version: u32,
+    sha256: String,
+    /// The saved details this restore replaces. Anything else is newer.
+    replaces: Option<String>,
+    metadata: Option<Metadata>,
+}
+
+/// The hash of the details file now, or None when there is no such file.
+fn details_hash(vault: &Path, sha256: &str) -> Result<Option<String>, ()> {
+    let path = metadata_path(vault, sha256);
+    match fs::symlink_metadata(&path) {
+        Ok(_) => fsops::sha256_file(&path).map(Some).map_err(|_| ()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+/// Saves the undo restore that a failed metadata write could not finish.
+/// Returns false when it could not be saved, so the caller can avoid asking
+/// the person to restart for a repair that will not happen.
+pub(crate) fn write_pending_restore(
+    vault: &Path,
+    sha256: &str,
+    metadata: Option<&Metadata>,
+) -> bool {
+    if !is_valid_sha256(sha256) {
+        return false;
+    }
+    let Some(dir) = (match check_ligpit_subdir(vault, PENDING_RESTORE_DIR, true) {
+        Ok(dir) => dir,
+        Err(_) => return false,
+    }) else {
+        return false;
+    };
+    let Ok(replaces) = details_hash(vault, sha256) else {
+        return false;
+    };
+    let record = PendingRestore {
+        version: METADATA_VERSION,
+        sha256: sha256.to_string(),
+        replaces,
+        metadata: metadata.cloned(),
+    };
+    if let Some(metadata) = &record.metadata {
+        if metadata.version != METADATA_VERSION
+            || metadata.sha256 != sha256
+            || validate_metadata_fields(metadata).is_err()
+        {
+            return false;
+        }
+    }
+    let Ok(mut bytes) = serde_json::to_vec_pretty(&record) else {
+        return false;
+    };
+    bytes.push(b'\n');
+    if bytes.len() as u64 > MAX_PENDING_RESTORE_BYTES {
+        return false;
+    }
+    atomic_replace_file(&dir.join(format!("{sha256}.json")), &bytes).is_ok()
+}
+
+/// Finishes restore records left by an Undo whose details write failed.
+/// Malformed or unusable records are left untouched; a valid newer record at
+/// the same hash is never overwritten because write_metadata refuses it.
+pub fn apply_pending_restores(vault: &Path) {
+    let dir = match check_ligpit_subdir(vault, PENDING_RESTORE_DIR, false) {
+        Ok(Some(dir)) => dir,
+        _ => return,
+    };
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(_) => return,
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(stem) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if !is_valid_sha256(stem) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let Ok(Some(bytes)) = read_capped(&path, MAX_PENDING_RESTORE_BYTES) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_slice::<PendingRestore>(&bytes) else {
+            continue;
+        };
+        if record.version != METADATA_VERSION || record.sha256 != stem {
+            continue;
+        }
+        let Ok(now) = details_hash(vault, stem) else {
+            continue;
+        };
+        if now != record.replaces {
+            // The person filed or changed this paper after the undo.
+            let _ = fs::remove_file(&path);
+            continue;
+        }
+        let applied = match &record.metadata {
+            Some(metadata) => {
+                metadata.version == METADATA_VERSION
+                    && metadata.sha256 == stem
+                    && validate_metadata_fields(metadata).is_ok()
+                    && write_metadata(vault, metadata).is_ok()
+            }
+            None => remove_metadata(vault, stem).is_ok(),
+        };
+        if applied {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 /// Removes one metadata record written for a filing. Returns whether a file
 /// was removed. Links and non-files are refused like the read and write paths.
 pub fn remove_metadata(vault: &Path, sha256: &str) -> Result<bool, MetadataError> {
@@ -1225,6 +1353,48 @@ mod tests {
     {
         testing::set_replace_hook(hook);
         ReplaceHookGuard
+    }
+
+    #[test]
+    fn a_waiting_undo_never_replaces_details_saved_after_it() {
+        let temp = tempfile::tempdir().expect("temp folder");
+        let vault = temp.path();
+        let sha = "a".repeat(64);
+        let mut filed = Metadata::new(&sha, "Receipts/2026/lamp.pdf");
+        filed.store = Some("Copper Kettle".to_string());
+        let mut newer = filed.clone();
+        newer.store = Some("Typed after the undo".to_string());
+
+        for undone in [Some(Metadata::new(&sha, "Inbox/lamp.pdf")), None] {
+            write_metadata(vault, &filed).expect("filed details");
+            assert!(write_pending_restore(vault, &sha, undone.as_ref()));
+            write_metadata(vault, &newer).expect("newer details");
+
+            apply_pending_restores(vault);
+
+            let kept = read_metadata(vault, &sha).expect("read").expect("record");
+            assert_eq!(kept.store.as_deref(), Some("Typed after the undo"));
+            // The old note is gone, so it cannot come back later either.
+            write_metadata(vault, &filed).expect("filed details again");
+            apply_pending_restores(vault);
+            assert_eq!(
+                read_metadata(vault, &sha).unwrap().unwrap().store,
+                filed.store
+            );
+        }
+    }
+
+    #[test]
+    fn a_waiting_undo_is_finished_when_nothing_changed() {
+        let temp = tempfile::tempdir().expect("temp folder");
+        let vault = temp.path();
+        let sha = "b".repeat(64);
+        write_metadata(vault, &Metadata::new(&sha, "Receipts/2026/lamp.pdf")).expect("filed");
+        assert!(write_pending_restore(vault, &sha, None));
+
+        apply_pending_restores(vault);
+
+        assert!(read_metadata(vault, &sha).expect("read").is_none());
     }
 
     #[test]

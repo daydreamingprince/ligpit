@@ -8,6 +8,12 @@ describe('command refusals', () => {
     );
   });
 
+  it('says to update when a newer Ligpit saved the details', () => {
+    expect(refusal('newerLigpit', 'moved')).toBe(
+      'A newer Ligpit saved this paper’s details, so it’s unchanged. Update Ligpit to change it.',
+    );
+  });
+
   it('says nothing changed when the details could not be saved first', () => {
     expect(refusal('metadataFailed', 'renamed')).toBe('This file couldn’t be renamed, so it’s unchanged. Ligpit couldn’t save its details.');
     expect(refusal('metadataFailed', 'moved')).toBe('This file couldn’t be moved, so it’s unchanged. Ligpit couldn’t save its details.');

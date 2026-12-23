@@ -48,6 +48,7 @@ Command error codes:
 | `fileChanged` | The file's bytes no longer match what Ligpit filed, so nothing was moved. |
 | `fileInUse` | Windows refused the move because another program has the file open. |
 | `notDownloaded` | The file is a synced-folder placeholder that is not downloaded. |
+| `newerLigpit` | A newer Ligpit saved this paper's details. Nothing was moved or written. |
 | `unsupported` | Ligpit does not read this type of file. |
 | `showFailed` | The system could not show the file in Finder or Explorer. |
 | `indexFailed` | The index could not be read, rebuilt or updated. |
