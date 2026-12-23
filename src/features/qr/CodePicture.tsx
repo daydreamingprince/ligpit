@@ -9,10 +9,12 @@ interface Props {
   /** Cut out one code, with white around it. The whole page is shown without this. */
   crop?: QrBox;
   className?: string;
+  /** Read only once it comes near the screen: a long list must not read every picture. */
+  lazy?: boolean;
 }
 
 /** The original picture on a canvas. It is never redrawn or retouched, only scaled or cut. */
-export function CodePicture({ store, sha256, maxPx, crop, className }: Props) {
+export function CodePicture({ store, sha256, maxPx, crop, className, lazy }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [state, setState] = useState<'loading' | 'drawn' | 'none'>('loading');
   const { x, y, width, height } = crop ?? { x: 0, y: 0, width: 1, height: 1 };
@@ -21,7 +23,7 @@ export function CodePicture({ store, sha256, maxPx, crop, className }: Props) {
   useEffect(() => {
     let live = true;
     setState('loading');
-    void store.picture(sha256, maxPx).then((bitmap) => {
+    const load = () => void store.picture(sha256, maxPx).then((bitmap) => {
       const target = canvas.current;
       if (!live || !target) return;
       if (!bitmap) {
@@ -43,10 +45,23 @@ export function CodePicture({ store, sha256, maxPx, crop, className }: Props) {
       }
       setState('drawn');
     });
+    let watch: IntersectionObserver | undefined;
+    if (lazy && typeof IntersectionObserver !== 'undefined') {
+      watch = new IntersectionObserver(
+        (entries) => {
+          if (!entries.some((entry) => entry.isIntersecting)) return;
+          watch?.disconnect();
+          load();
+        },
+        { rootMargin: '200px' },
+      );
+      watch.observe(canvas.current!.parentElement!);
+    } else load();
     return () => {
       live = false;
+      watch?.disconnect();
     };
-  }, [store, sha256, maxPx, x, y, width, height, cut]);
+  }, [store, sha256, maxPx, x, y, width, height, cut, lazy]);
 
   return (
     <span className={`qr-pic ${className ?? ''}`} data-drawn={state === 'drawn'} aria-hidden={state === 'none' ? undefined : true}>

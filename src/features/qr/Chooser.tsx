@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { CodePicture } from './CodePicture';
-import { codeName, KIND_NAME, shortTail } from './model';
+import { codeName, KIND_NAME, plainDetails, shortTail } from './model';
 import type { QrStore } from './qrStore';
 import type { QrRecord } from './types';
 
@@ -19,7 +19,7 @@ export function Chooser({ store, set, onPick, onBack }: Props) {
   return (
     <div className="qr-pick" role="dialog" aria-modal="true" aria-labelledby="qr-pick-name" tabIndex={-1} ref={root}>
       <h1 id="qr-pick-name">
-        {who} has {set.length} codes. Which one?
+        {set.length} codes are named <bdi>{who}</bdi>. Which one?
       </h1>
       <div className="qr-pick-cards">
         {set.map((record, i) => (
@@ -32,6 +32,7 @@ export function Chooser({ store, set, onPick, onBack }: Props) {
           >
             <b className="qr-card-app">{record.app_label ?? KIND_NAME[record.kind]}</b>
             <b className="qr-card-tail">{shortTail(record) ?? ' '}</b>
+            <span className="qr-card-more">{plainDetails(record).filter((detail) => !/number/.test(detail)).join(' · ')}</span>
             <CodePicture store={store} sha256={record.sha256} maxPx={480} />
             <kbd>{i + 1}</kbd>
           </button>

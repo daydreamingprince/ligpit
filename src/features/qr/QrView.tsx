@@ -1,11 +1,13 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { qrOpenLink } from '../../lib/ipc';
 import { Icon } from '../shell/Icon';
 import { Chooser } from './Chooser';
 import { CodePicture } from './CodePicture';
+import { clearDrop, pendingDrop, subscribeDrop } from './drop';
+import { DropSorted } from './DropSorted';
 import { EditLabels } from './EditLabels';
 import { FULL_PX, FullCode } from './FullCode';
-import { addressParts, alike, codeName, find, KIND_NAME, KINDS, markWords, rowTitle, sentence, shortTail } from './model';
+import { addressParts, alike, codeName, find, fullName, KIND_NAME, KINDS, markWords, plainDetails, rowTitle, sentence, shortTail } from './model';
 import { createQrStore, useQr, type QrStore } from './qrStore';
 import type { QrFound, QrRecord } from './types';
 import './qr.css';
@@ -39,6 +41,34 @@ export function QrView({ onClose, onAddFiles }: Props) {
     root.current?.focus();
     void store.load();
   }, [store]);
+
+  // Not at once: the Q that opened the view is still on its way and would be typed into the field.
+  useEffect(() => {
+    const soon = setTimeout(() => field.current?.focus());
+    return () => clearTimeout(soon);
+  }, []);
+
+  const drop = useSyncExternalStore(subscribeDrop, pendingDrop);
+  const [undone, setUndone] = useState<string | null>(null);
+  useEffect(() => {
+    if (!drop) return;
+    setFull(null);
+    setChoice(null);
+    setUndone(null);
+    void store.load();
+  }, [drop, store]);
+  const endDrop = (then?: () => void) => {
+    clearDrop();
+    requestAnimationFrame(() => (then ? then() : field.current?.focus()));
+  };
+
+  /** Enter pressed before the list had arrived is kept, not lost. */
+  const waiting = useRef(false);
+  useEffect(() => {
+    if (state.status !== 'ready' || !waiting.current) return;
+    waiting.current = false;
+    void go();
+  }, [state.status]);
 
   useEffect(() => {
     setAt(0);
@@ -107,7 +137,8 @@ export function QrView({ onClose, onAddFiles }: Props) {
     }
     if (event.key === 'Escape') {
       take();
-      if (full || choice) leave();
+      if (drop) endDrop();
+      else if (full || choice) leave();
       else if (editing) {
         setEditing(false);
         focusIn('.qr-change');
@@ -115,6 +146,13 @@ export function QrView({ onClose, onAddFiles }: Props) {
         setQuery('');
         field.current?.focus();
       } else onClose();
+      return;
+    }
+    if (drop) {
+      if (command && event.key.toLowerCase() === 'z') {
+        take();
+        root.current!.querySelector<HTMLButtonElement>('.qr-undo')?.click();
+      }
       return;
     }
     if (command || event.altKey) return;
@@ -143,7 +181,8 @@ export function QrView({ onClose, onAddFiles }: Props) {
     if (target === field.current) {
       if (event.key === 'Enter' && query.trim()) {
         take();
-        void go();
+        if (state.status === 'loading') waiting.current = true;
+        else void go();
       } else if (event.key === 'ArrowDown') {
         take();
         focusIn('.qr-row[aria-current="true"]');
@@ -183,7 +222,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
   const fullOpened = full ? state.opened[full] : undefined;
   const fullCodes = fullOpened && fullOpened !== 'failed' ? fullOpened.codes : [];
   const fullCode = fullCodes[at] ?? fullCodes[0];
-  const layered = !!(fullRecord || choice);
+  const layered = !!(fullRecord || choice || drop);
 
   return (
     <div className="qr" role="dialog" aria-modal="true" aria-label="QR codes" tabIndex={-1} ref={root}>
@@ -193,7 +232,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
             ← Desk
           </button>
           <h1>QR codes</h1>
-          {state.records.length > 0 && (
+          {state.status !== 'failed' && !(state.status === 'ready' && !state.records.length) && (
             <label className="qr-findbox">
               <Icon name="search" />
               <input
@@ -203,7 +242,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
                 value={query}
                 placeholder="Type a name, then press Enter"
                 aria-label="Find a code by name, app or kind"
-                autoFocus
+                dir="auto"
                 autoComplete="off"
                 spellCheck={false}
                 onChange={(e) => {
@@ -224,6 +263,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
             </button>
           </div>
         )}
+        {undone && <p className="qr-undone">{undone}</p>}
         {state.status === 'ready' && !state.records.length && (
           <div className="qr-whole">
             <span className="qr-blank" aria-hidden="true">
@@ -260,14 +300,16 @@ export function QrView({ onClose, onAddFiles }: Props) {
                         onDoubleClick={() => record.kind !== 'sign_in_code' && show(record)}
                       >
                         <span className="qr-row-words">
-                          <strong>{rowTitle(record)}</strong>
+                          <strong dir="auto" title={rowTitle(record)}>
+                            {rowTitle(record)}
+                          </strong>
                           <span>{sub(record)}</span>
                           <Marked code={record} />
                         </span>
                         {record.kind === 'sign_in_code' ? (
                           <span className="qr-seal">Sealed</span>
                         ) : (
-                          <CodePicture store={store} sha256={record.sha256} maxPx={120} />
+                          <CodePicture store={store} sha256={record.sha256} maxPx={120} lazy />
                         )}
                       </button>
                     ))}
@@ -280,7 +322,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
               {chosen && shown && (
                 <div key={chosen.sha256} className={`qr-slip qr-sheet k-${shown.kind}${unread ? ' unread' : ''}`}>
                   <span className="qr-tag">{KIND_NAME[shown.kind]}</span>
-                  <strong>{rowTitle(shown)}</strong>
+                  <strong dir="auto">{rowTitle(shown)}</strong>
                   <span className="qr-sub">
                     {[shown.app_label === rowTitle(shown) ? null : shown.app_label, shortTail(shown)].filter(Boolean).join(' · ')}
                   </span>
@@ -356,10 +398,35 @@ export function QrView({ onClose, onAddFiles }: Props) {
           </div>
         )}
         <span className="sr" role="status">
-          {query ? `${found.length} ${found.length === 1 ? 'code' : 'codes'} found` : ''}
+          {undone ?? (query ? `${found.length} ${found.length === 1 ? 'code' : 'codes'} found` : '')}
         </span>
       </div>
 
+      {drop && state.status === 'ready' && (
+        <DropSorted
+          key={drop.sha256s.join()}
+          store={store}
+          records={state.records.filter((r) => drop.sha256s.includes(r.sha256))}
+          onDone={() => endDrop()}
+          onName={(record) =>
+            endDrop(() => {
+              setQuery('');
+              select(record);
+              requestAnimationFrame(() => {
+                setEditing(true);
+                focusIn('.qr-edit input');
+              });
+            })
+          }
+          onUndo={async () => {
+            await drop.undo();
+            await store.load();
+            const n = drop.sha256s.length;
+            setUndone(`Undone. ${n} ${n === 1 ? 'screenshot was' : 'screenshots were'} taken back.`);
+            endDrop();
+          }}
+        />
+      )}
       {choice && <Chooser store={store} set={choice} onPick={show} onBack={leave} />}
       {fullRecord && (
         <FullCode
@@ -367,7 +434,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
           store={store}
           sha256={fullRecord.sha256}
           crop={fullCodes.length > 1 ? fullCode!.box : undefined}
-          name={codeName(fullCodes.length > 1 ? fullCode! : fullRecord)}
+          name={fullCodes.length > 1 ? codeName(fullCode!) : fullName(state.records, fullRecord)}
           others={alike(state.records, fullRecord).length > 1}
           marks={markWords(fullCodes.length > 1 ? fullCode! : fullRecord)}
           onClose={leave}
@@ -409,8 +476,7 @@ function Words({ store, record, shown, several, at, onAt, opened, twins, onSee, 
   const codes = opened && opened !== 'failed' ? opened.codes : [];
   const link = (codes[at] ?? codes[0])?.link ?? null;
   const unread = !!opened && opened !== 'failed' && !codes.length;
-  // The host of a link is said in full further down.
-  const facts = [KIND_NAME[shown.kind], ...shown.masked_details.filter((detail) => !(link && detail.startsWith('host: ')))];
+  const facts = [KIND_NAME[shown.kind], ...plainDetails(shown)];
 
   const open = () => {
     setNote(null);
@@ -461,9 +527,9 @@ function Words({ store, record, shown, several, at, onAt, opened, twins, onSee, 
       <p className="sentence">
         {sentence(shown).map((part, i) =>
           Array.isArray(part) ? (
-            <span key={i} className="qr-name">
+            <bdi key={i} className="qr-name">
               {part[0]}
-            </span>
+            </bdi>
           ) : (
             part
           ),
@@ -485,11 +551,12 @@ function Words({ store, record, shown, several, at, onAt, opened, twins, onSee, 
       {twins.length > 0 && (
         <div className="qr-note">
           <p>
-            {record.person_label} has {twins.length + 1} {KIND_NAME[record.kind].toLowerCase()} codes. Check the {record.kind === 'payment' ? 'app' : 'details'} before you show one.
+            {twins.length + 1} {KIND_NAME[record.kind].toLowerCase()} codes are named <bdi>{record.person_label}</bdi>. Check the{' '}
+            {record.kind === 'payment' ? 'app and the last digits' : 'details'} before you show one.
           </p>
           {twins.map((twin) => (
             <button key={twin.sha256} type="button" className="secondary" onClick={() => onSee(twin)}>
-              See the {twin.app_label ?? shortTail(twin) ?? 'other'} one
+              See the {(twin.app_label !== record.app_label ? twin.app_label : null) ?? shortTail(twin) ?? 'other'} one
             </button>
           ))}
         </div>
