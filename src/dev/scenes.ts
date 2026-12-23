@@ -4,6 +4,7 @@ import type { FakeCore, Scenario } from './fakeCore';
 import { formatMoney, formatNumber } from '../features/money/money';
 import { moneyDemo } from './moneyDemo';
 import { fake, many } from './papers';
+import { reminderScenes } from '../features/reminders/scenes';
 import { longVersion, threeVersions } from './whatsNewSamples';
 
 const SHELVES: Scenario['shelves'] = [
@@ -82,6 +83,7 @@ export const SCENES: Record<string, Scene> = {
   'amount-unknown': amount('A receipt with no clear currency', 'receipt', { ...read, currency: null }),
   'amount-doubt': amount('An amount that was hard to read', 'bill', { ...read, totalMinor: '59050', amountNeedsCheck: true }),
 
+  ...reminderScenes(desk('warranty')),
   'first-run': { title: 'First run', scenario: { status: { state: 'noVault', vault: null } } },
   'first-run-sync': { title: 'First run, synced folder', scenario: { status: { state: 'noVault', vault: null }, syncKind: 'GoogleDrive' } },
   'first-run-blocked': { title: 'First run, folder cannot be written', scenario: { status: { state: 'noVault', vault: null }, folders: { '/made-up/Documents/Ligpit Vault': { writable: false } } } },

@@ -2,6 +2,8 @@ import type { AboutLink } from '../../lib/ipc';
 import { AboutName } from '../about/AboutName';
 import { Icon } from './Icon';
 import { isMac, shortcut } from './platform';
+import { PLACES, type Place } from './places';
+import './places.css';
 
 interface Props {
   /** First run and a missing folder show the wordmark only. */
@@ -10,33 +12,47 @@ interface Props {
   onMute: () => void;
   onSearch: () => void;
   onAddFiles: () => void;
-  /** Opens the Money page, and closes it again. */
-  onMoney?: () => void;
-  moneyOpen?: boolean;
   onOpenLink?: (link: AboutLink) => void | Promise<void>;
+  /** Where the person is; nothing means the desk. */
+  place?: Place | null;
+  /** Goes to a place, or back to the desk from the one already open. */
+  onPlace?: (place: Place) => void;
   mac?: boolean;
 }
 
-export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onMoney, moneyOpen, onOpenLink, mac = isMac() }: Props) {
+export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, place, onPlace, mac = isMac() }: Props) {
   return (
     <header className="top">
       {bare ? <span className="word">Ligpit</span> : <AboutName onOpenLink={onOpenLink} />}
       {!bare && (
         <>
-          <button type="button" className="tb" onClick={onSearch}>
+          <button type="button" className="tb" title="Search" onClick={onSearch}>
             <Icon name="search" />
-            Search <kbd>{shortcut('K', mac)}</kbd>
+            <span className="tb-word">Search</span> <kbd>{shortcut('K', mac)}</kbd>
           </button>
           <span className="grow" />
-          {onMoney && (
-            <button type="button" className="tb" data-money aria-pressed={moneyOpen} onClick={onMoney}>
-              <svg className="i" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 2l1.3 1L6.7 2 8 3l1.3-1 1.4 1L12 2v12l-1.3-1-1.4 1L8 13l-1.3 1-1.4-1L4 14zM6 6h4M6 9h4" /></svg>
-              Money
-            </button>
+          {onPlace && (
+            <nav className="places" aria-label="Places">
+              {PLACES.map(({ id, label, key, icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`tb${id === 'codes' ? ' codes-entry' : ''}`}
+                  data-place={id}
+                  title={label}
+                  aria-current={place === id ? 'page' : undefined}
+                  aria-keyshortcuts={key}
+                  onClick={() => onPlace(id)}
+                >
+                  <Icon name={icon} />
+                  <span className="tb-word">{label}</span> <kbd>{key}</kbd>
+                </button>
+              ))}
+            </nav>
           )}
-          <button type="button" className="tb" onClick={onAddFiles}>
+          <button type="button" className="tb" title="Add files" onClick={onAddFiles}>
             <Icon name="add" />
-            Add files <kbd>{shortcut('O', mac)}</kbd>
+            <span className="tb-word">Add files</span> <kbd>{shortcut('O', mac)}</kbd>
           </button>
           <button
             type="button"

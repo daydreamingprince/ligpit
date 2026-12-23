@@ -19,8 +19,13 @@ import { TopBar } from './features/shell/TopBar';
 import { isMac } from './features/shell/platform';
 import { ShelfView } from './features/look/ShelfView';
 import { MoneyPage } from './features/money/MoneyPage';
+import { QrView } from './features/qr/QrView';
+import { PLACE_KEYS, type Place } from './features/shell/places';
 import { Preview } from './features/look/Preview';
 import { Search, type Recent } from './features/look/Search';
+import { ComingUp } from './features/reminders/ComingUp';
+import { DeskCalendar } from './features/reminders/DeskCalendar';
+import { createRemindersStore } from './features/reminders/store';
 import { capitalize, titleFromFilename } from './features/desk/format';
 import { onFileDrop, onOcrProgress, openLink, pickFiles, recentFilings, SHELVES, type AboutLink, type FileView, type Shelf } from './lib/ipc';
 
@@ -118,11 +123,6 @@ export default function App() {
     if (opener?.isConnected) opener.focus();
     else focusDesk();
   }, []);
-  const [money, setMoney] = useState(false);
-  const leaveMoney = useCallback(() => {
-    setMoney(false);
-    setTimeout(() => document.querySelector<HTMLElement>('[data-money]')?.focus());
-  }, []);
   const openAboutLink = useCallback((link: AboutLink) => openLink(link), []);
   const store = useMemo(createDeskStore, []);
   const state = useDesk(store);
@@ -131,6 +131,40 @@ export default function App() {
   const [synced, setSynced] = useState(false);
   const [names, setNames] = useState(false);
   const desk = state.phase === 'desk';
+
+  const reminders = useMemo(createRemindersStore, []);
+  // Coming Up, Money and QR codes each take the desk's place, below the same top bar.
+  const [place, setPlace] = useState<Place | null>(null);
+  const placeOpener = useRef<HTMLElement | null>(null);
+  const leave = useCallback(() => {
+    const from = placeOpener.current;
+    placeOpener.current = null;
+    setPlace(null);
+    // The desk comes back first; the calendar on it is a new element by then.
+    setTimeout(() => {
+      const target = from?.isConnected ? from : from?.matches('.deskcal') ? document.querySelector<HTMLElement>('.deskcal') : null;
+      if (target) target.focus();
+      else focusDesk();
+    });
+  }, []);
+  const go = useCallback((next: Place) => {
+    if (place === next) return leave();
+    if (!place) placeOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setPreview(null);
+    setSearching(false);
+    setOpened(null);
+    store.openMenu(false);
+    // A filing slip offers Undo, which would reach a desk that is out of sight.
+    if (store.getState().slip?.undo) store.hideSlip();
+    setPlace(next);
+  }, [place, leave, store]);
+  useEffect(() => {
+    if (!desk) return;
+    void reminders.load();
+    const again = () => void reminders.load();
+    window.addEventListener('focus', again);
+    return () => window.removeEventListener('focus', again);
+  }, [reminders, desk, state.vaultPath, state.filed, state.touched]);
 
   useEffect(() => {
     if (!searching) return;
@@ -211,8 +245,8 @@ export default function App() {
       // In a field or an editable word, Cmd/Ctrl+Z stays that field's own undo.
       if (command && key === 'z' && !event.shiftKey && !event.altKey && !typing(event.target)) {
         event.preventDefault();
-        // The desk is out of sight behind the Money page, so nothing on it is changed from there.
-        if (!event.repeat && !money) store.undo();
+        // In a place, Undo belongs to that place: nothing on the hidden desk is changed.
+        if (!event.repeat && !place) store.undo();
         return;
       }
       if (key === 'Escape') setDropping(false);
@@ -221,8 +255,18 @@ export default function App() {
         if (!event.repeat) void store.toggleMute();
         return;
       }
-      // The Money page has its own keys.
-      if (money) return;
+      // The place keys work from the desk and from every place; a layer on top keeps them.
+      const to = PLACE_KEYS[key];
+      if (to) {
+        event.preventDefault();
+        if (!event.repeat && !document.querySelector('[role="dialog"]')) go(to);
+        return;
+      }
+      // Each place has its own keys. Money and QR codes close themselves on Escape.
+      if (place) {
+        if (key === 'Escape' && place === 'coming') leave();
+        return;
+      }
       // With a drawer open, the waiting paper is left exactly as it is.
       if (opened) {
         if (key === 'Escape') backToDesk();
@@ -259,7 +303,7 @@ export default function App() {
     };
     window.addEventListener('keydown', keys);
     return () => window.removeEventListener('keydown', keys);
-  }, [store, search, choose, look, opened, backToDesk, money]);
+  }, [store, search, choose, look, opened, backToDesk, place, go, leave]);
 
   useEffect(() => {
     const front = () => void store.checkFolder();
@@ -275,7 +319,7 @@ export default function App() {
     if (active instanceof HTMLElement && active.isContentEditable) active.blur();
   };
 
-  const chosen = desk && state.view === 'desk' ? store.current() : null;
+  const chosen = desk && !place && state.view === 'desk' ? store.current() : null;
 
   return (
     <div className="win" tabIndex={-1} onMouseDown={hold}>
@@ -285,8 +329,8 @@ export default function App() {
         onMute={() => void store.toggleMute()}
         onSearch={search}
         onAddFiles={() => void choose()}
-        moneyOpen={money}
-        onMoney={() => (money ? leaveMoney() : setMoney(true))}
+        place={place}
+        onPlace={go}
         onOpenLink={openAboutLink}
       />
       <main className="main">
@@ -337,20 +381,30 @@ export default function App() {
             }}
           />
         )}
-        {desk && money && (
-          <MoneyPage onLook={look} onBack={leaveMoney} onAnnounce={store.announce} covered={searching || !!preview} revision={state.filed.length + state.touched.n} />
+        {desk && place === 'money' && (
+          <MoneyPage onLook={look} onBack={leave} onAnnounce={store.announce} covered={searching || !!preview} revision={state.filed.length + state.touched.n} />
         )}
-        {desk && !money && opened && <ShelfView shelf={opened} store={store} count={store.drawers().find((d) => d.shelf === opened)!.count} onLook={look} onBack={backToDesk} />}
-        {desk && !money && !opened && <Desk store={store} onPreview={look} onChoose={() => void choose()} />}
+        {desk && place === 'coming' && <ComingUp store={reminders} onBack={leave} onLook={look} />}
+        {desk && place === 'codes' && (
+          <QrView
+            onClose={leave}
+            onAddFiles={() => {
+              leave();
+              void choose();
+            }}
+          />
+        )}
+        {desk && !place && opened && <ShelfView shelf={opened} store={store} count={store.drawers().find((d) => d.shelf === opened)!.count} onLook={look} onBack={backToDesk} />}
+        {desk && !place && !opened && <Desk store={store} onPreview={look} onChoose={() => void choose()} />}
       </main>
-      {desk && !money && (
+      {desk && !place && (
         <>
-          <div className="ledge" />
+          <div className="ledge"><DeskCalendar store={reminders} onOpen={() => go('coming')} /></div>
           <Drawers drawers={store.drawers()} chosen={chosen?.ready ? chosen.shelf : null} opened={opened} rise={rise} onOpen={openDrawer} got={state.mark} />
         </>
       )}
       <Slip
-        slip={desk ? state.slip : null}
+        slip={desk && !(place && state.slip?.undo) ? state.slip : null}
         onDone={store.hideSlip}
         onUndo={() => {
           store.undo();

@@ -9,6 +9,9 @@ const PATHS = {
   grid: 'M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z',
   back: 'M9 3L4 8l5 5M4 8h9',
   page: 'M4 2h5l3 3v9H4zM9 2v3h3',
+  calendar: 'M3 3.5h10v10H3zM3 6.5h10M5.5 2v3M10.5 2v3',
+  receipt: 'M4 2l1.3 1L6.7 2 8 3l1.3-1 1.4 1L12 2v12l-1.3-1-1.4 1L8 13l-1.3 1-1.4-1L4 14zM6 6h4M6 9h4',
+  qr: 'M2.5 2.5h4v4h-4zM9.5 2.5h4v4h-4zM2.5 9.5h4v4h-4zM9.5 9.5h1.5M13.5 9.5v4h-4v-1.5',
 } as const;
 
 export function Icon({ name }: { name: keyof typeof PATHS }) {
