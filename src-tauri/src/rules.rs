@@ -215,6 +215,8 @@ macro_rules! receipt_money_signs {
     };
 }
 
+const FOREIGN_RECEIPT_TITLE_PATTERN: &str = r"(?im)^[ \t]*(?:factura[ \t]+simplificada|ticket[ \t]+de[ \t]+caisse|kassenbon|quittung|scontrino|documento[ \t]+commerciale|cupom[ \t]+fiscal|recibo|kassabon|struk(?:[ \t]+pembelian)?|resit)[ \t]*[:.\-]?[ \t]*$";
+
 const RULE_DEFS: &[RuleDef] = &[
     // Receipts
     RuleDef {
@@ -241,6 +243,13 @@ const RULE_DEFS: &[RuleDef] = &[
     RuleDef {
         id: "receipt_title",
         pattern: RECEIPT_TITLE_PATTERN,
+        shelf: ShelfKind::Receipts,
+        doc_kind: DocKind::Receipt,
+        strength: 3,
+    },
+    RuleDef {
+        id: "receipt_foreign_title",
+        pattern: FOREIGN_RECEIPT_TITLE_PATTERN,
         shelf: ShelfKind::Receipts,
         doc_kind: DocKind::Receipt,
         strength: 3,
@@ -341,6 +350,13 @@ const RULE_DEFS: &[RuleDef] = &[
         shelf: ShelfKind::Bills,
         doc_kind: DocKind::Bill,
         strength: 3,
+    },
+    RuleDef {
+        id: "bill_water_filipino",
+        pattern: r"(?i)\b(?:singil[ \t]*sa[ \t]*tubig|tubig)\b",
+        shelf: ShelfKind::Bills,
+        doc_kind: DocKind::Bill,
+        strength: 2,
     },
     RuleDef {
         id: "bill_gas",
@@ -485,6 +501,20 @@ const RULE_DEFS: &[RuleDef] = &[
         strength: 3,
     },
     RuleDef {
+        id: "id_residence_permit",
+        pattern: r"(?i)\b(?:residence|residential|work)[ \t]*permit\b",
+        shelf: ShelfKind::Ids,
+        doc_kind: DocKind::Id,
+        strength: 3,
+    },
+    RuleDef {
+        id: "id_clearance",
+        pattern: r"(?i)\bnbi[ \t]*clearance\b",
+        shelf: ShelfKind::Ids,
+        doc_kind: DocKind::Id,
+        strength: 3,
+    },
+    RuleDef {
         id: "id_medium",
         pattern: r"(?i)\b(?:identification|id[ \t]*number|id[ \t]*no\.?|card[ \t]*no\.?|pass[ \t]*no\.?)\b",
         shelf: ShelfKind::Ids,
@@ -535,6 +565,13 @@ const RULE_DEFS: &[RuleDef] = &[
         strength: 3,
     },
     RuleDef {
+        id: "medical_vaccination_card",
+        pattern: r"(?i)\bvaccination[ \t]*card\b",
+        shelf: ShelfKind::Medical,
+        doc_kind: DocKind::Medical,
+        strength: 3,
+    },
+    RuleDef {
         id: "medical_provider",
         pattern: r"(?i)\b(?:clinic|hospital|medical[ \t]*center|health[ \t]*center|laboratory|physician|doctor|patient|diagnosis|medical[ \t]*certificate|medical[ \t]*abstract|discharge[ \t]*summary|consultation|check-?up|gamot|doktor|ospital|pasyente|pharmacy|botika|dental|dentist|physiotherap\w*|radiolog\w*|imaging|ultrasound|vaccination|pediatric|optometr\w*)\b",
         shelf: ShelfKind::Medical,
@@ -566,6 +603,20 @@ const RULE_DEFS: &[RuleDef] = &[
     RuleDef {
         id: "important_vital",
         pattern: r"(?i)\b(?:certificate[ \t]*of[ \t]*live[ \t]*birth|certificate[ \t]*of[ \t]*birth|live[ \t]*birth(?:[ \t]*certificate)?|birth[ \t]*certificate|marriage[ \t]*certificate|certificate[ \t]*of[ \t]*marriage|diploma|land[ \t]*title|certificate[ \t]*of[ \t]*title|transfer[ \t]*certificate[ \t]*of[ \t]*title|certificate[ \t]*of[ \t]*registration|registration[ \t]*certificate|tct|title[ \t]*deed|policy[ \t]*schedule|tax[ \t]*assessment|tax[ \t]*declaration|notice[ \t]*of[ \t]*assessment|government[ \t]*notice|barangay[ \t]*clearance|business[ \t]*permit|mayor['’]?s?[ \t]*permit|power[ \t]*of[ \t]*attorney|affidavit)\b",
+        shelf: ShelfKind::Important,
+        doc_kind: DocKind::Letter,
+        strength: 3,
+    },
+    RuleDef {
+        id: "important_degree",
+        pattern: r"(?i)\b(?:has[ \t]+conferred[ \t]+(?:up)?on|the[ \t]+degree[ \t]+of)\b",
+        shelf: ShelfKind::Important,
+        doc_kind: DocKind::Letter,
+        strength: 3,
+    },
+    RuleDef {
+        id: "important_birth_entry",
+        pattern: r"(?i)\bcertified[ \t]+copy[ \t]+of[ \t]+an[ \t]+entry\b",
         shelf: ShelfKind::Important,
         doc_kind: DocKind::Letter,
         strength: 3,
@@ -653,6 +704,15 @@ static RECEIPT_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(RECEIPT_TITLE_PATTERN).expect("receipt title regex should compile")
 });
 
+static FOREIGN_RECEIPT_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(FOREIGN_RECEIPT_TITLE_PATTERN).expect("foreign receipt title regex should compile")
+});
+
+fn has_foreign_receipt_title(text: &str) -> bool {
+    text.lines()
+        .any(|line| FOREIGN_RECEIPT_TITLE_RE.is_match(line.trim()))
+}
+
 static PRESCRIPTION_WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:prescription|reseta)\b").expect("prescription word regex should compile")
 });
@@ -663,7 +723,7 @@ static STRONG_DEADLINE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static DUE_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:due(?:[ \t]*date)?|payment[ \t]*due(?:[ \t]*date)?|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|on[ \t]*or[ \t]*(?:before|after)|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid|settle(?:d)?(?:[ \t]*(?:by|before|on[ \t]*or[ \t]*before))?|accept|confirm|dapat[ \t]*bayaran|bayaran|takdang[ \t]*petsa|huling[ \t]+araw(?:[ \t]+ng[ \t]+pagbabayad)?|magbayad[ \t]+bago(?:[ \t]+o[ \t]+sa)?|bago[ \t]+o[ \t]+sa)\b")
+    Regex::new(r"(?i)\b(?:due(?:[ \t]*date)?|payment[ \t]*due(?:[ \t]*date)?|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|on[ \t]*or[ \t]*(?:before|after)|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid|settle(?:d)?(?:[ \t]*(?:by|before|on[ \t]*or[ \t]*before))?|accept|confirm|dapat[ \t]*bayaran|bayaran|takdang[ \t]*petsa|huling[ \t]+araw(?:[ \t]+ng[ \t]+pagbabayad)?|magbayad[ \t]+bago(?:[ \t]+o[ \t]+sa)?|bago[ \t]+o[ \t]+sa|vencimiento|échéance|echéance|zahlbar[ \t]+bis|fällig|faellig|scadenza|vencimento|vervaldatum|jatuh[ \t]+tempo|bayar[ \t]+sebelum)\b")
         .expect("due label regex should compile")
 });
 
@@ -1660,8 +1720,13 @@ fn match_shelf_rules(text: &str, filename: &str) -> (Option<ShelfKind>, DocKind,
     let paid_signal = has_paid_signal(text);
     let tender_signal = RECEIPT_PAYMENT_LINE_RE.is_match(text);
     let non_payment_doc = document_has_non_payment_title(text) && !paid_signal;
+    let payslip_title = text
+        .lines()
+        .any(|line| PAYSLIP_TITLE_RE.is_match(line.trim()));
     let (mut owed_signal, mut strong_owed_signal) = owed_signals(text);
     let lower_text = text.to_ascii_lowercase();
+    let cert_registration_lto = lower_text.contains("certificate of registration")
+        && (lower_text.contains("land transportation office") || contains_word(&lower_text, "lto"));
     let has_amount_phrase = lower_text.contains("amount due")
         || lower_text.contains("payment due")
         || lower_text.contains("due on")
@@ -1683,6 +1748,12 @@ fn match_shelf_rules(text: &str, filename: &str) -> (Option<ShelfKind>, DocKind,
     let mentions_invoice = lower_text.contains("invoice");
 
     for (index, rule) in RULES.iter().enumerate() {
+        if payslip_title && rule.def.shelf == ShelfKind::Ids {
+            continue;
+        }
+        if cert_registration_lto && rule.def.id == "id_drivers_license" {
+            continue;
+        }
         if rule.def.shelf == ShelfKind::Receipts
             && (non_payment_doc || strong_owed_signal || (owed_signal && rule.def.strength < 3))
         {
@@ -2078,7 +2149,7 @@ fn normalize_for_rules(input: &str) -> String {
 // Date extraction
 // ---------------------------------------------------------------------------
 
-const MONTH_NAMES: &str = "enero|pebrero|marso|abril|mayo|hunyo|hulyo|agosto|setyembre|oktubre|nobyembre|disyembre|january|february|september|november|december|october|august|march|april|june|july|sept|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|ene|peb|abr|hun|hul|ago|set|okt|nob|dis";
+const MONTH_NAMES: &str = "january|february|march|april|may|june|july|august|september|october|november|december|janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|januar|februar|märz|juni|juli|oktober|dezember|gennaio|febbraio|aprile|maggio|giugno|luglio|settembre|ottobre|dicembre|janeiro|fevereiro|março|maio|junho|julho|setembro|outubro|novembro|dezembro|januari|februari|maart|mei|augustus|maret|mac|julai|agustus|ogos|disember|desember|marso|pebrero|hunyo|hulyo|setyembre|oktubre|nobyembre|disyembre|ene|peb|abr|hun|hul|ago|set|okt|nob|dis|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec";
 
 static WRAP_DAY_MONTH_END_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
@@ -2585,6 +2656,11 @@ static ISO_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("iso date regex should compile")
 });
 
+static JAPANESE_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?P<y>[12][0-9OoIl]{3})年(?P<m>[0-9OoIl]{1,2})月(?P<d>[0-9OoIl]{1,2})日")
+        .expect("Japanese date regex should compile")
+});
+
 static NUMERIC_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?P<a>[0-9OoIl]{1,2})(?P<s1>[-/.])(?P<b>[0-9OoIl]{1,2})(?P<s2>[-/.])(?P<y>[0-9OoIl]{2,4})",
@@ -2594,7 +2670,7 @@ static NUMERIC_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static DAY_MONTH_YEAR_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)\b(?:ika[- ]?)?(?P<d>[0-9OoIl]{{1,2}})(?:st|nd|rd|th)?[ \t,._-]+(?:day[ \t]+of[ \t]+)?(?:of[ \t]+|de[ \t]+|ng[ \t]+)?(?P<mon>{MONTH_NAMES})\b\.?[ \t,._-]+(?P<y>[0-9OoIl]{{2,4}})"
+        r"(?i)\b(?:ika[- ]?)?(?P<d>[0-9OoIl]{{1,2}})(?:st|nd|rd|th|er)?[ \t,._-]+(?:day[ \t]+of[ \t]+)?(?:of[ \t]+|de[ \t]+|ng[ \t]+)?(?P<mon>{MONTH_NAMES})\b\.?[ \t,._-]+(?:de[ \t]+)?(?P<y>[0-9OoIl]{{2,4}})"
     ))
     .expect("day month year regex should compile")
 });
@@ -2651,6 +2727,11 @@ static RANGE_DAY_MONTH_MONTH_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("two month day first range regex should compile")
 });
 
+static NUMERIC_RANGE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?P<a>[0-9OoIl]{1,2})(?P<s1>[-/.])(?P<b>[0-9OoIl]{1,2})(?P<s2>[-/.])(?P<y1>[0-9OoIl]{2,4})[ \t]*(?:-|–|—|\bto\b)[ \t]*(?P<c>[0-9OoIl]{1,2})(?P<s3>[-/.])(?P<d>[0-9OoIl]{1,2})(?P<s4>[-/.])(?P<y2>[0-9OoIl]{2,4})\b")
+        .expect("numeric range regex should compile")
+});
+
 static RANGE_HAZARD_MONTH_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"(?i)\b(?:{MONTH_NAMES})\b\.?[ \t]+[0-9OoIl]{{1,2}}(?:st|nd|rd|th)?[ \t]*(?:-|–|—|\bto\b)[ \t]*(?:(?:{MONTH_NAMES})\b\.?[ \t]+)?[0-9OoIl]{{1,2}}(?:st|nd|rd|th)?\b"
@@ -2693,8 +2774,23 @@ static PRINT_VALIDITY_BOILERPLATE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static EXPIRY_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:due[ \t]*date|payment[ \t]*due(?:[ \t]*date)?|due|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|on[ \t]*or[ \t]*(?:before|after)|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid(?:[ \t]*by|[ \t]*on)?|(?:pay|paid|payable|settle|settled|remit|remitted|send|sent|file|filed|submit|submitted|return|returned|complete|completed|clear|cleared|discharge|discharged|renew|renewed|respond|responded|reply|replied|accept|confirm)\b[^\r\n]{0,80}?\b(?:by|before)\b|date[ \t]*of[ \t]*expiry|date[ \t]*of[ \t]*expiration|expiry(?:[ \t]*date)?|expiration(?:[ \t]*date)?|expires?(?:[ \t]*on)?|exp\.?[ \t]*date|valid[ \t]*until|valid[ \t]*thru|valid[ \t]*through|valid[ \t]*to|valid[ \t]*til|good[ \t]*until|validity[ \t]*date|warranty[ \t]*ends|warranty[ \t]*until|coverage[ \t]*ends|covered[ \t]*until|(?:replacement[ \t]*)?eligib(?:le|ility)[ \t]*until|renewal(?:[ \t]*date)?|renews?|end[ \t]*date|ends?(?:[ \t]+on)?|best[ \t]*before|follow-?up(?:[ \t]*(?:visit|test|scan|session|appointment))?|next[ \t]*(?:appointment|visit|session|dose|well-?child(?:[ \t]*visit)?|revision)|appointment(?:[ \t]*(?:on|date))?|repeat[ \t]*(?:scan|test|ecg)(?:[ \t]*on)?|hanggang|magtatapos|matatapos|mag-?eexpire|mag-?expire|pag-?expire|takdang[ \t]*petsa|dapat[ \t]*bayaran|bayaran(?:[ \t]*(?:bago|hanggang|sa))?|huling[ \t]+araw(?:[ \t]+ng[ \t]+pagbabayad)?|magbayad[ \t]+bago|bago[ \t]+o[ \t]+sa)\b")
+    Regex::new(r"(?i)\b(?:due[ \t]*date|payment[ \t]*due(?:[ \t]*date)?|due|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|on[ \t]*or[ \t]*(?:before|after)|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid(?:[ \t]*by|[ \t]*on)?|(?:pay|paid|payable|settle|settled|remit|remitted|send|sent|file|filed|submit|submitted|return|returned|complete|completed|clear|cleared|discharge|discharged|renew|renewed|respond|responded|reply|replied|accept|confirm)\b[^\r\n]{0,80}?\b(?:by|before)\b|date[ \t]*of[ \t]*expiry|date[ \t]*of[ \t]*expiration|expiry(?:[ \t]*date)?|expiration(?:[ \t]*date)?|expires?(?:[ \t]*on)?|exp\.?[ \t]*date|valid[ \t]*until|valid[ \t]*thru|valid[ \t]*through|valid[ \t]*to|valid[ \t]*til|good[ \t]*until|validity[ \t]*date|warranty[ \t]*ends|warranty[ \t]*until|coverage[ \t]*ends|covered[ \t]*until|(?:replacement[ \t]*)?eligib(?:le|ility)[ \t]*until|renewal(?:[ \t]*date)?|renews?|end[ \t]*date|ends?(?:[ \t]+on)?|best[ \t]*before|follow-?up(?:[ \t]*(?:visit|test|scan|session|appointment))?|next[ \t]*(?:appointment|visit|session|dose|well-?child(?:[ \t]*visit)?|revision)|appointment(?:[ \t]*(?:on|date))?|repeat[ \t]*(?:scan|test|ecg)(?:[ \t]*on)?|hanggang|magtatapos|matatapos|mag-?eexpire|mag-?expire|pag-?expire|takdang[ \t]*petsa|dapat[ \t]*bayaran|bayaran(?:[ \t]*(?:bago|hanggang|sa))?|huling[ \t]+araw(?:[ \t]+ng[ \t]+pagbabayad)?|magbayad[ \t]+bago|bago[ \t]+o[ \t]+sa|vencimiento|échéance|echéance|zahlbar[ \t]+bis|fällig|faellig|scadenza|vencimento|vervaldatum|jatuh[ \t]+tempo|bayar[ \t]+sebelum)\b")
         .expect("expiry label regex should compile")
+});
+
+static ID_UNTIL_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:from\b[^\r\n]{1,40}?\b)?until\b")
+        .expect("id until label regex should compile")
+});
+
+static PAYSLIP_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[ \t]*(?:payslip|pay[ \t]*slip|salary[ \t]*slip)[ \t]*[:.\-]?[ \t]*$")
+        .expect("payslip title regex should compile")
+});
+
+static REVISION_CONTEXT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:rev|revision|form|version|edition)\b[^\r\n]{0,16}$")
+        .expect("revision context regex should compile")
 });
 
 static PRINT_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -2711,6 +2807,7 @@ static ISSUE_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
 enum DateSource {
     Filename,
     Text,
+    CameraFilename,
 }
 
 impl DateSource {
@@ -2718,8 +2815,33 @@ impl DateSource {
         match self {
             DateSource::Filename => 0,
             DateSource::Text => 1,
+            DateSource::CameraFilename => 2,
         }
     }
+}
+
+fn filename_is_camera_name(filename: &str) -> bool {
+    let name = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("img_")
+        || lower.starts_with("pxl_")
+        || lower.starts_with("screenshot_")
+        || lower.starts_with("whatsapp image ")
+    {
+        return true;
+    }
+    if lower.starts_with("img-") && lower.contains("-wa") {
+        return true;
+    }
+    let stem = match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => stem,
+        _ => name,
+    };
+    let bytes = stem.as_bytes();
+    bytes.len() == 15
+        && bytes[..8].iter().all(u8::is_ascii_digit)
+        && bytes[8] == b'_'
+        && bytes[9..].iter().all(u8::is_ascii_digit)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2780,6 +2902,30 @@ static AM_PM_AFTER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:a\.?m\.?|p\.?m\.?)\b").expect("am/pm regex should compile")
 });
 
+fn set_month_is_allowed(original: &str, caps: &regex::Captures<'_>) -> bool {
+    let any_four_year = ["y", "y1", "y2"].iter().any(|key| {
+        caps.name(key).is_some_and(|matched| {
+            matched
+                .as_str()
+                .chars()
+                .filter(|ch| ch.is_ascii_digit())
+                .count()
+                == 4
+        })
+    });
+    for key in ["mon", "mon1", "mon2"] {
+        if let Some(month) = caps.name(key) {
+            if month.as_str().eq_ignore_ascii_case("set") {
+                let dotted = original[month.end()..].starts_with('.');
+                if !dotted && !any_four_year {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 fn same_month_range(caps: &regex::Captures<'_>) -> Option<(NaiveDate, NaiveDate)> {
     let month = month_number(caps.name("mon")?.as_str())?;
     let year = parse_fixed_year(caps.name("y"))?;
@@ -2806,6 +2952,30 @@ fn two_month_range(caps: &regex::Captures<'_>) -> Option<(NaiveDate, NaiveDate)>
     (start <= end).then_some((start, end))
 }
 
+fn numeric_range_date(
+    caps: &regex::Captures<'_>,
+    first_key: &str,
+    second_key: &str,
+    year_key: &str,
+    date_order: DateOrder,
+) -> Option<NaiveDate> {
+    let year = parse_fixed_year(caps.name(year_key))?;
+    let first = parse_digits(caps.name(first_key))?;
+    let second = parse_digits(caps.name(second_key))?;
+    let dmy = valid_date(year, second, first);
+    let mdy = valid_date(year, first, second);
+    match (dmy, mdy) {
+        (Some(dmy), Some(mdy)) if dmy != mdy => Some(if date_order == DateOrder::Dmy {
+            dmy
+        } else {
+            mdy
+        }),
+        (Some(dmy), _) => Some(dmy),
+        (None, Some(mdy)) => Some(mdy),
+        (None, None) => None,
+    }
+}
+
 fn spans_overlap(spans: &[(usize, usize)], start: usize, end: usize) -> bool {
     spans
         .iter()
@@ -2824,6 +2994,9 @@ fn gather_ranges(
         let Some(full) = caps.get(0) else { continue };
         let span = (full.start(), full.end());
         if !boundary_ok(original, span.0, span.1) || spans_overlap(spans, span.0, span.1) {
+            continue;
+        }
+        if !set_month_is_allowed(original, &caps) {
             continue;
         }
         match parser(&caps) {
@@ -2858,11 +3031,12 @@ fn collect_candidates(
     out: &mut Vec<DateCandidate>,
     id_document: bool,
 ) {
-    let context_base: Cow<'_, str> = if source == DateSource::Filename {
-        Cow::Owned(original.replace('_', " "))
-    } else {
-        Cow::Borrowed(original)
-    };
+    let context_base: Cow<'_, str> =
+        if matches!(source, DateSource::Filename | DateSource::CameraFilename) {
+            Cow::Owned(original.replace('_', " "))
+        } else {
+            Cow::Borrowed(original)
+        };
     let mut raw: Vec<RawDate> = Vec::new();
     let mut range_spans: Vec<(usize, usize)> = Vec::new();
     let mut range_dates: Vec<DateRange> = Vec::new();
@@ -2954,12 +3128,86 @@ fn collect_candidates(
         }
     }
 
+    for caps in NUMERIC_RANGE_RE.captures_iter(original) {
+        let Some(full) = caps.get(0) else { continue };
+        let span = (full.start(), full.end());
+        if !boundary_ok(original, span.0, span.1) || spans_overlap(&range_spans, span.0, span.1) {
+            continue;
+        }
+        if caps.name("s1").map(|m| m.as_str()) != caps.name("s2").map(|m| m.as_str())
+            || caps.name("s3").map(|m| m.as_str()) != caps.name("s4").map(|m| m.as_str())
+        {
+            continue;
+        }
+        let before = context_before(&context_base, span.0, 64);
+        if !PERIOD_COVER_LABEL_RE.is_match(before.trim_end()) {
+            continue;
+        }
+        let Some(start) = numeric_range_date(&caps, "a", "b", "y1", date_order) else {
+            continue;
+        };
+        let Some(end) = numeric_range_date(&caps, "c", "d", "y2", date_order) else {
+            continue;
+        };
+        if end < start {
+            continue;
+        }
+        range_spans.push(span);
+        raw.push(RawDate {
+            date: start,
+            alt: None,
+            ambiguous: false,
+            span,
+            from_range: true,
+        });
+        extra_candidates.push(DateCandidate {
+            date: end,
+            alt: None,
+            ambiguous: false,
+            category: DateCategory::DueExpiry,
+            reminder_strength: 1,
+            source,
+            order: span.0,
+            has_label_context: true,
+            from_range: true,
+        });
+    }
+
     for caps in ISO_DATE_RE.captures_iter(original) {
         let Some(full) = caps.get(0) else { continue };
         if !boundary_ok(original, full.start(), full.end()) {
             continue;
         }
         if caps.name("s1").map(|m| m.as_str()) != caps.name("s2").map(|m| m.as_str()) {
+            continue;
+        }
+        let Some(year) = parse_fixed_year(caps.name("y")) else {
+            continue;
+        };
+        let Some(month) = parse_digits(caps.name("m")) else {
+            continue;
+        };
+        let Some(day) = parse_digits(caps.name("d")) else {
+            continue;
+        };
+        let Some(date) = valid_date(year, month, day) else {
+            continue;
+        };
+        if spans_overlap(&range_spans, full.start(), full.end()) {
+            continue;
+        }
+        raw.push(RawDate {
+            date,
+            alt: None,
+            ambiguous: false,
+            span: (full.start(), full.end()),
+            from_range: false,
+        });
+    }
+
+    for caps in JAPANESE_DATE_RE.captures_iter(original) {
+        let Some(full) = caps.get(0) else { continue };
+        if !boundary_ok(original, full.start(), full.end()) {
             continue;
         }
         let Some(year) = parse_fixed_year(caps.name("y")) else {
@@ -3035,6 +3283,9 @@ fn collect_candidates(
         if !boundary_ok(original, full.start(), full.end()) {
             continue;
         }
+        if !set_month_is_allowed(original, &caps) {
+            continue;
+        }
         let Some(month) = caps
             .name("mon")
             .and_then(|capture| month_number(capture.as_str()))
@@ -3065,6 +3316,9 @@ fn collect_candidates(
     for caps in MONTH_DAY_YEAR_RE.captures_iter(original) {
         let Some(full) = caps.get(0) else { continue };
         if !boundary_ok(original, full.start(), full.end()) {
+            continue;
+        }
+        if !set_month_is_allowed(original, &caps) {
             continue;
         }
         let Some(month) = caps
@@ -3099,6 +3353,9 @@ fn collect_candidates(
         if !boundary_ok(original, full.start(), full.end()) {
             continue;
         }
+        if !set_month_is_allowed(original, &caps) {
+            continue;
+        }
         let Some(month) = caps
             .name("mon")
             .and_then(|capture| month_number(capture.as_str()))
@@ -3131,6 +3388,10 @@ fn collect_candidates(
         if !boundary_ok(original, full.start(), full.end()) {
             continue;
         }
+        let prefix_line = line_prefix(original, full.start());
+        if REVISION_CONTEXT_RE.is_match(prefix_line) {
+            continue;
+        }
         let Some(month) = parse_digits(caps.name("m")) else {
             continue;
         };
@@ -3155,10 +3416,16 @@ fn collect_candidates(
         });
     }
 
-    if source == DateSource::Filename {
+    if matches!(source, DateSource::Filename | DateSource::CameraFilename) {
         for caps in COMPACT_FILENAME_DATE_RE.captures_iter(original) {
             let Some(full) = caps.get(0) else { continue };
-            if !boundary_ok(original, full.start(), full.end()) {
+            let camera_time_suffix = source == DateSource::CameraFilename
+                && original[full.end()..]
+                    .strip_prefix('-')
+                    .is_some_and(|rest| {
+                        rest.len() >= 6 && rest.as_bytes()[..6].iter().all(u8::is_ascii_digit)
+                    });
+            if !boundary_ok(original, full.start(), full.end()) && !camera_time_suffix {
                 continue;
             }
             let Some(year) = parse_full_year(caps.name("y")) else {
@@ -3324,23 +3591,33 @@ fn valid_date(year: i32, month: u32, day: u32) -> Option<NaiveDate> {
 }
 
 fn month_number(name: &str) -> Option<u32> {
-    match name.to_ascii_lowercase().as_str() {
-        "january" | "jan" | "enero" | "ene" => Some(1),
-        "february" | "feb" | "pebrero" | "peb" => Some(2),
-        "march" | "mar" | "marso" => Some(3),
-        "april" | "apr" | "abril" | "abr" => Some(4),
-        "may" | "mayo" => Some(5),
-        "june" | "jun" | "hunyo" | "hun" => Some(6),
-        "july" | "jul" | "hulyo" | "hul" => Some(7),
-        "august" | "aug" | "agosto" | "ago" => Some(8),
-        "september" | "sept" | "sep" | "setyembre" | "set" => Some(9),
-        "october" | "oct" | "oktubre" | "okt" => Some(10),
-        "november" | "nov" | "nobyembre" | "nob" => Some(11),
-        "december" | "dec" | "disyembre" | "dis" => Some(12),
+    match name.to_lowercase().as_str() {
+        "january" | "jan" | "janvier" | "januar" | "enero" | "ene" | "gennaio" | "janeiro"
+        | "januari" => Some(1),
+        "february" | "feb" | "février" | "februar" | "febrero" | "pebrero" | "peb" | "febbraio"
+        | "fevereiro" | "februari" => Some(2),
+        "march" | "mar" | "mars" | "märz" | "marzo" | "marso" | "março" | "maart" | "maret"
+        | "mac" => Some(3),
+        "april" | "apr" | "avril" | "abril" | "abr" | "aprile" => Some(4),
+        "may" | "mai" | "mayo" | "maggio" | "maio" | "mei" => Some(5),
+        "june" | "jun" | "juin" | "juni" | "junio" | "hunyo" | "hun" | "giugno" | "junho" => {
+            Some(6)
+        }
+        "july" | "jul" | "juillet" | "juli" | "julio" | "hulyo" | "hul" | "luglio" | "julho"
+        | "julai" => Some(7),
+        "august" | "aug" | "août" | "augustus" | "agosto" | "ago" | "agustus" | "ogos" => Some(8),
+        "september" | "sept" | "sep" | "septembre" | "septiembre" | "setyembre" | "set"
+        | "settembre" | "setembro" => Some(9),
+        "october" | "oct" | "octobre" | "octubre" | "oktober" | "oktubre" | "okt" | "ottobre"
+        | "outubro" => Some(10),
+        "november" | "nov" | "novembre" | "noviembre" | "nobyembre" | "nob" | "novembro" => {
+            Some(11)
+        }
+        "december" | "dec" | "décembre" | "diciembre" | "dezember" | "disyembre" | "dis"
+        | "dicembre" | "dezembro" | "desember" | "disember" => Some(12),
         _ => None,
     }
 }
-
 fn context_before(text: &str, start: usize, max_chars: usize) -> String {
     let mut chars: Vec<char> = text[..start].chars().rev().take(max_chars).collect();
     chars.reverse();
@@ -3687,6 +3964,16 @@ fn labels_in_segment(segment: &str, id_document: bool) -> Vec<LabelHit> {
         (&ISSUE_LABEL_RE, DateCategory::Issue),
     ];
     let mut hits: Vec<(usize, usize, DateCategory, u8)> = Vec::new();
+    if id_document {
+        for found in ID_UNTIL_LABEL_RE.find_iter(&flat_segment) {
+            hits.push((
+                found.start(),
+                found.end(),
+                DateCategory::DueExpiry,
+                expiry_strength(found.as_str()),
+            ));
+        }
+    }
     for (regex, category) in patterns {
         for found in regex.find_iter(&flat_segment) {
             let mut expiry_boilerplate = false;
@@ -3778,6 +4065,7 @@ fn labels_in_segment(segment: &str, id_document: bool) -> Vec<LabelHit> {
                                     | "mga"
                                     | "hanggang"
                                     | "bago"
+                                    | "am"
                             )
                     });
                     if !residual_is_value_or_label && !looks_like_sentence(line) {
@@ -4135,14 +4423,28 @@ static STORE_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("store label regex should compile")
 });
 
+static STORE_LABEL_WITHOUT_FROM_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)^[ \t]*(?:merchant|store|shop|supplier|biller|issuer|issued[ \t]+by|provider|company|landlord|lessor|school|clinic|hospital|laboratory|lab|office)[ \t]*[:\-][ \t]*([^\r\n]{1,100})$")
+        .expect("store label without from regex should compile")
+});
+
+static TO_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)^[ \t]*to[ \t]*[:\-][ \t]*\S").expect("to line regex should compile")
+});
+
 static PARTY_STORE_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?im)^[ \t]*(?:vendor|seller)[ \t]*[:\-][ \t]*([^\r\n]{1,100})$")
         .expect("party store label regex should compile")
 });
 
 static ITEM_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^[ \t]*(?:(?:item|items|product|purchase[ \t]+item)[ \t]*[:\-][ \t]*|(?:in[ \t]+payment[ \t]+for|payment[ \t]+for)[ \t]*[:\-]?[ \t]*|(?:description|particulars|merchandise|binili)(?:[ \t]*[:\-][ \t]*|[ \t]+)|(?:subject|regarding)[ \t]*[:\-][ \t]*|re[ \t]*:[ \t]*)([^\r\n]{1,80})$")
+    Regex::new(r"(?im)^[ \t]*(?:(?:item|items|product|purchase[ \t]+item)[ \t]*[:\-][ \t]*|(?:in[ \t]+payment[ \t]+for|payment[ \t]+for)[ \t]*[:\-]?[ \t]*|(?:description|particulars|merchandise|binili)(?:[ \t]*[:\-][ \t]*|[ \t]+)|re[ \t]*:[ \t]*)([^\r\n]{1,80})$")
         .expect("item label regex should compile")
+});
+
+static EMAIL_SUBJECT_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)^[ \t]*(?:subject|regarding)[ \t]*[:\-][ \t]*([^\r\n]{1,80})$")
+        .expect("email subject label regex should compile")
 });
 
 static PLAIN_PRODUCT_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -4192,7 +4494,7 @@ static PLACEHOLDER_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static GENERIC_DOC_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:(?:official\s+|opisyal\s+na\s+|sales\s+|commercial\s+|billing\s+|cash\s+)?(?:receipt|resibo|invoice|bill)|(?:electricity|electric|power|water|internet|phone|utility|billing)?\s*bill|statement\s+of\s+account|billing\s+statement|credit\s+card\s+statement|warranty(?:\s+(?:card|certificate))?|certificate\s+of\s+warranty|limited\s+warranty|passport|pasaporte|driver['’]?s?\s+licen[cs]e|unified\s+multi-?purpose\s+id|umid|national\s+id|government\s+id|resident\s+pass|philippine\s+identification(?:\s+card)?|philippine\s+id|prescription|reseta|laboratory\s+(?:result|report)|lab\s+(?:result|report)|medical\s+(?:certificate|abstract)|certificate\s+of\s+live\s+birth|certificate\s+of\s+birth|live\s+birth(?:\s+certificate)?|birth\s+certificate|marriage\s+certificate|certificate\s+of\s+marriage|diploma|land\s+title|certificate\s+of\s+title|transfer\s+certificate\s+of\s+title|certificate\s+of\s+registration|registration\s+certificate|(?:admission|acceptance|enrollment|school|scholarship)?\s*letter(?:\s+of\s+.*)?|lease\s+agreement|rental\s+agreement|(?:rental|lease)[ \t]*contract|contract(?:\s+of\s+lease)?|page\s+\d+|republic\s+of\s+the\s+philippines|republika\s+ng\s+pilipinas|republica\s+de\s+filipinas|(?:original|duplicate)(?:[ \t]+for[ \t]+\w+)?|triplicate[ \t]+for[ \t]+\w+|(?:duplicate|merchant|store|cardholder)[ \t]+copy|re-?print|welcome(?:[ \t]+to)?|customer\s+copy|acknowledg(?:e)?ment\s+receipt|summary|details?|document|documents|paper|scan|file|attachment|untitled|form|(?:pamilihan[ \t]*/[ \t]*)?(?:grocery|shopping)[ \t]*list|to-?do[ \t]*list|(?:final|past\s+due|overdue|rent|payment|urgent|important|reminder|renewal|expiry|disconnection)?\s*(?:notice|reminder|demand)|payslip|pay\s*slip|timesheet|time\s*sheet|boarding\s+pass|(?:gym|membership|loyalty|discount)\s+card|(?:order|purchase)[ \t]*confirmation|purchase[ \t]*order|(?:tax|repair|service|charge|delivery)[ \t]*invoice|(?:sales|delivery)[ \t]*receipt|warranty[ \t]*(?:card|certificate)|certificate[ \t]*of[ \t]*warranty|limited[ \t]*warranty|extended[ \t]*warranty|discharge[ \t]*summary|pathology[ \t]*report|laboratory[ \t]*(?:result|report)|lab[ \t]*(?:result|report)|medical[ \t]*(?:report|certificate|abstract)|barangay[ \t]*clearance|business[ \t]*permit|mayor['’]?s?[ \t]*permit|transcript[ \t]*of[ \t]*records|demand[ \t]*letter|(?:rental|lease)[ \t]*agreement|contract[ \t]*of[ \t]*lease|vaccination[ \t]*(?:record|card)|insurance[ \t]*policy|policy[ \t]*schedule|government[ \t]*notice|notice[ \t]*(?:of[ \t]*assessment)?|tax[ \t]*assessment|statement[ \t]*of[ \t]*account|billing[ \t]*statement|credit[ \t]*card[ \t]*statement|bank[ \t]*statement|account[ \t]*statement)$")
+    Regex::new(r"(?i)^(?:(?:official\s+|opisyal\s+na\s+|sales\s+|commercial\s+|billing\s+|cash\s+)?(?:receipt|resibo|invoice|bill)|(?:electricity|electric|power|water|internet|phone|utility|billing)?\s*bill|statement\s+of\s+account|billing\s+statement|credit\s+card\s+statement|warranty(?:\s+(?:card|certificate))?|certificate\s+of\s+warranty|limited\s+warranty|passport|pasaporte|driver['’]?s?\s+licen[cs]e|unified\s+multi-?purpose\s+id|umid|national\s+id|government\s+id|resident\s+pass|philippine\s+identification(?:\s+card)?|philippine\s+id|prescription|reseta|laboratory\s+(?:result|report)|lab\s+(?:result|report)|medical\s+(?:certificate|abstract)|certificate\s+of\s+live\s+birth|certificate\s+of\s+birth|live\s+birth(?:\s+certificate)?|birth\s+certificate|marriage\s+certificate|certificate\s+of\s+marriage|diploma|land\s+title|certificate\s+of\s+title|transfer\s+certificate\s+of\s+title|certificate\s+of\s+registration|registration\s+certificate|(?:admission|acceptance|enrollment|school|scholarship)?\s*letter(?:\s+of\s+.*)?|lease\s+agreement|rental\s+agreement|(?:rental|lease)[ \t]*contract|contract(?:\s+of\s+lease)?|page\s+\d+|republic\s+of\s+the\s+philippines|republika\s+ng\s+pilipinas|republica\s+de\s+filipinas|(?:original|duplicate)(?:[ \t]+for[ \t]+\w+)?|triplicate[ \t]+for[ \t]+\w+|(?:duplicate|merchant|store|cardholder)[ \t]+copy|re-?print|welcome(?:[ \t]+to)?|customer\s+copy|acknowledg(?:e)?ment\s+receipt|summary|details?|document|documents|paper|scan|file|attachment|untitled|form|(?:pamilihan[ \t]*/[ \t]*)?(?:grocery|shopping)[ \t]*list|to-?do[ \t]*list|(?:final|past\s+due|overdue|rent|payment|urgent|important|reminder|renewal|expiry|disconnection)?\s*(?:notice|reminder|demand)|payslip|pay\s*slip|timesheet|time\s*sheet|boarding\s+pass|(?:gym|membership|loyalty|discount)\s+card|(?:order|purchase)[ \t]*confirmation|purchase[ \t]*order|(?:tax|repair|service|charge|delivery)[ \t]*invoice|(?:sales|delivery)[ \t]*receipt|warranty[ \t]*(?:card|certificate)|certificate[ \t]*of[ \t]*warranty|limited[ \t]*warranty|extended[ \t]*warranty|guarantee[ \t]*(?:certificate|card|slip|document)|discharge[ \t]*summary|pathology[ \t]*report|laboratory[ \t]*(?:result|report)|lab[ \t]*(?:result|report)|medical[ \t]*(?:report|certificate|abstract)|barangay[ \t]*clearance|business[ \t]*permit|mayor['’]?s?[ \t]*permit|transcript[ \t]*of[ \t]*records|demand[ \t]*letter|(?:rental|lease)[ \t]*agreement|contract[ \t]*of[ \t]*lease|(?:covid(?:-?[0-9]+)?[ \t]+)?vaccination[ \t]*(?:record|card)|certified[ \t]+copy[ \t]+of[ \t]+an[ \t]+entry|birth|insurance[ \t]*policy|policy[ \t]*schedule|government[ \t]*notice|notice[ \t]*(?:of[ \t]*assessment)?|tax[ \t]*assessment|statement[ \t]*of[ \t]*account|billing[ \t]*statement|credit[ \t]*card[ \t]*statement|bank[ \t]*statement|account[ \t]*statement)$")
         .expect("generic title regex should compile")
 });
 
@@ -4271,6 +4573,7 @@ fn is_document_title_line(line: &str) -> bool {
         "assessment",
         "schedule",
         "policy",
+        "contract",
     ];
     if TITLE_TAILS.contains(&last.as_str()) {
         return true;
@@ -4285,7 +4588,7 @@ fn is_document_title_line(line: &str) -> bool {
 }
 
 static ID_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:(?:passport|pasaporte)(?:\s*/\s*(?:passport|pasaporte))?|driver['’]?s?\s+licen[cs]e|driving\s+licen[cs]e|resident\s+pass|resident\s+identity\s+card|unified\s+multi-?purpose\s+id|umid|national\s+id|government\s+id|philippine\s+identification(?:\s+card)?|philippine\s+id|phil-?id|philsys|philhealth\s+id|pag-?ibig\s+id|sss\s+id|prc\s+id|voter['’]?s?\s+(?:id|card)|postal\s+id|senior\s+citizen\s+id|tin\s+id|identification\s+card|identity\s+card)(?:\s+(?:usa|ph|philippines|united\s+states))?$")
+    Regex::new(r"(?i)^(?:(?:passport|pasaporte)(?:\s*/\s*(?:passport|pasaporte))?|driver['’]?s?\s+licen[cs]e|driving\s+licen[cs]e|residen(?:t|ce)\s+(?:pass|permit)|work\s+permit|resident\s+identity\s+card|unified\s+multi-?purpose\s+id|umid|national\s+id|government\s+id|philippine\s+identification(?:\s+card)?|philippine\s+id|phil-?id|philsys|philhealth\s+id|pag-?ibig\s+id|sss\s+id|prc\s+id|voter['’]?s?\s+(?:id|card)|postal\s+id|senior\s+citizen\s+id|tin\s+id|identification\s+card|identity\s+card|(?:[a-z]+[ \t]+)?visa)(?:\s+(?:usa|ph|philippines|united\s+states))?$")
         .expect("id title regex should compile")
 });
 
@@ -4310,7 +4613,7 @@ static ADDRESS_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static SENTENCE_START_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:this|that|these|those|please|dear|if|when|while|we|our|your|you|they|he|she|it|there|here|any|all|not|no)\b")
+    Regex::new(r"(?i)^(?:this|that|these|those|please|dear|if|when|while|between|we|our|your|you|they|he|she|it|there|here|any|all|not|no)\b")
         .expect("sentence start regex should compile")
 });
 
@@ -5925,11 +6228,27 @@ fn item_fallback_header_reference(line: &str) -> bool {
         .to_ascii_lowercase();
     matches!(
         first.as_str(),
-        "trans" | "txn" | "ref" | "term" | "terms" | "store" | "pos" | "pin"
+        "trans"
+            | "txn"
+            | "ref"
+            | "term"
+            | "terms"
+            | "store"
+            | "pos"
+            | "pin"
+            | "plate"
+            | "confirmation"
+            | "booth"
+            | "pump"
+            | "bay"
+            | "slot"
     )
 }
 
 fn first_unpriced_quantity_item_line(text: &str) -> Option<String> {
+    if has_foreign_receipt_title(text) {
+        return None;
+    }
     let lines: Vec<&str> = text.lines().collect();
     let (start, end) = item_fallback_bounds(&lines);
     for line in &lines[start..end] {
@@ -5979,6 +6298,9 @@ fn first_unpriced_quantity_item_line(text: &str) -> Option<String> {
 }
 
 fn first_bare_priced_item_line(text: &str) -> Option<String> {
+    if has_foreign_receipt_title(text) {
+        return None;
+    }
     let lines: Vec<&str> = text.lines().collect();
     let (start, end) = item_fallback_bounds(&lines);
     for line in &lines[start..end] {
@@ -6327,8 +6649,13 @@ fn collect_labeled_values(
 
 fn extract_store(text: &str, doc_kind: DocKind) -> ExtractedField {
     if doc_kind != DocKind::Unknown {
+        let store_labels = if TO_LINE_RE.is_match(text) {
+            &STORE_LABEL_WITHOUT_FROM_RE
+        } else {
+            &STORE_LABEL_RE
+        };
         let labeled =
-            collect_labeled_values(text, &STORE_LABEL_RE, clean_store_value, MAX_STORE_CHARS);
+            collect_labeled_values(text, store_labels, clean_store_value, MAX_STORE_CHARS);
         if let Some(value) = labeled.value {
             return ExtractedField {
                 value: Some(trim_branch_suffix(&value, text, true)),
@@ -6382,8 +6709,9 @@ fn line_is_mostly_date(line: &str) -> bool {
     if significant == 0 {
         return false;
     }
-    let regexes: [&LazyLock<Regex>; 8] = [
+    let regexes: [&LazyLock<Regex>; 9] = [
         &ISO_DATE_RE,
+        &JAPANESE_DATE_RE,
         &NUMERIC_DATE_RE,
         &DAY_MONTH_YEAR_RE,
         &MONTH_DAY_YEAR_RE,
@@ -6475,7 +6803,13 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
         if trimmed.chars().count() > MAX_LINE_CHARS {
             continue;
         }
-        if trimmed.starts_with("Dear ")
+        let first_word = trimmed
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_matches(|ch: char| !ch.is_alphanumeric())
+            .to_ascii_lowercase();
+        if matches!(first_word.as_str(), "hello" | "hi" | "dear")
             || trimmed.starts_with("To:")
             || PAGE_HEADER_RE.is_match(trimmed)
             || line_is_non_store_line(trimmed)
@@ -6493,10 +6827,15 @@ fn heading_store(text: &str, doc_kind: DocKind) -> Option<String> {
             && !trimmed.chars().any(|ch| ch.is_ascii_digit())
             && !trimmed.chars().any(|ch| ch.is_uppercase())
             && STORE_HEADING_RE.is_match(trimmed);
+        let first_line_wallet = non_empty == 1
+            && matches!(
+                trimmed.to_ascii_lowercase().as_str(),
+                "gcash" | "maya" | "paymaya" | "paypal" | "grabpay"
+            );
         if (!first_heading_like && looks_like_sentence(trimmed))
             || line_is_mostly_date(trimmed)
             || looks_like_address_line(trimmed)
-            || line_is_summary_only(trimmed)
+            || (line_is_summary_only(trimmed) && !first_line_wallet)
         {
             continue;
         }
@@ -6600,6 +6939,11 @@ fn first_warranty_model_line(text: &str) -> Option<String> {
             "year",
             "month",
             "day",
+            "form",
+            "revision",
+            "rev",
+            "version",
+            "edition",
         ]
         .iter()
         .any(|word| contains_word(&lower, word))
@@ -6637,7 +6981,19 @@ fn first_warranty_model_line(text: &str) -> Option<String> {
 
 fn detect_id_item(text: &str) -> &'static str {
     let lower = text.to_ascii_lowercase();
-    if lower.contains("resident pass") {
+    let visa_title = text
+        .lines()
+        .take(4)
+        .any(|line| contains_word(&line.to_ascii_lowercase(), "visa"));
+    if lower.contains("nbi clearance") {
+        "NBI clearance"
+    } else if lower.contains("residence permit") {
+        "residence permit"
+    } else if lower.contains("work permit") {
+        "work permit"
+    } else if visa_title {
+        "visa"
+    } else if lower.contains("resident pass") {
         "resident pass"
     } else if lower.contains("passport") || lower.contains("pasaporte") {
         "passport"
@@ -6688,6 +7044,20 @@ fn extract_item(text: &str, doc_kind: DocKind) -> ExtractedField {
         clean_labeled_item_value,
         MAX_ITEM_CHARS,
     );
+    if labeled.value.is_none() {
+        let subject = collect_labeled_values(
+            text,
+            &EMAIL_SUBJECT_LABEL_RE,
+            clean_labeled_item_value,
+            MAX_ITEM_CHARS,
+        );
+        if let Some(ref value) = subject.value {
+            let lower_value = value.to_ascii_lowercase();
+            if !contains_word(&lower_value, "receipt") && !contains_word(&lower_value, "order") {
+                labeled = subject;
+            }
+        }
+    }
     if doc_kind == DocKind::Unknown
         && text.lines().any(|line| {
             let lower = line.trim_start().to_ascii_lowercase();
@@ -6826,7 +7196,10 @@ fn extract_item(text: &str, doc_kind: DocKind) -> ExtractedField {
         }
         DocKind::Id => Some(detect_id_item(text).to_string()),
         DocKind::Medical => {
-            if lower.contains("prescription") || lower.contains("reseta") {
+            if lower.contains("prescription")
+                || lower.contains("reseta")
+                || contains_word(&lower, "rx")
+            {
                 Some("prescription".to_string())
             } else if lower.contains("laboratory result")
                 || lower.contains("lab result")
@@ -6835,6 +7208,10 @@ fn extract_item(text: &str, doc_kind: DocKind) -> ExtractedField {
                 || lower.contains("blood test")
                 || lower.contains("urinalysis")
                 || lower.contains("complete blood count")
+                || lower.contains("hematology")
+                || lower.contains("chemistry")
+                || lower.contains("x-ray result")
+                || lower.contains("xray result")
             {
                 Some("lab result".to_string())
             } else if lower.contains("medical certificate") {
@@ -6862,6 +7239,7 @@ fn extract_item(text: &str, doc_kind: DocKind) -> ExtractedField {
                 || lower.contains("certificate of birth")
                 || lower.contains("live birth")
                 || lower.contains("birth certificate")
+                || (lower.contains("certified copy of an entry") && lower.contains("birth"))
             {
                 Some("birth certificate".to_string())
             } else if lower.contains("marriage certificate")
@@ -6891,7 +7269,10 @@ fn extract_item(text: &str, doc_kind: DocKind) -> ExtractedField {
                 Some("certificate of registration".to_string())
             } else if lower.contains("rental contract") {
                 Some("rental contract".to_string())
-            } else if lower.contains("diploma") {
+            } else if lower.contains("diploma")
+                || lower.contains("has conferred")
+                || lower.contains("degree of")
+            {
                 Some("diploma".to_string())
             } else if lower.contains("land title")
                 || lower.contains("certificate of title")
@@ -6907,6 +7288,8 @@ fn extract_item(text: &str, doc_kind: DocKind) -> ExtractedField {
                 Some("lease agreement".to_string())
             } else if TENANCY_HINT_RE.is_match(text) {
                 Some("tenancy letter".to_string())
+            } else if lower.contains("contract") {
+                Some("contract".to_string())
             } else if SCHOOL_HINT_RE.is_match(text) {
                 Some("school letter".to_string())
             } else if lower.contains("insurance certificate") {
@@ -7148,9 +7531,14 @@ pub fn suggest(input: SuggestInput<'_>) -> Suggestion {
     let mut candidates: Vec<DateCandidate> = Vec::new();
     let mut unclear_range = false;
     let id_document = doc_kind == DocKind::Id;
+    let filename_source = if filename_is_camera_name(filename_raw) {
+        DateSource::CameraFilename
+    } else {
+        DateSource::Filename
+    };
     collect_candidates(
         filename_raw,
-        DateSource::Filename,
+        filename_source,
         input.date_order,
         &mut unclear_range,
         &mut candidates,
@@ -7207,6 +7595,9 @@ pub fn suggest(input: SuggestInput<'_>) -> Suggestion {
             && chosen.source == DateSource::Text
             && !chosen.from_range
         {
+            date_needs_check = true;
+        }
+        if chosen.source == DateSource::CameraFilename {
             date_needs_check = true;
         }
         if chosen.ambiguous {

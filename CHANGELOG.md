@@ -24,6 +24,8 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - The shop is told apart from titles like "Sales Invoice", and quantities and currency signs are left out of item names.
 - Totals with the currency sign after the number, like 24.50 €, count as receipt totals too.
 - Photos of up to 50 megapixels open, the full size many newer phones take.
+- A photo from a phone or chat app is filed under the date printed on the paper, not the day in its file name.
+- More receipts from outside the Philippines are recognised, such as Spanish, French, German and Italian ones, and month names in Spanish, French and German are read.
 - Till slips with broken lines, copy marks or faded words are read better: more of them get the right drawer, date and shop, and an item name.
 - Paid receipts, unpaid bills, quotations and price lists are told apart better, also when the shop's own name has a word like Budget or Menu in it.
 - Due dates are told apart from adverts. A promo or points that expire no longer hide the day a bill is due.

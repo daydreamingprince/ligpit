@@ -1373,3 +1373,453 @@ Date: 09/03/2026
 Sandal 450.00
 Total 450.00
 Cash 500.00
+=====
+E161 IDs; date ask; shop blank; item visa; due 9 Aug 2026
+SCHENGEN VISA
+VALID FOR SCHENGEN STATES
+FROM 10-05-26 UNTIL 09-08-26
+PASSPORT NO P1234567A
+SANTOS MARIA
+=====
+E162 IDs or Important; date 15 Mar 2026; shop Land Transportation Office; item certificate of registration; no reminder
+LAND TRANSPORTATION OFFICE
+CERTIFICATE OF REGISTRATION
+PLATE NO ABC 1234
+Date: 03/15/2026
+MAKE TOYOTA
+=====
+E163 Receipts; date 15 Mar 2026; shop Land Transportation Office; item MVUC; no reminder
+LAND TRANSPORTATION OFFICE
+OFFICIAL RECEIPT
+Date: 03/15/2026
+MVUC 1,600.00
+TOTAL 1,600.00
+CASH 2,000.00
+=====
+E164 Important; date 1 May 2026; shop Pilar Assurance; item insurance policy or blank; due 1 May 2027
+PILAR ASSURANCE
+MOTOR INSURANCE POLICY
+Policy No MC-8812
+Period of Insurance: 05/01/2026 to 05/01/2027
+Premium 4,500.00
+=====
+E165 Warranties; date 10 Feb 2026; shop Bright Appliances; item KX-20 or blank; due 9 Feb 2031
+GUARANTEE CERTIFICATE
+BRIGHT APPLIANCES
+Date of purchase: 10 Feb 2026
+Guarantee 2 years
+Extended cover: 10 Feb 2028 to 9 Feb 2031
+Model: KX-20
+=====
+E166 Warranties; date blank; shop Koolair Appliances; item blank; no reminder
+WARRANTY CARD
+KOOLAIR APPLIANCES
+Date of Purchase: ________
+Dealer: ________
+This product has a 1 year warranty
+Form rev. 01/2024
+=====
+E167 Medical; date 2 Mar 2026; shop Dr. Ana Reyes; item prescription; no reminder
+DR. ANA REYES
+INTERNAL MEDICINE
+Rx
+Amoxicillin 500mg #21
+Sig: 1 cap three times a day
+Date: 03/02/2026
+=====
+E168 Medical; date 2 Mar 2026; shop St. Jude Diagnostic Center; item lab result; no reminder
+ST. JUDE DIAGNOSTIC CENTER
+HEMATOLOGY
+Patient: Juan Cruz
+Date: 03/02/2026
+Hemoglobin 135 g/L
+Hematocrit 0.41
+=====
+E169 Medical; date 3 May 2021; shop blank; item vaccination record; no reminder
+COVID-19 VACCINATION CARD
+Name: Juan Cruz
+Date of birth 01/12/1990
+1st dose 05/03/2021 Pfizer
+2nd dose 05/24/2021 Pfizer
+=====
+E170 Important or no drawer; date 20 Mar 2026; shop Northwind Trading Inc; item payslip or blank; no reminder
+NORTHWIND TRADING INC
+PAYSLIP
+Employee ID: 10023
+Pay date: 03/20/2026
+Basic 15,000.00
+SSS 500.00
+PhilHealth 300.00
+Pag-IBIG 200.00
+Net pay 14,000.00
+=====
+E171 IDs; date 2 Mar 2026; shop National Bureau of Investigation; item NBI clearance; due 2 Mar 2027
+NATIONAL BUREAU OF INVESTIGATION
+NBI CLEARANCE
+Name: Juan Cruz
+Date issued: 03/02/2026
+Valid until: 03/02/2027
+=====
+E172 Important; date 15 Apr 2024; shop Mapua University; item diploma; no reminder
+MAPUA UNIVERSITY
+has conferred upon
+JUAN CRUZ
+the degree of
+Bachelor of Science in Civil Engineering
+Given this 15th day of April 2024
+=====
+E173 Important; date 3 Mar 2026; shop blank; item contract; no reminder or due 2 Mar 2027
+EMPLOYMENT CONTRACT
+entered into this 3rd day of March 2026
+between Northwind Trading and Juan Cruz
+Term ends 03/02/2027
+=====
+E174 no drawer; date 14 Feb 2026; shop Seagull Insurance; item blank; no reminder
+SEAGULL INSURANCE
+MOTOR CLAIM FORM
+Claim No CL-22
+Date of loss: 02/14/2026
+=====
+E175 Important; date 2 Mar 2026; shop blank; item birth certificate or blank; no reminder
+Republic of the Philippines
+CERTIFICATE OF LIVE BIRTH
+Registry No. 2020-1234
+Date of birth 12 January 1990
+Date issued: 03/02/2026
+=====
+E176 IDs; date 5 Mar 2026; shop blank; item residence permit; due 4 Mar 2029
+RESIDENCE PERMIT
+UNITED KINGDOM
+Surname SANTOS
+Date of issue 05/03/2026
+Date of expiry 04/03/2029
+=====
+E177 Important; date 2 Mar 2026; shop blank; item birth certificate; no reminder
+CERTIFIED COPY OF AN ENTRY
+BIRTH
+Registration district Leeds
+When and where born 12 January 1990
+Certified 2 March 2026
+=====
+E178 IDs; date 5 Mar 2021; shop blank; item passport; due 4 Mar 2031
+PASAPORTE / PASSPORT
+Date of birth 12 JAN 1990
+Date of issue 05 MAR 2021
+Valid until 04 MAR 2031
+=====
+E179 Medical; date 2 Mar 2026; shop Happy Paws Veterinary Clinic; item vaccination record or blank; due 2 Mar 2027
+HAPPY PAWS VETERINARY CLINIC
+PET VACCINATION RECORD
+Pet: Bantay
+Date: 03/02/2026
+Next dose 03/02/2027
+=====
+E180 no drawer; date 2 Mar 2026; shop blank; item blank; due 2 Mar 2027
+MOTOR VEHICLE INSPECTION REPORT
+Plate ABC 1234
+Test date: 03/02/2026
+Valid until: 03/02/2027
+=====
+E181 Receipts; date 14 Mar 2026; shop Panaderia Lopez; item Pan; no reminder
+PANADERIA LOPEZ
+FACTURA SIMPLIFICADA
+Fecha: 14/03/2026
+Pan 1,20 €
+TOTAL 1,20 €
+EFECTIVO 2,00 €
+=====
+E182 Receipts or Bills; date 3 Mar 2026; shop blank; item blank; due 30 Apr 2026
+FERRETERIA SOL
+FACTURA
+3 de marzo de 2026
+Martillo 9,50
+TOTAL 9,50
+Vencimiento: 30/04/2026
+=====
+E183 Bills; date 2 Mar 2026; shop blank; item blank; due 22 Mar 2026
+IBERLUZ
+FACTURA DE ELECTRICIDAD
+Fecha de emisión: 02/03/2026
+Importe total 54,30 €
+Fecha de vencimiento: 22/03/2026
+=====
+E184 Warranties; date 5 Mar 2026; shop blank; item blank; due 5 Mar 2028
+TECNOHOGAR
+CERTIFICADO DE GARANTÍA
+Fecha de compra: 05/03/2026
+Garantía: 2 años
+=====
+E185 Receipts; date 14 Mar 2026; shop Supermarche Dupont; item Baguette; no reminder
+SUPERMARCHE DUPONT
+12 rue de la Gare
+TICKET
+14/03/2026 17:05
+Baguette 1,10
+TOTAL TTC 1,10 €
+CB 1,10
+=====
+E186 Receipts or Bills; date 1 Mar 2026; shop blank; item blank; due 31 Mar 2026
+MENUISERIE BERNARD
+FACTURE N° 118
+Le 1er mars 2026
+Porte 240,00
+À PAYER 240,00 €
+Échéance : 31/03/2026
+=====
+E187 Medical; date 5 Apr 2026; shop blank; item prescription; no reminder
+Dr Claire Martin
+ORDONNANCE
+Le 5 avril 2026
+Paracétamol 1 g
+=====
+E188 Receipts; date 5 Mar 2026; shop blank; item Brötchen; no reminder
+BÄCKEREI MÜLLER
+Hauptstraße 5
+10115 Berlin
+Datum 05.03.2026
+2 x Brötchen 1,20
+SUMME 1,20 EUR
+BAR 2,00
+=====
+E189 Receipts; date 5 Mar 2026; shop blank; item Kabel or blank; no reminder
+MUSTER TECH GMBH
+Invoice / Rechnung
+Datum 05.03.2026
+2 x Kabel 7,50
+Gesamtbetrag 15,00 EUR
+=====
+E190 Warranties; date 5 Mar 2026; shop blank; item blank; due 5 Mar 2028
+ELEKTRO HAAS
+GARANTIEKARTE
+Kaufdatum: 05.03.2026
+24 Monate Garantie
+=====
+E191 Bills; date 2 Mar 2026; shop blank; item blank; due 16 Mar 2026
+STADTWERKE ULM
+Stromrechnung
+Rechnungsdatum 02. März 2026
+Zahlbar bis 16.03.2026
+Betrag 88,40 €
+=====
+E192 Receipts; date 14 Mar 2026; shop Bar Centrale; item Caffè; no reminder
+BAR CENTRALE
+Via Roma 100
+DOCUMENTO COMMERCIALE
+14-03-2026 08:10
+Caffè 1,20
+TOTALE EURO 1,20
+=====
+E193 Receipts; date 14 Mar 2026; shop blank; item Olio or blank; no reminder
+OFFICINA ROSSI
+INVOICE / FATTURA
+Via Roma 100
+Data 14 marzo 2026
+Olio 12,00
+Totale 12,00
+=====
+E194 Receipts; date 14 Mar 2026; shop Padaria Central; item Pão; no reminder
+PADARIA CENTRAL
+CUPOM FISCAL
+14/03/2026 09:12
+Pão 3,50
+TOTAL R$ 3,50
+DINHEIRO 5,00
+=====
+E195 Receipts; date 3 Apr 2026; shop Oficina Silva; item blank; no reminder
+OFICINA SILVA
+RECIBO
+3 de abril de 2026
+Revisão 150,00
+Total 150,00
+=====
+E196 Receipts; date 14 Mar 2026; shop Bakkerij De Vries; item Brood; no reminder
+BAKKERIJ DE VRIES
+KASSABON
+14-03-2026 10:02
+Brood 2,80
+TOTAAL 2,80
+PIN 2,80
+=====
+E197 Receipts; date 3 Mar 2026; shop Fietsen Jansen Shop; item blank; no reminder
+FIETSEN JANSEN SHOP
+Factuur / Invoice
+Kerkstraat 12
+Datum: 3 maart 2026
+1 Band 25,00
+Totaal 25,00
+=====
+E198 Receipts; date 14 Mar 2026; shop Toko Makmur; item Kopi Susu; no reminder
+TOKO MAKMUR
+STRUK PEMBELIAN
+14/03/2026 11:20
+Kopi Susu 25.000
+TOTAL 25.000
+TUNAI 30.000
+KEMBALI 5.000
+=====
+E199 Medical; date 3 Aug 2026; shop blank; item lab result; no reminder
+KLINIK SEHAT
+HASIL LABORATORIUM
+Tanggal: 3 Agustus 2026
+Hemoglobin 13.5
+=====
+E200 Receipts; date 14 Mar 2026; shop Kedai Runcit Aman; item Beras; no reminder
+KEDAI RUNCIT AMAN
+RESIT
+Tarikh: 14/03/2026
+Beras 5kg RM 18.50
+JUMLAH RM 18.50
+TUNAI RM 20.00
+BAKI RM 1.50
+=====
+E201 Bills; date 2 Mar 2026; shop blank; item blank; due 1 Apr 2026
+TENAGA SELATAN
+BIL ELEKTRIK
+Tarikh bil: 02/03/2026
+Jumlah perlu dibayar RM 120.40
+Bayar sebelum: 01/04/2026
+=====
+E202 Important; date 3 Mar 2026; shop blank; item rental contract; no reminder
+CONTRATO DE ARRENDAMIENTO
+En Sevilla, a 3 de marzo de 2026
+Arrendador: Luis Gil
+Renta mensual 600,00 €
+=====
+E203 Bills; date 2 Mar 2026; shop Patubig ng Barangay or blank; item water; due 20 Mar 2026
+PATUBIG NG BARANGAY
+SINGIL SA TUBIG
+Petsa: Marso 2, 2026
+Halaga 320.00
+Bayaran bago: Marso 20, 2026
+=====
+E204 Receipts; date 5 Mar 2026; shop Tindahan ni Aling Luz; item Bigas; no reminder
+TINDAHAN NI ALING LUZ
+RESIBO
+Ika-5 ng Marso, 2026
+Bigas 250.00
+Kabuuan 250.00
+Bayad 300.00
+Sukli 50.00
+=====
+E205 Receipts; date 2 Mar 2026; shop Juan Hardware; item Pako; no reminder
+JUAN HARDWARE
+SALES INVOICE
+Petsa: 03/02/2026
+Pako 1kg 85.00
+Kabuuang halaga 85.00
+Bayad 100.00
+=====
+E206 Receipts; date 2 Mar 2026; shop SM Parking; item blank; no reminder
+SM PARKING
+OFFICIAL RECEIPT
+Plate ABC 1234
+03/02/2026 12:30
+TOTAL 50.00
+CASH 100.00
+=====
+E207 Receipts; date 2 Mar 2026; shop Ayala Parking; item blank; no reminder
+AYALA PARKING
+Ticket No 0045
+IN 03/02/2026 10:00
+OUT 03/02/2026 12:30
+TOTAL 60.00
+CASH 100.00
+=====
+E208 no drawer; date 2 Mar 2026; shop Skyway O&M Corporation; item blank; no reminder
+SKYWAY O&M CORPORATION
+ENTRY BALINTAWAK
+03/02/2026 08:14
+CLASS 1
+FEE 164.00
+=====
+E209 Receipts or no drawer; date 2 Mar 2026; shop BPI; item blank; no reminder
+BPI
+Fund Transfer
+Transfer to: Juan Cruz
+Amount PHP 5,000.00
+Date 03/02/2026
+Confirmation 884411
+=====
+E210 Receipts; date 2 Mar 2026; shop GCash; item blank; no reminder
+GCash
+Express Send
+From: MARIA SANTOS
+To: JUAN CRUZ
+Amount 500.00
+Total ₱500.00
+Mar 2, 2026 10:15 AM
+Ref No. 1234 567 890
+=====
+E211 Receipts; date 2 Mar 2026; shop amazon.com or blank; item blank; no reminder
+amazon.com
+Order Confirmation
+Hello Maria,
+Order date: March 2, 2026
+Order Total: $23.99
+=====
+E212 Receipts; date 2 Mar 2026; shop Cloudbox; item blank; no reminder
+Subject: Your receipt from Cloudbox
+Cloudbox
+Date: 2 March 2026
+Total: $2.99
+Paid with Visa
+=====
+E213 Receipts; date 2 Mar 2026; shop Shopee; item Wireless Mouse; no reminder
+Shopee
+Order date: 03/02/2026
+Wireless Mouse x1 ₱399
+Order Total: ₱450
+Payment: COD
+=====
+E214 no drawer; date blank; shop blank; item blank; no reminder
+Lazada
+Delivered 3 Mar
+Phone case ₱99
+Total ₱149
+=====
+E215 no drawer; date 2 Mar 2026; shop Metro Hardware; item blank; no reminder
+METRO HARDWARE
+DELIVERY SLIP
+Date: 03/02/2026
+10 bags cement
+2 pcs GI sheet
+Received by: ______
+=====
+E216 Receipts; date 2 Mar 2026; shop Home Corner; item Mug; no reminder
+HOME CORNER
+MUG SET 6 24 PCS
+TOTAL 450.00
+CASH 500.00
+03/02/2026
+=====
+E217 Receipts; date 2 Mar 2026; shop Grab; item blank; no reminder
+Grab
+2 Mar 2026
+Booking ID A-7XKQ
+Fare ₱120.00
+Total ₱132.00
+Paid by Cash
+=====
+E218 no drawer; date blank; shop blank; item blank; no reminder
+Kape Tayo
+Latte 150
+Muffin 80
+=====
+E219 Receipts; date 2 Mar 2026; shop Caltex Station; item Diesel or blank; no reminder
+CALTEX STATION
+PUMP 3
+DIESEL
+Liters: ______
+TOTAL 1,000.00
+CASH 1,000.00
+03/02/2026
+=====
+E220 Receipts; date blank; shop 7-ELEVEN; item blank; no reminder
+7-ELEVEN
+Siopao
+C2
+TOTAL
+45.00
+25.00
+70.00
+CASH 100.00

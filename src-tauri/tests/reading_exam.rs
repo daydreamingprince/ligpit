@@ -318,7 +318,7 @@ fn load_papers() -> Vec<ExamPaper> {
             expect: parse_expect(first_line),
         });
     }
-    assert_eq!(papers.len(), 160, "exam should hold 160 papers");
+    assert_eq!(papers.len(), 220, "exam should hold 220 papers");
     papers
 }
 
@@ -433,6 +433,7 @@ fn acceptable_blank_item(got: &str) -> bool {
             | "lease agreement"
             | "lab result"
             | "vaccination record"
+            | "prescription"
     )
 }
 

@@ -1349,6 +1349,178 @@ fn month_name_dates_cover_english_filipino_ordinals_and_ocr_noise() {
 }
 
 #[test]
+fn french_spanish_german_month_names_and_japanese_dates_are_read() {
+    let french = [
+        ("janvier", 1),
+        ("février", 2),
+        ("mars", 3),
+        ("avril", 4),
+        ("mai", 5),
+        ("juin", 6),
+        ("juillet", 7),
+        ("août", 8),
+        ("septembre", 9),
+        ("octobre", 10),
+        ("novembre", 11),
+        ("décembre", 12),
+    ];
+    let spanish = [
+        ("enero", 1),
+        ("febrero", 2),
+        ("marzo", 3),
+        ("abril", 4),
+        ("mayo", 5),
+        ("junio", 6),
+        ("julio", 7),
+        ("agosto", 8),
+        ("septiembre", 9),
+        ("octubre", 10),
+        ("noviembre", 11),
+        ("diciembre", 12),
+    ];
+    let german = [
+        ("Januar", 1),
+        ("Februar", 2),
+        ("März", 3),
+        ("April", 4),
+        ("Mai", 5),
+        ("Juni", 6),
+        ("Juli", 7),
+        ("August", 8),
+        ("September", 9),
+        ("Oktober", 10),
+        ("November", 11),
+        ("Dezember", 12),
+    ];
+    for (month, number) in french {
+        let text = format!("ACME HARDWARE\nSALES INVOICE\nDate: 5 {month} 2026\n");
+        let got = checked_suggest(input("scan.pdf", &text));
+        assert_eq!(got.date, d(2026, number, 5), "French {month}");
+    }
+    for (month, number) in spanish {
+        let text = format!("ACME HARDWARE\nSALES INVOICE\nFecha: 5 de {month} de 2026\n");
+        let got = checked_suggest(input("scan.pdf", &text));
+        assert_eq!(got.date, d(2026, number, 5), "Spanish {month}");
+    }
+    for (month, number) in german {
+        let text = format!("ACME HARDWARE\nRECHNUNG\nDatum: 5. {month} 2026\n");
+        let got = checked_suggest(input("scan.pdf", &text));
+        assert_eq!(got.date, d(2026, number, 5), "German {month}");
+    }
+    let first = checked_suggest(input(
+        "scan.pdf",
+        "ACME HARDWARE\nSALES INVOICE\nDate: 1er mars 2026\n",
+    ));
+    assert_eq!(first.date, d(2026, 3, 1));
+    let spanish_de = checked_suggest(input(
+        "scan.pdf",
+        "ACME HARDWARE\nSALES INVOICE\nFecha: 3 de abril de 2026\n",
+    ));
+    assert_eq!(spanish_de.date, d(2026, 4, 3));
+    let japanese = checked_suggest(input(
+        "scan.pdf",
+        "ACME HARDWARE\nSALES INVOICE\nDate: 2026年12月5日\n",
+    ));
+    assert_eq!(japanese.date, d(2026, 12, 5));
+    let filipino_dis = checked_suggest(input(
+        "scan.pdf",
+        "ACME HARDWARE\nSALES INVOICE\nPetsa: 14 Dis 2026\n",
+    ));
+    assert_eq!(filipino_dis.date, d(2026, 12, 14));
+}
+
+#[test]
+fn new_month_words_do_not_turn_shops_or_items_into_dates() {
+    for word in [
+        "janvier",
+        "février",
+        "mars",
+        "avril",
+        "mai",
+        "juin",
+        "juillet",
+        "août",
+        "septembre",
+        "octobre",
+        "novembre",
+        "décembre",
+        "enero",
+        "febrero",
+        "marzo",
+        "abril",
+        "mayo",
+        "junio",
+        "julio",
+        "agosto",
+        "septiembre",
+        "octubre",
+        "noviembre",
+        "diciembre",
+        "Januar",
+        "Februar",
+        "März",
+        "April",
+        "Mai",
+        "Juni",
+        "Juli",
+        "August",
+        "September",
+        "Oktober",
+        "November",
+        "Dezember",
+        "gennaio",
+        "febbraio",
+        "aprile",
+        "maggio",
+        "giugno",
+        "luglio",
+        "ottobre",
+        "dicembre",
+        "janeiro",
+        "fevereiro",
+        "março",
+        "maio",
+        "junho",
+        "julho",
+        "setembro",
+        "outubro",
+        "novembro",
+        "dezembro",
+        "januari",
+        "februari",
+        "maart",
+        "mei",
+        "augustus",
+        "maret",
+        "mac",
+        "julai",
+        "agustus",
+        "ogos",
+        "disember",
+        "desember",
+    ] {
+        let upper = word.to_uppercase();
+        let text = format!("CAFE {upper}\nRECEIPT\n{upper} BAR 2.00\nTotal 2.00\nCash 5.00\n");
+        let got = checked_suggest(input("scan.pdf", &text));
+        assert_eq!(got.date, today(), "month word {word} must not make a date");
+        assert!(
+            got.store
+                .as_deref()
+                .is_some_and(|store| store.to_lowercase().contains(&word.to_lowercase())),
+            "month word {word} should keep its shop: {:?}",
+            got.store
+        );
+        assert!(
+            got.item
+                .as_deref()
+                .is_some_and(|item| item.to_lowercase().contains(&word.to_lowercase())),
+            "month word {word} should keep its item: {:?}",
+            got.item
+        );
+    }
+}
+
+#[test]
 fn impossible_dates_are_rejected_and_fall_back_to_today_with_date_doubtful() {
     let text = "ACME HARDWARE\nSALES INVOICE\n\
                 Printed: 31/02/2026\n\
@@ -1450,12 +1622,73 @@ fn compact_filename_date_is_read_but_not_compact_text_numbers() {
         "ACME HARDWARE\nRECEIPT\nTotal: 42.10\n",
     ));
     assert_eq!(compact_name.date, d(2026, 3, 14));
+    assert!(compact_name.date_needs_check);
+    assert!(compact_name
+        .doubtful_fields
+        .iter()
+        .any(|field| field == "date"));
 
     let compact_text = checked_suggest(input(
         "scan.pdf",
         "ACME HARDWARE\nRECEIPT\nSerial: 20260314\nTotal: 42.10\n",
     ));
     assert_eq!(compact_text.date, today());
+}
+
+#[test]
+fn camera_and_chat_file_names_date_only_when_page_has_none() {
+    let printed = "ACME HARDWARE\nRECEIPT\nDate: 2026-03-14\nTotal: 42.10\n";
+    for filename in [
+        "IMG_20261223_101500.jpg",
+        "PXL_20261223_101500.jpg",
+        "IMG-20261223-WA0001.jpg",
+        "Screenshot_20261223_101500.png",
+        "WhatsApp Image 2026-12-23 at 10.15.00.jpeg",
+        "20261223_101500.jpg",
+    ] {
+        let got = checked_suggest(input(filename, printed));
+        assert_eq!(
+            got.date,
+            d(2026, 3, 14),
+            "page date should win for {filename}"
+        );
+        assert!(
+            !got.date_needs_check,
+            "a printed page date needs no check for {filename}"
+        );
+    }
+
+    for filename in [
+        "IMG_20261223_101500.jpg",
+        "PXL_20261223_101500.jpg",
+        "IMG-20261223-WA0001.jpg",
+        "Screenshot_20261223_101500.png",
+        "WhatsApp Image 2026-12-23 at 10.15.00.jpeg",
+        "20261223_101500.jpg",
+    ] {
+        let got = checked_suggest(input(filename, "ACME HARDWARE\nRECEIPT\nTotal: 42.10\n"));
+        assert_eq!(got.date, d(2026, 12, 23), "camera date for {filename}");
+        assert!(
+            got.date_needs_check,
+            "camera date needs a check for {filename}"
+        );
+        assert!(
+            got.doubtful_fields.iter().any(|field| field == "date"),
+            "camera date is doubtful for {filename}"
+        );
+    }
+
+    let typed = checked_suggest(input("2026-01-05 dentist.pdf", printed));
+    assert_eq!(typed.date, d(2026, 1, 5));
+    assert!(!typed.date_needs_check);
+    assert!(!typed.doubtful_fields.iter().any(|field| field == "date"));
+
+    let typed_without_page = checked_suggest(input(
+        "2026-01-05 dentist.pdf",
+        "ACME HARDWARE\nRECEIPT\nTotal: 42.10\n",
+    ));
+    assert_eq!(typed_without_page.date, d(2026, 1, 5));
+    assert!(!typed_without_page.date_needs_check);
 }
 
 #[test]
@@ -5192,7 +5425,7 @@ Total TTC 3.70"##,
             want_date: d(2026, 12, 9),
             want_store: None,
             want_item: None,
-            want_shelf: None,
+            want_shelf: Some(ShelfKind::Receipts),
         },
         N27Paper {
             name: "N23",
@@ -5659,10 +5892,10 @@ Kassenbon
 Brot 1 3,20
 Summe 3,20"##,
             want_date: d(2026, 12, 11),
-            want_store: None,
+            want_store: Some("Backhaus Mitte"),
             want_item: Some("Brot"),
             want_reminder: None,
-            want_shelf: None,
+            want_shelf: Some(ShelfKind::Receipts),
         },
         P25Paper {
             name: "P14",
@@ -6608,4 +6841,367 @@ fn item_broken_across_lines_is_not_glued_into_one_word() {
     assert_eq!(us.store.as_deref(), Some("Farm Stand"));
     assert_eq!(us.date, d(2026, 4, 2));
     assert_eq!(us.item.as_deref(), Some("Brown egg"));
+}
+
+#[test]
+fn payslip_with_employee_id_is_not_an_id() {
+    let text = "NORTHWIND TRADING INC\nPAYSLIP\nEmployee ID: 10023\n\
+                PhilHealth ID: 12-345678901-2\nBasic 15,000.00\nSSS 500.00\n\
+                PhilHealth 300.00\nPag-IBIG 200.00\nNet pay 14,000.00\n";
+    let got = checked_suggest(country_input(text, DateOrder::Mdy));
+    assert_eq!(got.shelf, None, "a payslip must not be filed as an ID");
+    assert!(got.doubtful_fields.iter().any(|field| field == "shelf"));
+    assert_eq!(got.store.as_deref(), Some("Northwind Trading Inc"));
+    assert_ne!(got.item.as_deref(), Some("PhilHealth"));
+}
+
+#[test]
+fn visa_is_not_a_passport_and_expires() {
+    let text = "SCHENGEN VISA\nVALID FOR SCHENGEN STATES\n\
+                FROM 10-05-26 UNTIL 09-08-26\nPASSPORT NO P1234567A\nSANTOS MARIA\n";
+    let got = checked_suggest(input("visa.jpg", text));
+    assert_eq!(got.shelf, Some(ShelfKind::Ids));
+    assert_eq!(got.item.as_deref(), Some("visa"));
+    let reminder = got.reminder.as_ref().expect("visa expiry reminder");
+    assert_eq!(reminder.date, d(2026, 8, 9));
+}
+
+#[test]
+fn form_revision_is_not_a_purchase_date() {
+    let text = "WARRANTY CARD\nKOOLAIR APPLIANCES\nDate of Purchase: ________\n\
+                Dealer: ________\nThis product has a 1 year warranty\nForm rev. 01/2024\n";
+    let got = checked_suggest(country_input(text, DateOrder::Mdy));
+    assert_eq!(got.shelf, Some(ShelfKind::Warranties));
+    assert_eq!(got.date, today());
+    assert!(!got.date_needs_check);
+    assert!(got.doubtful_fields.iter().any(|field| field == "date"));
+    assert_eq!(got.reminder, None);
+    assert_eq!(got.item, None, "a form revision is not an item");
+}
+
+#[test]
+fn plate_line_is_not_the_item() {
+    let text = "SM PARKING\nOFFICIAL RECEIPT\n03/02/2026 12:30\nPlate ABC 1234\nTotal 50.00\nCash 100.00\n";
+    let got = checked_suggest(country_input(text, DateOrder::Mdy));
+    assert_eq!(got.item, None);
+}
+
+#[test]
+fn confirmation_line_is_not_the_item() {
+    let text = "BPI\nFund Transfer\nTransfer to: Juan Cruz\nAmount PHP 5,000.00\n\
+                Date 03/02/2026\nConfirmation 884411\n";
+    let got = checked_suggest(country_input(text, DateOrder::Mdy));
+    assert_eq!(got.item, None);
+}
+
+#[test]
+fn sender_is_not_the_shop() {
+    let text = "GCash\nExpress Send\nFrom: MARIA SANTOS\nTo: JUAN CRUZ\n\
+                Amount 500.00\nTotal ₱500.00\nMar 2, 2026 10:15 AM\nRef No. 1234 567 890\n";
+    let got = checked_suggest(country_input(text, DateOrder::Mdy));
+    assert_eq!(got.store.as_deref(), Some("GCash"));
+}
+
+#[test]
+fn greeting_is_not_the_shop() {
+    let text = "amazon.com\nOrder Confirmation\nHello Maria,\nOrder date: March 2, 2026\n\
+                Order Total: $23.99\n";
+    let got = checked_suggest(country_input(text, DateOrder::Mdy));
+    assert!(
+        got.store.is_none() || got.store.as_deref() == Some("Amazon.com"),
+        "greeting must not be the shop: {:?}",
+        got.store
+    );
+}
+
+#[test]
+fn receipt_subject_is_not_the_item() {
+    let text = "Subject: Your receipt from Cloudbox\nCloudbox\nDate: 2 March 2026\n\
+                Total: $2.99\nPaid with Visa\n";
+    let got = checked_suggest(country_input(text, DateOrder::Mdy));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.item, None);
+}
+
+#[test]
+fn set_of_pieces_is_not_a_date() {
+    let text = "HOME CORNER\nMUG SET 6 24 PCS\nTOTAL 450.00\nCASH 500.00\n03/02/2026\n";
+    let got = checked_suggest(country_input(text, DateOrder::Mdy));
+    assert_eq!(got.date, d(2026, 3, 2));
+    assert_ne!(got.date, d(2024, 9, 6));
+}
+
+#[test]
+fn insurance_period_end_reminds() {
+    let text = "PILAR ASSURANCE\nMOTOR INSURANCE POLICY\nPolicy No MC-8812\n\
+                Period of Insurance: 05/01/2026 to 05/01/2027\nPremium 4,500.00\n";
+    let got = checked_suggest(country_input(text, DateOrder::Mdy));
+    assert_eq!(got.shelf, Some(ShelfKind::Important));
+    assert_eq!(got.date, d(2026, 5, 1));
+    let reminder = got
+        .reminder
+        .as_ref()
+        .expect("insurance period end reminder");
+    assert_eq!(reminder.date, d(2027, 5, 1));
+}
+
+#[test]
+fn extended_cover_end_wins() {
+    let text = "GUARANTEE CERTIFICATE\nBRIGHT APPLIANCES\nDate of purchase: 10 Feb 2026\n\
+                Guarantee 2 years\nExtended cover: 10 Feb 2028 to 9 Feb 2031\nModel: KX-20\n";
+    let got = checked_suggest(input("scan.jpg", text));
+    assert_eq!(got.shelf, Some(ShelfKind::Warranties));
+    assert_eq!(got.date, d(2026, 2, 10));
+    assert_eq!(got.store.as_deref(), Some("Bright Appliances"));
+    assert_eq!(got.item.as_deref(), Some("KX-20"));
+    let reminder = got.reminder.as_ref().expect("extended cover reminder");
+    assert_eq!(reminder.date, d(2031, 2, 9));
+}
+
+#[test]
+fn rx_alone_is_a_prescription() {
+    let text = "DR. ANA REYES\nINTERNAL MEDICINE\nRx\nAmoxicillin 500mg #21\n\
+                Sig: 1 cap three times a day\nDate: 03/02/2026\n";
+    let got = checked_suggest(country_input(text, DateOrder::Mdy));
+    assert_eq!(got.shelf, Some(ShelfKind::Medical));
+    assert_eq!(got.item.as_deref(), Some("prescription"));
+}
+
+#[test]
+fn hematology_is_a_lab_result() {
+    let text = "ST. JUDE DIAGNOSTIC CENTER\nHEMATOLOGY\nPatient: Juan Cruz\n\
+                Date: 03/02/2026\nHemoglobin 135 g/L\nHematocrit 0.41\n";
+    let got = checked_suggest(country_input(text, DateOrder::Mdy));
+    assert_eq!(got.shelf, Some(ShelfKind::Medical));
+    assert_eq!(got.item.as_deref(), Some("lab result"));
+}
+
+#[test]
+fn covid_vaccination_card_is_medical() {
+    let text = "COVID-19 VACCINATION CARD\nName: Juan Cruz\nDate of birth 01/12/1990\n\
+                1st dose 05/03/2021 Pfizer\n2nd dose 05/24/2021 Pfizer\n";
+    let got = checked_suggest(country_input(text, DateOrder::Mdy));
+    assert_eq!(got.shelf, Some(ShelfKind::Medical));
+    assert_eq!(got.item.as_deref(), Some("vaccination record"));
+    assert_eq!(got.date, d(2021, 5, 3));
+}
+
+#[test]
+fn documents_without_keyword_headings_are_filed() {
+    let lto = checked_suggest(country_input(
+        "LAND TRANSPORTATION OFFICE\nCERTIFICATE OF REGISTRATION\n\
+         PLATE NO ABC 1234\nDate: 03/15/2026\nMAKE TOYOTA\n",
+        DateOrder::Mdy,
+    ));
+    assert_eq!(lto.shelf, Some(ShelfKind::Important));
+    assert_eq!(lto.item.as_deref(), Some("certificate of registration"));
+
+    let nbi = checked_suggest(country_input(
+        "NATIONAL BUREAU OF INVESTIGATION\nNBI CLEARANCE\nName: Juan Cruz\n\
+         Date issued: 03/02/2026\nValid until: 03/02/2027\n",
+        DateOrder::Mdy,
+    ));
+    assert_eq!(nbi.shelf, Some(ShelfKind::Ids));
+    assert_eq!(nbi.item.as_deref(), Some("NBI clearance"));
+    assert_eq!(
+        nbi.reminder.as_ref().map(|entry| entry.date),
+        Some(d(2027, 3, 2))
+    );
+
+    let diploma = checked_suggest(country_input(
+        "MAPUA UNIVERSITY\nhas conferred upon\nJUAN CRUZ\nthe degree of\n\
+         Bachelor of Science in Civil Engineering\nGiven this 15th day of April 2024\n",
+        DateOrder::Mdy,
+    ));
+    assert_eq!(diploma.shelf, Some(ShelfKind::Important));
+    assert_eq!(diploma.item.as_deref(), Some("diploma"));
+    assert_eq!(diploma.store.as_deref(), Some("Mapua University"));
+
+    let permit = checked_suggest(input(
+        "scan.jpg",
+        "RESIDENCE PERMIT\nUNITED KINGDOM\nSurname SANTOS\n\
+         Date of issue 05/03/2026\nDate of expiry 04/03/2029\n",
+    ));
+    assert_eq!(permit.shelf, Some(ShelfKind::Ids));
+    assert_eq!(permit.item.as_deref(), Some("residence permit"));
+    assert_eq!(permit.store, None);
+    assert_eq!(
+        permit.reminder.as_ref().map(|entry| entry.date),
+        Some(d(2029, 3, 4))
+    );
+
+    let birth = checked_suggest(input(
+        "scan.jpg",
+        "CERTIFIED COPY OF AN ENTRY\nBIRTH\nRegistration district Leeds\n\
+         When and where born 12 January 1990\nCertified 2 March 2026\n",
+    ));
+    assert_eq!(birth.shelf, Some(ShelfKind::Important));
+    assert_eq!(birth.item.as_deref(), Some("birth certificate"));
+    assert_eq!(birth.date, d(2026, 3, 2));
+}
+
+#[test]
+fn employment_contract_item_is_contract_and_not_the_shop() {
+    let text = "EMPLOYMENT CONTRACT\nentered into this 3rd day of March 2026\n\
+                between Northwind Trading and Juan Cruz\nTerm ends 03/02/2027\n";
+    let got = checked_suggest(country_input(text, DateOrder::Mdy));
+    assert_eq!(got.shelf, Some(ShelfKind::Important));
+    assert_eq!(got.item.as_deref(), Some("contract"));
+    assert_eq!(got.store, None);
+    assert_eq!(got.date, d(2026, 3, 3));
+}
+
+#[test]
+fn full_month_names_in_more_languages_are_read() {
+    let months = [
+        ("gennaio", 1),
+        ("febbraio", 2),
+        ("marzo", 3),
+        ("aprile", 4),
+        ("maggio", 5),
+        ("giugno", 6),
+        ("luglio", 7),
+        ("agosto", 8),
+        ("settembre", 9),
+        ("ottobre", 10),
+        ("novembre", 11),
+        ("dicembre", 12),
+        ("janeiro", 1),
+        ("fevereiro", 2),
+        ("março", 3),
+        ("abril", 4),
+        ("maio", 5),
+        ("junho", 6),
+        ("julho", 7),
+        ("agosto", 8),
+        ("setembro", 9),
+        ("outubro", 10),
+        ("novembro", 11),
+        ("dezembro", 12),
+        ("januari", 1),
+        ("februari", 2),
+        ("maart", 3),
+        ("april", 4),
+        ("mei", 5),
+        ("juni", 6),
+        ("juli", 7),
+        ("augustus", 8),
+        ("september", 9),
+        ("oktober", 10),
+        ("november", 11),
+        ("december", 12),
+        ("januari", 1),
+        ("februari", 2),
+        ("maret", 3),
+        ("mac", 3),
+        ("mei", 5),
+        ("juni", 6),
+        ("juli", 7),
+        ("agustus", 8),
+        ("september", 9),
+        ("oktober", 10),
+        ("november", 11),
+        ("disember", 12),
+        ("desember", 12),
+        ("julai", 7),
+        ("ogos", 8),
+    ];
+    for (word, month) in months {
+        let text = format!("RECEIPT\nDate: 14 {word} 2026\nTotal 2.00\n");
+        let got = checked_suggest(country_input(&text, DateOrder::Dmy));
+        assert_eq!(
+            got.date,
+            d(2026, month, 14),
+            "month word {word} should be read as month {month}"
+        );
+    }
+    let de = checked_suggest(country_input(
+        "RECIBO\nFecha: 3 de abril de 2026\nTotal 2.00\n",
+        DateOrder::Dmy,
+    ));
+    assert_eq!(de.date, d(2026, 4, 3));
+    let first = checked_suggest(country_input(
+        "TICKET DE CAISSE\nDate: 1er mars 2026\nTotal 2.00\n",
+        DateOrder::Dmy,
+    ));
+    assert_eq!(first.date, d(2026, 3, 1));
+}
+
+#[test]
+fn foreign_due_labels_make_reminders() {
+    let labels = [
+        ("Vencimiento: 22/03/2026", d(2026, 3, 22)),
+        ("Échéance: 22/03/2026", d(2026, 3, 22)),
+        ("Zahlbar bis: 22.03.2026", d(2026, 3, 22)),
+        ("Fällig am: 22.03.2026", d(2026, 3, 22)),
+        ("Scadenza: 22/03/2026", d(2026, 3, 22)),
+        ("Vencimento: 22/03/2026", d(2026, 3, 22)),
+        ("Vervaldatum: 22/03/2026", d(2026, 3, 22)),
+        ("Jatuh tempo: 22/03/2026", d(2026, 3, 22)),
+        ("Bayar sebelum: 22/03/2026", d(2026, 3, 22)),
+    ];
+    for (label, due) in labels {
+        let text = format!("ACME\nRECEIPT\nDate: 02/03/2026\n{label}\nTotal 12.50\n");
+        let got = checked_suggest(country_input(&text, DateOrder::Dmy));
+        assert_eq!(
+            got.date,
+            d(2026, 3, 2),
+            "due label {label} must not become the date"
+        );
+        let reminder = got
+            .reminder
+            .as_ref()
+            .unwrap_or_else(|| panic!("missing reminder for {label}"));
+        assert_eq!(reminder.date, due, "due label {label}");
+    }
+}
+
+#[test]
+fn foreign_receipt_titles_file_receipts_and_do_not_take_addresses() {
+    for title in [
+        "FACTURA SIMPLIFICADA",
+        "TICKET DE CAISSE",
+        "KASSENBON",
+        "QUITTUNG",
+        "SCONTRINO",
+        "DOCUMENTO COMMERCIALE",
+        "CUPOM FISCAL",
+        "RECIBO",
+        "KASSABON",
+        "STRUK",
+        "RESIT",
+    ] {
+        for address in ["Via Roma 100", "12 rue de la Gare"] {
+            let text = format!("{title}\n{address}\nTotal 12.50\n");
+            let got = checked_suggest(country_input(&text, DateOrder::Dmy));
+            assert_eq!(
+                got.shelf,
+                Some(ShelfKind::Receipts),
+                "{title} should file a receipt"
+            );
+            assert_eq!(
+                got.item, None,
+                "{title} must not take address {address} as item"
+            );
+        }
+    }
+    for title in ["FACTURA", "FACTURE", "RECHNUNG", "FATTURA", "FACTUUR"] {
+        let text = format!("{title}\nDate: 02/03/2026\nTotal 12.50\n");
+        let got = checked_suggest(country_input(&text, DateOrder::Dmy));
+        assert_eq!(got.shelf, None, "bare {title} must not file a receipt");
+    }
+}
+
+#[test]
+fn tagalog_water_notice_is_a_bill() {
+    let text = "PATUBIG NG BARANGAY\nSINGIL SA TUBIG\nPetsa: Marso 2, 2026\n\
+                Halaga 320.00\nBayaran bago: Marso 20, 2026\n";
+    let got = checked_suggest(country_input(text, DateOrder::Mdy));
+    assert_eq!(got.shelf, Some(ShelfKind::Bills));
+    assert_eq!(got.item.as_deref(), Some("water"));
+    assert_eq!(got.date, d(2026, 3, 2));
+    assert_eq!(
+        got.reminder.as_ref().map(|entry| entry.date),
+        Some(d(2026, 3, 20))
+    );
 }
