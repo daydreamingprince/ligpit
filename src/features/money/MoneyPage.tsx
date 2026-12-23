@@ -52,17 +52,19 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
   const page = useRef<HTMLDivElement>(null);
   const [said, setSaid] = useState<Message | null>(null);
   /** How to take back each answer given here, the latest last. */
-  const answers = useRef<(() => void)[]>([]);
+  const answers = useRef<{ about: string; back: () => void }[]>([]);
+  /** An answer taken back on the receipt is no longer there for the keyboard to take back. */
+  const forget = (about: string) => (answers.current = answers.current.filter((a) => a.about !== about));
   const hush = useCallback(() => setSaid(null), []);
-  const told = (message: string, back?: () => void) => {
-    if (back) answers.current.push(back);
+  const told = (message: string, about?: string, back?: () => void) => {
+    if (about && back) answers.current.push({ about, back });
     setSaid((old) => ({ id: (old?.id ?? 0) + 1, message, ms: 8000, undo: !!back }));
     onAnnounce?.(message);
   };
   const undo = () => {
-    const back = answers.current.pop();
-    if (!back) return;
-    back();
+    const last = answers.current.pop();
+    if (!last) return;
+    last.back();
     told('Taken back.');
     page.current?.focus();
   };
@@ -150,7 +152,7 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
   const answerCurrency = (paper: MoneyPaper, currency: string) => {
     void setCurrency(paper.id, currency);
     setAnswered((list) => [...list.filter((a) => a.id !== paper.id), { id: paper.id, name: shopOf(paper), currency }]);
-    told(`${shopOf(paper)} now counts in ${currency}.`, () => {
+    told(`${shopOf(paper)} now counts in ${currency}.`, `paper ${paper.id}`, () => {
       void setCurrency(paper.id, null);
       setAnswered((list) => list.filter((a) => a.id !== paper.id));
     });
@@ -198,7 +200,7 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
                 <Questions data={data} month={month} way={way} hidden={hidden} onCurrency={answerCurrency} onLook={onLook}
                   onDouble={(d, decision) => {
                     void decide(d, decision);
-                    told(decision === 'same' ? 'Counted once.' : 'Kept as separate payments.', () => void decide(d, null));
+                    told(decision === 'same' ? 'Counted once.' : 'Kept as separate payments.', `papers ${d.ids.join()}`, () => void decide(d, null));
                     page.current?.focus();
                   }} />
               </div>
@@ -212,11 +214,13 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
                     setTimeout(() => page.current?.querySelector<HTMLElement>('.ask button.secondary, .ask button.ask-code')?.focus());
                   }}
                   onUndoCurrency={(id) => {
+                    forget(`paper ${id}`);
                     void setCurrency(id, null);
                     setAnswered((list) => list.filter((a) => a.id !== id));
                     page.current?.focus();
                   }}
                   onUndoDouble={(d) => {
+                    forget(`papers ${d.ids.join()}`);
                     void decide(d, null);
                     page.current?.focus();
                   }}

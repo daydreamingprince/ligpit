@@ -37,6 +37,15 @@ it('asks for a missing currency, counts the answer, and takes it back', async ()
   expect(await screen.findByRole('heading', { name: 'Which currency?' })).toBeTruthy();
 });
 
+it('takes back the answer before with the keyboard, after one was undone on the receipt', async () => {
+  const { core } = await open();
+  fireEvent.click(screen.getByRole('button', { name: 'Philippine Peso' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Yes, count it once' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Undo the answer about/ }));
+  fireEvent.keyDown(window, { key: 'z', metaKey: true });
+  expect(core.called('money_set_currency').map((a) => a.currency)).toEqual(['PHP', null]);
+});
+
 it('waits for an answer about a possible double', async () => {
   const { core } = await open();
   expect(screen.getByRole('button', { name: /includes a possible double, ₱11,780\.15/ })).toBeTruthy();
