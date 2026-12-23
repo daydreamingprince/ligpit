@@ -17,6 +17,8 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Six drawers: Receipts, Warranties, Bills, IDs, Medical and Important. Press Enter and the paper is stamped and filed.
 - Filed papers go into ordinary folders by drawer and year, with names you can read, like `Receipts/2026/2026-12-18_Fennel-and-Rye_receipt.png`. You can open them without Ligpit.
 - Undo puts a filed paper back on your desk under its old name. If the file has changed since, Ligpit leaves it alone and tells you.
+- Undo only ever takes back the paper it names, also when several are being filed at once.
+- If the drive with your folder is unplugged, a drawer or a paper you are looking at says so. It no longer says the paper is gone.
 - Messy scans are read more carefully: swapped letters and numbers in dates, missing spaces and Filipino wording such as "isang taon" are understood.
 - Receipts are named after the first thing you bought, like "Hex key set", when the paper lists its items.
 - The shop is told apart from titles like "Sales Invoice", and quantities and currency signs are left out of item names.

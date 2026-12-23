@@ -345,7 +345,7 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
   new MutationObserver(relight).observe(check, { attributes: true, attributeFilter: ['class'] });
 
   /* ---------- where the camera goes ---------- */
-  let W = 1, H = 1, knots = [], marks = {}, tall = false;
+  let W = 1, H = 1, knots = [], marks = {}, tall = false, calendarLeaves = false;
   const sections = () => ['#check', '#folders', '#search', '#calendar', '#night'].map(q => $(q));
 
   /* how much of the desk's front edge is in view at the last stop: all of it where it is small beside
@@ -402,6 +402,16 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
       }
     }
     slopes();
+    /* would the night's view cut the calendar? On an upright screen it always does, at the corner; on some wide ones, at the top */
+    calendarLeaves = tall || knots.slice(9, 11).some(({ v }) => {
+      const eye = camera.clone();
+      eye.position.set(v[0], v[1], v[2]);
+      eye.lookAt(v[3], v[4], v[5]);
+      eye.setViewOffset(W, H, v[6], v[7], W, H);
+      eye.updateMatrixWorld();
+      const top = tmp.set(CAL_AT.x, CAL_AT.y + .72, CAL_AT.z).project(eye).y, foot = tmp.set(CAL_AT.x, CAL_AT.y - .54, CAL_AT.z).project(eye).y;
+      return top > .99 && foot < 1;
+    });
     dirty = true;
   }
 
@@ -508,7 +518,7 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
     }
   }
   /* where a pinned sheet of a given shape hangs: its top stays at the pin whatever its height */
-  const pinPose = V(), pinTop = () => V(CAL_AT.x + (tall ? .34 : .45), CAL_AT.y - (tall ? .14 : .1), CAL_AT.z + .11);
+  const pinPose = V(), pinTop = () => V(CAL_AT.x + (tall ? .34 : .45), calendar.group.position.y - (tall ? .14 : .1), CAL_AT.z + .11);
   function pinAt(sheet, to) {
     const scale = Math.min((tall ? .26 : .31) / sheet.w, (tall ? .34 : .4) / sheet.h);
     to.copy(pinTop());
@@ -596,6 +606,8 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
     rise = dt ? clamp(rise + (goal ? dt / .45 : -dt / .22), 0, 1) : goal;
     if (rise !== was || change) busy = true;
     if (calendar.update(dt, done)) busy = true;
+    /* where the night's view would cut the calendar, it leaves whole, upward, as the eye moves on */
+    calendar.group.position.y = CAL_AT.y + (calendarLeaves ? 1.5 * smooth(0, .6, passage(y, 'calendar', 'night')) : 0);
     calendar.group.visible = y > marks.lamp[0] - H * .2; // hung while the eye is on the desk, so it never shows behind the headline
     drawers(y);
     if (moveFolders(dt, y)) busy = true;

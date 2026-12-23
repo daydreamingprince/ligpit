@@ -10,7 +10,7 @@
     "build": "npm run typecheck && vite build",
     "preview": "vite preview",
     "test": "vitest run --exclude 'scripts/**'",
-    "test:scripts": "node --test scripts/changelog.test.mjs scripts/installer-art.test.mjs scripts/check-version.test.mjs scripts/check-licenses.test.mjs scripts/release-notes.test.mjs scripts/sha256sums.test.mjs scripts/release-checks.test.mjs scripts/get-page.test.mjs scripts/windows-app-check.test.mjs",
+    "test:scripts": "node --test scripts/changelog.test.mjs scripts/installer-art.test.mjs scripts/check-version.test.mjs scripts/check-licenses.test.mjs scripts/release-notes.test.mjs scripts/sha256sums.test.mjs scripts/release-checks.test.mjs scripts/get-page.test.mjs scripts/windows-app-check.test.mjs scripts/site-claims.test.mjs",
     "test:e2e": "playwright test",
     "check:version": "node scripts/check-version.mjs",
     "check:licenses": "node scripts/check-licenses.mjs",

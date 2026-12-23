@@ -98,7 +98,7 @@ describe('undo', () => {
     await waitFor(() => expect(slip()).toHaveTextContent('Filed in Warranties.'));
   });
 
-  it('says so when it cannot, leaves the file where it is, and can still undo the one before', async () => {
+  it('says so when it cannot, leaves the file where it is, and does not reach for the one before', async () => {
     const core = await open();
     await press('Enter');
     await press('Enter');
@@ -112,8 +112,9 @@ describe('undo', () => {
     expect(count('Receipts')).toBe('1');
     core.fail('undo_filing', null);
     await undo();
-    await waitFor(() => expect(core.called('undo_filing').at(-1)).toEqual({ id: 1 }));
-    await waitFor(() => expect(pile()).toHaveLength(2));
+    expect(core.called('undo_filing')).toEqual([{ id: 2 }]);
+    expect(onDesk()).toMatch(/Water bill/);
+    expect(count('Receipts')).toBe('1');
   });
 
   it('leaves Cmd and Ctrl+Z to the word being typed', async () => {

@@ -15,6 +15,7 @@ import {
   renderNotices,
   validatePackageLicense,
   validatePdfiumApproval,
+  webview2Notice,
 } from './check-licenses.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -440,4 +441,14 @@ test('a missing or extra PDFium archive license file fails the check', () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('notices name the WebView2 bootstrapper when the installer embeds it', () => {
+  const config = JSON.parse(readFileSync(join(REPO_ROOT, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+  const section = webview2Notice(config.bundle.windows.webviewInstallMode.type).join('\n');
+  assert.match(section, /WebView2 bootstrapper/);
+  assert.match(section, /WebView2 loader/);
+  const notices = readFileSync(join(REPO_ROOT, 'docs', 'licenses', 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  assert.ok(notices.includes(section), 'the committed notices need the WebView2 section');
+  assert.deepEqual(webview2Notice('downloadBootstrapper'), []);
 });

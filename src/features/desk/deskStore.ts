@@ -45,6 +45,8 @@ type Where = 'desk' | 'drawer';
 
 /** One filing, kept so it can be taken back. */
 interface Filing extends Filed {
+  /** Its place in the order filings were made. */
+  seq: number;
   done: Promise<Where>;
   /** Moved or renamed since, so this filing is no longer what Undo takes back. */
   moved?: boolean;
@@ -175,6 +177,10 @@ export class DeskStore {
   private importActiveTotal = 0;
   /** Invalidates a flight that lands after its mark has already ended. */
   private markToken = 0;
+  /** Papers as the engine last answered, until a drawer's list shows them so. */
+  private answered = new Map<number, FileView>();
+  /** The slip saying something went wrong, which a later success does not cover. */
+  private trouble: number | null = null;
   /** The last move or rename made in an open drawer: Undo takes that back first. */
   private change: { id: number; back: string } | null = null;
   private line: Promise<unknown> = Promise.resolve();
@@ -221,6 +227,11 @@ export class DeskStore {
     this.set({ slip: { id: ++this.counter, message, shelf, ms }, mark: null });
     this.announce(message);
   };
+
+  private warn(message: string, shelf?: Shelf, ms = 12000) {
+    this.say(message, shelf, ms);
+    this.trouble = this.state.slip!.id;
+  }
 
   hideSlip = () => {
     this.markToken += 1;
@@ -274,6 +285,7 @@ export class DeskStore {
     this.leftOut = [];
     this.heard.clear();
     this.moves.clear();
+    this.answered.clear();
     this.returning.clear();
     if (!same) this.change = null;
     forgetPages();
@@ -826,7 +838,7 @@ export class DeskStore {
     const token = ++this.markToken;
     this.set({ mark: null });
     const filing: Filing = {
-      file: paper.file, shelf, title: titleFromFilename(paper.filename),
+      seq: ++this.counter, file: paper.file, shelf, title: titleFromFilename(paper.filename),
       copy: flight?.(paper, () => {
         if (this.markToken === token) this.set({ mark: shelf });
       }) ?? null, undone: false, done: Promise.resolve('desk'),
@@ -869,11 +881,14 @@ export class DeskStore {
         if (generation !== this.generation) return 'drawer';
         filing.title = titleFromFilename(result.file.filename);
         filing.at = result.file.path;
-        // Undo goes with this slip: a drawer change answered meanwhile is older than this filing.
-        if (!filing.undone) this.change = null;
+        // Undo takes back the last filing, so only that one's slip may offer it.
+        const latest = filing === this.state.filed.at(-1) && !filing.moved;
+        // A drawer change answered meanwhile is older than this filing.
+        if (latest) this.change = null;
+        const covers = latest && (this.state.slip === null || this.state.slip.id !== this.trouble);
         this.set({
           filed: [...this.state.filed],
-          slip: filing.undone ? this.state.slip : { id: ++this.counter, message: `Filed in ${shelf}.`, shelf, ms: 8000, undo: true },
+          slip: covers ? { id: ++this.counter, message: `Filed in ${shelf}.`, shelf, ms: 8000, undo: true } : this.state.slip,
         });
         this.refreshWaiting();
         this.touch(file.id);
@@ -887,7 +902,7 @@ export class DeskStore {
         if (movedButNotChecked(code, message)) {
           // The file has moved; only a later check is behind. Do not put it back in Inbox.
           this.refreshWaiting();
-          this.say(refusal(code, 'moved', message), shelf, 12000);
+          this.warn(refusal(code, 'moved', message), shelf);
           void this.settle(shelf, 1);
           void this.reload();
           return 'drawer';
@@ -916,22 +931,22 @@ export class DeskStore {
           const filenames = this.clearFilename(file.id);
           this.set({ filenames });
           this.refreshFilename(file.id);
-          this.say('That name was taken while you waited. Check the new name, then file it again.', shelf, 12000);
+          this.warn('That name was taken while you waited. Check the new name, then file it again.', shelf);
           return 'desk';
         }
         if (code === 'vaultChanged') void this.reload();
         else if (code === 'vaultMissing') this.set({ phase: 'missing' });
         else if (code === 'fileChanged' || code === 'notDownloaded') {
           // The engine's own sentence says what happened and what to do.
-          this.say((error as { message?: string }).message || NOTES.fault, shelf, 20_000);
+          this.warn((error as { message?: string }).message || NOTES.fault, shelf, 20_000);
           void this.reload();
         } else if (code === 'fileMissing' || code === 'notFound') {
-          this.say(NOTES.fileGone, undefined, 12000);
+          this.warn(NOTES.fileGone);
           void this.reload();
         } else if (code === 'detailsWaiting') {
-          this.say(refusal(code, 'moved'), shelf, 12000);
+          this.warn(refusal(code, 'moved'), shelf);
           void this.reload();
-        } else this.say(code === 'fileInUse' ? refusal(code, 'moved') : NOTES.moveFailed, shelf, 12000);
+        } else this.warn(code === 'fileInUse' ? refusal(code, 'moved') : NOTES.moveFailed, shelf);
         return 'desk';
       },
     );
@@ -944,13 +959,16 @@ export class DeskStore {
     const change = this.change;
     if (change && this.state.phase === 'desk') {
       this.change = null;
-      this.markToken += 1;
+      // Read at the press: anything filed or changed while this waits is newer than it.
+      const token = ++this.markToken;
       this.set({ slip: null, mark: null });
-      void this.inTurn(() => this.takeBack(change));
+      void this.inTurn(() => this.takeBack(change, token));
       return;
     }
-    const filing = [...this.state.filed].reverse().find((f) => !f.moved);
+    // Only the latest filing: going past it would take back a paper nobody asked for.
+    const filing = this.state.filed.at(-1);
     if (this.state.phase !== 'desk' || !filing) return;
+    if (filing.moved) return this.warn(NOTES.undoRefused, undefined, 20_000);
     const { file, shelf } = filing;
     const id = file.id;
     const generation = this.generation;
@@ -988,7 +1006,7 @@ export class DeskStore {
         if (movedButNotChecked(code, message)) {
           // The file is back; only a later step is behind. Other failures come before anything moves.
           this.returning.delete(id);
-          this.say(message!, shelf, 12000);
+          this.warn(message!, shelf);
           this.touch(id);
           void this.settle(shelf, -1);
           void this.reload();
@@ -996,14 +1014,14 @@ export class DeskStore {
         }
         this.leaveInDrawer(id);
         this.adjust(shelf, 1);
-        if (code === 'undoUnavailable') this.say(NOTES.undoRefused, shelf, 20_000);
-        else {
-          // It may work later, so it can be asked again.
-          filing.undone = false;
-          filing.done = Promise.resolve('drawer');
-          this.set({ filed: [...this.state.filed, filing] });
-          this.failedUndo(error, shelf);
-        }
+        filing.undone = false;
+        filing.done = Promise.resolve('drawer');
+        // Refused for good: it keeps its place, so another press cannot reach an older paper.
+        if (code === 'undoUnavailable') filing.moved = true;
+        // Back in its own place: a filing made while this waited stays the latest.
+        this.set({ filed: [...this.state.filed, filing].sort((a, b) => a.seq - b.seq) });
+        if (code === 'undoUnavailable') this.warn(NOTES.undoRefused, shelf, 20_000);
+        else this.failedUndo(error, shelf);
         return 'drawer';
       }
     });
@@ -1055,9 +1073,34 @@ export class DeskStore {
     this.refreshWaiting();
   };
 
+  /** A filed paper as it is now, which the list on screen may not show yet. */
+  latest = (file: FileView) => this.answered.get(file.id) ?? file;
+  onList = (file: FileView) => {
+    const kept = this.answered.get(file.id);
+    if (kept && kept.path === file.path && kept.date === file.date) this.answered.delete(file.id);
+  };
+
+  /** How often each paper was moved by a command that then failed. */
+  private unsure = new Map<number, number>();
+  losses = (id: number) => this.unsure.get(id) ?? 0;
+
+  /**
+   * A command moved this paper but failed afterwards, so where it is now is not known here.
+   * Edits still waiting for it are dropped, and the lists read it again.
+   */
+  async lost(id: number, shelf: Shelf) {
+    this.unsure.set(id, this.losses(id) + 1);
+    this.answered.delete(id);
+    for (const filing of this.state.filed) if (filing.file.id === id) filing.moved = true;
+    this.set({ filed: [...this.state.filed], touched: { n: this.state.touched.n + 1, id } });
+    this.refreshWaiting();
+    await this.settle(shelf, 0);
+  }
+
   /** A filed paper has a new drawer, date or name. */
   async moved(file: FileView) {
     const shelf = file.shelf!;
+    this.answered.set(file.id, file);
     for (const filing of this.state.filed) {
       if (filing.file.id === file.id) {
         Object.assign(filing, { moved: true, shelf, title: titleFromFilename(file.filename), at: file.path });
@@ -1078,13 +1121,13 @@ export class DeskStore {
 
   private failedUndo(error: unknown, shelf?: Shelf) {
     const code = errorCode(error);
-    if (code !== 'fileInUse' && code !== 'moveFailed') return this.fail(error);
-    this.say(refusal(code, 'moved', (error as { message?: string }).message), shelf, 12000);
+    // Only the folder itself being gone or changed takes the desk away.
+    if (code === 'vaultChanged' || code === 'vaultMissing' || code === 'noVault') return this.fail(error);
+    this.warn(refusal(code, 'moved', (error as { message?: string }).message), shelf);
   }
 
-  private async takeBack(change: { id: number; back: string }) {
+  private async takeBack(change: { id: number; back: string }, token: number) {
     const { id, back } = change;
-    const token = this.markToken;
     try {
       const { file, restoredName } = await undoFiling(id);
       await this.moved(file);
@@ -1094,9 +1137,9 @@ export class DeskStore {
       const message = (error as { message?: string }).message;
       if (movedButNotChecked(code, message)) {
         this.touch(id);
-        this.say(message!, undefined, 12000);
+        this.warn(message!);
         void this.reload();
-      } else if (code === 'undoUnavailable') this.say(NOTES.undoRefused, undefined, 20_000);
+      } else if (code === 'undoUnavailable') this.warn(NOTES.undoRefused, undefined, 20_000);
       else {
         // It may work later, unless something newer has taken its place.
         if (this.markToken === token) this.change = change;

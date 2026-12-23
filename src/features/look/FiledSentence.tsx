@@ -1,6 +1,6 @@
 // What a paper in a drawer says about itself: the desk's sentence, with the same
 // editable words and drawer chip, and the few things that can be done with it.
-import { useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { errorCode, moveFile, renameFile, showInFolder, type FileView, type Shelf } from '../../lib/ipc';
 import type { DeskStore } from '../desk/deskStore';
 import { formatDate, parseDate, safeName, titleFromFilename } from '../desk/format';
@@ -37,22 +37,34 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
   const shelf = file.shelf!;
   const name = nameOf(file.filename);
   const date = file.date ? formatDate(file.date) : '';
+  // A second change can be typed before the first is saved, so each reads the paper when its turn comes.
+  const shown = useRef(file);
+  shown.current = file;
+  useEffect(() => store.onList(file), [file, store]);
+  const now = () => store.latest(shown.current);
+  const waiting = useRef(0);
 
   const run = (deed: Deed, work: () => Promise<unknown>) => {
     setProblem(null);
+    waiting.current += 1;
+    const losses = store.losses(file.id);
     return store.inTurn(async () => {
       try {
+        // A change typed before the paper was lost track of would carry it back.
+        if (deed !== 'shown' && store.losses(file.id) !== losses) return;
         await work();
       } catch (error) {
         const code = errorCode(error);
         const message = (error as { message?: string }).message;
         setProblem(refusal(code, deed, message));
+        if (code === 'vaultMissing') void store.checkFolder();
         // The file did move; only Ligpit's own notes are behind.
         if (code === 'indexFailed' || movedButNotChecked(code, message)) {
-          await store.moved(file);
+          await store.lost(file.id, now().shelf!);
         }
       } finally {
-        setDraft({});
+        waiting.current -= 1;
+        if (!waiting.current) setDraft({});
       }
     });
   };
@@ -73,28 +85,30 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
   const rename = (typed: string) => {
     redraw((n) => n + 1);
     if (!typed) return setProblem(refusal('invalidName', 'renamed'));
-    if (typed === name) return setProblem(null);
-    // The date at the front of the filename stays, so the folder still sorts by date.
-    const prefix = DATED.test(typed) ? '' : DATED.exec(file.filename)?.[0] ?? '';
-    setDraft({ name: typed });
+    if (typed === name && draft.name === undefined) return setProblem(null);
+    setDraft((old) => ({ ...old, name: typed }));
     void run('renamed', async () => {
+      // The date at the front of the filename stays, so the folder still sorts by date.
+      const prefix = DATED.test(typed) ? '' : DATED.exec(now().filename)?.[0] ?? '';
       const result = await renameFile(file.id, prefix + typed);
       if (result.from === result.file.path) return;
       await store.moved(result.file);
-      store.changed(file.id, 'Renamed.', shelf, 'Name put back.');
+      store.changed(file.id, 'Renamed.', result.file.shelf!, 'Name put back.');
     });
   };
 
   const redate = (typed: string) => {
     redraw((n) => n + 1);
     const iso = parseDate(typed);
-    if (!typed || iso === file.date) return setProblem(null);
+    if (!typed || (iso === file.date && draft.date === undefined)) return setProblem(null);
     if (!iso) return setProblem(`${NOTES.badDate} Your file is unchanged.`);
-    setDraft({ date: formatDate(iso) });
+    setDraft((old) => ({ ...old, date: formatDate(iso) }));
     void run('moved', async () => {
-      const result = await moveFile(file.id, shelf, iso);
+      const paper = now();
+      if (paper.date === iso) return;
+      const result = await moveFile(file.id, paper.shelf!, iso);
       await store.moved(result.file);
-      store.changed(file.id, 'Date changed.', shelf, 'Date put back.');
+      store.changed(file.id, 'Date changed.', result.file.shelf!, 'Date put back.');
     });
   };
 

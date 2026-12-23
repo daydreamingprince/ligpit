@@ -233,3 +233,20 @@ The first version you can download.
   assert.match(notes, /The first version you can download\./);
   assert.doesNotMatch(notes, /nothing to download/i);
 });
+
+test('an entry that still says there is nothing to download stops the release', () => {
+  const invented = `# Changelog
+
+## [9.9.9] - 2026-12-01
+
+**There is nothing to download yet.** This is what already works.
+
+### Added
+
+- An invented feature.
+`;
+  assert.throws(() => releaseNotesForVersion(invented, '9.9.9'), {
+    name: 'ReleaseNotesError',
+    message: /nothing to download/,
+  });
+});

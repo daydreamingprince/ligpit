@@ -223,6 +223,11 @@ export default function App() {
     if (desk) focusDesk();
   }, [desk]);
   useEffect(() => setNames(false), [state.notice]);
+  // In another folder the same number is another paper.
+  useEffect(() => {
+    setPreview(null);
+    setOpened(null);
+  }, [state.vaultPath]);
 
   const choose = useCallback(async () => {
     const paths = await pickFiles().catch(() => null);
@@ -472,7 +477,7 @@ export default function App() {
           onClose={() => setSearching(false)}
         />
       )}
-      {desk && preview && <Preview key={preview.id} onChanged={store.turned} id={preview.id} withText={preview.withText} query={preview.query} onClose={() => setPreview(null)} />}
+      {desk && preview && <Preview key={preview.id} onChanged={store.turned} id={preview.id} withText={preview.withText} query={preview.query} onClose={() => setPreview(null)} onNoFolder={() => void store.checkFolder()} />}
       <DropOverlay visible={dropping && desk} />
       <div className="sr" aria-live="polite">
         <span key={state.announcement.id}>{state.announcement.text}</span>

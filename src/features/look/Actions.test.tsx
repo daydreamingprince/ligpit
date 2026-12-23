@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../../App';
 import { installFakeCore } from '../../dev/fakeCore';
 import { fake } from '../../dev/papers';
+import type { FileView } from '../../lib/ipc';
+import { createDeskStore } from '../desk/deskStore';
+import { FiledSentence } from './FiledSentence';
 
 beforeEach(() => {
   // These tests are about actions and order, not the 300 ms leave animation.
@@ -159,6 +162,118 @@ describe('a paper in an open drawer', () => {
   });
 });
 
+describe('a second change typed before the first is saved', () => {
+  const dated = () => word('Date').textContent;
+
+  it('a rename typed while a date is saving keeps the new date', async () => {
+    const core = await drawer();
+    const release = core.hold('move_file');
+    await write('Date', '5 Feb 2025');
+    await write('Name', 'Hedge cutter cover');
+    await act(async () => release());
+    await waitFor(() => expect(core.called('rename_file')).toHaveLength(1));
+    expect(core.called('rename_file')).toEqual([{ id: 1, name: '2025-02-05_Hedge cutter cover' }]);
+  });
+
+  it('a date changed right after a move keeps the new drawer', async () => {
+    const core = await drawer([[0, null], [1, null]]);
+    const release = core.hold('move_file');
+    await click(button('Drawer: Warranties. Move'));
+    await press('3');
+    await write('Date', '5 Feb 2025');
+    await act(async () => release());
+    await waitFor(() => expect(core.called('move_file')).toHaveLength(2));
+    expect(core.called('move_file')[1]).toEqual({ id: 1, shelf: 'Bills', date: '2025-02-05' });
+  });
+
+  it('drops a date typed behind a move that failed after moving, so the paper is not carried back', async () => {
+    const core = await drawer([[0, null], [1, null]]);
+    const release = core.hold('move_file');
+    core.fail('move_file', 'indexFailed');
+    await click(button('Drawer: Warranties. Move'));
+    await press('3');
+    await write('Date', '5 Feb 2025');
+    await act(async () => release());
+    await act(async () => new Promise((done) => setTimeout(done, 50)));
+    expect(core.called('move_file')).toHaveLength(1);
+  });
+
+  it('saves the old date typed back while the new one is saving', async () => {
+    const core = await drawer();
+    const before = dated()!;
+    const release = core.hold('move_file');
+    await write('Date', '5 Feb 2025');
+    await write('Date', before);
+    await act(async () => release());
+    await waitFor(() => expect(core.called('move_file')).toHaveLength(2));
+  });
+});
+
+describe('a drawer with the drive gone', () => {
+  const gone = async (cmd: string) => {
+    const core = await drawer();
+    core.fail(cmd, 'vaultMissing');
+    core.setStatus({ state: 'missing' });
+    return core;
+  };
+  const missing = () => screen.findByRole('heading', { name: /can.t find/i });
+
+  it('a drawer command on a missing drive shows the missing-folder screen', async () => {
+    await gone('move_file');
+    await write('Date', '5 Feb 2025');
+    await missing();
+  });
+
+  it('shows it for Show in Finder', async () => {
+    await gone('show_in_folder');
+    await click(button(/^Show in/));
+    await missing();
+  });
+
+  it('shows it, not a lost file, from Look closer', async () => {
+    await gone('get_file');
+    await click(button('Look closer'));
+    await missing();
+  });
+
+  it('shows it when a turn is refused', async () => {
+    const core = await drawer();
+    await click(button('Look closer'));
+    core.fail('rotate_file', 'vaultMissing');
+    core.setStatus({ state: 'missing' });
+    await click(await screen.findByRole('button', { name: 'Turn right' }));
+    await missing();
+  });
+
+  it('shows it when the drawer list cannot be read', async () => {
+    const core = installFakeCore({ inbox: [fake(1, 'warranty')] });
+    render(<App />);
+    await screen.findByRole('button', { name: /File it/ });
+    core.fail('list_shelf', 'vaultMissing');
+    core.setStatus({ state: 'missing' });
+    await click(button(/^Open Warranties/));
+    await missing();
+  });
+
+  it('does not call a file lost when it could not be asked about', async () => {
+    const core = await drawer();
+    core.fail('get_file', 'internal');
+    await click(button('Look closer'));
+    await act(async () => new Promise((done) => setTimeout(done, 20)));
+    expect(screen.queryByText(/isn.t here any more/)).toBeNull();
+  });
+});
+
+describe('Look closer on a paper that cannot be read from the list of papers', () => {
+  it('says so in words', async () => {
+    const core = await drawer();
+    core.fail('get_file', 'indexFailed');
+    await click(button('Look closer'));
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(dialog).toHaveTextContent('Ligpit couldn’t finish that. Try again, or close Ligpit and open it again.'));
+  });
+});
+
 describe('turning and reading again', () => {
   async function look() {
     const core = installFakeCore({ inbox: [fake(1, 'warranty')] });
@@ -220,5 +335,38 @@ describe('turning and reading again', () => {
     await press(' ');
     await click(button('Show the text'));
     await screen.findByText('Ligpit couldn’t read this PDF.');
+  });
+});
+
+describe('choosing another folder', () => {
+  it('closes the preview and drawer of the folder before it', async () => {
+    const core = await drawer();
+    await click(button('Look closer'));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    core.setStatus({ state: 'missing' });
+    await act(async () => fireEvent.focus(window));
+    await screen.findByRole('heading', { name: /can.t find/i });
+    core.setStatus({ state: 'ready', vault: '/Example/Other folder' });
+    await act(async () => fireEvent.focus(window));
+    await screen.findByRole('button', { name: /^Open Warranties/ });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'Name' })).toBeNull();
+  });
+});
+
+describe('a sentence opened on a list that has not caught up', () => {
+  it('keeps the newer answer until the list shows it', async () => {
+    installFakeCore({ inbox: [] });
+    const store = createDeskStore();
+    const row: FileView = { ...fake(1, 'warranty').view, shelf: 'Warranties', date: '2025-01-01' };
+    const answer: FileView = { ...row, date: '2025-02-05', path: 'Warranties/2025/2025-02-05_Paper.jpg' };
+    await act(async () => store.moved(answer));
+    const view = (file: FileView) => (
+      <FiledSentence file={file} store={store} onLook={() => {}} onLeave={async () => {}} onDone={() => {}} />
+    );
+    const shown = render(view(row));
+    expect(store.latest(row)).toBe(answer);
+    shown.rerender(view(answer));
+    expect(store.latest(row)).toBe(row);
   });
 });

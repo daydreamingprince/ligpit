@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { listShelf, SHELVES, type FileView, type Shelf } from '../../lib/ipc';
+import { errorCode, listShelf, SHELVES, type FileView, type Shelf } from '../../lib/ipc';
 import { formatDate, titleFromFilename } from '../desk/format';
 import { PageCanvas, PDF_UNAVAILABLE } from '../desk/PageCanvas';
 import { useMissing } from '../desk/useMissing';
@@ -77,7 +77,11 @@ export function ShelfView({ shelf, store, count, onLook, onBack }: Props) {
         setFiles(found);
         setLeaving(null);
       })
-      .catch(() => live && setFiles(null));
+      .catch((error: unknown) => {
+        if (!live) return;
+        setFiles(null);
+        if (errorCode(error) === 'vaultMissing') void store.checkFolder();
+      });
     return () => {
       live = false;
     };

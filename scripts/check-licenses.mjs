@@ -876,11 +876,35 @@ function hashText(text) {
   return createHash('sha256').update(text).digest('hex');
 }
 
+// The Windows build carries two Microsoft files that no lockfile lists. Their
+// licence texts are not in the Rust crates, so none is reproduced here.
+export function webview2Notice(installMode) {
+  if (installMode !== 'embedBootstrapper') return [];
+  return [
+    '## Microsoft WebView2',
+    '',
+    'The Windows version carries two files from Microsoft that are not covered by the licence of Ligpit:',
+    '',
+    '- The WebView2 bootstrapper, inside the installer. It is proprietary Microsoft software. It downloads the WebView2 Runtime from Microsoft when the PC does not have it.',
+    '- The WebView2 loader, built into the app. It comes from Microsoft\'s WebView2 SDK by way of the `webview2-com-sys` crate. The MIT licence listed for that crate is not Microsoft\'s licence for the loader.',
+    '',
+    'Microsoft\'s licence for the loader, from its WebView2 SDK:',
+    '',
+    '```text',
+    readFileSync(resolve(ROOT, 'docs/licenses/webview2-loader.txt'), 'utf8').trim(),
+    '```',
+    '',
+    'The bootstrapper is given out under Microsoft\'s own terms, which are not included in this file.',
+    '',
+  ];
+}
+
 export function renderNotices({
   fonts = [],
   nativeComponents = [],
   rustCrates = [],
   npmPackages = [],
+  webviewInstallMode = null,
 }) {
   const lines = [];
   lines.push(
@@ -945,6 +969,8 @@ export function renderNotices({
       }
     }
   }
+
+  lines.push(...webview2Notice(webviewInstallMode));
 
   if (rustCrates.length > 0) {
     lines.push(
@@ -1111,6 +1137,8 @@ function main() {
 
   const npmPackages = collectNpmNotices(npmLockPackages, installedPackages);
   const notices = renderNotices({
+    webviewInstallMode: JSON.parse(readFileSync(join(ROOT, 'src-tauri', 'tauri.conf.json'), 'utf8'))
+      .bundle?.windows?.webviewInstallMode?.type,
     fonts,
     nativeComponents,
     rustCrates,

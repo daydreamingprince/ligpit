@@ -94,7 +94,13 @@ export function releaseNotesForVersion(changelogText, version) {
   if (entryIsEmpty(entry)) {
     throw new ReleaseNotesError(`CHANGELOG.md entry for version ${version} is empty`);
   }
-  return renderEntry(entry);
+  const notes = renderEntry(entry);
+  if (/nothing to download/i.test(notes)) {
+    throw new ReleaseNotesError(
+      `CHANGELOG.md entry for version ${version} still says there is nothing to download; rewrite its intro`,
+    );
+  }
+  return notes;
 }
 
 function parseArgs(argv) {

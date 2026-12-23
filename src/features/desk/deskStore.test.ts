@@ -5,6 +5,7 @@ import { fake } from '../../dev/papers';
 import * as ipc from '../../lib/ipc';
 import { listShelf, type SuggestionView } from '../../lib/ipc';
 import { createDeskStore, noticeFor } from './deskStore';
+import { NOTES } from './messages';
 
 describe('desk suggestions', () => {
   it('asks the second copy again after filing the first and shows the typed details', async () => {
@@ -486,5 +487,173 @@ describe('what a drop says', () => {
     expect(said('notFile', ['a', 'b'])).toContain('They aren’t files that can be added.');
     expect(said('vaultChanged', ['a', 'b'])).toContain('Your folder changed. Add them again.');
     expect(said('indexFailed', ['a', 'b'])).toContain('Ligpit couldn’t add them. Your originals are unchanged. Add them again.');
+  });
+});
+
+const tick = async () => {
+  for (let i = 0; i < 3; i += 1) await new Promise((done) => setTimeout(done, 0));
+};
+
+const DRAWERS = ['Receipts', 'Warranties', 'Bills'] as const;
+const inDrawer = (id: number) => fake(id, 'receipt', { store: `Shop ${id}`, item: 'Groceries', date: '2026-10-14', shelf: DRAWERS[id - 1]! });
+
+/** Files `n` papers, one drawer each, and lets the test answer each filing by itself. */
+async function filedUnanswered(n: number) {
+  const { core, store } = await started({ inbox: [1, 2, 3].slice(0, n).map(inDrawer) });
+  await vi.waitFor(() => expect(store.getState().suggestions[n]).toBeDefined());
+  const real = ipc.fileFile;
+  const answers: ((ok: boolean) => Promise<void>)[] = [];
+  vi.spyOn(ipc, 'fileFile').mockImplementation((id, edits) => new Promise((resolve, reject) => {
+    answers[id - 1] = async (ok) => {
+      if (ok) await real(id, edits).then(resolve, reject);
+      else reject({ code: 'fileInUse' });
+      await tick();
+    };
+  }));
+  for (let i = 0; i < n; i += 1) store.file();
+  return { core, store, answers };
+}
+
+const orders = (ids: number[]): number[][] =>
+  ids.length < 2 ? [ids] : ids.flatMap((id) => orders(ids.filter((other) => other !== id)).map((rest) => [id, ...rest]));
+const cases = [2, 3].flatMap((n) =>
+  orders([1, 2, 3].slice(0, n)).flatMap((order) =>
+    Array.from({ length: 2 ** n }, (_, mask) => ({ n, order, failed: order.filter((id) => mask & (1 << (id - 1))) }))));
+
+describe('a slip and the filing its Undo takes back', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('a slip never offers to undo a filing it does not name', async () => {
+    const { store, answers } = await filedUnanswered(2);
+    await answers[0]!(true);
+    expect(store.getState().slip?.undo).toBeFalsy();
+  });
+
+  it.each(cases)('$n filings answered $order, failing $failed', async ({ n, order, failed }) => {
+    const { core, store, answers } = await filedUnanswered(n);
+    const answered: number[] = [];
+    for (const id of order) {
+      await answers[id - 1]!(!failed.includes(id));
+      answered.push(id);
+      const { slip, filed } = store.getState();
+      if (slip?.undo) {
+        expect(slip.shelf).toBe(filed.at(-1)!.shelf);
+        expect(answered).toContain(filed.at(-1)!.file.id);
+      }
+      // Words about something that went wrong are not covered by a later success.
+      if (answered.some((a) => failed.includes(a))) expect(slip?.undo).toBeFalsy();
+    }
+    const last = [1, 2, 3].slice(0, n).filter((id) => !failed.includes(id)).at(-1);
+    if (!failed.length) expect(store.getState().slip).toMatchObject({ undo: true, shelf: DRAWERS[n - 1] });
+    store.undo();
+    await tick();
+    expect(core.called('undo_filing')).toEqual(last ? [{ id: last }] : []);
+  });
+
+  it('leaves a drawer change its Undo when an older filing answers after it', async () => {
+    const { store, answers } = await filedUnanswered(2);
+    await answers[1]!(true);
+    store.changed(7, 'Moved to Bills.', 'Bills', 'Moved back.');
+    await answers[0]!(true);
+    expect(store.getState().slip?.message).toBe('Moved to Bills.');
+  });
+
+  it('keeps the filings in the order they were made when an Undo is refused for now', async () => {
+    const { core, store } = await started({ inbox: [inDrawer(1), inDrawer(2), inDrawer(3)] });
+    await vi.waitFor(() => expect(store.getState().suggestions[3]).toBeDefined());
+    store.file();
+    store.file();
+    await tick();
+    let refuse = () => {};
+    vi.spyOn(ipc, 'undoFiling').mockImplementationOnce(() => new Promise((_, reject) => {
+      refuse = () => reject({ code: 'fileInUse' });
+    }));
+    store.undo();
+    await tick();
+    // File the third while the second's Undo is still waiting.
+    store.select(3);
+    await vi.waitFor(() => expect(store.current()?.ready).toBe(true));
+    store.file();
+    await tick();
+    refuse();
+    await tick();
+    expect(store.getState().filed.map((f) => f.file.id)).toEqual([1, 2, 3]);
+    store.undo();
+    await tick();
+    expect(core.called('undo_filing')).toEqual([{ id: 3 }]);
+  });
+});
+
+describe('Undo after a later move of the last filing', () => {
+  it('Undo never skips past the last filing to an older one', async () => {
+    const { core, store } = await started({ inbox: [receipt(1), receipt(2)] });
+    store.file();
+    store.file();
+    await vi.waitFor(() => expect(core.filed).toHaveLength(2));
+    await tick();
+    await store.moved((await ipc.moveFile(2, 'Bills', null)).file);
+    store.undo();
+    await tick();
+    expect(core.called('undo_filing')).toEqual([]);
+    expect(store.getState().slip?.message).toBe(NOTES.undoRefused);
+  });
+});
+
+describe('an Undo that fails', () => {
+  it('a failed Undo leaves the desk open', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    store.file();
+    await vi.waitFor(() => expect(store.getState().slip?.message).toMatch(/Filed in/));
+    core.fail('undo_filing', 'indexFailed');
+    store.undo();
+    await tick();
+    expect(store.getState().phase).toBe('desk');
+    expect(store.getState().slip?.message).toBe(NOTES.indexError);
+  });
+
+  it('says the paper stayed put when its details could not be saved', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    store.file();
+    await vi.waitFor(() => expect(store.getState().slip?.message).toMatch(/Filed in/));
+    core.fail('undo_filing', 'metadataFailed');
+    store.undo();
+    await tick();
+    expect(store.getState().slip?.message).toContain('couldn’t be moved, so it’s unchanged');
+  });
+});
+
+describe('Undo pressed again after a refusal', () => {
+  it('Undo refused, then pressed again, never takes back an older paper', async () => {
+    const { core, store } = await started({ inbox: [receipt(1), receipt(2)] });
+    store.file();
+    store.file();
+    await vi.waitFor(() => expect(core.filed).toHaveLength(2));
+    await tick();
+    core.fail('undo_filing', 'undoUnavailable');
+    store.undo();
+    await tick();
+    store.undo();
+    await tick();
+    expect(core.called('undo_filing')).toEqual([{ id: 2 }]);
+    expect(store.getState().slip?.message).toBe(NOTES.undoRefused);
+  });
+});
+
+describe('a drawer Undo that waited behind another command', () => {
+  it('does not come back in front of a filing made while it waited', async () => {
+    const { core, store } = await started({ inbox: [receipt(2)] });
+    let release = () => {};
+    void store.inTurn(() => new Promise<void>((done) => (release = done)));
+    store.changed(1, 'Renamed.', 'Receipts', 'Name put back.');
+    core.fail('undo_filing', 'fileInUse');
+    store.undo();
+    store.file();
+    await vi.waitFor(() => expect(core.filed).toHaveLength(1));
+    release();
+    await tick();
+    core.fail('undo_filing', null);
+    store.undo();
+    await tick();
+    expect(core.called('undo_filing')).toEqual([{ id: 1 }, { id: 2 }]);
   });
 });

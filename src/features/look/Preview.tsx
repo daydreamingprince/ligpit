@@ -4,6 +4,7 @@ import {
 } from '../../lib/ipc';
 import { isGone, PageCanvas } from '../desk/PageCanvas';
 import { safeName } from '../desk/format';
+import { NOTES } from '../desk/messages';
 import { loadPage, pageKey } from '../desk/pageImages';
 import { useSize } from '../desk/useSize';
 import { isMac } from '../shell/platform';
@@ -34,6 +35,8 @@ interface Props {
   onClose: () => void;
   /** The paper was turned or is being read again. */
   onChanged?: (file: FileView) => void;
+  /** The engine could not find the Ligpit folder. */
+  onNoFolder?: () => void;
 }
 
 const busy = (state: FileView['ocrState'] | PreviewText['state']) => state === 'queued' || state === 'running';
@@ -46,9 +49,10 @@ function TurnIcon({ left }: { left?: boolean }) {
   );
 }
 
-export function Preview({ id, withText, query, onClose, onChanged }: Props) {
+export function Preview({ id, withText, query, onClose, onChanged, onNoFolder }: Props) {
   const [file, setFile] = useState<FileView | null>(null);
   const [gone, setGone] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [pages, setPages] = useState(1);
   const [page, setPage] = useState(0);
   const [zoom, setZoom] = useState(0);
@@ -85,7 +89,13 @@ export function Preview({ id, withText, query, onClose, onChanged }: Props) {
 
   useEffect(() => {
     let live = true;
-    getFile(id).then((f) => live && setFile(f)).catch(() => live && setGone(true));
+    getFile(id).then((f) => live && setFile(f)).catch((error: unknown) => {
+      if (!live) return;
+      const code = errorCode(error);
+      if (code === 'vaultMissing') onNoFolder?.();
+      else if (code === 'fileMissing' || code === 'notFound') setGone(true);
+      else setFailed(true);
+    });
     getPageCount(id).then((n) => live && setPages(Math.max(1, n))).catch(() => {});
     return () => {
       live = false;
@@ -175,6 +185,7 @@ export function Preview({ id, withText, query, onClose, onChanged }: Props) {
         onChanged?.(result);
       } catch (error) {
         setProblem({ deed: 'turned', text: refusal(errorCode(error), 'turned') });
+        if (errorCode(error) === 'vaultMissing') onNoFolder?.();
       }
       settle();
     });
@@ -194,6 +205,7 @@ export function Preview({ id, withText, query, onClose, onChanged }: Props) {
         onChanged?.(result);
       } catch (error) {
         setProblem({ deed: 'read again', text: refusal(errorCode(error), 'read again') });
+        if (errorCode(error) === 'vaultMissing') onNoFolder?.();
       }
       setAsking(false);
     });
@@ -304,6 +316,10 @@ export function Preview({ id, withText, query, onClose, onChanged }: Props) {
             <div className="preview-gone">
               <p>This file isn’t here any more. It may have been moved or renamed.</p>
               <p>Look in your Ligpit folder, or close this and search for it.</p>
+            </div>
+          ) : failed && !file ? (
+            <div className="preview-gone">
+              <p role="alert">{NOTES.fault}</p>
             </div>
           ) : locked ? (
             <div className="preview-gone">
