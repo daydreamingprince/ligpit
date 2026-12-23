@@ -172,8 +172,38 @@ export function fullName(records: readonly QrRecord[], record: QrRecord): string
 export const visible = (text: string) =>
   text.replace(/[\u0000-\u0020\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, (c) => encodeURIComponent(c));
 
+const HIDDEN_PART = '•••';
+/** A long run of letters and numbers in an address is most likely a key to something. */
+const keyLike = (part: string) => part.length >= 20 && /\d/.test(part) && /[a-z]/i.test(part) && /^[\w~.=+%-]+$/.test(part);
+
+/** The address with whatever may be a password or a key taken out. The link that opens is unchanged. */
+export function withoutSecrets(address: string): string {
+  const match = /^([a-z][a-z0-9+.-]*:(?:\/\/)?)([^/?#\\]*)([^?#]*)(\?[^#]*)?(#.*)?$/is.exec(address);
+  if (!match) return HIDDEN_PART;
+  const [, scheme = '', authority = '', path = '', query = '', fragment = ''] = match;
+  const at = authority.lastIndexOf('@');
+  const user = authority.slice(0, Math.max(at, 0));
+  const safeUser = user.includes(':') ? `${user.slice(0, user.indexOf(':'))}:${HIDDEN_PART}` : keyLike(user) ? HIDDEN_PART : user;
+  const values = (part: string) =>
+    part &&
+    part[0] +
+      part
+        .slice(1)
+        .split('&')
+        .map((pair) => (pair.includes('=') ? `${pair.slice(0, pair.indexOf('='))}=${HIDDEN_PART}` : pair && HIDDEN_PART))
+        .join('&');
+  return [
+    scheme,
+    at < 0 ? authority : `${safeUser}@${authority.slice(at + 1)}`,
+    path.split('/').map((part) => (keyLike(part) ? HIDDEN_PART : part)).join('/'),
+    values(query),
+    values(fragment),
+  ].join('');
+}
+
 /** The full address in three parts, so that the site's own name can be marked. */
-export function addressParts({ address }: LinkPreview): [string, string, string] {
+export function addressParts(link: LinkPreview): [string, string, string] {
+  const address = withoutSecrets(link.address);
   const match = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#\\]*)/i.exec(address);
   if (!match) return [visible(address), '', ''];
   const [, scheme, authority] = match as unknown as [string, string, string];

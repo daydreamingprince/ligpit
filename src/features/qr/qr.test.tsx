@@ -1,3 +1,4 @@
+import { withoutSecrets } from './model';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { clearMocks } from '@tauri-apps/api/mocks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -163,8 +164,8 @@ describe('the QR view', () => {
   it('shows a link in full and opens it only when asked, without sending the address', async () => {
     const { core } = open();
     await type('school');
-    await screen.findByText(/The full address/);
-    expect(document.querySelector('.qr-url')!.textContent).toBe('https://forms.school.example/enroll/2027?section=sample-b&ref=poster');
+    await screen.findByText(/The address:/);
+    expect(document.querySelector('.qr-url')!.textContent).toBe('https://forms.school.example/enroll/2027?section=•••&ref=•••');
     expect(core.called('qr_open_link')).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Open this link' }));
     await screen.findByText('Opened in your browser.');
@@ -291,4 +292,11 @@ describe('changing the name or kind', () => {
     expect(saves).toHaveLength(2);
     expect((saves[1]!.args as { personLabel: unknown }).personLabel).toBe('Sample School');
   });
+});
+
+it('never writes out what may be a password or a key in an address', () => {
+  expect(withoutSecrets('https://ana:hunter2@pay.example/r/9f8a7b6c5d4e3f2a1b0c9d8e?token=abc&x#key=zz')).toBe(
+    'https://ana:•••@pay.example/r/•••?token=•••&•••#key=•••',
+  );
+  expect(withoutSecrets('https://shop.example/menu')).toBe('https://shop.example/menu');
 });

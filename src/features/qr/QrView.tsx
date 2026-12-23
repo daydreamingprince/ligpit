@@ -10,7 +10,7 @@ import { clearDrop, pendingDrop, subscribeDrop } from './drop';
 import { DropSorted } from './DropSorted';
 import { EditLabels } from './EditLabels';
 import { FULL_PX, FullCode } from './FullCode';
-import { addressParts, alike, codeName, find, fullName, KIND_NAME, KINDS, markWords, plainDetails, rowTitle, sentence, shortTail } from './model';
+import { addressParts, withoutSecrets, alike, codeName, find, fullName, KIND_NAME, KINDS, markWords, plainDetails, rowTitle, sentence, shortTail } from './model';
 import { createQrStore, useQr, type QrStore } from './qrStore';
 import type { QrFound, QrRecord } from './types';
 import './qr.css';
@@ -619,7 +619,7 @@ function Words({ store, record, shown, several, at, onAt, opened, twins, onSee, 
       {link && (
         <div className="qr-link">
           <p>
-            It goes to <b>{link.host}</b>. The full address:
+            It goes to <b>{link.host}</b>. The address:
           </p>
           <p className="qr-url mono" dir="ltr">
             {addressParts(link).map((part, i) =>
@@ -633,6 +633,7 @@ function Words({ store, record, shown, several, at, onAt, opened, twins, onSee, 
               ),
             )}
           </p>
+          {withoutSecrets(link.address) !== link.address && <p className="qr-facts">Parts that may be private show as •••.</p>}
           {link.flags.user_info_before_host && <p className="qr-note">The words before the @ are not the site. The site is {link.host}.</p>}
           {link.flags.lookalike_letters && <p className="qr-note">This site name uses letters that look like other letters. Read it closely.</p>}
           {link.flags.not_https && <p className="qr-note">This address is not encrypted. Others on the network can read what you send.</p>}

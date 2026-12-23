@@ -78,7 +78,7 @@ export function Year({ data, year, way, hidden, onMonth }: Props) {
                     style={{ height: r.count ? `${24 + Number(((r.total > 0n ? r.total : 0n) * 276n) / max)}px` : '10px' }} />
                 </span>
                 <b>{r.name.slice(0, 3)}</b>
-                <span className="year-amount">{r.count ? (hidden ? HIDDEN : formatNumber(r.total, currency).replace(/\.\d+$/, '')) : '–'}{r.unsure && ' *'}</span>
+                <span className="year-amount">{r.count ? (hidden ? HIDDEN : formatNumber(r.total, currency)) : '–'}{r.unsure && ' *'}</span>
               </button>
             </li>
           ))}
