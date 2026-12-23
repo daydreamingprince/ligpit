@@ -339,7 +339,8 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
     cancelled: &dyn Fn() -> bool,
     started: Instant,
 ) -> Result<OcrBytesResult> {
-    match pdf::open(bytes)? {
+    let mut reader = pdf::PdfSession::start_for_reading()?;
+    match reader.open(bytes)? {
         PdfOpen::NeedsPassword => {
             return Ok(OcrBytesResult {
                 outcome: OcrOutcome::NeedsPassword,
@@ -357,7 +358,7 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
         }
     }
 
-    let pages = match pdf::extract_pages(bytes) {
+    let pages = match reader.extract_pages() {
         Ok(pages) => pages,
         Err(PdfError::NeedsPassword) => {
             return Ok(OcrBytesResult {
@@ -384,10 +385,14 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
         let has_text = own_text_alnum >= MIN_TEXT_ALNUM;
         let mut needs_ocr = !has_text;
         if has_text && own_text_alnum < PDF_OCR_IMAGE_MAX_TEXT_ALNUM {
-            if let Ok(coverage) = pdf::page_image_coverage(bytes, index) {
-                if coverage >= PDF_OCR_IMAGE_MIN_COVERAGE {
-                    needs_ocr = true;
+            match reader.page_image_coverage(index) {
+                Ok(coverage) => {
+                    if coverage >= PDF_OCR_IMAGE_MIN_COVERAGE {
+                        needs_ocr = true;
+                    }
                 }
+                Err(PdfError::TimedOut) => return Err(PdfError::TimedOut.into()),
+                Err(_) => {}
             }
         }
 
@@ -406,7 +411,7 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
             continue;
         }
 
-        let image = match pdf::render_page(bytes, index, PDF_RENDER_DPI) {
+        let image = match reader.render_page(index, PDF_RENDER_DPI) {
             Ok(image) => image,
             Err(PdfError::NeedsPassword) => {
                 return Ok(OcrBytesResult {
@@ -414,6 +419,7 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
                     partial: false,
                 })
             }
+            Err(PdfError::TimedOut) => return Err(PdfError::TimedOut.into()),
             Err(error) => {
                 failed_pages += 1;
                 last_page_error = Some(error.into());

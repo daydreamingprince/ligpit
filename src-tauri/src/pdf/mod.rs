@@ -18,6 +18,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 pub mod self_check;
+pub mod worker;
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use worker::testing;
+pub(crate) use worker::PdfSession;
 
 /// Largest allowed width or height of a rendered page, in pixels.
 pub const MAX_RENDER_EDGE_PX: u32 = 3500;
@@ -59,6 +65,7 @@ pub enum PdfError {
     RenderFailed,
     LibraryNotFound(String),
     LibraryUnavailable(String),
+    TimedOut,
 }
 
 impl fmt::Display for PdfError {
@@ -80,6 +87,7 @@ impl fmt::Display for PdfError {
             PdfError::LibraryNotFound(message) | PdfError::LibraryUnavailable(message) => {
                 formatter.write_str(message)
             }
+            PdfError::TimedOut => formatter.write_str("this PDF took too long to read"),
         }
     }
 }
@@ -218,6 +226,11 @@ fn ensure_pdfium() -> Result<&'static Pdfium, PdfError> {
     ensure_pdfium_for_executable(&executable)
 }
 
+/// Loads the PDFium library once before the helper reports ready.
+pub(super) fn warm_up_pdfium() {
+    let _ = ensure_pdfium();
+}
+
 /// Loads the bundled PDFium library for the given application executable.
 ///
 /// This is used to verify the packaged app bundle and tests; normal calls load
@@ -255,7 +268,7 @@ fn map_page_error(error: PdfiumError) -> PdfError {
 ///
 /// `Ok(NeedsPassword)` and `Ok(Invalid)` are normal states for a document. The
 /// error result is only for a missing or unloadable PDFium library.
-pub fn open(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
+pub(crate) fn direct_open(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
     let _guard = lock_operations();
     let pdfium = ensure_pdfium()?;
     Ok(match pdfium.load_pdf_from_byte_slice(bytes, None) {
@@ -275,7 +288,7 @@ pub fn open(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
 }
 
 /// Extracts the embedded text layer, page by page in document order.
-pub fn extract_text(bytes: &[u8]) -> Result<PdfText, PdfError> {
+pub(crate) fn direct_extract_text(bytes: &[u8]) -> Result<PdfText, PdfError> {
     let _guard = lock_operations();
     let pdfium = ensure_pdfium()?;
     let document = load_document(pdfium, bytes)?;
@@ -308,7 +321,7 @@ pub fn extract_text(bytes: &[u8]) -> Result<PdfText, PdfError> {
 /// Extracts the embedded text layer of each page in document order.
 ///
 /// The same page and byte limits as [`extract_text`] apply.
-pub fn extract_pages(bytes: &[u8]) -> Result<Vec<String>, PdfError> {
+pub(crate) fn direct_extract_pages(bytes: &[u8]) -> Result<Vec<String>, PdfError> {
     let _guard = lock_operations();
     let pdfium = ensure_pdfium()?;
     let document = load_document(pdfium, bytes)?;
@@ -340,7 +353,7 @@ pub fn extract_pages(bytes: &[u8]) -> Result<Vec<String>, PdfError> {
 ///
 /// The page size and image bounds come from PDFium in page points, so the
 /// result is independent of rendering resolution and page rotation.
-pub fn page_image_coverage(bytes: &[u8], page: usize) -> Result<f64, PdfError> {
+pub(crate) fn direct_page_image_coverage(bytes: &[u8], page: usize) -> Result<f64, PdfError> {
     let _guard = lock_operations();
     let pdfium = ensure_pdfium()?;
     let document = load_document(pdfium, bytes)?;
@@ -381,13 +394,59 @@ pub fn page_image_coverage(bytes: &[u8], page: usize) -> Result<f64, PdfError> {
 }
 
 /// Renders a zero-based page at the requested DPI, capped to the pixel limits.
-pub fn render_page(bytes: &[u8], page: usize, dpi: u32) -> Result<DynamicImage, PdfError> {
+pub(crate) fn direct_render_page(
+    bytes: &[u8],
+    page: usize,
+    dpi: u32,
+) -> Result<DynamicImage, PdfError> {
     if dpi == 0 {
         return Err(PdfError::InvalidDpi);
     }
     let _guard = lock_operations();
     let pdfium = ensure_pdfium()?;
     render_page_with_locked(pdfium, bytes, page, dpi)
+}
+
+fn open_for_extraction(session: &mut PdfSession, bytes: &[u8]) -> Result<(), PdfError> {
+    match session.open(bytes)? {
+        PdfOpen::Ok(_) => Ok(()),
+        PdfOpen::NeedsPassword => Err(PdfError::NeedsPassword),
+        PdfOpen::Invalid => Err(PdfError::Invalid),
+    }
+}
+
+/// Opens a PDF in the timed reader process and reports its page count,
+/// password state or invalid state.
+pub fn open(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
+    worker::open_cached(bytes)
+}
+
+/// Extracts the embedded text layer in the timed reader process.
+pub fn extract_text(bytes: &[u8]) -> Result<PdfText, PdfError> {
+    let mut session = PdfSession::start_for_reading()?;
+    open_for_extraction(&mut session, bytes)?;
+    session.extract_text()
+}
+
+/// Extracts the embedded text layer of each page in the timed reader process.
+pub fn extract_pages(bytes: &[u8]) -> Result<Vec<String>, PdfError> {
+    let mut session = PdfSession::start_for_reading()?;
+    open_for_extraction(&mut session, bytes)?;
+    session.extract_pages()
+}
+
+/// Returns the fraction of a page covered by image objects in the timed
+/// reader process.
+pub fn page_image_coverage(bytes: &[u8], page: usize) -> Result<f64, PdfError> {
+    let mut session = PdfSession::start_for_reading()?;
+    open_for_extraction(&mut session, bytes)?;
+    session.page_image_coverage(page)
+}
+
+/// Renders a zero-based page at the requested DPI, reusing the last open
+/// document's helper for a short while.
+pub fn render_page(bytes: &[u8], page: usize, dpi: u32) -> Result<DynamicImage, PdfError> {
+    worker::render_page_cached(bytes, page, dpi)
 }
 
 /// Renders with an already loaded PDFium while serializing against the app's calls.

@@ -1251,10 +1251,11 @@ fn partial_name(base_name: &str, max_component: usize) -> Option<String> {
     const MARKER: &str = ".ligpit-partial-";
     let nonce: u64 = rand::random();
     let hex = format!("{nonce:016x}");
-    // Leading dot + short name + ".ligpit-partial-" + random hex digits.
+    let writer = format!("{}-", std::process::id());
+    // Leading dot + short name + ".ligpit-partial-" + writer pid + random hex.
     // Shorter random suffixes are used only when the path budget is tight.
     for hex_len in [16usize, 12, 8, 6, 4, 2] {
-        let fixed = 1 + MARKER.len() + hex_len;
+        let fixed = 1 + MARKER.len() + writer.len() + hex_len;
         let Some(short_budget) = max_component.checked_sub(fixed) else {
             continue;
         };
@@ -1268,7 +1269,7 @@ fn partial_name(base_name: &str, max_component: usize) -> Option<String> {
         } else {
             short
         };
-        let candidate = format!(".{short}{MARKER}{}", &hex[..hex_len]);
+        let candidate = format!(".{short}{MARKER}{writer}{}", &hex[..hex_len]);
         if paths::path_units(Path::new(&candidate)) <= max_component
             && candidate.len() <= paths::MAX_COMPONENT_BYTES
         {

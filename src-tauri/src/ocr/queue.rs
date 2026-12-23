@@ -729,7 +729,8 @@ fn ocr_pdf_rotated<E: OcrEngine + ?Sized>(
     cancelled: &dyn Fn() -> bool,
 ) -> ocr::Result<ocr::OcrBytesResult> {
     let started = Instant::now();
-    match crate::pdf::open(bytes)? {
+    let mut reader = crate::pdf::PdfSession::start_for_reading()?;
+    match reader.open(bytes)? {
         crate::pdf::PdfOpen::NeedsPassword => {
             return Ok(ocr::OcrBytesResult {
                 outcome: ocr::OcrOutcome::NeedsPassword,
@@ -745,7 +746,7 @@ fn ocr_pdf_rotated<E: OcrEngine + ?Sized>(
         }
         crate::pdf::PdfOpen::Ok(_) => {}
     }
-    let pages = match crate::pdf::extract_pages(bytes) {
+    let pages = match reader.extract_pages() {
         Ok(pages) => pages,
         Err(crate::pdf::PdfError::NeedsPassword) => {
             return Ok(ocr::OcrBytesResult {
@@ -770,10 +771,16 @@ fn ocr_pdf_rotated<E: OcrEngine + ?Sized>(
         let has_text = own_text_alnum >= ocr::MIN_TEXT_ALNUM;
         let mut needs_ocr = !has_text;
         if has_text && own_text_alnum < ocr::PDF_OCR_IMAGE_MAX_TEXT_ALNUM {
-            if let Ok(coverage) = crate::pdf::page_image_coverage(bytes, index) {
-                if coverage >= ocr::PDF_OCR_IMAGE_MIN_COVERAGE {
-                    needs_ocr = true;
+            match reader.page_image_coverage(index) {
+                Ok(coverage) => {
+                    if coverage >= ocr::PDF_OCR_IMAGE_MIN_COVERAGE {
+                        needs_ocr = true;
+                    }
                 }
+                Err(crate::pdf::PdfError::TimedOut) => {
+                    return Err(crate::pdf::PdfError::TimedOut.into())
+                }
+                Err(_) => {}
             }
         }
         let own_trimmed = page_text.trim();
@@ -799,13 +806,16 @@ fn ocr_pdf_rotated<E: OcrEngine + ?Sized>(
             }
             continue;
         }
-        let image = match crate::pdf::render_page(bytes, index, ocr::PDF_RENDER_DPI) {
+        let image = match reader.render_page(index, ocr::PDF_RENDER_DPI) {
             Ok(image) => rotate_image(image, degrees),
             Err(crate::pdf::PdfError::NeedsPassword) => {
                 return Ok(ocr::OcrBytesResult {
                     outcome: ocr::OcrOutcome::NeedsPassword,
                     partial: false,
                 })
+            }
+            Err(crate::pdf::PdfError::TimedOut) => {
+                return Err(crate::pdf::PdfError::TimedOut.into())
             }
             Err(error) => {
                 failed_pages += 1;
@@ -1004,11 +1014,22 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     let reading = if let Some(cached) = cached {
         Ok(cached)
     } else {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ocr_bytes_rotated(&bytes, inner.engine.as_ref(), rotation, &|| {
-                inner.is_cancelled()
-            })
-        })) {
+        let attempt = || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ocr_bytes_rotated(&bytes, inner.engine.as_ref(), rotation, &|| {
+                    inner.is_cancelled()
+                })
+            }))
+        };
+        let mut outcome = attempt();
+        if matches!(
+            outcome,
+            Ok(Err(OcrError::Pdf(crate::pdf::PdfError::TimedOut)))
+        ) && !inner.is_cancelled()
+        {
+            outcome = attempt();
+        }
+        match outcome {
             Ok(Ok(result)) => {
                 if inner.is_cancelled() {
                     Err(OcrError::Cancelled)

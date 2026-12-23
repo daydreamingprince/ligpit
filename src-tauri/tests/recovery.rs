@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::SystemTime;
 
 struct FixedEngine {
     text: String,
@@ -86,6 +88,19 @@ fn test_host_name() -> String {
         .output()
         .expect("hostname runs");
     String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[cfg(unix)]
+fn age_file(path: &Path, age: Duration) {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .expect("file should open for times");
+    let when = SystemTime::now()
+        .checked_sub(age)
+        .expect("age should be representable");
+    file.set_times(std::fs::FileTimes::new().set_modified(when))
+        .expect("file times should be set");
 }
 
 #[cfg(unix)]
@@ -2142,4 +2157,126 @@ fn suggest_file_keeps_cleared_details_cleared_before_empty_edit_filing() {
     assert_eq!(filed_c.item.as_deref(), Some("Rice"));
     assert_eq!(filed_c.due_date, None);
     assert_eq!(filed_c.state.as_deref(), Some("none"));
+}
+
+#[cfg(unix)]
+#[test]
+fn move_recovery_finishes_before_stale_partial_cleanup() {
+    let temp = temp_dir("ligpit-recovery-before-cleanup");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app");
+    vault::create_vault(&root).expect("vault");
+    let old = Duration::from_secs(2 * 24 * 60 * 60);
+    let dead = dead_pid();
+    let source_bytes = synthetic_png(90);
+    let source_rel = "Inbox/paper.png";
+    let destination_rel = format!(".paper.png.ligpit-partial-{dead}-deadbeef");
+    let destination_rel = format!("Receipts/2026/{destination_rel}");
+    let source = vault_path(&root, source_rel);
+    let destination = vault_path(&root, &destination_rel);
+    write_file(&source, &source_bytes);
+    write_file(&destination, &source_bytes[..source_bytes.len() / 2]);
+    age_file(&destination, old);
+    let sha = fsops::sha256_file(&source).expect("source hash");
+    let journal = write_journal(
+        &root,
+        "move-0000000000000090.json",
+        &sha,
+        source_rel,
+        &destination_rel,
+        Some(identity_token(&destination)),
+        false,
+        &test_host_name(),
+        dead,
+    );
+    age_file(&journal, old);
+    write_file(
+        &root.join(".ligpit").join("created-year-folders.json"),
+        br#"{"version":1,"dirs":["Receipts/2026"]}"#,
+    );
+
+    let state = open_existing(&app_data, &root, FixedEngine::new("AFTER RECOVERY 9090"));
+    assert!(source.is_file(), "the source stays");
+    assert_eq!(read_file(&source), source_bytes);
+    assert!(
+        !destination.exists(),
+        "move recovery tidies the prefix destination before cleanup runs"
+    );
+    assert!(!journal.exists(), "the handled journal is removed");
+    let inbox = state.list_inbox().expect("inbox");
+    assert_eq!(
+        inbox.iter().filter(|file| file.path == source_rel).count(),
+        1,
+        "the partial must not be rescued as a second paper: {inbox:?}"
+    );
+    assert!(
+        !vault_path(&root, "Inbox/paper (2).png").exists(),
+        "cleanup must not rescue a file the unfinished move recovery handled"
+    );
+    assert!(
+        !vault_path(&root, "Receipts/2026").exists(),
+        "empty-year cleanup runs only after move recovery finishes"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unfinished_move_journal_protects_its_partial_and_journal_temp_from_cleanup() {
+    let temp = temp_dir("ligpit-recovery-protects-partial");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app");
+    vault::create_vault(&root).expect("vault");
+    let old = Duration::from_secs(2 * 24 * 60 * 60);
+    let dead = dead_pid();
+    let source_rel = "Inbox/source.png";
+    let source = vault_path(&root, source_rel);
+    write_file(&source, &synthetic_png(91));
+    let sha = fsops::sha256_file(&source).expect("source hash");
+
+    let partial_rel = format!("Receipts/2026/.kept.png.ligpit-partial-{dead}-deadbeef");
+    let partial = vault_path(&root, &partial_rel);
+    write_file(&partial, &synthetic_png(92));
+    age_file(&partial, old);
+
+    let journal = write_journal(
+        &root,
+        "move-0000000000000091.json",
+        &sha,
+        source_rel,
+        "Bills/2025/final.png",
+        Some(identity_token(&partial)),
+        false,
+        "another-computer",
+        dead,
+    );
+    age_file(&journal, old);
+
+    let journal_temp = root
+        .join(".ligpit")
+        .join(format!(".ligpit-tmp-{dead}-deadbeef"));
+    write_file(&journal_temp, b"half written journal");
+    age_file(&journal_temp, old);
+
+    let state = open_existing(&app_data, &root, FixedEngine::new("PROTECTED 9191"));
+    assert!(source.is_file());
+    assert!(journal.is_file(), "the unfinished journal stays");
+    assert!(
+        partial.is_file(),
+        "cleanup must not touch a file an unfinished journal names"
+    );
+    assert_eq!(read_file(&partial), synthetic_png(92));
+    assert!(
+        journal_temp.is_file(),
+        "the journal's own temporary file stays while the journal needs it"
+    );
+    assert!(
+        !vault_path(&root, "Inbox/kept.png").exists(),
+        "the protected partial must not be rescued to Inbox"
+    );
+    let inbox = state.list_inbox().expect("inbox");
+    assert_eq!(
+        inbox.len(),
+        1,
+        "only the real source is in Inbox: {inbox:?}"
+    );
 }

@@ -530,7 +530,7 @@ fn sync_parent_dir(parent: &Path) -> io::Result<()> {
 fn temp_sibling(path: &Path) -> PathBuf {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let nonce: u64 = rand::random();
-    parent.join(format!(".ligpit-tmp-{nonce:016x}"))
+    parent.join(format!(".ligpit-tmp-{}-{nonce:016x}", std::process::id()))
 }
 
 fn replace_file(temp: &Path, dest: &Path) -> io::Result<()> {

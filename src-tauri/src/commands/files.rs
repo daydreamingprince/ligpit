@@ -136,22 +136,6 @@ fn rel_path_to_abs(root: &Path, rel_path: &str) -> PathBuf {
         .fold(root.to_path_buf(), |path, part| path.join(part))
 }
 
-fn is_year_dir_rel(rel_path: &str) -> bool {
-    let parts: Vec<&str> = rel_path.split('/').collect();
-    if parts.len() != 2 {
-        return false;
-    }
-    let shelf = parts[0];
-    if !paths::shelves()
-        .into_iter()
-        .any(|candidate| candidate.folder_name() == shelf)
-    {
-        return false;
-    }
-    let year = parts[1];
-    year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit())
-}
-
 fn format_date(date: NaiveDate) -> String {
     format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day())
 }
@@ -921,19 +905,11 @@ fn default_reveal_launcher(program: &str, args: &[String]) -> Result<(), String>
 }
 
 fn remove_empty_created_year_dir(session: &VaultSession, app: &AppState, year_dir_rel: &str) {
-    if is_year_dir_rel(year_dir_rel) && app.is_session_created_year_dir(year_dir_rel) {
-        let year_path = rel_path_to_abs(&session.root, year_dir_rel);
-        match fsops::entry_kind_no_follow(&year_path) {
-            Ok(Some(EntryKind::Dir)) => {
-                if fs::remove_dir(&year_path).is_ok() {
-                    app.forget_session_created_year_dir(year_dir_rel);
-                }
-            }
-            Ok(None) => {
-                app.forget_session_created_year_dir(year_dir_rel);
-            }
-            _ => {}
-        }
+    if crate::vault::is_year_dir_rel(year_dir_rel)
+        && app.is_session_created_year_dir(year_dir_rel)
+        && crate::vault::remove_created_year_dir_if_empty(&session.root, year_dir_rel)
+    {
+        app.forget_session_created_year_dir(session, year_dir_rel);
     }
 }
 
@@ -1389,7 +1365,7 @@ impl AppState {
                 }
             };
             if !year_existed {
-                self.mark_session_created_year_dir(&year_dir_rel);
+                self.mark_session_created_year_dir(&session, &year_dir_rel);
             }
             match fsops::move_into_dir(&source_path, &filing_dir, &preferred_name) {
                 Ok(published) => Ok(published),
@@ -1683,7 +1659,7 @@ impl AppState {
                     map_move_error(&error)
                 })?;
             if !year_existed {
-                self.mark_session_created_year_dir(&target_dir_rel);
+                self.mark_session_created_year_dir(&session, &target_dir_rel);
             }
             match fsops::move_into_dir(&source_path, &filing_dir, &target_name) {
                 Ok(published) => Ok(published),
@@ -1749,6 +1725,15 @@ impl AppState {
                 "fileChanged",
                 "This file changed while it was being moved. Nothing was moved.",
             ));
+        }
+        let old_year_dir_rel = original_rel_path
+            .rsplit_once('/')
+            .map(|(parent, _)| parent.to_string())
+            .filter(|parent| crate::vault::is_year_dir_rel(parent));
+        if let Some(old_year_dir_rel) = old_year_dir_rel {
+            if !metadata::same_rel_path(&old_year_dir_rel, &target_dir_rel) {
+                remove_empty_created_year_dir(&session, self, &old_year_dir_rel);
+            }
         }
 
         metadata_record.last_known_rel_path = new_rel_path.clone();
@@ -1980,6 +1965,17 @@ impl AppState {
         };
         let (restored_rel_path, restored_filename) = {
             let _storage = self.lock_storage();
+            let restore_year_rel = crate::vault::is_year_dir_rel(&restore_parent_rel)
+                .then_some(restore_parent_rel.clone());
+            let restore_year_existed = restore_year_rel
+                .as_deref()
+                .map(|rel| {
+                    matches!(
+                        fsops::entry_kind_no_follow(&rel_path_to_abs(&session.root, rel)),
+                        Ok(Some(EntryKind::Dir))
+                    )
+                })
+                .unwrap_or(true);
             let restore_dir = if restore_parent_rel.is_empty() {
                 session.root.clone()
             } else {
@@ -1999,6 +1995,11 @@ impl AppState {
                     fsops::ensure_dir(&restore_dir)
                 };
             ensure_result.map_err(|_| CommandError::new("moveFailed", restore_error_message))?;
+            if !restore_year_existed {
+                if let Some(rel) = restore_year_rel.as_deref() {
+                    self.mark_session_created_year_dir(&session, rel);
+                }
+            }
             let published =
                 fsops::move_into_dir(&source_path, &restore_dir, &record.original_filename)
                     .map_err(|_| CommandError::new("moveFailed", restore_error_message))?;
@@ -2240,7 +2241,7 @@ impl AppState {
                     PdfError::LibraryNotFound(_) | PdfError::LibraryUnavailable(_) => {
                         CommandError::new("pdfUnavailable", "This copy of Ligpit can't open PDFs.")
                     }
-                    PdfError::Invalid | PdfError::RenderFailed => {
+                    PdfError::Invalid | PdfError::RenderFailed | PdfError::TimedOut => {
                         CommandError::new("unreadable", "This page couldn't be shown.")
                     }
                 },

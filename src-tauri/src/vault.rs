@@ -6,7 +6,7 @@ use crate::metadata::{self, Metadata, MetadataError, OcrRecord};
 use crate::paths::{self, ShelfKind};
 use crate::search;
 use rusqlite::{params, Connection, Transaction};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -450,6 +450,186 @@ pub fn create_vault(root: impl AsRef<Path>) -> Result<VaultLayout, VaultError> {
         ligpit,
         shelves: shelf_paths,
     })
+}
+
+const CREATED_YEAR_DIRS_FILE: &str = "created-year-folders.json";
+const MAX_CREATED_YEAR_DIRS_BYTES: u64 = 64 * 1024;
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CreatedYearDirsFile {
+    version: u32,
+    dirs: Vec<String>,
+}
+
+pub(crate) fn is_year_dir_rel(rel_path: &str) -> bool {
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    if parts.len() != 2 {
+        return false;
+    }
+    let shelf = parts[0];
+    if !paths::shelves()
+        .into_iter()
+        .any(|candidate| candidate.folder_name() == shelf)
+    {
+        return false;
+    }
+    let year = parts[1];
+    year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn created_year_dirs_path(vault: &Path) -> PathBuf {
+    vault.join(".ligpit").join(CREATED_YEAR_DIRS_FILE)
+}
+
+/// Lists the year folders this Vault knows Ligpit created. The record is
+/// untrusted input from a synced folder: links, oversized, damaged or
+/// unexpected entries are ignored.
+pub fn read_created_year_dirs(vault: &Path) -> HashSet<String> {
+    let mut out = HashSet::new();
+    if !matches!(kind_of(vault), Ok(Some(EntryKind::Dir))) {
+        return out;
+    }
+    let dir = vault.join(".ligpit");
+    if !matches!(kind_of(&dir), Ok(Some(EntryKind::Dir))) {
+        return out;
+    }
+    let path = created_year_dirs_path(vault);
+    if !matches!(kind_of(&path), Ok(Some(EntryKind::File))) {
+        return out;
+    }
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return out;
+    };
+    if meta.len() > MAX_CREATED_YEAR_DIRS_BYTES {
+        return out;
+    }
+    let Ok(bytes) = fs::read(&path) else {
+        return out;
+    };
+    let Ok(parsed) = serde_json::from_slice::<CreatedYearDirsFile>(&bytes) else {
+        return out;
+    };
+    if parsed.version != 1 {
+        return out;
+    }
+    for rel in parsed.dirs {
+        if is_year_dir_rel(&rel) {
+            out.insert(rel);
+        }
+    }
+    out
+}
+
+/// Saves the created year folder list. Failures are best effort: losing the
+/// list only means an empty folder is kept, never that a person's folder is
+/// removed.
+pub fn write_created_year_dirs(vault: &Path, dirs: &HashSet<String>) -> bool {
+    let ligpit = vault.join(".ligpit");
+    if !matches!(kind_of(&ligpit), Ok(Some(EntryKind::Dir))) {
+        return false;
+    }
+    let path = created_year_dirs_path(vault);
+    match kind_of(&path) {
+        Ok(Some(EntryKind::File)) | Ok(None) => {}
+        _ => return false,
+    }
+    let mut sorted: Vec<String> = dirs
+        .iter()
+        .filter(|rel| is_year_dir_rel(rel))
+        .cloned()
+        .collect();
+    sorted.sort();
+    if sorted.is_empty() {
+        return match fs::remove_file(&path) {
+            Ok(()) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+            Err(_) => false,
+        };
+    }
+    let file = CreatedYearDirsFile {
+        version: 1,
+        dirs: sorted,
+    };
+    let mut bytes = match serde_json::to_vec_pretty(&file) {
+        Ok(bytes) => bytes,
+        Err(_) => return false,
+    };
+    bytes.push(b'\n');
+    metadata::atomic_replace_file(&path, &bytes).is_ok()
+}
+
+fn clutter_file_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(".DS_Store") || name.eq_ignore_ascii_case("Thumbs.db")
+}
+
+/// Removes a year folder Ligpit created when it holds no files, counting a
+/// lone .DS_Store or Thumbs.db as empty and deleting that clutter file.
+/// Returns true when the folder is gone or was replaced, so its record can be
+/// forgotten. A folder with any other entry is left untouched.
+pub fn remove_created_year_dir_if_empty(vault: &Path, rel_path: &str) -> bool {
+    if !is_year_dir_rel(rel_path) {
+        return false;
+    }
+    let path = paths::filing_dir_for_rel(vault, rel_path);
+    match fsops::entry_kind_no_follow(&path) {
+        Ok(None) => true,
+        Ok(Some(EntryKind::Dir)) => {
+            let Ok(entries) = fs::read_dir(&path) else {
+                return false;
+            };
+            let mut clutter = Vec::new();
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    return false;
+                };
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    return false;
+                };
+                if !clutter_file_name(name) {
+                    return false;
+                }
+                match fsops::entry_kind_no_follow(&entry.path()) {
+                    Ok(Some(EntryKind::File)) => clutter.push(entry.path()),
+                    _ => return false,
+                }
+            }
+            for file in clutter {
+                match fs::remove_file(&file) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => return false,
+                }
+            }
+            match fs::remove_dir(&path) {
+                Ok(()) => true,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+                Err(_) => false,
+            }
+        }
+        Ok(Some(_)) => true,
+        Err(_) => false,
+    }
+}
+
+/// Cleans empty created year folders and stale records at Vault open.
+pub fn prepare_created_year_dirs(vault: &Path) -> HashSet<String> {
+    let mut created = read_created_year_dirs(vault);
+    let mut changed = false;
+    let snapshot: Vec<String> = created.iter().cloned().collect();
+    for rel in snapshot {
+        if !is_year_dir_rel(&rel) {
+            changed |= created.remove(&rel);
+            continue;
+        }
+        if remove_created_year_dir_if_empty(vault, &rel) {
+            changed |= created.remove(&rel);
+        }
+    }
+    if changed {
+        write_created_year_dirs(vault, &created);
+    }
+    created
 }
 
 pub(crate) fn is_ignored_name(name: &str) -> bool {
@@ -1568,6 +1748,62 @@ pub(crate) fn recover_move_journals(root: &Path) {
             remove_destination_and_journal(&destination_path, &journal_path);
         }
     }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct UnfinishedMoveProtection {
+    pub paths: Vec<String>,
+    pub identities: Vec<String>,
+    pub keep_journal_temp: bool,
+}
+
+/// Files that a still-present unfinished-move journal names or refers to by
+/// file identity, plus whether its own temporary file may still be needed.
+pub(crate) fn unfinished_move_protection(root: &Path) -> UnfinishedMoveProtection {
+    let mut protection = UnfinishedMoveProtection::default();
+    let dir = root.join(".ligpit");
+    if !matches!(kind_of(&dir), Ok(Some(EntryKind::Dir))) {
+        return protection;
+    }
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return protection;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !(name.starts_with("move-") && name.ends_with(".json")) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        protection.keep_journal_temp = true;
+        let Some(bytes) = read_journal_capped(&path, &meta) else {
+            continue;
+        };
+        let Ok(journal) = serde_json::from_slice::<MoveJournalRecord>(&bytes) else {
+            continue;
+        };
+        if journal.version != fsops::MOVE_JOURNAL_VERSION {
+            continue;
+        }
+        if metadata::is_valid_rel_path(&journal.source) {
+            protection.paths.push(journal.source);
+        }
+        if metadata::is_valid_rel_path(&journal.destination) {
+            protection.paths.push(journal.destination);
+        }
+        if let Some(identity) = journal.expected_identity {
+            protection.identities.push(identity);
+        }
+    }
+    protection
 }
 
 pub(crate) fn another_file_has_hash(

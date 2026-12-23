@@ -1,0 +1,897 @@
+//! Separate process for PDFium text extraction and page rendering.
+//!
+//! PDFium is a C library that can spend unlimited time on a pathological PDF
+//! and cannot be cancelled from the calling thread. Each PDF session talks to
+//! a child process of this same executable over pipes. The child reports ready
+//! after starting PDFium, so a slow computer or first-run check is not counted
+//! against an operation. A request that takes longer than its limit kills and
+//! reaps the child, leaves no worker thread busy, and another paper's session
+//! runs in its own process.
+
+use super::{
+    direct_extract_pages, direct_extract_text, direct_open, direct_page_image_coverage,
+    direct_render_page, PdfError, PdfOpen, PdfText,
+};
+use image::{DynamicImage, RgbaImage};
+use std::ffi::OsStr;
+use std::io::{self, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Mutex, MutexGuard, Once};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Private argument that starts the PDF helper instead of the app.
+pub const HELPER_ARG: &str = "--ligpit-pdf-helper";
+const PARENT_PID_ARG: &str = "--pdf-helper-parent-pid=";
+#[cfg(debug_assertions)]
+const READY_DELAY_ARG: &str = "--pdf-helper-ready-delay-ms=";
+const REQUEST_MAGIC: [u8; 4] = *b"LGPQ";
+const RESPONSE_MAGIC: [u8; 4] = *b"LGPR";
+const REQUEST_HEADER_LEN: usize = 4 + 1 + 4 + 4 + 8;
+const RESPONSE_HEADER_LEN: usize = 4 + 8;
+const MAX_INPUT_BYTES: u64 = 128 * 1024 * 1024;
+// Main caps a rendered page at 12,250,000 pixels (49,000,000 raw bytes).
+// Keep ample room above that so no page that main can render is refused.
+const MAX_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+const PICTURE_TIMEOUT: Duration = Duration::from_secs(30);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(300);
+const CACHE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+const KIND_OPEN: u8 = 0;
+const KIND_EXTRACT_TEXT: u8 = 1;
+const KIND_EXTRACT_PAGES: u8 = 2;
+const KIND_COVERAGE: u8 = 3;
+const KIND_RENDER: u8 = 4;
+
+const CODE_OK: u8 = 0;
+const CODE_NEEDS_PASSWORD: u8 = 1;
+const CODE_INVALID: u8 = 2;
+const CODE_PAGE_OUT_OF_RANGE: u8 = 3;
+const CODE_INVALID_DPI: u8 = 4;
+const CODE_DOCUMENT_TOO_LARGE: u8 = 5;
+const CODE_RENDER_FAILED: u8 = 6;
+const CODE_LIBRARY_NOT_FOUND: u8 = 7;
+const CODE_LIBRARY_UNAVAILABLE: u8 = 8;
+const CODE_READY: u8 = 9;
+
+static TIMEOUT_OVERRIDE_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(debug_assertions)]
+static READY_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+static CACHE_IDLE_MS: AtomicU64 = AtomicU64::new(CACHE_IDLE_TIMEOUT.as_millis() as u64);
+static ACTIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+static SESSIONS_STARTED: AtomicUsize = AtomicUsize::new(0);
+static LAST_PID: AtomicU32 = AtomicU32::new(0);
+
+fn current_timeout(reading: bool) -> Duration {
+    let override_ms = TIMEOUT_OVERRIDE_MS.load(Ordering::SeqCst);
+    if override_ms > 0 {
+        return Duration::from_millis(override_ms);
+    }
+    if reading {
+        READ_TIMEOUT
+    } else {
+        PICTURE_TIMEOUT
+    }
+}
+
+fn cache_idle_timeout() -> Duration {
+    Duration::from_millis(CACHE_IDLE_MS.load(Ordering::SeqCst).max(1))
+}
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod testing {
+    use super::{
+        ACTIVE_SESSIONS, CACHE_IDLE_MS, LAST_PID, READY_DELAY_MS, SESSIONS_STARTED,
+        TIMEOUT_OVERRIDE_MS,
+    };
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    pub fn set_operation_timeout(timeout: Duration) {
+        TIMEOUT_OVERRIDE_MS.store(timeout.as_millis().max(1) as u64, Ordering::SeqCst);
+    }
+
+    pub fn reset_operation_timeout() {
+        TIMEOUT_OVERRIDE_MS.store(0, Ordering::SeqCst);
+    }
+
+    pub fn set_ready_delay(delay: Duration) {
+        READY_DELAY_MS.store(delay.as_millis() as u64, Ordering::SeqCst);
+    }
+
+    pub fn reset_ready_delay() {
+        READY_DELAY_MS.store(0, Ordering::SeqCst);
+    }
+
+    pub fn set_cache_idle_timeout(timeout: Duration) {
+        CACHE_IDLE_MS.store(timeout.as_millis().max(1) as u64, Ordering::SeqCst);
+    }
+
+    pub fn reset_cache_idle_timeout() {
+        CACHE_IDLE_MS.store(
+            super::CACHE_IDLE_TIMEOUT.as_millis() as u64,
+            Ordering::SeqCst,
+        );
+    }
+
+    pub fn clear_cached_document() {
+        super::end_cached_document();
+    }
+
+    pub fn active_sessions() -> usize {
+        ACTIVE_SESSIONS.load(Ordering::SeqCst)
+    }
+
+    pub fn sessions_started() -> usize {
+        SESSIONS_STARTED.load(Ordering::SeqCst)
+    }
+
+    pub fn reset_sessions_started() {
+        SESSIONS_STARTED.store(0, Ordering::SeqCst);
+    }
+
+    pub fn last_session_pid() -> u32 {
+        LAST_PID.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Debug)]
+struct Request {
+    kind: u8,
+    arg1: u32,
+    arg2: u32,
+    payload: Vec<u8>,
+}
+
+struct BodyReader<'a> {
+    bytes: &'a [u8],
+    cursor: usize,
+}
+
+impl<'a> BodyReader<'a> {
+    fn new(bytes: &'a [u8], code: u8) -> Option<Self> {
+        (bytes.first().copied()? == code).then_some(Self { bytes, cursor: 1 })
+    }
+
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        let end = self.cursor.checked_add(len)?;
+        if end > self.bytes.len() {
+            return None;
+        }
+        let slice = &self.bytes[self.cursor..end];
+        self.cursor = end;
+        Some(slice)
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+
+    fn finished(&self) -> bool {
+        self.cursor == self.bytes.len()
+    }
+}
+
+fn push_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_u64(out: &mut Vec<u8>, value: u64) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn error_body(error: PdfError) -> Vec<u8> {
+    match error {
+        PdfError::NeedsPassword => vec![CODE_NEEDS_PASSWORD],
+        PdfError::Invalid => vec![CODE_INVALID],
+        PdfError::PageOutOfRange { page, pages } => {
+            let mut body = vec![CODE_PAGE_OUT_OF_RANGE];
+            push_u64(&mut body, page as u64);
+            push_u64(&mut body, pages as u64);
+            body
+        }
+        PdfError::InvalidDpi => vec![CODE_INVALID_DPI],
+        PdfError::DocumentTooLarge => vec![CODE_DOCUMENT_TOO_LARGE],
+        PdfError::RenderFailed => vec![CODE_RENDER_FAILED],
+        PdfError::LibraryNotFound(_) => vec![CODE_LIBRARY_NOT_FOUND],
+        PdfError::LibraryUnavailable(_) => vec![CODE_LIBRARY_UNAVAILABLE],
+        PdfError::TimedOut => vec![CODE_RENDER_FAILED],
+    }
+}
+
+fn handle_request(cached: &mut Option<Vec<u8>>, request: Request) -> Vec<u8> {
+    if request.kind == KIND_OPEN {
+        *cached = Some(request.payload);
+    }
+    let Some(bytes) = cached.as_deref() else {
+        return vec![CODE_INVALID];
+    };
+    match request.kind {
+        KIND_OPEN => match direct_open(bytes) {
+            Ok(PdfOpen::Ok(info)) => {
+                let mut body = vec![CODE_OK];
+                push_u32(&mut body, u32::try_from(info.pages).unwrap_or(u32::MAX));
+                body
+            }
+            Ok(PdfOpen::NeedsPassword) => vec![CODE_NEEDS_PASSWORD],
+            Ok(PdfOpen::Invalid) => vec![CODE_INVALID],
+            Err(error) => error_body(error),
+        },
+        KIND_EXTRACT_TEXT => match direct_extract_text(bytes) {
+            Ok(text) => {
+                let mut body = vec![CODE_OK];
+                push_u32(&mut body, u32::try_from(text.pages).unwrap_or(u32::MAX));
+                let Ok(text_len) = u32::try_from(text.text.len()) else {
+                    return vec![CODE_DOCUMENT_TOO_LARGE];
+                };
+                push_u32(&mut body, text_len);
+                body.extend_from_slice(text.text.as_bytes());
+                body
+            }
+            Err(error) => error_body(error),
+        },
+        KIND_EXTRACT_PAGES => match direct_extract_pages(bytes) {
+            Ok(pages) => {
+                let mut body = vec![CODE_OK];
+                push_u32(&mut body, u32::try_from(pages.len()).unwrap_or(u32::MAX));
+                for page in pages {
+                    let Ok(len) = u32::try_from(page.len()) else {
+                        return vec![CODE_DOCUMENT_TOO_LARGE];
+                    };
+                    push_u32(&mut body, len);
+                    body.extend_from_slice(page.as_bytes());
+                    if body.len() > MAX_RESPONSE_BYTES {
+                        return vec![CODE_DOCUMENT_TOO_LARGE];
+                    }
+                }
+                body
+            }
+            Err(error) => error_body(error),
+        },
+        KIND_COVERAGE => match direct_page_image_coverage(bytes, request.arg1 as usize) {
+            Ok(coverage) => {
+                let mut body = vec![CODE_OK];
+                body.extend_from_slice(&coverage.to_le_bytes());
+                body
+            }
+            Err(error) => error_body(error),
+        },
+        KIND_RENDER => match direct_render_page(bytes, request.arg1 as usize, request.arg2) {
+            Ok(image) => {
+                let rgba = image.to_rgba8();
+                let Some(raw_len) = (rgba.width() as usize)
+                    .checked_mul(rgba.height() as usize)
+                    .and_then(|pixels| pixels.checked_mul(4))
+                else {
+                    return vec![CODE_RENDER_FAILED];
+                };
+                if raw_len + 9 > MAX_RESPONSE_BYTES {
+                    return vec![CODE_DOCUMENT_TOO_LARGE];
+                }
+                let mut body = Vec::with_capacity(raw_len + 9);
+                body.push(CODE_OK);
+                push_u32(&mut body, rgba.width());
+                push_u32(&mut body, rgba.height());
+                body.extend_from_slice(rgba.as_raw());
+                body
+            }
+            Err(error) => error_body(error),
+        },
+        _ => vec![CODE_INVALID],
+    }
+}
+
+fn read_request(reader: &mut impl Read) -> io::Result<Request> {
+    let mut header = [0u8; REQUEST_HEADER_LEN];
+    reader.read_exact(&mut header)?;
+    if header[..4] != REQUEST_MAGIC {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad request"));
+    }
+    let kind = header[4];
+    let arg1 = u32::from_le_bytes(header[5..9].try_into().expect("header arg1"));
+    let arg2 = u32::from_le_bytes(header[9..13].try_into().expect("header arg2"));
+    let payload_len = u64::from_le_bytes(header[13..21].try_into().expect("header length"));
+    if payload_len > MAX_INPUT_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "request too large",
+        ));
+    }
+    let mut payload = vec![0u8; payload_len as usize];
+    reader.read_exact(&mut payload)?;
+    Ok(Request {
+        kind,
+        arg1,
+        arg2,
+        payload,
+    })
+}
+
+fn write_request(
+    writer: &mut impl Write,
+    kind: u8,
+    arg1: u32,
+    arg2: u32,
+    payload: &[u8],
+) -> io::Result<()> {
+    let mut header = [0u8; REQUEST_HEADER_LEN];
+    header[..4].copy_from_slice(&REQUEST_MAGIC);
+    header[4] = kind;
+    header[5..9].copy_from_slice(&arg1.to_le_bytes());
+    header[9..13].copy_from_slice(&arg2.to_le_bytes());
+    header[13..21].copy_from_slice(&(payload.len() as u64).to_le_bytes());
+    writer.write_all(&header)?;
+    writer.write_all(payload)?;
+    writer.flush()
+}
+
+fn write_response(writer: &mut impl Write, body: &[u8]) -> io::Result<()> {
+    if body.len() > MAX_RESPONSE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "response too large",
+        ));
+    }
+    let mut header = [0u8; RESPONSE_HEADER_LEN];
+    header[..4].copy_from_slice(&RESPONSE_MAGIC);
+    header[4..12].copy_from_slice(&(body.len() as u64).to_le_bytes());
+    writer.write_all(&header)?;
+    writer.write_all(body)?;
+    writer.flush()
+}
+
+fn read_response(reader: &mut impl Read) -> io::Result<Vec<u8>> {
+    let mut header = [0u8; RESPONSE_HEADER_LEN];
+    reader.read_exact(&mut header)?;
+    if header[..4] != RESPONSE_MAGIC {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad response"));
+    }
+    let len = u64::from_le_bytes(header[4..12].try_into().expect("response length"));
+    if len > MAX_RESPONSE_BYTES as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "response too large",
+        ));
+    }
+    let mut body = vec![0u8; len as usize];
+    reader.read_exact(&mut body)?;
+    Ok(body)
+}
+
+/// Runs the PDF helper server when the private helper argument is present.
+/// Returns immediately in the normal app process.
+pub fn run_if_requested() {
+    let mut args = std::env::args_os().skip(1);
+    let Some(first) = args.next() else {
+        return;
+    };
+    if first != OsStr::new(HELPER_ARG) {
+        return;
+    }
+    #[cfg(debug_assertions)]
+    let mut ready_delay_ms = 0u64;
+    #[cfg(not(debug_assertions))]
+    let ready_delay_ms = 0u64;
+    let mut parent_pid = None;
+    for arg in args {
+        let Some(arg) = arg.to_str() else {
+            continue;
+        };
+        if let Some(value) = arg.strip_prefix(PARENT_PID_ARG) {
+            parent_pid = value.parse::<u32>().ok();
+        }
+        #[cfg(debug_assertions)]
+        if let Some(value) = arg.strip_prefix(READY_DELAY_ARG) {
+            ready_delay_ms = value.parse::<u64>().unwrap_or(0);
+        }
+    }
+    if let Some(parent) = parent_pid {
+        start_parent_watchdog(parent);
+    }
+    run_server(ready_delay_ms);
+}
+
+fn start_parent_watchdog(parent_pid: u32) {
+    let _ = thread::Builder::new()
+        .name("ligpit-pdf-parent".to_string())
+        .spawn(move || loop {
+            thread::sleep(Duration::from_millis(100));
+            #[cfg(unix)]
+            if std::os::unix::process::parent_id() != parent_pid {
+                std::process::exit(0);
+            }
+            if !crate::fsops::process_is_alive(parent_pid) {
+                std::process::exit(0);
+            }
+        });
+}
+
+fn run_server(ready_delay_ms: u64) -> ! {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
+    super::warm_up_pdfium();
+    if ready_delay_ms > 0 {
+        thread::sleep(Duration::from_millis(ready_delay_ms));
+    }
+    if write_response(&mut output, &[CODE_READY]).is_err() {
+        std::process::exit(0);
+    }
+    let mut cached = None;
+    loop {
+        let Ok(request) = read_request(&mut input) else {
+            std::process::exit(0);
+        };
+        let body = handle_request(&mut cached, request);
+        if write_response(&mut output, &body).is_err() {
+            std::process::exit(0);
+        }
+    }
+}
+
+fn helper_program() -> Result<PathBuf, PdfError> {
+    let current = std::env::current_exe().map_err(|_| PdfError::Invalid)?;
+    let file_name = current
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let app_name = if cfg!(windows) {
+        "ligpit.exe"
+    } else {
+        "ligpit"
+    };
+    if file_name.eq_ignore_ascii_case(app_name) {
+        return Ok(current);
+    }
+    for ancestor in current.ancestors().skip(1) {
+        let candidate = ancestor.join(app_name);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    Ok(current)
+}
+
+struct ChildPipes {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+}
+
+struct CachedDocument {
+    bytes: Vec<u8>,
+    pages: usize,
+    session: PdfSession,
+    last_used: Instant,
+}
+
+static CACHED_DOCUMENT: Mutex<Option<CachedDocument>> = Mutex::new(None);
+static CACHE_WATCHER: Once = Once::new();
+
+fn lock_cache() -> MutexGuard<'static, Option<CachedDocument>> {
+    CACHED_DOCUMENT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn ensure_cache_watcher() {
+    CACHE_WATCHER.call_once(|| {
+        let _ = thread::Builder::new()
+            .name("ligpit-pdf-cache".to_string())
+            .spawn(|| loop {
+                thread::sleep(Duration::from_millis(250));
+                let mut cache = lock_cache();
+                if cache
+                    .as_ref()
+                    .is_some_and(|entry| entry.last_used.elapsed() >= cache_idle_timeout())
+                {
+                    let old = cache.take();
+                    drop(cache);
+                    drop(old);
+                }
+            });
+    });
+}
+
+pub(crate) fn end_cached_document() {
+    let old = {
+        let mut cache = lock_cache();
+        cache.take()
+    };
+    drop(old);
+}
+
+pub(crate) fn open_cached(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
+    ensure_cache_watcher();
+    let mut cache = lock_cache();
+    if let Some(entry) = cache.as_mut() {
+        if entry.bytes.as_slice() == bytes {
+            entry.last_used = Instant::now();
+            let pages = entry.pages;
+            return Ok(PdfOpen::Ok(super::PdfDocumentInfo { pages }));
+        }
+    }
+    let old = cache.take();
+    drop(old);
+    let mut session = PdfSession::start_for_picture()?;
+    let state = session.open(bytes)?;
+    match state {
+        PdfOpen::Ok(info) => {
+            *cache = Some(CachedDocument {
+                bytes: bytes.to_vec(),
+                pages: info.pages,
+                session,
+                last_used: Instant::now(),
+            });
+        }
+        PdfOpen::NeedsPassword | PdfOpen::Invalid => drop(session),
+    }
+    Ok(state)
+}
+
+pub(crate) fn render_page_cached(
+    bytes: &[u8],
+    page: usize,
+    dpi: u32,
+) -> Result<DynamicImage, PdfError> {
+    if dpi == 0 {
+        return Err(PdfError::InvalidDpi);
+    }
+    ensure_cache_watcher();
+    let mut cache = lock_cache();
+    let same_document = cache
+        .as_ref()
+        .is_some_and(|entry| entry.bytes.as_slice() == bytes);
+    if !same_document {
+        let old = cache.take();
+        drop(old);
+        let mut session = PdfSession::start_for_picture()?;
+        let pages = match session.open(bytes)? {
+            PdfOpen::Ok(info) => info.pages,
+            PdfOpen::NeedsPassword => {
+                drop(session);
+                return Err(PdfError::NeedsPassword);
+            }
+            PdfOpen::Invalid => {
+                drop(session);
+                return Err(PdfError::Invalid);
+            }
+        };
+        *cache = Some(CachedDocument {
+            bytes: bytes.to_vec(),
+            pages,
+            session,
+            last_used: Instant::now(),
+        });
+    }
+    let result = {
+        let entry = cache.as_mut().expect("cached PDF document");
+        entry.last_used = Instant::now();
+        entry.session.render_page(page, dpi)
+    };
+    if matches!(result, Err(PdfError::TimedOut) | Err(PdfError::Invalid)) {
+        let old = cache.take();
+        drop(cache);
+        drop(old);
+    }
+    result
+}
+
+pub(crate) struct PdfSession {
+    pipes: Option<ChildPipes>,
+    timeout: Duration,
+    dead: Option<PdfError>,
+    counted: bool,
+}
+
+impl PdfSession {
+    fn start(reading: bool) -> Result<Self, PdfError> {
+        let program = helper_program()?;
+        let mut command = Command::new(program);
+        command
+            .arg(HELPER_ARG)
+            .arg(format!("{PARENT_PID_ARG}{}", std::process::id()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(debug_assertions)]
+        {
+            let ready_delay_ms = READY_DELAY_MS.load(Ordering::SeqCst);
+            if ready_delay_ms > 0 {
+                command.arg(format!("{READY_DELAY_ARG}{ready_delay_ms}"));
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command.spawn().map_err(|_| PdfError::Invalid)?;
+        let Some(stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(PdfError::Invalid);
+        };
+        let Some(stdout) = child.stdout.take() else {
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(PdfError::Invalid);
+        };
+        ACTIVE_SESSIONS.fetch_add(1, Ordering::SeqCst);
+        SESSIONS_STARTED.fetch_add(1, Ordering::SeqCst);
+        LAST_PID.store(child.id(), Ordering::SeqCst);
+        let mut session = Self {
+            pipes: Some(ChildPipes {
+                child,
+                stdin,
+                stdout,
+            }),
+            timeout: current_timeout(reading),
+            dead: None,
+            counted: true,
+        };
+        if let Err(error) = session.wait_ready() {
+            session.terminate();
+            session.dead = Some(error.clone());
+            return Err(error);
+        }
+        Ok(session)
+    }
+
+    pub(crate) fn start_for_reading() -> Result<Self, PdfError> {
+        Self::start(true)
+    }
+
+    pub(crate) fn start_for_picture() -> Result<Self, PdfError> {
+        Self::start(false)
+    }
+
+    fn terminate(&mut self) {
+        if let Some(mut pipes) = self.pipes.take() {
+            let _ = pipes.child.kill();
+            let _ = pipes.child.wait();
+            drop(pipes.stdin);
+            drop(pipes.stdout);
+        }
+        if self.counted {
+            self.counted = false;
+            ACTIVE_SESSIONS.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    fn wait_ready(&mut self) -> Result<(), PdfError> {
+        let Some(pipes) = self.pipes.as_mut() else {
+            return Err(PdfError::Invalid);
+        };
+        let ChildPipes {
+            child,
+            stdin: _,
+            stdout,
+        } = pipes;
+        let (sender, receiver) = mpsc::channel();
+        let outcome = thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                let result = read_response(stdout);
+                let _ = sender.send(result);
+            });
+            let outcome = match receiver.recv_timeout(STARTUP_TIMEOUT) {
+                Ok(Ok(body)) if body == [CODE_READY] => Ok(()),
+                Ok(Ok(_)) | Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err(PdfError::Invalid)
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => Err(PdfError::TimedOut),
+            };
+            if outcome.is_err() {
+                let _ = child.kill();
+            }
+            let _ = worker.join();
+            outcome
+        });
+        outcome
+    }
+
+    fn request(
+        &mut self,
+        kind: u8,
+        arg1: u32,
+        arg2: u32,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, PdfError> {
+        if let Some(error) = &self.dead {
+            return Err(error.clone());
+        }
+        let timeout = self.timeout;
+        let Some(pipes) = self.pipes.as_mut() else {
+            return Err(PdfError::Invalid);
+        };
+        let ChildPipes {
+            child,
+            stdin,
+            stdout,
+        } = pipes;
+        let (sender, receiver) = mpsc::channel();
+        let outcome = thread::scope(|scope| {
+            let worker = scope.spawn(move || {
+                let result = write_request(stdin, kind, arg1, arg2, payload)
+                    .and_then(|()| read_response(stdout))
+                    .map_err(|_| PdfError::Invalid);
+                let _ = sender.send(result);
+            });
+            let outcome = match receiver.recv_timeout(timeout) {
+                Ok(outcome) => outcome,
+                Err(mpsc::RecvTimeoutError::Timeout) => Err(PdfError::TimedOut),
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(PdfError::Invalid),
+            };
+            if outcome.is_err() {
+                let _ = child.kill();
+            }
+            let _ = worker.join();
+            outcome
+        });
+        match outcome {
+            Ok(body) => Ok(body),
+            Err(error) => {
+                self.terminate();
+                self.dead = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    fn response_error(&self, body: &[u8]) -> PdfError {
+        match body.first().copied().unwrap_or(CODE_INVALID) {
+            CODE_NEEDS_PASSWORD => PdfError::NeedsPassword,
+            CODE_PAGE_OUT_OF_RANGE => {
+                let mut reader = BodyReader {
+                    bytes: body,
+                    cursor: 1,
+                };
+                let page = reader.u64().unwrap_or(0) as usize;
+                let pages = reader.u64().unwrap_or(0) as usize;
+                PdfError::PageOutOfRange { page, pages }
+            }
+            CODE_INVALID_DPI => PdfError::InvalidDpi,
+            CODE_DOCUMENT_TOO_LARGE => PdfError::DocumentTooLarge,
+            CODE_RENDER_FAILED => PdfError::RenderFailed,
+            CODE_LIBRARY_NOT_FOUND => PdfError::LibraryNotFound(
+                "the bundled PDFium library was not found inside the app bundle".to_string(),
+            ),
+            CODE_LIBRARY_UNAVAILABLE => PdfError::LibraryUnavailable(
+                "could not load the bundled PDFium library".to_string(),
+            ),
+            _ => PdfError::Invalid,
+        }
+    }
+
+    pub(crate) fn open(&mut self, bytes: &[u8]) -> Result<PdfOpen, PdfError> {
+        let body = self.request(KIND_OPEN, 0, 0, bytes)?;
+        match body.first().copied().unwrap_or(CODE_INVALID) {
+            CODE_OK => {
+                let mut reader = BodyReader::new(&body, CODE_OK).ok_or(PdfError::Invalid)?;
+                let pages = reader.u32().ok_or(PdfError::Invalid)? as usize;
+                Ok(PdfOpen::Ok(super::PdfDocumentInfo { pages }))
+            }
+            CODE_NEEDS_PASSWORD => Ok(PdfOpen::NeedsPassword),
+            CODE_INVALID => Ok(PdfOpen::Invalid),
+            _ => Err(self.response_error(&body)),
+        }
+    }
+
+    pub(crate) fn extract_text(&mut self) -> Result<PdfText, PdfError> {
+        let body = self.request(KIND_EXTRACT_TEXT, 0, 0, &[])?;
+        if body.first().copied() != Some(CODE_OK) {
+            return Err(self.response_error(&body));
+        }
+        let mut reader = BodyReader::new(&body, CODE_OK).ok_or(PdfError::Invalid)?;
+        let pages = reader.u32().ok_or(PdfError::Invalid)? as usize;
+        let len = reader.u32().ok_or(PdfError::Invalid)? as usize;
+        let bytes = reader.take(len).ok_or(PdfError::Invalid)?;
+        if !reader.finished() {
+            return Err(PdfError::Invalid);
+        }
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| PdfError::Invalid)?
+            .to_string();
+        Ok(PdfText { pages, text })
+    }
+
+    pub(crate) fn extract_pages(&mut self) -> Result<Vec<String>, PdfError> {
+        let body = self.request(KIND_EXTRACT_PAGES, 0, 0, &[])?;
+        if body.first().copied() != Some(CODE_OK) {
+            return Err(self.response_error(&body));
+        }
+        let mut reader = BodyReader::new(&body, CODE_OK).ok_or(PdfError::Invalid)?;
+        let count = reader.u32().ok_or(PdfError::Invalid)? as usize;
+        if count > super::MAX_EXTRACTED_PAGES {
+            return Err(PdfError::DocumentTooLarge);
+        }
+        let mut pages = Vec::with_capacity(count);
+        for _ in 0..count {
+            let len = reader.u32().ok_or(PdfError::Invalid)? as usize;
+            let bytes = reader.take(len).ok_or(PdfError::Invalid)?;
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| PdfError::Invalid)?
+                .to_string();
+            pages.push(text);
+        }
+        if !reader.finished() {
+            return Err(PdfError::Invalid);
+        }
+        Ok(pages)
+    }
+
+    pub(crate) fn page_image_coverage(&mut self, page: usize) -> Result<f64, PdfError> {
+        let page_u32 =
+            u32::try_from(page).map_err(|_| PdfError::PageOutOfRange { page, pages: 0 })?;
+        let body = self.request(KIND_COVERAGE, page_u32, 0, &[])?;
+        if body.first().copied() != Some(CODE_OK) {
+            return Err(self.response_error(&body));
+        }
+        let mut reader = BodyReader::new(&body, CODE_OK).ok_or(PdfError::Invalid)?;
+        let bytes = reader.take(8).ok_or(PdfError::Invalid)?;
+        let value = f64::from_le_bytes(bytes.try_into().map_err(|_| PdfError::Invalid)?);
+        if !reader.finished() || !value.is_finite() {
+            return Err(PdfError::Invalid);
+        }
+        Ok(value)
+    }
+
+    pub(crate) fn render_page(&mut self, page: usize, dpi: u32) -> Result<DynamicImage, PdfError> {
+        if dpi == 0 {
+            return Err(PdfError::InvalidDpi);
+        }
+        let page_u32 =
+            u32::try_from(page).map_err(|_| PdfError::PageOutOfRange { page, pages: 0 })?;
+        let body = self.request(KIND_RENDER, page_u32, dpi, &[])?;
+        if body.first().copied() != Some(CODE_OK) {
+            return Err(self.response_error(&body));
+        }
+        let mut reader = BodyReader::new(&body, CODE_OK).ok_or(PdfError::Invalid)?;
+        let width = reader.u32().ok_or(PdfError::Invalid)?;
+        let height = reader.u32().ok_or(PdfError::Invalid)?;
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or(PdfError::Invalid)?;
+        let raw = reader.take(expected).ok_or(PdfError::Invalid)?;
+        if !reader.finished() {
+            return Err(PdfError::Invalid);
+        }
+        let image = RgbaImage::from_raw(width, height, raw.to_vec()).ok_or(PdfError::Invalid)?;
+        Ok(DynamicImage::ImageRgba8(image))
+    }
+}
+
+impl Drop for PdfSession {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_response, write_response};
+    use std::io::Cursor;
+
+    #[test]
+    fn response_frame_accepts_a_body_bigger_than_the_old_64mb_limit() {
+        let body = vec![7u8; 64 * 1024 * 1024 + 1024];
+        let mut bytes = Vec::new();
+        write_response(&mut bytes, &body).expect("large response writes");
+        let mut reader = Cursor::new(bytes);
+        let read = read_response(&mut reader).expect("large response reads");
+        assert_eq!(read.len(), body.len());
+        assert!(read.iter().all(|byte| *byte == 7));
+    }
+}

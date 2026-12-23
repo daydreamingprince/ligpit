@@ -23,6 +23,7 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier, Mutex};
+use std::time::{Duration, SystemTime};
 
 fn synthetic_png(seed: u8) -> Vec<u8> {
     let image = RgbImage::from_fn(16, 16, |x, y| {
@@ -1415,4 +1416,395 @@ fn twenty_filings_undo_in_shuffled_order_while_others_are_filed() {
     assert_eq!(state.list_shelf("Receipts").expect("shelf").len(), 10);
     assert_eq!(state.search("WINDOW").expect("search").len(), 30);
     assert_no_partials(&vault_root);
+}
+
+fn age_file(path: &Path, age: Duration) {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .expect("file should open for times");
+    let when = SystemTime::now()
+        .checked_sub(age)
+        .expect("age should be representable");
+    file.set_times(fs::FileTimes::new().set_modified(when))
+        .expect("file times should be set");
+}
+
+fn finished_child_pid() -> u32 {
+    #[cfg(windows)]
+    let mut child = std::process::Command::new("cmd")
+        .args(["/C", "exit", "0"])
+        .spawn()
+        .expect("cmd should start");
+    #[cfg(not(windows))]
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .expect("sh should start");
+    let pid = child.id();
+    let status = child.wait().expect("child should finish");
+    assert!(status.success(), "helper child should exit cleanly");
+    pid
+}
+
+#[test]
+fn vault_open_removes_old_own_work_files_and_keeps_everything_else() {
+    let temp = temp_dir("ligpit-clean-work-files");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    vault::create_vault(&vault_root).expect("vault layout");
+
+    let old = Duration::from_secs(2 * 24 * 60 * 60);
+    let dead_pid = finished_child_pid();
+    let live_pid = std::process::id();
+
+    let old_metadata_temp = vault_root
+        .join(".ligpit")
+        .join("metadata")
+        .join(".ligpit-tmp-deadbeef");
+    write_file(&old_metadata_temp, b"half metadata");
+    age_file(&old_metadata_temp, old);
+
+    let old_ocr_temp = vault_root
+        .join(".ligpit")
+        .join("ocr")
+        .join(format!(".ligpit-tmp-{dead_pid}-deadbeef"));
+    write_file(&old_ocr_temp, b"half ocr");
+    age_file(&old_ocr_temp, old);
+
+    let old_inspect = vault_root.join(".ligpit-inspect-deadbeef");
+    write_file(&old_inspect, b"probe");
+    age_file(&old_inspect, old);
+
+    let old_duplicate_partial = vault_root
+        .join("Inbox")
+        .join(format!(".copy.png.ligpit-partial-{dead_pid}-deadbeef"));
+    let duplicate_bytes = synthetic_png(61);
+    write_file(&vault_root.join("Inbox").join("keep.png"), &duplicate_bytes);
+    write_file(&old_duplicate_partial, &duplicate_bytes);
+    age_file(&old_duplicate_partial, old);
+
+    let fresh_partial = vault_root
+        .join("Inbox")
+        .join(".fresh.png.ligpit-partial-deadbeef");
+    write_file(&fresh_partial, b"still being written");
+
+    let live_temp = vault_root
+        .join(".ligpit")
+        .join(format!(".ligpit-tmp-{live_pid}-deadbeef"));
+    write_file(&live_temp, b"writer still running");
+    age_file(&live_temp, old);
+
+    let live_partial = vault_root
+        .join("Inbox")
+        .join(format!(".busy.png.ligpit-partial-{live_pid}-deadbeef"));
+    write_file(&live_partial, b"writer still running");
+    age_file(&live_partial, old);
+
+    let person_file = vault_root
+        .join("Inbox")
+        .join(".notes.txt.ligpit-partial-not-a-hex");
+    write_file(&person_file, b"person made this");
+    age_file(&person_file, old);
+
+    let person_temp = vault_root.join(".ligpit").join(".ligpit-tmp-notes");
+    write_file(&person_temp, b"person made this too");
+    age_file(&person_temp, old);
+
+    #[cfg(unix)]
+    let linked_target = temp.path().join("person-target.txt");
+    #[cfg(unix)]
+    {
+        write_file(&linked_target, b"person bytes");
+        let link = vault_root.join(".ligpit-tmp-cafebabe");
+        common::make_file_symlink(&linked_target, &link).expect("symlink fixture");
+    }
+
+    state
+        .vault_use_existing(&vault_root)
+        .expect("vault should open");
+
+    assert!(!old_metadata_temp.exists(), "old metadata temp is removed");
+    assert!(!old_ocr_temp.exists(), "old OCR temp is removed");
+    assert!(!old_inspect.exists(), "old probe file is removed");
+    assert!(
+        !old_duplicate_partial.exists(),
+        "old duplicate partial is removed"
+    );
+    assert_eq!(
+        read_file(&vault_root.join("Inbox").join("keep.png")),
+        duplicate_bytes,
+        "the real copy stays"
+    );
+    assert!(fresh_partial.exists(), "a fresh partial is left alone");
+    assert!(live_temp.exists(), "a temp with a running writer stays");
+    assert!(
+        live_partial.exists(),
+        "a partial with a running writer stays"
+    );
+    assert!(person_file.exists(), "a person's file is left alone");
+    assert!(person_temp.exists(), "a person's hidden file is left alone");
+    #[cfg(unix)]
+    {
+        assert!(
+            fs::symlink_metadata(vault_root.join(".ligpit-tmp-cafebabe")).is_ok(),
+            "the link itself is left alone"
+        );
+        assert_eq!(read_file(&linked_target), b"person bytes");
+    }
+}
+
+#[test]
+fn vault_open_rescues_a_unique_partial_paper_to_inbox() {
+    let temp = temp_dir("ligpit-rescue-partial");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    vault::create_vault(&vault_root).expect("vault layout");
+    let old = Duration::from_secs(2 * 24 * 60 * 60);
+    let dead_pid = finished_child_pid();
+    let unique_bytes = synthetic_png(91);
+
+    let filed_dir = vault_path(&vault_root, "Receipts/2026");
+    fs::create_dir_all(&filed_dir).expect("year dir");
+    let partial = filed_dir.join(format!(".saved.png.ligpit-partial-{dead_pid}-deadbeef"));
+    write_file(&partial, &unique_bytes);
+    age_file(&partial, old);
+
+    let empty_partial = vault_root
+        .join("Inbox")
+        .join(format!(".empty.png.ligpit-partial-{dead_pid}-deadbeef"));
+    write_file(&empty_partial, b"");
+    age_file(&empty_partial, old);
+
+    state
+        .vault_use_existing(&vault_root)
+        .expect("vault should open");
+
+    assert!(
+        !partial.exists(),
+        "the rescued partial leaves its old place"
+    );
+    let rescued = vault_root.join("Inbox").join("saved.png");
+    assert_eq!(read_file(&rescued), unique_bytes);
+    assert!(!empty_partial.exists(), "an empty partial is removed");
+    let inbox = state.list_inbox().expect("inbox list");
+    assert!(
+        inbox.iter().any(|file| file.path == "Inbox/saved.png"),
+        "the rescued paper is indexed: {inbox:?}"
+    );
+    assert_no_partials(&vault_root);
+}
+#[test]
+fn rescued_half_copied_paper_is_damaged_and_does_not_stop_other_readings() {
+    let temp = temp_dir("ligpit-rescue-damaged");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    vault::create_vault(&vault_root).expect("vault layout");
+    let old = Duration::from_secs(2 * 24 * 60 * 60);
+    let dead_pid = finished_child_pid();
+
+    let year_dir = vault_path(&vault_root, "Receipts/2026");
+    fs::create_dir_all(&year_dir).expect("year dir");
+    let half_paper = b"\x89PNG\r\n\x1a\ncut off half copy".to_vec();
+    let partial = year_dir.join(format!(".broken.png.ligpit-partial-{dead_pid}-deadbeef"));
+    write_file(&partial, &half_paper);
+    age_file(&partial, old);
+
+    let good_bytes = synthetic_png(93);
+    let good_path = vault_root.join("Inbox").join("good.png");
+    write_file(&good_path, &good_bytes);
+
+    state
+        .vault_use_existing(&vault_root)
+        .expect("vault should open");
+    assert!(
+        state.wait_until_ocr_idle(WAIT_TIMEOUT),
+        "both the rescued damaged paper and the good paper should finish"
+    );
+    assert!(!partial.exists());
+    let rescued = vault_root.join("Inbox").join("broken.png");
+    assert_eq!(
+        read_file(&rescued),
+        half_paper,
+        "the only copy is never lost, even when it is damaged"
+    );
+    let inbox = state.list_inbox().expect("inbox");
+    let broken = inbox
+        .iter()
+        .find(|file| file.path == "Inbox/broken.png")
+        .expect("damaged rescued paper is indexed");
+    assert_eq!(
+        broken.ocr_state,
+        ligpit_lib::commands::OcrState::Failed,
+        "a half-copied paper shows as damaged"
+    );
+    assert_eq!(
+        broken.ocr_detail.as_deref(),
+        Some("This file couldn't be read.")
+    );
+    let good = inbox
+        .iter()
+        .find(|file| file.path == "Inbox/good.png")
+        .expect("good paper is indexed");
+    assert_eq!(good.ocr_state, ligpit_lib::commands::OcrState::Done);
+    assert_eq!(state.search("WINDOW").expect("search").len(), 1);
+}
+
+#[test]
+fn undo_removes_created_year_folders_with_lone_os_clutter() {
+    let temp = temp_dir("ligpit-year-clutter-undo");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+
+    let (id_ds, _, _) = import_ready(&state, temp.path(), "ds.png", 71);
+    file_into(&state, id_ds, "Receipts", "2026-01-02", "Acme", "Ds");
+    let ds_folder = vault_path(&vault_root, "Receipts/2026");
+    let ds_store = ds_folder.join(".DS_Store");
+    write_file(&ds_store, b"os clutter");
+    state.undo_filing(id_ds).expect("undo with .DS_Store");
+    assert!(!ds_folder.exists(), "the created year folder is removed");
+    assert!(!ds_store.exists(), "the lone .DS_Store is deleted with it");
+
+    let (id_thumbs, _, _) = import_ready(&state, temp.path(), "thumbs.png", 72);
+    file_into(&state, id_thumbs, "Bills", "2025-02-03", "Acme", "Thumbs");
+    let thumbs_folder = vault_path(&vault_root, "Bills/2025");
+    let thumbs_db = thumbs_folder.join("Thumbs.db");
+    write_file(&thumbs_db, b"os clutter");
+    state.undo_filing(id_thumbs).expect("undo with Thumbs.db");
+    assert!(
+        !thumbs_folder.exists(),
+        "the created year folder is removed"
+    );
+    assert!(!thumbs_db.exists(), "the lone Thumbs.db is deleted with it");
+
+    let preexisting = vault_path(&vault_root, "Warranties/2024");
+    fs::create_dir_all(&preexisting).expect("person made year folder");
+    let person_clutter = preexisting.join(".DS_Store");
+    write_file(&person_clutter, b"person clutter");
+    let (id_person, _, _) = import_ready(&state, temp.path(), "person.png", 73);
+    file_into(
+        &state,
+        id_person,
+        "Warranties",
+        "2024-03-04",
+        "Acme",
+        "Person",
+    );
+    state
+        .undo_filing(id_person)
+        .expect("undo into person folder");
+    assert!(
+        preexisting.is_dir(),
+        "a person made folder is never removed"
+    );
+    assert_eq!(read_file(&person_clutter), b"person clutter");
+    let with_file = vault_path(&vault_root, "Warranties/2024");
+    write_file(&with_file.join("kept.txt"), b"not empty");
+    assert!(with_file.is_dir());
+}
+
+#[test]
+fn move_removes_an_empty_created_source_year_folder() {
+    let temp = temp_dir("ligpit-year-move");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let (id, _, _) = import_ready(&state, temp.path(), "moved.png", 74);
+    let filed = file_into(&state, id, "Receipts", "2026-04-05", "Acme", "Moved");
+    let old_folder = vault_path(&vault_root, "Receipts/2026");
+    assert!(old_folder.is_dir());
+    let clutter = old_folder.join("Thumbs.db");
+    write_file(&clutter, b"os clutter");
+
+    let moved = state
+        .move_file(id, "Bills", Some("2025-06-07"))
+        .expect("move to another year");
+    assert!(moved.file.path.starts_with("Bills/2025/"));
+    assert!(
+        !old_folder.exists(),
+        "the emptied year folder Ligpit made is removed"
+    );
+    assert!(!clutter.exists(), "its lone Thumbs.db is deleted");
+    let new_folder = vault_path(&vault_root, "Bills/2025");
+    assert!(new_folder.is_dir());
+
+    let undone = state.undo_filing(id).expect("undo the move");
+    assert_eq!(undone.file.path, filed.file.path);
+    assert!(old_folder.is_dir(), "undo recreates the source year folder");
+    assert!(
+        !new_folder.exists(),
+        "undo removes the empty created destination year folder"
+    );
+}
+
+#[test]
+fn restart_cleans_only_empty_year_folders_ligpit_made_and_keeps_tracking_them() {
+    let temp = temp_dir("ligpit-year-restart");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine());
+    choose_vault(&state, &vault_root);
+    let (gone_id, _, _) = import_ready(&state, temp.path(), "gone.png", 75);
+    let gone_filed = file_into(&state, gone_id, "Receipts", "2025-01-02", "Acme", "Gone");
+    let gone_rel = gone_filed.file.path.clone();
+    let (kept_id, _, _) = import_ready(&state, temp.path(), "kept.png", 76);
+    file_into(&state, kept_id, "Bills", "2026-02-03", "Acme", "Kept");
+    let person_folder = vault_path(&vault_root, "Important/2020");
+    fs::create_dir_all(&person_folder).expect("person year folder");
+    write_file(&person_folder.join(".DS_Store"), b"person clutter");
+    drop(state);
+
+    let gone_folder = vault_path(&vault_root, "Receipts/2025");
+    fs::remove_file(vault_path(&vault_root, &gone_rel)).expect("simulate paper gone after crash");
+    write_file(&gone_folder.join(".DS_Store"), b"left behind");
+
+    let restarted = AppState::new(&app_data, engine());
+    assert!(
+        !gone_folder.exists(),
+        "restart removes the empty year folder Ligpit made"
+    );
+    assert!(
+        person_folder.is_dir(),
+        "restart keeps a person made year folder"
+    );
+    assert_eq!(
+        read_file(&person_folder.join(".DS_Store")),
+        b"person clutter"
+    );
+    let bills_folder = vault_path(&vault_root, "Bills/2026");
+    assert!(
+        bills_folder.is_dir(),
+        "a non-empty created year folder stays"
+    );
+
+    restarted
+        .move_file(kept_id, "Medical", Some("2030-03-04"))
+        .expect("move after restart");
+    assert!(
+        !bills_folder.exists(),
+        "a created year folder tracked before restart is removed when a later move empties it"
+    );
+    let medical_folder = vault_path(&vault_root, "Medical/2030");
+    assert!(medical_folder.is_dir());
+    drop(restarted);
+
+    let restarted_again = AppState::new(&app_data, engine());
+    let moved_rel = restarted_again
+        .get_file(kept_id)
+        .expect("row after restart")
+        .path;
+    drop(restarted_again);
+    fs::remove_file(vault_path(&vault_root, &moved_rel)).expect("remove paper before last restart");
+    let final_state = AppState::new(&app_data, engine());
+    assert!(
+        !medical_folder.exists(),
+        "a year folder made after the first restart is cleaned later"
+    );
+    let _ = final_state.vault_status();
 }

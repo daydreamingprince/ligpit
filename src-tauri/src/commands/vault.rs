@@ -142,7 +142,10 @@ fn nearest_existing_entry(path: &Path) -> Option<(PathBuf, EntryKind)> {
 fn probe_writable(dir: &Path) -> bool {
     for _ in 0..32 {
         let nonce: u64 = rand::random();
-        let candidate = dir.join(format!(".ligpit-inspect-{nonce:016x}"));
+        let candidate = dir.join(format!(
+            ".ligpit-inspect-{}-{nonce:016x}",
+            std::process::id()
+        ));
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
         match options.open(&candidate) {
@@ -293,24 +296,30 @@ impl AppState {
                     if let Ok((session, status)) =
                         self.attach_session(previous_root.clone(), Arc::new(db))
                     {
+                        let session_created_year_dirs =
+                            vault_mod::read_created_year_dirs(&session.root);
                         let mut inner = self
                             .inner
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
                         inner.session = Some(Arc::new(session));
                         inner.status = status;
+                        inner.session_created_year_dirs = session_created_year_dirs;
                         restored = true;
                     }
                 }
             }
             if !restored {
                 if let Ok((session, status)) = self.open_session(previous_root, true) {
+                    let session_created_year_dirs =
+                        vault_mod::read_created_year_dirs(&session.root);
                     let mut inner = self
                         .inner
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     inner.session = Some(Arc::new(session));
                     inner.status = status;
+                    inner.session_created_year_dirs = session_created_year_dirs;
                 }
             }
         } else {
@@ -364,6 +373,8 @@ impl AppState {
         {
             let _storage = self.lock_storage();
             vault_mod::recover_move_journals(&layout.root);
+            crate::leftovers::cleanup_vault_work_files(&layout.root);
+            let _ = vault_mod::prepare_created_year_dirs(&layout.root);
         }
         let previous_settings = self.read_settings_for_update()?;
         let mut next_settings = previous_settings.clone();
@@ -484,6 +495,7 @@ impl AppState {
             sync_kind: status.sync_kind,
         };
         {
+            let session_created_year_dirs = vault_mod::read_created_year_dirs(&session.root);
             let mut inner = self
                 .inner
                 .lock()
@@ -493,7 +505,7 @@ impl AppState {
             inner.last_filed = HashMap::new();
             inner.undo_records = HashMap::new();
             inner.next_filing_seq = 1;
-            inner.session_created_year_dirs.clear();
+            inner.session_created_year_dirs = session_created_year_dirs;
         }
         remove_index_files(&backup_path);
         Ok(choice)

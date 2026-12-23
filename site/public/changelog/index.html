@@ -31,7 +31,7 @@
 <div class="body">
 <h2>Unreleased<span class="sr">, in progress</span></h2>
 <p><strong>There is nothing to download yet.</strong> This is what already works in the source code and will be in the first version, 0.1.0.</p>
-<p class="jumps"><a href="#unreleased-added">Added <span>37</span></a> <a class="known" href="#unreleased-known-problems">Known problems <span>2</span></a></p>
+<p class="jumps"><a href="#unreleased-added">Added <span>40</span></a> <a class="known" href="#unreleased-known-problems">Known problems <span>2</span></a></p>
 <section class="section">
 <h3 id="unreleased-added">Added</h3>
 <h4>Filing</h4>
@@ -52,6 +52,7 @@
 <li>If a paper is changed outside Ligpit while it waits, Ligpit reads it again and you can file it straight away.</li>
 <li>Two copies of the same receipt share the details you typed, and the second one shows them before you file it.</li>
 <li>If the computer stops in the middle of filing, your paper is still there when you open Ligpit again.</li>
+<li>A half-copied file left behind by a crash comes back to your desk if it is the only copy. Other leftovers are cleared a day later.</li>
 <li>When Ligpit isn't sure about a date or a word, it marks it so you can check. If you type a date it can't read, it waits for you to fix it before filing.</li>
 </ul>
 <h4>Finding</h4>
@@ -60,6 +61,7 @@
 <li>Search shows the papers you filed last, before you type anything.</li>
 <li>Papers still waiting keep their own file name in search, like <code>IMG_4801</code>.</li>
 <li>A large preview of any paper, with zoom, pages and the text Ligpit read. Long receipts open at a size you can read.</li>
+<li>A PDF that gets stuck no longer holds up your other papers. Ligpit tries it twice, then says it couldn't be read.</li>
 <li>The words you searched for are marked in file names and in the text.</li>
 <li>If a file was moved or deleted outside Ligpit, or a PDF is locked, Ligpit says so and tells you what to do.</li>
 <li>Open a drawer by clicking it or pressing 1 to 6. Inside, each year has its own tab, and Page Up, Page Down, Home and End move faster through a long list.</li>
@@ -71,6 +73,7 @@
 <ul>
 <li>Choose where your papers live. Ligpit tells you first if the folder already has files, syncs to a cloud service or can't be written to.</li>
 <li>If the folder goes missing, for example when a drive is unplugged, Ligpit says so and carries on when it's back.</li>
+<li>Empty year folders that Ligpit made are removed after an Undo or a move. Folders you made are never touched.</li>
 </ul>
 <h4>The app itself</h4>
 <ul>
@@ -97,6 +100,7 @@
 <li>Built with Tauri 2, Rust, React and TypeScript. The window has five narrow permissions and cannot open files by itself or load anything from the internet.</li>
 <li>Licensed under GPL-3.0-or-later. Bundled fonts and libraries are listed with their licenses in <code>docs/licenses/</code>.</li>
 <li>Every change is built and tested on macOS and Windows before it is added.</li>
+<li>Known security notices for the Rust libraries are checked on every push and once a week.</li>
 </ul>
 </details>
 </div>
