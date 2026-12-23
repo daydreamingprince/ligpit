@@ -4,7 +4,7 @@ import type { QrStore } from './qrStore';
 import type { QrRecord } from './types';
 
 /** Kind and names, typed by the person. The picture itself is not changed. */
-export function EditLabels({ store, record, onDone }: { store: QrStore; record: QrRecord; onDone: () => void }) {
+export function EditLabels({ store, record, onDone, onChanged }: { store: QrStore; record: QrRecord; onDone: () => void; onChanged?: (before: QrRecord) => void }) {
   const [kind, setKind] = useState(record.kind);
   const [person, setPerson] = useState(record.person_label ?? '');
   const [app, setApp] = useState(record.app_label ?? '');
@@ -12,7 +12,14 @@ export function EditLabels({ store, record, onDone }: { store: QrStore; record: 
   const save = (event: FormEvent) => {
     event.preventDefault();
     setFailed(false);
-    store.save(record.sha256, kind, person, app).then(onDone, () => setFailed(true));
+    const changed = kind !== record.kind || person.trim() !== (record.person_label ?? '') || app.trim() !== (record.app_label ?? '');
+    store.save(record.sha256, kind, person, app).then(
+      () => {
+        if (changed) onChanged?.(record);
+        onDone();
+      },
+      () => setFailed(true),
+    );
   };
   return (
     <form className="qr-edit" onSubmit={save}>

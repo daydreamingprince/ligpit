@@ -1,7 +1,9 @@
-import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { qrOpenLink } from '../../lib/ipc';
 import { Icon } from '../shell/Icon';
+import type { Slip as Message } from '../desk/deskStore';
 import { PlaceHead } from '../shell/PlaceHead';
+import { Slip } from '../shell/Slip';
 import { Chooser } from './Chooser';
 import { CodePicture } from './CodePicture';
 import { clearDrop, pendingDrop, subscribeDrop } from './drop';
@@ -90,6 +92,31 @@ export function QrView({ onClose, onAddFiles }: Props) {
   };
   const focusIn = (selector: string) => requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(selector)?.focus());
 
+  // A changed name or kind can be taken back, the latest first, like everywhere else.
+  const answers = useRef<QrRecord[]>([]);
+  const [said, setSaid] = useState<Message | null>(null);
+  const hush = useCallback(() => setSaid(null), []);
+  const told = (message: string, undo = false) => setSaid((old) => ({ id: (old?.id ?? 0) + 1, message, ms: 8000, undo }));
+  const changed = (before: QrRecord) => {
+    answers.current.push(before);
+    told('Name and kind saved.', true);
+  };
+  const takeBack = () => {
+    const before = answers.current.pop();
+    if (!before) return;
+    store.save(before.sha256, before.kind, before.person_label ?? '', before.app_label ?? '').then(
+      () => {
+        select(before);
+        told('Taken back.');
+        focusIn('.qr-change');
+      },
+      () => {
+        answers.current.push(before);
+        told('Ligpit couldn’t take that back. Nothing was changed. Try again.', true);
+      },
+    );
+  };
+
   const show = (record: QrRecord) => {
     const active = document.activeElement;
     if (!full && !choice) opener.current = active instanceof HTMLElement ? active : null;
@@ -159,6 +186,13 @@ export function QrView({ onClose, onAddFiles }: Props) {
         take();
         root.current!.querySelector<HTMLButtonElement>('.qr-undo')?.click();
       }
+      return;
+    }
+    if (command && !event.shiftKey && event.key.toLowerCase() === 'z') {
+      // In a field, Undo is about the typing.
+      if (full || choice || (event.target as HTMLElement).matches?.('input, textarea')) return;
+      take();
+      if (!event.repeat) takeBack();
       return;
     }
     if (command || event.altKey) return;
@@ -372,6 +406,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
                     <EditLabels
                       store={store}
                       record={chosen}
+                      onChanged={changed}
                       onDone={() => {
                         setEditing(null);
                         focusIn('.qr-change');
@@ -445,6 +480,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
           onClose={leave}
         />
       )}
+      <Slip slip={said} onDone={hush} onUndo={takeBack} />
     </div>
   );
 }

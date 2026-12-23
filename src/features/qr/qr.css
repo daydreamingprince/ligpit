@@ -164,3 +164,6 @@
   .qr-url { font-size: var(--text-sm); }
 }
 @media (prefers-reduced-motion: reduce) { .qr-row:hover, .qr-card:hover { transform: none; } }
+
+/* The Undo message sits at the foot of the page, in the middle. */
+.qr > .slip { left: 50% !important; translate: -50% 0; }

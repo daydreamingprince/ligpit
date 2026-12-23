@@ -249,3 +249,20 @@ describe('a pile of screenshots', () => {
     expect(await screen.findByRole('textbox', { name: 'Name' })).toBeTruthy();
   });
 });
+
+describe('changing the name or kind', () => {
+  it('can be taken back with ⌘Z', async () => {
+    const { core } = open();
+    await type('school');
+    fireEvent.click(await screen.findByRole('button', { name: 'Change the name or kind' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Teacher Sample' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+    expect(await screen.findByText('Name and kind saved.')).toBeTruthy();
+    screen.getByRole('button', { name: 'Change the name or kind' }).focus();
+    await act(async () => void fireEvent.keyDown(document.activeElement!, { key: 'z', metaKey: true }));
+    expect(await screen.findByText('Taken back.')).toBeTruthy();
+    const saves = core.calls.filter((call) => call.cmd === 'qr_set_labels');
+    expect(saves).toHaveLength(2);
+    expect((saves[1]!.args as { personLabel: unknown }).personLabel).toBe('Sample School');
+  });
+});
