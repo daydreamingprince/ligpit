@@ -24,7 +24,6 @@ export const MESSAGES = {
   'remind.other': 'Date to remember: {remind}.',
   // A paper already in a drawer.
   filed: '{name} is in {shelf}, dated {date}.',
-  'filed.remind': 'Remind me on {remind}.',
   // Amounts. Each is a whole sentence of its own, never a fragment added to another.
   'receipt.paid': 'This is a receipt for the {item} from {store}, bought {date} for {amount}.',
   'receipt.noItem.paid': 'This is a receipt from {store}, dated {date}, for {amount}.',

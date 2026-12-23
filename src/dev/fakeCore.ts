@@ -561,7 +561,12 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     },
     list_shelf: (a) => {
       const now = [...moved.values()].filter((m) => m.shelf === a.shelf).map((m) => m.current);
-      return [...now, ...already(a.shelf as string)].sort((x, y) => y.date!.localeCompare(x.date!));
+      // A paper in a drawer says what its reminder is.
+      const due = handlers.list_reminders!({ today: new Date().toLocaleDateString('sv') }) as { sha256: string; dueDate: string; note: string | null }[];
+      return [...now, ...already(a.shelf as string)].sort((x, y) => y.date!.localeCompare(x.date!)).map((file) => {
+        const reminder = due.find((r) => r.sha256 === file.sha256);
+        return reminder ? { ...file, dueDate: reminder.dueDate, reminderNote: reminder.note } : file;
+      });
     },
     get_preview_text: (a) => {
       const view = resolveView(a.id as number);
