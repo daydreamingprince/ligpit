@@ -19,7 +19,8 @@ test('finds a code by name and fills the screen with it', async ({ page }) => {
   await expect(find).toBeFocused();
   await pressKey(page, 'Escape');
   await pressKey(page, 'Escape');
-  await expect(page.getByRole('button', { name: /QR codes/ })).toBeFocused();
+  // Opened by its key from the desk, so the keyboard goes back to the desk, as in every place.
+  await expect(page.locator('.win')).toBeFocused();
   expect(await devCalls(page, 'file_file')).toEqual([]);
 });
 

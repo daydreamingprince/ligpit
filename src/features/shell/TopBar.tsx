@@ -26,7 +26,7 @@ export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, p
       {bare ? <span className="word">Ligpit</span> : <AboutName onOpenLink={onOpenLink} />}
       {!bare && (
         <>
-          <button type="button" className="tb" title="Search" onClick={onSearch}>
+          <button type="button" className="tb" title="Search" aria-label="Search" onClick={onSearch}>
             <Icon name="search" />
             <span className="tb-word">Search</span> <kbd>{shortcut('K', mac)}</kbd>
           </button>
@@ -52,7 +52,7 @@ export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, p
               ))}
             </nav>
           )}
-          <button type="button" className="tb" title="Add files" onClick={onAddFiles}>
+          <button type="button" className="tb" title="Add files" aria-label="Add files" onClick={onAddFiles}>
             <Icon name="add" />
             <span className="tb-word">Add files</span> <kbd>{shortcut('O', mac)}</kbd>
           </button>
