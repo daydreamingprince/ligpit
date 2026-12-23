@@ -122,3 +122,5 @@
 .filed .reminder .sentence { font-size: var(--text-sentence-dense); }
 .reminder-said { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); font-size: var(--text-sm); }
 .reminder-said:empty { display: none; }
+
+.coming:focus { outline: none; }

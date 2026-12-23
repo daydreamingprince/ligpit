@@ -69,7 +69,14 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
   const month = picked ?? data?.today.slice(0, 7) ?? null;
   const year = month?.slice(0, 4) ?? '';
 
-  useEffect(() => page.current?.focus(), []);
+  // Arriving puts the keyboard on the first line of the receipt, by the same rule as every place.
+  const arrived = useRef(false);
+  useEffect(() => {
+    if (arrived.current) return;
+    if (!data) return page.current?.focus();
+    arrived.current = true;
+    if (document.activeElement === page.current) page.current?.querySelector<HTMLElement>('.rc-line')?.focus();
+  }, [data]);
   useEffect(() => {
     if (revision !== undefined) void load();
   }, [revision, load]);

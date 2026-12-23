@@ -219,3 +219,16 @@ describe('the desk', () => {
     expect(core.called('open_link')).toEqual([{ link: 'support' }, { link: 'source' }]);
   });
 });
+
+describe('arriving in a place', () => {
+  it('puts the keyboard where the work starts, never on the way back', async () => {
+    await open({ inbox: two() });
+    for (const [key, place] of [['u', '.coming'], ['r', '.money'], ['q', '.qr']] as const) {
+      await press(key);
+      await waitFor(() => expect(document.querySelector(place)!.contains(document.activeElement)).toBe(true));
+      expect(document.activeElement?.closest('button')?.textContent ?? '').not.toContain('Back to desk');
+      await press('Escape');
+      if (document.querySelector(place)) await press('Escape');
+    }
+  });
+});

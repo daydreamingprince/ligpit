@@ -160,14 +160,24 @@ export function ComingUp({ store, onBack, onLook }: { store: RemindersStore; onB
   const { rows, today, failed, message } = useReminders(store);
   const [open, setOpen] = useState<Open>(null);
   const [times, setTimes] = useState(false);
-  const back = useRef<HTMLButtonElement>(null);
   const timesButton = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const slip = useRef<HTMLDivElement>(null);
   const hadFocus = useRef(false);
 
+  // Arriving in a place puts the keyboard where the work starts: its search field, else the
+  // first thing in its list, else the page itself. Never "Back to desk".
+  const page = useRef<HTMLDivElement>(null);
+  const arrived = useRef(false);
   useEffect(() => {
-    back.current?.focus();
+    if (arrived.current) return;
+    if (!rows) return page.current?.focus();
+    arrived.current = true;
+    // Unless the person has already gone somewhere else while the list was coming.
+    if (document.activeElement?.matches('body, .win, .coming')) (list.current?.querySelector<HTMLElement>('.due-open') ?? page.current)?.focus();
+  }, [rows]);
+
+  useEffect(() => {
     void store.load();
     return store.dismiss;
   }, [store]);
@@ -186,7 +196,7 @@ export function ComingUp({ store, onBack, onLook }: { store: RemindersStore; onB
   // A line that leaves the list must not take the keyboard with it.
   useEffect(() => {
     if (hadFocus.current && document.activeElement?.matches('body, .win')) {
-      (list.current?.querySelector<HTMLElement>('.due-open') ?? back.current)?.focus();
+      (list.current?.querySelector<HTMLElement>('.due-open') ?? page.current)?.focus();
     }
   }, [rows]);
 
@@ -221,12 +231,13 @@ export function ComingUp({ store, onBack, onLook }: { store: RemindersStore; onB
   return (
     <div
       className="coming"
+      tabIndex={-1}
+      ref={page}
       onFocus={() => (hadFocus.current = true)}
     >
       <PlaceHead
         title="Coming Up"
         onBack={onBack}
-        backRef={back}
         actions={
           <button ref={timesButton} type="button" className="tb" aria-expanded={times} onClick={() => setTimes(!times)}>
             When to tell you
