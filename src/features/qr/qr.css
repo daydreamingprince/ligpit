@@ -37,6 +37,7 @@
 .qr-slip.k-other { border: 2px dashed #8F8677; }
 
 .qr-list { overflow-y: auto; min-height: 0; padding: var(--space-2) var(--space-3) var(--space-6) var(--space-4); scrollbar-width: thin; }
+.qr-list section { content-visibility: auto; contain-intrinsic-size: auto 600px; padding: 0 6px; margin: 0 -6px; }
 .qr-list h2 { font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--color-ink); margin: var(--space-2) 0; }
 .qr-row { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: 66px; margin-bottom: var(--space-2); padding: var(--space-2) var(--space-3); transition: transform var(--duration-fast) var(--ease-out); }
 @media (hover: hover) { .qr-row:hover { transform: translateX(3px); } }

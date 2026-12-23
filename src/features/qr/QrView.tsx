@@ -29,7 +29,8 @@ export function QrView({ onClose, onAddFiles }: Props) {
   const [at, setAt] = useState(0);
   const [full, setFull] = useState<string | null>(null);
   const [choice, setChoice] = useState<QrRecord[] | null>(null);
-  const [editing, setEditing] = useState(false);
+  /** The code whose name and kind are being typed. */
+  const [editingId, setEditing] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -72,14 +73,20 @@ export function QrView({ onClose, onAddFiles }: Props) {
 
   useEffect(() => {
     setAt(0);
-    setEditing(false);
     if (!chosen) return;
     void store.open(chosen.sha256);
-    // Decoded ahead, so that the full screen is there the moment it is asked for.
-    if (chosen.kind !== 'sign_in_code') void store.picture(chosen.sha256, FULL_PX);
+    if (chosen.kind === 'sign_in_code') return;
+    // Decoded ahead, so that the full screen is there the moment it is asked for. A short
+    // pause first: a name being typed passes over codes that are not wanted.
+    const soon = setTimeout(() => void store.picture(chosen.sha256, FULL_PX), 80);
+    return () => clearTimeout(soon);
   }, [store, chosen?.sha256, chosen?.kind]);
 
-  const select = (record: QrRecord) => setChosen(record.sha256);
+  const editing = !!chosen && editingId === chosen.sha256;
+  const select = (record: QrRecord) => {
+    setChosen(record.sha256);
+    setEditing(null);
+  };
   const focusIn = (selector: string) => requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(selector)?.focus());
 
   const show = (record: QrRecord) => {
@@ -140,7 +147,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
       if (drop) endDrop();
       else if (full || choice) leave();
       else if (editing) {
-        setEditing(false);
+        setEditing(null);
         focusIn('.qr-change');
       } else if (query) {
         setQuery('');
@@ -190,6 +197,8 @@ export function QrView({ onClose, onAddFiles }: Props) {
       return;
     }
     if (target.matches('input')) return;
+    // A letter typed anywhere starts a name, also in the instant before the field has focus.
+    if (event.key.length === 1 && event.key !== ' ' && event.key !== '/' && !editing) field.current?.focus();
     if (event.key === 'Enter' && target.matches('.qr-row')) {
       take();
       void go();
@@ -248,6 +257,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
                 onChange={(e) => {
                   setQuery(e.target.value);
                   setChosen(null);
+                  setEditing(null);
                 }}
               />
             </label>
@@ -366,7 +376,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
                       store={store}
                       record={chosen}
                       onDone={() => {
-                        setEditing(false);
+                        setEditing(null);
                         focusIn('.qr-change');
                       }}
                     />
@@ -387,7 +397,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
                       }}
                       onShow={() => show(chosen)}
                       onEdit={() => {
-                        setEditing(true);
+                        setEditing(chosen.sha256);
                         focusIn('.qr-edit input');
                       }}
                     />
@@ -412,10 +422,8 @@ export function QrView({ onClose, onAddFiles }: Props) {
             endDrop(() => {
               setQuery('');
               select(record);
-              requestAnimationFrame(() => {
-                setEditing(true);
-                focusIn('.qr-edit input');
-              });
+              setEditing(record.sha256);
+              requestAnimationFrame(() => focusIn('.qr-edit input'));
             })
           }
           onUndo={async () => {

@@ -10,7 +10,8 @@ async function openWith(page: Page, ask: string) {
   }, setup);
   await page.goto(`/e2e/app.html?${ask}`);
   await page.waitForFunction(() => Boolean(window.ligpitDev));
-  await expect(page.locator('.win')).toBeVisible();
+  // The Q key works once the desk is up, which is when its button appears.
+  await expect(page.getByRole('button', { name: /QR codes/ })).toBeVisible();
 }
 
 test('finds a code by name and fills the screen with it', async ({ page }) => {
@@ -105,7 +106,7 @@ test('a drop is sorted by key, without motion when asked, and one key takes it b
   await expect(sorted).toBeVisible();
   await expect(sorted.getByRole('button', { name: 'Done' })).toBeFocused();
   await expect(sorted.locator('.qr-stack').first()).toHaveCSS('animation-name', 'none');
-  expect((await auditPage(page)).map((issue) => issue)).toEqual([]);
+  expect(await auditPage(page)).toEqual([]);
   await pressKey(page, 'ControlOrMeta+z');
   await expect(page.locator('.qr-undone')).toHaveText('Undone. 11 screenshots were taken back.');
 });

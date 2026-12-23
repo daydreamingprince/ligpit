@@ -69,7 +69,7 @@ export function DropSorted({ store, records, onDone, onName, onUndo }: Props) {
       </h1>
       {unread && (
         <>
-          <ul className="qr-stacks" aria-label="Sorted by kind">
+          <ul className="qr-stacks" role="list" aria-label="Sorted by kind">
             {stacks.map(({ kind, these }, i) => (
               <li key={kind} className={`qr-slip qr-stack k-${kind}`} style={{ animationDelay: `${i * 45}ms` }}>
                 <b>{these.length}</b>

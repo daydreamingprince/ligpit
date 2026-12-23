@@ -134,8 +134,12 @@ const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLo
 /** Codes that hold every typed word, best name first. Only stored safe fields are searched. */
 export function find(records: readonly QrRecord[], query: string): QrRecord[] {
   const words = fold(query).split(/\s+/).filter(Boolean);
+  const phrase = words.join(' ');
   const score = (record: QrRecord) => {
     const person = fold(record.person_label ?? '');
+    // The typed name itself comes before longer names that merely hold its words.
+    if (person === phrase) return -2;
+    if (person.startsWith(phrase)) return -1;
     if (person.startsWith(words[0]!)) return 0;
     if (person.split(/\s+/).some((part) => part.startsWith(words[0]!))) return 1;
     return person.includes(words[0]!) ? 2 : 3;

@@ -164,8 +164,9 @@ export async function drawQr(qr: FakeQr, maxPx: number): Promise<ArrayBuffer> {
   } else {
     pattern(c, seedOf(id), 0, 0, side);
   }
-  const blob = await new Promise<Blob>((done) => canvas.toBlob((b) => done(b!), 'image/png'));
-  return blob.arrayBuffer();
+  // Not toBlob: browsers may hold its answer until they are idle, which would be timed as the app's.
+  const encoded = atob(canvas.toDataURL('image/png').split(',')[1]!);
+  return Uint8Array.from(encoded, (c) => c.charCodeAt(0)).buffer;
 }
 
 /** The pretend core's QR commands. */
@@ -177,6 +178,7 @@ export function qrHandlers(codes: FakeQr[]) {
   if (asked.has('qrnames')) add(sampleNames());
   if (asked.has('qrmany')) add(manyCodes(Number(asked.get('qrmany'))));
   if (asked.has('qrdrop')) {
+    add(sampleDrop().filter((code) => !by.has(code.record.sha256)));
     const sha256s = sampleDrop().map((code) => code.record.sha256);
     offerDrop({ sha256s, undo: async () => sha256s.forEach((id) => by.delete(id)) });
   }

@@ -199,6 +199,10 @@ describe('names', () => {
     expect(find(names(), 'дар').map((r) => r.sha256)).toEqual(['darya']);
   });
 
+  it('puts the typed name before a longer one that holds the same words', () => {
+    expect(find(names(), 'maria sample')[0]!.sha256).toBe('maria-1');
+  });
+
   it('tells two people with one name apart by the last digits', () => {
     const all = names();
     const maria = all.find((r) => r.sha256 === 'maria-1')!;
