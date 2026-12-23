@@ -154,7 +154,7 @@
 .qr-slip.qr-stack.k-link { clip-path: none; }
 .qr-stack b { font: var(--weight-medium) 2.25rem / 1.15 var(--font-mono); }
 .qr-stack strong { font-size: var(--text-md); font-weight: var(--weight-semibold); }
-.qr-stack span { max-width: 100%; font-size: var(--text-xs); color: #5C554A; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qr-stack span { max-width: 100%; font-size: var(--text-xs); color: #5C554A; overflow-wrap: anywhere; }
 @keyframes qr-land { from { opacity: 0; transform: translateY(-90px) rotate(-7deg); } }
 .qr-held { width: min(640px, 100%); border: 2px dashed var(--color-expiry); border-radius: var(--radius-lg); padding: var(--space-3) var(--space-4); display: flex; flex-direction: column; gap: var(--space-2); }
 .qr-held h2 { font-size: var(--text-md); font-weight: var(--weight-semibold); }
