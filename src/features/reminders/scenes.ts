@@ -38,6 +38,9 @@ async function editor(withDate: boolean) {
   for (let i = 0; i < 30 && !document.querySelector('.drawer[data-shelf="Bills"]'); i += 1) await wait(100);
   document.querySelector<HTMLElement>('.drawer[data-shelf="Bills"]')?.click();
   for (let i = 0; i < 30 && !document.querySelector('.filed-scroll'); i += 1) await wait(100);
+  // The drawer shows its own editor for a paper with a reminder; never put a second one beside it.
+  await wait(400);
+  if (document.querySelector('.reminder')) return;
   const [file] = await listShelf('Bills');
   const host = document.querySelector('.filed-scroll')?.appendChild(document.createElement('div'));
   if (!file || !host) return;

@@ -73,7 +73,7 @@
 .qr-sheet strong { font-size: clamp(1.25rem, 5.6cqh, 2.1rem); font-weight: var(--weight-semibold); line-height: 1.2; overflow-wrap: anywhere; flex: none; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .qr-sub { font: var(--text-md) / 1.4 var(--font-mono); color: #5C554A; min-height: 1.4em; }
 .qr-hole { position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; container-type: size; }
-.qr-hole .qr-seal { width: 40cqmin; height: 40cqmin; font-size: var(--text-lg); }
+.qr-hole .qr-seal { width: 40cqmin; height: 40cqmin; font-size: min(var(--text-lg), 9cqmin); }
 /* The page keeps its own shape, so that the numbered outlines sit on their codes. */
 .qr-page { position: relative; display: flex; max-width: 100%; max-height: 100%; }
 .qr-page .qr-pic { display: block; }
@@ -101,6 +101,8 @@
 .qr-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
 /* With large text the words scroll, and the way to the code stays in sight. */
 .qr-say-in > .qr-acts:last-child { position: sticky; bottom: calc(-1 * var(--space-4)); z-index: 1; margin-bottom: calc(-1 * var(--space-2)); padding: var(--space-2) 0; background: var(--color-desk); }
+/* A warning is read before its button, so the button never sits on top of one. */
+.qr-say-in:has(> .qr-note) > .qr-acts:last-child { position: static; }
 .qr-change.tb { max-width: 100%; height: auto; min-height: var(--control-height); white-space: normal; color: var(--color-ink); text-decoration: underline; text-underline-offset: 3px; }
 
 .qr-edit { display: flex; flex-direction: column; gap: var(--space-3); }
