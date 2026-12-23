@@ -16,16 +16,28 @@ interface Props {
 /** The original picture on a canvas. It is never redrawn or retouched, only scaled or cut. */
 export function CodePicture({ store, sha256, maxPx, crop, className, lazy }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const [state, setState] = useState<'loading' | 'drawn' | 'none'>('loading');
+  const [state, setState] = useState<'loading' | 'drawn' | 'none' | 'sealed'>('loading');
   const { x, y, width, height } = crop ?? { x: 0, y: 0, width: 1, height: 1 };
   const cut = !!crop;
 
   useEffect(() => {
     let live = true;
     setState('loading');
-    const load = () => void store.picture(sha256, maxPx).then((bitmap) => {
+    // A whole page is drawn only once it is known to hold no sign-in code beside its other codes.
+    const read = async () => {
+      if (cut) return store.picture(sha256, maxPx);
+      const held = await store.open(sha256);
+      if (held === 'failed') return null;
+      if (held.codes.length > 1 && held.codes.some((code) => code.kind === 'sign_in_code')) return 'sealed' as const;
+      return store.picture(sha256, maxPx);
+    };
+    const load = () => void read().then((bitmap) => {
       const target = canvas.current;
       if (!live || !target) return;
+      if (bitmap === 'sealed') {
+        setState('sealed');
+        return;
+      }
       if (!bitmap) {
         setState('none');
         return;
@@ -64,8 +76,9 @@ export function CodePicture({ store, sha256, maxPx, crop, className, lazy }: Pro
   }, [store, sha256, maxPx, x, y, width, height, cut, lazy]);
 
   return (
-    <span className={`qr-pic ${className ?? ''}`} data-drawn={state === 'drawn'} aria-hidden={state === 'none' ? undefined : true}>
-      <canvas ref={canvas} />
+    <span className={`qr-pic ${className ?? ''}`} data-drawn={state === 'drawn'} aria-hidden={state === 'none' || state === 'sealed' ? undefined : true}>
+      <canvas ref={canvas} hidden={state === 'sealed'} />
+      {state === 'sealed' && <span className="qr-seal">Sealed</span>}
       {state === 'none' && <span className="qr-nopic">No picture</span>}
     </span>
   );

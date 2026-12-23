@@ -105,6 +105,13 @@ describe('the QR view', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('never draws the whole of a picture that also holds a sign-in code', async () => {
+    const poster = { record: SAMPLE_POSTER.record, codes: [SAMPLE_POSTER.codes[0]!, SAMPLE_QR.login.codes[0]!] };
+    const { core } = open([poster]);
+    await waitFor(() => expect(screen.getAllByText('Sealed')).toHaveLength(2));
+    expect(core.called('qr_image')).toHaveLength(0);
+  });
+
   it('opens the chosen row with Enter', async () => {
     open();
     await type('kuya');

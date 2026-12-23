@@ -374,7 +374,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
                   <span className="qr-sub">
                     {[shown.app_label === rowTitle(shown) ? null : shown.app_label, shortTail(shown)].filter(Boolean).join(' · ')}
                   </span>
-                  {chosen.kind === 'sign_in_code' ? (
+                  {chosen.kind === 'sign_in_code' || (several && codes.some((each) => each.kind === 'sign_in_code')) ? (
                     <span className="qr-hole">
                       <span className="qr-seal">Sealed</span>
                     </span>
