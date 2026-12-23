@@ -13,6 +13,7 @@ pub mod metadata;
 pub mod ocr;
 pub mod paths;
 pub mod pdf;
+pub mod qr;
 pub mod reminders;
 pub mod rules;
 pub mod search;
