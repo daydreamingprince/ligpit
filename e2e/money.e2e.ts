@@ -10,8 +10,47 @@ test('Money opens from the top bar, brings a paper out and goes back to the desk
   await expect(line).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('group', { name: 'Drawers' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Money', exact: true })).toBeFocused();
+  await expect(page.locator('.win')).toBeFocused();
 });
+
+test('the three places share one header, one way back and the same keys', async ({ page }) => {
+  await page.goto('/dev.html?scene=money');
+  await expect(page.locator('.rc')).toBeVisible();
+  await page.keyboard.press('Escape');
+  for (const [name, key] of [['Coming Up', 'u'], ['Money', 'r'], ['QR codes', 'q']] as const) {
+    const entry = page.getByRole('button', { name, exact: true });
+    // By its button: the place is marked, and Escape comes back to the button.
+    await entry.focus();
+    await page.keyboard.press('Enter');
+    await expect(entry).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Back to desk/ })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Drawers' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(entry).toBeFocused();
+    // By its key from the desk: Escape comes back to the desk.
+    await page.locator('.win').focus();
+    await page.keyboard.press(key);
+    await expect(entry).toHaveAttribute('aria-current', 'page');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('group', { name: 'Drawers' })).toBeVisible();
+    await expect(page.locator('.win')).toBeFocused();
+  }
+});
+
+for (const [width, zoom] of [[960, '100%'], [960, '200%'], [1200, '200%']] as const) {
+  test(`the top bar fits at ${width} wide with ${zoom} text`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 640 });
+    await page.goto('/dev.html?scene=money');
+    await expect(page.locator('.rc')).toBeVisible();
+    await page.evaluate((size) => (document.documentElement.style.fontSize = size), zoom);
+    const out = await page.evaluate(() => [...document.querySelectorAll('.top button')].filter((el) => {
+      const box = el.getBoundingClientRect();
+      return box.right > window.innerWidth + 1 || box.left < -1 || el.scrollWidth > el.clientWidth + 1;
+    }).map((el) => el.textContent));
+    expect(out).toEqual([]);
+  });
+}
 
 for (const theme of ['light', 'dark']) {
   test(`Money fits the smallest window, ${theme}`, async ({ page }) => {

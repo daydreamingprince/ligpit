@@ -40,6 +40,8 @@ export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, p
                   className={`tb${id === 'codes' ? ' codes-entry' : ''}`}
                   data-place={id}
                   title={label}
+                  // The key is told by aria-keyshortcuts, so the name is the place alone.
+                  aria-label={label}
                   aria-current={place === id ? 'page' : undefined}
                   aria-keyshortcuts={key}
                   onClick={() => onPlace(id)}
