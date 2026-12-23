@@ -69,9 +69,13 @@ export function moneyDemo(rows: Row[] = ROWS, today = '2026-12-23'): MoneyDemo {
       moneyDirection: extra.way ?? 'out', amountNeedsCheck: !!extra.check,
     };
   });
-  const same = out.filter((p) => p.store === 'Hilltop Power' && p.date?.startsWith('2026-12'));
-  const doubles: PossibleDouble[] = same.length > 1
-    ? [{ ids: same.map((p) => p.id), countId: same.at(-1)!.id, reason: 'Same shop, amount and reference HP-4471: a bill, a payment and a receipt.', decision: null }]
+  // The card says shop and amount are the same, so only papers for which that is true are in it.
+  const hilltop = out.filter((p) => p.store === 'Hilltop Power' && p.date?.startsWith('2026-12'));
+  const alike = (a: MoneyPaper, b: MoneyPaper) => a.totalMinor === b.totalMinor && a.currency === b.currency;
+  const same = hilltop.map((first) => hilltop.filter((p) => alike(first, p))).find((group) => group.length > 1) ?? [];
+  const kinds = same.map((p) => `a ${p.docKind === 'unknown' ? 'payment' : p.docKind}`);
+  const doubles: PossibleDouble[] = same.length
+    ? [{ ids: same.map((p) => p.id), countId: same.at(-1)!.id, reason: `Same shop, amount and reference HP-4471: ${kinds.slice(0, -1).join(', ')} and ${kinds.at(-1)}.`, decision: null }]
     : [];
   return { data: { today, papers: out, doubles }, papers };
 }
