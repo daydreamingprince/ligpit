@@ -1,6 +1,6 @@
 mod common;
 
-use common::best_duration;
+use common::best_cpu_duration;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -396,8 +396,6 @@ use lopdf::{dictionary, Document, Object, Stream};
 #[cfg(debug_assertions)]
 use std::sync::Arc;
 #[cfg(debug_assertions)]
-use std::time::Instant;
-
 #[cfg(debug_assertions)]
 fn save_pdf(doc: &mut Document) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -726,26 +724,23 @@ fn zero_page_and_huge_page_and_very_long_files_return_normally() {
     let small_pdf = text_pdf(&small_refs, None);
     let large_pdf = text_pdf(&large_refs, None);
     let extract = |bytes: &[u8], pages: usize| {
-        let started = Instant::now();
-        let open = pdf::open(bytes).expect("open returns a normal state");
-        let extracted = pdf::extract_text(bytes).expect("long document extraction");
-        let elapsed = started.elapsed();
+        let open = pdf::in_process::open(bytes).expect("open returns a normal state");
+        let extracted = pdf::in_process::extract_text(bytes).expect("long document extraction");
         assert_eq!(open, PdfOpen::Ok(PdfDocumentInfo { pages }));
         assert_eq!(extracted.pages, pages);
         assert!(extracted.text.contains("Long document page 0"));
         assert!(extracted
             .text
             .contains(&format!("Long document page {}", pages - 1)));
-        elapsed
     };
-    let small = best_duration(5, "PDF text extraction at 200 pages", || {
+    let small = best_cpu_duration(2, "PDF text extraction at 200 pages", || {
         extract(&small_pdf, 200)
     });
-    let large = best_duration(5, "PDF text extraction at 800 pages", || {
+    let large = best_cpu_duration(2, "PDF text extraction at 800 pages", || {
         extract(&large_pdf, 800)
     });
     let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-9);
-    eprintln!("PDF text growth: 200 pages {small:?}, 800 pages {large:?} ({ratio:.2}x)");
+    eprintln!("PDF text growth: 200 pages {small:?} cpu, 800 pages {large:?} cpu ({ratio:.2}x)");
     assert!(
         ratio < 8.0,
         "PDF text extraction must grow linearly with pages: 200 pages took {small:?}, 800 pages took {large:?} ({ratio:.1}x)"

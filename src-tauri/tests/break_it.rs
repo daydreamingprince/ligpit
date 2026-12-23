@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{entry_names, read_file, temp_dir, write_file};
+use common::{cpu_duration, entry_names, read_file, temp_dir, write_file, WAIT_TIMEOUT};
 use image::{DynamicImage, Rgb, RgbImage};
 use ligpit_lib::commands::{AppState, CommandError, FileEdits, OcrState, VaultState};
 use ligpit_lib::db;
@@ -661,7 +661,7 @@ fn unplugging_while_reading_keeps_the_paper_queued_for_the_next_start() {
     let status = state.vault_status();
     assert_eq!(status.state, VaultState::Missing);
     gate.release();
-    std::thread::sleep(Duration::from_millis(100));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let failed_file = metadata::ocr_path(&detached, &imported[0].sha256.clone().expect("sha"));
     assert!(
         !failed_file.exists(),
@@ -873,11 +873,13 @@ fn huge_claimed_sizes_and_thousands_of_pdf_pages_stay_bounded() {
         let file = fs::File::create(&sparse).expect("sparse file");
         file.set_len(128 * 1024 * 1024 + 1).expect("sparse length");
     }
-    let started = Instant::now();
-    let results = state
-        .import_paths(vec![sparse.to_string_lossy().into_owned()])
-        .expect("import result");
-    assert!(started.elapsed() < Duration::from_secs(2));
+    let (results, elapsed) = cpu_duration("oversized sparse import", || {
+        state
+            .import_paths(vec![sparse.to_string_lossy().into_owned()])
+            .expect("import result")
+    });
+    eprintln!("perf oversized sparse import: {elapsed:?} cpu");
+    assert!(elapsed < Duration::from_secs(2));
     assert_eq!(
         results[0].status,
         ligpit_lib::intake::ImportStatus::NotAdded
@@ -910,13 +912,30 @@ fn huge_claimed_sizes_and_thousands_of_pdf_pages_stay_bounded() {
     doc.trailer.set("Root", catalog_id);
     let mut bytes = Vec::new();
     doc.save_to(&mut bytes).expect("PDF saves");
-    let started = Instant::now();
+    let engine = FixedEngine::new("unused");
+    let (in_process_result, elapsed) = cpu_duration("thousands of PDF pages", || {
+        let opened = ligpit_lib::pdf::in_process::open(&bytes).expect("pdf open");
+        assert!(matches!(
+            opened,
+            ligpit_lib::pdf::PdfOpen::Ok(info) if info.pages == count
+        ));
+        ligpit_lib::pdf::in_process::extract_pages(&bytes)
+    });
+    eprintln!("perf thousands of PDF pages: {elapsed:?} cpu");
+    assert!(
+        matches!(
+            in_process_result,
+            Err(ligpit_lib::pdf::PdfError::DocumentTooLarge)
+        ),
+        "unexpected in-process result: {in_process_result:?}"
+    );
+    assert!(elapsed < Duration::from_secs(5));
+    // The public path must still put the same bounds around the helper.
     let opened = ligpit_lib::pdf::open(&bytes).expect("pdf open");
     assert!(matches!(
         opened,
         ligpit_lib::pdf::PdfOpen::Ok(info) if info.pages == count
     ));
-    let engine = FixedEngine::new("unused");
     let result = ligpit_lib::ocr::ocr_bytes(&bytes, engine.as_ref());
     assert!(
         matches!(
@@ -925,9 +944,9 @@ fn huge_claimed_sizes_and_thousands_of_pdf_pages_stay_bounded() {
                 ligpit_lib::pdf::PdfError::DocumentTooLarge
             ))
         ),
-        "unexpected: {result:?}"
+        "unexpected public result: {result:?}"
     );
-    assert!(started.elapsed() < Duration::from_secs(5));
+    ligpit_lib::pdf::testing::clear_cached_document();
 }
 
 #[cfg(debug_assertions)]

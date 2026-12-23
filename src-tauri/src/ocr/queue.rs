@@ -259,6 +259,8 @@ struct State {
     sha_stripes: Vec<Arc<Mutex<()>>>,
     force_paths: HashSet<PathBuf>,
     rerun_after: HashSet<PathBuf>,
+    /// True once a reading has run since unused memory was last released.
+    memory_dirty: bool,
 }
 
 impl State {
@@ -277,6 +279,7 @@ impl State {
                 .collect(),
             force_paths: HashSet::new(),
             rerun_after: HashSet::new(),
+            memory_dirty: false,
         }
     }
 }
@@ -288,6 +291,8 @@ struct Inner {
     engine: Arc<dyn OcrEngine + Send + Sync>,
     state: Mutex<State>,
     changed: Condvar,
+    #[cfg(debug_assertions)]
+    pressure_relief_calls: std::sync::atomic::AtomicUsize,
 }
 
 fn lock_state(inner: &Inner) -> MutexGuard<'_, State> {
@@ -1088,6 +1093,22 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     needs_rerun
 }
 
+/// Returns freed picture buffers to the system once the reading queue is
+/// empty. Large buffers are kept for reuse while reading and released here,
+/// never per page.
+fn release_unused_memory(inner: &Inner) {
+    crate::memory::release_picture_memory();
+    #[cfg(debug_assertions)]
+    {
+        inner
+            .pressure_relief_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _ = inner;
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = inner;
+}
+
 fn worker_loop(inner: Arc<Inner>) {
     loop {
         let job = {
@@ -1098,6 +1119,7 @@ fn worker_loop(inner: Arc<Inner>) {
                 }
                 if let Some(job) = state.queue.pop_front() {
                     state.active += 1;
+                    state.memory_dirty = true;
                     break job;
                 }
                 state = match inner.changed.wait(state) {
@@ -1114,13 +1136,13 @@ fn worker_loop(inner: Arc<Inner>) {
             Ok(rerun) => needs_rerun = rerun,
             Err(_) => handle_job_panic(&inner, &job, &observed_hash),
         }
-        let rerun = {
+        let (rerun, release_memory) = {
             let mut state = lock_state(&inner);
             state.active = state.active.saturating_sub(1);
             state.scheduled_paths.remove(&job.path);
             let after_turn = state.rerun_after.remove(&job.path);
             let rerun = (needs_rerun || after_turn) && !state.cancelled;
-            if rerun && state.scheduled_paths.insert(job.path.clone()) {
+            let rerun = if rerun && state.scheduled_paths.insert(job.path.clone()) {
                 if let Some(entry) = state.known.get_mut(&job.path) {
                     let old_state = entry.state;
                     entry.state = OcrFileState::Queued;
@@ -1144,15 +1166,21 @@ fn worker_loop(inner: Arc<Inner>) {
                     path: job.path.clone(),
                     rel_path: job.rel_path.clone(),
                 });
-                drop(state);
-                inner.changed.notify_all();
                 true
             } else {
-                drop(state);
-                inner.changed.notify_all();
                 false
+            };
+            let release_memory = state.active == 0 && state.queue.is_empty() && state.memory_dirty;
+            if release_memory {
+                state.memory_dirty = false;
             }
+            drop(state);
+            (rerun, release_memory)
         };
+        if release_memory {
+            release_unused_memory(&inner);
+        }
+        inner.changed.notify_all();
         let _ = rerun;
     }
 }
@@ -1183,6 +1211,8 @@ impl OcrQueue {
             engine,
             state: Mutex::new(State::new()),
             changed: Condvar::new(),
+            #[cfg(debug_assertions)]
+            pressure_relief_calls: std::sync::atomic::AtomicUsize::new(0),
         });
         let queue = Self { inner };
         for index in 0..MAX_OCR_WORKERS {
@@ -1449,6 +1479,11 @@ impl OcrQueue {
 
     /// Waits until no job is running or pending, up to `timeout`.
     pub fn wait_until_idle(&self, timeout: Duration) -> bool {
+        #[cfg(debug_assertions)]
+        if testing::idle_wait_is_forbidden() {
+            testing::record_forbidden_idle_wait();
+            return false;
+        }
         let deadline = Instant::now() + timeout;
         let mut state = lock_state(&self.inner);
         loop {
@@ -1528,7 +1563,43 @@ pub mod testing {
     use super::{lock_state, OcrQueue};
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
     use std::sync::{Mutex, OnceLock};
+
+    pub fn pressure_relief_calls(queue: &OcrQueue) -> usize {
+        queue.inner.pressure_relief_calls.load(Ordering::SeqCst)
+    }
+
+    pub fn reset_pressure_relief_calls(queue: &OcrQueue) {
+        queue.inner.pressure_relief_calls.store(0, Ordering::SeqCst);
+    }
+
+    thread_local! {
+        static FORBID_IDLE_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static FORBIDDEN_IDLE_WAITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Test hook: makes an idle wait on this thread record itself and fail
+    /// fast, so a command waiting for the reader is caught before any timeout.
+    pub fn forbid_idle_wait(forbid: bool) {
+        FORBID_IDLE_WAIT.with(|flag| flag.set(forbid));
+    }
+
+    pub fn reset_forbidden_idle_waits() {
+        FORBIDDEN_IDLE_WAITS.with(|count| count.set(0));
+    }
+
+    pub fn forbidden_idle_waits() -> usize {
+        FORBIDDEN_IDLE_WAITS.with(|count| count.get())
+    }
+
+    pub(super) fn idle_wait_is_forbidden() -> bool {
+        FORBID_IDLE_WAIT.with(|flag| flag.get())
+    }
+
+    pub(super) fn record_forbidden_idle_wait() {
+        FORBIDDEN_IDLE_WAITS.with(|count| count.set(count.get() + 1));
+    }
 
     fn placeholders() -> &'static Mutex<HashSet<PathBuf>> {
         static PLACEHOLDERS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();

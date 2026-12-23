@@ -14,6 +14,8 @@ use ligpit_lib::decode::{self, DecodeError};
 use ligpit_lib::fsops;
 use ligpit_lib::intake;
 use ligpit_lib::metadata;
+#[cfg(debug_assertions)]
+use ligpit_lib::ocr::queue::testing as queue_testing;
 use ligpit_lib::ocr::{OcrEngine, OcrLine, OcrOutput};
 use ligpit_lib::paths;
 use ligpit_lib::settings;
@@ -24,7 +26,7 @@ use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Barrier, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 fn fixture(name: &str) -> PathBuf {
@@ -35,6 +37,11 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn synthetic_png(seed: u8) -> Vec<u8> {
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<u8, Vec<u8>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Some(bytes) = cache.lock().expect("png cache lock").get(&seed) {
+        return bytes.clone();
+    }
     let image = RgbImage::from_fn(16, 16, |x, y| {
         Rgb([
             seed,
@@ -46,7 +53,12 @@ fn synthetic_png(seed: u8) -> Vec<u8> {
     DynamicImage::ImageRgb8(image)
         .write_to(&mut cursor, image::ImageFormat::Png)
         .expect("synthetic PNG encodes");
-    cursor.into_inner()
+    let bytes = cursor.into_inner();
+    cache
+        .lock()
+        .expect("png cache lock")
+        .insert(seed, bytes.clone());
+    bytes
 }
 
 fn save_pdf(doc: &mut Document) -> Vec<u8> {
@@ -785,7 +797,8 @@ fn fifty_images_drop_returns_quickly() {
     let app_data = temp.path().join("app-data");
     let vault_root = temp.path().join("Vault");
     let source_dir = temp.path().join("source");
-    let engine = engine("LOREM IPSUM 4711");
+    let gate = Gate::new();
+    let engine = Arc::new(MockEngine::gated("LOREM IPSUM 4711", Arc::clone(&gate)));
     let state = AppState::new(&app_data, engine);
     choose_vault(&state, &vault_root);
 
@@ -795,18 +808,30 @@ fn fifty_images_drop_returns_quickly() {
         write_file(&path, &synthetic_png(index));
         paths.push(path.to_string_lossy().into_owned());
     }
-    let started = Instant::now();
-    let imports = state.import_paths(paths).expect("import 50 images");
-    let elapsed = started.elapsed();
-    eprintln!("import of 50 images returned in {elapsed:?}");
+    let (sender, receiver) = mpsc::channel();
+    let imports = std::thread::scope(|scope| {
+        let state_ref = &state;
+        let sender = sender.clone();
+        scope.spawn(move || {
+            let _ = sender.send(state_ref.import_paths(paths));
+        });
+        match receiver.recv_timeout(common::WAIT_TIMEOUT) {
+            Ok(result) => result.expect("import 50 images"),
+            Err(error) => {
+                gate.release(1_000);
+                panic!("importing 50 images waited for the reading to finish: {error:?}");
+            }
+        }
+    });
     assert_eq!(imports.len(), 50);
     assert!(imports
         .iter()
         .all(|item| item.status == intake::ImportStatus::Imported));
     assert!(
-        elapsed < Duration::from_secs(60),
-        "import of 50 images took too long: {elapsed:?}"
+        gate.wait_started_count(2, common::WAIT_TIMEOUT),
+        "two readings should be held while the rest wait"
     );
+    gate.release(1_000);
     assert!(
         state.wait_until_ocr_idle(Duration::from_secs(60)),
         "OCR of 50 images should finish"
@@ -1957,29 +1982,16 @@ fn dropping_state_while_reading_closes_index_without_waiting() {
     gate.release(1_000);
 }
 
-#[cfg(all(target_os = "macos", debug_assertions))]
+#[cfg(debug_assertions)]
 #[test]
 fn vault_switch_and_drop_do_not_wait_for_helper_timeout() {
-    use ligpit_lib::ocr::vision::VisionEngine;
     let temp = temp_dir("ligpit-slice-helper-switch");
     let app_data = temp.path().join("app-data");
     let vault_a = temp.path().join("A");
     let vault_b = temp.path().join("B");
     vault::create_vault(&vault_b).expect("vault B");
-    let status = std::process::Command::new(env!("CARGO_BIN_EXE_ligpit"))
-        .arg("--ligpit-ocr-helper")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .expect("warm helper executable");
-    assert!(status.success());
-    let engine: Arc<dyn OcrEngine + Send + Sync> = Arc::new(VisionEngine::with_test_helper(
-        env!("CARGO_BIN_EXE_ligpit"),
-        Some("hang"),
-        Duration::from_secs(2),
-        Duration::from_secs(2),
-    ));
+    let gate = Gate::new();
+    let engine = Arc::new(MockEngine::gated("LOREM IPSUM 4711", Arc::clone(&gate)));
     let state = AppState::new(&app_data, engine);
     choose_vault(&state, &vault_a);
     let source = temp.path().join("p.png");
@@ -1987,50 +1999,49 @@ fn vault_switch_and_drop_do_not_wait_for_helper_timeout() {
     state
         .import_paths(vec![source.to_string_lossy().into_owned()])
         .expect("import");
-    assert!(wait_until(Duration::from_secs(5), || {
-        state
-            .list_inbox()
-            .map(|files| files.iter().any(|file| file.ocr_state == OcrState::Running))
-            .unwrap_or(false)
-    }));
-    let started = Instant::now();
-    let choice = state.vault_choose(&vault_b).expect("switch to B");
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "vault switch waited for the helper timeout: {:?}",
-        started.elapsed()
+    assert!(gate.wait_started(common::WAIT_TIMEOUT));
+
+    let (sender, receiver) = mpsc::channel();
+    let target = vault_b.clone();
+    let handle = std::thread::spawn(move || {
+        #[cfg(debug_assertions)]
+        {
+            queue_testing::reset_forbidden_idle_waits();
+            queue_testing::forbid_idle_wait(true);
+        }
+        let choice = state.vault_choose(&target);
+        drop(state);
+        #[cfg(debug_assertions)]
+        let waits = queue_testing::forbidden_idle_waits();
+        #[cfg(not(debug_assertions))]
+        let waits = 0;
+        let _ = sender.send((choice, waits));
+    });
+    let (choice, waits) = match receiver.recv_timeout(common::WAIT_TIMEOUT) {
+        Ok(result) => result,
+        Err(error) => {
+            gate.release(10);
+            let _ = handle.join();
+            panic!("switching or dropping the vault waited for the reading to finish: {error:?}");
+        }
+    };
+    assert_eq!(
+        waits, 0,
+        "switching or dropping the vault waited on the queue"
     );
-    assert_eq!(PathBuf::from(&choice.vault), vault_b);
-    let started = Instant::now();
-    drop(state);
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "dropping the session waited for the helper timeout: {:?}",
-        started.elapsed()
-    );
+    assert_eq!(PathBuf::from(&choice.expect("switch to B").vault), vault_b);
+    gate.release(10);
+    handle.join().expect("switch thread");
 }
 
-#[cfg(all(target_os = "macos", debug_assertions))]
+#[cfg(debug_assertions)]
 #[test]
 fn filing_and_quitting_do_not_wait_for_cold_helper_timeout() {
-    use ligpit_lib::ocr::vision::VisionEngine;
     let temp = temp_dir("ligpit-slice-helper-cold");
     let app_data = temp.path().join("app-data");
     let vault_root = temp.path().join("Vault");
-    let status = std::process::Command::new(env!("CARGO_BIN_EXE_ligpit"))
-        .arg("--ligpit-ocr-helper")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .expect("warm helper executable");
-    assert!(status.success());
-    let engine: Arc<dyn OcrEngine + Send + Sync> = Arc::new(VisionEngine::with_test_helper(
-        env!("CARGO_BIN_EXE_ligpit"),
-        Some("hang"),
-        Duration::from_secs(30),
-        Duration::from_secs(30),
-    ));
+    let gate = Gate::new();
+    let engine = Arc::new(MockEngine::gated("LOREM IPSUM 4711", Arc::clone(&gate)));
     let state = AppState::new(&app_data, engine);
     choose_vault(&state, &vault_root);
     let source = temp.path().join("photo.png");
@@ -2040,16 +2051,16 @@ fn filing_and_quitting_do_not_wait_for_cold_helper_timeout() {
         .import_paths(vec![source.to_string_lossy().into_owned()])
         .expect("import");
     let id = imports[0].id.expect("id");
-    assert!(wait_until(Duration::from_secs(5), || {
-        state
-            .list_inbox()
-            .map(|files| files.iter().any(|file| file.ocr_state == OcrState::Running))
-            .unwrap_or(false)
-    }));
+    assert!(gate.wait_started(common::WAIT_TIMEOUT));
 
-    let started = Instant::now();
-    let filed = state
-        .file_file(
+    let (sender, receiver) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        #[cfg(debug_assertions)]
+        {
+            queue_testing::reset_forbidden_idle_waits();
+            queue_testing::forbid_idle_wait(true);
+        }
+        let filed = state.file_file(
             id,
             FileEdits {
                 shelf: Some("Receipts".to_string()),
@@ -2058,23 +2069,28 @@ fn filing_and_quitting_do_not_wait_for_cold_helper_timeout() {
                 item: Some("Claw Hammer".to_string()),
                 ..FileEdits::default()
             },
-        )
-        .expect("a file in a cold helper wait can still be filed by hand");
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "manual filing waited for the helper timeout: {:?}",
-        started.elapsed()
-    );
+        );
+        drop(state);
+        #[cfg(debug_assertions)]
+        let waits = queue_testing::forbidden_idle_waits();
+        #[cfg(not(debug_assertions))]
+        let waits = 0;
+        let _ = sender.send((filed, waits));
+    });
+    let (filed, waits) = match receiver.recv_timeout(common::WAIT_TIMEOUT) {
+        Ok(result) => result,
+        Err(error) => {
+            gate.release(10);
+            let _ = handle.join();
+            panic!("filing or quitting waited for the reading to finish: {error:?}");
+        }
+    };
+    assert_eq!(waits, 0, "filing or quitting waited on the queue");
+    let filed = filed.expect("a file being read can still be filed by hand");
     assert!(filed.file.path.starts_with("Receipts/2026/"));
     assert_eq!(read_file(&vault_root.join(&filed.file.path)), bytes);
-
-    let started = Instant::now();
-    drop(state);
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "quitting waited for the cold helper timeout: {:?}",
-        started.elapsed()
-    );
+    gate.release(10);
+    handle.join().expect("filing thread");
 }
 
 #[test]
@@ -2184,12 +2200,11 @@ fn ocr_progress_payload_stays_small_for_4000_queued_files() {
             sink_sizes.lock().expect("sizes lock").push(bytes);
         }),
     );
+    let papers_dir = vault_root.join("Bills").join("2026");
+    fs::create_dir_all(&papers_dir).expect("papers dir");
     for index in 0..4000u32 {
-        let path = vault_root
-            .join("Bills")
-            .join("2026")
-            .join(format!("p{index:04}.png"));
-        write_file(&path, &synthetic_png((index % 256) as u8));
+        let path = papers_dir.join(format!("p{index:04}.png"));
+        fs::write(&path, synthetic_png((index % 256) as u8)).expect("paper file");
     }
     choose_vault(&state, &vault_root);
     let extra = temp.path().join("extra.png");
@@ -2222,22 +2237,22 @@ fn list_shelf_4000_queued_files_reports_timing() {
     let gate = Gate::new();
     let engine = Arc::new(MockEngine::gated("BATCH TOKEN 9001", Arc::clone(&gate)));
     let state = AppState::new(&app_data, engine);
+    let papers_dir = vault_root.join("Bills").join("2026");
+    fs::create_dir_all(&papers_dir).expect("papers dir");
     for index in 0..4000u32 {
-        let path = vault_root
-            .join("Bills")
-            .join("2026")
-            .join(format!("p{index:04}.png"));
-        write_file(&path, &synthetic_png((index % 256) as u8));
+        let path = papers_dir.join(format!("p{index:04}.png"));
+        fs::write(&path, synthetic_png((index % 256) as u8)).expect("paper file");
     }
     choose_vault(&state, &vault_root);
-    let started = Instant::now();
+    #[cfg(debug_assertions)]
+    vault::testing::reset_hash_calls();
     let rows = state.list_shelf("Bills").expect("list shelf");
-    let elapsed = started.elapsed();
-    eprintln!("list_shelf 4000 queued files took {elapsed:?}");
     assert_eq!(rows.len(), 4000);
-    assert!(
-        elapsed < Duration::from_secs(60),
-        "listing 4000 queued rows should be linear, took {elapsed:?}"
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        vault::testing::hash_calls(),
+        0,
+        "listing a drawer must not read or hash its files"
     );
     drop(state);
     gate.release(10);
@@ -2325,12 +2340,11 @@ fn start_with_4000_unchanged_files_reports_timing() {
         Arc::clone(&first_gate),
     ));
     let first_state = AppState::new(&app_data, first_engine);
+    let papers_dir = vault_root.join("Bills").join("2026");
+    fs::create_dir_all(&papers_dir).expect("papers dir");
     for index in 0..4000u32 {
-        let path = vault_root
-            .join("Bills")
-            .join("2026")
-            .join(format!("p{index:04}.png"));
-        write_file(&path, &synthetic_png((index % 256) as u8));
+        let path = papers_dir.join(format!("p{index:04}.png"));
+        fs::write(&path, synthetic_png((index % 256) as u8)).expect("paper file");
     }
     choose_vault(&first_state, &vault_root);
     drop(first_state);

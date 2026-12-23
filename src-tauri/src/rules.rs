@@ -20,6 +20,28 @@ const MAX_DATE_CANDIDATES: usize = 256;
 const MAX_STORE_CHARS: usize = 80;
 const MAX_ITEM_CHARS: usize = 60;
 
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod testing {
+    use std::cell::Cell;
+
+    thread_local! {
+        static EXAMINED_TEXT_BYTES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn reset_examined_text_bytes() {
+        EXAMINED_TEXT_BYTES.with(|bytes| bytes.set(0));
+    }
+
+    pub fn examined_text_bytes() -> usize {
+        EXAMINED_TEXT_BYTES.with(|bytes| bytes.get())
+    }
+
+    pub(crate) fn record_examined_text(bytes: usize) {
+        EXAMINED_TEXT_BYTES.with(|total| total.set(total.get() + bytes));
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DateOrder {
     Dmy,
@@ -4973,6 +4995,8 @@ pub fn suggest(input: SuggestInput<'_>) -> Suggestion {
     let text_raw = cap_text(input.text, MAX_TEXT_BYTES);
     let text_fixed = fix_ocr_confusables(text_raw);
     let text_clean = text_fixed.as_ref();
+    #[cfg(debug_assertions)]
+    testing::record_examined_text(text_clean.len());
 
     let (shelf, doc_kind, shelf_doubtful) = match_shelf_rules(text_clean, filename_raw);
     let date_text = join_wrapped_date_lines(text_clean, input.today);

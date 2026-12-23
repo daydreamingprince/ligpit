@@ -15,8 +15,10 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+#[cfg(debug_assertions)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -492,10 +494,62 @@ struct HelperState {
     last_used: Instant,
 }
 
+struct IdleWake {
+    generation: Mutex<u64>,
+    changed: Condvar,
+}
+
+impl IdleWake {
+    fn new() -> Self {
+        Self {
+            generation: Mutex::new(0),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, u64> {
+        self.generation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn wait<'a>(&self, generation: MutexGuard<'a, u64>) -> MutexGuard<'a, u64> {
+        self.changed
+            .wait(generation)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn wait_timeout<'a>(
+        &self,
+        generation: MutexGuard<'a, u64>,
+        duration: Duration,
+    ) -> MutexGuard<'a, u64> {
+        self.changed
+            .wait_timeout(generation, duration)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .0
+    }
+
+    fn signal(&self) {
+        let mut generation = self.lock();
+        *generation = generation.wrapping_add(1);
+        self.changed.notify_all();
+    }
+}
+
 pub(crate) struct HelperService {
     config: HelperConfig,
     state: Mutex<HelperState>,
     current_pid: AtomicU32,
+    idle_wake: Arc<IdleWake>,
+    #[cfg(debug_assertions)]
+    idle_offset: Mutex<Duration>,
+    #[cfg(debug_assertions)]
+    idle_wakes: AtomicUsize,
+    #[cfg(debug_assertions)]
+    idle_checks: AtomicUsize,
+    #[cfg(debug_assertions)]
+    observed_timeouts: Mutex<Vec<Duration>>,
 }
 
 impl std::fmt::Debug for HelperService {
@@ -521,6 +575,159 @@ pub(crate) fn shared_service() -> Arc<HelperService> {
     }))
 }
 
+#[cfg(test)]
+mod monitor_test_hook {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Condvar, Mutex, MutexGuard};
+    use std::time::{Duration, Instant};
+
+    static ENABLED: AtomicBool = AtomicBool::new(false);
+
+    struct State {
+        reached: bool,
+        released: bool,
+        finished: bool,
+    }
+
+    static STATE: Mutex<State> = Mutex::new(State {
+        reached: false,
+        released: false,
+        finished: false,
+    });
+    static REACHED: Condvar = Condvar::new();
+    static RELEASED: Condvar = Condvar::new();
+    static FINISHED: Condvar = Condvar::new();
+
+    fn state() -> MutexGuard<'static, State> {
+        STATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(super) fn enable() {
+        let mut current = state();
+        current.reached = false;
+        current.released = false;
+        current.finished = false;
+        ENABLED.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn pause_if_enabled() {
+        if !ENABLED.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let mut current = state();
+        current.reached = true;
+        REACHED.notify_all();
+        while !current.released {
+            current = RELEASED
+                .wait(current)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    pub(super) fn wait_reached(timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut current = state();
+        while !current.reached {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            current = REACHED
+                .wait_timeout(current, deadline - now)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+        true
+    }
+
+    pub(super) fn release() {
+        let mut current = state();
+        current.released = true;
+        RELEASED.notify_all();
+    }
+
+    pub(super) fn finished() {
+        let mut current = state();
+        current.finished = true;
+        FINISHED.notify_all();
+    }
+
+    pub(super) fn wait_finished(timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut current = state();
+        while !current.finished {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            current = FINISHED
+                .wait_timeout(current, deadline - now)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+        true
+    }
+}
+
+fn idle_monitor(weak: std::sync::Weak<HelperService>, wake: Arc<IdleWake>, idle_timeout: Duration) {
+    loop {
+        let generation = wake.lock();
+        let Some(service) = weak.upgrade() else {
+            break;
+        };
+        #[cfg(debug_assertions)]
+        service.idle_wakes.fetch_add(1, Ordering::SeqCst);
+        let wait_for = {
+            let mut state = service.lock_state();
+            if state.child.is_none() {
+                None
+            } else {
+                let elapsed = service
+                    .idle_now()
+                    .saturating_duration_since(state.last_used);
+                if elapsed >= idle_timeout {
+                    service.end_helper(&mut state);
+                    None
+                } else {
+                    Some(idle_timeout - elapsed)
+                }
+            }
+        };
+        #[cfg(debug_assertions)]
+        service.idle_checks.fetch_add(1, Ordering::SeqCst);
+        let observed = *generation;
+        #[cfg(test)]
+        monitor_test_hook::pause_if_enabled();
+        drop(generation);
+        drop(service);
+        let mut generation = wake.lock();
+        if *generation != observed {
+            continue;
+        }
+        if let Some(duration) = wait_for {
+            let deadline = Instant::now() + duration;
+            loop {
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                generation = wake.wait_timeout(generation, deadline - now);
+                if *generation != observed {
+                    break;
+                }
+            }
+        } else {
+            while *generation == observed {
+                generation = wake.wait(generation);
+            }
+        }
+    }
+    #[cfg(test)]
+    monitor_test_hook::finished();
+}
+
 impl HelperService {
     fn new(config: HelperConfig) -> Arc<Self> {
         let first_answer_timeout = config.first_answer_timeout;
@@ -535,26 +742,66 @@ impl HelperService {
                 last_used: Instant::now(),
             }),
             current_pid: AtomicU32::new(0),
+            idle_wake: Arc::new(IdleWake::new()),
+            #[cfg(debug_assertions)]
+            idle_offset: Mutex::new(Duration::ZERO),
+            #[cfg(debug_assertions)]
+            idle_wakes: AtomicUsize::new(0),
+            #[cfg(debug_assertions)]
+            idle_checks: AtomicUsize::new(0),
+            #[cfg(debug_assertions)]
+            observed_timeouts: Mutex::new(Vec::new()),
         });
         if !idle_timeout.is_zero() {
             let weak = Arc::downgrade(&service);
+            let wake = Arc::clone(&service.idle_wake);
             let _ = thread::Builder::new()
                 .name("ligpit-ocr-idle".to_string())
-                .spawn(move || loop {
-                    let pause = idle_timeout
-                        .min(Duration::from_secs(1))
-                        .max(Duration::from_millis(10));
-                    thread::sleep(pause);
-                    let Some(service) = weak.upgrade() else {
-                        break;
-                    };
-                    let mut state = service.lock_state();
-                    if state.child.is_some() && state.last_used.elapsed() >= idle_timeout {
-                        service.end_helper(&mut state);
-                    }
-                });
+                .spawn(move || idle_monitor(weak, wake, idle_timeout));
         }
         service
+    }
+
+    fn idle_now(&self) -> Instant {
+        #[cfg(debug_assertions)]
+        {
+            let offset = *self
+                .idle_offset
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Instant::now() + offset
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            Instant::now()
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn advance_idle_clock(&self, by: Duration) {
+        *self
+            .idle_offset
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) += by;
+        self.idle_wake.signal();
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn idle_wakes(&self) -> usize {
+        self.idle_wakes.load(Ordering::SeqCst)
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn idle_checks(&self) -> usize {
+        self.idle_checks.load(Ordering::SeqCst)
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn observed_timeouts(&self) -> Vec<Duration> {
+        self.observed_timeouts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     #[cfg(debug_assertions)]
@@ -669,7 +916,7 @@ impl HelperService {
             stdout,
         });
         state.warm = false;
-        state.last_used = Instant::now();
+        state.last_used = self.idle_now();
         Ok(())
     }
 
@@ -730,6 +977,11 @@ impl HelperService {
         } else {
             state.first_answer_timeout
         };
+        #[cfg(debug_assertions)]
+        self.observed_timeouts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(timeout);
         let outcome = match state.child.as_mut() {
             Some(child) => Self::exchange(child, width, height, sequence, pixels, timeout),
             None => Err(ExchangeError::Died),
@@ -760,13 +1012,16 @@ impl HelperService {
                 Err(temporary_failure(error.code()))
             }
         };
-        state.last_used = Instant::now();
+        state.last_used = self.idle_now();
+        drop(state);
+        self.idle_wake.signal();
         result
     }
 }
 
 impl Drop for HelperService {
     fn drop(&mut self) {
+        self.idle_wake.signal();
         let mut state = self.lock_state();
         if let Some(HelperChild {
             mut child,
@@ -790,7 +1045,7 @@ impl Drop for HelperService {
 }
 
 #[cfg(debug_assertions)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum FakeMode {
     Answer,
     Hang,
@@ -803,6 +1058,8 @@ enum FakeMode {
     TempErrorOnce,
     PermanentError,
     SlowOnce,
+    TimeoutCheck,
+    WaitForFile(PathBuf),
 }
 
 #[cfg(debug_assertions)]
@@ -820,7 +1077,10 @@ impl FakeMode {
             "temp-error-once" => Some(Self::TempErrorOnce),
             "permanent-error" => Some(Self::PermanentError),
             "slow-once" => Some(Self::SlowOnce),
-            _ => None,
+            "timeout-check" => Some(Self::TimeoutCheck),
+            _ => value
+                .strip_prefix("wait-file:")
+                .map(|path| Self::WaitForFile(PathBuf::from(path))),
         }
     }
 }
@@ -882,6 +1142,7 @@ fn fake_permanent_failure() -> HelperReply {
 enum FakeAction {
     Reply(HelperReply),
     ReplyAfter(Duration, HelperReply),
+    WaitForFile(PathBuf),
     Hang,
     DieHalfway,
     Nonsense,
@@ -889,7 +1150,7 @@ enum FakeAction {
 }
 
 #[cfg(debug_assertions)]
-fn fake_action(mode: FakeMode, sequence: u32) -> FakeAction {
+fn fake_action(mode: &FakeMode, sequence: u32) -> FakeAction {
     match mode {
         FakeMode::Answer => FakeAction::Reply(fake_answer()),
         FakeMode::Hang => FakeAction::Hang,
@@ -926,6 +1187,14 @@ fn fake_action(mode: FakeMode, sequence: u32) -> FakeAction {
                 FakeAction::ReplyAfter(FAKE_SLOW_DELAY, fake_answer())
             }
         }
+        FakeMode::TimeoutCheck => {
+            if sequence == 2 {
+                FakeAction::Reply(fake_answer())
+            } else {
+                FakeAction::Hang
+            }
+        }
+        FakeMode::WaitForFile(path) => FakeAction::WaitForFile(path.clone()),
     }
 }
 
@@ -956,7 +1225,7 @@ fn run_helper_server(fake: Option<FakeMode>) -> ! {
     let mut out = stdout.lock();
     for request in receiver {
         #[cfg(debug_assertions)]
-        if let Some(mode) = fake {
+        if let Some(mode) = &fake {
             match fake_action(mode, request.sequence) {
                 FakeAction::Reply(reply) => {
                     if write_reply(&mut out, &reply).is_err() {
@@ -966,6 +1235,14 @@ fn run_helper_server(fake: Option<FakeMode>) -> ! {
                 FakeAction::ReplyAfter(delay, reply) => {
                     thread::sleep(delay);
                     if write_reply(&mut out, &reply).is_err() {
+                        std::process::exit(0);
+                    }
+                }
+                FakeAction::WaitForFile(path) => {
+                    while !path.exists() {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    if write_reply(&mut out, &fake_answer()).is_err() {
                         std::process::exit(0);
                     }
                 }
@@ -1179,6 +1456,29 @@ mod tests {
         assert_eq!(
             read_reply(&mut io::Cursor::new(&cut)).unwrap_err(),
             ReplyError::Cut
+        );
+    }
+
+    #[test]
+    fn idle_monitor_as_last_owner_does_not_deadlock() {
+        monitor_test_hook::enable();
+        let service = HelperService::new(HelperConfig {
+            program: None,
+            args: Vec::new(),
+            first_answer_timeout: Duration::from_secs(1),
+            page_timeout: Duration::from_secs(1),
+            idle_timeout: Duration::from_secs(60),
+        });
+        assert!(
+            monitor_test_hook::wait_reached(Duration::from_secs(5)),
+            "idle monitor should reach the pause point"
+        );
+        assert_eq!(Arc::strong_count(&service), 2);
+        drop(service);
+        monitor_test_hook::release();
+        assert!(
+            monitor_test_hook::wait_finished(Duration::from_secs(3)),
+            "idle monitor deadlocked when it held the last reference"
         );
     }
 

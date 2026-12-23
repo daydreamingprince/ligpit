@@ -48,7 +48,7 @@ describe('search', () => {
     expect(field).toHaveFocus();
     type('records');
     await screen.findByRole('group', { name: 'Words inside' });
-    expect(core.called('search')).toEqual([{ query: 'records' }]);
+    await waitFor(() => expect(core.called('search')).toEqual([{ query: 'records' }]));
     await press('ArrowDown');
     await press('Enter');
     await screen.findByRole('dialog', { name: /\.(pdf|jpg)$/ });
@@ -63,8 +63,8 @@ describe('search', () => {
     await open();
     await press('Enter');
     await press('k', { metaKey: true });
-    const recent = within(screen.getByRole('group', { name: 'Recent' }));
-    expect(recent.getByRole('option')).toHaveTextContent(/Hedge trimmer warranty/);
+    const recent = within(await screen.findByRole('group', { name: 'Recent' }));
+    await waitFor(() => expect(recent.getByRole('option')).toHaveTextContent(/Hedge trimmer warranty/));
     await waitFor(() => expect(document.querySelector('.hit-thumb .page')).not.toBeNull());
     type('records');
     await screen.findByRole('group', { name: 'Words inside' });
@@ -132,17 +132,17 @@ describe('an open drawer', () => {
     await press('Enter');
     await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Open Warranties/ })));
     const row = await screen.findByRole('option', { name: /warranty/i });
-    expect(core.called('list_shelf')).toEqual([{ shelf: 'Warranties' }]);
-    expect(row).toHaveFocus();
+    await waitFor(() => expect(core.called('list_shelf')).toEqual([{ shelf: 'Warranties' }]));
+    await waitFor(() => expect(row).toHaveFocus());
     expect(screen.getByRole('button', { name: /^Open Warranties/ })).toHaveAccessibleName(/Open now$/);
     // The open drawer's own number does nothing.
     await press('2');
     await press('Enter');
     await screen.findByRole('dialog');
     await press('Escape');
-    expect(screen.getByRole('option', { name: /warranty/i })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole('option', { name: /warranty/i })).toHaveFocus());
     await press('Escape');
-    expect(screen.getByRole('button', { name: /File it/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /File it/ })).toBeInTheDocument();
     expect(core.filed).toHaveLength(1);
   });
 
@@ -171,8 +171,8 @@ describe('the large preview', () => {
     await press('+');
     screen.getByText('150%');
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Show the text' })));
-    expect(document.querySelector('pre')).toHaveTextContent('Harbourside');
-    expect(core.called('get_preview_text')).toEqual([{ id: 1 }]);
+    await waitFor(() => expect(document.querySelector('pre')).toHaveTextContent('Harbourside'));
+    await waitFor(() => expect(core.called('get_preview_text')).toEqual([{ id: 1 }]));
     await press('Escape');
     expect(screen.queryByRole('dialog')).toBeNull();
     await press('Enter');

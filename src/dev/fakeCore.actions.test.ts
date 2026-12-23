@@ -1,5 +1,5 @@
 // Tests for the pretend core's paper actions used by the drawer and preview buttons.
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearMocks } from '@tauri-apps/api/mocks';
 import { titleFromFilename } from '../features/desk/format';
 import { installFakeCore } from './fakeCore';
@@ -47,9 +47,8 @@ describe('fake core paper actions', () => {
     });
     const queued = await readAgain(paper!.id);
     expect(queued.ocrState).toBe('queued');
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(states).toEqual(['running', 'done']);
-    expect((await getFile(paper!.id)).ocrState).toBe('done');
+    await vi.waitFor(() => expect(states).toEqual(['running', 'done']));
+    await vi.waitFor(async () => expect((await getFile(paper!.id)).ocrState).toBe('done'));
     unlisten();
     expect(core.called('read_again')).toEqual([{ id: paper!.id }]);
   });

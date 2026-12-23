@@ -17,8 +17,10 @@ use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+#[cfg(debug_assertions)]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{mpsc, Mutex, MutexGuard, Once};
+use std::sync::{mpsc, Condvar, Mutex, MutexGuard, Once};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -61,6 +63,14 @@ static TIMEOUT_OVERRIDE_MS: AtomicU64 = AtomicU64::new(0);
 #[cfg(debug_assertions)]
 static READY_DELAY_MS: AtomicU64 = AtomicU64::new(0);
 static CACHE_IDLE_MS: AtomicU64 = AtomicU64::new(CACHE_IDLE_TIMEOUT.as_millis() as u64);
+#[cfg(debug_assertions)]
+static CACHE_WATCHER_WAKES: AtomicUsize = AtomicUsize::new(0);
+#[cfg(debug_assertions)]
+static CACHE_WATCHER_EXPIRIES: AtomicUsize = AtomicUsize::new(0);
+#[cfg(debug_assertions)]
+static CACHE_WATCHER_TIMEOUTS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(debug_assertions)]
+static CACHE_WATCHER_EMPTY: AtomicBool = AtomicBool::new(false);
 static ACTIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 static SESSIONS_STARTED: AtomicUsize = AtomicUsize::new(0);
 static LAST_PID: AtomicU32 = AtomicU32::new(0);
@@ -88,6 +98,10 @@ pub mod testing {
         ACTIVE_SESSIONS, CACHE_IDLE_MS, LAST_PID, READY_DELAY_MS, SESSIONS_STARTED,
         TIMEOUT_OVERRIDE_MS,
     };
+    #[cfg(debug_assertions)]
+    use super::{
+        CACHE_WATCHER_EMPTY, CACHE_WATCHER_EXPIRIES, CACHE_WATCHER_TIMEOUTS, CACHE_WATCHER_WAKES,
+    };
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
@@ -109,6 +123,10 @@ pub mod testing {
 
     pub fn set_cache_idle_timeout(timeout: Duration) {
         CACHE_IDLE_MS.store(timeout.as_millis().max(1) as u64, Ordering::SeqCst);
+        let has_document = { super::lock_cache().is_some() };
+        if has_document {
+            super::signal_cache_watcher();
+        }
     }
 
     pub fn reset_cache_idle_timeout() {
@@ -116,10 +134,30 @@ pub mod testing {
             super::CACHE_IDLE_TIMEOUT.as_millis() as u64,
             Ordering::SeqCst,
         );
+        let has_document = { super::lock_cache().is_some() };
+        if has_document {
+            super::signal_cache_watcher();
+        }
     }
 
     pub fn clear_cached_document() {
         super::end_cached_document();
+    }
+
+    pub fn cache_watcher_wakes() -> usize {
+        CACHE_WATCHER_WAKES.load(Ordering::SeqCst)
+    }
+
+    pub fn cache_watcher_expiries() -> usize {
+        CACHE_WATCHER_EXPIRIES.load(Ordering::SeqCst)
+    }
+
+    pub fn cache_watcher_timeouts() -> usize {
+        CACHE_WATCHER_TIMEOUTS.load(Ordering::SeqCst)
+    }
+
+    pub fn cache_watcher_is_empty() -> bool {
+        CACHE_WATCHER_EMPTY.load(Ordering::SeqCst)
     }
 
     pub fn active_sessions() -> usize {
@@ -474,7 +512,51 @@ struct CachedDocument {
     last_used: Instant,
 }
 
+struct CacheWake {
+    generation: Mutex<u64>,
+    changed: Condvar,
+}
+
+impl CacheWake {
+    const fn new() -> Self {
+        Self {
+            generation: Mutex::new(0),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, u64> {
+        self.generation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn signal(&self) {
+        let mut generation = self.lock();
+        *generation = generation.wrapping_add(1);
+        self.changed.notify_all();
+    }
+
+    fn wait<'a>(&self, generation: MutexGuard<'a, u64>) -> MutexGuard<'a, u64> {
+        self.changed
+            .wait(generation)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn wait_timeout<'a>(
+        &self,
+        generation: MutexGuard<'a, u64>,
+        duration: Duration,
+    ) -> MutexGuard<'a, u64> {
+        self.changed
+            .wait_timeout(generation, duration)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .0
+    }
+}
+
 static CACHED_DOCUMENT: Mutex<Option<CachedDocument>> = Mutex::new(None);
+static CACHE_WAKE: CacheWake = CacheWake::new();
 static CACHE_WATCHER: Once = Once::new();
 
 fn lock_cache() -> MutexGuard<'static, Option<CachedDocument>> {
@@ -483,22 +565,69 @@ fn lock_cache() -> MutexGuard<'static, Option<CachedDocument>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+fn signal_cache_watcher() {
+    CACHE_WAKE.signal();
+}
+
+fn cache_watcher_loop() {
+    loop {
+        let generation = CACHE_WAKE.lock();
+        #[cfg(debug_assertions)]
+        CACHE_WATCHER_WAKES.fetch_add(1, Ordering::SeqCst);
+        let (wait_for, expired) = {
+            let mut cache = lock_cache();
+            match cache.as_ref() {
+                Some(entry) => {
+                    let elapsed = entry.last_used.elapsed();
+                    let timeout = cache_idle_timeout();
+                    if elapsed >= timeout {
+                        let old = cache.take();
+                        #[cfg(debug_assertions)]
+                        CACHE_WATCHER_EXPIRIES.fetch_add(1, Ordering::SeqCst);
+                        (None, old)
+                    } else {
+                        (Some(timeout - elapsed), None)
+                    }
+                }
+                None => (None, None),
+            }
+        };
+        #[cfg(debug_assertions)]
+        CACHE_WATCHER_EMPTY.store(wait_for.is_none(), Ordering::SeqCst);
+        let observed = *generation;
+        drop(generation);
+        drop(expired);
+        let mut generation = CACHE_WAKE.lock();
+        if *generation != observed {
+            continue;
+        }
+        if let Some(duration) = wait_for {
+            let deadline = Instant::now() + duration;
+            loop {
+                let now = Instant::now();
+                if now >= deadline {
+                    #[cfg(debug_assertions)]
+                    CACHE_WATCHER_TIMEOUTS.fetch_add(1, Ordering::SeqCst);
+                    break;
+                }
+                generation = CACHE_WAKE.wait_timeout(generation, deadline - now);
+                if *generation != observed {
+                    break;
+                }
+            }
+        } else {
+            while *generation == observed {
+                generation = CACHE_WAKE.wait(generation);
+            }
+        }
+    }
+}
+
 fn ensure_cache_watcher() {
     CACHE_WATCHER.call_once(|| {
         let _ = thread::Builder::new()
             .name("ligpit-pdf-cache".to_string())
-            .spawn(|| loop {
-                thread::sleep(Duration::from_millis(250));
-                let mut cache = lock_cache();
-                if cache
-                    .as_ref()
-                    .is_some_and(|entry| entry.last_used.elapsed() >= cache_idle_timeout())
-                {
-                    let old = cache.take();
-                    drop(cache);
-                    drop(old);
-                }
-            });
+            .spawn(cache_watcher_loop);
     });
 }
 
@@ -507,35 +636,56 @@ pub(crate) fn end_cached_document() {
         let mut cache = lock_cache();
         cache.take()
     };
+    let had_document = old.is_some();
     drop(old);
+    if had_document {
+        signal_cache_watcher();
+    }
 }
 
 pub(crate) fn open_cached(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
     ensure_cache_watcher();
-    let mut cache = lock_cache();
-    if let Some(entry) = cache.as_mut() {
-        if entry.bytes.as_slice() == bytes {
-            entry.last_used = Instant::now();
-            let pages = entry.pages;
-            return Ok(PdfOpen::Ok(super::PdfDocumentInfo { pages }));
+    let mut old = None;
+    let mut stray = None;
+    let outcome = (|| {
+        let mut cache = lock_cache();
+        if let Some(entry) = cache.as_mut() {
+            if entry.bytes.as_slice() == bytes {
+                entry.last_used = Instant::now();
+                let pages = entry.pages;
+                return Ok(PdfOpen::Ok(super::PdfDocumentInfo { pages }));
+            }
         }
-    }
-    let old = cache.take();
+        old = cache.take();
+        let mut session = match PdfSession::start_for_picture() {
+            Ok(session) => session,
+            Err(error) => return Err(error),
+        };
+        match session.open(bytes) {
+            Ok(state) => {
+                match state {
+                    PdfOpen::Ok(info) => {
+                        *cache = Some(CachedDocument {
+                            bytes: bytes.to_vec(),
+                            pages: info.pages,
+                            session,
+                            last_used: Instant::now(),
+                        });
+                    }
+                    PdfOpen::NeedsPassword | PdfOpen::Invalid => stray = Some(session),
+                }
+                Ok(state)
+            }
+            Err(error) => {
+                stray = Some(session);
+                Err(error)
+            }
+        }
+    })();
     drop(old);
-    let mut session = PdfSession::start_for_picture()?;
-    let state = session.open(bytes)?;
-    match state {
-        PdfOpen::Ok(info) => {
-            *cache = Some(CachedDocument {
-                bytes: bytes.to_vec(),
-                pages: info.pages,
-                session,
-                last_used: Instant::now(),
-            });
-        }
-        PdfOpen::NeedsPassword | PdfOpen::Invalid => drop(session),
-    }
-    Ok(state)
+    drop(stray);
+    signal_cache_watcher();
+    outcome
 }
 
 pub(crate) fn render_page_cached(
@@ -547,42 +697,58 @@ pub(crate) fn render_page_cached(
         return Err(PdfError::InvalidDpi);
     }
     ensure_cache_watcher();
-    let mut cache = lock_cache();
-    let same_document = cache
-        .as_ref()
-        .is_some_and(|entry| entry.bytes.as_slice() == bytes);
-    if !same_document {
-        let old = cache.take();
-        drop(old);
-        let mut session = PdfSession::start_for_picture()?;
-        let pages = match session.open(bytes)? {
-            PdfOpen::Ok(info) => info.pages,
-            PdfOpen::NeedsPassword => {
-                drop(session);
-                return Err(PdfError::NeedsPassword);
+    let mut discarded = Vec::new();
+    let mut stray = None;
+    let result = (|| {
+        let mut cache = lock_cache();
+        let same_document = cache
+            .as_ref()
+            .is_some_and(|entry| entry.bytes.as_slice() == bytes);
+        if !same_document {
+            if let Some(old) = cache.take() {
+                discarded.push(old);
             }
-            PdfOpen::Invalid => {
-                drop(session);
-                return Err(PdfError::Invalid);
-            }
+            let mut session = match PdfSession::start_for_picture() {
+                Ok(session) => session,
+                Err(error) => return Err(error),
+            };
+            let pages = match session.open(bytes) {
+                Ok(PdfOpen::Ok(info)) => info.pages,
+                Ok(PdfOpen::NeedsPassword) => {
+                    stray = Some(session);
+                    return Err(PdfError::NeedsPassword);
+                }
+                Ok(PdfOpen::Invalid) => {
+                    stray = Some(session);
+                    return Err(PdfError::Invalid);
+                }
+                Err(error) => {
+                    stray = Some(session);
+                    return Err(error);
+                }
+            };
+            *cache = Some(CachedDocument {
+                bytes: bytes.to_vec(),
+                pages,
+                session,
+                last_used: Instant::now(),
+            });
+        }
+        let result = {
+            let entry = cache.as_mut().expect("cached PDF document");
+            entry.last_used = Instant::now();
+            entry.session.render_page(page, dpi)
         };
-        *cache = Some(CachedDocument {
-            bytes: bytes.to_vec(),
-            pages,
-            session,
-            last_used: Instant::now(),
-        });
-    }
-    let result = {
-        let entry = cache.as_mut().expect("cached PDF document");
-        entry.last_used = Instant::now();
-        entry.session.render_page(page, dpi)
-    };
-    if matches!(result, Err(PdfError::TimedOut) | Err(PdfError::Invalid)) {
-        let old = cache.take();
-        drop(cache);
-        drop(old);
-    }
+        if matches!(result, Err(PdfError::TimedOut) | Err(PdfError::Invalid)) {
+            if let Some(removed) = cache.take() {
+                discarded.push(removed);
+            }
+        }
+        result
+    })();
+    drop(discarded);
+    drop(stray);
+    signal_cache_watcher();
     result
 }
 

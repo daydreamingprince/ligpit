@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{temp_dir, write_file};
+use common::{cpu_duration, cpu_duration_once, min_cpu_span, temp_dir, write_file};
 use image::{DynamicImage, Rgb, RgbImage};
 use ligpit_lib::commands::{AppState, FileEdits, VaultState};
 use ligpit_lib::fsops;
@@ -13,7 +13,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 struct FixedEngine {
     text: String,
@@ -166,41 +166,68 @@ fn volume_ten_thousand_papers_stays_responsive() {
         if run > 0 {
             drop(state);
         }
-        let started = Instant::now();
-        state = AppState::new(&app_data, FixedEngine::new("unused"));
-        start_elapsed = start_elapsed.min(started.elapsed());
+        let (next, elapsed) = cpu_duration("volume start", || {
+            AppState::new(&app_data, FixedEngine::new("unused"))
+        });
+        state = next;
+        start_elapsed = start_elapsed.min(elapsed);
     }
     let after_rss = rss_kb().unwrap_or(0);
     assert_eq!(state.vault_status().state, VaultState::Ready);
 
     let mut search_elapsed = Duration::MAX;
     for _ in 0..3 {
-        let started = Instant::now();
-        let hits = state.search("VOLUME TOKEN").expect("search");
-        search_elapsed = search_elapsed.min(started.elapsed());
+        let (hits, elapsed) = cpu_duration("volume search", || {
+            state.search("VOLUME TOKEN").expect("search")
+        });
+        search_elapsed = search_elapsed.min(elapsed);
         assert_eq!(hits.len(), 30);
     }
 
     let mut list_elapsed = Duration::MAX;
     for _ in 0..3 {
-        let started = Instant::now();
-        let receipts = state.list_shelf("Receipts").expect("list shelf");
-        list_elapsed = list_elapsed.min(started.elapsed());
+        let (receipts, elapsed) = cpu_duration("volume list", || {
+            state.list_shelf("Receipts").expect("list shelf")
+        });
+        list_elapsed = list_elapsed.min(elapsed);
         assert!(!receipts.is_empty());
     }
 
-    let mut file_elapsed = Duration::MAX;
-    for index in 0..3u8 {
-        let name = format!("new-paper-{index}.png");
-        let (filing_id, _, _) =
-            import_ready(&state, temp.path(), &name, &synthetic_png(77 + index));
-        let started = Instant::now();
-        file_paper(&state, filing_id, "Receipts", "2026-03-15", &name);
-        file_elapsed = file_elapsed.min(started.elapsed());
-    }
+    // Warm the one-time rules setup so the measured filings are the same
+    // steady-state work the old best-of-three loop timed.
+    let warm_name = "new-paper-warmup.png".to_string();
+    let (warm_id, _, _) = import_ready(&state, temp.path(), &warm_name, &synthetic_png(76));
+    file_paper(&state, warm_id, "Receipts", "2026-03-15", &warm_name);
+
+    // Filing changes state, so it cannot repeat the same paper. File batches
+    // of independent papers in one measured span until the span is at least
+    // ten clock steps long, then divide by the batch size.
+    let target = min_cpu_span();
+    let mut next_paper = 0usize;
+    let mut batch_size = 3usize;
+    let file_elapsed = loop {
+        let mut batch = Vec::with_capacity(batch_size);
+        for _ in 0..batch_size {
+            let index = next_paper;
+            next_paper += 1;
+            let name = format!("new-paper-{index}.png");
+            let seed = 77u8.wrapping_add(index as u8);
+            let (filing_id, _, _) = import_ready(&state, temp.path(), &name, &synthetic_png(seed));
+            batch.push((filing_id, name));
+        }
+        let ((), elapsed) = cpu_duration_once("volume file batch", || {
+            for (filing_id, name) in &batch {
+                file_paper(&state, *filing_id, "Receipts", "2026-03-15", name);
+            }
+        });
+        if elapsed >= target {
+            break elapsed / u32::try_from(batch_size).expect("batch size fits in u32");
+        }
+        batch_size *= 2;
+    };
 
     eprintln!(
-        "volume 10000: start={start_elapsed:?} search={search_elapsed:?} list={list_elapsed:?} file={file_elapsed:?} rss_before={before_rss}kb rss_after={after_rss}kb"
+        "volume 10000 cpu: start={start_elapsed:?} search={search_elapsed:?} list={list_elapsed:?} file={file_elapsed:?} rss_before={before_rss}kb rss_after={after_rss}kb"
     );
     // Debug builds run this scan unoptimized; the strict user threshold is
     // checked for interactive operations below and this bound catches the old

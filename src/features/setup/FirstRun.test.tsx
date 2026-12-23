@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { clearMocks } from '@tauri-apps/api/mocks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installFakeCore, type Scenario } from '../../dev/fakeCore';
@@ -26,15 +26,15 @@ describe('FirstRun', () => {
     expect(screen.getByRole('heading', { name: 'Where should Ligpit keep your files?' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Continue' })).toHaveFocus();
     await click('Continue');
-    expect(core.called('vault_choose')).toEqual([{ path: '/made-up/Documents/Ligpit Vault' }]);
-    expect(done).toHaveBeenCalledWith('/made-up/Documents/Ligpit Vault', null);
+    await waitFor(() => expect(core.called('vault_choose')).toEqual([{ path: '/made-up/Documents/Ligpit Vault' }]));
+    await waitFor(() => expect(done).toHaveBeenCalledWith('/made-up/Documents/Ligpit Vault', null));
   });
 
   it('uses the folder picker, and cancelling keeps the value', async () => {
     const { core } = await open({ picked: null });
     await click('Choose another folder');
     expect(screen.getByText('/made-up/Documents/Ligpit Vault')).toBeInTheDocument();
-    expect(core.called('plugin:dialog|open')).toHaveLength(1);
+    await waitFor(() => expect(core.called('plugin:dialog|open')).toHaveLength(1));
   });
 
   it('explains a synced folder before Continue is pressed', async () => {
@@ -42,7 +42,7 @@ describe('FirstRun', () => {
     expect(await screen.findByText(/This folder syncs with OneDrive\. That works well\./)).toBeInTheDocument();
     expect(core.called('vault_choose')).toEqual([]);
     await click('Continue');
-    expect(done).toHaveBeenCalledWith('/made-up/Documents/Ligpit Vault', 'OneDrive');
+    await waitFor(() => expect(done).toHaveBeenCalledWith('/made-up/Documents/Ligpit Vault', 'OneDrive'));
   });
 
   const path = '/made-up/Documents/Ligpit Vault';
@@ -71,7 +71,7 @@ describe('FirstRun', () => {
   it('still says so if the folder turns out unwritable on Continue', async () => {
     await open({ failures: { vault_choose: 'vaultUnavailable' } });
     await click('Continue');
-    expect(screen.getByRole('alert')).toHaveTextContent('Ligpit can’t save to this folder. Choose another one.');
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Ligpit can’t save to this folder. Choose another one.'));
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
   });
 
@@ -86,7 +86,7 @@ describe('FirstRun', () => {
     await screen.findByText('/made-up/Other');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByText(/OneDrive/)).toBeNull();
-    expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled());
   });
 
   it('puts focus on the way out, and mentions a drive, when a folder that is not there cannot be made', async () => {

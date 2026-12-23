@@ -113,6 +113,26 @@ impl VisionEngine {
         self.helper.is_warm()
     }
 
+    #[cfg(debug_assertions)]
+    pub fn testing_advance_idle_clock(&self, by: Duration) {
+        self.helper.advance_idle_clock(by);
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn testing_idle_wakes(&self) -> usize {
+        self.helper.idle_wakes()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn testing_idle_checks(&self) -> usize {
+        self.helper.idle_checks()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn testing_observed_timeouts(&self) -> Vec<Duration> {
+        self.helper.observed_timeouts()
+    }
+
     /// Languages Vision can currently recognize for an accurate request.
     pub fn supported_languages() -> Result<Vec<String>> {
         autoreleasepool(|_| {

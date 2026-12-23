@@ -9,12 +9,12 @@
 mod common;
 
 use chrono::NaiveDate;
-use common::best_duration;
+use common::best_cpu_duration;
 use ligpit_lib::paths::ShelfKind;
 use ligpit_lib::rules::{suggest, DateOrder, SuggestInput, Suggestion};
 use std::fs;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn today() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 12, 22).expect("today should be valid")
@@ -787,8 +787,7 @@ fn hostile_inputs(len: usize) -> Vec<(&'static str, String)> {
 fn long_and_hostile_inputs_stay_fast() {
     let receipt = long_receipt_text(20_000);
     assert_eq!(receipt.len(), 20_000);
-    let elapsed = best_duration(5, "20k receipt", || {
-        let started = Instant::now();
+    let elapsed = best_cpu_duration(2, "20k receipt", || {
         let got = suggest(SuggestInput {
             filename: "scan.pdf",
             text: &receipt,
@@ -801,17 +800,15 @@ fn long_and_hostile_inputs_stay_fast() {
             got.date,
             NaiveDate::from_ymd_opt(2026, 3, 14).expect("date")
         );
-        started.elapsed()
     });
-    println!("perf 20000-char receipt: {elapsed:?}");
+    println!("perf 20000-char receipt: {elapsed:?} cpu");
     assert!(
         elapsed < Duration::from_secs(2),
-        "20k receipt took too long: {elapsed:?}"
+        "20k receipt took too long: {elapsed:?} cpu"
     );
 
     let small_receipt = long_receipt_text(5_000);
-    let small = best_duration(5, "5k receipt", || {
-        let started = Instant::now();
+    let small = best_cpu_duration(2, "5k receipt", || {
         let _ = suggest(SuggestInput {
             filename: "scan.pdf",
             text: &small_receipt,
@@ -820,10 +817,9 @@ fn long_and_hostile_inputs_stay_fast() {
             exif_date: None,
             modified_date: None,
         });
-        started.elapsed()
     });
     let ratio = elapsed.as_secs_f64() / small.as_secs_f64().max(1e-9);
-    println!("perf 5000-char receipt: {small:?} (20k/5k ratio {ratio:.2}x)");
+    println!("perf 5000-char receipt: {small:?} cpu (20k/5k ratio {ratio:.2}x)");
     assert!(
         ratio < 12.0,
         "20k receipt should scale about linearly: {small:?} -> {elapsed:?}"
@@ -831,8 +827,7 @@ fn long_and_hostile_inputs_stay_fast() {
 
     let hostile_small = hostile_inputs(5_000);
     for ((name, text), (_, small_text)) in hostile_inputs(20_000).into_iter().zip(hostile_small) {
-        let took = best_duration(3, name, || {
-            let started = Instant::now();
+        let took = best_cpu_duration(2, name, || {
             let _ = suggest(SuggestInput {
                 filename: "hostile.pdf",
                 text: &text,
@@ -841,10 +836,8 @@ fn long_and_hostile_inputs_stay_fast() {
                 exif_date: None,
                 modified_date: None,
             });
-            started.elapsed()
         });
-        let took_small = best_duration(3, name, || {
-            let started = Instant::now();
+        let took_small = best_cpu_duration(2, name, || {
             let _ = suggest(SuggestInput {
                 filename: "hostile.pdf",
                 text: &small_text,
@@ -853,15 +846,14 @@ fn long_and_hostile_inputs_stay_fast() {
                 exif_date: None,
                 modified_date: None,
             });
-            started.elapsed()
         });
         let ratio = took.as_secs_f64() / took_small.as_secs_f64().max(1e-9);
         println!(
-            "perf hostile {name}: 5000 chars {took_small:?}, 20000 chars {took:?} ({ratio:.2}x)"
+            "perf hostile {name}: 5000 chars {took_small:?} cpu, 20000 chars {took:?} cpu ({ratio:.2}x)"
         );
         assert!(
             took < Duration::from_secs(2),
-            "hostile input {name} took too long: {took:?}"
+            "hostile input {name} took too long: {took:?} cpu"
         );
         assert!(
             ratio < 12.0,

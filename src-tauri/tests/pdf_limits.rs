@@ -449,6 +449,71 @@ fn page_pictures_reuse_last_document_helper_and_end_it() {
 }
 
 #[test]
+fn cache_watcher_sleeps_while_idle_and_wakes_once_at_the_timeout() {
+    let _serial = serial();
+    let _guard = TestGuard;
+    let bytes = text_pdf("Watcher timing paper 6363");
+
+    let _ = pdf::render_page(&bytes, 0, 72).expect("warm render");
+    pdf::testing::clear_cached_document();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !pdf::testing::cache_watcher_is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "cache watcher should settle with no document"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let idle_wakes = pdf::testing::cache_watcher_wakes();
+    let idle_timeouts = pdf::testing::cache_watcher_timeouts();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        pdf::testing::cache_watcher_wakes(),
+        idle_wakes,
+        "cache watcher must not wake while there is no document"
+    );
+    assert_eq!(
+        pdf::testing::cache_watcher_timeouts(),
+        idle_timeouts,
+        "cache watcher must not time out while there is no document"
+    );
+
+    pdf::testing::set_cache_idle_timeout(Duration::from_millis(120));
+    let expiries = pdf::testing::cache_watcher_expiries();
+    let _ = pdf::render_page(&bytes, 0, 72).expect("cached render");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while pdf::testing::active_sessions() != 0 || !pdf::testing::cache_watcher_is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "idle cached document should end by itself"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        pdf::testing::cache_watcher_expiries(),
+        expiries + 1,
+        "the idle document should be ended once"
+    );
+    assert_eq!(
+        pdf::testing::cache_watcher_timeouts(),
+        idle_timeouts + 1,
+        "one timeout wake-up should end the idle document"
+    );
+    let after = pdf::testing::cache_watcher_wakes();
+    assert_eq!(
+        after,
+        idle_wakes + 2,
+        "one wake to arm the timer and one for the timeout"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        pdf::testing::cache_watcher_wakes(),
+        after,
+        "cache watcher must not wake again after the document is ended"
+    );
+}
+
+#[test]
 fn vault_close_ends_cached_page_helper() {
     let _serial = serial();
     let _guard = TestGuard;

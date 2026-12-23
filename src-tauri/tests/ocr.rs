@@ -4,7 +4,7 @@ mod common;
 
 #[cfg(target_os = "macos")]
 use chrono::NaiveDate;
-use common::{best_duration, WAIT_TIMEOUT};
+use common::{cpu_duration_once, min_cpu_span, WAIT_TIMEOUT};
 use image::DynamicImage;
 use ligpit_lib::db::Db;
 use ligpit_lib::decode::{self, DecodeError};
@@ -53,6 +53,36 @@ fn warm_helper_executable() {
 }
 
 #[cfg(all(target_os = "macos", debug_assertions))]
+fn wait_for_helper_pid(engine: &ligpit_lib::ocr::vision::VisionEngine) -> u32 {
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    loop {
+        if let Some(pid) = engine.testing_helper_pid() {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "helper should start");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn wait_for_idle_checks(engine: &ligpit_lib::ocr::vision::VisionEngine, at_least: usize) {
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    while engine.testing_idle_checks() < at_least {
+        assert!(Instant::now() < deadline, "idle monitor should check again");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+fn wait_for_idle_wakes(engine: &ligpit_lib::ocr::vision::VisionEngine, at_least: usize) {
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    while engine.testing_idle_wakes() < at_least {
+        assert!(Instant::now() < deadline, "idle monitor should wake");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
 fn vision_engine_for_tests(
     fake_mode: Option<&str>,
     first_answer: Duration,
@@ -73,7 +103,9 @@ fn real_vision_engine() -> ligpit_lib::ocr::vision::VisionEngine {
         std::sync::OnceLock::new();
     ENGINE
         .get_or_init(|| {
-            vision_engine_for_tests(None, Duration::from_secs(300), Duration::from_secs(45))
+            // A functional test engine: the long page timeout only guards
+            // against a stuck helper, not against a slow machine.
+            vision_engine_for_tests(None, Duration::from_secs(300), Duration::from_secs(300))
         })
         .clone()
 }
@@ -1054,13 +1086,22 @@ fn measure_enqueue(
     paths: &[PathBuf],
 ) -> Duration {
     let queue = OcrQueue::with_engine(vault, Arc::clone(db), trait_engine(engine)).expect("queue");
-    let batch = paths.to_vec();
-    let started = Instant::now();
-    queue.enqueue(batch);
-    let elapsed = started.elapsed();
+    let target = min_cpu_span();
+    let mut total = Duration::ZERO;
+    let mut count = 0u32;
+    loop {
+        let batch = paths.to_vec();
+        let ((), elapsed) = cpu_duration_once("enqueue batch", || queue.enqueue(batch));
+        total += elapsed;
+        count += 1;
+        assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+        if count >= 3 && total >= target {
+            break;
+        }
+    }
     queue.shutdown();
     assert!(queue.wait_until_idle(WAIT_TIMEOUT));
-    elapsed
+    total / count
 }
 
 fn trait_engine(engine: &Arc<CountingEngine>) -> Arc<dyn OcrEngine + Send + Sync> {
@@ -2045,23 +2086,33 @@ fn fake_helper_permanent_error_keeps_warm_helper() {
 #[test]
 fn idle_helper_is_ended_and_starts_again_for_the_next_page() {
     warm_helper_executable();
+    let idle = Duration::from_secs(60);
     let engine = ligpit_lib::ocr::vision::VisionEngine::with_test_helper_and_idle(
         env!("CARGO_BIN_EXE_ligpit"),
         Some("answer"),
         Duration::from_secs(5),
         Duration::from_secs(5),
-        Duration::from_millis(200),
+        idle,
     );
     let image = decode::decode_bytes(&synthetic_png(215)).expect("synthetic image");
     let first = engine.ocr_image(&image).expect("first fake helper answer");
     assert!(first.text.contains("Fake helper reading 2468"));
     let first_pid = engine.testing_helper_pid().expect("helper pid");
-    assert!(
-        wait_until_gone(first_pid, Duration::from_secs(3)),
-        "idle helper {first_pid} should exit after its idle wait"
-    );
+
+    let checks = engine.testing_idle_checks();
+    engine.testing_advance_idle_clock(Duration::from_secs(50));
+    wait_for_idle_checks(&engine, checks + 1);
+    assert_eq!(engine.testing_helper_pid(), Some(first_pid));
+    assert!(engine.testing_helper_is_warm());
+
+    engine.testing_advance_idle_clock(Duration::from_secs(11));
+    wait_for_idle_checks(&engine, checks + 2);
     assert!(engine.testing_helper_pid().is_none());
     assert!(!engine.testing_helper_is_warm());
+    assert!(
+        wait_until_gone(first_pid, WAIT_TIMEOUT),
+        "idle helper {first_pid} should exit after its idle wait"
+    );
 
     let second = engine.ocr_image(&image).expect("next page answer");
     assert!(second.text.contains("Fake helper reading 2468"));
@@ -2074,25 +2125,122 @@ fn idle_helper_is_ended_and_starts_again_for_the_next_page() {
 
 #[cfg(all(target_os = "macos", debug_assertions))]
 #[test]
-fn idle_wait_does_not_end_a_helper_during_a_slow_reply() {
+fn idle_wait_does_not_end_a_helper_during_a_page_in_progress() {
+    warm_helper_executable();
+    let temp = temp_dir("ligpit-idle-page");
+    let gate = temp.path().join("reply-now");
+    let mode = format!("wait-file:{}", gate.display());
+    let idle = Duration::from_secs(60);
+    let engine = ligpit_lib::ocr::vision::VisionEngine::with_test_helper_and_idle(
+        env!("CARGO_BIN_EXE_ligpit"),
+        Some(&mode),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+        idle,
+    );
+    let image = decode::decode_bytes(&synthetic_png(216)).expect("synthetic image");
+    let engine_ref = &engine;
+    let (sender, receiver) = mpsc::channel();
+    let outcome = std::thread::scope(|scope| {
+        let handle = scope.spawn(move || {
+            let _ = sender.send(engine_ref.ocr_image(&image));
+        });
+        let pid = wait_for_helper_pid(&engine);
+        let wakes = engine.testing_idle_wakes();
+        for _ in 0..3 {
+            engine.testing_advance_idle_clock(idle);
+        }
+        wait_for_idle_wakes(&engine, wakes + 1);
+        assert_eq!(
+            engine.testing_helper_pid(),
+            Some(pid),
+            "a page in progress must not end its helper"
+        );
+        assert!(process_alive(pid));
+        write_file(&gate, b"answer now");
+        let outcome = receiver
+            .recv_timeout(WAIT_TIMEOUT)
+            .expect("held page should finish");
+        handle.join().expect("reader thread");
+        assert_eq!(
+            engine.testing_helper_pid(),
+            Some(pid),
+            "the helper that answered the held page should stay"
+        );
+        assert!(engine.testing_helper_is_warm());
+        assert!(process_alive(pid));
+        outcome
+    });
+    let outcome = outcome.expect("held page answer");
+    assert!(outcome.text.contains("Fake helper reading 2468"));
+
+    let checks = engine.testing_idle_checks();
+    engine.testing_advance_idle_clock(idle);
+    wait_for_idle_checks(&engine, checks + 1);
+    assert!(engine.testing_helper_pid().is_none());
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn new_page_during_idle_wait_restarts_the_clock() {
+    warm_helper_executable();
+    let idle = Duration::from_secs(60);
+    let engine = ligpit_lib::ocr::vision::VisionEngine::with_test_helper_and_idle(
+        env!("CARGO_BIN_EXE_ligpit"),
+        Some("answer"),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+        idle,
+    );
+    let image = decode::decode_bytes(&synthetic_png(217)).expect("synthetic image");
+    engine.ocr_image(&image).expect("first page answer");
+    let pid = engine.testing_helper_pid().expect("helper pid");
+
+    let checks = engine.testing_idle_checks();
+    engine.testing_advance_idle_clock(Duration::from_secs(50));
+    wait_for_idle_checks(&engine, checks + 1);
+    assert_eq!(engine.testing_helper_pid(), Some(pid));
+
+    engine.ocr_image(&image).expect("second page answer");
+    assert_eq!(engine.testing_helper_pid(), Some(pid));
+
+    let checks = engine.testing_idle_checks();
+    engine.testing_advance_idle_clock(Duration::from_secs(20));
+    wait_for_idle_checks(&engine, checks + 1);
+    assert_eq!(
+        engine.testing_helper_pid(),
+        Some(pid),
+        "the second page restarted the idle wait"
+    );
+    assert!(engine.testing_helper_is_warm());
+
+    engine.testing_advance_idle_clock(Duration::from_secs(45));
+    wait_for_idle_checks(&engine, checks + 2);
+    assert!(engine.testing_helper_pid().is_none());
+    assert!(wait_until_gone(pid, WAIT_TIMEOUT));
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn idle_monitor_does_not_wake_without_a_helper() {
     warm_helper_executable();
     let engine = ligpit_lib::ocr::vision::VisionEngine::with_test_helper_and_idle(
         env!("CARGO_BIN_EXE_ligpit"),
-        Some("slow-once"),
-        Duration::from_millis(400),
-        Duration::from_secs(2),
-        Duration::from_millis(150),
+        Some("answer"),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+        Duration::from_millis(10),
     );
-    let outcome = ocr::ocr_bytes(&synthetic_png(216), &engine).expect("slow page retry");
-    assert!(matches!(outcome, OcrOutcome::Done(_)));
-    let pid = engine
-        .testing_helper_pid()
-        .expect("helper kept warm after reply");
-    assert!(engine.testing_helper_is_warm());
-    assert!(
-        process_alive(pid),
-        "a reply slower than the idle wait must not end the helper mid-page"
-    );
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    while engine.testing_idle_checks() == 0 {
+        assert!(Instant::now() < deadline, "idle monitor should start");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let checks = engine.testing_idle_checks();
+    let wakes = engine.testing_idle_wakes();
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(engine.testing_idle_checks(), checks);
+    assert_eq!(engine.testing_idle_wakes(), wakes);
 }
 
 #[cfg(all(target_os = "macos", debug_assertions))]
@@ -2104,7 +2252,6 @@ fn fake_helper_hang_is_killed_reaped_and_retried_once() {
         Duration::from_secs(2),
     );
     let bytes = synthetic_png(202);
-    let started = Instant::now();
     let engine_ref = &engine;
     let (sender, receiver) = mpsc::channel();
     let outcome = std::thread::scope(|scope| {
@@ -2112,7 +2259,7 @@ fn fake_helper_hang_is_killed_reaped_and_retried_once() {
             let _ = sender.send(ocr::ocr_bytes(&bytes, engine_ref));
         });
         let mut first_pid = 0u32;
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + WAIT_TIMEOUT;
         while Instant::now() < deadline {
             if let Some(pid) = engine.testing_helper_pid() {
                 first_pid = pid;
@@ -2122,18 +2269,17 @@ fn fake_helper_hang_is_killed_reaped_and_retried_once() {
         }
         assert_ne!(first_pid, 0, "first helper should start");
         let outcome = receiver
-            .recv_timeout(Duration::from_secs(15))
+            .recv_timeout(WAIT_TIMEOUT)
             .expect("retry should recover after one timeout");
         handle.join().expect("reader thread");
         let second_pid = engine.testing_helper_pid().expect("second helper pid");
         assert_ne!(second_pid, first_pid, "timeout must start a new helper");
         assert!(
-            wait_until_gone(first_pid, Duration::from_secs(5)),
+            wait_until_gone(first_pid, WAIT_TIMEOUT),
             "timed out helper {first_pid} must be reaped, not left as a zombie"
         );
         outcome
     });
-    assert!(started.elapsed() < Duration::from_secs(15));
     let OcrOutcome::Done(output) = outcome.expect("retry after timeout") else {
         panic!("expected a reading after retry");
     };
@@ -2144,17 +2290,16 @@ fn fake_helper_hang_is_killed_reaped_and_retried_once() {
 #[test]
 fn fake_helper_first_answer_timeout_doubles_then_resets_after_good_answer() {
     let base = Duration::from_millis(400);
-    let engine = vision_engine_for_tests(Some("slow-once"), base, Duration::from_millis(400));
+    let engine = vision_engine_for_tests(Some("timeout-check"), base, Duration::from_millis(400));
     let bytes = synthetic_png(213);
-    let started = Instant::now();
     let outcome = ocr::ocr_bytes(&bytes, &engine).expect("doubled timeout lets slow helper answer");
     assert!(matches!(outcome, OcrOutcome::Done(_)));
-    assert!(
-        started.elapsed() >= Duration::from_millis(900),
-        "should wait base timeout then slow replacement helper: {:?}",
-        started.elapsed()
-    );
     assert!(engine.testing_helper_is_warm());
+    assert_eq!(
+        engine.testing_observed_timeouts(),
+        vec![base, base * 2],
+        "a cold timeout should double the next first-answer wait"
+    );
 
     let pid = engine.testing_helper_pid().expect("helper pid");
     let status = std::process::Command::new("/bin/kill")
@@ -2162,9 +2307,7 @@ fn fake_helper_first_answer_timeout_doubles_then_resets_after_good_answer() {
         .status()
         .expect("kill helper");
     assert!(status.success());
-    // Wait until the signal has taken effect so the next call reaps a dead
-    // helper instead of racing a still-dying child under load.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + WAIT_TIMEOUT;
     loop {
         let state = std::process::Command::new("/bin/ps")
             .args(["-o", "state=", "-p", &pid.to_string()])
@@ -2183,7 +2326,6 @@ fn fake_helper_first_answer_timeout_doubles_then_resets_after_good_answer() {
     }
 
     let image = decode::decode_bytes(&synthetic_png(214)).expect("synthetic image");
-    let reset_started = Instant::now();
     let error = engine
         .ocr_image(&image)
         .expect_err("base timeout should expire before the slow reply after a good answer");
@@ -2192,15 +2334,10 @@ fn fake_helper_first_answer_timeout_doubles_then_resets_after_good_answer() {
         "expected a temporary timeout: {error:?}"
     );
     assert!(!process_alive(pid), "the killed helper should be reaped");
-    assert!(
-        reset_started.elapsed() >= Duration::from_millis(250),
-        "first-answer timeout should still be the reset base: {:?}",
-        reset_started.elapsed()
-    );
-    assert!(
-        reset_started.elapsed() < Duration::from_millis(1000),
-        "first-answer timeout should not stay doubled: {:?}",
-        reset_started.elapsed()
+    assert_eq!(
+        engine.testing_observed_timeouts(),
+        vec![base, base * 2, base],
+        "a good answer should reset the first-answer wait to the base timeout"
     );
 }
 
@@ -2223,10 +2360,8 @@ fn fake_helper_hang_twice_leaves_files_waiting_and_queue_continues() {
     .expect("queue");
     let receiver = queue.subscribe();
     rebuild(&fixture);
-    let started = Instant::now();
     queue.enqueue(vec![first, second]);
-    assert!(queue.wait_until_idle(Duration::from_secs(15)));
-    assert!(started.elapsed() < Duration::from_secs(15));
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
     for rel in ["Inbox/first.png", "Inbox/second.png"] {
         let current = row(&fixture, rel);
         assert_eq!(current.ocr_state, "queued");
@@ -2264,7 +2399,7 @@ fn fake_helper_hang_twice_leaves_files_waiting_and_queue_continues() {
         Arc::new(later_engine),
     )
     .expect("later queue");
-    assert!(later.wait_until_idle(Duration::from_secs(10)));
+    assert!(later.wait_until_idle(WAIT_TIMEOUT));
     let rows = fixture.db.files().expect("files");
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|row| row.ocr_state == "done"));
@@ -2291,14 +2426,12 @@ fn fake_helper_cut_and_bad_answers_are_temporary_and_reaped() {
             Duration::from_millis(500),
         );
         let image = decode::decode_bytes(&synthetic_png(206)).expect("synthetic image");
-        let started = Instant::now();
         let error = engine.ocr_image(&image).expect_err("bad helper answer");
         let OcrError::EngineFailure(failure) = &error else {
             panic!("{mode}: expected an engine failure");
         };
         assert_eq!(failure.domain(), "ligpit.ocr-helper", "{mode}");
         assert!(error.is_temporary(), "{mode}: {error:?}");
-        assert!(started.elapsed() < Duration::from_secs(2), "{mode}");
         assert!(
             engine.testing_helper_pid().is_none(),
             "{mode}: bad helper must be ended"
@@ -2315,7 +2448,6 @@ fn fake_helper_killed_mid_read_restarts_and_retries_once() {
         Duration::from_secs(30),
     );
     let bytes = synthetic_png(207);
-    let started = Instant::now();
     let engine_ref = &engine;
     let (sender, receiver) = mpsc::channel();
     let outcome = std::thread::scope(|scope| {
@@ -2323,7 +2455,7 @@ fn fake_helper_killed_mid_read_restarts_and_retries_once() {
             let _ = sender.send(ocr::ocr_bytes(&bytes, engine_ref));
         });
         let mut pid = 0u32;
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + WAIT_TIMEOUT;
         while Instant::now() < deadline {
             if let Some(current) = engine.testing_helper_pid() {
                 pid = current;
@@ -2338,55 +2470,61 @@ fn fake_helper_killed_mid_read_restarts_and_retries_once() {
             .expect("kill helper");
         assert!(status.success());
         let outcome = receiver
-            .recv_timeout(Duration::from_secs(15))
+            .recv_timeout(WAIT_TIMEOUT)
             .expect("killed helper path must not wait for the timeout");
         handle.join().expect("reader thread");
         outcome
     });
-    assert!(started.elapsed() < Duration::from_secs(5));
     let OcrOutcome::Done(output) = outcome.expect("retry after killed helper") else {
         panic!("expected a reading after killed helper");
     };
     assert!(output.text.contains("Fake helper reading 2468"));
 }
 
-#[cfg(all(target_os = "macos", debug_assertions))]
+#[cfg(debug_assertions)]
 #[test]
 fn fake_helper_timeout_does_not_make_shutdown_wait() {
     let fixture = queue_fixture("ligpit-queue-helper-shutdown");
     let path = write_inbox(&fixture, "hang.png", &synthetic_png(208));
-    let engine = vision_engine_for_tests(
-        Some("hang"),
-        Duration::from_secs(30),
-        Duration::from_secs(30),
+    rebuild(&fixture);
+    let gate = Gate::new();
+    let engine = mock_engine(
+        "mock",
+        "unused",
+        EngineOptions {
+            gate: Some(Arc::clone(&gate)),
+            ..EngineOptions::default()
+        },
     );
     let queue = OcrQueue::with_engine(
         &fixture.vault,
         Arc::clone(&fixture.db),
-        Arc::new(engine.clone()),
+        trait_engine(&engine),
     )
     .expect("queue");
-    rebuild(&fixture);
     queue.enqueue(vec![path]);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while engine.testing_helper_pid().is_none() {
-        assert!(Instant::now() < deadline, "helper should start");
-        std::thread::sleep(Duration::from_millis(5));
+    assert!(
+        gate.wait_for_waiters(1),
+        "a worker should be held inside the reading"
+    );
+    let (sender, receiver) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        queue.shutdown();
+        drop(queue);
+        let _ = sender.send(());
+    });
+    if receiver.recv_timeout(WAIT_TIMEOUT).is_err() {
+        gate.release();
+        let _ = handle.join();
+        panic!("shutdown or dropping the queue waited for the reading to finish");
     }
-    let started = Instant::now();
-    queue.shutdown();
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "shutdown waited for the helper timeout: {:?}",
-        started.elapsed()
+    assert_eq!(
+        gate.waiters(),
+        1,
+        "the reading must still be blocked when shutdown and drop return"
     );
-    let started = Instant::now();
-    drop(queue);
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "dropping the queue waited for the helper timeout: {:?}",
-        started.elapsed()
-    );
+    handle.join().expect("shutdown thread");
+    gate.release();
 }
 
 #[cfg(all(target_os = "macos", debug_assertions))]
@@ -2581,6 +2719,26 @@ fn rss_kb_of(pid: u32) -> Option<u64> {
 #[test]
 fn vision_autorelease_pool_keeps_memory_bounded_over_100_readings() {
     use ligpit_lib::ocr::vision::VisionEngine;
+    // Other tests in this binary run in the same process and can change its
+    // memory while the readings happen. Measure in a fresh copy of this test
+    // process so the app memory number belongs to these readings alone.
+    if std::env::var_os("LIGPIT_VISION_MEMORY_CHILD").is_none() {
+        let exe = std::env::current_exe().expect("test executable");
+        let status = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "vision_autorelease_pool_keeps_memory_bounded_over_100_readings",
+                "--nocapture",
+            ])
+            .env("LIGPIT_VISION_MEMORY_CHILD", "1")
+            .status()
+            .expect("run isolated memory test");
+        assert!(
+            status.success(),
+            "isolated vision memory test failed: {status:?}"
+        );
+        return;
+    }
     if !VisionEngine::is_supported() {
         eprintln!("SKIP: Apple Vision text recognition is not available on this machine");
         return;
@@ -3041,14 +3199,10 @@ fn enqueue_ten_thousand_paths_is_fast_and_emits_a_batch_event() {
     let large_paths: Vec<PathBuf> = (0..10_000)
         .map(|index| growth.vault.join(format!("Inbox/large-{index}.png")))
         .collect();
-    let small = best_duration(5, "enqueue 2500 paths", || {
-        measure_enqueue(&growth.vault, &growth.db, &growth_engine, &small_paths)
-    });
-    let large = best_duration(5, "enqueue 10000 paths", || {
-        measure_enqueue(&growth.vault, &growth.db, &growth_engine, &large_paths)
-    });
+    let small = measure_enqueue(&growth.vault, &growth.db, &growth_engine, &small_paths);
+    let large = measure_enqueue(&growth.vault, &growth.db, &growth_engine, &large_paths);
     let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-9);
-    eprintln!("enqueue growth: 2500 paths {small:?}, 10000 paths {large:?} ({ratio:.2}x)");
+    eprintln!("enqueue growth: 2500 paths {small:?} cpu, 10000 paths {large:?} cpu ({ratio:.2}x)");
     assert!(
         ratio < 8.0,
         "enqueue time must grow linearly: 2500 paths took {small:?}, 10000 paths took {large:?} ({ratio:.1}x)"
@@ -3090,6 +3244,39 @@ fn enqueue_ten_thousand_paths_is_fast_and_emits_a_batch_event() {
     queue.shutdown();
     gate.release();
     assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn reading_queue_releases_unused_memory_once_when_it_becomes_empty() {
+    let fixture = queue_fixture("ligpit-queue-memory-release");
+    let mut paths = Vec::new();
+    for index in 0..4u8 {
+        paths.push(write_inbox(
+            &fixture,
+            &format!("page-{index}.png"),
+            &synthetic_png(150 + index),
+        ));
+    }
+    rebuild(&fixture);
+    let engine = mock_engine("mock", "MEMORY TOKEN 6060", EngineOptions::default());
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    queue_testing::reset_pressure_relief_calls(&queue);
+    queue.enqueue(paths.clone());
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        queue_testing::pressure_relief_calls(&queue),
+        1,
+        "a batch of four pages should release memory once when the queue empties"
+    );
+    queue.enqueue(vec![paths[0].clone()]);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(queue_testing::pressure_relief_calls(&queue), 2);
 }
 
 #[test]

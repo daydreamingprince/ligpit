@@ -36,7 +36,7 @@ describe('the desk', () => {
     expect(core.called('import_paths')).toEqual([{ paths: ['/tmp/a.jpg'] }]);
     await press('Enter');
     await screen.findByText('Your desk is clear.');
-    expect(core.filed).toHaveLength(1);
+    await waitFor(() => expect(core.filed).toHaveLength(1));
     expect(core.filed[0]!.edits).toEqual({ shelf: 'Receipts' });
   });
 
@@ -44,8 +44,8 @@ describe('the desk', () => {
     const core = await open({ inbox: two() });
     await press('Enter');
     await press('Enter');
-    expect(core.filed.map((f) => f.id)).toEqual([1, 2]);
-    expect(await screen.findByText('Your desk is clear.')).toBeInTheDocument();
+    await screen.findByText('Your desk is clear.');
+    await waitFor(() => expect(core.filed.map((f) => f.id)).toEqual([1, 2]));
     expect(document.querySelector('[aria-live]')).toHaveTextContent('Your desk is clear.');
   });
 

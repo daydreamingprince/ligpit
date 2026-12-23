@@ -2401,18 +2401,29 @@ fn explorer_select_argument_is_built_purely_for_windows_paths() {
 #[cfg(unix)]
 #[test]
 fn reveal_child_is_reaped_in_the_background_without_holding_up_the_command() {
-    let started = Instant::now();
     let pid = ligpit_lib::commands::files::spawn_and_wait_in_background(
         "/bin/sleep",
-        &["0.5".to_string()],
+        &["30".to_string()],
     )
     .expect("spawn sleep");
+    let alive = std::process::Command::new("/bin/kill")
+        .args(["-0", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
     assert!(
-        started.elapsed() < Duration::from_millis(300),
-        "starting the program must not wait for it: {:?}",
-        started.elapsed()
+        alive,
+        "starting the program returned only after it had already finished"
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = std::process::Command::new("/bin/kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .expect("kill background child");
+    assert!(status.success());
+    let deadline = Instant::now() + common::WAIT_TIMEOUT;
     loop {
         let alive = std::process::Command::new("/bin/kill")
             .args(["-0", &pid.to_string()])

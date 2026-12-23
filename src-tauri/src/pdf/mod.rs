@@ -23,6 +23,35 @@ pub mod worker;
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub use worker::testing;
+
+/// In-process PDFium entry points for tests that measure the work PDFium and
+/// the page loops do, rather than the time a waiting caller spends for the
+/// helper process.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod in_process {
+    use super::*;
+
+    pub fn open(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
+        super::direct_open(bytes)
+    }
+
+    pub fn extract_text(bytes: &[u8]) -> Result<PdfText, PdfError> {
+        super::direct_extract_text(bytes)
+    }
+
+    pub fn extract_pages(bytes: &[u8]) -> Result<Vec<String>, PdfError> {
+        super::direct_extract_pages(bytes)
+    }
+
+    pub fn page_image_coverage(bytes: &[u8], page: usize) -> Result<f64, PdfError> {
+        super::direct_page_image_coverage(bytes, page)
+    }
+
+    pub fn render_page(bytes: &[u8], page: usize, dpi: u32) -> Result<DynamicImage, PdfError> {
+        super::direct_render_page(bytes, page, dpi)
+    }
+}
 pub(crate) use worker::PdfSession;
 
 /// Largest allowed width or height of a rendered page, in pixels.

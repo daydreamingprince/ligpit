@@ -6,6 +6,7 @@ pub mod decode;
 pub mod fsops;
 pub mod intake;
 pub mod leftovers;
+pub mod memory;
 pub mod metadata;
 pub mod ocr;
 pub mod paths;

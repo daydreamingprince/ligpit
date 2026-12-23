@@ -4,13 +4,12 @@
 mod common;
 
 use chrono::NaiveDate;
-use common::best_duration;
+use common::best_cpu_duration;
 use ligpit_lib::paths::{self, ShelfKind};
 use ligpit_lib::rules::{
     date_order_for_region, parse_exif_date, suggest, DateOrder, DocKind, ReminderCandidate,
     ReminderKind, ReminderSource, SuggestInput, Suggestion, MAX_TEXT_BYTES,
 };
-use std::time::Instant;
 
 fn d(year: i32, month: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year, month, day).expect("test date should be valid")
@@ -1519,33 +1518,38 @@ fn huge_text_is_capped_and_processed_quickly() {
     assert_eq!(at_cap.len(), MAX_TEXT_BYTES);
     assert!(past_cap.len() > MAX_TEXT_BYTES * 4);
 
-    let small = best_duration(5, "rules at the text cap", || {
-        let started = Instant::now();
-        let got = checked_suggest(input("huge.pdf", at_cap));
-        let elapsed = started.elapsed();
-        assert_eq!(got.date, today());
-        elapsed
-    });
-    let large = best_duration(5, "rules past the text cap", || {
-        let started = Instant::now();
-        let got = checked_suggest(input("huge.pdf", &past_cap));
-        let elapsed = started.elapsed();
-        assert_eq!(
-            got.date,
-            today(),
-            "date past the examined cap must be ignored"
-        );
-        elapsed
-    });
-    let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-9);
+    ligpit_lib::rules::testing::reset_examined_text_bytes();
+    let got_at_cap = checked_suggest(input("huge.pdf", at_cap));
+    let examined_at_cap = ligpit_lib::rules::testing::examined_text_bytes();
+    assert_eq!(got_at_cap.date, today());
+
+    ligpit_lib::rules::testing::reset_examined_text_bytes();
+    let got_past_cap = checked_suggest(input("huge.pdf", &past_cap));
+    let examined_past_cap = ligpit_lib::rules::testing::examined_text_bytes();
     eprintln!(
-        "capped text growth: {} bytes {small:?}, {} bytes {large:?} ({ratio:.2}x)",
+        "capped text examined: {} bytes at cap -> {examined_at_cap} bytes, {} bytes past cap -> {examined_past_cap} bytes",
         at_cap.len(),
         past_cap.len()
     );
+    assert_eq!(
+        got_past_cap.date,
+        today(),
+        "date past the examined cap must be ignored"
+    );
+    assert_eq!(got_past_cap.shelf, got_at_cap.shelf);
+    assert!(examined_at_cap > 0);
     assert!(
-        ratio < 2.5,
-        "text past the cap must cost about the same as text at the cap: at cap took {small:?}, past cap took {large:?} ({ratio:.1}x)"
+        examined_at_cap <= MAX_TEXT_BYTES,
+        "rules examined {examined_at_cap} bytes of text at the cap"
+    );
+    assert!(
+        examined_past_cap <= MAX_TEXT_BYTES,
+        "rules examined {examined_past_cap} bytes of a {} byte text; text past the cap must not be processed",
+        past_cap.len()
+    );
+    assert_eq!(
+        examined_past_cap, examined_at_cap,
+        "text past the cap must cost the same work as text at the cap"
     );
 
     let mut near_cap = "ACME HARDWARE\nOFFICIAL RECEIPT\n".to_string();
@@ -1854,31 +1858,25 @@ fn adversarial_digit_and_ocr_noise_input_stays_linear() {
     assert_eq!(small_text.len(), MAX_TEXT_BYTES / 4);
     assert_eq!(large_text.len(), MAX_TEXT_BYTES);
 
-    let small = best_duration(5, "rules adversarial input at 1/4 cap", || {
-        let started = Instant::now();
+    let small = best_cpu_duration(2, "rules adversarial input at 1/4 cap", || {
         let got = checked_suggest(input("noise.pdf", &small_text));
-        let elapsed = started.elapsed();
         assert_eq!(got.date, today());
         assert_eq!(got.shelf, None);
-        elapsed
     });
-    let large = best_duration(5, "rules adversarial input at cap", || {
-        let started = Instant::now();
+    let large = best_cpu_duration(2, "rules adversarial input at cap", || {
         let got = checked_suggest(input("noise.pdf", &large_text));
-        let elapsed = started.elapsed();
         assert_eq!(got.date, today());
         assert_eq!(got.shelf, None);
-        elapsed
     });
     let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-9);
     eprintln!(
-        "adversarial input growth: {} bytes {small:?}, {} bytes {large:?} ({ratio:.2}x)",
+        "adversarial input growth: {} bytes {small:?} cpu, {} bytes {large:?} cpu ({ratio:.2}x)",
         small_text.len(),
         large_text.len()
     );
     assert!(
         ratio < 8.0,
-        "adversarial input must stay linear: {} bytes took {small:?}, {} bytes took {large:?} ({ratio:.1}x)",
+        "adversarial input must stay linear: {} bytes took {small:?} cpu, {} bytes took {large:?} cpu ({ratio:.1}x)",
         small_text.len(),
         large_text.len()
     );
