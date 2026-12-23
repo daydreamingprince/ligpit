@@ -918,6 +918,50 @@ fn changed_inbox_paper_matching_another_papers_bytes_shares_typed_details_for_bo
 }
 
 #[test]
+fn clearing_a_due_date_on_a_changed_inbox_file_stays_cleared() {
+    let temp = temp_dir("ligpit-recovery-cleared-due-changed");
+    let app_data = temp.path().join("app");
+    let root = temp.path().join("Vault");
+    vault::create_vault(&root).expect("vault");
+    let inbox_file = vault_path(&root, "Inbox/paper.png");
+    write_file(&inbox_file, &synthetic_png(120));
+    let old_sha = fsops::sha256_file(&inbox_file).expect("old hash");
+    write_detailed_metadata(
+        &root,
+        &old_sha,
+        "Inbox/paper.png",
+        "Old Store",
+        "Old Item",
+        "2026-01-02",
+        "2028-03-04",
+        "Old note",
+        0,
+    );
+    let state = open_existing(&app_data, &root, FixedEngine::new("CLEAR DUE 1313"));
+    assert!(state.wait_until_ocr_idle(Duration::from_secs(30)));
+    let inbox_id = state.list_inbox().expect("inbox")[0].id;
+    write_file(&inbox_file, &synthetic_png(121));
+    let new_sha = fsops::sha256_file(&inbox_file).expect("new hash");
+    let error = state
+        .file_file(
+            inbox_id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                due_date: Some(String::new()),
+                ..FileEdits::default()
+            },
+        )
+        .expect_err("a changed file is taken in first");
+    assert_eq!(error.code, "fileChanged");
+    let meta = metadata::read_metadata(&root, &new_sha)
+        .expect("metadata read")
+        .expect("carried details for the changed bytes");
+    assert_eq!(meta.store.as_deref(), Some("Old Store"));
+    assert_eq!(meta.due_date, None, "cleared due date stays cleared");
+    assert_eq!(meta.state, "none");
+}
+
+#[test]
 fn an_invalid_edit_date_leaves_metadata_and_files_untouched() {
     for edits in [
         FileEdits {

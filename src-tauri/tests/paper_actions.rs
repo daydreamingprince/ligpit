@@ -3057,3 +3057,107 @@ fn a_move_that_cannot_save_details_says_it_moved_and_lists_the_new_place() {
         "Receipts/2026/receipt.png"
     );
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_file_changed_during_the_move_is_not_filed_or_moved() {
+    for filed_first in [false, true] {
+        let engine = TestEngine::fixed(TOKEN_A);
+        let fx = fixture_with(engine, "ligpit-changed-mid-move");
+        let (id, inbox_rel, _) = import_ready(&fx, "photo.png", 101);
+        let source_rel = if filed_first {
+            file_paper(&fx.state, id, "Receipts", "2026-03-14", "receipt.png")
+                .file
+                .path
+        } else {
+            inbox_rel
+        };
+        let source = vault_path(&fx.root, &source_rel);
+        let hooked = source.clone();
+        fsops_testing::set_fault(move |point| {
+            if point == fsops_testing::FaultPoint::BeforePublish && hooked.exists() {
+                let _ = fs::write(&hooked, b"changed while moving");
+            }
+            None
+        });
+        let result = if filed_first {
+            fx.state.move_file(id, "Bills", None)
+        } else {
+            fx.state.file_file(
+                id,
+                FileEdits {
+                    shelf: Some("Receipts".into()),
+                    ..FileEdits::default()
+                },
+            )
+        };
+        fsops_testing::clear();
+        assert_eq!(
+            result.expect_err("changed file is refused").code,
+            "fileChanged"
+        );
+        assert_eq!(read_file(&source), b"changed while moving");
+        assert_eq!(fx.state.get_file(id).expect("row").path, source_rel);
+    }
+}
+
+#[test]
+fn filing_an_already_filed_paper_again_keeps_the_original_undo_step() {
+    let fx = fixture_with(TestEngine::fixed(TOKEN_A), "ligpit-file-again-undo");
+    let (id, _, _) = import_ready(&fx, "photo.png", 209);
+    let filed = file_paper(&fx.state, id, "Receipts", "2026-03-14", "receipt.png");
+    let again = file_paper(&fx.state, id, "Receipts", "2026-03-14", "receipt.png");
+    assert_eq!(again.file.path, filed.file.path);
+    let undone = fx.state.undo_filing(id).expect("undo the original filing");
+    assert_eq!(undone.file.path, "Inbox/photo.png");
+    assert_eq!(
+        read_file(&vault_path(&fx.root, "Inbox/photo.png")),
+        synthetic_png(209)
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_filing_move_failure_after_saving_details_leaves_no_new_record() {
+    let fx = fixture_with(TestEngine::fixed(TOKEN_A), "ligpit-filing-move-fail");
+    let (id, rel, sha) = import_ready(&fx, "photo.png", 210);
+    fsops_testing::set_fault(|point| {
+        if point == fsops_testing::FaultPoint::BeforePublish {
+            Some(std::io::Error::other("injected publish failure"))
+        } else {
+            None
+        }
+    });
+    let result = fx.state.file_file(
+        id,
+        FileEdits {
+            shelf: Some("Receipts".into()),
+            ..FileEdits::default()
+        },
+    );
+    fsops_testing::clear();
+    assert_eq!(result.expect_err("failed move").code, "moveFailed");
+    assert_eq!(fx.state.get_file(id).expect("row").path, rel);
+    assert!(
+        metadata::read_metadata(&fx.root, &sha)
+            .expect("metadata read")
+            .is_none(),
+        "a failed move must not leave new metadata behind"
+    );
+}
+
+#[test]
+fn undoing_a_rename_keeps_a_page_turn_made_after_it() {
+    let fx = fixture_with(TestEngine::fixed(TOKEN_A), "ligpit-turn-after-rename");
+    let (id, _, sha) = import_ready(&fx, "photo.png", 102);
+    file_paper(&fx.state, id, "Receipts", "2026-03-14", "receipt.png");
+    fx.state.rename_file(id, "other.png").expect("rename");
+    fx.state.rotate_file(id, true).expect("turn");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let undone = fx.state.undo_filing(id).expect("undo rename");
+    assert_eq!(undone.file.rotated_deg, 90);
+    let saved = metadata::read_metadata(&fx.root, &sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(saved.rotation_deg(), 90);
+}

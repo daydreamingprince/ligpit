@@ -3460,6 +3460,54 @@ fn read_rotated_paper_twice(
 }
 
 #[test]
+fn a_page_turn_while_reading_sends_the_reading_again() {
+    let fixture = queue_fixture("ligpit-queue-turn-mid-read");
+    let bytes = synthetic_png(226);
+    let path = write_inbox(&fixture, "turning.png", &bytes);
+    let rel = "Inbox/turning.png";
+    let hash = sha256_hex(&bytes);
+    rebuild(&fixture);
+    let gate = Gate::new();
+    let engine = mock_engine(
+        "mock",
+        "TURNEDMID 7777",
+        EngineOptions {
+            gate: Some(Arc::clone(&gate)),
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    queue.enqueue(vec![path]);
+    assert!(gate.wait_for_waiters(1));
+    let mut meta = metadata::read_metadata(&fixture.vault, &hash)
+        .expect("metadata read")
+        .unwrap_or_else(|| metadata::Metadata::new(hash.clone(), rel));
+    meta.set_rotation_deg(90);
+    metadata::write_metadata(&fixture.vault, &meta).expect("turn saved");
+    gate.release();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        2,
+        "the turned page must be read again"
+    );
+    let (_, rotation) = metadata::read_ocr_record_with_rotation(&fixture.vault, &hash)
+        .expect("record read")
+        .expect("record");
+    assert_eq!(
+        rotation,
+        Some(90),
+        "the saved reading is for the turned page"
+    );
+    assert_eq!(row(&fixture, rel).ocr_state, "done");
+}
+
+#[test]
 fn a_turned_scan_keeps_its_typed_stamp() {
     let bytes = image_with_text_pdf([0, 0, 612, 792], &["Invoice 4471 Total 82.50"]);
     let (fixture, path, rel) = rotated_reading_fixture("ligpit-turn-stamp", "stamp.pdf", &bytes);

@@ -2,7 +2,9 @@
 
 mod common;
 
-use common::{cpu_duration, cpu_duration_once, min_cpu_span, temp_dir, write_file};
+use common::{
+    best_cpu_duration, cpu_duration, cpu_duration_once, min_cpu_span, temp_dir, write_file,
+};
 use image::{DynamicImage, Rgb, RgbImage};
 use ligpit_lib::commands::{AppState, FileEdits, VaultState};
 use ligpit_lib::fsops;
@@ -13,7 +15,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 struct FixedEngine {
     text: String,
@@ -272,14 +274,10 @@ fn suggestion_scans_a_full_year_folder_without_noticeable_delay() {
             .expect("paper in year folder");
     }
     let (id, _, _) = import_ready(&state, temp.path(), "new-receipt.png", &synthetic_png(88));
-    let mut best = Duration::MAX;
     let mut last = String::new();
-    for _ in 0..3 {
-        let started = Instant::now();
-        let suggestion = state.suggest_file(id).expect("suggestion");
-        best = best.min(started.elapsed());
-        last = suggestion.filename;
-    }
+    let best = best_cpu_duration(3, "volume suggest", || {
+        last = state.suggest_file(id).expect("suggestion").filename;
+    });
     eprintln!("suggest_file in a 10000 file year folder took {best:?} ({last})");
     assert!(
         best < Duration::from_millis(100),

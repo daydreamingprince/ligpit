@@ -649,6 +649,24 @@ fn publish_failure_leaves_source_intact_and_removes_partial() {
     assert_eq!(read_file(&src), source_bytes);
 }
 
+#[test]
+fn discard_published_file_leaves_changed_bytes_alone() {
+    let temp = temp_dir("ligpit-discard-changed");
+    let published = temp.path().join("filed.pdf");
+    let original = b"original published bytes";
+    write_file(&published, original);
+    let expected = fsops::sha256_file(&published).expect("original hash");
+    let changed = b"changed after publish";
+    write_file(&published, changed);
+
+    assert!(!fsops::discard_published_file(&published, &expected).expect("discard check"));
+    assert_eq!(read_file(&published), changed);
+
+    write_file(&published, original);
+    assert!(fsops::discard_published_file(&published, &expected).expect("discard original"));
+    assert!(!published.exists());
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn reserve_fallback_failure_removes_only_the_file_it_created() {
@@ -1453,5 +1471,46 @@ fn too_long_name_error_is_retried_with_a_shorter_name() {
     assert!(name.ends_with(".pdf"));
     assert_eq!(read_file(&published.path), b"retry content");
     assert_eq!(read_file(&src), b"retry content");
+    assert!(partial_names(&dest_dir).is_empty());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_very_long_name_is_shortened_more_than_once_when_needed() {
+    testing::clear();
+    let temp = temp_dir("ligpit-name-retry-twice");
+    let dest_dir = temp.path().join("dest");
+    fs::create_dir_all(&dest_dir).expect("destination should be created");
+    let src = temp.path().join("source").join("doc.pdf");
+    write_file(&src, b"retry twice content");
+    let preferred = format!("{}.pdf", "a".repeat(100));
+    let mut failures = 0;
+    testing::set_fault(move |point| {
+        if point == FaultPoint::BeforePublish && failures < 2 {
+            failures += 1;
+            Some(std::io::Error::new(
+                std::io::ErrorKind::InvalidFilename,
+                "injected name too long",
+            ))
+        } else {
+            None
+        }
+    });
+
+    let published = fsops::copy_into_dir(&src, &dest_dir, &preferred)
+        .expect("copy should shorten twice and succeed");
+    testing::clear();
+    let name = published
+        .path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("name should be utf8");
+    assert!(
+        name.len() < preferred.len() * 3 / 4,
+        "name should be shortened twice: {name}"
+    );
+    assert!(name.ends_with(".pdf"));
+    assert_eq!(read_file(&published.path), b"retry twice content");
+    assert_eq!(read_file(&src), b"retry twice content");
     assert!(partial_names(&dest_dir).is_empty());
 }

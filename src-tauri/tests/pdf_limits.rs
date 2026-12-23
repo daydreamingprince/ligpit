@@ -720,7 +720,7 @@ fn cache_watcher_sleeps_while_idle_and_wakes_once_at_the_timeout() {
 
     let _ = pdf::render_page(&bytes, 0, 72).expect("warm render");
     pdf::testing::clear_cached_document();
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + WAIT_TIMEOUT;
     while !pdf::testing::cache_watcher_is_empty() {
         assert!(
             Instant::now() < deadline,
@@ -743,7 +743,7 @@ fn cache_watcher_sleeps_while_idle_and_wakes_once_at_the_timeout() {
 
     pdf::testing::set_cache_idle_timeout(Duration::from_millis(120));
     let _ = pdf::render_page(&bytes, 0, 72).expect("cached render");
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + WAIT_TIMEOUT;
     while pdf::testing::active_sessions() != 0 || !pdf::testing::cache_watcher_is_empty() {
         assert!(
             Instant::now() < deadline,

@@ -358,6 +358,13 @@ fn metadata_rejects_invalid_hashes_paths_dates_states_and_sizes() {
     assert!(metadata::write_metadata(&root, &bad_hash).is_err());
     assert_eq!(read_file(&path), original);
 
+    assert!(metadata::is_valid_sha256(&good_hash));
+    assert!(!metadata::is_valid_sha256(&good_hash.to_ascii_uppercase()));
+    let mut upper_hash = good.clone();
+    upper_hash.sha256 = good_hash.to_ascii_uppercase();
+    assert!(metadata::write_metadata(&root, &upper_hash).is_err());
+    assert_eq!(read_file(&path), original);
+
     let path_cases = [
         ("Inbox/photo.png", true, true),
         ("Inbox/Bill?.pdf", true, true),
@@ -559,6 +566,99 @@ fn metadata_does_not_follow_links() {
     } else {
         eprintln!("skipping metadata symlink assertion: symlinks unavailable");
     }
+}
+
+#[test]
+fn metadata_does_not_follow_folder_links() {
+    let temp = temp_dir("ligpit-metadata-folder-link");
+    let root = temp.path().join("Vault");
+    vault::create_vault(&root).expect("vault");
+    let outside = temp.path().join("outside-metadata");
+    fs::create_dir_all(&outside).expect("outside folder");
+    let metadata_dir = root.join(".ligpit").join("metadata");
+    if fs::symlink_metadata(&metadata_dir).is_ok() {
+        fs::remove_dir(&metadata_dir).expect("empty metadata folder");
+    }
+    if make_dir_link(&outside, &metadata_dir).is_err() {
+        eprintln!("skipping metadata folder link assertion: links unavailable");
+        return;
+    }
+    let hash = sha('7');
+    let meta = valid_metadata(&hash, "Receipts/2026/doc.pdf");
+    let err = metadata::write_metadata(&root, &meta).expect_err("linked folder must refuse writes");
+    assert!(
+        matches!(err, metadata::MetadataError::Link { .. }),
+        "unexpected {err:?}"
+    );
+    assert_eq!(entry_names(&outside), Vec::<String>::new());
+    write_file(
+        &outside.join(format!("{hash}.json")),
+        &serde_json::to_vec(&meta).expect("json"),
+    );
+    let err = metadata::read_metadata(&root, &hash).expect_err("linked folder must refuse reads");
+    assert!(
+        matches!(err, metadata::MetadataError::Link { .. }),
+        "unexpected {err:?}"
+    );
+}
+
+#[test]
+fn metadata_migration_does_not_replace_filed_details() {
+    let temp = temp_dir("ligpit-migrate-keeps-existing-details");
+    let root = temp.path().join("Vault");
+    vault::create_vault(&root).expect("vault");
+    let old_hash = sha('6');
+    let new_hash = sha('7');
+    let old = valid_metadata(&old_hash, "Inbox/old.pdf");
+    metadata::write_metadata(&root, &old).expect("old metadata");
+    let mut newer = valid_metadata(&new_hash, "Receipts/2026/new.pdf");
+    newer.store = Some("Typed here".to_string());
+    newer.item = Some("Keep me".to_string());
+    metadata::write_metadata(&root, &newer).expect("newer metadata");
+    let err = metadata::migrate_metadata(&root, &old_hash, &new_hash, "Receipts/2026/new.pdf")
+        .expect_err("migration must not replace typed details");
+    assert!(
+        matches!(err, metadata::MetadataError::AlreadyExists { .. }),
+        "unexpected {err:?}"
+    );
+    assert_eq!(
+        metadata::read_metadata(&root, &new_hash)
+            .expect("read")
+            .expect("exists"),
+        newer
+    );
+}
+
+#[test]
+fn ocr_record_rejects_unsupported_rotation() {
+    let temp = temp_dir("ligpit-ocr-rotation");
+    let root = temp.path().join("Vault");
+    vault::create_vault(&root).expect("vault");
+    let hash = sha('4');
+    let record = OcrRecord {
+        engine: Some("vision".to_string()),
+        state: "done".to_string(),
+        text: "Body text".to_string(),
+    };
+    let err = metadata::write_ocr_record_with_rotation(&root, &hash, &record, Some(45))
+        .expect_err("unsupported rotation must not be written");
+    assert!(
+        matches!(err, metadata::MetadataError::InvalidField { .. }),
+        "unexpected {err:?}"
+    );
+    assert!(!metadata::ocr_path(&root, &hash).exists());
+
+    let bad_hash = sha('5');
+    let bad_path = metadata::ocr_path(&root, &bad_hash);
+    let raw = b"engine: vision\nstate: done\nrotation: 45\n\nBody text";
+    write_file(&bad_path, raw);
+    let err = metadata::read_ocr_record_with_rotation(&root, &bad_hash)
+        .expect_err("unsupported rotation on disk must not be read");
+    assert!(
+        matches!(err, metadata::MetadataError::InvalidField { .. }),
+        "unexpected {err:?}"
+    );
+    assert_eq!(read_file(&bad_path), raw);
 }
 
 #[test]

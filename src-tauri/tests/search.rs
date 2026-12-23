@@ -1556,3 +1556,33 @@ fn rebuilding_the_index_drops_stale_correction_words() {
         "a removed word must not be corrected after rebuilding the index: {removed_typo:?}"
     );
 }
+
+#[test]
+fn papers_dated_on_either_end_of_a_range_are_found() {
+    let fixture = fixture("ligpit-search-edges");
+    for (name, date) in [("first", "2026-03-01"), ("last", "2026-03-31")] {
+        let rel = format!("Receipts/2026/{name}.pdf");
+        let hash = add_document(&fixture, &rel, name.as_bytes(), "acme hardware");
+        let mut record = metadata_for(&hash, &rel);
+        record.date = Some(date.to_string());
+        metadata::write_metadata(&fixture.vault, &record).expect("metadata");
+    }
+    let (db, _) = rebuild(&fixture);
+    let (from, to) = (Some("2026-03-01"), Some("2026-03-31"));
+    for words in ["", "acme"] {
+        let narrowed = search::search_page(&db, search::SearchQuery::new(words).dates(from, to))
+            .expect("narrowed");
+        assert_eq!(
+            (narrowed.total, narrowed.hits.len()),
+            (2, 2),
+            "dates, words {words:?}"
+        );
+        let typed = search::search_page(&db, search::SearchQuery::new(words).typed_dates(from, to))
+            .expect("typed");
+        assert_eq!(
+            (typed.total, typed.hits.len()),
+            (2, 2),
+            "typed, words {words:?}"
+        );
+    }
+}
