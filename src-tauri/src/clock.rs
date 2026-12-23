@@ -242,15 +242,19 @@ mod tests {
         let clock = FakeClock::new();
         let (_sender, receiver) = mpsc::channel::<()>();
         let wait_clock = Arc::clone(&clock);
+        let started = std::time::Instant::now();
         let handle = thread::spawn(move || {
             wait_for(&receiver, wait_clock.as_ref(), Duration::from_millis(120))
         });
         thread::sleep(Duration::from_millis(60));
         clock.advance_awake(Duration::from_millis(121));
         assert_eq!(handle.join().expect("wait thread"), Err(WaitError::Timeout));
+        // The fake clock stands still until it is advanced, so a slow computer
+        // that oversleeps the pause above earns one more full wait each 120 ms.
+        let full_waits = started.elapsed().as_millis() / 120;
         assert!(
-            clock.samples() <= 3,
-            "a 120 ms wait sampled the clock {} times",
+            clock.samples() as u128 <= 3 + full_waits,
+            "{full_waits} full 120 ms waits sampled the clock {} times",
             clock.samples()
         );
     }
