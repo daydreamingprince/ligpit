@@ -36,8 +36,8 @@ export function QrView({ onClose, onAddFiles }: Props) {
   const chosen = found.find((r) => r.sha256 === chosenId) ?? (query ? found[0] : KINDS.flatMap((k) => found.filter((r) => r.kind === k))[0]) ?? null;
 
   useEffect(() => {
+    root.current?.focus();
     void store.load();
-    field.current?.focus();
   }, [store]);
 
   useEffect(() => {
@@ -72,7 +72,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
     if (record.kind === 'sign_in_code') return focusIn('.qr-say .primary');
     const set = alike(found, record);
     if (set.length > 1) {
-      opener.current = field.current;
+      opener.current = document.activeElement as HTMLElement;
       return setChoice(set);
     }
     const opened = await store.open(record.sha256);
@@ -151,7 +151,10 @@ export function QrView({ onClose, onAddFiles }: Props) {
       return;
     }
     if (target.matches('input')) return;
-    if (event.key === '/') {
+    if (event.key === 'Enter' && target.matches('.qr-row')) {
+      take();
+      void go();
+    } else if (event.key === '/') {
       take();
       field.current?.focus();
     } else if (target.matches('.qr-row') && /^Arrow(Up|Down)$/.test(event.key)) {
@@ -183,7 +186,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
   const layered = !!(fullRecord || choice);
 
   return (
-    <div className="qr" role="dialog" aria-modal="true" aria-label="QR codes" ref={root}>
+    <div className="qr" role="dialog" aria-modal="true" aria-label="QR codes" tabIndex={-1} ref={root}>
       <div className="qr-base" inert={layered}>
         <header className="qr-top">
           <button type="button" className="tb" onClick={onClose}>
@@ -200,6 +203,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
                 value={query}
                 placeholder="Type a name, then press Enter"
                 aria-label="Find a code by name, app or kind"
+                autoFocus
                 autoComplete="off"
                 spellCheck={false}
                 onChange={(e) => {

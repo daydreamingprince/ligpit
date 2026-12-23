@@ -106,8 +106,10 @@ export async function drawQr(qr: FakeQr, maxPx: number): Promise<ArrayBuffer> {
   const paper = qr.codes.length > 1;
   const side = Math.max(1, Math.floor(maxPx / 33)) * 33;
   const canvas = document.createElement('canvas');
-  canvas.width = paper ? Math.round(maxPx * 0.72) : side;
-  canvas.height = paper ? maxPx : side;
+  // Never so small that the codes on a paper lose their cells.
+  const tall = Math.max(maxPx, 720);
+  canvas.width = paper ? Math.round(tall * 0.72) : side;
+  canvas.height = paper ? tall : side;
   const c = canvas.getContext('2d')!;
   const id = qr.record.sha256;
   if (paper) {

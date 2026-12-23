@@ -79,6 +79,21 @@ describe('the QR view', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it('puts the person in the search field as soon as the view opens', async () => {
+    open();
+    const input = await field();
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it('opens the chosen row with Enter', async () => {
+    open();
+    await type('kuya');
+    press('ArrowDown');
+    await waitFor(() => expect(document.activeElement?.className).toContain('qr-row'));
+    press('Enter');
+    await screen.findByRole('dialog', { name: 'Kuya Example' });
+  });
+
   it('asks which one when two codes look alike, and arrows swap them', async () => {
     open();
     await type('tita');
