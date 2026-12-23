@@ -16,7 +16,8 @@ another site.
 ## Before you start
 
 - **Mac:** an Apple Silicon Mac (M1 or later) running macOS 13 or later. The
-  0.1.0 download does not run on Intel Macs.
+  0.1.0 download does not run on Intel Macs. To see which you have, open the
+  Apple menu, then **About This Mac**: an Apple Silicon Mac shows **Chip**.
 - **Windows:** 64-bit Windows 10 or 11. **Windows is a preview and has not been
   tried by hand.** Automated checks build and test it on Windows, but nobody
   has yet clicked through the installer and warnings on a real Windows PC.
@@ -70,7 +71,9 @@ To open it anyway:
    it.
 3. Scroll to **Security** and click **Open Anyway**. Apple says this button is
    available for about an hour after you try to open the app. If it is not
-   there, double-click Ligpit again, then look again.
+   there, double-click Ligpit again, then look again. Apple's Mac User Guide
+   also lists a click on **Open** just before **Open Anyway**; if you see that
+   button, click it. We have not been able to confirm what it looks like.
 4. The warning appears again. Click **Open**.
 5. Enter your Mac login password, then click **OK**.
 
@@ -93,6 +96,10 @@ documentation, but the exact dialogs may look different on your PC.
 3. Follow the installer. It installs Ligpit for your user account only, not
    for every person who uses the PC. A per-user install normally does not ask
    for administrator permission.
+
+Microsoft's pages name this warning and **Run anyway**, but not **More info**.
+We have not been able to confirm that button on a real PC. On a work computer,
+your company's rules may block Ligpit with no way to continue.
 
 **Why this happens:** Ligpit has no paid Authenticode code-signing
 certificate. Microsoft's documentation says an unsigned download has no
@@ -192,6 +199,8 @@ removed. Your papers folder is not touched.
 
 Wording and steps checked on 2026-12-23 from the makers' own pages:
 
+- Apple Support, “Mac computers with Apple silicon”:
+  <https://support.apple.com/en-us/116943>
 - Apple Support, “Safely open apps on your Mac”:
   <https://support.apple.com/en-us/102445>
 - Apple Mac User Guide, “Open a Mac app from an unknown developer”:

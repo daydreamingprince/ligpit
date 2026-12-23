@@ -1,0 +1,180 @@
+<!doctype html>
+<!-- One switch: data-release below is "soon" (nothing to download) or "out" (0.1.0 is published). See site/CONCEPT.md. -->
+<html lang="en" data-release="soon">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Get Ligpit: from the download to your first paper</title>
+<meta name="description" content="How to get Ligpit on a Mac or Windows PC, why your computer warns you the first time, and how to file your first paper.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#EDE7DA" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121110" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://ligpit.princegrivialde.dev/get/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/IBMPlexSans-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/IBMPlexSans-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/css/fonts.css">
+<link rel="stylesheet" href="/css/tokens.css">
+<link rel="stylesheet" href="/css/get.css">
+<script src="/js/get.js"></script>
+</head>
+<body>
+<header class="top"><a class="brand" href="/"><img src="/favicon.svg" alt="" width="24" height="24"><span>Ligpit</span></a></header>
+<main>
+<div class="intro">
+<h1>Get Ligpit</h1>
+<p class="lede">A free app for Mac and Windows that files your receipts, bills and IDs into ordinary folders. It works offline. Here is how to get it and open it the first time.</p>
+<p class="soon-only status"><b>Ligpit is not out yet.</b> There is nothing to download yet. The steps below show how it will go. <a href="https://github.com/daydreamingprince/ligpit">Follow on GitHub</a> to hear when it is.</p>
+<p class="out-only status"><b>Version 0.1.0 is out.</b> It is an early preview.</p>
+<nav class="pick" aria-label="Choose your computer">
+<p><span class="found found-none">Which computer is it for?</span><span class="found found-mac">This looks like a Mac.</span><span class="found found-windows">This looks like Windows.</span></p>
+<a href="#mac"><span class="label">Mac</span><b aria-hidden="true"></b></a>
+<a href="#windows"><span class="label">Windows</span><b aria-hidden="true"></b></a>
+</nav>
+</div>
+<section class="paper system" id="mac" aria-labelledby="mac-h">
+<h2 id="mac-h">On a Mac</h2>
+<h3>What you need</h3>
+<ul>
+<li>An Apple Silicon Mac (M1 or later) with macOS 13 or later.</li>
+<li>Version 0.1.0 does not run on Intel Macs. To see which you have, open the Apple menu, then <b>About This Mac</b>: an Apple Silicon Mac shows a line called <b>Chip</b>.</li>
+</ul>
+<h3>The download</h3>
+<div class="slip soon-only"><p class="ink-stamp">Not out yet</p>
+<p><b>There is nothing to download yet.</b> When 0.1.0 is out, the Mac download will be here, and on the <a href="https://github.com/daydreamingprince/ligpit/releases">Releases page</a>.</p></div>
+<div class="slip out-only"><p><a class="big-button" href="https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/Ligpit_0.1.0_aarch64.dmg">Download for Mac</a></p>
+<p class="file"><code>Ligpit_0.1.0_aarch64.dmg</code> <span class="size">SIZE NOT FILLED</span></p>
+<p><a href="https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/SHA256SUMS.txt">SHA256SUMS.txt</a> (the fingerprints) · <a href="https://github.com/daydreamingprince/ligpit/releases">the Releases page</a></p></div>
+<p class="only"><b>Only download Ligpit from its official Releases page</b>, <a href="https://github.com/daydreamingprince/ligpit/releases">github.com/daydreamingprince/ligpit/releases</a>. Do not use a copy from another site.</p>
+<h3>Before you open it</h3>
+<div class="why">
+<p><b>Why your Mac will warn you:</b> Ligpit is free and has no paid Apple certificate, and Apple has not checked it (Apple calls that notarization). So your Mac cannot confirm who made Ligpit or that nobody has changed it. Apple warns that opening apps from unknown developers is a common way a Mac gets infected.</p>
+<p>Only go on if you downloaded Ligpit from the official Releases page <b>and its fingerprint matches</b>.</p>
+</div>
+<details class="finger"><summary>Check the file’s fingerprint</summary>
+<p>A fingerprint is a line of 64 letters and numbers that only this exact file has. Get <code>SHA256SUMS.txt</code> from the same release page as the download.</p>
+<p>Open <b>Terminal</b> and type these two lines, pressing Return after each:</p><pre tabindex="0"><code>cd ~/Downloads
+shasum -a 256 Ligpit_0.1.0_aarch64.dmg</code></pre>
+<p>Compare what it prints with the line in <code>SHA256SUMS.txt</code> that ends in <code>Ligpit_0.1.0_aarch64.dmg</code>. They should be exactly the same.</p>
+<p><b>If it does not match, do not open the file.</b> Delete it, download it again from the official Releases page, and check again. If it still does not match, report it in an <a href="https://github.com/daydreamingprince/ligpit/issues">issue on the project page</a>, and do not attach any real papers.</p>
+</details>
+<h3>Open it the first time</h3>
+<ol class="steps">
+<li class="step">
+<div class="say"><h4>Open the download</h4>
+<p>In your Downloads folder, double-click <b>Ligpit_0.1.0_aarch64.dmg</b>. A small window opens. Drag <b>Ligpit</b> onto the <b>Applications</b> folder, then eject the Ligpit disk.</p></div>
+<div class="draw " role="img" aria-label="Drawing: a window holding the Ligpit icon and the Applications folder, with an arrow showing that you drag Ligpit onto the folder."><div class="win "><p class="winbar"><i></i><span>Ligpit</span></p><div class="winbody"><div class="drag"><span class="icon here"><img src="/favicon.svg" alt="" width="44" height="44"><span>Ligpit</span></span><span class="arrow">→</span><span class="icon "><svg class="folder" viewBox="0 0 48 40" width="44" height="37" aria-hidden="true"><path d="M2 6a3 3 0 0 1 3-3h13l5 5h20a3 3 0 0 1 3 3v24a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3z"/></svg><span>Applications</span></span></div></div></div></div>
+</li>
+<li class="step">
+<div class="say"><h4>Open Ligpit once</h4>
+<p>Open <b>Applications</b> and double-click <b>Ligpit</b>. Your Mac stops it and shows a warning. Click <b>Done</b>. <b>Do not</b> click Move to Trash.</p><p class="note">The words may say Apple cannot check Ligpit for malicious software, or that the developer cannot be verified.</p></div>
+<div class="draw " role="img" aria-label="Drawing: a warning box saying Apple cannot check Ligpit for malicious software, with two buttons, Move to Trash and Done. Done is the one to click."><div class="alert"><span class="bang">!</span><p><b>Apple cannot check “Ligpit” for malicious software.</b></p><p class="keys"><span class="key">Move to Trash</span><span class="key here">Done</span></p></div></div>
+</li>
+<li class="step">
+<div class="say"><h4>Allow this one app</h4>
+<p>Open <b>System Settings</b>, then <b>Privacy &amp; Security</b> in the list on the left. Scroll down to <b>Security</b> and click <b>Open Anyway</b>.</p><p class="note">The button stays for about an hour. If it is gone, double-click Ligpit again, then look again. Apple’s Mac guide also lists a click on <b>Open</b> just before it; if you see that button, click it.</p></div>
+<div class="draw " role="img" aria-label="Drawing: the System Settings window with Privacy and Security chosen in the list on the left, and under Security a line saying Ligpit was blocked beside the Open Anyway button."><div class="win "><p class="winbar"><i></i><span>System Settings</span></p><div class="winbody"><div class="settings"><ul><li>General</li><li class="on">Privacy &amp; Security</li><li>Desktop</li></ul><div><p class="sub">Security</p><p>“Ligpit” was blocked.</p><span class="key here">Open Anyway</span></div></div></div></div></div>
+</li>
+<li class="step">
+<div class="say"><h4>Say yes once more</h4>
+<p>The warning comes back. Click <b>Open</b>.</p></div>
+<div class="draw " role="img" aria-label="Drawing: the warning box again, now with an Open button to click."><div class="alert"><span class="bang">!</span><p><b>Open “Ligpit”?</b></p><p class="keys"><span class="key">Done</span><span class="key here">Open</span></p></div></div>
+</li>
+<li class="step">
+<div class="say"><h4>Type your password</h4>
+<p>Enter your Mac login password, then click <b>OK</b>. Ligpit opens. From now on a normal double-click works.</p></div>
+<div class="draw " role="img" aria-label="Drawing: a box asking for your Mac login password, shown as dots, with an OK button to click."><div class="alert"><p><b>Enter your password</b></p><p class="field">••••••••</p><p class="keys"><span class="key">Cancel</span><span class="key here">OK</span></p></div></div>
+</li>
+</ol>
+<p class="never"><b>Do not turn off Gatekeeper</b>, set your Mac to allow apps from anywhere, or run a command that switches off macOS security for every app. <b>Open Anyway</b> lets through this one app and leaves your Mac protected.</p>
+</section>
+<section class="paper system" id="windows" aria-labelledby="windows-h">
+<h2 id="windows-h">On Windows</h2>
+<p class="preview"><b>The Windows version is a preview.</b> Automated checks build and test it, but it has not been tried by hand on a real PC: nobody here has clicked through the installer and its warnings. The boxes on your screen may look different from these drawings.</p>
+<h3>What you need</h3>
+<ul>
+<li>64-bit Windows 10 or 11.</li>
+<li>Microsoft Edge WebView2. It comes with Windows 11 and is often already on an updated Windows 10. The installer does not add it. If Ligpit will not open, install the <b>WebView2 Runtime</b> from Microsoft first.</li>
+</ul>
+<h3>The download</h3>
+<div class="slip soon-only"><p class="ink-stamp">Not out yet</p>
+<p><b>There is nothing to download yet.</b> When 0.1.0 is out, the Windows download will be here, and on the <a href="https://github.com/daydreamingprince/ligpit/releases">Releases page</a>.</p></div>
+<div class="slip out-only"><p><a class="big-button" href="https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/Ligpit_0.1.0_x64-setup.exe">Download for Windows</a></p>
+<p class="file"><code>Ligpit_0.1.0_x64-setup.exe</code> <span class="size">SIZE NOT FILLED</span></p>
+<p><a href="https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/SHA256SUMS.txt">SHA256SUMS.txt</a> (the fingerprints) · <a href="https://github.com/daydreamingprince/ligpit/releases">the Releases page</a></p></div>
+<p class="only"><b>Only download Ligpit from its official Releases page</b>, <a href="https://github.com/daydreamingprince/ligpit/releases">github.com/daydreamingprince/ligpit/releases</a>. Do not use a copy from another site.</p>
+<h3>Before you open it</h3>
+<div class="why">
+<p><b>Why Windows may warn you:</b> Ligpit is free and has no paid code-signing certificate, so Windows has no record of who made it. Microsoft calls its check SmartScreen.</p>
+<p>Only go on if you downloaded Ligpit from the official Releases page <b>and its fingerprint matches</b>.</p>
+<p><b>Smart App Control:</b> some Windows 11 PCs have it turned on. It blocks unsigned apps it is not sure about, and there is no way to let one app through. If it blocks Ligpit, we have no way around it: <b>do not turn it off</b>. Wait for a signed release. On a work computer, your company’s rules may block it too.</p>
+</div>
+<details class="finger"><summary>Check the file’s fingerprint</summary>
+<p>A fingerprint is a line of 64 letters and numbers that only this exact file has. Get <code>SHA256SUMS.txt</code> from the same release page as the download.</p>
+<p>Open <b>PowerShell</b> and type these two lines, pressing Enter after each:</p><pre tabindex="0"><code>cd $HOME\Downloads
+Get-FileHash .\Ligpit_0.1.0_x64-setup.exe -Algorithm SHA256</code></pre>
+<p>Compare what it prints with the line in <code>SHA256SUMS.txt</code> that ends in <code>Ligpit_0.1.0_x64-setup.exe</code>. Compare the <b>Hash</b> value; capital and small letters do not matter.</p>
+<p><b>If it does not match, do not open the file.</b> Delete it, download it again from the official Releases page, and check again. If it still does not match, report it in an <a href="https://github.com/daydreamingprince/ligpit/issues">issue on the project page</a>, and do not attach any real papers.</p>
+</details>
+<h3>Open it the first time</h3>
+<ol class="steps">
+<li class="step">
+<div class="say"><h4>Run the installer</h4>
+<p>In your Downloads folder, double-click <b>Ligpit_0.1.0_x64-setup.exe</b>.</p></div>
+<div class="draw " role="img" aria-label="Drawing: the Downloads folder window with the Ligpit setup file, which you double-click."><div class="win "><p class="winbar"><i></i><span>Downloads</span></p><div class="winbody"><div class="drag"><span class="icon here"><svg class="filepic" viewBox="0 0 34 42" width="34" height="42" aria-hidden="true"><path d="M2 2h20l10 10v28H2z"/><path d="M22 2v10h10M8 20h18M8 26h18M8 32h11" fill="none"/></svg><span>Ligpit_0.1.0_x64-setup.exe</span></span></div></div></div></div>
+</li>
+<li class="step">
+<div class="say"><h4>A blue box may appear</h4>
+<p>If it says <b>Windows protected your PC</b>, click <b>More info</b>.</p></div>
+<div class="draw " role="img" aria-label="Drawing: a blue box saying Windows protected your PC, with a More info link to click."><div class="bluebox"><p class="big">Windows protected your PC</p><p>An unrecognised app was stopped from starting.</p><p><span class="key link here">More info</span></p></div></div>
+</li>
+<li class="step">
+<div class="say"><h4>Run it anyway</h4>
+<p>Check that the file named is the one you downloaded, then click <b>Run anyway</b>.</p></div>
+<div class="draw " role="img" aria-label="Drawing: the same blue box, now showing the file name and a Run anyway button to click."><div class="bluebox"><p class="big">Windows protected your PC</p><p class="mono">Ligpit_0.1.0_x64-setup.exe</p><p class="keys"><span class="key here">Run anyway</span><span class="key">Don’t run</span></p></div></div>
+</li>
+<li class="step">
+<div class="say"><h4>Follow the installer</h4>
+<p>It installs Ligpit for your own user account only, so it normally does not ask for an administrator.</p><p class="note">If a <b>User Account Control</b> question names an unknown publisher, go on only if you started the Ligpit installer yourself. If you did not, click <b>No</b>.</p></div>
+<div class="draw " role="img" aria-label="Drawing: the Ligpit setup window with a half full progress bar and a Next button."><div class="win "><p class="winbar"><i></i><span>Ligpit Setup</span></p><div class="winbody"><div class="setup"><img src="/favicon.svg" alt="" width="44" height="44"><p>Installing Ligpit</p><p class="meter"><i></i></p><p class="keys"><span class="key here">Next</span></p></div></div></div></div>
+</li>
+</ol>
+<p class="never"><b>Do not turn off SmartScreen, Smart App Control, Microsoft Defender</b> or any other protection for the whole computer to install Ligpit. <b>Run anyway</b> applies only to this one download.</p>
+</section>
+<section class="paper" id="first" aria-labelledby="first-h">
+<h2 id="first-h">Your first paper</h2>
+<ol class="steps">
+<li class="step">
+<div class="say"><h3>Drop a paper in</h3>
+<p>The first time, Ligpit asks where to keep your files. It suggests a folder called <b>Ligpit Vault</b> in Documents. Then drag a receipt, bill or ID onto the window, or use <b>Add files</b>. Ligpit copies it; your original stays where it was.</p></div>
+<div class="draw " role="img" aria-label="Drawing: the Ligpit window with a receipt being dragged onto it and the words Drop to add to your desk."><div class="win "><p class="winbar"><i></i><span>Ligpit</span></p><div class="winbody"><div class="drop"><svg class="filepic" viewBox="0 0 34 42" width="34" height="42" aria-hidden="true"><path d="M2 2h20l10 10v28H2z"/><path d="M22 2v10h10M8 20h18M8 26h18M8 32h11" fill="none"/></svg><p>Drop to add to your desk</p></div></div></div></div>
+</li>
+<li class="step">
+<div class="say"><h3>Check the sentence</h3>
+<p>Ligpit reads the paper and writes one sentence about it. Look it over. Underlined words can be changed.</p></div>
+<div class="draw " role="img" aria-label="Drawing: a sentence saying this is a receipt for a kettle from Juniper Home, bought 4 Mar 2026, put it in Receipts, with the changeable words underlined."><div class="sentence"><p>This is a receipt for a <u>kettle</u> from <u>Juniper Home</u>, bought <u>4 Mar 2026</u>. Put it in <span class="drawer-name">Receipts</span>.</p></div></div>
+</li>
+<li class="step">
+<div class="say"><h3>File it</h3>
+<p>Press <b>Enter</b> or click <b>File it</b>. It goes into its drawer, as an ordinary file.</p></div>
+<div class="draw " role="img" aria-label="Drawing: a File it button above three wooden drawers labelled Receipts, Bills and IDs, with a paper going into Receipts."><div class="filing"><p class="keys"><span class="key here">File it</span></p><p class="row"><span class="front f1"><span>Receipts</span></span><span class="front f3"><span>Bills</span></span><span class="front f4"><span>IDs</span></span></p></div></div>
+</li>
+</ol>
+</section>
+<section class="paper" id="keep" aria-labelledby="keep-h">
+<h2 id="keep-h">Where your files are</h2>
+<div class="step">
+<div class="say"><p>In the folder you chose, as ordinary files you can open with or without Ligpit. There is a folder for each drawer, and inside it one for each year.</p>
+<p>Ligpit also keeps a hidden <code>.ligpit</code> folder there, with its search text, your notes and dates. <b>Keep it with your papers</b> when you copy or back up the folder. Deleting it does not delete your papers, but your notes, dates and turned pages are lost.</p></div>
+<div class="draw " role="img" aria-label="Drawing: the folder tree. Ligpit Vault holds Inbox and six drawer folders; Warranties holds a folder for 2026, which holds a warranty file."><ul class="tree"><li>Ligpit Vault<ul><li>Inbox</li><li class="t1">Receipts</li><li class="t2">Warranties<ul><li>2026<ul><li class="leaf">2026-03-04_Harbourside_<wbr>hedge-trimmer-warranty.pdf</li></ul></li></ul></li><li class="t3">Bills</li><li class="t4">IDs</li><li class="t5">Medical</li><li class="t6">Important</li></ul></li></ul></div>
+</div>
+<h3>Removing Ligpit keeps your files</h3>
+<p>Removing the app does not remove your papers folder.</p>
+<p class="sys sys-mac"><b>Mac:</b> quit Ligpit (Command-Q), open <b>Applications</b> in Finder, drag <b>Ligpit</b> to the Trash and empty it. To also remove its settings and search index, delete <code>~/Library/Application Support/app.ligpit.desktop</code>.</p>
+<p class="sys sys-windows"><b>Windows:</b> quit Ligpit, open <b>Settings</b> &gt; <b>Apps</b> &gt; <b>Installed apps</b> (Windows 11) or <b>Apps &amp; features</b> (Windows 10), find <b>Ligpit</b> and choose <b>Uninstall</b>. To also remove its settings and search index, delete <code>%APPDATA%\app.ligpit.desktop</code>.</p>
+</section>
+</main>
+<footer class="foot"><a href="/">Back to Ligpit</a><a href="https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md">The same steps as plain text, with sources</a></footer>
+</body>
+</html>

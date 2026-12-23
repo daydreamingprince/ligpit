@@ -46,14 +46,23 @@
       "minimumSystemVersion": "13.0",
       "signingIdentity": "-",
       "hardenedRuntime": true,
-      "entitlements": "Entitlements.plist"
+      "entitlements": "Entitlements.plist",
+      "dmg": {
+        "background": "installer/dmg-background.tiff",
+        "windowSize": { "width": 660, "height": 400 },
+        "appPosition": { "x": 170, "y": 170 },
+        "applicationFolderPosition": { "x": 490, "y": 170 }
+      }
     },
     "windows": {
       "webviewInstallMode": {
         "type": "skip"
       },
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "installer/nsis-header.bmp",
+        "sidebarImage": "installer/nsis-sidebar.bmp"
       }
     },
     "resources": {

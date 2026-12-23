@@ -83,6 +83,9 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
       - name: Build macOS dmg
+        env:
+          # CI=true would make Tauri skip the Finder step that sets the window's picture and icon places.
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
         run: npm run tauri build -- --bundles dmg
       - name: Check the dmg contents and the copied app
         run: |
@@ -112,6 +115,10 @@ jobs:
           fi
           if [ "$(readlink "$MOUNT/Applications")" != "/Applications" ]; then
             echo "The Applications link does not point to /Applications." >&2
+            exit 1
+          fi
+          if [ ! -f "$MOUNT/.background/dmg-background.tiff" ] || [ ! -f "$MOUNT/.DS_Store" ]; then
+            echo "The dmg window has no background picture or icon places." >&2
             exit 1
           fi
           ditto "$MOUNT/Ligpit.app" "$COPY/Ligpit.app"

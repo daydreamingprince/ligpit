@@ -61,6 +61,8 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - A logo: a receipt folded into an L, on a honey wood drawer.
 - An About screen with the version, the license and a few words from the maker. Its source code and support links open in your browser.
 - A What’s new screen, opened from About, that lists the changes in your version and older ones.
+- The Mac and Windows installers have Ligpit’s own look.
+- The website has a Get Ligpit page. It shows how to open Ligpit the first time and file your first paper.
 
 ### Known problems
 

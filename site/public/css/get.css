@@ -1,0 +1,192 @@
+/* The "Get Ligpit" page: paper slips on the desk, two honey-wood drawers to pick a computer. Colors come from tokens.css.
+   Sizes are in rem so the reader's own text size carries the drawings with it. */
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{--font-sans:"IBM Plex Sans","Plex stand-in",system-ui,sans-serif;--font-mono:"IBM Plex Mono","Plex Mono stand-in",ui-monospace,monospace;
+ --red:#A63B26;--on-red:#FFFAEE;--wood-ink:#2A1806;--blue:var(--stamp-bills)}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{background:var(--color-desk) url(/img/grain.webp);background-blend-mode:soft-light;color:var(--color-ink);font:400 1rem/1.6 var(--font-sans);overflow-wrap:break-word}
+a{color:inherit;text-underline-offset:3px}
+a:hover{color:var(--color-accent)}
+:focus-visible{outline:3px solid var(--color-focus);outline-offset:3px}
+b{font-weight:600}
+code,pre,.mono{font-family:var(--font-mono);font-size:.875em}
+code{overflow-wrap:anywhere}
+
+/* one switch in <html data-release>: see site/CONCEPT.md */
+html[data-release=soon] .out-only{display:none}
+html[data-release=out] .soon-only{display:none}
+/* your own system first; without the script there is no data-os and both show */
+html[data-os=mac] :is(#windows,.sys-windows),html[data-os=windows] :is(#mac,.sys-mac){display:none}
+.found{display:none}
+html:not([data-found]) .found-none,html[data-found=none] .found-none,html[data-found=mac] .found-mac,html[data-found=windows] .found-windows{display:inline}
+
+.top,.foot,main{width:min(60rem,100% - 1.5rem);margin:0 auto}
+.top{padding:.5rem 0}
+.brand{display:inline-flex;align-items:center;gap:.5rem;min-height:2.75rem;font-weight:600;font-size:1.25rem;letter-spacing:-.02em;text-decoration:none}
+.foot{display:flex;flex-wrap:wrap;gap:0 1.5rem;padding:1rem 0 2rem}
+.foot a{display:inline-flex;align-items:center;min-height:2.75rem}
+
+.intro{padding:1rem .25rem 1.5rem}
+h1{font-size:clamp(2.5rem,9vw,4.5rem);line-height:1.05;letter-spacing:-.035em;font-weight:600}
+.lede{max-width:34rem;margin-top:.75rem;font-size:1.125rem}
+.status{max-width:34rem;margin-top:1rem;padding-left:.875rem;border-left:4px solid var(--red)}
+
+/* two drawer fronts of honey wood; the chosen one stands out and has a red mark on its label */
+.pick{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:1.5rem;max-width:34rem}
+.pick p{width:100%;font-weight:600}
+.pick a,.row .front{background:#C98F45 url(/img/grain.webp);background-blend-mode:soft-light;color:var(--wood-ink);border-radius:8px;box-shadow:inset 0 1px 0 rgb(255 235 195/.6),inset 0 -3px 0 rgb(70 36 6/.35),var(--shadow-low)}
+.pick a{flex:1 1 9rem;display:flex;flex-direction:column;align-items:center;gap:.5rem;padding:.75rem .75rem .625rem;text-decoration:none;transition:translate var(--duration-base) var(--ease-out)}
+.pick a:hover{color:var(--wood-ink);translate:0 2px}
+.pick .label{width:100%;text-align:center;background:var(--color-sheet);color:var(--color-sheet-ink);border-radius:4px;padding:.25rem .5rem;font-weight:600;font-size:1.125rem}
+.pick b{width:3rem;height:.625rem;border-radius:0 0 99px 99px;background:linear-gradient(#F6DC9A,#8A6526);box-shadow:0 2px 3px rgb(40 18 0/.5)}
+.pick a[aria-current]{translate:0 6px;box-shadow:0 0 0 3px var(--red),var(--shadow-sheet)}
+.pick a[aria-current] .label{background:var(--red);color:var(--on-red)}
+
+.paper{background:var(--color-paper);border-radius:4px;box-shadow:var(--shadow-sheet);padding:2rem clamp(1rem,4vw,3rem) 2.5rem;margin-bottom:1.5rem;scroll-margin-top:1rem}
+h2{font-size:clamp(1.625rem,5vw,2.25rem);line-height:1.15;letter-spacing:-.025em;font-weight:600;border-bottom:3px double var(--color-hairline);padding-bottom:.5rem}
+h3{margin-top:2rem;font-size:1.25rem;font-weight:600;line-height:1.3}
+.say :is(h3,h4){margin:0;font-size:1.0625rem;font-weight:600;line-height:1.35}
+.paper p,.paper ul,.paper pre,.paper details,.slip{margin-top:.75rem}
+.paper>p,.paper>ul,.why,.paper>details{max-width:40rem}
+ul{padding-left:1.25rem}
+li::marker{color:var(--red)}
+.preview,.why{border:1px solid var(--color-control-border);border-radius:6px;padding:.25rem 1rem 1rem;margin-top:1rem}
+.preview{padding-block:.75rem}
+.slip{background:var(--color-window);border-radius:6px;padding:.25rem 1rem 1rem;max-width:40rem;border:1px dashed var(--color-control-border)}
+.ink-stamp{display:inline-block;rotate:-4deg;color:var(--pigment-warranties);border:3px double currentColor;border-radius:8px;padding:.1em .6em;font:600 1rem/1.5 var(--font-mono);text-transform:uppercase;letter-spacing:.1em}
+.big-button{display:inline-flex;align-items:center;justify-content:center;min-height:3rem;padding:.5rem 1.5rem;border-radius:10px;background:var(--color-accent);color:var(--color-on-accent);font-weight:600;text-decoration:none;box-shadow:var(--shadow-low);margin-top:.25rem}
+.big-button:hover{color:var(--color-on-accent);filter:brightness(1.07)}
+.only{font-size:.9375rem}
+details{border:1px solid var(--color-control-border);border-radius:6px;padding:0 1rem}
+details[open]{padding-bottom:1rem}
+summary{cursor:pointer;min-height:2.75rem;align-content:center;font-weight:600}
+pre{background:var(--color-window);border-radius:6px;padding:.75rem;overflow-x:auto}
+.never{border-left:4px solid var(--red);padding-left:.875rem}
+
+/* each step: words, then what you will see */
+.steps{list-style:none;padding:0;counter-reset:step}
+.step{display:grid;grid-template-columns:minmax(0,1fr);gap:1rem;align-items:center;margin-top:1.75rem}
+.steps>.step{counter-increment:step;padding-top:1.5rem;border-top:1px solid var(--color-hairline)}
+.steps>.step:first-child{border-top:0;padding-top:0}
+.say :is(h3,h4)::before{content:counter(step);display:inline-block;min-width:1.75rem;margin-right:.625rem;border-radius:4px;background:var(--red);color:var(--on-red);text-align:center;font:500 .9375rem/1.75rem var(--font-mono);rotate:-3deg}
+.note{font-size:.875rem;color:var(--color-ink-secondary)}
+@media (min-width:48rem){.step{grid-template-columns:minmax(0,1fr) minmax(0,21rem);gap:2rem}}
+
+/* ---------- drawings ---------- */
+.draw{background:var(--color-desk);border-radius:8px;padding:1.25rem;font-size:.875rem;line-height:1.4;box-shadow:var(--shadow-inset-cabinet);min-width:0}
+.draw p{margin:0}
+.draw ul{margin:0}
+.win,.alert,.sentence,.filing{background:var(--color-paper);border-radius:8px;box-shadow:var(--shadow-float);border:1px solid var(--color-hairline)}
+.winbar{display:flex;align-items:center;gap:.5rem;padding:.375rem .625rem;border-bottom:1px solid var(--color-hairline);font-weight:600}
+.winbar i{flex:none;width:.625rem;height:.625rem;border-radius:2px;background:var(--red)}
+.winbody{padding:1rem .75rem}
+.drag{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:.5rem 1rem}
+.icon{display:flex;flex-direction:column;align-items:center;gap:.375rem;padding:.5rem;border-radius:8px;text-align:center;min-width:0;max-width:100%;overflow-wrap:anywhere}
+.icon.here{outline:3px solid var(--color-accent)}
+.arrow{font-size:2rem;line-height:1;color:var(--color-accent)}
+.folder path{fill:#C98F45}
+.filepic{fill:var(--color-sheet);stroke:var(--color-ink-secondary);stroke-width:1.5}
+.alert{padding:1.25rem 1rem 1rem;text-align:center;max-width:17rem;margin:0 auto}
+.bang{display:inline-block;width:2.25rem;height:2.25rem;margin-bottom:.5rem;border-radius:50%;border:3px solid var(--color-expiry);color:var(--color-expiry);font:600 1.25rem/1.75rem var(--font-mono)}
+.keys{display:flex;flex-wrap:wrap;justify-content:center;gap:.75rem;margin-top:.875rem!important}
+.key{display:inline-block;padding:.375rem .875rem;border-radius:6px;border:1px solid var(--color-control-border);background:var(--color-paper);color:var(--color-ink);font-weight:600}
+.key.here{background:var(--color-accent);border-color:var(--color-accent);color:var(--color-on-accent);outline:2px dashed var(--color-accent);outline-offset:3px}
+.field{border:1px solid var(--color-control-border);border-radius:6px;padding:.25rem!important;margin-top:.75rem!important;letter-spacing:.15em}
+.settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(7.5rem,100%),1fr));gap:.75rem}
+.settings ul{list-style:none;padding:0;border-bottom:1px solid var(--color-hairline)}
+.settings li{padding:.25rem .5rem;border-radius:4px}
+.settings li.on{background:var(--color-ink);color:var(--color-paper);font-weight:600}
+.settings .sub{font-weight:600}
+.settings .key{margin-top:.5rem}
+/* our own blue for the Windows notice; not a copy of the real one */
+.bluebox{background:var(--blue);color:#FDFBF7;border-radius:4px;padding:1.25rem 1rem;box-shadow:var(--shadow-float)}
+.bluebox p+p{margin-top:.75rem}
+.bluebox .big{font-size:1.25rem;font-weight:600;line-height:1.25}
+.bluebox .key{background:var(--blue);color:#FDFBF7;border-color:#FDFBF7}
+.bluebox .key.here{background:#FDFBF7;color:#231F1A;outline-color:#FDFBF7}
+.bluebox .key.link{border:0;text-decoration:underline;padding:.25rem .5rem}
+.bluebox .keys{justify-content:flex-end}
+.setup{display:flex;flex-direction:column;align-items:center;gap:.5rem}
+.meter{width:100%;height:.625rem;border-radius:99px;background:var(--color-hairline);overflow:hidden}
+.meter i{display:block;width:55%;height:100%;background:var(--color-sage)}
+.drop{display:flex;flex-direction:column;align-items:center;gap:.75rem;border:2px dashed var(--color-accent);border-radius:8px;padding:1rem .5rem;text-align:center;font-weight:600}
+.drop .filepic{rotate:-8deg}
+.sentence{padding:1rem;font-size:1.0625rem;line-height:1.8}
+.sentence u{text-decoration-color:var(--color-control-border);text-underline-offset:4px;font-weight:600}
+.drawer-name{background:var(--pigment-receipts);color:var(--color-on-pigment);border-radius:5px;padding:.1em .4em;font-weight:600}
+.filing{padding:.25rem .75rem .75rem;text-align:center}
+.row{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:1rem!important}
+.row .front{flex:1 1 4.5rem;padding:.5rem .375rem 1.25rem}
+.row .front span{display:block;background:var(--color-sheet);color:var(--color-sheet-ink);border-left:4px solid var(--stamp-receipts);border-radius:3px;padding:.125rem .25rem;font-weight:600}
+.row .f1{translate:0 6px}
+.row .f3 span{border-color:var(--stamp-bills)}
+.row .f4 span{border-color:var(--stamp-ids)}
+.tree,.tree ul{list-style:none;padding:0;font-weight:600}
+.tree ul{margin-left:.5rem;border-left:1px solid var(--color-control-border);padding-left:.75rem}
+.tree li{margin-top:.25rem}
+.t1{--c:var(--pigment-receipts)}.t2{--c:var(--pigment-warranties)}.t3{--c:var(--pigment-bills)}.t4{--c:var(--pigment-ids)}.t5{--c:var(--pigment-medical)}.t6{--c:var(--pigment-important)}
+.tree li[class^=t]{border-left:4px solid var(--c);padding-left:.5rem}
+.tree .leaf{font:400 .75rem/1.5 var(--font-mono);overflow-wrap:anywhere}
+
+/* very large text: give the words the whole width */
+@media (max-width:22rem){
+ .paper{padding-inline:.75rem}
+ .draw{padding:.625rem}
+}
+@media (prefers-reduced-motion:reduce){.pick a{transition:none}}
+
+/* one system and the first paper, on one or two sheets */
+@media print{
+ html{font-size:8.5pt}
+ body{background:none;color:#000;line-height:1.35}
+ .top,.foot,.pick{display:none}
+ .top,.foot,main{width:100%}
+ .intro{padding:0 0 .5rem}
+ h1{font-size:2rem}
+ .lede{font-size:1rem;margin-top:.25rem}
+ .lede,.status{max-width:none;margin-top:.25rem}
+ .paper{box-shadow:none;background:none;border-radius:0;padding:0;margin:0 0 .75rem}
+ h2{font-size:1.375rem;padding-bottom:.125rem;break-after:avoid}
+ h3{margin-top:.625rem;font-size:1.0625rem;break-after:avoid}
+ .paper p,.paper ul,.paper pre,.paper details,.slip{margin-top:.25rem}
+ .paper>p,.paper>ul,.why,.paper>details,.slip{max-width:none}
+ .preview,.why,.slip{padding:.25rem .625rem .375rem}
+ .ink-stamp{font-size:.875rem}
+ details{padding:0 .625rem .375rem}
+ details::details-content{content-visibility:visible;display:block}
+ summary{min-height:0;list-style:none}
+ pre{white-space:pre-wrap;padding:.25rem}
+ .steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.625rem;margin-top:.375rem}
+ .steps>.step{display:flex;flex-direction:column;align-items:stretch;gap:.375rem;margin:0;padding:.375rem 0 0;border-top:1px solid #999;break-inside:avoid}
+ .step{margin-top:.375rem;break-inside:avoid}
+ .note{font-size:.875rem}
+ .draw{background:none;box-shadow:none;border:1px solid #999;padding:.375rem;font-size:.8125rem;margin-top:auto}
+ .win,.alert,.sentence,.filing,.bluebox{box-shadow:none}
+ .alert{padding:.375rem;max-width:none}
+ .bang{display:none}
+ .winbody{padding:.375rem}
+ .keys{margin-top:.375rem!important}
+ .key{padding:.125rem .5rem}
+ .draw img,.folder{width:1.75rem;height:auto}
+ .filepic{width:1.25rem;height:auto}
+ .bluebox{background:none;color:#000;border:2px solid #000;padding:.375rem}
+ .bluebox .big{font-size:1rem}
+ .bluebox .key,.bluebox .key.here{background:none;color:#000;border-color:#000;outline-color:#000}
+ .bluebox p+p{margin-top:.375rem}
+ .sentence{font-size:.875rem;line-height:1.5;padding:.375rem}
+ #keep .step{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)}
+ /* paper prints no backgrounds, so nothing may rely on pale words over colour */
+ .steps>.step:first-child{border-top:1px solid #999;padding-top:.375rem}
+ .say :is(h3,h4)::before{background:none;color:#000;border:1px solid #000}
+ .key,.key.here,.drawer-name{background:none;color:#000;border-color:#000}
+ .key.here{border-width:2px;outline:0}
+ .drawer-name,.settings li.on{border:2px solid #000;color:#000;background:none}
+ .note{color:#333}
+}
+
+/* wide screens: the two drawers sit beside the words */
+@media screen and (min-width:60rem){
+ .intro{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);column-gap:3rem;align-items:end}
+ .intro>*{grid-column:1}
+ .intro .pick{grid-column:2;grid-row:1/span 4;margin:0}
+}

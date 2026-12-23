@@ -91,6 +91,23 @@ The drawers sit right under the paper, in two rows of three, so the drop is seen
 
 `/changelog/` and its feed are written from `CHANGELOG.md` by `node site/changelog.mjs`, using the same reader as the app (`scripts/changelog.mjs`), and committed like any other page. Run it whenever the changelog changes; `--check` says whether the committed files are current, and a badly formed entry stops it with the line number.
 
+## The Get Ligpit page
+
+`/get/` takes a person from the website to the first filed paper. It is a plain page with no 3D: paper slips on the desk, two honey-wood drawer fronts to pick Mac or Windows, and a drawing of each thing the person will see, made in HTML, CSS and SVG (never Apple's or Microsoft's artwork). `js/get.js` shows the reader's own system first from what the browser says about itself and sends nothing anywhere; without it, or on a phone, both systems are on the page. The words follow `docs/install.md`; change both together and keep every caution.
+
+**One switch.** The `<html>` tag of `public/get/index.html` carries `data-release`:
+
+- `soon` (now): no download button, and the page says there is nothing to download yet.
+- `out`: 0.1.0 is published, with a button for each system.
+
+To flip it when the release is published:
+
+1. Change `data-release="soon"` to `data-release="out"`.
+2. Replace both `SIZE NOT FILLED` with the real sizes of the `.dmg` and the `-setup.exe`.
+3. Open each download link and `SHA256SUMS.txt` and check they download. The links expect the tag `v0.1.0` and the file names in `docs/install.md`.
+4. On the landing page, the line saying there is nothing to download yet is no longer true: change it.
+5. Run `node --test site/check-get.mjs`. It fails if a size is still unfilled.
+
 ## Running it
 
 `node site/serve.mjs` serves `site/public` with the `_headers` rules at http://localhost:8788/. Cloudflare Pages can publish `site/public` as it is, with no build step.
