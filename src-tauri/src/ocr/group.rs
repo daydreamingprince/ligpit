@@ -482,9 +482,25 @@ fn clean_token(token: &str) -> String {
     if !is_junk {
         return token.to_string();
     }
+    // One capital after exactly two decimals is a till's tax mark, not a unit.
+    let tax_mark = matches!(
+        suffix.as_str(),
+        "A" | "B" | "E" | "N" | "T" | "V" | "X" | "Z"
+    ) && index >= 3
+        && matches!(chars[index - 3], '.' | ',');
+    if !tax_mark && KEPT_TAILS.contains(&suffix.as_str()) {
+        return token.to_string();
+    }
     let core: String = chars[..index].iter().collect();
     format!("{prefix}{core}")
 }
+
+const KEPT_TAILS: &[&str] = &[
+    "€", "£", "¥", "₱", "₩", "₹", "₫", "฿", "¢", "₺", "₽", "₪", "zł", "Kč", "l", "L", "ml", "mL",
+    "ML", "g", "kg", "KG", "mg", "lb", "oz", "km", "m", "cm", "mm", "in", "ft", "V", "W", "kW",
+    "kWh", "Wh", "Ah", "mAh", "A", "Hz", "kHz", "MHz", "GHz", "MB", "GB", "TB", "pc", "pcs", "x",
+    "yr", "yrs", "mo", "AM", "PM", "am", "pm", "°C",
+];
 
 /// Removes stray non-digit junk attached to the end of a complete decimal
 /// amount without changing any digit. Incomplete amounts are left untouched.
@@ -877,12 +893,40 @@ mod tests {
     }
 
     #[test]
+    fn units_and_currency_signs_stay_on_their_numbers() {
+        for line in [
+            "Total ₱1,250.00",
+            "Rice 5kg 289.00",
+            "Laptop 16in 32,990.00",
+            "Charger 220V 450.00",
+            "Warranty 3yr",
+            "VAT 25% 62.50",
+            "Water 1.5L 2 60.00",
+            "Cable S$12.90",
+            "Milk €49,-",
+            "Paid 12:45PM",
+            "12,99€",
+            "45,00zł",
+            "5.5kg",
+            "2.4GHz",
+            "12,000mAh",
+            "1,250.00₱",
+        ] {
+            assert_eq!(clean_amount_junk(line), line);
+        }
+        // Junk and lone tax letters are still removed.
+        assert_eq!(clean_amount_junk("289.00Ś"), "289.00");
+        assert_eq!(clean_amount_junk("590.5îŘŚł₴"), "590.5");
+        assert_eq!(clean_amount_junk("289.00V"), "289.00");
+    }
+
+    #[test]
     fn only_trailing_junk_on_a_complete_amount_is_removed() {
         assert_eq!(clean_amount_junk("289.00Ś"), "289.00");
         assert_eq!(clean_amount_junk("Rice 5kg 289.00Ś"), "Rice 5kg 289.00");
         assert_eq!(clean_amount_junk("118.5îŘŚę"), "118.5");
         assert_eq!(clean_amount_junk("590.5îŘŚł₴"), "590.5");
-        assert_eq!(clean_amount_junk("2,345.67₱"), "2,345.67");
+        assert_eq!(clean_amount_junk("2,345.67₱"), "2,345.67₱");
         assert_eq!(clean_amount_junk("289.00"), "289.00");
         assert_eq!(clean_amount_junk("Rice 5kg"), "Rice 5kg");
         assert_eq!(clean_amount_junk("Amount 289."), "Amount 289.");

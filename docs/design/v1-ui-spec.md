@@ -127,7 +127,7 @@ Desk-colored window with only the wordmark in the bar; no drawers, tour or accou
 
 The card opens with the app icon beside the question, and under it "For receipts, bills, warranties, IDs and other papers."
 
-**Synced folder** (iCloud Drive, Google Drive, OneDrive, Syncthing), boxed, ink text, no warning color: "This folder syncs with {service}. That works well. Ligpit keeps the words it reads from your files, plus your notes and dates, in a hidden .ligpit folder here as readable text, so those sync too."
+**Synced folder** (iCloud Drive, Google Drive, OneDrive, Syncthing, Dropbox), boxed, ink text, no warning color: "This folder syncs with {service}. That works well. Ligpit keeps the words it reads from your files, plus your notes and dates, in a hidden .ligpit folder here as readable text, so those sync too."
 **Folder has files:** the second line becomes "This folder already has files. Ligpit will leave them where they are, add any missing folders, and make them searchable." Button "Use this folder".
 **Cannot write:** "Ligpit can't save to this folder. Choose another one." Continue disabled.
 
@@ -140,7 +140,7 @@ On Continue the six drawers rise into place (320ms, `--ease-out`, 40ms apart) un
 **Not added** (one dismissible band under the top bar per drop):
 - "{name} wasn't added. Ligpit takes PDF, JPEG, PNG, WebP, TIFF and HEIC files."
 - "{n} files weren't added. Ligpit takes PDF, JPEG, PNG, WebP, TIFF and HEIC files." + "Show names"
-- "Install HEIF Image Extensions from the Microsoft Store to open this HEIC photo. Or save it as JPEG on your phone and add it again."
+- "Install HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store to open this HEIC photo. Or save it as JPEG on your phone and add it again."
 - "{name} couldn't be copied. Your original is unchanged. Check free space and try again." + "Try again"
 
 ## 7. Waiting pile

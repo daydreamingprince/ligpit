@@ -22,6 +22,8 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Messy scans are read more carefully: swapped letters and numbers in dates, missing spaces and Filipino wording such as "isang taon" are understood.
 - Receipts are named after the first thing you bought, like "Hex key set", when the paper lists its items.
 - The shop is told apart from titles like "Sales Invoice", and quantities and currency signs are left out of item names.
+- Totals with the currency sign after the number, like 24.50 €, count as receipt totals too.
+- Photos of up to 50 megapixels open, the full size many newer phones take.
 - Paid receipts, unpaid bills, quotations and price lists are told apart better, also when the shop's own name has a word like Budget or Menu in it.
 - Due dates are told apart from adverts. A promo or points that expire no longer hide the day a bill is due.
 - A paper you file, move or rename while it waits its turn is still read, and a page you turned is read the right way up.

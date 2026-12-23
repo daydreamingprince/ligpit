@@ -60,7 +60,7 @@ Command error codes:
 | `pageOutOfRange` | The page is outside the file. |
 | `tooLarge` | The file is too large to show. |
 | `pdfUnavailable` | The bundled PDF library is unavailable. |
-| `heicUnavailable` | Install HEIF Image Extensions from the Microsoft Store to open this HEIC photo. |
+| `heicUnavailable` | Install HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store to open this HEIC photo. |
 | `unreadable` | The file or page could not be opened. |
 | `readingFailed` | Text reading could not start. |
 | `searchFailed` | The search index is unavailable. |
@@ -102,7 +102,7 @@ placed in the Vault by hand; it is never sent to reading and its detail is
 row whose file cannot be read yet (for example a HEIC photo without a system
 decoder, a cloud file that is not downloaded, or a temporary failure from the
 system text reader); `ocrDetail` explains what is missing in one plain
-sentence, such as `Install HEIF Image Extensions from the Microsoft Store to
+sentence, such as `Install HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store to
 open this HEIC photo.` The stored row remains `queued` so it retries on the
 next start or when support appears. On macOS a timed-out, dead, bad-answering or temporarily failing Vision helper
 is ended and reaped, then a new helper retries that page once; a permanent
@@ -261,7 +261,7 @@ Result: `VaultChoice`.
 ```
 
 `syncKind` is `null` or one of `iCloudDrive`, `GoogleDrive`, `OneDrive`,
-`Syncthing` (the setup note data). The folder is never rejected for being
+`Syncthing`, `Dropbox` (the setup note data). The folder is never rejected for being
 synced. Missing Inbox, `.ligpit` and shelf folders are created non-destructively,
 existing files are indexed, and settings keep the choice. Choosing, using an
 existing folder, `set_mute` and `rebuild_index` run one at a time, so status,
@@ -367,7 +367,7 @@ OCR state is live from the queue.
     "snoozedUntil": null,
     "ocrState": "waiting",
     "ocrEngine": null,
-    "ocrDetail": "Install HEIF Image Extensions from the Microsoft Store to open this HEIC photo.",
+    "ocrDetail": "Install HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store to open this HEIC photo.",
     "rotatedDeg": 0
   }
 ]
@@ -831,7 +831,7 @@ Result: raw PNG bytes (`ArrayBuffer` in the window; the Rust command returns a
 Tauri byte response, never a URL). Images apply EXIF orientation and
 `rotatedDeg`; PDFs render through PDFium at 250 DPI and then cap to `maxPx`.
 HEIC uses the system decoder; when it is missing the command returns
-`heicUnavailable` with the message `Install HEIF Image Extensions from the
+`heicUnavailable` with the message `Install HEIF Image Extensions and HEVC Video Extensions from the
 Microsoft Store to open this HEIC photo.` A locked PDF returns `needsPassword`.
 
 ```js

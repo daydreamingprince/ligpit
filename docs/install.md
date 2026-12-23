@@ -30,8 +30,8 @@ another site.
   the internet. Ligpit itself never goes online.
 - **Reading on Windows:** Ligpit reads photos and scans with Windows' own text
   recognition, which needs a language that supports it to be installed. iPhone
-  HEIC photos also need **HEIF Image Extensions** from the Microsoft Store, and
-  may need **HEVC Video Extensions** too. Not yet confirmed on a real PC.
+  HEIC photos also need **HEIF Image Extensions** and **HEVC Video Extensions**
+  from the Microsoft Store. Not yet confirmed on a real PC.
 - **Files:** Ligpit takes PDF, JPEG, PNG, WebP, TIFF and HEIC files. A PDF can
   be up to 128 MB. A picture can be up to 64 MB and 50 megapixels.
 - **Your papers:** when Ligpit first opens, it asks you to choose a folder for

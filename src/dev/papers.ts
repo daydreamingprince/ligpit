@@ -41,7 +41,7 @@ export const SAMPLES: Record<string, Sample> = {
   locked: { art: 'locked', kind: 'unknown', date: '2026-12-02', ocr: 'needsPassword', name: 'statement-november' },
   unreadable: { art: 'crumpled', kind: 'unknown', date: '2026-12-20', ext: 'jpg', ocr: 'failed', name: 'paper' },
   unsupported: { art: 'letter', kind: 'unknown', date: '2026-12-21', ext: 'txt', ocr: 'unsupported', detail: 'Ligpit can’t read this type of file.', name: 'shopping-list' },
-  waiting: { art: 'photo', kind: 'unknown', date: '2026-12-19', ext: 'heic', ocr: 'waiting', detail: 'Install HEIF Image Extensions from the Microsoft Store to open this HEIC photo.', name: 'IMG-0412' },
+  waiting: { art: 'photo', kind: 'unknown', date: '2026-12-19', ext: 'heic', ocr: 'waiting', detail: 'Install HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store to open this HEIC photo.', name: 'IMG-0412' },
   reading: { art: 'bill', kind: 'bill', item: 'power', store: 'Northlight', date: '2026-11-28', shelf: 'Bills', ocr: 'running', ext: 'jpg' },
   long: { art: 'warranty', kind: 'warranty', item: 'cordless hedge trimmer and carrying case', store: 'Harbourside Home and Garden Supply', date: '2026-03-04', shelf: 'Warranties', remind: '2028-03-04' },
 };

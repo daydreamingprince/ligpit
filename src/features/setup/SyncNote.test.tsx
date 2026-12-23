@@ -10,6 +10,7 @@ describe('SyncNote', () => {
     ['GoogleDrive', 'Google Drive'],
     ['OneDrive', 'OneDrive'],
     ['Syncthing', 'Syncthing'],
+    ['Dropbox', 'Dropbox'],
   ] as const)('names %s and what syncs, without a warning style', (kind, name) => {
     const { container } = render(<SyncNote kind={kind} />);
     expect(container).toHaveTextContent(`This folder syncs with ${name}. That works well.`);

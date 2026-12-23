@@ -99,8 +99,8 @@ const READER_REASONS: readonly (readonly [string | RegExp, string])[] = [
   ['the PDF reader stopped', LATER],
   ['index is not available', 'Ligpit couldn’t update its list of your papers. Your file is safe. Close Ligpit and open it again.'],
   [
-    'Install HEIF Image Extensions from the Microsoft Store to open this HEIC photo.',
-    'To read this HEIC photo, add HEIF Image Extensions from the Microsoft Store, then open Ligpit again. You can also file it by hand.',
+    'Install HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store to open this HEIC photo.',
+    'To read this HEIC photo, add HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store, then open Ligpit again. You can also file it by hand.',
   ],
   ['this file could not be read', DAMAGED],
   ['This file couldn\'t be read.', DAMAGED],

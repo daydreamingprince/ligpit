@@ -52,6 +52,42 @@ fn detects_google_drive_paths() {
 }
 
 #[test]
+fn detects_my_drive_as_google_drive_without_google_drive_in_the_path() {
+    let temp = temp_dir("ligpit-sync-my-drive");
+    let vault = temp.path().join("My Drive").join("Ligpit Vault");
+    fs::create_dir_all(&vault).expect("my drive fixture should be created");
+    assert_eq!(detect_synced_root(&vault), Some(SyncKind::GoogleDrive));
+    assert_eq!(
+        detect_synced_root(Path::new("fake/My Drive/Ligpit Vault")),
+        Some(SyncKind::GoogleDrive)
+    );
+}
+
+#[test]
+fn detects_dropbox_paths() {
+    let temp = temp_dir("ligpit-sync-dropbox");
+    let vault = temp.path().join("Dropbox").join("Ligpit Vault");
+    fs::create_dir_all(&vault).expect("dropbox fixture should be created");
+    assert_eq!(detect_synced_root(&vault), Some(SyncKind::Dropbox));
+    assert_eq!(
+        detect_synced_root(Path::new("fake/Dropbox/Ligpit Vault")),
+        Some(SyncKind::Dropbox)
+    );
+    assert_eq!(
+        detect_synced_root(Path::new("fake/dropbox/Ligpit Vault")),
+        Some(SyncKind::Dropbox)
+    );
+    assert_eq!(
+        detect_synced_root(Path::new("fake/DropboxBackup/Ligpit Vault")),
+        None
+    );
+    assert_eq!(
+        detect_synced_root(Path::new("fake/NotDropbox/Ligpit Vault")),
+        None
+    );
+}
+
+#[test]
 fn detects_onedrive_paths() {
     let temp = temp_dir("ligpit-sync-onedrive");
     let personal = temp.path().join("OneDrive - Personal").join("Documents");
@@ -125,6 +161,7 @@ fn sync_kind_serializes_with_the_planned_names() {
         (SyncKind::GoogleDrive, "\"GoogleDrive\""),
         (SyncKind::OneDrive, "\"OneDrive\""),
         (SyncKind::Syncthing, "\"Syncthing\""),
+        (SyncKind::Dropbox, "\"Dropbox\""),
     ];
     for (kind, expected) in cases {
         let json = serde_json::to_string(&kind).expect("sync kind should serialize");

@@ -5,6 +5,7 @@ const SERVICE: Record<SyncKind, string> = {
   GoogleDrive: 'Google Drive',
   OneDrive: 'OneDrive',
   Syncthing: 'Syncthing',
+  Dropbox: 'Dropbox',
 };
 
 /** A synced folder is supported. Say what travels with it, in ordinary ink. */

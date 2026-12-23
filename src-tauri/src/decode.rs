@@ -5,8 +5,8 @@
 //!
 //! - input size: [`MAX_IMAGE_BYTES`] (64 MiB)
 //! - longest input edge: [`MAX_IMAGE_EDGE_PX`] (20,000 px)
-//! - total input pixels: [`MAX_IMAGE_PIXELS`] (50,000,000 px)
-//! - decoder memory allowance: [`MAX_DECODE_ALLOC_BYTES`] (200,000,000 bytes)
+//! - total input pixels: [`MAX_IMAGE_PIXELS`] (52,000,000 px)
+//! - decoder memory allowance: [`MAX_DECODE_ALLOC_BYTES`] (208,000,000 bytes)
 //! - decoded output longest edge: [`MAX_DECODE_LONG_EDGE_PX`] (4,000 px)
 //!
 //! JPEG, PNG, WebP and TIFF are decoded with `image`; HEIC uses ImageIO on
@@ -29,7 +29,7 @@ pub const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Largest allowed input width or height of an image.
 pub const MAX_IMAGE_EDGE_PX: u32 = 20_000;
 /// Largest allowed total input pixel count of an image.
-pub const MAX_IMAGE_PIXELS: u64 = 50_000_000;
+pub const MAX_IMAGE_PIXELS: u64 = 52_000_000;
 /// Largest allowed decoder allocation, in bytes.
 pub const MAX_DECODE_ALLOC_BYTES: u64 = MAX_IMAGE_PIXELS * 4;
 /// Longest edge of the image returned for reading (about 4,000 px).
@@ -49,7 +49,7 @@ pub enum DecodeError {
     ZeroSize,
     #[error("this image has too many pixels")]
     TooManyPixels,
-    #[error("Install HEIF Image Extensions from the Microsoft Store to open this HEIC photo.")]
+    #[error("Install HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store to open this HEIC photo.")]
     HeicUnavailable,
 }
 
@@ -773,14 +773,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_full_size_50_megapixel_phone_photo_is_allowed() {
+        assert!(validate_dimensions(8192, 6144).is_ok());
+    }
+
+    #[test]
     fn limits_are_stated_and_checked_before_decoding() {
         assert_eq!(MAX_IMAGE_BYTES, 64 * 1024 * 1024);
-        assert_eq!(MAX_IMAGE_PIXELS, 50_000_000);
+        assert_eq!(MAX_IMAGE_PIXELS, 52_000_000);
         assert_eq!(MAX_DECODE_LONG_EDGE_PX, 4000);
         assert!(validate_dimensions(0, 10).is_err());
         assert!(validate_dimensions(10, 0).is_err());
-        assert!(validate_dimensions(10_000, 5_000).is_ok());
-        assert!(validate_dimensions(10_000, 5_001).is_err());
+        assert!(validate_dimensions(10_000, 5_200).is_ok());
+        assert!(validate_dimensions(10_000, 5_201).is_err());
         assert!(validate_dimensions(20_001, 1).is_err());
     }
 

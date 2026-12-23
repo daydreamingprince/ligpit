@@ -14,6 +14,8 @@ pub enum SyncKind {
     OneDrive,
     #[serde(rename = "Syncthing")]
     Syncthing,
+    #[serde(rename = "Dropbox")]
+    Dropbox,
 }
 
 /// On macOS, asks Foundation whether an existing ancestor is targeted for
@@ -70,11 +72,15 @@ pub fn detect_synced_root(path: &Path) -> Option<SyncKind> {
             if lower.contains("google drive")
                 || lower.starts_with("googledrive")
                 || lower.starts_with("google-drive")
+                || lower == "my drive"
             {
                 return Some(SyncKind::GoogleDrive);
             }
             if lower.starts_with("onedrive") {
                 return Some(SyncKind::OneDrive);
+            }
+            if lower == "dropbox" {
+                return Some(SyncKind::Dropbox);
             }
         }
     }

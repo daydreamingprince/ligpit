@@ -207,6 +207,14 @@ struct RuleDef {
 
 const RECEIPT_TITLE_PATTERN: &str = r"(?im)^[ \t]*(?:[A-Za-z][A-Za-z0-9&.'/ -]{0,48}[ \t]+)?(?:receipt|resibo)(?:[ \t]*/[ \t]*[A-Za-z][A-Za-z ]{0,30})?(?:[ \t]+(?:no\.?|number|#|blg\.?)?[ \t]*[A-Za-z0-9][A-Za-z0-9-]{0,24})?[ \t]*$";
 
+// Trailing money signs kept on amounts by ocr::group::KEPT_TAILS; all four
+// receipt amount patterns share this one list.
+macro_rules! receipt_money_signs {
+    () => {
+        r"zł|Kč|₹|₩|₫|฿|€|£|¥|₱|¢|₺|₽|₪"
+    };
+}
+
 const RULE_DEFS: &[RuleDef] = &[
     // Receipts
     RuleDef {
@@ -260,21 +268,33 @@ const RULE_DEFS: &[RuleDef] = &[
     },
     RuleDef {
         id: "receipt_subtotal",
-        pattern: r"(?im)\bsub\s*[- ]?total\b[ \t]*[:=\-]?[ \t]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:₱|\$|€|£|¥)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?)?[ \t]*$",
+        pattern: concat!(
+            r"(?im)\bsub\s*[- ]?total\b[ \t]*[:=\-]?[ \t]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:₱|\$|€|£|¥)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?|",
+            receipt_money_signs!(),
+            r"))?[ \t]*$"
+        ),
         shelf: ShelfKind::Receipts,
         doc_kind: DocKind::Receipt,
         strength: 2,
     },
     RuleDef {
         id: "receipt_total",
-        pattern: r"(?im)\btotal(?:[ \t]*(?:due|amount(?:[ \t]*due)?))?[ \t]*[:=\-]?[ \t]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:₱|\$|€|£|¥)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?)?[ \t]*$",
+        pattern: concat!(
+            r"(?im)\btotal(?:[ \t]*(?:due|amount(?:[ \t]*due)?))?[ \t]*[:=\-]?[ \t]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:₱|\$|€|£|¥)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?|",
+            receipt_money_signs!(),
+            r"))?[ \t]*$"
+        ),
         shelf: ShelfKind::Receipts,
         doc_kind: DocKind::Receipt,
         strength: 1,
     },
     RuleDef {
         id: "receipt_tax",
-        pattern: r"(?im)\b(?:tax|vat|vatable(?:[ \t]*sale|[ \t]*sales)?)\b[ \t]*[:=\-]?[ \t]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:₱|\$|€|£|¥)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?)?[ \t]*$",
+        pattern: concat!(
+            r"(?im)\b(?:tax|vat|vatable(?:[ \t]*sale|[ \t]*sales)?)\b[ \t]*[:=\-]?[ \t]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:₱|\$|€|£|¥)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?|",
+            receipt_money_signs!(),
+            r"))?[ \t]*$"
+        ),
         shelf: ShelfKind::Receipts,
         doc_kind: DocKind::Receipt,
         strength: 1,
@@ -583,7 +603,11 @@ static MONEY_AMOUNT_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static RECEIPT_TOTAL_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)\btotal(?:[ \t]*(?:due|amount(?:[ \t]*due)?))?[ \t]*[:=\-]?[ \t]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:₱|\$|€|£|¥)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?)?[ \t]*$")
+    Regex::new(concat!(
+        r"(?im)\btotal(?:[ \t]*(?:due|amount(?:[ \t]*due)?))?[ \t]*[:=\-]?[ \t]*(?:(?:aud|cad|nzd|hkd|sgd|usd|php|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?[ \t]*)?(?:₱|\$|€|£|¥)?[ \t]*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:[ \t]*(?:(?:php|usd|sgd|aud|cad|nzd|hkd|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?|",
+        receipt_money_signs!(),
+        r"))?[ \t]*$"
+    ))
         .expect("receipt total line regex should compile")
 });
 
@@ -659,6 +683,8 @@ fn looks_like_priced_item_row(line: &str) -> bool {
     const SUMMARY_PREFIXES: &[&str] = &[
         "total",
         "subtotal",
+        "sub-total",
+        "sub total",
         "cash",
         "change",
         "vat",

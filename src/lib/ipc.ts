@@ -12,7 +12,7 @@ export type OcrState =
   | 'queued' | 'running' | 'done' | 'partial' | 'noText'
   | 'needsPassword' | 'waiting' | 'failed' | 'unsupported';
 
-export type SyncKind = 'iCloudDrive' | 'GoogleDrive' | 'OneDrive' | 'Syncthing';
+export type SyncKind = 'iCloudDrive' | 'GoogleDrive' | 'OneDrive' | 'Syncthing' | 'Dropbox';
 
 export type AboutLink = 'support' | 'source';
 

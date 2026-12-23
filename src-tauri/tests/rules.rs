@@ -2608,6 +2608,71 @@ fn ocr_digit_and_letter_swaps_in_heads_and_dates_are_understood() {
 }
 
 #[test]
+fn a_total_followed_by_a_currency_sign_still_reads_as_a_till_receipt() {
+    let plain = checked_suggest(input(
+        "scan.jpg",
+        "Greenleaf Grocery\n11 Dec 2026\nBread 49.99\nTotal 49.99\n",
+    ));
+    let signed = checked_suggest(input(
+        "scan.jpg",
+        "Greenleaf Grocery\n11 Dec 2026\nBread 49.99€\nTotal 49.99€\n",
+    ));
+    assert_eq!(signed.shelf, plain.shelf);
+}
+
+#[test]
+fn the_same_receipt_with_and_without_each_trailing_sign_gives_the_same_shelf() {
+    const SIGNS: &[&str] = &[
+        "zł", "Kč", "₹", "₩", "₫", "฿", "€", "£", "¥", "₱", "¢", "₺", "₽", "₪",
+    ];
+    for sign in SIGNS {
+        let plain_till = "Greenleaf Grocery\n11 Dec 2026\nBread 49.99\nTotal 49.99\n";
+        let signed_till =
+            format!("Greenleaf Grocery\n11 Dec 2026\nBread 49.99\nTotal 49.99{sign}\n");
+        let plain_till_result = checked_suggest(input("scan.jpg", plain_till));
+        let signed_till_result = checked_suggest(input("scan.jpg", &signed_till));
+        assert_eq!(
+            plain_till_result.shelf,
+            Some(ShelfKind::Receipts),
+            "plain till baseline"
+        );
+        assert_eq!(
+            signed_till_result.shelf, plain_till_result.shelf,
+            "till receipt with {sign}"
+        );
+
+        let plain_total = "Greenleaf Grocery\nBread 10.00\nSUB-TOTAL 10.00\nTOTAL 10.00\n";
+        let signed_total =
+            format!("Greenleaf Grocery\nBread 10.00\nSUB-TOTAL 10.00{sign}\nTOTAL 10.00{sign}\n");
+        let plain_total_result = checked_suggest(input("scan.jpg", plain_total));
+        let signed_total_result = checked_suggest(input("scan.jpg", &signed_total));
+        assert_eq!(
+            plain_total_result.shelf,
+            Some(ShelfKind::Receipts),
+            "plain subtotal/total baseline"
+        );
+        assert_eq!(
+            signed_total_result.shelf, plain_total_result.shelf,
+            "subtotal/total receipt with {sign}"
+        );
+
+        let plain_tax = "Greenleaf Grocery\nSUB-TOTAL 10.00\nVAT 1.23\n";
+        let signed_tax = format!("Greenleaf Grocery\nSUB-TOTAL 10.00{sign}\nVAT 1.23{sign}\n");
+        let plain_tax_result = checked_suggest(input("scan.pdf", plain_tax));
+        let signed_tax_result = checked_suggest(input("scan.pdf", &signed_tax));
+        assert_eq!(
+            plain_tax_result.shelf,
+            Some(ShelfKind::Receipts),
+            "plain subtotal/tax baseline"
+        );
+        assert_eq!(
+            signed_tax_result.shelf, plain_tax_result.shelf,
+            "subtotal/tax receipt with {sign}"
+        );
+    }
+}
+
+#[test]
 fn missing_spaces_in_titles_and_labels_still_work() {
     let receipt = checked_suggest(input(
         "scan.pdf",

@@ -24,7 +24,7 @@ const REASONS = [
   'this file is not a readable image',
   'this image has no pixels',
   'this image has too many pixels',
-  'Install HEIF Image Extensions from the Microsoft Store to open this HEIC photo.',
+  'Install HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store to open this HEIC photo.',
   // pdf/mod.rs and pdf/worker.rs
   'this PDF needs its password',
   'this file is not a readable PDF',
@@ -61,6 +61,14 @@ describe('the reader’s reasons', () => {
   it('names a missing reading language on Windows only', () => {
     expect(readerNote('text reading is not available', true)).toContain('Windows Settings');
     expect(readerNote('text reading is not available', false)).not.toContain('Windows');
+  });
+
+  it('names both Windows extensions in the desk words for a HEIC photo', () => {
+    const raw =
+      'Install HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store to open this HEIC photo.';
+    expect(readerNote(raw, false)).toBe(
+      'To read this HEIC photo, add HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store, then open Ligpit again. You can also file it by hand.',
+    );
   });
 
   it('has its own words for every known reason but the three that only need waiting', () => {

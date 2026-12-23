@@ -1272,7 +1272,7 @@ fn page_images_work_for_images_rotated_photos_heic_and_pdfs() {
             assert_eq!(error.code, "heicUnavailable");
             assert_eq!(
                 error.message,
-                "Install HEIF Image Extensions from the Microsoft Store to open this HEIC photo."
+                "Install HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store to open this HEIC photo."
             );
         }
         Err(other) => panic!("unexpected HEIC decode error: {other}"),
@@ -2584,6 +2584,13 @@ fn list_shelf_4000_queued_files_reports_timing() {
     );
     drop(state);
     gate.release(10);
+}
+
+#[test]
+fn the_heic_message_names_both_windows_extensions() {
+    let message = DecodeError::HeicUnavailable.to_string();
+    assert!(message.contains("HEIF Image Extensions"));
+    assert!(message.contains("HEVC Video Extensions"));
 }
 
 #[test]
