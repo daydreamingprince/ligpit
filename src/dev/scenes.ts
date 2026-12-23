@@ -2,6 +2,7 @@ import type { ChangelogEntry } from '../lib/changelog';
 import type { ImportedFile } from '../lib/ipc';
 import type { FakeCore, Scenario } from './fakeCore';
 import { fake, many } from './papers';
+import { sampleCodes } from './fakeQr';
 import { longVersion, threeVersions } from './whatsNewSamples';
 
 const SHELVES: Scenario['shelves'] = [
@@ -104,3 +105,8 @@ export const SCENES: Record<string, Scene> = {
   turned: { title: 'A page just turned', scenario: desk('warranty'), after: async (core) => (await import('../features/look/drawerScenes')).turned(core) },
   'reading-again': { title: 'Reading again', scenario: desk('warranty'), after: async (core) => (await import('../features/look/drawerScenes')).again(core) },
 };
+
+// QR codes (version 0.2).
+const openCodes = () => document.querySelector<HTMLButtonElement>('.codes-entry')?.click();
+SCENES.qr = { title: 'QR codes', scenario: { ...desk('warranty'), qr: sampleCodes() }, after: openCodes };
+SCENES['qr-empty'] = { title: 'QR codes, none yet', scenario: desk('warranty'), after: openCodes };

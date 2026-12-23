@@ -3,6 +3,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from '../src/App';
 import { drawPaper } from '../src/dev/drawPaper';
+import { sampleCodes } from '../src/dev/fakeQr';
 import { installFakeCore, type Scenario } from '../src/dev/fakeCore';
 import { fake, type FakePaper } from '../src/dev/papers';
 import { threeVersions, longVersion } from '../src/dev/whatsNewSamples';
@@ -36,6 +37,7 @@ const scenario: Scenario = {
   folders: setup.folders,
   nameTaken: setup.nameTaken,
   recent: setup.recent,
+  qr: setup.codes ? sampleCodes() : undefined,
   pageImage: (paper, maxPx) => drawPaper(paper, maxPx),
 };
 

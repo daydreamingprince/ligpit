@@ -4,6 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { documentDir, join } from '@tauri-apps/api/path';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
+import type { QrKind, QrOpened, QrRecord } from '../features/qr/types';
 
 export type Shelf = 'Receipts' | 'Warranties' | 'Bills' | 'IDs' | 'Medical' | 'Important';
 export const SHELVES: readonly Shelf[] = ['Receipts', 'Warranties', 'Bills', 'IDs', 'Medical', 'Important'];
@@ -215,3 +216,12 @@ export async function pickFiles(): Promise<string[]> {
   if (!chosen) return [];
   return Array.isArray(chosen) ? chosen : [chosen];
 }
+
+// QR codes (version 0.2).
+export const qrList = () => invoke<QrRecord[]>('qr_list');
+export const qrOpen = (sha256: string) => invoke<QrOpened>('qr_open', { sha256 });
+export const qrImage = (sha256: string, maxPx: number) => invoke<ArrayBuffer>('qr_image', { sha256, maxPx });
+/** The core reads the address from the picture again; the window never sends one. */
+export const qrOpenLink = (sha256: string, code: number) => invoke<void>('qr_open_link', { sha256, code });
+export const qrSetLabels = (sha256: string, kind: QrKind, personLabel: string | null, appLabel: string | null) =>
+  invoke<QrRecord>('qr_set_labels', { sha256, kind, personLabel, appLabel });

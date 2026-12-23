@@ -6,6 +6,7 @@ import {
 } from '../lib/ipc';
 import { buildPaper } from '../features/desk/paperModel';
 import { fake, type FakePaper } from './papers';
+import { qrHandlers, type FakeQr } from './fakeQr';
 
 export interface Scenario {
   status?: Partial<VaultStatus>;
@@ -26,6 +27,8 @@ export interface Scenario {
   nameTaken?: boolean;
   /** Papers returned by `recent_filings` before any typing. */
   recent?: FileView[];
+  /** Codes in the QR view. */
+  qr?: FakeQr[];
 }
 
 export interface FakeCore {
@@ -486,6 +489,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         .map((id) => moved.get(id)!.current);
     },
     open_link: () => null,
+    ...qrHandlers(scenario.qr ?? []),
     import_paths: (a) => {
       if (scenario.dropped) return scenario.dropped;
       return (a.paths as string[]).map((path, i): ImportedFile => {

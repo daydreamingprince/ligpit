@@ -21,6 +21,7 @@ import { ShelfView } from './features/look/ShelfView';
 import { Preview } from './features/look/Preview';
 import { Search, type Recent } from './features/look/Search';
 import { capitalize, titleFromFilename } from './features/desk/format';
+import { QrView } from './features/qr/QrView';
 import { onFileDrop, onOcrProgress, openLink, pickFiles, recentFilings, SHELVES, type AboutLink, type FileView, type Shelf } from './lib/ipc';
 
 const typing = (target: EventTarget | null) =>
@@ -99,6 +100,11 @@ function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id
 
 export default function App() {
   const [searching, setSearching] = useState(false);
+  const [codes, setCodes] = useState(false);
+  const closeCodes = useCallback(() => {
+    setCodes(false);
+    requestAnimationFrame(() => (document.querySelector<HTMLElement>('.codes-entry') ?? document.querySelector<HTMLElement>('.win'))?.focus());
+  }, []);
   const [recent, setRecent] = useState<Recent[]>([]);
   const lastQuery = useRef('');
   const [preview, setPreview] = useState<{ id: number; withText?: boolean } | null>(null);
@@ -184,6 +190,8 @@ export default function App() {
 
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
+      // The QR view has its own keys; the desk behind it stays as it was.
+      if (codes) return;
       if (event.key === 'Enter' && event.repeat) {
         event.preventDefault();
         return;
@@ -212,6 +220,10 @@ export default function App() {
       if (typing(event.target) || command || event.altKey || live.phase !== 'desk') return;
       if (key === 'm') {
         if (!event.repeat) void store.toggleMute();
+        return;
+      }
+      if (key === 'q') {
+        if (!event.repeat) setCodes(true);
         return;
       }
       // With a drawer open, the waiting paper is left exactly as it is.
@@ -250,7 +262,7 @@ export default function App() {
     };
     window.addEventListener('keydown', keys);
     return () => window.removeEventListener('keydown', keys);
-  }, [store, search, choose, look, opened, backToDesk]);
+  }, [store, search, choose, look, opened, backToDesk, codes]);
 
   useEffect(() => {
     const front = () => void store.checkFolder();
@@ -277,6 +289,7 @@ export default function App() {
         onSearch={search}
         onAddFiles={() => void choose()}
         onOpenLink={openAboutLink}
+        onCodes={() => setCodes(true)}
       />
       <main className="main">
         {desk && state.notice && (
@@ -355,6 +368,15 @@ export default function App() {
         />
       )}
       {desk && preview && <Preview key={preview.id} onChanged={store.turned} id={preview.id} withText={preview.withText} onClose={() => setPreview(null)} />}
+      {desk && codes && (
+        <QrView
+          onClose={closeCodes}
+          onAddFiles={() => {
+            closeCodes();
+            void choose();
+          }}
+        />
+      )}
       <DropOverlay visible={dropping && desk} />
       <div className="sr" aria-live="polite">
         <span key={state.announcement.id}>{state.announcement.text}</span>

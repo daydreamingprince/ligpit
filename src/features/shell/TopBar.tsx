@@ -12,9 +12,10 @@ interface Props {
   onAddFiles: () => void;
   onOpenLink?: (link: AboutLink) => void | Promise<void>;
   mac?: boolean;
+  onCodes?: () => void;
 }
 
-export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, mac = isMac() }: Props) {
+export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, mac = isMac(), onCodes }: Props) {
   return (
     <header className="top">
       {bare ? <span className="word">Ligpit</span> : <AboutName onOpenLink={onOpenLink} />}
@@ -24,6 +25,11 @@ export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, m
             <Icon name="search" />
             Search <kbd>{shortcut('K', mac)}</kbd>
           </button>
+          {onCodes && (
+            <button type="button" className="tb codes-entry" onClick={onCodes}>
+              QR codes <kbd>Q</kbd>
+            </button>
+          )}
           <span className="grow" />
           <button type="button" className="tb" onClick={onAddFiles}>
             <Icon name="add" />
