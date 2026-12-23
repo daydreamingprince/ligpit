@@ -23,7 +23,7 @@ test('Coming Up: open, paid, undo, later, change a date, Esc', async ({ page }) 
     const day = new Date(Date.now() + 2 * 86_400_000);
     return [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
   });
-  await page.getByLabel('Right date').fill(soon);
+  await page.getByLabel('Right date', { exact: true }).and(page.locator('input')).fill(soon);
   await page.getByRole('button', { name: 'Save date' }).click();
   await expect(page.getByRole('region', { name: 'Overdue' })).toHaveCount(0);
   await expect(power).toContainText('Due in 2 days');
