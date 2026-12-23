@@ -63,11 +63,11 @@ export const currencyName = (code: string) => {
 
 const MARKS: [RegExp, string][] = [
   [/US\$/i, 'USD'], [/HK\$/i, 'HKD'], [/NZ\$/i, 'NZD'], [/NT\$/i, 'TWD'], [/S\$/i, 'SGD'], [/A\$/i, 'AUD'], [/C\$/i, 'CAD'],
-  [/CN¥/i, 'CNY'], [/₱/, 'PHP'], [/€/, 'EUR'], [/£/, 'GBP'], [/₩/, 'KRW'], [/₹/, 'INR'], [/₫/, 'VND'], [/฿/, 'THB'],
+  [/CN¥/i, 'CNY'], [/₱/, 'PHP'], [/€/, 'EUR'], [/₩/, 'KRW'], [/₹/, 'INR'], [/₫/, 'VND'], [/฿/, 'THB'],
 ];
 
 /**
- * An amount as a person types it. A lone "$" or "¥" names no one currency, so it changes nothing.
+ * An amount as a person types it. A lone "$", "¥" or "£" names no one currency, so it changes nothing.
  * Commas group thousands; a single comma before one or two digits is a decimal comma.
  */
 export function parseTyped(text: string, current: string | null): { decimal: string; currency: string | null } | null {
@@ -85,7 +85,7 @@ export function parseTyped(text: string, current: string | null): { decimal: str
       body = body.replace(/[A-Za-z]{3}/, '');
     }
   }
-  body = body.replace(/[$¥\s'’]/g, '');
+  body = body.replace(/[$¥£\s'’]/g, '');
   const negative = /^[-−]|^\(.*\)$/.test(body);
   body = body.replace(/^[-−+]|[()]/g, '');
   const places = placesOf(currency ?? current);

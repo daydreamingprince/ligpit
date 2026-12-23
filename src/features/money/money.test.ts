@@ -52,3 +52,8 @@ describe('totals', () => {
     expect(addMonths('2026-01', -1)).toBe('2025-12');
   });
 });
+
+it('keeps asking when a typed amount has only a pound sign', () => {
+  expect(parseTyped('£12.50', null)).toEqual({ decimal: '12.50', currency: null });
+  expect(parseTyped('GBP 12.50', null)).toEqual({ decimal: '12.50', currency: 'GBP' });
+});
