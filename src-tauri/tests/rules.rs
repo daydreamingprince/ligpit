@@ -736,17 +736,18 @@ fn cases() -> Vec<Case> {
         },
         Case {
             want_date: d(2026, 12, 3),
+            want_shelf: Some(ShelfKind::Medical),
+            want_kind: DocKind::Medical,
             want_store: Some("Sample Hospital"),
-            want_filename: "2026-12-03_hospital-statement.pdf",
+            want_filename: "2026-12-03_Sample-Hospital.pdf",
             want_reminder: Some((
                 d(2026, 12, 29),
                 ReminderKind::Other,
                 ReminderSource::ExplicitDate,
                 false,
             )),
-            want_doubtful: &["shelf"],
             ..base_case(
-                "review_hospital_statement_of_account_conflicts_but_keeps_due_reminder",
+                "review_hospital_statement_of_account_is_medical",
                 "hospital-statement.pdf",
                 "SAMPLE HOSPITAL\n\
                  Statement of account\n\
@@ -2272,7 +2273,11 @@ fn item7_found_date_beside_a_time_is_not_doubtful() {
     assert!(!pharmacy.doubtful_fields.iter().any(|field| field == "date"));
     assert_eq!(pharmacy.shelf, Some(ShelfKind::Receipts));
     assert_eq!(pharmacy.store.as_deref(), Some("Care Pharmacy"));
-    assert_eq!(pharmacy.filename, "2026-12-20_Care-Pharmacy_receipt.jpg");
+    assert_eq!(pharmacy.item.as_deref(), Some("Amoxicillin 500mg"));
+    assert_eq!(
+        pharmacy.filename,
+        "2026-12-20_Care-Pharmacy_amoxicillin-500mg-receipt.jpg"
+    );
 
     let variant = checked_suggest(mdy_input_modified(
         "receipt2.jpg",
@@ -3749,6 +3754,8 @@ fn q1c_sentence_scope_keeps_lease_and_quietens_vouchers() {
          Reward points expire 31 Mar 2027\nPayment due 3 Jan 2027\n",
     ));
     assert_eq!(s7.date, d(2026, 12, 12));
+    assert_eq!(s7.store.as_deref(), Some("Harbor Bank"));
+    assert_eq!(s7.shelf, Some(ShelfKind::Bills));
     assert_eq!(s7.reminder.map(|r| r.date), Some(d(2027, 1, 3)));
 
     let s1 = checked_suggest(input(
@@ -5926,6 +5933,48 @@ fn document_titles_are_never_the_store_in_any_line_order() {
         assert_eq!(got.item.as_deref(), Some("Claw Hammer"));
         assert_eq!(got.shelf, Some(ShelfKind::Receipts));
     }
+}
+
+#[test]
+fn set_menu_item_keeps_the_word_set() {
+    let got = checked_suggest(input(
+        "scan.pdf",
+        "Blue Door Cafe\nOfficial Receipt 1207\n6 Dec 2026\n\
+         Set Menu A 2 x 350.00\nIced tea 2 x 60.00\nTotal 820.00\nGCash 820.00\n",
+    ));
+    assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(got.store.as_deref(), Some("Blue Door Cafe"));
+    assert_eq!(got.item.as_deref(), Some("Set Menu A"));
+}
+
+#[test]
+fn warranty_booklet_is_filed_in_warranties_and_receipt_warranty_footers_stay_receipts() {
+    let booklet = checked_suggest(input(
+        "scan.pdf",
+        "Lakeside Appliances warranty booklet\n\
+         Page 1 of 24\n\
+         Date of purchase: 5 Nov 2026\n\
+         Warranty period: 24 months\n",
+    ));
+    assert_eq!(booklet.date, d(2026, 11, 5));
+    assert_eq!(booklet.shelf, Some(ShelfKind::Warranties));
+    assert_eq!(booklet.doc_kind, DocKind::Warranty);
+    assert_eq!(booklet.item, None);
+    let reminder = booklet.reminder.expect("booklet warranty should remind");
+    assert_eq!(reminder.date, d(2028, 11, 5));
+    assert_eq!(reminder.kind, ReminderKind::Warranty);
+
+    let receipt = checked_suggest(input(
+        "scan.pdf",
+        "Bay Hardware\nOfficial Receipt\nDate: 6 Nov 2026\n\
+         Claw hammer 1 450.00\nWarranty: 1 year from purchase\n\
+         See warranty booklet for details\nTotal 450.00\n",
+    ));
+    assert_eq!(receipt.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(receipt.doc_kind, DocKind::Receipt);
+    assert_eq!(receipt.item.as_deref(), Some("Claw hammer"));
+    let reminder = receipt.reminder.expect("receipt warranty should remind");
+    assert_eq!(reminder.date, d(2027, 11, 6));
 }
 
 #[test]
