@@ -109,7 +109,8 @@ describe('the QR view', () => {
     const poster = { record: SAMPLE_POSTER.record, codes: [SAMPLE_POSTER.codes[0]!, SAMPLE_QR.login.codes[0]!] };
     const { core } = open([poster]);
     await waitFor(() => expect(screen.getAllByText('Sealed')).toHaveLength(2));
-    expect(core.called('qr_image')).toHaveLength(0);
+    // Only this paper's pictures: a late read from the test before is not what is looked for.
+    expect(core.called('qr_image').filter((args) => args.sha256 === poster.record.sha256)).toEqual([]);
   });
 
   it('opens the chosen row with Enter', async () => {
