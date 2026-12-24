@@ -1492,3 +1492,13 @@ long reading to finish, so running calls do not keep the index file open. The
 macOS Vision helper starts on the first reading, is reused for the session, and
 exits when its stdin closes; quitting or switching the Vault does not wait for
 a helper timeout.
+
+When opening a Vault, a typed money record left behind because an older Ligpit
+moved a paper's details to a new content hash without moving the money record
+is copied to the new hash with `amountNeedsCheck: true`; the old record stays
+untouched, and nothing is copied when two papers or two records could own the
+same path. QR records are never recovered this way. A changed picture at the
+same path may hold a different code, and copying the old record would show the
+old person's name or details on someone else's code. A changed code picture is
+read afresh; its old label or details stays with the old record and is not
+moved to the new code, which is the safer loss.

@@ -1767,9 +1767,9 @@ fn carry_over_record(
     Ok(Some(copied))
 }
 
-/// Conservative check used by recovery: a valid metadata record for another
-/// hash whose path matches, or any record that cannot be read safely, means
-/// metadata cannot prove who owns the path, so nothing is carried over.
+/// Whether two metadata records are the same paper history apart from the
+/// content hash and current path. An older Ligpit leaves the earlier record
+/// beside the new one after an outside content change.
 fn metadata_is_earlier_copy(old: &metadata::Metadata, new: &metadata::Metadata) -> bool {
     let mut old = old.clone();
     let mut new = new.clone();
@@ -1780,6 +1780,9 @@ fn metadata_is_earlier_copy(old: &metadata::Metadata, new: &metadata::Metadata) 
     old == new
 }
 
+/// Conservative check used by recovery: a valid metadata record for another
+/// hash whose path matches, or any record that cannot be read safely, means
+/// metadata cannot prove who owns the path, so nothing is carried over.
 fn metadata_other_owner_blocks_path(
     vault: &Path,
     normalized_rel_path: &str,
@@ -1836,6 +1839,12 @@ fn metadata_other_owner_blocks_path(
 /// unique typed orphan whose hash is held by no paper and whose path matches
 /// exactly one present paper is copied with [`carry_over`]. If two records or
 /// two papers could claim the same path, nothing is guessed or changed.
+///
+/// QR records are deliberately not recovered here. A changed picture at the
+/// same path may hold a different code, so moving an old label or details to
+/// the new picture could show one person's name on someone else's code. A
+/// changed code picture is read afresh and the old record stays untouched;
+/// the old label or details is lost, which is the safer loss.
 pub fn recover_left_behind(
     vault: &Path,
     papers: &[(&str, &str)],

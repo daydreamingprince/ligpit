@@ -98,14 +98,11 @@ fn seed_migrated_paper(vault: &Path) -> (String, String, String) {
     money.amount_needs_check = false;
     money::write(vault, &money).expect("old money record");
 
-    let qr = qr_record(&old_sha, rel_path);
-    qr::write_record(vault, &qr).expect("old qr record");
-
     (old_sha, new_sha, rel_path.to_string())
 }
 
 #[test]
-fn opening_a_v010_moved_paper_recovers_its_money_and_qr_records() {
+fn opening_a_v010_moved_paper_recovers_its_money_record() {
     let temp = temp_dir("ligpit-q59-migrated-recovery");
     let vault = temp.path().join("Vault");
     let app_data = temp.path().join("app-data");
@@ -114,7 +111,6 @@ fn opening_a_v010_moved_paper_recovers_its_money_and_qr_records() {
     let (old_sha, new_sha, rel_path) = seed_migrated_paper(&vault);
 
     let old_money_bytes = common::read_file(&money::record_path(&vault, &old_sha));
-    let old_qr_bytes = common::read_file(&qr::record_path(&vault, &old_sha));
 
     let state = open_existing(&vault, &app_data);
     let _ = state.wait_until_money_idle(std::time::Duration::from_secs(5));
@@ -131,15 +127,6 @@ fn opening_a_v010_moved_paper_recovers_its_money_and_qr_records() {
     assert_eq!(
         common::read_file(&money::record_path(&vault, &old_sha)),
         old_money_bytes
-    );
-
-    let recovered_qr = qr::read_record(&vault, &new_sha)
-        .expect("read recovered qr")
-        .expect("qr follows the moved paper");
-    assert_eq!(recovered_qr, qr_record(&new_sha, &rel_path));
-    assert_eq!(
-        common::read_file(&qr::record_path(&vault, &old_sha)),
-        old_qr_bytes
     );
 
     let metadata = metadata::read_metadata(&vault, &new_sha)
@@ -209,19 +196,8 @@ fn opening_a_twice_moved_paper_recovers_from_the_latest_old_copy() {
     thread::sleep(Duration::from_millis(20));
     let _ = money::read(&vault, &old_one_sha).expect("old one money read");
 
-    let mut old_one_qr = qr_record(&old_one_sha, rel_path);
-    old_one_qr.person_label = Some("Old One".to_string());
-    qr::write_record(&vault, &old_one_qr).expect("first old qr");
-    thread::sleep(Duration::from_millis(20));
-    let mut old_two_qr = old_one_qr.clone();
-    old_two_qr.sha256 = old_two_sha.clone();
-    old_two_qr.person_label = Some("Old Two".to_string());
-    qr::write_record(&vault, &old_two_qr).expect("second old qr");
-
     let old_one_money_bytes = common::read_file(&money::record_path(&vault, &old_one_sha));
     let old_two_money_bytes = common::read_file(&money::record_path(&vault, &old_two_sha));
-    let old_one_qr_bytes = common::read_file(&qr::record_path(&vault, &old_one_sha));
-    let old_two_qr_bytes = common::read_file(&qr::record_path(&vault, &old_two_sha));
 
     let state = open_existing(&vault, &app_data);
     let _ = state.wait_until_money_idle(Duration::from_secs(5));
@@ -239,19 +215,6 @@ fn opening_a_twice_moved_paper_recovers_from_the_latest_old_copy() {
     assert_eq!(
         common::read_file(&money::record_path(&vault, &old_two_sha)),
         old_two_money_bytes
-    );
-
-    let recovered_qr = qr::read_record(&vault, &new_sha)
-        .expect("read recovered qr")
-        .expect("qr follows the twice moved paper");
-    assert_eq!(recovered_qr.person_label.as_deref(), Some("Old Two"));
-    assert_eq!(
-        common::read_file(&qr::record_path(&vault, &old_one_sha)),
-        old_one_qr_bytes
-    );
-    assert_eq!(
-        common::read_file(&qr::record_path(&vault, &old_two_sha)),
-        old_two_qr_bytes
     );
 }
 
@@ -293,10 +256,6 @@ fn opening_a_moved_then_edited_paper_follows_the_old_details_path() {
     money::write(&vault, &money).expect("old money record keeps old path");
     let old_money_bytes = common::read_file(&money::record_path(&vault, &old_sha));
 
-    let qr = qr_record(&old_sha, old_path);
-    qr::write_record(&vault, &qr).expect("old qr record keeps old path");
-    let old_qr_bytes = common::read_file(&qr::record_path(&vault, &old_sha));
-
     let state = open_existing(&vault, &app_data);
     let _ = state.wait_until_money_idle(Duration::from_secs(5));
 
@@ -313,46 +272,64 @@ fn opening_a_moved_then_edited_paper_follows_the_old_details_path() {
         old_money_bytes,
         "the stale old money record is kept unchanged"
     );
-
-    let recovered_qr = qr::read_record(&vault, &new_sha)
-        .expect("read recovered qr")
-        .expect("qr follows a moved then edited paper");
-    assert_eq!(
-        recovered_qr.person_label.as_deref(),
-        Some("Invented Person")
-    );
-    assert_eq!(recovered_qr.last_known_rel_path, new_path);
-    assert_eq!(
-        common::read_file(&qr::record_path(&vault, &old_sha)),
-        old_qr_bytes,
-        "the stale old qr record is kept unchanged"
-    );
 }
 
 #[test]
-fn qr_recovery_without_details_refuses_to_guess_between_two_orphans() {
-    let temp = temp_dir("ligpit-q59-qr-ambiguous");
-    let vault = temp.path();
-    let rel_path = "Receipts/2026/shared.png";
-    let old_a = qr_record(&sha256(b"qr orphan a"), rel_path);
-    let old_b = qr_record(&sha256(b"qr orphan b"), rel_path);
-    qr::write_record(vault, &old_a).expect("first orphan qr");
-    qr::write_record(vault, &old_b).expect("second orphan qr");
-    let a_bytes = common::read_file(&qr::record_path(vault, &old_a.sha256));
-    let b_bytes = common::read_file(&qr::record_path(vault, &old_b.sha256));
-    let new_sha = sha256(b"qr new paper");
-    let recovered = qr::recover_left_behind(vault, &[(&new_sha, rel_path)])
-        .expect("ambiguous qr recovery runs");
-    assert!(recovered.is_empty());
-    assert!(!qr::record_path(vault, &new_sha).exists());
-    assert_eq!(
-        common::read_file(&qr::record_path(vault, &old_a.sha256)),
-        a_bytes
+fn replaced_code_picture_does_not_take_over_the_old_label_or_details() {
+    let temp = temp_dir("ligpit-q59-replaced-code");
+    let vault = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    write_file(&vault.join("Inbox/.keep"), b"");
+    std::fs::create_dir_all(&app_data).expect("app data dir");
+
+    let rel_path = "Receipts/2026/invented-code.png";
+    let old_bytes = b"invented old code picture bytes";
+    let new_bytes = b"invented new code picture bytes";
+    let old_sha = sha256(old_bytes);
+    let new_sha = sha256(new_bytes);
+    write_file(&vault.join(rel_path), new_bytes);
+
+    let mut old_metadata = Metadata::new(&old_sha, rel_path);
+    old_metadata.store = Some("Corner Shop".to_string());
+    old_metadata.item = Some("Invented Old Code".to_string());
+    old_metadata.date = Some("2026-03-14".to_string());
+    let mut new_metadata = old_metadata.clone();
+    moved_paper_fields(&mut new_metadata, &new_sha, rel_path);
+    metadata::write_metadata(&vault, &old_metadata).expect("old metadata kept after replacement");
+    metadata::write_metadata(&vault, &new_metadata).expect("new metadata for replacement");
+
+    let mut old_qr = qr_record(&old_sha, rel_path);
+    old_qr.person_label = Some("Old Person".to_string());
+    old_qr.app_label = Some("Old App".to_string());
+    old_qr.masked_details = vec!["old-person.example".to_string()];
+    qr::write_record(&vault, &old_qr).expect("old qr record");
+    let old_qr_bytes = common::read_file(&qr::record_path(&vault, &old_sha));
+
+    let state = open_existing(&vault, &app_data);
+    let _ = state.wait_until_money_idle(Duration::from_secs(5));
+
+    assert!(
+        qr::read_record(&vault, &new_sha)
+            .expect("read replacement qr")
+            .is_none(),
+        "a changed code picture must not take over the old label or details"
+    );
+    assert!(
+        !qr::record_path(&vault, &new_sha).exists(),
+        "no new qr record is written for the replacement code"
     );
     assert_eq!(
-        common::read_file(&qr::record_path(vault, &old_b.sha256)),
-        b_bytes
+        qr::read_record(&vault, &old_sha)
+            .expect("read old qr")
+            .expect("old record kept"),
+        old_qr
     );
+    assert_eq!(
+        common::read_file(&qr::record_path(&vault, &old_sha)),
+        old_qr_bytes,
+        "the old record file stays untouched"
+    );
+    let _ = state;
 }
 
 fn copy_tree(from: &Path, to: &Path) {
