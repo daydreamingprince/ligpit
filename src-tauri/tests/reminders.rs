@@ -1149,6 +1149,232 @@ fn travel_across_time_zones_does_not_repeat_or_fire_early() {
 }
 
 #[test]
+fn future_saved_origin_is_replaced_once_in_the_notice_mark_not_the_record() {
+    let fixture = new_fixture("ligpit-reminders-future-saved-origin");
+    let hash = add_paper(
+        &fixture,
+        "Bills/2026/future-saved.pdf",
+        b"future saved origin paper",
+    );
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
+    book.set_reminder_at(&hash, date(2026, 3, 14), None, local(0, 2027, 3, 1, 9, 0))
+        .expect("set reminder with a clock a year ahead");
+    let metadata_file = metadata::metadata_path(&fixture.vault, &hash);
+    let before = fs::read(&metadata_file).expect("metadata before ticks");
+    let saved: serde_json::Value = serde_json::from_slice(&before).expect("metadata json");
+    assert_eq!(
+        saved["reminderOriginUs"].as_i64(),
+        Some(local(0, 2027, 3, 1, 9, 0).timestamp_micros())
+    );
+
+    let mut notifier = RecordingNotifier::default();
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 1, 9, 0), &mut notifier)
+            .expect("corrected clock tick"),
+        TickReport::default()
+    );
+    assert_eq!(
+        fs::read(&metadata_file).expect("metadata after correction"),
+        before,
+        "the paper record must keep its saved origin"
+    );
+    let saved_mark: serde_json::Value =
+        serde_json::from_slice(&fs::read(notice_ledger_path(&fixture)).expect("ledger"))
+            .expect("ledger json");
+    let folder = saved_mark["folders"]
+        .as_object()
+        .expect("folders")
+        .values()
+        .next()
+        .expect("folder");
+    let mark = &folder["announced"][hash.as_str()];
+    assert_eq!(
+        mark["undo_origin_us"].as_i64(),
+        Some(local(0, 2026, 3, 1, 9, 0).timestamp_micros()),
+        "the notice mark should carry the corrected start time: {mark}"
+    );
+
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 11, 9, 0), &mut notifier)
+            .expect("three-day lead"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 14, 9, 0), &mut notifier)
+            .expect("due-day lead"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 14, 9, 5), &mut notifier)
+            .expect("no repeat"),
+        TickReport::default()
+    );
+    assert_eq!(notifier.notices.len(), 2);
+    assert_eq!(
+        fs::read(&metadata_file).expect("metadata after notices"),
+        before,
+        "notices and their corrected start time must not touch the paper record"
+    );
+}
+
+#[test]
+fn future_fallback_origin_is_replaced_once_in_the_notice_mark() {
+    let fixture = new_fixture("ligpit-reminders-future-fallback-origin");
+    let hash = add_paper(
+        &fixture,
+        "Bills/2026/future-fallback.pdf",
+        b"future fallback origin paper",
+    );
+    let mut record = metadata::Metadata::new(&hash, "Bills/2026/future-fallback.pdf");
+    record.state = "pending".to_string();
+    record.due_date = Some("2026-03-14".to_string());
+    metadata::write_metadata(&fixture.vault, &record).expect("write fallback metadata");
+    let metadata_file = metadata::metadata_path(&fixture.vault, &hash);
+    let before = fs::read(&metadata_file).expect("metadata before ticks");
+
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
+    let mut notifier = RecordingNotifier::default();
+    assert_eq!(
+        book.tick(local(0, 2026, 2, 1, 9, 0), &mut notifier)
+            .expect("first observation creates fallback origin"),
+        TickReport::default()
+    );
+    let ledger_path = notice_ledger_path(&fixture);
+    let mut ledger: serde_json::Value =
+        serde_json::from_slice(&fs::read(&ledger_path).expect("ledger")).expect("ledger json");
+    let mark = ledger["folders"]
+        .as_object_mut()
+        .expect("folders")
+        .values_mut()
+        .next()
+        .expect("folder")["announced"]
+        .as_object_mut()
+        .expect("announced")
+        .get_mut(hash.as_str())
+        .expect("mark");
+    mark["fallback_origin_us"] = serde_json::json!(local(0, 2027, 3, 1, 9, 0).timestamp_micros());
+    fs::write(
+        &ledger_path,
+        serde_json::to_vec(&ledger).expect("ledger bytes"),
+    )
+    .expect("write future fallback mark");
+
+    let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
+    assert_eq!(
+        fresh
+            .tick(local(0, 2026, 3, 1, 9, 0), &mut notifier)
+            .expect("corrected clock tick"),
+        TickReport::default()
+    );
+    assert_eq!(
+        fs::read(&metadata_file).expect("metadata after correction"),
+        before,
+        "a fallback correction stays out of the paper record"
+    );
+    assert_eq!(
+        fresh
+            .tick(local(0, 2026, 3, 11, 9, 0), &mut notifier)
+            .expect("three-day lead"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    assert_eq!(
+        fresh
+            .tick(local(0, 2026, 3, 14, 9, 0), &mut notifier)
+            .expect("due-day lead"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    assert_eq!(notifier.notices.len(), 2);
+    assert_eq!(
+        fs::read(&metadata_file).expect("metadata after notices"),
+        before,
+        "no tick may add a saved origin to the paper record"
+    );
+}
+
+#[test]
+fn future_undo_origin_is_replaced_once_in_the_notice_mark() {
+    let fixture = new_fixture("ligpit-reminders-future-undo-origin");
+    let hash = add_paper(
+        &fixture,
+        "Bills/2026/future-undo.pdf",
+        b"future undo origin paper",
+    );
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
+    book.set_reminder_at(&hash, date(2026, 3, 14), None, local(0, 2026, 2, 1, 9, 0))
+        .expect("set reminder");
+    book.done_reminder(&hash).expect("done");
+
+    let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
+    fresh
+        .undo_done_at(&hash, local(0, 2027, 3, 1, 9, 0))
+        .expect("undo with a clock a year ahead");
+    let metadata_file = metadata::metadata_path(&fixture.vault, &hash);
+    let before = fs::read(&metadata_file).expect("metadata after undo");
+    let ledger_path = notice_ledger_path(&fixture);
+    let ledger: serde_json::Value =
+        serde_json::from_slice(&fs::read(&ledger_path).expect("ledger")).expect("ledger json");
+    let mark = &ledger["folders"]
+        .as_object()
+        .expect("folders")
+        .values()
+        .next()
+        .expect("folder")["announced"][hash.as_str()];
+    assert_eq!(
+        mark["undo_origin_us"].as_i64(),
+        Some(local(0, 2027, 3, 1, 9, 0).timestamp_micros()),
+        "undo should save its clock in the notice mark: {mark}"
+    );
+
+    let mut notifier = RecordingNotifier::default();
+    assert_eq!(
+        fresh
+            .tick(local(0, 2026, 3, 1, 9, 0), &mut notifier)
+            .expect("corrected clock tick"),
+        TickReport::default()
+    );
+    assert_eq!(
+        fs::read(&metadata_file).expect("metadata after correction"),
+        before,
+        "the paper record must stay as Undo restored it"
+    );
+    assert_eq!(
+        fresh
+            .tick(local(0, 2026, 3, 11, 9, 0), &mut notifier)
+            .expect("three-day lead"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    assert_eq!(
+        fresh
+            .tick(local(0, 2026, 3, 14, 9, 0), &mut notifier)
+            .expect("due-day lead"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    assert_eq!(notifier.notices.len(), 2);
+    assert_eq!(
+        fs::read(&metadata_file).expect("metadata after notices"),
+        before
+    );
+}
+
+#[test]
 fn a_wrong_clock_a_year_ahead_does_not_use_up_the_reminder() {
     let fixture = new_fixture("ligpit-reminders-wrong-clock");
     let hash = add_paper(&fixture, "Bills/2026/wrong-clock.pdf", b"wrong clock paper");

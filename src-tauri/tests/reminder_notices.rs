@@ -1414,6 +1414,182 @@ fn system_refusing_a_notice_retries_once_allowed_and_does_not_double_mark() {
 }
 
 #[test]
+fn turning_notices_off_clears_every_folder_started_flag_across_restarts() {
+    let _guard = test_lock();
+    let temp = temp_dir("ligpit-notices-three-folders-off");
+    let app_data = temp.path().join("app-data");
+    let roots = [
+        temp.path().join("VaultA"),
+        temp.path().join("VaultB"),
+        temp.path().join("VaultC"),
+    ];
+    for root in &roots {
+        vault::create_vault(root).expect("vault");
+    }
+    let shas: Vec<String> = roots
+        .iter()
+        .enumerate()
+        .map(|(index, root)| {
+            seed_paper(
+                root,
+                &format!("Bills/2026/folder-{index}.pdf"),
+                format!("invented bill for folder {index}").as_bytes(),
+            )
+        })
+        .collect();
+    let clock = FakeTimerClock::new(local(0, 2026, 3, 1, 8, 0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let build_state = || {
+        let system = ReminderNotificationSystem::new(
+            Box::new(SharedNotifier {
+                notices: Arc::clone(&notices),
+                allow: Arc::new(AtomicBool::new(true)),
+                calls: Arc::clone(&calls),
+                pause: None,
+                callback: None,
+            }),
+            Box::new(TestAsker::new(
+                ReminderPermission::Granted,
+                Arc::new(AtomicUsize::new(0)),
+            )),
+        );
+        Arc::new(AppState::new_with_reminder_runtime(
+            &app_data,
+            Arc::new(QuietEngine),
+            system,
+            clock.clone() as Arc<dyn TimerClock>,
+        ))
+    };
+    let point_settings = |root: &Path| {
+        fs::create_dir_all(&app_data).expect("app data");
+        let saved = serde_json::json!({
+            "vault_path": root,
+            "mute": false,
+            "text_size": 100
+        });
+        write_file(
+            &app_data.join("settings.json"),
+            &serde_json::to_vec(&saved).expect("settings json"),
+        );
+    };
+    let ledger_path = app_data.join("reminders-notices.json");
+    let folder_started = || -> Vec<bool> {
+        let value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&ledger_path).expect("ledger")).expect("json");
+        value["folders"]
+            .as_object()
+            .expect("folders")
+            .values()
+            .map(|folder| folder["notices_started"].as_bool().expect("started flag"))
+            .collect()
+    };
+
+    // Start notices for all three folders, switching folders in one app run.
+    let state = build_state();
+    for (index, root) in roots.iter().enumerate() {
+        let waits = clock.waits();
+        state.vault_choose(root).expect("choose folder");
+        if index == 0 {
+            assert_eq!(
+                state.request_notification_permission().expect("permission"),
+                ReminderPermission::Granted
+            );
+        }
+        state.rebuild_index().expect("index");
+        set_reminder(&state, &shas[index], date(2026, 4, 10));
+        if index == 0 {
+            state.set_reminder_notices(true).expect("notices on");
+        }
+        wait_for("folder timer settled", || clock.waits() > waits);
+    }
+    assert!(
+        folder_started().iter().all(|started| *started),
+        "every opened folder should have started while notices were on"
+    );
+
+    // Open folder A and turn notices off. Every folder must stop counting as
+    // started, not only A.
+    let waits = clock.waits();
+    state.vault_choose(&roots[0]).expect("open A");
+    wait_for("A timer settled", || clock.waits() > waits);
+    state.set_reminder_notices(false).expect("notices off");
+    drop(state);
+    wait_for("timers stopped", || ReminderTimer::active_timers() == 0);
+    let started = folder_started();
+    assert_eq!(started.len(), 3);
+    assert!(
+        started.iter().all(|started| !*started),
+        "turning notices off must clear every folder: {started:?}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // Days pass while notices are off. A restarted app opens A and turns them
+    // back on; the passed three-day lead stays silent.
+    clock.set_now(local(0, 2026, 4, 8, 8, 0));
+    point_settings(&roots[0]);
+    let waits = clock.waits();
+    let state = build_state();
+    let status = state.vault_status();
+    assert_eq!(
+        status.state,
+        ligpit_lib::commands::VaultState::Ready,
+        "{status:?}"
+    );
+    wait_for("restart A timer settled", || clock.waits() > waits);
+    let waits = clock.waits();
+    state.set_reminder_notices(true).expect("notices on again");
+    wait_for("turned on timer settled", || clock.waits() > waits);
+    drop(state);
+    wait_for("timers stopped", || ReminderTimer::active_timers() == 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // Fresh app runs open B and C. Neither may burst out the lead that passed
+    // while notices were off.
+    for (index, root) in roots.iter().enumerate().skip(1) {
+        point_settings(root);
+        let waits = clock.waits();
+        let state = build_state();
+        state.vault_status();
+        wait_for("opened folder settled", || clock.waits() > waits);
+        drop(state);
+        wait_for("timers stopped", || ReminderTimer::active_timers() == 0);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "folder {index} announced a moment that passed while notices were off"
+        );
+    }
+
+    // Later moments still arrive, once per folder, across restarts.
+    clock.set_now(local(0, 2026, 4, 10, 9, 0));
+    for (index, root) in roots.iter().enumerate() {
+        point_settings(root);
+        let waits = clock.waits();
+        let state = build_state();
+        state.vault_status();
+        wait_for("due notice", || calls.load(Ordering::SeqCst) == index + 1);
+        assert_eq!(
+            recorded(&notices).last().expect("notice").items[0].sha256,
+            shas[index],
+            "folder {index} due notice"
+        );
+        wait_for("due folder timer settled", || clock.waits() > waits);
+        drop(state);
+        wait_for("timers stopped", || ReminderTimer::active_timers() == 0);
+
+        let waits = clock.waits();
+        let state = build_state();
+        state.vault_status();
+        wait_for("reopened due folder settled", || clock.waits() > waits);
+        drop(state);
+        wait_for("timers stopped", || ReminderTimer::active_timers() == 0);
+        assert_eq!(calls.load(Ordering::SeqCst), index + 1);
+    }
+    assert_eq!(recorded(&notices).len(), 3);
+}
+
+#[test]
 fn folder_switch_during_a_notice_stops_the_old_timer_and_starts_the_new_folder() {
     let _guard = test_lock();
     let temp = temp_dir("ligpit-notices-app-switch");

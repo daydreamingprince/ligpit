@@ -1347,8 +1347,10 @@ newer Ligpit. Turning notices on, whether for the first time or again after
 they were turned off, marks every lead whose 09:00 moment has already passed
 (including moments that passed while notices were off) as announced without
 showing a notice; future leads still announce and the papers still appear in
-Coming Up. Turning notices off remembers that a turn-on must mark reached
-leads silently. This command does not ask for system permission.
+Coming Up. Turning notices off clears the started flag for every folder
+recorded on this computer, not only the open one, so whichever folder is
+opened after the next turn-on marks reached leads silently too. This command
+does not ask for system permission.
 
 ### `set_reminder_times(kind, before)`
 
@@ -1403,13 +1405,21 @@ details), the first tick or notice-marks read uses its own clock time as the
 fallback start time and stores it in that computer's notice mark; old leads
 stay silent without a storm, while a future lead still announces, and
 computers or rebuilds with no mark each make the same silent first
-observation. A reminder that existed before its lead's moment still announces
-if the computer was off or asleep across that moment. When a
+observation. If a saved, fallback or Undo start time lies more than one day
+ahead of the present clock (for example a computer clock that was a year
+ahead when the paper was filed and later corrected), the first tick or timer
+check replaces it once with the present time in the notice mark only, never in
+the paper's saved details; a start time exactly one day ahead is kept. This
+keeps real later leads from being silenced forever, and the timer and tick
+make the same correction. A reminder that existed before its lead's moment
+still announces if the computer was off or asleep across that moment. When a
 snooze ends, only leads whose moment has passed are marked announced; the
 snooze gets one notice even if it ends on a lead morning, and later leads
 including the day itself still come. Turning notices off clears
-`notices_started`, so turning them back on uses the same silent backfill as
-the first turn-on for every moment that passed while they were off.
+`notices_started` for every folder in the notice file, so turning them back on
+uses the same silent backfill as the first turn-on for every moment that
+passed while they were off, whichever folder is opened next and across app
+restarts.
 
 One decision function (`decide_paper`) decides whether a paper is announced
 now, whether its mark changes quietly, and when it can next need attention;

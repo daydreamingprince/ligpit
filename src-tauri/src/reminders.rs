@@ -44,6 +44,9 @@ const NOTICE_LEDGER_FILE: &str = "reminders-notices.json";
 const NOTICE_LEDGER_VERSION: u32 = 2;
 const LEGACY_NOTICE_LEDGER_VERSION: u32 = 1;
 const MAX_NOTICE_LEDGER_BYTES: u64 = 32 * 1024 * 1024;
+/// A saved start time more than one day in the future comes from a clock that
+/// was set wrong. It is corrected once in the notice mark, never the record.
+const MAX_FUTURE_ORIGIN_US: i64 = 24 * 60 * 60 * 1_000_000;
 
 #[derive(Debug, Error)]
 pub enum ReminderError {
@@ -1540,19 +1543,26 @@ impl Reminders {
         Ok(true)
     }
 
-    /// Turning notices off clears the folder's started flag so the next
-    /// turn-on backfills the moments that passed while they were off.
+    /// Turning notices off clears every folder's started flag so opening any
+    /// folder after turn-on backfills the moments that passed while they were
+    /// off, not only the folder that was open at turn-off.
     pub fn notices_turned_off(&mut self) {
         let OpenedNoticeLedger {
             mut ledger,
-            file,
+            mut file,
             key,
             can_save,
             needs_save,
         } = self.open_notice_ledger();
         self.notices_started_memory = false;
-        let changed = ledger.notices_started;
+        let mut changed = ledger.notices_started;
         ledger.notices_started = false;
+        for folder in file.folders.values_mut() {
+            if folder.notices_started {
+                folder.notices_started = false;
+                changed = true;
+            }
+        }
         self.save_notice_ledger(&ledger, file, &key, can_save, needs_save || changed);
     }
 
@@ -1910,28 +1920,37 @@ fn decide_paper(
         mark.legacy_all_leads = true;
     }
 
-    let mut fallback_added = false;
-    let origin_us = match sanitize_origin_us(mark.undo_origin_us) {
+    let now_us = timestamp_us(now);
+    let mut origin_changed = false;
+    let mut origin_us = match sanitize_origin_us(mark.undo_origin_us) {
         Some(origin) => origin,
         None => match sanitize_origin_us(paper.saved_origin_us) {
             Some(origin) => origin,
             None => match sanitize_origin_us(mark.fallback_origin_us) {
                 Some(origin) => origin,
                 None => {
-                    let now_us = timestamp_us(now);
                     mark.fallback_origin_us = Some(now_us);
                     if mark.due_date.as_deref() != Some(due_key.as_str()) {
                         mark.due_date = Some(due_key.clone());
                     }
-                    fallback_added = true;
+                    origin_changed = true;
                     now_us
                 }
             },
         },
     };
-    // Save the origin learned from the first observation even when no notice
-    // is shown now, so a later late tick cannot announce old leads.
-    let quiet_mark = if fallback_added {
+    // A clock that was set more than a day ahead leaves a saved, fallback or
+    // Undo start time in the future. Replace it once in the notice mark with
+    // the present time so earlier leads are not silenced forever. The paper
+    // record stays untouched.
+    if origin_us > now_us.saturating_add(MAX_FUTURE_ORIGIN_US) {
+        origin_us = now_us;
+        mark.undo_origin_us = Some(now_us);
+        origin_changed = true;
+    }
+    // Save the origin learned or corrected even when no notice is shown now,
+    // so a later late tick cannot announce old leads or correct it again.
+    let quiet_mark = if origin_changed {
         Some(mark.clone())
     } else {
         None
@@ -3219,6 +3238,43 @@ mod tests {
     }
 
     #[test]
+    fn origin_more_than_one_day_ahead_is_replaced_but_exactly_one_day_is_kept() {
+        let offset = FixedOffset::east_opt(0).expect("offset");
+        let now = offset
+            .with_ymd_and_hms(2026, 3, 1, 9, 0, 0)
+            .single()
+            .expect("now");
+        let now_us = timestamp_us(now.date_naive(), 9, 0, &offset);
+        let due = NaiveDate::from_ymd_opt(2026, 3, 4).expect("due");
+        let leads = [Lead::Days(3)];
+        let mark = NoticeMark {
+            due_date: Some(format_date(due)),
+            ..NoticeMark::default()
+        };
+        let paper_at = |origin_us: i64| DecisionPaper {
+            due_date: due,
+            state: "pending",
+            snoozed_until: None,
+            saved_origin_us: Some(origin_us),
+            leads: &leads,
+        };
+        let exact = decide_paper(&paper_at(now_us + MAX_FUTURE_ORIGIN_US), &mark, now);
+        assert!(
+            exact.notice_mark.is_none(),
+            "exactly one day ahead is not more than a day"
+        );
+        let more = decide_paper(
+            &paper_at(now_us + MAX_FUTURE_ORIGIN_US + 1_000_000),
+            &mark,
+            now,
+        );
+        let corrected = more
+            .notice_mark
+            .expect("more than one day is corrected now");
+        assert_eq!(corrected.undo_origin_us, Some(now_us));
+    }
+
+    #[test]
     fn random_reminders_next_due_moment_matches_minute_walk_over_400_cases() {
         let offset = FixedOffset::east_opt(0).expect("offset");
         let base = NaiveDate::from_ymd_opt(2026, 3, 1).expect("base");
@@ -3229,6 +3285,7 @@ mod tests {
             Lead::Days(3),
             Lead::Days(7),
         ];
+        let mut future_cases = 0usize;
         for case in 0..400u64 {
             let mut rng =
                 Rng::new(0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9));
@@ -3255,13 +3312,41 @@ mod tests {
             } else {
                 None
             };
-            let origin_date = due + ChronoDuration::days(rng.range(-8, 9));
-            let saved_origin_us = if rng.next() % 100 < 15 {
-                None
+            // Half of the cases put the origin more than a day ahead of the
+            // first observation. The origin can come from the paper record
+            // (saved) or from the notice mark (fallback or Undo).
+            let mode = case % 5;
+            let future = (case / 5) % 2 == 0;
+            let origin_date = if future {
+                due + ChronoDuration::days(rng.range(2, 12))
             } else {
-                let hour = rng.range(0, 23) as u32;
-                let minute = rng.range(0, 59) as u32;
-                Some(timestamp_us(origin_date, hour, minute, &offset))
+                due + ChronoDuration::days(rng.range(-8, 9))
+            };
+            let hour = rng.range(0, 23) as u32;
+            let minute = rng.range(0, 59) as u32;
+            let origin_us = timestamp_us(origin_date, hour, minute, &offset);
+            let due_mark = || NoticeMark {
+                due_date: Some(format_date(due)),
+                ..NoticeMark::default()
+            };
+            let (saved_origin_us, initial, effective_future) = match mode {
+                0 => (Some(origin_us), NoticeMark::default(), future),
+                1 => (None, NoticeMark::default(), false),
+                2 => {
+                    let mut mark = due_mark();
+                    mark.fallback_origin_us = Some(origin_us);
+                    (None, mark, future)
+                }
+                3 => {
+                    let mut mark = due_mark();
+                    mark.undo_origin_us = Some(origin_us);
+                    (Some(origin_us), mark, future)
+                }
+                _ => {
+                    let mut mark = due_mark();
+                    mark.undo_origin_us = Some(origin_us);
+                    (None, mark, future)
+                }
             };
             let state = if snoozed { "snoozed" } else { "pending" };
             let paper = DecisionPaper {
@@ -3277,7 +3362,7 @@ mod tests {
             if let Some(until) = snoozed_until {
                 key_dates.push(until);
             }
-            if saved_origin_us.is_some() {
+            if mode != 1 {
                 key_dates.push(origin_date);
             }
             let first_date = key_dates.iter().copied().min().expect("date");
@@ -3292,13 +3377,37 @@ mod tests {
                 .from_local_datetime(&end_date.and_hms_opt(23, 59, 0).expect("end"))
                 .single()
                 .expect("local end");
-            let initial = NoticeMark::default();
             let minute = minute_walk(&paper, &initial, start, end);
             let stepped = stepping_walk(&paper, &initial, start, end);
             assert_eq!(
                 stepped, minute,
-                "case {case}: due={due} state={state} snoozed_until={snoozed_until:?} origin={saved_origin_us:?} leads={leads:?}"
+                "case {case}: mode={mode} due={due} state={state} snoozed_until={snoozed_until:?} origin={origin_date} leads={leads:?}"
             );
+            if effective_future {
+                future_cases += 1;
+                // Replacing the future origin with the first observation
+                // time must behave the same as correcting it there.
+                let start_us = timestamp_us(start.date_naive(), 0, 0, &offset);
+                let reference_paper = DecisionPaper {
+                    due_date: due,
+                    state,
+                    snoozed_until,
+                    saved_origin_us: Some(start_us),
+                    leads: &leads,
+                };
+                let mut reference_initial = initial.clone();
+                reference_initial.due_date = Some(format_date(due));
+                reference_initial.fallback_origin_us = Some(start_us);
+                reference_initial.undo_origin_us = Some(start_us);
+                let reference = minute_walk(&reference_paper, &reference_initial, start, end);
+                let got_times: Vec<i64> = minute.iter().map(|(when, _)| *when).collect();
+                let want_times: Vec<i64> = reference.iter().map(|(when, _)| *when).collect();
+                assert_eq!(
+                    got_times, want_times,
+                    "case {case}: mode={mode} future origin={origin_date} due={due} state={state} snoozed_until={snoozed_until:?} leads={leads:?}"
+                );
+            }
         }
+        assert_eq!(future_cases, 160, "future-origin cases covered");
     }
 }
