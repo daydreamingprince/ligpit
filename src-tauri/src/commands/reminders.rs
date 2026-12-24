@@ -7,7 +7,7 @@ use crate::reminder_settings::{
     ReminderSettingsError, ReminderTimes,
 };
 use crate::reminders::{ReminderError, Reminders};
-use chrono::{Local, NaiveDate};
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
@@ -271,8 +271,9 @@ impl AppState {
                 ));
             }
         }
+        let now = self.reminder_clock.now();
         self.write_reminder(sha256, true, true, |reminders| {
-            reminders.set_reminder(sha256, due_date, note)
+            reminders.set_reminder_at(sha256, due_date, note, now)
         })
     }
 
@@ -290,7 +291,7 @@ impl AppState {
     ) -> Result<(), CommandError> {
         let sha256 = validate_sha(sha256.as_ref())?;
         let until = parse_date_arg(until.as_ref())?;
-        let today = Local::now().date_naive();
+        let today = self.reminder_clock.now().date_naive();
         self.write_reminder(sha256, true, false, |reminders| {
             reminders.snooze_reminder(sha256, today, until)
         })
@@ -305,13 +306,17 @@ impl AppState {
 
     pub fn undo_done(&self, sha256: impl AsRef<str>) -> Result<(), CommandError> {
         let sha256 = validate_sha(sha256.as_ref())?;
-        self.write_reminder(sha256, true, false, |reminders| reminders.undo_done(sha256))
+        let now = self.reminder_clock.now();
+        self.write_reminder(sha256, true, false, |reminders| {
+            reminders.undo_done_at(sha256, now)
+        })
     }
 
     pub fn undo_snooze(&self, sha256: impl AsRef<str>) -> Result<(), CommandError> {
         let sha256 = validate_sha(sha256.as_ref())?;
+        let now = self.reminder_clock.now();
         self.write_reminder(sha256, true, false, |reminders| {
-            reminders.undo_snooze(sha256)
+            reminders.undo_snooze_at(sha256, now)
         })
     }
 
@@ -334,17 +339,21 @@ impl AppState {
             return Err(map_settings_error(ReminderSettingsError::NotWritable));
         }
         let mut data = loaded.settings;
+        let turning_off = !notices && data.notices;
         let turning_on = notices && !data.notices;
         data.notices = notices;
         write_settings(&self.app_data_dir, &data).map_err(map_settings_error)?;
         if let Some(session) = self.session_opt() {
             if turning_on {
                 let now = self.reminder_clock.now();
-                let started = {
+                let backfilled = {
                     let mut guard = lock_reminders(&session);
-                    guard.ensure_notices_started(now)
+                    guard.notices_turned_on(now)
                 };
-                started.map_err(map_reminder_error)?;
+                backfilled.map_err(map_reminder_error)?;
+            } else if turning_off {
+                let mut guard = lock_reminders(&session);
+                guard.notices_turned_off();
             }
             session.wake_reminder_timer();
         }

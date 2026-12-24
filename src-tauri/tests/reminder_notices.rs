@@ -6,7 +6,7 @@ mod common;
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone};
 use common::{read_file, temp_dir, write_file, WAIT_TIMEOUT};
 use image::DynamicImage;
-use ligpit_lib::commands::AppState;
+use ligpit_lib::commands::{AppState, FileEdits};
 use ligpit_lib::fsops;
 use ligpit_lib::metadata;
 use ligpit_lib::ocr::{OcrEngine, OcrError, OcrOutput};
@@ -17,7 +17,7 @@ use ligpit_lib::reminder_timer::testing::FakeTimerClock;
 use ligpit_lib::reminder_timer::{
     PermissionAsker, ReminderNotificationSystem, ReminderTimer, TimerClock, TimerEngine,
 };
-use ligpit_lib::reminders::{Notice, Notifier, Reminders};
+use ligpit_lib::reminders::{Notice, Notifier, Reminders, TickReport};
 use ligpit_lib::vault;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1541,4 +1541,458 @@ fn old_mark_without_a_lead_in_folder_ledger_does_not_repeat_a_notice() {
             .notices,
         0
     );
+}
+
+fn file_due(state: &AppState, id: i64, filename: &str, due: &str) {
+    state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Bills".to_string()),
+                date: Some("2026-03-14".to_string()),
+                due_date: Some(due.to_string()),
+                filename: Some(filename.to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("file bill");
+}
+
+fn inbox_id(state: &AppState, sha: &str) -> i64 {
+    state
+        .list_inbox()
+        .expect("inbox")
+        .into_iter()
+        .find(|row| row.sha256 == sha)
+        .expect("inbox row")
+        .id
+}
+
+struct RefusingFixture {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    app_data: PathBuf,
+    state: Arc<AppState>,
+    clock: Arc<FakeTimerClock>,
+}
+
+fn refusing_fixture(prefix: &str, now: DateTime<FixedOffset>) -> RefusingFixture {
+    let temp = temp_dir(prefix);
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    let clock = FakeTimerClock::new(now);
+    let permission_calls = Arc::new(AtomicUsize::new(0));
+    let system = ReminderNotificationSystem::new(
+        Box::new(RefusingNotifier),
+        Box::new(TestAsker::new(
+            ReminderPermission::Granted,
+            permission_calls,
+        )),
+    );
+    let state = Arc::new(AppState::new_with_reminder_runtime(
+        &app_data,
+        Arc::new(QuietEngine),
+        system,
+        clock.clone() as Arc<dyn TimerClock>,
+    ));
+    state.vault_choose(&root).expect("vault chosen");
+    RefusingFixture {
+        _temp: temp,
+        root,
+        app_data,
+        state,
+        clock,
+    }
+}
+
+#[test]
+fn two_hundred_old_bills_filed_in_a_row_with_notices_on_stay_silent() {
+    let _guard = test_lock();
+    let fixture = refusing_fixture("ligpit-notices-old-bills", local(0, 2026, 3, 14, 10, 0));
+    fixture
+        .state
+        .set_reminder_notices(true)
+        .expect("notices on");
+
+    let mut seeded = Vec::new();
+    for index in 0..200 {
+        let rel = format!("Inbox/old-bill-{index:03}.pdf");
+        let bytes = format!("invented old bill number {index}");
+        let sha = seed_paper(&fixture.root, &rel, bytes.as_bytes());
+        seeded.push((index, sha));
+    }
+    fixture.state.rebuild_index().expect("initial index");
+    let ids: Vec<i64> = seeded
+        .iter()
+        .map(|(_, sha)| inbox_id(&fixture.state, sha))
+        .collect();
+    for (index, id) in ids.into_iter().enumerate() {
+        let due = if index % 2 == 0 {
+            "2024-03-14"
+        } else {
+            "2024-02-29"
+        };
+        file_due(&fixture.state, id, &format!("old-bill-{index:03}.pdf"), due);
+    }
+    let rows = fixture.state.coming_up("2026-03-14").expect("coming up");
+    assert_eq!(rows.len(), 200, "old bills still appear in Coming Up");
+
+    let mut notifier = recording_notifier().0;
+    let report = Reminders::with_app_data(&fixture.root, &fixture.app_data)
+        .tick(local(0, 2026, 3, 14, 10, 5), &mut notifier)
+        .expect("tick after filing old bills");
+    assert_eq!(report, TickReport::default());
+
+    fixture.state.rebuild_index().expect("rebuild index");
+    let mut after_rebuild = recording_notifier().0;
+    let report = Reminders::with_app_data(&fixture.root, &fixture.app_data)
+        .tick(local(0, 2026, 3, 14, 10, 10), &mut after_rebuild)
+        .expect("tick after rebuild");
+    assert_eq!(report, TickReport::default());
+
+    let other_temp = temp_dir("ligpit-notices-old-bills-other-computer");
+    let other_app_data = other_temp.path().join("app-data");
+    fs::create_dir_all(&other_app_data).expect("other app data");
+    let mut other = recording_notifier().0;
+    let report = Reminders::with_app_data(&fixture.root, &other_app_data)
+        .tick(local(0, 2026, 3, 14, 10, 15), &mut other)
+        .expect("tick on another computer with the same folder");
+    assert_eq!(report, TickReport::default());
+}
+
+#[test]
+fn bill_due_tomorrow_filed_today_skips_the_passed_lead_but_announces_on_the_day() {
+    let _guard = test_lock();
+    let fixture = refusing_fixture("ligpit-notices-bill-tomorrow", local(0, 2026, 3, 14, 10, 0));
+    fixture
+        .state
+        .set_reminder_notices(true)
+        .expect("notices on");
+    let sha = seed_paper(
+        &fixture.root,
+        "Inbox/tomorrow-bill.pdf",
+        b"invented bill due tomorrow",
+    );
+    fixture.state.rebuild_index().expect("index");
+    let id = inbox_id(&fixture.state, &sha);
+    file_due(&fixture.state, id, "tomorrow-bill.pdf", "2026-03-15");
+    assert_eq!(
+        fixture
+            .state
+            .coming_up("2026-03-14")
+            .expect("coming up")
+            .len(),
+        1
+    );
+
+    let (mut notifier, notices, _) = recording_notifier();
+    let mut book = open_book(&fixture.root, &fixture.app_data);
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 14, 10, 5), &mut notifier)
+            .expect("three day lead already passed before filing"),
+        TickReport::default()
+    );
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 15, 8, 59), &mut notifier)
+            .expect("before nine on the due day"),
+        TickReport::default()
+    );
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 15, 9, 0), &mut notifier)
+            .expect("on the day notice"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    let got = recorded(&notices);
+    assert_eq!(got.len(), 1);
+    assert!(got[0].body.contains("is due today"), "{}", got[0].body);
+}
+
+#[test]
+fn bill_due_two_years_ago_filed_today_stays_silent_even_with_notices_on() {
+    let _guard = test_lock();
+    let fixture = refusing_fixture("ligpit-notices-two-years-old", local(0, 2026, 3, 14, 10, 0));
+    fixture
+        .state
+        .set_reminder_notices(true)
+        .expect("notices on");
+    let sha = seed_paper(
+        &fixture.root,
+        "Inbox/two-years-old.pdf",
+        b"invented two year old bill",
+    );
+    fixture.state.rebuild_index().expect("index");
+    let id = inbox_id(&fixture.state, &sha);
+    file_due(&fixture.state, id, "two-years-old.pdf", "2024-03-14");
+    assert_eq!(
+        fixture
+            .state
+            .coming_up("2026-03-14")
+            .expect("coming up")
+            .len(),
+        1
+    );
+    let mut notifier = recording_notifier().0;
+    let report = Reminders::with_app_data(&fixture.root, &fixture.app_data)
+        .tick(local(0, 2026, 3, 14, 10, 5), &mut notifier)
+        .expect("tick");
+    assert_eq!(report, TickReport::default());
+}
+
+fn seed_pending_paper(root: &Path, rel: &str, bytes: &[u8], due: &str) -> String {
+    let sha = seed_paper(root, rel, bytes);
+    let mut record = metadata::read_metadata(root, &sha)
+        .expect("metadata read")
+        .expect("metadata");
+    record.state = "pending".to_string();
+    record.due_date = Some(due.to_string());
+    metadata::write_metadata(root, &record).expect("metadata write");
+    sha
+}
+
+#[test]
+fn papers_without_a_saved_time_appearing_after_notices_are_on_stay_quiet() {
+    let _guard = test_lock();
+    let fixture = refusing_fixture(
+        "ligpit-notices-legacy-missing-time",
+        local(0, 2026, 3, 14, 8, 0),
+    );
+    fixture
+        .state
+        .set_reminder_notices(true)
+        .expect("notices on");
+    for index in 0..20 {
+        let rel = format!("Bills/2026/legacy-old-{index:02}.pdf");
+        seed_pending_paper(
+            &fixture.root,
+            &rel,
+            format!("invented legacy old bill {index}").as_bytes(),
+            "2024-03-14",
+        );
+    }
+    let future = seed_pending_paper(
+        &fixture.root,
+        "Bills/2026/legacy-future.pdf",
+        b"invented legacy future bill",
+        "2026-03-15",
+    );
+    fixture.state.rebuild_index().expect("index");
+
+    let (mut notifier, notices, _) = recording_notifier();
+    let mut book = open_book(&fixture.root, &fixture.app_data);
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 14, 10, 0), &mut notifier)
+            .expect("legacy papers do not storm"),
+        TickReport::default()
+    );
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 15, 9, 0), &mut notifier)
+            .expect("future lead still announces"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    let got = recorded(&notices);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].items[0].sha256, future);
+    assert!(got[0].body.contains("legacy-future.pdf"), "{}", got[0].body);
+}
+
+struct RefusingNotifier;
+
+impl Notifier for RefusingNotifier {
+    fn notify(&mut self, _notice: &Notice) -> bool {
+        false
+    }
+}
+
+#[test]
+fn notices_off_then_on_after_weeks_stays_silent_for_moments_that_passed() {
+    let _guard = test_lock();
+    let temp = temp_dir("ligpit-notices-off-on-weeks");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    let clock = FakeTimerClock::new(local(0, 2026, 3, 1, 8, 0));
+    let permission_calls = Arc::new(AtomicUsize::new(0));
+    let system = ReminderNotificationSystem::new(
+        Box::new(RefusingNotifier),
+        Box::new(TestAsker::new(
+            ReminderPermission::Granted,
+            Arc::clone(&permission_calls),
+        )),
+    );
+    let state = Arc::new(AppState::new_with_reminder_runtime(
+        &app_data,
+        Arc::new(QuietEngine),
+        system,
+        clock.clone() as Arc<dyn TimerClock>,
+    ));
+    state.vault_choose(&root).expect("vault chosen");
+    state.set_reminder_notices(true).expect("notices on");
+
+    let old = seed_paper(&root, "Bills/2026/off-old.pdf", b"invented off old bill");
+    let future = seed_paper(
+        &root,
+        "Bills/2026/off-future.pdf",
+        b"invented off future bill",
+    );
+    state.rebuild_index().expect("index");
+    set_reminder(&state, &old, date(2026, 3, 15));
+    set_reminder(&state, &future, date(2026, 4, 10));
+
+    clock.set_now(local(0, 2026, 3, 1, 8, 5));
+    state.set_reminder_notices(false).expect("notices off");
+    clock.set_now(local(0, 2026, 4, 1, 10, 0));
+    state
+        .set_reminder_notices(true)
+        .expect("notices on after weeks");
+
+    let (mut notifier, notices, _) = recording_notifier();
+    let mut book = open_book(&root, &app_data);
+    assert_eq!(
+        book.tick(local(0, 2026, 4, 1, 10, 5), &mut notifier)
+            .expect("old moments stay silent after weeks off"),
+        TickReport::default()
+    );
+    let mut fresh = open_book(&root, &app_data);
+    let mut fresh_notifier = recording_notifier().0;
+    assert_eq!(
+        fresh
+            .tick(local(0, 2026, 4, 1, 10, 10), &mut fresh_notifier)
+            .expect("silence survives restart"),
+        TickReport::default()
+    );
+    let mut restored = open_book(&root, &app_data);
+    let (mut restored_notifier, restored_notices, _) = recording_notifier();
+    assert_eq!(
+        restored
+            .tick(local(0, 2026, 4, 7, 9, 0), &mut restored_notifier)
+            .expect("future lead after weeks off still announces"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    let got = recorded(&restored_notices);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].items[0].sha256, future);
+    assert!(got[0].body.contains("off-future.pdf"), "{}", got[0].body);
+    assert!(
+        recorded(&notices).is_empty(),
+        "old reminders must not use the recording notifier"
+    );
+    drop(state);
+    wait_for("timer stopped", || ReminderTimer::active_timers() == 0);
+}
+
+#[test]
+fn changing_a_reminder_to_a_date_whose_lead_already_passed_stays_silent() {
+    let _guard = test_lock();
+    let fixture = refusing_fixture(
+        "ligpit-notices-change-date-silent",
+        local(0, 2026, 3, 14, 10, 0),
+    );
+    fixture
+        .state
+        .set_reminder_notices(true)
+        .expect("notices on");
+    let sha = seed_paper(
+        &fixture.root,
+        "Bills/2026/change-date.pdf",
+        b"invented change date bill",
+    );
+    fixture.state.rebuild_index().expect("index");
+    set_reminder(&fixture.state, &sha, date(2026, 3, 20));
+    fixture.clock.set_now(local(0, 2026, 3, 14, 10, 5));
+    fixture
+        .state
+        .set_reminder(&sha, "2026-03-14", None)
+        .expect("change due date to today after nine");
+
+    let mut notifier = recording_notifier().0;
+    let report = Reminders::with_app_data(&fixture.root, &fixture.app_data)
+        .tick(local(0, 2026, 3, 14, 10, 10), &mut notifier)
+        .expect("tick after date change");
+    assert_eq!(report, TickReport::default());
+}
+
+#[test]
+fn undo_filing_a_reminder_whose_lead_already_passed_stays_silent() {
+    let _guard = test_lock();
+    let fixture = refusing_fixture(
+        "ligpit-notices-undo-filing-silent",
+        local(0, 2026, 3, 14, 8, 0),
+    );
+    fixture
+        .state
+        .set_reminder_notices(true)
+        .expect("notices on");
+    let sha = seed_paper(
+        &fixture.root,
+        "Inbox/undo-filing.pdf",
+        b"invented undo filing reminder",
+    );
+    fixture.state.rebuild_index().expect("index");
+    set_reminder(&fixture.state, &sha, date(2026, 3, 14));
+    let id = inbox_id(&fixture.state, &sha);
+    fixture.clock.set_now(local(0, 2026, 3, 14, 8, 5));
+    fixture
+        .state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Bills".to_string()),
+                date: Some("2026-03-14".to_string()),
+                due_date: Some("2026-03-14".to_string()),
+                filename: Some("undo-filing.pdf".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("file reminder paper");
+    fixture.clock.set_now(local(0, 2026, 3, 14, 10, 0));
+    fixture.state.undo_filing(id).expect("undo filing");
+    let mut notifier = recording_notifier().0;
+    let report = Reminders::with_app_data(&fixture.root, &fixture.app_data)
+        .tick(local(0, 2026, 3, 14, 10, 5), &mut notifier)
+        .expect("tick after undo filing");
+    assert_eq!(report, TickReport::default());
+}
+
+#[test]
+fn reminder_moments_passing_while_the_app_was_off_are_announced_after_restart() {
+    let _guard = test_lock();
+    let fixture = refusing_fixture(
+        "ligpit-notices-offline-catchup",
+        local(0, 2026, 3, 10, 8, 0),
+    );
+    fixture
+        .state
+        .set_reminder_notices(true)
+        .expect("notices on");
+    let sha = seed_paper(
+        &fixture.root,
+        "Bills/2026/offline.pdf",
+        b"invented offline bill",
+    );
+    fixture.state.rebuild_index().expect("index");
+    set_reminder(&fixture.state, &sha, date(2026, 3, 14));
+    // The computer was off on 11 March and wakes on 14 March after nine.
+    let mut notifier = recording_notifier().0;
+    let report = Reminders::with_app_data(&fixture.root, &fixture.app_data)
+        .tick(local(0, 2026, 3, 14, 10, 0), &mut notifier)
+        .expect("tick after restart");
+    assert_eq!(
+        report,
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    let report = Reminders::with_app_data(&fixture.root, &fixture.app_data)
+        .tick(local(0, 2026, 3, 14, 10, 5), &mut notifier)
+        .expect("once only");
+    assert_eq!(report, TickReport::default());
 }

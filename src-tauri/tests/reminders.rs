@@ -295,10 +295,19 @@ fn snooze_ending_before_due_date_announces_once_with_future_date() {
     );
     assert_eq!(
         book.tick(local(0, 2026, 12, 30, 9, 0), &mut notifier)
-            .expect("due date already announced"),
+            .expect("on the day still comes after a snooze notice"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    assert_eq!(notifier.notices.len(), 2);
+    assert_eq!(notifier.notices[1].body, "year-end.pdf is due today.");
+    assert_eq!(
+        book.tick(local(0, 2026, 12, 30, 9, 5), &mut notifier)
+            .expect("on the day once"),
         TickReport::default()
     );
-    assert_eq!(notifier.notices.len(), 1);
 }
 
 #[test]
@@ -1481,7 +1490,7 @@ fn changing_a_reminder_date_starts_a_new_notice_cycle() {
 }
 
 #[test]
-fn done_and_undo_allows_one_new_notice() {
+fn done_and_undo_keeps_a_restored_passed_lead_silent() {
     let fixture = new_fixture("ligpit-reminders-done-undo-notice");
     let hash = add_paper(&fixture, "Bills/2026/done-undo.pdf", b"done undo paper");
     let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
@@ -1496,25 +1505,22 @@ fn done_and_undo_allows_one_new_notice() {
     book.undo_done(&hash).expect("undo done");
     assert_eq!(
         book.tick(local(0, 2026, 3, 14, 9, 5), &mut notifier)
-            .expect("notice after undo done"),
-        TickReport {
-            notices: 1,
-            reminders: 1
-        }
+            .expect("restored lead already passed stays silent"),
+        TickReport::default()
     );
-    assert_eq!(notifier.notices.len(), 2);
+    assert_eq!(notifier.notices.len(), 1);
     assert_eq!(
         book.tick(local(0, 2026, 3, 14, 9, 6), &mut notifier)
-            .expect("once after undo done"),
+            .expect("still silent"),
         TickReport::default()
     );
     assert_eq!(
         Reminders::with_app_data(&fixture.vault, &fixture.app_data)
             .tick(local(0, 2026, 3, 14, 10, 0), &mut notifier)
-            .expect("restart after undo done notice"),
+            .expect("restart after undo done stays silent"),
         TickReport::default()
     );
-    assert_eq!(notifier.notices.len(), 2);
+    assert_eq!(notifier.notices.len(), 1);
 }
 
 #[test]
@@ -1556,6 +1562,7 @@ fn restarts_announce_an_overdue_paper_once_and_keep_older_records_unchanged() {
             "due_date",
             "item",
             "last_known_rel_path",
+            "reminderOriginUs",
             "reminder_note",
             "sha256",
             "snoozed_until",
@@ -2848,7 +2855,7 @@ fn clear_notice_mark_recovers_a_damaged_ledger_for_reminder_edits() {
     let ledger = notice_ledger_path(&fixture);
     let first_damage = b"first damaged ledger".to_vec();
     fs::write(&ledger, &first_damage).expect("write first damaged ledger");
-    book.set_reminder(&hash, date(2026, 3, 20), Some("Moved date"))
+    book.set_reminder(&hash, date(2026, 3, 22), Some("Moved date"))
         .expect("move reminder over damaged ledger");
     let aside_after_set = set_aside_names(&fixture);
     assert_eq!(aside_after_set.len(), 1);
@@ -2859,15 +2866,15 @@ fn clear_notice_mark_recovers_a_damaged_ledger_for_reminder_edits() {
 
     let mut notifier = RecordingNotifier::default();
     assert_eq!(
-        book.tick(local(0, 2026, 3, 20, 9, 0), &mut notifier)
-            .expect("moved reminder tick"),
+        book.tick(local(0, 2026, 3, 19, 9, 0), &mut notifier)
+            .expect("moved reminder three day lead tick"),
         TickReport {
             notices: 1,
             reminders: 1
         }
     );
     assert_eq!(
-        book.tick(local(0, 2026, 3, 20, 9, 5), &mut notifier)
+        book.tick(local(0, 2026, 3, 19, 9, 5), &mut notifier)
             .expect("moved reminder once"),
         TickReport::default()
     );
@@ -2887,12 +2894,9 @@ fn clear_notice_mark_recovers_a_damaged_ledger_for_reminder_edits() {
         .expect("undo done over recovered ledger");
     assert_eq!(metadata_of(&fixture, &hash).state, "pending");
     assert_eq!(
-        book.tick(local(0, 2026, 3, 20, 9, 10), &mut notifier)
-            .expect("undo done announces again"),
-        TickReport {
-            notices: 1,
-            reminders: 1
-        }
+        book.tick(local(0, 2026, 3, 22, 9, 10), &mut notifier)
+            .expect("undo done keeps the passed lead silent"),
+        TickReport::default()
     );
 }
 
@@ -3284,4 +3288,182 @@ fn two_copies_of_one_paper_give_one_notice_and_survive_removing_one() {
     assert_eq!(notifier.notices.len(), 1);
     assert_eq!(notifier.notices[0].items.len(), 1);
     assert_eq!(notifier.notices[0].items[0].sha256, first);
+}
+
+#[test]
+fn snooze_ending_before_a_lead_keeps_later_leads_and_on_the_day() {
+    let fixture = new_fixture("ligpit-reminders-snooze-keeps-leads");
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
+    let hash = add_paper(
+        &fixture,
+        "Bills/2026/snooze-keeps.pdf",
+        b"snooze keeps leads paper",
+    );
+    book.set_reminder(&hash, date(2026, 3, 14), None)
+        .expect("set reminder");
+    book.snooze_reminder(&hash, date(2026, 3, 8), date(2026, 3, 9))
+        .expect("snooze");
+
+    let mut notifier = RecordingNotifier::default();
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 9, 9, 0), &mut notifier)
+            .expect("snooze ends before the three day lead"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    assert!(
+        !notifier.notices[0].body.contains("3 days before"),
+        "{}",
+        notifier.notices[0].body
+    );
+
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 11, 9, 0), &mut notifier)
+            .expect("three day lead still arrives"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    assert_eq!(notifier.notices[1].body, "snooze-keeps.pdf is due 14 Mar.");
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 14, 9, 0), &mut notifier)
+            .expect("on the day still arrives"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    assert!(
+        notifier.notices[2].body.contains("is due today"),
+        "{}",
+        notifier.notices[2].body
+    );
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 14, 9, 5), &mut notifier)
+            .expect("no repeat"),
+        TickReport::default()
+    );
+}
+
+#[test]
+fn snooze_ending_the_same_morning_as_a_lead_gives_one_notice_and_keeps_on_the_day() {
+    let fixture = new_fixture("ligpit-reminders-snooze-same-morning");
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
+    let hash = add_paper(
+        &fixture,
+        "Bills/2026/snooze-same-morning.pdf",
+        b"snooze same morning paper",
+    );
+    book.set_reminder(&hash, date(2026, 3, 14), None)
+        .expect("set reminder");
+    book.snooze_reminder(&hash, date(2026, 3, 9), date(2026, 3, 11))
+        .expect("snooze to the three day lead morning");
+
+    let mut notifier = RecordingNotifier::default();
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 11, 9, 0), &mut notifier)
+            .expect("snooze and three day lead share one morning"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    assert_eq!(notifier.notices.len(), 1);
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 11, 9, 5), &mut notifier)
+            .expect("one notice only"),
+        TickReport::default()
+    );
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 14, 9, 0), &mut notifier)
+            .expect("on the day still comes"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    assert!(
+        notifier.notices[1].body.contains("is due today"),
+        "{}",
+        notifier.notices[1].body
+    );
+}
+
+#[test]
+fn snoozing_past_the_due_date_gives_one_notice_when_the_snooze_ends() {
+    let fixture = new_fixture("ligpit-reminders-snooze-past-due");
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
+    let hash = add_paper(
+        &fixture,
+        "Bills/2026/snooze-past-due.pdf",
+        b"snooze past due paper",
+    );
+    book.set_reminder(&hash, date(2026, 3, 14), None)
+        .expect("set reminder");
+    book.snooze_reminder(&hash, date(2026, 3, 12), date(2026, 3, 20))
+        .expect("snooze past due");
+
+    let mut notifier = RecordingNotifier::default();
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 14, 9, 0), &mut notifier)
+            .expect("due day is hidden by snooze"),
+        TickReport::default()
+    );
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 20, 8, 59), &mut notifier)
+            .expect("before nine on snooze end"),
+        TickReport::default()
+    );
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 20, 9, 0), &mut notifier)
+            .expect("one notice when snooze ends"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    assert_eq!(notifier.notices.len(), 1);
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 20, 9, 5), &mut notifier)
+            .expect("no repeat after snooze ends"),
+        TickReport::default()
+    );
+}
+
+#[test]
+fn undo_done_restores_a_reminder_whose_lead_already_passed_silently() {
+    let fixture = new_fixture("ligpit-reminders-undo-done-silent");
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
+    let hash = add_paper(
+        &fixture,
+        "Bills/2026/undo-done-silent.pdf",
+        b"undo done silent paper",
+    );
+    book.set_reminder(&hash, date(2026, 3, 14), None)
+        .expect("set reminder");
+    let mut notifier = RecordingNotifier::default();
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 14, 9, 0), &mut notifier)
+            .expect("due day notice"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    book.done_reminder(&hash).expect("done");
+    book.undo_done(&hash).expect("undo done");
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 14, 9, 5), &mut notifier)
+            .expect("restored after the lead moment stays silent"),
+        TickReport::default()
+    );
+    assert_eq!(notifier.notices.len(), 1);
+    assert_eq!(
+        book.tick(local(0, 2026, 3, 15, 9, 0), &mut notifier)
+            .expect("still silent next day"),
+        TickReport::default()
+    );
 }

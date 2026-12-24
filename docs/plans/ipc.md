@@ -1196,11 +1196,17 @@ Sets the reminder to `pending` and clears any snooze and undo state for it.
 The note is trimmed and limited to 8192 bytes. The paper is found through the
 index by content; the folder is not scanned. If the indexed path is missing,
 the paper's content is matched on disk at its new path and its saved path is
-updated. The command takes all file gates for the hash in ascending id order,
-then the content gate, then the Vault session's reminder lock, and updates the
-index so drawer lists show the new date, note and state immediately. A damaged
-or newer saved-details record is left untouched and returns `metadataFailed`
-or `newerLigpit`. Errors return `invalidSha`, `invalidDate`, `invalidNote`,
+updated. When the reminder is new or its due date changes, its start time is
+saved in the paper's details as `reminderOriginUs` (microseconds since the Unix
+epoch, in the `extra` fields) using the session clock; a lead whose local 09:00
+moment was already before that time stays silent forever, while later leads
+announce normally and the paper still appears in Coming Up and the full list.
+Changing only the note keeps the start time and any already announced leads.
+The command takes all file gates for the hash in ascending id order, then the
+content gate, then the Vault session's reminder lock, and updates the index so
+drawer lists show the new date, note and state immediately. A damaged or newer
+saved-details record is left untouched and returns `metadataFailed` or
+`newerLigpit`. Errors return `invalidSha`, `invalidDate`, `invalidNote`,
 `notFound`, `noVault` or `metadataFailed` with a plain sentence and no path or
 paper text.
 
@@ -1264,9 +1270,13 @@ Arguments:
 Result: no value (`null`).
 
 Puts back a reminder marked done in this Vault session, restoring its earlier
-state and snooze date. After a restart, a still-`done` paper can still be put
-back as pending or snoozed. Takes the same gates and updates the index.
-Returns `nothingToUndo` when there is nothing to put back.
+state and snooze date. Restoring is treated as the reminder coming into being
+again: its start time for notices becomes the current session time, saved in
+this computer's notice mark so the paper's restored details are left
+untouched; leads whose moment already passed stay silent and later leads still
+announce. After a restart, a still-`done` paper can still be put back as
+pending or snoozed. Takes the same gates and updates the index. Returns
+`nothingToUndo` when there is nothing to put back.
 
 ### `undo_snooze(sha256)`
 
@@ -1279,9 +1289,13 @@ Arguments:
 Result: no value (`null`).
 
 Puts a snoozed reminder back to its earlier state, snooze date and notice mark
-from this Vault session. The undo state is dropped when another folder is
-opened or the app restarts. Takes the same gates and updates the index.
-Returns `nothingToUndo` when there is no snooze to undo.
+from this Vault session. Undo also resets the reminder's start time for
+notices to the current session time in this computer's notice mark, leaving
+the paper's saved details as restored, so a lead whose moment already passed
+does not fire again; the notice mark keeps leads that already announced. The
+undo state is dropped when another folder is opened or the app restarts.
+Takes the same gates and updates the index. Returns `nothingToUndo` when there
+is no snooze to undo.
 
 ### `get_reminder_settings()`
 
@@ -1329,9 +1343,12 @@ Arguments:
 Result: `ReminderSettings` after saving. Writes `reminder-settings.json`
 atomically and never changes `settings.json`. Returns `settingsFailed` and
 leaves the file untouched when it is damaged, too large, a link or from a
-newer Ligpit. Turning notices on for the first time marks papers whose notice
-time has already passed as announced without showing a notice; they still
-appear in Coming Up. This command does not ask for system permission.
+newer Ligpit. Turning notices on, whether for the first time or again after
+they were turned off, marks every lead whose 09:00 moment has already passed
+(including moments that passed while notices were off) as announced without
+showing a notice; future leads still announce and the papers still appear in
+Coming Up. Turning notices off remembers that a turn-on must mark reached
+leads silently. This command does not ask for system permission.
 
 ### `set_reminder_times(kind, before)`
 
@@ -1364,12 +1381,41 @@ object keyed by a hex digest of the folder path; the folder path itself is
 never stored. Each folder entry has `notices_started` and an `announced` map
 from paper hash to a mark. A mark records the due date, which leads were
 announced (`days:3`, `months:6` and so on), an old-mark flag, the last snooze
-date announced and the date it was announced, so 3 days before and the day
+date announced, the date it was announced, only when the paper has no saved
+start time the first-observed fallback start time, and for a reminder restored
+by Undo on this computer the Undo start time, so 3 days before and the day
 itself are separate notices and an old mark without a lead never causes a
-second notice for the same day. Damaged or too-large mark files are set aside
-as `reminders-notices.json.corrupt-<16 hex>-<8 hex>` and only the newest three
-are kept; a newer version, link, folder or unreadable file is left untouched
-and marks stay in memory for the run.
+second notice for the same day. Damaged or too-large mark files are
+set aside as `reminders-notices.json.corrupt-<16 hex>-<8 hex>` and only the
+newest three are kept; a newer version, link, folder or unreadable file is left
+untouched and marks stay in memory for the run.
+
+A lead's moment is its local 09:00 on the lead date. The paper's saved start
+time is `reminderOriginUs` in its saved details, written when the reminder is
+filed, set or given a new due date; it travels with the Vault folder and
+survives an index rebuild. A reminder restored by Undo starts again at the
+Undo session time, stored as that computer's start time in its notice mark so
+the restored paper details are not rewritten. Leads whose moment is before the
+reminder's start time are recorded as already accounted for without a notice
+and stay silent forever, while later leads announce normally. If that saved
+time is missing (for example a paper filed by an older Ligpit or one without
+details), the first tick or notice-marks read uses its own clock time as the
+fallback start time and stores it in that computer's notice mark; old leads
+stay silent without a storm, while a future lead still announces, and
+computers or rebuilds with no mark each make the same silent first
+observation. A reminder that existed before its lead's moment still announces
+if the computer was off or asleep across that moment. When a
+snooze ends, only leads whose moment has passed are marked announced; the
+snooze gets one notice even if it ends on a lead morning, and later leads
+including the day itself still come. Turning notices off clears
+`notices_started`, so turning them back on uses the same silent backfill as
+the first turn-on for every moment that passed while they were off.
+
+One decision function (`decide_paper`) decides whether a paper is announced
+now, whether its mark changes quietly, and when it can next need attention;
+both the tick and the timer's next-wake calculation call it, so the timer never
+wakes for something a tick ignores and never sleeps past something a tick
+would announce.
 
 While a folder is open one timer thread sleeps until the next local 09:00
 moment a lead or snooze can be due, and never more than an hour at a time so

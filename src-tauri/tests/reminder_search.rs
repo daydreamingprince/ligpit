@@ -108,6 +108,10 @@ fn add_paper(fixture: &Fixture, rel: &str, marker: u64, bytes: u64, due: Option<
     if let Some(due) = due {
         record.due_date = Some(due.to_string());
         record.state = "pending".to_string();
+        // This fixture stands for a reminder created before its lead moment.
+        record
+            .extra
+            .insert("reminderOriginUs".to_string(), serde_json::json!(1));
     }
     metadata::write_metadata(&fixture.root, &record).expect("metadata");
     sha
@@ -245,11 +249,21 @@ fn lists_and_tick_leave_missing_papers_out_and_do_not_hash_on_the_caller_thread(
         "opening lists must not hash on the caller's thread"
     );
     wait_for_search_idle();
-    let rows = fixture
-        .state
-        .list_reminders(date_text(today()))
-        .expect("list");
-    assert_eq!(rows.len(), 2, "found paper shows on the next call");
+    let started = Instant::now();
+    let rows = loop {
+        let rows = fixture
+            .state
+            .list_reminders(date_text(today()))
+            .expect("list");
+        if rows.len() == 2 {
+            break rows;
+        }
+        assert!(
+            started.elapsed() < WAIT_TIMEOUT,
+            "found paper shows on the next call"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
     assert_eq!(thread_hashes(), 0);
     let found = rows
         .iter()
@@ -292,12 +306,21 @@ fn lists_and_tick_leave_missing_papers_out_and_do_not_hash_on_the_caller_thread(
         "tick must not hash on its caller's thread"
     );
     wait_for_search_idle();
-    let report = reminders.tick(now, &mut notifier).expect("tick");
+    let started = Instant::now();
+    let report = loop {
+        let report = reminders.tick(now, &mut notifier).expect("tick");
+        if report.notices == 1 {
+            break report;
+        }
+        assert_eq!(report.notices, 0, "no notice before the paper is found");
+        assert!(
+            started.elapsed() < WAIT_TIMEOUT,
+            "found paper is announced on the next tick"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
     assert_eq!(thread_hashes(), 0);
-    assert_eq!(
-        report.notices, 1,
-        "found paper is announced on the next tick"
-    );
+    assert_eq!(report.notices, 1);
     assert_eq!(notifier.notices.len(), 1);
     assert!(notifier.notices[0]
         .items

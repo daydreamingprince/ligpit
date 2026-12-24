@@ -11,6 +11,7 @@ use crate::metadata::{self, Metadata};
 use crate::money::{self, DocKind as MoneyDocKind, MoneyDirection, MoneyRecord, MoneySource};
 use crate::paths::{self, ShelfKind};
 use crate::pdf::{self, PdfError, PdfOpen};
+use crate::reminders::{ensure_reminder_origin_us, timestamp_us};
 use crate::rules::{
     self, DocKind, ReminderCandidate, ReminderKind, ReminderSource, SuggestInput, Suggestion,
 };
@@ -2088,12 +2089,18 @@ impl AppState {
         } else if !new_money_unreadable && new_money.is_some() && new_money != existing_new_money {
             write_new_money = true;
         }
+        let now_us = timestamp_us(self.reminder_clock.now());
         let shared_existing = existing_new
             .as_ref()
             .is_some_and(Metadata::has_filed_details);
         let (record, write_metadata) =
             if let Some(mut existing) = existing_new.clone().filter(Metadata::has_filed_details) {
+                let previous_due = existing.due_date.clone();
+                let previous_active = matches!(existing.state.as_str(), "pending" | "snoozed")
+                    && previous_due.is_some();
                 apply_prepared_edits(&mut existing, &prepared);
+                let active_same_due = previous_active && existing.due_date == previous_due;
+                ensure_reminder_origin_us(&mut existing, active_same_due, now_us);
                 let changed = prepared.has_any();
                 (existing, changed)
             } else {
@@ -2116,7 +2123,13 @@ impl AppState {
                             .or_insert_with(|| value.clone());
                     }
                 }
+                let previous_snapshot = old_metadata.as_ref().or(existing_new.as_ref());
                 apply_prepared_edits(&mut record, &prepared);
+                let previous_active_same_due = previous_snapshot.is_some_and(|previous| {
+                    matches!(previous.state.as_str(), "pending" | "snoozed")
+                        && previous.due_date == record.due_date
+                });
+                ensure_reminder_origin_us(&mut record, previous_active_same_due, now_us);
                 let write =
                     old_metadata.is_some() || record.has_user_values() || existing_new.is_some();
                 (record, write)
@@ -2386,6 +2399,15 @@ impl AppState {
         metadata_record.due_date = details.due_date.clone();
         metadata_record.reminder_note = details.reminder_note.clone();
         metadata_record.state = details.state.clone();
+        let previous_active_same_due = previous_metadata.as_ref().is_some_and(|previous| {
+            matches!(previous.state.as_str(), "pending" | "snoozed")
+                && previous.due_date == metadata_record.due_date
+        });
+        ensure_reminder_origin_us(
+            &mut metadata_record,
+            previous_active_same_due,
+            timestamp_us(self.reminder_clock.now()),
+        );
         let filed_at_us = self.next_filed_at_us();
         let mut chosen_currency: Option<String> = None;
         if prepared.money_currency.is_some() {
@@ -3438,6 +3460,7 @@ impl AppState {
         if digest != record.sha256 {
             return Err(CommandError::undo_unavailable());
         }
+        let undo_now = self.reminder_clock.now();
 
         let restore_parent_rel = record
             .previous_row
@@ -3719,6 +3742,13 @@ impl AppState {
             ));
         }
         money::refresh_cached_choices(&session.root, &record.sha256);
+        {
+            let mut reminders = session
+                .reminders
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            reminders.note_undo_origin(&record.sha256, undo_now);
+        }
         let fresh = session
             .db
             .file_by_id(id)

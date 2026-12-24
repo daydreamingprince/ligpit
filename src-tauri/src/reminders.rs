@@ -265,10 +265,82 @@ struct NoticeMark {
     snooze_announced: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     announced_on: Option<String>,
+    /// First observation time for a record without a saved reminder time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fallback_origin_us: Option<i64>,
+    /// Saved time for a reminder restored by Undo on this computer. Kept in
+    /// the notice mark so Undo leaves the restored paper record untouched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undo_origin_us: Option<i64>,
 }
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+/// Microseconds since the Unix epoch when the current reminder came into
+/// being. It lives in the paper's metadata extra fields so it survives an
+/// index rebuild and syncs with the Vault; older Ligpit rewrites keep it as an
+/// unknown field.
+pub(crate) const REMINDER_ORIGIN_FIELD: &str = "reminderOriginUs";
+
+fn sanitize_origin_us(value: Option<i64>) -> Option<i64> {
+    value.filter(|value| *value > 0)
+}
+
+pub(crate) fn reminder_origin_us(metadata: &Metadata) -> Option<i64> {
+    metadata
+        .extra
+        .get(REMINDER_ORIGIN_FIELD)
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|value| sanitize_origin_us(Some(value)))
+}
+
+pub(crate) fn set_reminder_origin_us(metadata: &mut Metadata, value: Option<i64>) {
+    match sanitize_origin_us(value) {
+        Some(value) => {
+            metadata.extra.insert(
+                REMINDER_ORIGIN_FIELD.to_string(),
+                serde_json::Value::from(value),
+            );
+        }
+        None => {
+            metadata.extra.remove(REMINDER_ORIGIN_FIELD);
+        }
+    }
+}
+
+/// Stamps a new origin when a reminder begins or its due date changes. A
+/// reminder that already existed for the same due date keeps its saved time.
+pub(crate) fn ensure_reminder_origin_us(
+    metadata: &mut Metadata,
+    previous_active_same_due: bool,
+    now_us: i64,
+) {
+    let active =
+        matches!(metadata.state.as_str(), "pending" | "snoozed") && metadata.due_date.is_some();
+    if !active {
+        set_reminder_origin_us(metadata, None);
+        return;
+    }
+    if !previous_active_same_due || reminder_origin_us(metadata).is_none() {
+        set_reminder_origin_us(metadata, Some(now_us));
+    }
+}
+
+/// Stamps or clears the saved time when Undo restores a reminder.
+pub(crate) fn restore_reminder_origin_us(metadata: &mut Metadata, now_us: Option<i64>) {
+    let active =
+        matches!(metadata.state.as_str(), "pending" | "snoozed") && metadata.due_date.is_some();
+    if active {
+        set_reminder_origin_us(metadata, now_us);
+    } else {
+        set_reminder_origin_us(metadata, None);
+    }
+}
+
+pub(crate) fn timestamp_us(now: DateTime<FixedOffset>) -> i64 {
+    now.timestamp_micros().max(1)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -423,7 +495,12 @@ impl FolderLedger {
         let mut ledger = file.folders.get(&key).cloned().unwrap_or_default();
         let mut normalized = false;
         for mark in ledger.announced.values_mut() {
-            if mark.due_announced && mark.announced_leads.is_empty() && !mark.legacy_all_leads {
+            if mark.due_announced
+                && mark.announced_leads.is_empty()
+                && !mark.legacy_all_leads
+                && mark.snooze_announced.is_none()
+                && mark.fallback_origin_us.is_none()
+            {
                 mark.legacy_all_leads = true;
                 normalized = true;
             }
@@ -580,6 +657,7 @@ struct ReminderSnapshot {
     reminder_note: Option<String>,
     state: String,
     snoozed_until: Option<String>,
+    origin_us: Option<i64>,
 }
 
 impl ReminderSnapshot {
@@ -589,6 +667,7 @@ impl ReminderSnapshot {
             reminder_note: metadata.reminder_note.clone(),
             state: metadata.state.clone(),
             snoozed_until: metadata.snoozed_until.clone(),
+            origin_us: reminder_origin_us(metadata),
         }
     }
 
@@ -597,6 +676,7 @@ impl ReminderSnapshot {
         metadata.reminder_note = self.reminder_note.clone();
         metadata.state = self.state.clone();
         metadata.snoozed_until = self.snoozed_until.clone();
+        set_reminder_origin_us(metadata, self.origin_us);
     }
 }
 
@@ -796,6 +876,28 @@ impl Reminders {
         due_date: NaiveDate,
         note: Option<&str>,
     ) -> Result<(), ReminderError> {
+        self.set_reminder_inner(sha256, due_date, note, None)
+    }
+
+    /// Sets a reminder with the session clock's saved time, so a date set
+    /// after its lead already passed stays silent from the start.
+    pub fn set_reminder_at(
+        &mut self,
+        sha256: &str,
+        due_date: NaiveDate,
+        note: Option<&str>,
+        now: DateTime<FixedOffset>,
+    ) -> Result<(), ReminderError> {
+        self.set_reminder_inner(sha256, due_date, note, Some(timestamp_us(now)))
+    }
+
+    fn set_reminder_inner(
+        &mut self,
+        sha256: &str,
+        due_date: NaiveDate,
+        note: Option<&str>,
+        origin_now_us: Option<i64>,
+    ) -> Result<(), ReminderError> {
         if !metadata::is_valid_sha256(sha256) {
             return Err(MetadataError::InvalidHash.into());
         }
@@ -855,10 +957,24 @@ impl Reminders {
             .map(str::to_string);
         record.state = "pending".to_string();
         record.snoozed_until = None;
+        let previous_active_same_due = matches!(previous_state.as_str(), "pending" | "snoozed")
+            && previous_due.as_deref() == Some(due_key.as_str());
+        if let Some(now_us) = origin_now_us {
+            if !previous_active_same_due || reminder_origin_us(&record).is_none() {
+                set_reminder_origin_us(&mut record, Some(now_us));
+            }
+        } else if !previous_active_same_due || reminder_origin_us(&record).is_none() {
+            // Direct callers have no session clock; keep their reminders open
+            // to catch-up like older Ligpit did. The app's command always
+            // supplies the clock and stamps the real saved time.
+            set_reminder_origin_us(&mut record, Some(1));
+        }
         metadata::write_metadata(&self.vault, &record)?;
         self.done_undo.remove(sha256);
         self.snooze_undo.remove(sha256);
-        if previous_due.as_deref() != Some(due_key.as_str()) || previous_state == "done" {
+        if previous_due.as_deref() != Some(due_key.as_str())
+            || matches!(previous_state.as_str(), "done" | "none")
+        {
             let _ = self.clear_notice_mark(sha256);
         }
         Ok(())
@@ -881,6 +997,7 @@ impl Reminders {
         record.reminder_note = None;
         record.snoozed_until = None;
         record.state = "none".to_string();
+        set_reminder_origin_us(&mut record, None);
         metadata::write_metadata(&self.vault, &record)?;
         self.done_undo.remove(sha256);
         self.snooze_undo.remove(sha256);
@@ -954,6 +1071,7 @@ impl Reminders {
         }
         let snapshot = ReminderSnapshot::from_metadata(&record);
         record.state = "done".to_string();
+        set_reminder_origin_us(&mut record, None);
         metadata::write_metadata(&self.vault, &record)?;
         self.done_undo.insert(sha256.to_string(), snapshot);
         self.clear_notice_mark(sha256)?;
@@ -961,13 +1079,35 @@ impl Reminders {
     }
 
     pub fn undo_done(&mut self, sha256: &str) -> Result<(), ReminderError> {
+        self.undo_done_inner(sha256, None)
+    }
+
+    pub fn undo_done_at(
+        &mut self,
+        sha256: &str,
+        now: DateTime<FixedOffset>,
+    ) -> Result<(), ReminderError> {
+        self.undo_done_inner(sha256, Some(now))
+    }
+
+    fn undo_done_inner(
+        &mut self,
+        sha256: &str,
+        origin_now: Option<DateTime<FixedOffset>>,
+    ) -> Result<(), ReminderError> {
         let record = self.load_reminder(sha256)?;
         if let Some(snapshot) = self.done_undo.get(sha256).cloned() {
             let mut restored = record;
             snapshot.apply(&mut restored);
+            if origin_now.is_none() {
+                restore_reminder_origin_us(&mut restored, None);
+            }
             metadata::write_metadata(&self.vault, &restored)?;
             self.done_undo.remove(sha256);
-            self.clear_notice_mark(sha256)?;
+            match origin_now {
+                Some(now) => self.reset_mark_for_undo(sha256, now),
+                None => self.clear_notice_mark(sha256)?,
+            }
             return Ok(());
         }
         if record.state != "done" || record.due_date.is_none() {
@@ -979,12 +1119,34 @@ impl Reminders {
         } else {
             "pending".to_string()
         };
+        if origin_now.is_none() {
+            restore_reminder_origin_us(&mut restored, None);
+        }
         metadata::write_metadata(&self.vault, &restored)?;
-        self.clear_notice_mark(sha256)?;
+        match origin_now {
+            Some(now) => self.reset_mark_for_undo(sha256, now),
+            None => self.clear_notice_mark(sha256)?,
+        }
         Ok(())
     }
 
     pub fn undo_snooze(&mut self, sha256: &str) -> Result<(), ReminderError> {
+        self.undo_snooze_inner(sha256, None)
+    }
+
+    pub fn undo_snooze_at(
+        &mut self,
+        sha256: &str,
+        now: DateTime<FixedOffset>,
+    ) -> Result<(), ReminderError> {
+        self.undo_snooze_inner(sha256, Some(now))
+    }
+
+    fn undo_snooze_inner(
+        &mut self,
+        sha256: &str,
+        origin_now: Option<DateTime<FixedOffset>>,
+    ) -> Result<(), ReminderError> {
         let record = self.load_reminder(sha256)?;
         if record.state != "snoozed" {
             return Err(ReminderError::NothingToUndo);
@@ -994,6 +1156,10 @@ impl Reminders {
         };
         let mut restored = record;
         snapshot.reminder.apply(&mut restored);
+        if origin_now.is_none() {
+            restore_reminder_origin_us(&mut restored, None);
+        }
+        let restored_due_key = restored.due_date.clone();
         metadata::write_metadata(&self.vault, &restored)?;
 
         let OpenedNoticeLedger {
@@ -1018,10 +1184,23 @@ impl Reminders {
                 }
                 restored_mark.legacy_all_leads |= current.legacy_all_leads;
             }
+            restored_mark.fallback_origin_us = restored_mark
+                .fallback_origin_us
+                .or(current.fallback_origin_us);
+            if current.undo_origin_us.is_some() {
+                restored_mark.undo_origin_us = current.undo_origin_us;
+            }
+        }
+        if let Some(now) = origin_now {
+            restored_mark.undo_origin_us = Some(timestamp_us(now));
+            if restored_mark.due_date.is_none() {
+                restored_mark.due_date = restored_due_key;
+            }
         }
         let restored_mark = if restored_mark.due_date.is_some()
             || restored_mark.due_announced
             || restored_mark.snooze_announced.is_some()
+            || restored_mark.undo_origin_us.is_some()
         {
             Some(restored_mark)
         } else {
@@ -1121,6 +1300,7 @@ impl Reminders {
         }
 
         let mut candidates: Vec<(NoticeItem, String, NoticeMark, PaperCheck)> = Vec::new();
+        let mut quiet_marks: Vec<(String, NoticeMark, PaperCheck)> = Vec::new();
         for (sha256, paper) in loaded {
             let Some(metadata) = paper.metadata.as_ref() else {
                 continue;
@@ -1137,60 +1317,31 @@ impl Reminders {
                 None
             };
             let due_key = format_date(due_date);
-            let mut mark = ledger.announced.get(&sha256).cloned().unwrap_or_default();
-            // A clock set ahead, then corrected to the due date (or by more
-            // than a month), must not use up the reminder. A short backward
-            // jump, such as crossing time zones, keeps the mark.
-            let reset_mark = mark.due_date.as_deref() != Some(due_key.as_str())
-                || mark
-                    .announced_on
-                    .as_deref()
-                    .and_then(parse_date)
-                    .is_some_and(|announced_on| {
-                        announced_on > today
-                            && (announced_on.signed_duration_since(today).num_days() > 30
-                                || today == due_date)
-                    });
-            if reset_mark {
-                mark = NoticeMark {
-                    due_date: Some(due_key.clone()),
-                    ..NoticeMark::default()
-                };
-            }
-            if mark.due_announced && mark.announced_leads.is_empty() && !mark.legacy_all_leads {
-                mark.legacy_all_leads = true;
-            }
-
+            let mark = ledger.announced.get(&sha256).cloned().unwrap_or_default();
+            let check = PaperCheck {
+                due_key,
+                state: metadata.state.clone(),
+                snoozed_until: metadata.snoozed_until.clone(),
+            };
             let kind = reminder_kind(&paper);
             let leads = times.for_kind(kind);
-            let until_key = if metadata.state == "snoozed" {
-                snoozed_until.map(format_date)
-            } else {
-                None
-            };
-            let snooze_active = metadata.state == "snoozed"
-                && match snoozed_until {
-                    Some(until) => until > today || (until == today && time < (NOTICE_HOUR, 0, 0)),
-                    None => false,
-                };
-            if snooze_active {
-                continue;
-            }
-            let snooze_due = metadata.state == "snoozed"
-                && until_key
-                    .as_deref()
-                    .is_some_and(|until| mark.snooze_announced.as_deref() != Some(until));
-            if snooze_due {
-                mark.due_announced = true;
-                mark.announced_on = Some(format_date(today));
-                mark.snooze_announced = until_key.clone();
-                mark.legacy_all_leads = false;
-                for lead in leads {
-                    let key = lead_key(*lead);
-                    if !mark.announced_leads.contains(&key) {
-                        mark.announced_leads.push(key);
-                    }
+            let decision = decide_paper(
+                &DecisionPaper {
+                    due_date,
+                    state: metadata.state.as_str(),
+                    snoozed_until,
+                    saved_origin_us: reminder_origin_us(metadata),
+                    leads,
+                },
+                &mark,
+                now,
+            );
+            if let Some(quiet) = decision.quiet_mark {
+                if ledger.announced.get(&sha256) != Some(&quiet) {
+                    quiet_marks.push((sha256.clone(), quiet, check.clone()));
                 }
+            }
+            if let Some(notice_mark) = decision.notice_mark {
                 candidates.push((
                     NoticeItem {
                         sha256: sha256.clone(),
@@ -1199,58 +1350,10 @@ impl Reminders {
                         overdue: due_date < today,
                     },
                     sha256,
-                    mark,
-                    PaperCheck {
-                        due_key,
-                        state: metadata.state.clone(),
-                        snoozed_until: metadata.snoozed_until.clone(),
-                    },
+                    notice_mark,
+                    check,
                 ));
-                continue;
             }
-
-            if leads.is_empty() || mark.legacy_all_leads {
-                continue;
-            }
-            let mut new_leads = Vec::new();
-            for lead in leads {
-                let key = lead_key(*lead);
-                if mark.announced_leads.contains(&key) {
-                    continue;
-                }
-                let announce_date = lead_date(due_date, *lead);
-                let reached = today > announce_date
-                    || (today == announce_date && time >= (NOTICE_HOUR, 0, 0));
-                if reached {
-                    new_leads.push(key);
-                }
-            }
-            if new_leads.is_empty() {
-                continue;
-            }
-            mark.due_announced = true;
-            mark.announced_on = Some(format_date(today));
-            for new_lead in new_leads {
-                if !mark.announced_leads.contains(&new_lead) {
-                    mark.announced_leads.push(new_lead);
-                }
-            }
-            mark.announced_leads.sort();
-            candidates.push((
-                NoticeItem {
-                    sha256: sha256.clone(),
-                    title: paper.title.clone(),
-                    due_date,
-                    overdue: due_date < today,
-                },
-                sha256,
-                mark,
-                PaperCheck {
-                    due_key,
-                    state: metadata.state.clone(),
-                    snoozed_until: metadata.snoozed_until.clone(),
-                },
-            ));
         }
         candidates.sort_by(|left, right| {
             right
@@ -1290,6 +1393,7 @@ impl Reminders {
             today,
             utc,
             batches,
+            quiet_marks,
             ledger,
             file,
             key,
@@ -1305,13 +1409,34 @@ impl Reminders {
         confirm: bool,
     ) -> Result<TickReport, ReminderError> {
         let mut report = TickReport::default();
+        for (sha256, mark, check) in &plan.quiet_marks {
+            if confirm && !self.paper_still_matches(sha256, check) {
+                continue;
+            }
+            if plan.ledger.announced.get(sha256) != Some(mark) {
+                self.put_notice_mark(&mut plan.ledger, sha256.clone(), mark.clone());
+                plan.ledger_changed = true;
+            }
+        }
         for (index, batch) in plan.batches.iter().enumerate() {
             if !delivered.get(index).copied().unwrap_or(false) {
+                if confirm {
+                    for (sha256, _, check) in &batch.marks {
+                        if !self.paper_still_matches(sha256, check)
+                            && self.remove_notice_mark(&mut plan.ledger, sha256)
+                        {
+                            plan.ledger_changed = true;
+                        }
+                    }
+                }
                 continue;
             }
             let mut delivered_marks = 0usize;
             for (sha256, mark, check) in &batch.marks {
                 if confirm && !self.paper_still_matches(sha256, check) {
+                    if self.remove_notice_mark(&mut plan.ledger, sha256) {
+                        plan.ledger_changed = true;
+                    }
                     continue;
                 }
                 self.put_notice_mark(&mut plan.ledger, sha256.clone(), mark.clone());
@@ -1353,6 +1478,39 @@ impl Reminders {
             .all(|(sha256, _, check)| self.paper_still_matches(sha256, check))
     }
 
+    fn backfill_notices(&mut self, now: DateTime<FixedOffset>) -> Result<(), ReminderError> {
+        let mut plan = self.prepare_tick(now)?;
+        for (sha256, mark, check) in &plan.quiet_marks {
+            if !self.paper_still_matches(sha256, check) {
+                continue;
+            }
+            if plan.ledger.announced.get(sha256) != Some(mark) {
+                self.put_notice_mark(&mut plan.ledger, sha256.clone(), mark.clone());
+                plan.ledger_changed = true;
+            }
+        }
+        for batch in &plan.batches {
+            for (sha256, mark, check) in &batch.marks {
+                if !self.paper_still_matches(sha256, check) {
+                    continue;
+                }
+                self.put_notice_mark(&mut plan.ledger, sha256.clone(), mark.clone());
+            }
+        }
+        plan.ledger.notices_started = true;
+        plan.ledger_changed = true;
+        self.notices_started_memory = true;
+        self.save_notice_ledger(
+            &plan.ledger,
+            plan.file.clone(),
+            &plan.key,
+            plan.can_save,
+            plan.ledger_changed,
+        );
+        self.last_tick_utc = Some(plan.utc);
+        Ok(())
+    }
+
     /// Called when notices are first turned on for this folder. Times already
     /// reached are marked as announced silently; later leads still notify.
     pub fn ensure_notices_started(
@@ -1371,30 +1529,31 @@ impl Reminders {
             self.save_notice_ledger(&ledger, file, &key, can_save, needs_save);
             return Ok(false);
         }
-        let mut plan = self.prepare_tick(now)?;
-        let mut marked = 0usize;
-        for batch in &plan.batches {
-            for (sha256, mark, check) in &batch.marks {
-                if !self.paper_still_matches(sha256, check) {
-                    continue;
-                }
-                self.put_notice_mark(&mut plan.ledger, sha256.clone(), mark.clone());
-                marked += 1;
-            }
-        }
-        plan.ledger.notices_started = true;
-        plan.ledger_changed = true;
-        self.notices_started_memory = true;
-        self.save_notice_ledger(
-            &plan.ledger,
-            plan.file.clone(),
-            &plan.key,
-            plan.can_save,
-            plan.ledger_changed,
-        );
-        self.last_tick_utc = Some(plan.utc);
-        let _ = marked;
+        self.backfill_notices(now)?;
         Ok(true)
+    }
+
+    /// Turning notices back on after they were off uses the same rule as the
+    /// first turn-on: every moment already reached is marked silently.
+    pub fn notices_turned_on(&mut self, now: DateTime<FixedOffset>) -> Result<bool, ReminderError> {
+        self.backfill_notices(now)?;
+        Ok(true)
+    }
+
+    /// Turning notices off clears the folder's started flag so the next
+    /// turn-on backfills the moments that passed while they were off.
+    pub fn notices_turned_off(&mut self) {
+        let OpenedNoticeLedger {
+            mut ledger,
+            file,
+            key,
+            can_save,
+            needs_save,
+        } = self.open_notice_ledger();
+        self.notices_started_memory = false;
+        let changed = ledger.notices_started;
+        ledger.notices_started = false;
+        self.save_notice_ledger(&ledger, file, &key, can_save, needs_save || changed);
     }
 
     /// The next local moment any open paper can be due a notice, or `None`
@@ -1405,7 +1564,6 @@ impl Reminders {
         times: &ReminderTimes,
     ) -> Result<Option<DateTime<FixedOffset>>, ReminderError> {
         let today = now.date_naive();
-        let time = (now.hour(), now.minute(), now.second());
         let widest = times.widest_days();
         let loaded = match self.papers.as_deref() {
             Some(index) => match index.open_reminders() {
@@ -1440,65 +1598,28 @@ impl Reminders {
             let Some(due_date) = metadata.due_date.as_deref().and_then(parse_date) else {
                 continue;
             };
-            let due_key = format_date(due_date);
-            let mut mark = ledger.announced.get(&sha256).cloned().unwrap_or_default();
-            let reset_mark = mark.due_date.as_deref() != Some(due_key.as_str())
-                || mark
-                    .announced_on
-                    .as_deref()
-                    .and_then(parse_date)
-                    .is_some_and(|announced_on| {
-                        announced_on > today
-                            && (announced_on.signed_duration_since(today).num_days() > 30
-                                || today == due_date)
-                    });
-            if reset_mark {
-                mark = NoticeMark {
-                    due_date: Some(due_key),
-                    ..NoticeMark::default()
-                };
-            }
-            if mark.due_announced && mark.announced_leads.is_empty() && !mark.legacy_all_leads {
-                mark.legacy_all_leads = true;
-            }
+            let snoozed_until = if metadata.state == "snoozed" {
+                metadata.snoozed_until.as_deref().and_then(parse_date)
+            } else {
+                None
+            };
+            let mark = ledger.announced.get(&sha256).cloned().unwrap_or_default();
             let kind = reminder_kind(&paper);
-            let leads = times.for_kind(kind);
-
-            if metadata.state == "snoozed" {
-                if let Some(until) = metadata.snoozed_until.as_deref().and_then(parse_date) {
-                    let until_key = format_date(until);
-                    let snooze_announced = mark.snooze_announced.as_deref() == Some(&until_key);
-                    if !snooze_announced {
-                        let event = local_notice_moment(until, now.offset());
-                        let candidate = if event <= now { now } else { event };
-                        earliest = Some(match earliest {
-                            Some(previous) => previous.min(candidate),
-                            None => candidate,
-                        });
-                        continue;
-                    }
-                    let snooze_active =
-                        until > today || (until == today && time < (NOTICE_HOUR, 0, 0));
-                    if snooze_active {
-                        continue;
-                    }
-                }
-            }
-            if mark.legacy_all_leads {
-                continue;
-            }
-            for lead in leads {
-                let key = lead_key(*lead);
-                if mark.announced_leads.contains(&key) {
-                    continue;
-                }
-                let announce_date = lead_date(due_date, *lead);
-                let event = local_notice_moment(announce_date, now.offset());
-                let candidate = if event <= now { now } else { event };
-                earliest = Some(match earliest {
-                    Some(previous) => previous.min(candidate),
-                    None => candidate,
-                });
+            let decision = decide_paper(
+                &DecisionPaper {
+                    due_date,
+                    state: metadata.state.as_str(),
+                    snoozed_until,
+                    saved_origin_us: reminder_origin_us(metadata),
+                    leads: times.for_kind(kind),
+                },
+                &mark,
+                now,
+            );
+            if decision.notice_mark.is_some() {
+                earlier_moment(&mut earliest, now);
+            } else if let Some(next) = decision.next_moment {
+                earlier_moment(&mut earliest, if next <= now { now } else { next });
             }
         }
         Ok(earliest)
@@ -1582,6 +1703,77 @@ impl Reminders {
         self.save_notice_ledger(&ledger, file, &key, can_save, needs_save || removed);
         Ok(())
     }
+
+    fn active_due_key(&self, sha256: &str) -> Option<String> {
+        let record = metadata::read_metadata(&self.vault, sha256)
+            .ok()
+            .flatten()?;
+        if !matches!(record.state.as_str(), "pending" | "snoozed") {
+            return None;
+        }
+        record
+            .due_date
+            .as_deref()
+            .and_then(parse_date)
+            .map(format_date)
+    }
+
+    /// Records the Undo time as the restored reminder's saved start time in
+    /// this computer's notice mark. Later leads still announce; leads whose
+    /// moment already passed stay silent, and the paper record stays untouched.
+    pub(crate) fn note_undo_origin(&mut self, sha256: &str, now: DateTime<FixedOffset>) {
+        let Some(due_key) = self.active_due_key(sha256) else {
+            return;
+        };
+        let now_us = timestamp_us(now);
+        let OpenedNoticeLedger {
+            mut ledger,
+            file,
+            key,
+            can_save,
+            needs_save,
+        } = self.open_notice_ledger();
+        let mut mark = ledger.announced.get(sha256).cloned().unwrap_or_default();
+        if mark.due_date.as_deref() != Some(due_key.as_str()) {
+            mark = NoticeMark {
+                due_date: Some(due_key),
+                ..NoticeMark::default()
+            };
+        }
+        mark.undo_origin_us = Some(now_us);
+        if ledger.announced.get(sha256) != Some(&mark) {
+            self.put_notice_mark(&mut ledger, sha256.to_string(), mark);
+            self.save_notice_ledger(&ledger, file, &key, can_save, true);
+        } else if needs_save {
+            self.save_notice_ledger(&ledger, file, &key, can_save, true);
+        }
+    }
+
+    fn reset_mark_for_undo(&mut self, sha256: &str, now: DateTime<FixedOffset>) {
+        let Some(due_key) = self.active_due_key(sha256) else {
+            let _ = self.clear_notice_mark(sha256);
+            return;
+        };
+        let mark = NoticeMark {
+            due_date: Some(due_key),
+            undo_origin_us: Some(timestamp_us(now)),
+            ..NoticeMark::default()
+        };
+        let OpenedNoticeLedger {
+            mut ledger,
+            file,
+            key,
+            can_save,
+            needs_save,
+        } = self.open_notice_ledger();
+        let changed = ledger.announced.get(sha256) != Some(&mark);
+        if changed {
+            self.put_notice_mark(&mut ledger, sha256.to_string(), mark);
+        }
+        if changed || needs_save {
+            self.save_notice_ledger(&ledger, file, &key, can_save, true);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1600,6 +1792,7 @@ struct PreparedTick {
     today: NaiveDate,
     utc: DateTime<Utc>,
     batches: Vec<TickBatch>,
+    quiet_marks: Vec<(String, NoticeMark, PaperCheck)>,
     ledger: FolderLedger,
     file: NoticeLedgerFile,
     key: String,
@@ -1650,6 +1843,215 @@ fn local_notice_moment(date: NaiveDate, offset: &FixedOffset) -> DateTime<FixedO
         .from_local_datetime(&naive)
         .single()
         .unwrap_or_else(|| offset.from_utc_datetime(&naive))
+}
+
+struct DecisionPaper<'a> {
+    due_date: NaiveDate,
+    state: &'a str,
+    snoozed_until: Option<NaiveDate>,
+    saved_origin_us: Option<i64>,
+    leads: &'a [Lead],
+}
+
+#[derive(Clone)]
+struct PaperDecision {
+    notice_mark: Option<NoticeMark>,
+    quiet_mark: Option<NoticeMark>,
+    next_moment: Option<DateTime<FixedOffset>>,
+}
+
+fn earlier_moment(earliest: &mut Option<DateTime<FixedOffset>>, candidate: DateTime<FixedOffset>) {
+    *earliest = Some(match *earliest {
+        Some(previous) => previous.min(candidate),
+        None => candidate,
+    });
+}
+
+/// The one place that decides whether a paper is announced now, whether its
+/// saved mark changed without a notice, and when it can next need attention.
+/// Both `prepare_tick` and `next_due_moment` call this, so the timer and the
+/// tick can never disagree about a snooze, a pass or a lead.
+fn decide_paper(
+    paper: &DecisionPaper<'_>,
+    saved_mark: &NoticeMark,
+    now: DateTime<FixedOffset>,
+) -> PaperDecision {
+    let today = now.date_naive();
+    let time = (now.hour(), now.minute(), now.second());
+    let due_date = paper.due_date;
+    let due_key = format_date(due_date);
+    let mut mark = saved_mark.clone();
+    // A clock set ahead, then corrected to the due date (or by more than a
+    // month), must not use up the reminder. A short backward jump, such as
+    // crossing time zones, keeps the mark.
+    let reset_mark = mark.due_date.as_deref() != Some(due_key.as_str())
+        || mark
+            .announced_on
+            .as_deref()
+            .and_then(parse_date)
+            .is_some_and(|announced_on| {
+                announced_on > today
+                    && (announced_on.signed_duration_since(today).num_days() > 30
+                        || today == due_date)
+            });
+    if reset_mark {
+        mark = NoticeMark {
+            due_date: Some(due_key.clone()),
+            ..NoticeMark::default()
+        };
+    }
+    if mark.due_announced
+        && mark.announced_leads.is_empty()
+        && !mark.legacy_all_leads
+        && mark.snooze_announced.is_none()
+        && mark.fallback_origin_us.is_none()
+        && mark.undo_origin_us.is_none()
+    {
+        mark.legacy_all_leads = true;
+    }
+
+    let mut fallback_added = false;
+    let origin_us = match sanitize_origin_us(mark.undo_origin_us) {
+        Some(origin) => origin,
+        None => match sanitize_origin_us(paper.saved_origin_us) {
+            Some(origin) => origin,
+            None => match sanitize_origin_us(mark.fallback_origin_us) {
+                Some(origin) => origin,
+                None => {
+                    let now_us = timestamp_us(now);
+                    mark.fallback_origin_us = Some(now_us);
+                    if mark.due_date.as_deref() != Some(due_key.as_str()) {
+                        mark.due_date = Some(due_key.clone());
+                    }
+                    fallback_added = true;
+                    now_us
+                }
+            },
+        },
+    };
+    // Save the origin learned from the first observation even when no notice
+    // is shown now, so a later late tick cannot announce old leads.
+    let quiet_mark = if fallback_added {
+        Some(mark.clone())
+    } else {
+        None
+    };
+
+    if paper.state == "snoozed" {
+        if let Some(until) = paper.snoozed_until {
+            let until_key = format_date(until);
+            if mark.snooze_announced.as_deref() != Some(until_key.as_str()) {
+                let event = local_notice_moment(until, now.offset());
+                if now < event {
+                    return PaperDecision {
+                        notice_mark: None,
+                        quiet_mark,
+                        next_moment: Some(event),
+                    };
+                }
+                mark.due_announced = true;
+                mark.announced_on = Some(format_date(today));
+                mark.snooze_announced = Some(until_key);
+                mark.legacy_all_leads = false;
+                for lead in paper.leads {
+                    let key = lead_key(*lead);
+                    if mark.announced_leads.contains(&key) {
+                        continue;
+                    }
+                    let announce_date = lead_date(due_date, *lead);
+                    let moment = local_notice_moment(announce_date, now.offset());
+                    let reached = today > announce_date
+                        || (today == announce_date && time >= (NOTICE_HOUR, 0, 0));
+                    if reached || moment.timestamp_micros() < origin_us {
+                        mark.announced_leads.push(key);
+                    }
+                }
+                mark.announced_leads.sort();
+                return PaperDecision {
+                    notice_mark: Some(mark),
+                    quiet_mark,
+                    next_moment: None,
+                };
+            }
+            let snooze_active = until > today || (until == today && time < (NOTICE_HOUR, 0, 0));
+            if snooze_active {
+                return PaperDecision {
+                    notice_mark: None,
+                    quiet_mark,
+                    next_moment: None,
+                };
+            }
+        }
+    }
+
+    if paper.leads.is_empty() || mark.legacy_all_leads {
+        return PaperDecision {
+            notice_mark: None,
+            quiet_mark,
+            next_moment: None,
+        };
+    }
+
+    let mut new_leads = Vec::new();
+    let mut silent_leads = Vec::new();
+    let mut earliest_future = None;
+    for lead in paper.leads {
+        let key = lead_key(*lead);
+        if mark.announced_leads.contains(&key) {
+            continue;
+        }
+        let announce_date = lead_date(due_date, *lead);
+        let moment = local_notice_moment(announce_date, now.offset());
+        // A lead whose moment was already before the reminder came into being
+        // stays silent forever, even across restarts or index rebuilds. It is
+        // recorded as accounted for so first turn-on still writes the mark.
+        if moment.timestamp_micros() < origin_us {
+            silent_leads.push(key);
+            continue;
+        }
+        let reached =
+            today > announce_date || (today == announce_date && time >= (NOTICE_HOUR, 0, 0));
+        if reached {
+            new_leads.push(key);
+        } else if moment > now {
+            earlier_moment(&mut earliest_future, moment);
+        }
+    }
+    if !new_leads.is_empty() {
+        mark.due_announced = true;
+        mark.announced_on = Some(format_date(today));
+        for key in silent_leads.into_iter().chain(new_leads) {
+            if !mark.announced_leads.contains(&key) {
+                mark.announced_leads.push(key);
+            }
+        }
+        mark.announced_leads.sort();
+        return PaperDecision {
+            notice_mark: Some(mark),
+            quiet_mark,
+            next_moment: None,
+        };
+    }
+    if !silent_leads.is_empty() {
+        mark.due_announced = true;
+        mark.announced_on = Some(format_date(today));
+        for key in silent_leads {
+            if !mark.announced_leads.contains(&key) {
+                mark.announced_leads.push(key);
+            }
+        }
+        mark.announced_leads.sort();
+        return PaperDecision {
+            notice_mark: None,
+            quiet_mark: Some(mark),
+            next_moment: earliest_future,
+        };
+    }
+    PaperDecision {
+        notice_mark: None,
+        quiet_mark,
+        next_moment: earliest_future,
+    }
 }
 
 /// Runs a tick while releasing the reminders lock around the notifier call,
@@ -2690,6 +3092,213 @@ pub mod testing {
             .take();
         if let Some(pause) = pause {
             pause.wait(cancel);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration as ChronoDuration;
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn new(seed: u64) -> Self {
+            Self(seed)
+        }
+
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0
+        }
+
+        fn range(&mut self, low: i64, high: i64) -> i64 {
+            let span = (high - low + 1) as u64;
+            low + (self.next() % span) as i64
+        }
+    }
+
+    fn timestamp_us(date: NaiveDate, hour: u32, minute: u32, offset: &FixedOffset) -> i64 {
+        offset
+            .from_local_datetime(&date.and_hms_opt(hour, minute, 0).expect("time"))
+            .single()
+            .expect("local")
+            .timestamp_micros()
+    }
+
+    fn settle_at(
+        paper: &DecisionPaper<'_>,
+        start_mark: &NoticeMark,
+        now: DateTime<FixedOffset>,
+    ) -> (
+        Vec<(i64, NoticeMark)>,
+        NoticeMark,
+        Option<DateTime<FixedOffset>>,
+    ) {
+        let mut mark = start_mark.clone();
+        let mut events = Vec::new();
+        for _ in 0..8 {
+            let decision = decide_paper(paper, &mark, now);
+            if let Some(notice_mark) = decision.notice_mark {
+                assert_ne!(notice_mark, mark, "a notice must change the mark");
+                events.push((now.timestamp_micros(), notice_mark.clone()));
+                mark = notice_mark;
+                continue;
+            }
+            if let Some(quiet_mark) = decision.quiet_mark {
+                if quiet_mark != mark {
+                    mark = quiet_mark;
+                    continue;
+                }
+            }
+            return (events, mark, decision.next_moment);
+        }
+        panic!("decision did not settle at {now}");
+    }
+
+    fn minute_walk(
+        paper: &DecisionPaper<'_>,
+        initial: &NoticeMark,
+        start: DateTime<FixedOffset>,
+        end: DateTime<FixedOffset>,
+    ) -> Vec<(i64, NoticeMark)> {
+        let mut mark = initial.clone();
+        let mut out = Vec::new();
+        let mut now = start;
+        while now <= end {
+            let (events, next_mark, _) = settle_at(paper, &mark, now);
+            out.extend(events);
+            mark = next_mark;
+            now += ChronoDuration::minutes(1);
+        }
+        out
+    }
+
+    fn stepping_walk(
+        paper: &DecisionPaper<'_>,
+        initial: &NoticeMark,
+        mut now: DateTime<FixedOffset>,
+        end: DateTime<FixedOffset>,
+    ) -> Vec<(i64, NoticeMark)> {
+        let mut mark = initial.clone();
+        let mut out = Vec::new();
+        let mut steps = 0usize;
+        loop {
+            steps += 1;
+            assert!(steps < 5000, "stepping walk did not finish");
+            let decision = decide_paper(paper, &mark, now);
+            if let Some(notice_mark) = decision.notice_mark {
+                assert_ne!(notice_mark, mark, "a notice must change the mark");
+                out.push((now.timestamp_micros(), notice_mark.clone()));
+                mark = notice_mark;
+                continue;
+            }
+            if let Some(quiet_mark) = decision.quiet_mark {
+                if quiet_mark != mark {
+                    mark = quiet_mark;
+                    continue;
+                }
+            }
+            let Some(next) = decision.next_moment else {
+                break;
+            };
+            assert!(
+                next > now,
+                "timer woke for something the tick ignores at {now}: {next}"
+            );
+            if next > end {
+                break;
+            }
+            now = next;
+        }
+        out
+    }
+
+    #[test]
+    fn random_reminders_next_due_moment_matches_minute_walk_over_400_cases() {
+        let offset = FixedOffset::east_opt(0).expect("offset");
+        let base = NaiveDate::from_ymd_opt(2026, 3, 1).expect("base");
+        let day_leads = [
+            Lead::Days(0),
+            Lead::Days(1),
+            Lead::Days(2),
+            Lead::Days(3),
+            Lead::Days(7),
+        ];
+        for case in 0..400u64 {
+            let mut rng =
+                Rng::new(0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+            let due = base + ChronoDuration::days(rng.range(-4, 10));
+            let mut leads = Vec::new();
+            for lead in day_leads {
+                if !rng.next().is_multiple_of(3) {
+                    leads.push(lead);
+                }
+            }
+            if rng.next().is_multiple_of(8) {
+                leads.push(Lead::Months(1));
+            }
+            if leads.is_empty() {
+                leads.push(Lead::Days(0));
+            }
+            let snoozed = rng.next() % 100 < 35;
+            let snoozed_until = if snoozed {
+                if rng.next().is_multiple_of(10) {
+                    None
+                } else {
+                    Some(due + ChronoDuration::days(rng.range(-3, 9)))
+                }
+            } else {
+                None
+            };
+            let origin_date = due + ChronoDuration::days(rng.range(-8, 9));
+            let saved_origin_us = if rng.next() % 100 < 15 {
+                None
+            } else {
+                let hour = rng.range(0, 23) as u32;
+                let minute = rng.range(0, 59) as u32;
+                Some(timestamp_us(origin_date, hour, minute, &offset))
+            };
+            let state = if snoozed { "snoozed" } else { "pending" };
+            let paper = DecisionPaper {
+                due_date: due,
+                state,
+                snoozed_until,
+                saved_origin_us,
+                leads: &leads,
+            };
+            let mut key_dates: Vec<NaiveDate> =
+                leads.iter().map(|lead| lead_date(due, *lead)).collect();
+            key_dates.push(due);
+            if let Some(until) = snoozed_until {
+                key_dates.push(until);
+            }
+            if saved_origin_us.is_some() {
+                key_dates.push(origin_date);
+            }
+            let first_date = key_dates.iter().copied().min().expect("date");
+            let last_date = key_dates.iter().copied().max().expect("date");
+            let start_date = first_date - ChronoDuration::days(1);
+            let end_date = last_date + ChronoDuration::days(1);
+            let start = offset
+                .from_local_datetime(&start_date.and_hms_opt(0, 0, 0).expect("start"))
+                .single()
+                .expect("local start");
+            let end = offset
+                .from_local_datetime(&end_date.and_hms_opt(23, 59, 0).expect("end"))
+                .single()
+                .expect("local end");
+            let initial = NoticeMark::default();
+            let minute = minute_walk(&paper, &initial, start, end);
+            let stepped = stepping_walk(&paper, &initial, start, end);
+            assert_eq!(
+                stepped, minute,
+                "case {case}: due={due} state={state} snoozed_until={snoozed_until:?} origin={saved_origin_us:?} leads={leads:?}"
+            );
         }
     }
 }
