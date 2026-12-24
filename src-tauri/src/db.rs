@@ -166,6 +166,7 @@ pub struct FileRow {
 pub struct ReminderIndexRow {
     pub sha256: String,
     pub vault_rel_path: String,
+    pub bytes: u64,
     pub due_date: String,
     pub state: String,
     pub snoozed_until: Option<String>,
@@ -900,7 +901,7 @@ impl Db {
     pub fn reminder_index_rows(&self) -> Result<Vec<ReminderIndexRow>, DbError> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT sha256, vault_rel_path, due_date, state, snoozed_until
+            "SELECT sha256, vault_rel_path, bytes, due_date, state, snoozed_until
              FROM files
              WHERE due_date IS NOT NULL AND state IN ('pending', 'snoozed')
              ORDER BY due_date, sha256, vault_rel_path",
@@ -909,9 +910,10 @@ impl Db {
             Ok(ReminderIndexRow {
                 sha256: row.get(0)?,
                 vault_rel_path: row.get(1)?,
-                due_date: row.get(2)?,
-                state: row.get(3)?,
-                snoozed_until: row.get(4)?,
+                bytes: row.get::<_, i64>(2)?.max(0) as u64,
+                due_date: row.get(3)?,
+                state: row.get(4)?,
+                snoozed_until: row.get(5)?,
             })
         })?;
         let mut out = Vec::new();
@@ -1112,6 +1114,67 @@ impl Db {
                 excluding_id,
             ],
         )?;
+        Ok(changed)
+    }
+
+    /// Gives a found paper its new path in the index. Only rows whose path is
+    /// one of the paths we knew were missing are changed.
+    pub fn relocate_file_path(
+        &self,
+        sha256: &str,
+        old_paths: &[String],
+        new_path: &str,
+        shelf: Option<&str>,
+        year: Option<i32>,
+    ) -> Result<bool, DbError> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        let mut stmt =
+            tx.prepare("SELECT id, vault_rel_path FROM files WHERE sha256 = ?1 ORDER BY id ASC")?;
+        let rows: Vec<(i64, String)> = stmt
+            .query_map([sha256], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+        let mut changed = false;
+        for (id, current_path) in rows {
+            if current_path == new_path {
+                continue;
+            }
+            if !old_paths
+                .iter()
+                .any(|old| crate::metadata::same_rel_path(old, &current_path))
+            {
+                continue;
+            }
+            let taken: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM files WHERE vault_rel_path = ?1 AND id != ?2",
+                    params![new_path, id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if taken.is_some() {
+                continue;
+            }
+            let updated = tx.execute(
+                "UPDATE files SET vault_rel_path = ?2, shelf = ?3, year = ?4 WHERE id = ?1",
+                params![id, new_path, shelf, year],
+            )?;
+            if updated == 0 {
+                continue;
+            }
+            let name = crate::search::index_text(basename(new_path));
+            let _ = tx.execute("DELETE FROM files_fts WHERE rowid = ?1", [id]);
+            let _ = tx.execute(
+                "INSERT INTO files_fts (rowid, file_id, name, ocr_text) VALUES (?1, ?1, ?2, '')",
+                params![id, name],
+            );
+            changed = true;
+        }
+        tx.commit()?;
+        if changed {
+            self.bump_index_generation();
+        }
         Ok(changed)
     }
 

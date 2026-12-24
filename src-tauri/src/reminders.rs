@@ -9,18 +9,23 @@
 //! passes the local time with its UTC offset, and a `Notifier` implementation
 //! delivers the notices this module decides are due.
 
+use crate::commands::Gates;
 use crate::db::{Db, ReminderIndexRow};
 use crate::fsops;
 use crate::metadata::{self, Metadata, MetadataError};
 use crate::paths;
+use crate::reminder_settings::{lead_date, load_settings, Lead, ReminderKind, ReminderTimes};
 use crate::vault::{self, VaultError};
-use chrono::{DateTime, Datelike, Days, FixedOffset, NaiveDate, Timelike, Utc};
+use chrono::{DateTime, Datelike, Days, FixedOffset, NaiveDate, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
@@ -36,7 +41,8 @@ const NOTICE_TITLE: &str = "Coming up in Ligpit";
 const LONG_BREAK_SECONDS: i64 = 15 * 60;
 const SUMMARY_ITEMS: usize = 3;
 const NOTICE_LEDGER_FILE: &str = "reminders-notices.json";
-const NOTICE_LEDGER_VERSION: u32 = 1;
+const NOTICE_LEDGER_VERSION: u32 = 2;
+const LEGACY_NOTICE_LEDGER_VERSION: u32 = 1;
 const MAX_NOTICE_LEDGER_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Error)]
@@ -93,6 +99,7 @@ pub trait Notifier {
 pub struct IndexReminder {
     pub sha256: String,
     pub path: String,
+    pub bytes: u64,
     pub due_date: String,
     pub state: String,
     pub snoozed_until: Option<String>,
@@ -103,6 +110,25 @@ pub trait Papers: Send + Sync {
     fn path_for(&self, sha256: &str) -> Option<String>;
     fn is_at(&self, rel_path: &str, sha256: &str) -> bool;
     fn open_reminders(&self) -> Option<Vec<IndexReminder>> {
+        None
+    }
+    fn size_for(&self, _sha256: &str) -> Option<u64> {
+        None
+    }
+    fn sizes_for(&self, sha256: &str) -> BTreeSet<u64> {
+        self.size_for(sha256).into_iter().collect()
+    }
+    fn relocate_path(
+        &self,
+        _sha256: &str,
+        _old_paths: &[String],
+        _new_path: &str,
+        _shelf: Option<&str>,
+        _year: Option<i32>,
+    ) -> bool {
+        false
+    }
+    fn db(&self) -> Option<&Db> {
         None
     }
 }
@@ -129,12 +155,14 @@ impl Papers for Db {
                     |ReminderIndexRow {
                          sha256,
                          vault_rel_path,
+                         bytes,
                          due_date,
                          state,
                          snoozed_until,
                      }| IndexReminder {
                         sha256,
                         path: vault_rel_path,
+                        bytes,
                         due_date,
                         state,
                         snoozed_until,
@@ -142,6 +170,39 @@ impl Papers for Db {
                 )
                 .collect()
         })
+    }
+
+    fn size_for(&self, sha256: &str) -> Option<u64> {
+        self.find_file_by_sha(sha256)
+            .ok()
+            .flatten()
+            .and_then(|row| u64::try_from(row.bytes).ok())
+    }
+
+    fn sizes_for(&self, sha256: &str) -> BTreeSet<u64> {
+        self.files_by_sha(sha256)
+            .map(|rows| {
+                rows.into_iter()
+                    .filter_map(|row| u64::try_from(row.bytes).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn relocate_path(
+        &self,
+        sha256: &str,
+        old_paths: &[String],
+        new_path: &str,
+        shelf: Option<&str>,
+        year: Option<i32>,
+    ) -> bool {
+        self.relocate_file_path(sha256, old_paths, new_path, shelf, year)
+            .unwrap_or(false)
+    }
+
+    fn db(&self) -> Option<&Db> {
+        Some(self)
     }
 }
 
@@ -157,6 +218,29 @@ impl<T: Papers + ?Sized> Papers for Arc<T> {
     fn open_reminders(&self) -> Option<Vec<IndexReminder>> {
         (**self).open_reminders()
     }
+
+    fn size_for(&self, sha256: &str) -> Option<u64> {
+        (**self).size_for(sha256)
+    }
+
+    fn sizes_for(&self, sha256: &str) -> BTreeSet<u64> {
+        (**self).sizes_for(sha256)
+    }
+
+    fn relocate_path(
+        &self,
+        sha256: &str,
+        old_paths: &[String],
+        new_path: &str,
+        shelf: Option<&str>,
+        year: Option<i32>,
+    ) -> bool {
+        (**self).relocate_path(sha256, old_paths, new_path, shelf, year)
+    }
+
+    fn db(&self) -> Option<&Db> {
+        (**self).db()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -171,123 +255,301 @@ struct NoticeMark {
     due_date: Option<String>,
     #[serde(default)]
     due_announced: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    announced_leads: Vec<String>,
+    /// Version 1 marks only had `due_announced`. They still silence every lead
+    /// for that due date so an upgrade never repeats a notice on the same day.
+    #[serde(default, skip_serializing_if = "is_false")]
+    legacy_all_leads: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     snooze_announced: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     announced_on: Option<String>,
+    /// First observation time for a record without a saved reminder time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fallback_origin_us: Option<i64>,
+    /// Saved time for a reminder restored by Undo on this computer. Kept in
+    /// the notice mark so Undo leaves the restored paper record untouched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undo_origin_us: Option<i64>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Microseconds since the Unix epoch when the current reminder came into
+/// being. It lives in the paper's metadata extra fields so it survives an
+/// index rebuild and syncs with the Vault; older Ligpit rewrites keep it as an
+/// unknown field.
+pub(crate) const REMINDER_ORIGIN_FIELD: &str = "reminderOriginUs";
+
+fn sanitize_origin_us(value: Option<i64>) -> Option<i64> {
+    value.filter(|value| *value > 0)
+}
+
+pub(crate) fn reminder_origin_us(metadata: &Metadata) -> Option<i64> {
+    metadata
+        .extra
+        .get(REMINDER_ORIGIN_FIELD)
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|value| sanitize_origin_us(Some(value)))
+}
+
+pub(crate) fn set_reminder_origin_us(metadata: &mut Metadata, value: Option<i64>) {
+    match sanitize_origin_us(value) {
+        Some(value) => {
+            metadata.extra.insert(
+                REMINDER_ORIGIN_FIELD.to_string(),
+                serde_json::Value::from(value),
+            );
+        }
+        None => {
+            metadata.extra.remove(REMINDER_ORIGIN_FIELD);
+        }
+    }
+}
+
+/// Stamps a new origin when a reminder begins or its due date changes. A
+/// reminder that already existed for the same due date keeps its saved time.
+pub(crate) fn ensure_reminder_origin_us(
+    metadata: &mut Metadata,
+    previous_active_same_due: bool,
+    now_us: i64,
+) {
+    let active =
+        matches!(metadata.state.as_str(), "pending" | "snoozed") && metadata.due_date.is_some();
+    if !active {
+        set_reminder_origin_us(metadata, None);
+        return;
+    }
+    if !previous_active_same_due || reminder_origin_us(metadata).is_none() {
+        set_reminder_origin_us(metadata, Some(now_us));
+    }
+}
+
+/// Stamps or clears the saved time when Undo restores a reminder.
+pub(crate) fn restore_reminder_origin_us(metadata: &mut Metadata, now_us: Option<i64>) {
+    let active =
+        matches!(metadata.state.as_str(), "pending" | "snoozed") && metadata.due_date.is_some();
+    if active {
+        set_reminder_origin_us(metadata, now_us);
+    } else {
+        set_reminder_origin_us(metadata, None);
+    }
+}
+
+pub(crate) fn timestamp_us(now: DateTime<FixedOffset>) -> i64 {
+    now.timestamp_micros().max(1)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+struct FolderLedger {
+    #[serde(default)]
+    notices_started: bool,
+    #[serde(default)]
+    announced: BTreeMap<String, NoticeMark>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct NoticeLedger {
+struct NoticeLedgerFile {
+    version: u32,
+    #[serde(default)]
+    folders: BTreeMap<String, FolderLedger>,
+}
+
+impl NoticeLedgerFile {
+    fn empty() -> Self {
+        Self {
+            version: NOTICE_LEDGER_VERSION,
+            folders: BTreeMap::new(),
+        }
+    }
+}
+
+struct LoadedNoticeLedger {
+    ledger: FolderLedger,
+    file: NoticeLedgerFile,
+    key: String,
+    can_save: bool,
+    upgrade: bool,
+}
+
+impl LoadedNoticeLedger {
+    fn fresh(key: &str, notices_started: bool) -> Self {
+        let folder = FolderLedger {
+            notices_started,
+            announced: BTreeMap::new(),
+        };
+        let mut file = NoticeLedgerFile::empty();
+        file.folders.insert(key.to_string(), folder.clone());
+        Self {
+            ledger: folder,
+            file,
+            key: key.to_string(),
+            can_save: true,
+            upgrade: false,
+        }
+    }
+}
+
+fn folder_key(vault: &Path) -> String {
+    let canonical = fs::canonicalize(vault).unwrap_or_else(|_| vault.to_path_buf());
+    let text = canonical.to_string_lossy();
+    hex_digest(text.as_bytes())
+}
+
+fn notice_ledger_path(app_data: &Path) -> PathBuf {
+    app_data.join(NOTICE_LEDGER_FILE)
+}
+
+#[derive(Deserialize)]
+struct LegacyNoticeLedger {
+    #[allow(dead_code)]
     version: u32,
     #[serde(default)]
     announced: BTreeMap<String, NoticeMark>,
 }
 
-struct LoadedNoticeLedger {
-    ledger: NoticeLedger,
-    can_save: bool,
-}
-
-impl NoticeLedger {
-    fn empty() -> Self {
-        Self {
-            version: NOTICE_LEDGER_VERSION,
-            announced: BTreeMap::new(),
-        }
-    }
-
-    /// Loads the ledger without letting a damaged or unavailable file stop
-    /// reminders. A damaged or oversized regular file is moved aside so a new
-    /// ledger can be written; newer versions, links, folders and read errors
-    /// are left completely untouched and only disable saving for this pass.
-    fn load_for_session(vault: &Path) -> LoadedNoticeLedger {
-        let path = notice_ledger_path(vault);
+impl FolderLedger {
+    /// Loads the current folder's section from the app data ledger without
+    /// letting a damaged or unavailable file stop reminders. A damaged or
+    /// oversized regular file is moved aside so a new ledger can be written;
+    /// newer versions, links, folders and read errors are left completely
+    /// untouched and only disable saving for this pass.
+    fn load_for_session(app_data: &Path, vault: &Path) -> LoadedNoticeLedger {
+        let key = folder_key(vault);
+        let path = notice_ledger_path(app_data);
         let meta = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return LoadedNoticeLedger {
-                    ledger: Self::empty(),
-                    can_save: true,
-                };
+                return LoadedNoticeLedger::fresh(&key, false);
             }
             Err(_) => {
-                return LoadedNoticeLedger {
-                    ledger: Self::empty(),
-                    can_save: false,
-                };
+                let mut loaded = LoadedNoticeLedger::fresh(&key, true);
+                loaded.can_save = false;
+                return loaded;
             }
         };
-        if !meta.file_type().is_file() {
-            return LoadedNoticeLedger {
-                ledger: Self::empty(),
-                can_save: false,
-            };
+        if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+            let mut loaded = LoadedNoticeLedger::fresh(&key, true);
+            loaded.can_save = false;
+            return loaded;
         }
         if meta.len() > MAX_NOTICE_LEDGER_BYTES {
-            return self::set_aside_damaged_ledger(vault, &path);
+            return set_aside_damaged_ledger(app_data, &path, &key);
         }
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(_) => {
-                return LoadedNoticeLedger {
-                    ledger: Self::empty(),
-                    can_save: false,
-                };
+                let mut loaded = LoadedNoticeLedger::fresh(&key, true);
+                loaded.can_save = false;
+                return loaded;
             }
         };
         let value: serde_json::Value = match serde_json::from_slice(&bytes) {
             Ok(value) => value,
-            Err(_) => return self::set_aside_damaged_ledger(vault, &path),
+            Err(_) => return set_aside_damaged_ledger(app_data, &path, &key),
         };
-        if value
+        let version = value
             .get("version")
             .and_then(serde_json::Value::as_u64)
-            .is_some_and(|version| version > NOTICE_LEDGER_VERSION as u64)
-        {
+            .unwrap_or(0);
+        if version > u64::from(NOTICE_LEDGER_VERSION) {
+            let mut loaded = LoadedNoticeLedger::fresh(&key, true);
+            loaded.can_save = false;
+            return loaded;
+        }
+        if version == u64::from(LEGACY_NOTICE_LEDGER_VERSION) {
+            let legacy: LegacyNoticeLedger = match serde_json::from_value(value) {
+                Ok(legacy) => legacy,
+                Err(_) => return set_aside_damaged_ledger(app_data, &path, &key),
+            };
+            let mut announced = legacy.announced;
+            for mark in announced.values_mut() {
+                if mark.due_announced && mark.announced_leads.is_empty() {
+                    mark.legacy_all_leads = true;
+                }
+            }
+            let folder = FolderLedger {
+                notices_started: true,
+                announced,
+            };
+            let mut file = NoticeLedgerFile::empty();
+            file.folders.insert(key.clone(), folder.clone());
             return LoadedNoticeLedger {
-                ledger: Self::empty(),
-                can_save: false,
+                ledger: folder,
+                file,
+                key,
+                can_save: true,
+                upgrade: true,
             };
         }
-        let ledger: NoticeLedger = match serde_json::from_value(value) {
-            Ok(ledger) => ledger,
-            Err(_) => return self::set_aside_damaged_ledger(vault, &path),
+        if version != u64::from(NOTICE_LEDGER_VERSION) {
+            return set_aside_damaged_ledger(app_data, &path, &key);
+        }
+        let file: NoticeLedgerFile = match serde_json::from_value(value) {
+            Ok(file) => file,
+            Err(_) => return set_aside_damaged_ledger(app_data, &path, &key),
         };
-        if ledger.version != NOTICE_LEDGER_VERSION {
-            return LoadedNoticeLedger {
-                ledger: Self::empty(),
-                can_save: false,
-            };
+        let mut ledger = file.folders.get(&key).cloned().unwrap_or_default();
+        let mut normalized = false;
+        for mark in ledger.announced.values_mut() {
+            if mark.due_announced
+                && mark.announced_leads.is_empty()
+                && !mark.legacy_all_leads
+                && mark.snooze_announced.is_none()
+                && mark.fallback_origin_us.is_none()
+            {
+                mark.legacy_all_leads = true;
+                normalized = true;
+            }
         }
         LoadedNoticeLedger {
             ledger,
+            file,
+            key,
             can_save: true,
+            upgrade: normalized,
         }
     }
 
-    fn save(&self, vault: &Path) -> Result<(), ReminderError> {
-        let path = notice_ledger_path(vault);
-        let mut bytes = serde_json::to_vec_pretty(self)
+    fn save(
+        &self,
+        app_data: &Path,
+        mut file: NoticeLedgerFile,
+        key: &str,
+    ) -> Result<(), ReminderError> {
+        fsops::ensure_dir(app_data)
+            .map_err(|error| ReminderError::NoticeStore(error.to_string()))?;
+        file.version = NOTICE_LEDGER_VERSION;
+        file.folders.insert(key.to_string(), self.clone());
+        let mut bytes = serde_json::to_vec_pretty(&file)
             .map_err(|error| ReminderError::NoticeStore(error.to_string()))?;
         bytes.push(b'\n');
+        let path = notice_ledger_path(app_data);
         metadata::atomic_replace_file(&path, &bytes)?;
         Ok(())
     }
 }
 
-fn set_aside_damaged_ledger(vault: &Path, path: &Path) -> LoadedNoticeLedger {
+fn set_aside_damaged_ledger(app_data: &Path, path: &Path, key: &str) -> LoadedNoticeLedger {
     if !set_aside_notice_ledger(path) {
-        return LoadedNoticeLedger {
-            ledger: NoticeLedger::empty(),
-            can_save: false,
-        };
+        let mut loaded = LoadedNoticeLedger::fresh(key, true);
+        loaded.can_save = false;
+        return loaded;
     }
-    let empty = NoticeLedger::empty();
-    let can_save = empty.save(vault).is_ok();
+    let empty = LoadedNoticeLedger::fresh(key, true);
+    let can_save = empty
+        .ledger
+        .save(app_data, empty.file.clone(), &empty.key)
+        .is_ok();
     LoadedNoticeLedger {
-        ledger: empty,
+        ledger: empty.ledger,
+        file: empty.file,
+        key: empty.key,
         can_save,
+        upgrade: false,
     }
 }
 
@@ -389,16 +651,13 @@ fn prune_notice_set_asides(parent: &Path, keep: &Path) {
     }
 }
 
-fn notice_ledger_path(vault: &Path) -> PathBuf {
-    vault.join(".ligpit").join(NOTICE_LEDGER_FILE)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ReminderSnapshot {
     due_date: Option<String>,
     reminder_note: Option<String>,
     state: String,
     snoozed_until: Option<String>,
+    origin_us: Option<i64>,
 }
 
 impl ReminderSnapshot {
@@ -408,6 +667,7 @@ impl ReminderSnapshot {
             reminder_note: metadata.reminder_note.clone(),
             state: metadata.state.clone(),
             snoozed_until: metadata.snoozed_until.clone(),
+            origin_us: reminder_origin_us(metadata),
         }
     }
 
@@ -416,6 +676,7 @@ impl ReminderSnapshot {
         metadata.reminder_note = self.reminder_note.clone();
         metadata.state = self.state.clone();
         metadata.snoozed_until = self.snoozed_until.clone();
+        set_reminder_origin_us(metadata, self.origin_us);
     }
 }
 
@@ -426,7 +687,9 @@ struct SnoozeSnapshot {
 }
 
 struct OpenedNoticeLedger {
-    ledger: NoticeLedger,
+    ledger: FolderLedger,
+    file: NoticeLedgerFile,
+    key: String,
     can_save: bool,
     needs_save: bool,
 }
@@ -441,36 +704,89 @@ struct LivePaper {
 
 pub struct Reminders {
     vault: PathBuf,
-    papers: Option<Box<dyn Papers>>,
+    app_data: PathBuf,
+    papers: Option<Arc<dyn Papers>>,
+    search: Option<Arc<PathSearch>>,
     done_undo: HashMap<String, ReminderSnapshot>,
     snooze_undo: HashMap<String, SnoozeSnapshot>,
     notice_marks: BTreeMap<String, NoticeMark>,
     cleared_notice_marks: BTreeSet<String>,
+    notices_started_memory: bool,
     last_tick_utc: Option<DateTime<Utc>>,
 }
 
 impl Reminders {
     pub fn new(vault: impl Into<PathBuf>) -> Self {
+        let vault = vault.into();
+        let app_data = vault.clone();
+        Self::with_app_data(vault, app_data)
+    }
+
+    pub fn with_app_data(vault: impl Into<PathBuf>, app_data: impl Into<PathBuf>) -> Self {
         Self {
             vault: vault.into(),
+            app_data: app_data.into(),
             papers: None,
+            search: None,
             done_undo: HashMap::new(),
             snooze_undo: HashMap::new(),
             notice_marks: BTreeMap::new(),
             cleared_notice_marks: BTreeSet::new(),
+            notices_started_memory: false,
             last_tick_utc: None,
         }
     }
 
     pub fn with_papers(vault: impl Into<PathBuf>, papers: impl Papers + 'static) -> Self {
+        let vault = vault.into();
+        let app_data = vault.clone();
+        Self::with_app_data_and_papers(vault, app_data, papers)
+    }
+
+    pub fn with_app_data_and_papers(
+        vault: impl Into<PathBuf>,
+        app_data: impl Into<PathBuf>,
+        papers: impl Papers + 'static,
+    ) -> Self {
+        let gates = Arc::new(Gates::new());
+        Self::with_app_data_papers_and_gates(vault, app_data, Arc::new(papers), gates)
+    }
+
+    pub(crate) fn with_app_data_papers_and_gates(
+        vault: impl Into<PathBuf>,
+        app_data: impl Into<PathBuf>,
+        papers: Arc<dyn Papers>,
+        gates: Arc<Gates>,
+    ) -> Self {
+        let vault = vault.into();
+        let search = Arc::new(PathSearch::new(vault.clone(), Arc::clone(&papers), gates));
         Self {
-            vault: vault.into(),
-            papers: Some(Box::new(papers)),
+            vault,
+            app_data: app_data.into(),
+            papers: Some(papers),
+            search: Some(search),
             done_undo: HashMap::new(),
             snooze_undo: HashMap::new(),
             notice_marks: BTreeMap::new(),
             cleared_notice_marks: BTreeSet::new(),
+            notices_started_memory: false,
             last_tick_utc: None,
+        }
+    }
+
+    pub(crate) fn search_handle(&self) -> Option<Arc<PathSearch>> {
+        self.search.as_ref().map(Arc::clone)
+    }
+
+    pub(crate) fn stop_search(&self) {
+        if let Some(search) = &self.search {
+            search.stop();
+        }
+    }
+
+    pub fn forget_missing_searches(&self) {
+        if let Some(search) = &self.search {
+            search.forget_missing();
         }
     }
 
@@ -495,8 +811,13 @@ impl Reminders {
         today: NaiveDate,
         horizon: Option<NaiveDate>,
     ) -> Result<Vec<ReminderRow>, ReminderError> {
-        let loaded =
-            load_papers_for_coming_up(&self.vault, self.papers.as_deref(), today, horizon)?;
+        let loaded = load_papers_for_coming_up(
+            &self.vault,
+            self.papers.as_deref(),
+            self.search.as_ref(),
+            today,
+            horizon,
+        )?;
         let mut rows = Vec::new();
         for (sha256, paper) in loaded {
             let Some(metadata) = paper.metadata else {
@@ -555,6 +876,28 @@ impl Reminders {
         due_date: NaiveDate,
         note: Option<&str>,
     ) -> Result<(), ReminderError> {
+        self.set_reminder_inner(sha256, due_date, note, None)
+    }
+
+    /// Sets a reminder with the session clock's saved time, so a date set
+    /// after its lead already passed stays silent from the start.
+    pub fn set_reminder_at(
+        &mut self,
+        sha256: &str,
+        due_date: NaiveDate,
+        note: Option<&str>,
+        now: DateTime<FixedOffset>,
+    ) -> Result<(), ReminderError> {
+        self.set_reminder_inner(sha256, due_date, note, Some(timestamp_us(now)))
+    }
+
+    fn set_reminder_inner(
+        &mut self,
+        sha256: &str,
+        due_date: NaiveDate,
+        note: Option<&str>,
+        origin_now_us: Option<i64>,
+    ) -> Result<(), ReminderError> {
         if !metadata::is_valid_sha256(sha256) {
             return Err(MetadataError::InvalidHash.into());
         }
@@ -562,14 +905,26 @@ impl Reminders {
         let mut record = existing;
         let mut live_path = None;
         if let Some(index) = self.papers.as_deref() {
-            live_path = index_paper_path(
-                &self.vault,
-                index,
-                sha256,
-                record
-                    .as_ref()
-                    .map(|current| current.last_known_rel_path.as_str()),
-            );
+            let metadata_path = record
+                .as_ref()
+                .map(|current| current.last_known_rel_path.as_str());
+            live_path = resolve_indexed_path(&self.vault, index, sha256, metadata_path, None);
+            if live_path.is_none() {
+                if let Some(search) = &self.search {
+                    if let Some(indexed_path) = index.path_for(sha256) {
+                        let mut old_paths = vec![indexed_path];
+                        if let Some(path) = metadata_path {
+                            if !old_paths.iter().any(|old| old == path) {
+                                old_paths.push(path.to_string());
+                            }
+                        }
+                        let sizes = index.sizes_for(sha256);
+                        if !sizes.is_empty() {
+                            live_path = search.locate_one(sha256, sizes, old_paths);
+                        }
+                    }
+                }
+            }
             if live_path.is_none() {
                 return Err(ReminderError::PaperNotFound);
             }
@@ -602,10 +957,24 @@ impl Reminders {
             .map(str::to_string);
         record.state = "pending".to_string();
         record.snoozed_until = None;
+        let previous_active_same_due = matches!(previous_state.as_str(), "pending" | "snoozed")
+            && previous_due.as_deref() == Some(due_key.as_str());
+        if let Some(now_us) = origin_now_us {
+            if !previous_active_same_due || reminder_origin_us(&record).is_none() {
+                set_reminder_origin_us(&mut record, Some(now_us));
+            }
+        } else if !previous_active_same_due || reminder_origin_us(&record).is_none() {
+            // Direct callers have no session clock; keep their reminders open
+            // to catch-up like older Ligpit did. The app's command always
+            // supplies the clock and stamps the real saved time.
+            set_reminder_origin_us(&mut record, Some(1));
+        }
         metadata::write_metadata(&self.vault, &record)?;
         self.done_undo.remove(sha256);
         self.snooze_undo.remove(sha256);
-        if previous_due.as_deref() != Some(due_key.as_str()) || previous_state == "done" {
+        if previous_due.as_deref() != Some(due_key.as_str())
+            || matches!(previous_state.as_str(), "done" | "none")
+        {
             let _ = self.clear_notice_mark(sha256);
         }
         Ok(())
@@ -628,6 +997,7 @@ impl Reminders {
         record.reminder_note = None;
         record.snoozed_until = None;
         record.state = "none".to_string();
+        set_reminder_origin_us(&mut record, None);
         metadata::write_metadata(&self.vault, &record)?;
         self.done_undo.remove(sha256);
         self.snooze_undo.remove(sha256);
@@ -668,13 +1038,15 @@ impl Reminders {
             && prior_mark.as_ref() != Some(&new_mark);
         let OpenedNoticeLedger {
             mut ledger,
+            file,
+            key,
             can_save,
             needs_save,
         } = opened;
         if mark_changed {
             self.put_notice_mark(&mut ledger, sha256.to_string(), new_mark);
         }
-        self.save_notice_ledger(&ledger, can_save, needs_save || mark_changed);
+        self.save_notice_ledger(&ledger, file, &key, can_save, needs_save || mark_changed);
         self.snooze_undo.insert(
             sha256.to_string(),
             SnoozeSnapshot {
@@ -699,6 +1071,7 @@ impl Reminders {
         }
         let snapshot = ReminderSnapshot::from_metadata(&record);
         record.state = "done".to_string();
+        set_reminder_origin_us(&mut record, None);
         metadata::write_metadata(&self.vault, &record)?;
         self.done_undo.insert(sha256.to_string(), snapshot);
         self.clear_notice_mark(sha256)?;
@@ -706,13 +1079,35 @@ impl Reminders {
     }
 
     pub fn undo_done(&mut self, sha256: &str) -> Result<(), ReminderError> {
+        self.undo_done_inner(sha256, None)
+    }
+
+    pub fn undo_done_at(
+        &mut self,
+        sha256: &str,
+        now: DateTime<FixedOffset>,
+    ) -> Result<(), ReminderError> {
+        self.undo_done_inner(sha256, Some(now))
+    }
+
+    fn undo_done_inner(
+        &mut self,
+        sha256: &str,
+        origin_now: Option<DateTime<FixedOffset>>,
+    ) -> Result<(), ReminderError> {
         let record = self.load_reminder(sha256)?;
         if let Some(snapshot) = self.done_undo.get(sha256).cloned() {
             let mut restored = record;
             snapshot.apply(&mut restored);
+            if origin_now.is_none() {
+                restore_reminder_origin_us(&mut restored, None);
+            }
             metadata::write_metadata(&self.vault, &restored)?;
             self.done_undo.remove(sha256);
-            self.clear_notice_mark(sha256)?;
+            match origin_now {
+                Some(now) => self.reset_mark_for_undo(sha256, now),
+                None => self.clear_notice_mark(sha256)?,
+            }
             return Ok(());
         }
         if record.state != "done" || record.due_date.is_none() {
@@ -724,12 +1119,34 @@ impl Reminders {
         } else {
             "pending".to_string()
         };
+        if origin_now.is_none() {
+            restore_reminder_origin_us(&mut restored, None);
+        }
         metadata::write_metadata(&self.vault, &restored)?;
-        self.clear_notice_mark(sha256)?;
+        match origin_now {
+            Some(now) => self.reset_mark_for_undo(sha256, now),
+            None => self.clear_notice_mark(sha256)?,
+        }
         Ok(())
     }
 
     pub fn undo_snooze(&mut self, sha256: &str) -> Result<(), ReminderError> {
+        self.undo_snooze_inner(sha256, None)
+    }
+
+    pub fn undo_snooze_at(
+        &mut self,
+        sha256: &str,
+        now: DateTime<FixedOffset>,
+    ) -> Result<(), ReminderError> {
+        self.undo_snooze_inner(sha256, Some(now))
+    }
+
+    fn undo_snooze_inner(
+        &mut self,
+        sha256: &str,
+        origin_now: Option<DateTime<FixedOffset>>,
+    ) -> Result<(), ReminderError> {
         let record = self.load_reminder(sha256)?;
         if record.state != "snoozed" {
             return Err(ReminderError::NothingToUndo);
@@ -739,10 +1156,16 @@ impl Reminders {
         };
         let mut restored = record;
         snapshot.reminder.apply(&mut restored);
+        if origin_now.is_none() {
+            restore_reminder_origin_us(&mut restored, None);
+        }
+        let restored_due_key = restored.due_date.clone();
         metadata::write_metadata(&self.vault, &restored)?;
 
         let OpenedNoticeLedger {
             mut ledger,
+            file,
+            key,
             can_save,
             needs_save,
         } = self.open_notice_ledger();
@@ -754,11 +1177,30 @@ impl Reminders {
             if same_due_date {
                 restored_mark.due_date = current.due_date.clone();
                 restored_mark.due_announced |= current.due_announced;
+                for lead in &current.announced_leads {
+                    if !restored_mark.announced_leads.contains(lead) {
+                        restored_mark.announced_leads.push(lead.clone());
+                    }
+                }
+                restored_mark.legacy_all_leads |= current.legacy_all_leads;
+            }
+            restored_mark.fallback_origin_us = restored_mark
+                .fallback_origin_us
+                .or(current.fallback_origin_us);
+            if current.undo_origin_us.is_some() {
+                restored_mark.undo_origin_us = current.undo_origin_us;
+            }
+        }
+        if let Some(now) = origin_now {
+            restored_mark.undo_origin_us = Some(timestamp_us(now));
+            if restored_mark.due_date.is_none() {
+                restored_mark.due_date = restored_due_key;
             }
         }
         let restored_mark = if restored_mark.due_date.is_some()
             || restored_mark.due_announced
             || restored_mark.snooze_announced.is_some()
+            || restored_mark.undo_origin_us.is_some()
         {
             Some(restored_mark)
         } else {
@@ -777,22 +1219,29 @@ impl Reminders {
         } else {
             false
         };
-        self.save_notice_ledger(&ledger, can_save, needs_save || changed);
+        self.save_notice_ledger(&ledger, file, &key, can_save, needs_save || changed);
         self.snooze_undo.remove(sha256);
         Ok(())
     }
 
     /// Checks which reminders need a notice for `now` and hands them to
-    /// `notifier`. A paper is announced once per due date and once per end of
-    /// a snooze, remembered across restarts in `.ligpit/reminders-notices.json`.
-    /// While the app is running, more than two notices due at once are sent as
-    /// one summary notice, and two or more missed after a break longer than
-    /// fifteen minutes are also summed up.
+    /// `notifier`. Each configured lead time is announced once per due date,
+    /// so "3 days before" and "on the day" are separate notices. A paper is
+    /// also announced once when its snooze ends.
     pub fn tick(
         &mut self,
         now: DateTime<FixedOffset>,
         notifier: &mut dyn Notifier,
     ) -> Result<TickReport, ReminderError> {
+        let plan = self.prepare_tick(now)?;
+        let mut delivered = Vec::with_capacity(plan.batches.len());
+        for batch in &plan.batches {
+            delivered.push(notifier.notify(&batch.notice));
+        }
+        self.finish_tick(plan, &delivered, false)
+    }
+
+    fn prepare_tick(&mut self, now: DateTime<FixedOffset>) -> Result<PreparedTick, ReminderError> {
         let today = now.date_naive();
         let time = (now.hour(), now.minute(), now.second());
         let utc = now.with_timezone(&Utc);
@@ -802,32 +1251,38 @@ impl Reminders {
             }
             None => false,
         };
+        let times = load_settings(&self.app_data).settings.times;
         let (loaded, open_hashes) = match self.papers.as_deref() {
             Some(index) => match index.open_reminders() {
                 Some(rows) => {
                     let open_hashes: BTreeSet<String> =
                         rows.iter().map(|row| row.sha256.clone()).collect();
+                    let widest = times.widest_days();
                     let candidates: Vec<&IndexReminder> = rows
                         .iter()
-                        .filter(|row| index_row_could_fire(row, today, time))
+                        .filter(|row| index_row_could_fire(row, today, time, widest))
                         .collect();
-                    let loaded = load_index_papers(&self.vault, index, &candidates)?;
+                    let loaded =
+                        load_index_papers(&self.vault, index, self.search.as_ref(), &candidates)?;
                     (loaded, open_hashes)
                 }
                 None => {
-                    let loaded = load_reminder_papers(&self.vault, Some(index))?;
+                    let loaded =
+                        load_reminder_papers(&self.vault, Some(index), self.search.as_ref())?;
                     let open_hashes = loaded.keys().cloned().collect();
                     (loaded, open_hashes)
                 }
             },
             None => {
-                let loaded = load_reminder_papers(&self.vault, None)?;
+                let loaded = load_reminder_papers(&self.vault, None, None)?;
                 let open_hashes = loaded.keys().cloned().collect();
                 (loaded, open_hashes)
             }
         };
         let OpenedNoticeLedger {
             mut ledger,
+            file,
+            key,
             can_save,
             needs_save,
         } = self.open_notice_ledger();
@@ -843,9 +1298,11 @@ impl Reminders {
                 ledger_changed = true;
             }
         }
-        let mut candidates: Vec<(NoticeItem, String, NoticeMark)> = Vec::new();
+
+        let mut candidates: Vec<(NoticeItem, String, NoticeMark, PaperCheck)> = Vec::new();
+        let mut quiet_marks: Vec<(String, NoticeMark, PaperCheck)> = Vec::new();
         for (sha256, paper) in loaded {
-            let Some(metadata) = paper.metadata else {
+            let Some(metadata) = paper.metadata.as_ref() else {
                 continue;
             };
             if !matches!(metadata.state.as_str(), "pending" | "snoozed") {
@@ -859,61 +1316,44 @@ impl Reminders {
             } else {
                 None
             };
-            if metadata.state == "snoozed" {
-                if let Some(until) = snoozed_until {
-                    if until > today {
-                        continue;
-                    }
-                    if until == today && time < (NOTICE_HOUR, 0, 0) {
-                        continue;
-                    }
+            let due_key = format_date(due_date);
+            let mark = ledger.announced.get(&sha256).cloned().unwrap_or_default();
+            let check = PaperCheck {
+                due_key,
+                state: metadata.state.clone(),
+                snoozed_until: metadata.snoozed_until.clone(),
+            };
+            let kind = reminder_kind(&paper);
+            let leads = times.for_kind(kind);
+            let decision = decide_paper(
+                &DecisionPaper {
+                    due_date,
+                    state: metadata.state.as_str(),
+                    snoozed_until,
+                    saved_origin_us: reminder_origin_us(metadata),
+                    leads,
+                },
+                &mark,
+                now,
+            );
+            if let Some(quiet) = decision.quiet_mark {
+                if ledger.announced.get(&sha256) != Some(&quiet) {
+                    quiet_marks.push((sha256.clone(), quiet, check.clone()));
                 }
             }
-            let reached = today > due_date
-                || (today == due_date && time >= (NOTICE_HOUR, 0, 0))
-                || (metadata.state == "snoozed" && snoozed_until.is_some());
-            if !reached {
-                continue;
+            if let Some(notice_mark) = decision.notice_mark {
+                candidates.push((
+                    NoticeItem {
+                        sha256: sha256.clone(),
+                        title: paper.title.clone(),
+                        due_date,
+                        overdue: due_date < today,
+                    },
+                    sha256,
+                    notice_mark,
+                    check,
+                ));
             }
-            let due_key = format_date(due_date);
-            let mut mark = ledger.announced.get(&sha256).cloned().unwrap_or_default();
-            let future_announcement = mark
-                .announced_on
-                .as_deref()
-                .and_then(parse_date)
-                .is_some_and(|announced_on| announced_on > today);
-            if future_announcement || mark.due_date.as_deref() != Some(due_key.as_str()) {
-                mark = NoticeMark {
-                    due_date: Some(due_key),
-                    ..NoticeMark::default()
-                };
-            }
-            let until_key = if metadata.state == "snoozed" {
-                snoozed_until.map(format_date)
-            } else {
-                None
-            };
-            let snooze_due = until_key
-                .as_deref()
-                .is_some_and(|until| mark.snooze_announced.as_deref() != Some(until));
-            if mark.due_announced && !snooze_due {
-                continue;
-            }
-            mark.due_announced = true;
-            mark.announced_on = Some(format_date(today));
-            if let Some(until) = &until_key {
-                mark.snooze_announced = Some(until.clone());
-            }
-            candidates.push((
-                NoticeItem {
-                    sha256: sha256.clone(),
-                    title: paper.title,
-                    due_date,
-                    overdue: due_date < today,
-                },
-                sha256,
-                mark,
-            ));
         }
         candidates.sort_by(|left, right| {
             right
@@ -925,35 +1365,264 @@ impl Reminders {
         });
 
         let summarize = candidates.len() > 2 || (long_break && candidates.len() > 1);
-        let mut report = TickReport::default();
+        let mut batches = Vec::new();
         if !candidates.is_empty() {
             if summarize {
-                let items: Vec<NoticeItem> =
-                    candidates.iter().map(|(item, _, _)| item.clone()).collect();
-                let notice = summary_notice(&items, today);
-                if notifier.notify(&notice) {
-                    for (_, sha256, mark) in &candidates {
-                        self.put_notice_mark(&mut ledger, sha256.clone(), mark.clone());
-                    }
-                    ledger_changed = true;
-                    report.notices = 1;
-                    report.reminders = items.len();
-                }
+                let items: Vec<NoticeItem> = candidates
+                    .iter()
+                    .map(|(item, _, _, _)| item.clone())
+                    .collect();
+                let marks = candidates
+                    .iter()
+                    .map(|(_, sha, mark, check)| (sha.clone(), mark.clone(), (*check).clone()))
+                    .collect();
+                batches.push(TickBatch {
+                    notice: summary_notice(&items, today),
+                    marks,
+                });
             } else {
-                for (item, sha256, mark) in &candidates {
-                    let notice = single_notice(item.clone(), today);
-                    if notifier.notify(&notice) {
-                        self.put_notice_mark(&mut ledger, sha256.clone(), mark.clone());
-                        ledger_changed = true;
-                        report.notices += 1;
-                        report.reminders += 1;
-                    }
+                for (item, sha256, mark, check) in candidates {
+                    batches.push(TickBatch {
+                        notice: single_notice(item, today),
+                        marks: vec![(sha256, mark, check)],
+                    });
                 }
             }
         }
-        self.save_notice_ledger(&ledger, can_save, ledger_changed);
-        self.last_tick_utc = Some(utc);
+        Ok(PreparedTick {
+            today,
+            utc,
+            batches,
+            quiet_marks,
+            ledger,
+            file,
+            key,
+            can_save,
+            ledger_changed,
+        })
+    }
+
+    fn finish_tick(
+        &mut self,
+        mut plan: PreparedTick,
+        delivered: &[bool],
+        confirm: bool,
+    ) -> Result<TickReport, ReminderError> {
+        let mut report = TickReport::default();
+        for (sha256, mark, check) in &plan.quiet_marks {
+            if confirm && !self.paper_still_matches(sha256, check) {
+                continue;
+            }
+            if plan.ledger.announced.get(sha256) != Some(mark) {
+                self.put_notice_mark(&mut plan.ledger, sha256.clone(), mark.clone());
+                plan.ledger_changed = true;
+            }
+        }
+        for (index, batch) in plan.batches.iter().enumerate() {
+            if !delivered.get(index).copied().unwrap_or(false) {
+                if confirm {
+                    for (sha256, _, check) in &batch.marks {
+                        if !self.paper_still_matches(sha256, check)
+                            && self.remove_notice_mark(&mut plan.ledger, sha256)
+                        {
+                            plan.ledger_changed = true;
+                        }
+                    }
+                }
+                continue;
+            }
+            let mut delivered_marks = 0usize;
+            for (sha256, mark, check) in &batch.marks {
+                if confirm && !self.paper_still_matches(sha256, check) {
+                    if self.remove_notice_mark(&mut plan.ledger, sha256) {
+                        plan.ledger_changed = true;
+                    }
+                    continue;
+                }
+                self.put_notice_mark(&mut plan.ledger, sha256.clone(), mark.clone());
+                delivered_marks += 1;
+            }
+            if delivered_marks > 0 {
+                plan.ledger_changed = true;
+                report.notices += 1;
+                report.reminders += delivered_marks;
+            }
+        }
+        self.save_notice_ledger(
+            &plan.ledger,
+            plan.file.clone(),
+            &plan.key,
+            plan.can_save,
+            plan.ledger_changed,
+        );
+        self.last_tick_utc = Some(plan.utc);
+        let _ = plan.today;
         Ok(report)
+    }
+
+    fn paper_still_matches(&self, sha256: &str, check: &PaperCheck) -> bool {
+        match metadata::read_metadata(&self.vault, sha256) {
+            Ok(Some(record)) => {
+                record.state == check.state
+                    && record.due_date.as_deref() == Some(check.due_key.as_str())
+                    && record.snoozed_until == check.snoozed_until
+            }
+            _ => false,
+        }
+    }
+
+    fn confirm_batch(&self, batch: &TickBatch) -> bool {
+        batch
+            .marks
+            .iter()
+            .all(|(sha256, _, check)| self.paper_still_matches(sha256, check))
+    }
+
+    fn backfill_notices(&mut self, now: DateTime<FixedOffset>) -> Result<(), ReminderError> {
+        let mut plan = self.prepare_tick(now)?;
+        for (sha256, mark, check) in &plan.quiet_marks {
+            if !self.paper_still_matches(sha256, check) {
+                continue;
+            }
+            if plan.ledger.announced.get(sha256) != Some(mark) {
+                self.put_notice_mark(&mut plan.ledger, sha256.clone(), mark.clone());
+                plan.ledger_changed = true;
+            }
+        }
+        for batch in &plan.batches {
+            for (sha256, mark, check) in &batch.marks {
+                if !self.paper_still_matches(sha256, check) {
+                    continue;
+                }
+                self.put_notice_mark(&mut plan.ledger, sha256.clone(), mark.clone());
+            }
+        }
+        plan.ledger.notices_started = true;
+        plan.ledger_changed = true;
+        self.notices_started_memory = true;
+        self.save_notice_ledger(
+            &plan.ledger,
+            plan.file.clone(),
+            &plan.key,
+            plan.can_save,
+            plan.ledger_changed,
+        );
+        self.last_tick_utc = Some(plan.utc);
+        Ok(())
+    }
+
+    /// Called when notices are first turned on for this folder. Times already
+    /// reached are marked as announced silently; later leads still notify.
+    pub fn ensure_notices_started(
+        &mut self,
+        now: DateTime<FixedOffset>,
+    ) -> Result<bool, ReminderError> {
+        let OpenedNoticeLedger {
+            ledger,
+            file,
+            key,
+            can_save,
+            needs_save,
+        } = self.open_notice_ledger();
+        if ledger.notices_started {
+            self.notices_started_memory = true;
+            self.save_notice_ledger(&ledger, file, &key, can_save, needs_save);
+            return Ok(false);
+        }
+        self.backfill_notices(now)?;
+        Ok(true)
+    }
+
+    /// Turning notices back on after they were off uses the same rule as the
+    /// first turn-on: every moment already reached is marked silently.
+    pub fn notices_turned_on(&mut self, now: DateTime<FixedOffset>) -> Result<bool, ReminderError> {
+        self.backfill_notices(now)?;
+        Ok(true)
+    }
+
+    /// Turning notices off clears the folder's started flag so the next
+    /// turn-on backfills the moments that passed while they were off.
+    pub fn notices_turned_off(&mut self) {
+        let OpenedNoticeLedger {
+            mut ledger,
+            file,
+            key,
+            can_save,
+            needs_save,
+        } = self.open_notice_ledger();
+        self.notices_started_memory = false;
+        let changed = ledger.notices_started;
+        ledger.notices_started = false;
+        self.save_notice_ledger(&ledger, file, &key, can_save, needs_save || changed);
+    }
+
+    /// The next local moment any open paper can be due a notice, or `None`
+    /// when nothing future is open. It never hashes papers and never notifies.
+    pub fn next_due_moment(
+        &mut self,
+        now: DateTime<FixedOffset>,
+        times: &ReminderTimes,
+    ) -> Result<Option<DateTime<FixedOffset>>, ReminderError> {
+        let today = now.date_naive();
+        let widest = times.widest_days();
+        let loaded = match self.papers.as_deref() {
+            Some(index) => match index.open_reminders() {
+                Some(rows) => {
+                    let horizon = today
+                        .checked_add_days(Days::new(u64::try_from(widest + 2).unwrap_or(0)))
+                        .unwrap_or(NaiveDate::MAX);
+                    let candidates: Vec<&IndexReminder> = rows
+                        .iter()
+                        .filter(|row| {
+                            if row.state == "snoozed" {
+                                return true;
+                            }
+                            parse_date(&row.due_date).is_some_and(|due| due <= horizon)
+                        })
+                        .collect();
+                    load_index_papers(&self.vault, index, self.search.as_ref(), &candidates)?
+                }
+                None => load_reminder_papers(&self.vault, Some(index), self.search.as_ref())?,
+            },
+            None => load_reminder_papers(&self.vault, None, None)?,
+        };
+        let OpenedNoticeLedger { ledger, .. } = self.open_notice_ledger();
+        let mut earliest: Option<DateTime<FixedOffset>> = None;
+        for (sha256, paper) in loaded {
+            let Some(metadata) = paper.metadata.as_ref() else {
+                continue;
+            };
+            if !matches!(metadata.state.as_str(), "pending" | "snoozed") {
+                continue;
+            }
+            let Some(due_date) = metadata.due_date.as_deref().and_then(parse_date) else {
+                continue;
+            };
+            let snoozed_until = if metadata.state == "snoozed" {
+                metadata.snoozed_until.as_deref().and_then(parse_date)
+            } else {
+                None
+            };
+            let mark = ledger.announced.get(&sha256).cloned().unwrap_or_default();
+            let kind = reminder_kind(&paper);
+            let decision = decide_paper(
+                &DecisionPaper {
+                    due_date,
+                    state: metadata.state.as_str(),
+                    snoozed_until,
+                    saved_origin_us: reminder_origin_us(metadata),
+                    leads: times.for_kind(kind),
+                },
+                &mark,
+                now,
+            );
+            if decision.notice_mark.is_some() {
+                earlier_moment(&mut earliest, now);
+            } else if let Some(next) = decision.next_moment {
+                earlier_moment(&mut earliest, if next <= now { now } else { next });
+            }
+        }
+        Ok(earliest)
     }
 
     fn load_reminder(&self, sha256: &str) -> Result<Metadata, ReminderError> {
@@ -961,9 +1630,17 @@ impl Reminders {
     }
 
     fn open_notice_ledger(&mut self) -> OpenedNoticeLedger {
-        let loaded = NoticeLedger::load_for_session(&self.vault);
+        let loaded = FolderLedger::load_for_session(&self.app_data, &self.vault);
         let mut ledger = loaded.ledger;
-        let mut needs_save = false;
+        let mut file = loaded.file;
+        let mut needs_save = loaded.upgrade;
+        if self.notices_started_memory && !ledger.notices_started {
+            ledger.notices_started = true;
+            needs_save = true;
+        }
+        if ledger.notices_started {
+            self.notices_started_memory = true;
+        }
         for (sha256, mark) in &self.notice_marks {
             if ledger.announced.get(sha256) != Some(mark) {
                 ledger.announced.insert(sha256.clone(), mark.clone());
@@ -976,20 +1653,23 @@ impl Reminders {
             }
         }
         self.notice_marks = ledger.announced.clone();
+        file.folders.insert(loaded.key.clone(), ledger.clone());
         OpenedNoticeLedger {
             ledger,
+            file,
+            key: loaded.key,
             can_save: loaded.can_save,
             needs_save,
         }
     }
 
-    fn put_notice_mark(&mut self, ledger: &mut NoticeLedger, sha256: String, mark: NoticeMark) {
+    fn put_notice_mark(&mut self, ledger: &mut FolderLedger, sha256: String, mark: NoticeMark) {
         self.notice_marks.insert(sha256.clone(), mark.clone());
         self.cleared_notice_marks.remove(&sha256);
         ledger.announced.insert(sha256, mark);
     }
 
-    fn remove_notice_mark(&mut self, ledger: &mut NoticeLedger, sha256: &str) -> bool {
+    fn remove_notice_mark(&mut self, ledger: &mut FolderLedger, sha256: &str) -> bool {
         let removed_from_ledger = ledger.announced.remove(sha256).is_some();
         let removed_from_memory = self.notice_marks.remove(sha256).is_some();
         if removed_from_ledger || removed_from_memory {
@@ -998,21 +1678,422 @@ impl Reminders {
         removed_from_ledger
     }
 
-    fn save_notice_ledger(&self, ledger: &NoticeLedger, can_save: bool, changed: bool) {
+    fn save_notice_ledger(
+        &self,
+        ledger: &FolderLedger,
+        file: NoticeLedgerFile,
+        key: &str,
+        can_save: bool,
+        changed: bool,
+    ) {
         if changed && can_save {
-            let _ = ledger.save(&self.vault);
+            let _ = ledger.save(&self.app_data, file, key);
         }
     }
 
     fn clear_notice_mark(&mut self, sha256: &str) -> Result<(), ReminderError> {
         let OpenedNoticeLedger {
             mut ledger,
+            file,
+            key,
             can_save,
             needs_save,
         } = self.open_notice_ledger();
         let removed = self.remove_notice_mark(&mut ledger, sha256);
-        self.save_notice_ledger(&ledger, can_save, needs_save || removed);
+        self.save_notice_ledger(&ledger, file, &key, can_save, needs_save || removed);
         Ok(())
+    }
+
+    fn active_due_key(&self, sha256: &str) -> Option<String> {
+        let record = metadata::read_metadata(&self.vault, sha256)
+            .ok()
+            .flatten()?;
+        if !matches!(record.state.as_str(), "pending" | "snoozed") {
+            return None;
+        }
+        record
+            .due_date
+            .as_deref()
+            .and_then(parse_date)
+            .map(format_date)
+    }
+
+    /// Records the Undo time as the restored reminder's saved start time in
+    /// this computer's notice mark. Later leads still announce; leads whose
+    /// moment already passed stay silent, and the paper record stays untouched.
+    pub(crate) fn note_undo_origin(&mut self, sha256: &str, now: DateTime<FixedOffset>) {
+        let Some(due_key) = self.active_due_key(sha256) else {
+            return;
+        };
+        let now_us = timestamp_us(now);
+        let OpenedNoticeLedger {
+            mut ledger,
+            file,
+            key,
+            can_save,
+            needs_save,
+        } = self.open_notice_ledger();
+        let mut mark = ledger.announced.get(sha256).cloned().unwrap_or_default();
+        if mark.due_date.as_deref() != Some(due_key.as_str()) {
+            mark = NoticeMark {
+                due_date: Some(due_key),
+                ..NoticeMark::default()
+            };
+        }
+        mark.undo_origin_us = Some(now_us);
+        if ledger.announced.get(sha256) != Some(&mark) {
+            self.put_notice_mark(&mut ledger, sha256.to_string(), mark);
+            self.save_notice_ledger(&ledger, file, &key, can_save, true);
+        } else if needs_save {
+            self.save_notice_ledger(&ledger, file, &key, can_save, true);
+        }
+    }
+
+    fn reset_mark_for_undo(&mut self, sha256: &str, now: DateTime<FixedOffset>) {
+        let Some(due_key) = self.active_due_key(sha256) else {
+            let _ = self.clear_notice_mark(sha256);
+            return;
+        };
+        let mark = NoticeMark {
+            due_date: Some(due_key),
+            undo_origin_us: Some(timestamp_us(now)),
+            ..NoticeMark::default()
+        };
+        let OpenedNoticeLedger {
+            mut ledger,
+            file,
+            key,
+            can_save,
+            needs_save,
+        } = self.open_notice_ledger();
+        let changed = ledger.announced.get(sha256) != Some(&mark);
+        if changed {
+            self.put_notice_mark(&mut ledger, sha256.to_string(), mark);
+        }
+        if changed || needs_save {
+            self.save_notice_ledger(&ledger, file, &key, can_save, true);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct PaperCheck {
+    due_key: String,
+    state: String,
+    snoozed_until: Option<String>,
+}
+
+struct TickBatch {
+    notice: Notice,
+    marks: Vec<(String, NoticeMark, PaperCheck)>,
+}
+
+struct PreparedTick {
+    today: NaiveDate,
+    utc: DateTime<Utc>,
+    batches: Vec<TickBatch>,
+    quiet_marks: Vec<(String, NoticeMark, PaperCheck)>,
+    ledger: FolderLedger,
+    file: NoticeLedgerFile,
+    key: String,
+    can_save: bool,
+    ledger_changed: bool,
+}
+
+fn reminder_kind(paper: &LivePaper) -> ReminderKind {
+    let is_shelf = |name: &str| {
+        paper.shelf.as_deref() == Some(name) || shelf_for_path(&paper.path).as_deref() == Some(name)
+    };
+    if is_shelf("Bills") {
+        return ReminderKind::Bills;
+    }
+    if is_shelf("Warranties") {
+        return ReminderKind::Warranties;
+    }
+    if is_shelf("IDs") {
+        let item = paper
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.item.as_deref())
+            .unwrap_or("");
+        return if item.to_lowercase().contains("passport") {
+            ReminderKind::Passports
+        } else {
+            ReminderKind::Ids
+        };
+    }
+    if is_shelf("Medical") {
+        return ReminderKind::Medical;
+    }
+    ReminderKind::Important
+}
+
+fn lead_key(lead: Lead) -> String {
+    match lead {
+        Lead::Days(days) => format!("days:{days}"),
+        Lead::Months(months) => format!("months:{months}"),
+    }
+}
+
+fn local_notice_moment(date: NaiveDate, offset: &FixedOffset) -> DateTime<FixedOffset> {
+    let naive = date
+        .and_hms_opt(NOTICE_HOUR, 0, 0)
+        .unwrap_or_else(|| date.and_hms_opt(0, 0, 0).expect("midnight"));
+    offset
+        .from_local_datetime(&naive)
+        .single()
+        .unwrap_or_else(|| offset.from_utc_datetime(&naive))
+}
+
+struct DecisionPaper<'a> {
+    due_date: NaiveDate,
+    state: &'a str,
+    snoozed_until: Option<NaiveDate>,
+    saved_origin_us: Option<i64>,
+    leads: &'a [Lead],
+}
+
+#[derive(Clone)]
+struct PaperDecision {
+    notice_mark: Option<NoticeMark>,
+    quiet_mark: Option<NoticeMark>,
+    next_moment: Option<DateTime<FixedOffset>>,
+}
+
+fn earlier_moment(earliest: &mut Option<DateTime<FixedOffset>>, candidate: DateTime<FixedOffset>) {
+    *earliest = Some(match *earliest {
+        Some(previous) => previous.min(candidate),
+        None => candidate,
+    });
+}
+
+/// The one place that decides whether a paper is announced now, whether its
+/// saved mark changed without a notice, and when it can next need attention.
+/// Both `prepare_tick` and `next_due_moment` call this, so the timer and the
+/// tick can never disagree about a snooze, a pass or a lead.
+fn decide_paper(
+    paper: &DecisionPaper<'_>,
+    saved_mark: &NoticeMark,
+    now: DateTime<FixedOffset>,
+) -> PaperDecision {
+    let today = now.date_naive();
+    let time = (now.hour(), now.minute(), now.second());
+    let due_date = paper.due_date;
+    let due_key = format_date(due_date);
+    let mut mark = saved_mark.clone();
+    // A clock set ahead, then corrected to the due date (or by more than a
+    // month), must not use up the reminder. A short backward jump, such as
+    // crossing time zones, keeps the mark.
+    let reset_mark = mark.due_date.as_deref() != Some(due_key.as_str())
+        || mark
+            .announced_on
+            .as_deref()
+            .and_then(parse_date)
+            .is_some_and(|announced_on| {
+                announced_on > today
+                    && (announced_on.signed_duration_since(today).num_days() > 30
+                        || today == due_date)
+            });
+    if reset_mark {
+        mark = NoticeMark {
+            due_date: Some(due_key.clone()),
+            ..NoticeMark::default()
+        };
+    }
+    if mark.due_announced
+        && mark.announced_leads.is_empty()
+        && !mark.legacy_all_leads
+        && mark.snooze_announced.is_none()
+        && mark.fallback_origin_us.is_none()
+        && mark.undo_origin_us.is_none()
+    {
+        mark.legacy_all_leads = true;
+    }
+
+    let mut fallback_added = false;
+    let origin_us = match sanitize_origin_us(mark.undo_origin_us) {
+        Some(origin) => origin,
+        None => match sanitize_origin_us(paper.saved_origin_us) {
+            Some(origin) => origin,
+            None => match sanitize_origin_us(mark.fallback_origin_us) {
+                Some(origin) => origin,
+                None => {
+                    let now_us = timestamp_us(now);
+                    mark.fallback_origin_us = Some(now_us);
+                    if mark.due_date.as_deref() != Some(due_key.as_str()) {
+                        mark.due_date = Some(due_key.clone());
+                    }
+                    fallback_added = true;
+                    now_us
+                }
+            },
+        },
+    };
+    // Save the origin learned from the first observation even when no notice
+    // is shown now, so a later late tick cannot announce old leads.
+    let quiet_mark = if fallback_added {
+        Some(mark.clone())
+    } else {
+        None
+    };
+
+    if paper.state == "snoozed" {
+        if let Some(until) = paper.snoozed_until {
+            let until_key = format_date(until);
+            if mark.snooze_announced.as_deref() != Some(until_key.as_str()) {
+                let event = local_notice_moment(until, now.offset());
+                if now < event {
+                    return PaperDecision {
+                        notice_mark: None,
+                        quiet_mark,
+                        next_moment: Some(event),
+                    };
+                }
+                mark.due_announced = true;
+                mark.announced_on = Some(format_date(today));
+                mark.snooze_announced = Some(until_key);
+                mark.legacy_all_leads = false;
+                for lead in paper.leads {
+                    let key = lead_key(*lead);
+                    if mark.announced_leads.contains(&key) {
+                        continue;
+                    }
+                    let announce_date = lead_date(due_date, *lead);
+                    let moment = local_notice_moment(announce_date, now.offset());
+                    let reached = today > announce_date
+                        || (today == announce_date && time >= (NOTICE_HOUR, 0, 0));
+                    if reached || moment.timestamp_micros() < origin_us {
+                        mark.announced_leads.push(key);
+                    }
+                }
+                mark.announced_leads.sort();
+                return PaperDecision {
+                    notice_mark: Some(mark),
+                    quiet_mark,
+                    next_moment: None,
+                };
+            }
+            let snooze_active = until > today || (until == today && time < (NOTICE_HOUR, 0, 0));
+            if snooze_active {
+                return PaperDecision {
+                    notice_mark: None,
+                    quiet_mark,
+                    next_moment: None,
+                };
+            }
+        }
+    }
+
+    if paper.leads.is_empty() || mark.legacy_all_leads {
+        return PaperDecision {
+            notice_mark: None,
+            quiet_mark,
+            next_moment: None,
+        };
+    }
+
+    let mut new_leads = Vec::new();
+    let mut silent_leads = Vec::new();
+    let mut earliest_future = None;
+    for lead in paper.leads {
+        let key = lead_key(*lead);
+        if mark.announced_leads.contains(&key) {
+            continue;
+        }
+        let announce_date = lead_date(due_date, *lead);
+        let moment = local_notice_moment(announce_date, now.offset());
+        // A lead whose moment was already before the reminder came into being
+        // stays silent forever, even across restarts or index rebuilds. It is
+        // recorded as accounted for so first turn-on still writes the mark.
+        if moment.timestamp_micros() < origin_us {
+            silent_leads.push(key);
+            continue;
+        }
+        let reached =
+            today > announce_date || (today == announce_date && time >= (NOTICE_HOUR, 0, 0));
+        if reached {
+            new_leads.push(key);
+        } else if moment > now {
+            earlier_moment(&mut earliest_future, moment);
+        }
+    }
+    if !new_leads.is_empty() {
+        mark.due_announced = true;
+        mark.announced_on = Some(format_date(today));
+        for key in silent_leads.into_iter().chain(new_leads) {
+            if !mark.announced_leads.contains(&key) {
+                mark.announced_leads.push(key);
+            }
+        }
+        mark.announced_leads.sort();
+        return PaperDecision {
+            notice_mark: Some(mark),
+            quiet_mark,
+            next_moment: None,
+        };
+    }
+    if !silent_leads.is_empty() {
+        mark.due_announced = true;
+        mark.announced_on = Some(format_date(today));
+        for key in silent_leads {
+            if !mark.announced_leads.contains(&key) {
+                mark.announced_leads.push(key);
+            }
+        }
+        mark.announced_leads.sort();
+        return PaperDecision {
+            notice_mark: None,
+            quiet_mark: Some(mark),
+            next_moment: earliest_future,
+        };
+    }
+    PaperDecision {
+        notice_mark: None,
+        quiet_mark,
+        next_moment: earliest_future,
+    }
+}
+
+/// Runs a tick while releasing the reminders lock around the notifier call,
+/// so folder switches and settings changes never wait on a notification and a
+/// stopped timer stops after the notice in flight.
+pub(crate) fn tick_shared<F>(
+    reminders: &Mutex<Reminders>,
+    now: DateTime<FixedOffset>,
+    cancel: Option<&AtomicBool>,
+    mut notify: F,
+) -> Result<TickReport, ReminderError>
+where
+    F: FnMut(&Notice) -> bool,
+{
+    let plan = {
+        let mut guard = reminders.lock().unwrap_or_else(|p| p.into_inner());
+        guard.prepare_tick(now)?
+    };
+    let mut delivered = vec![false; plan.batches.len()];
+    for (index, batch) in plan.batches.iter().enumerate() {
+        if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+            break;
+        }
+        let still_wanted = {
+            let guard = reminders.lock().unwrap_or_else(|p| p.into_inner());
+            guard.confirm_batch(batch)
+        };
+        if !still_wanted {
+            continue;
+        }
+        if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+            break;
+        }
+        delivered[index] = notify(&batch.notice);
+    }
+    let mut guard = reminders.lock().unwrap_or_else(|p| p.into_inner());
+    guard.finish_tick(plan, &delivered, true)
+}
+
+impl Drop for Reminders {
+    fn drop(&mut self) {
+        self.stop_search();
     }
 }
 
@@ -1025,6 +2106,7 @@ pub fn coming_up(vault: &Path, today: NaiveDate) -> Result<Vec<ReminderRow>, Rem
 fn load_reminder_papers(
     vault: &Path,
     index: Option<&dyn Papers>,
+    search: Option<&Arc<PathSearch>>,
 ) -> Result<BTreeMap<String, LivePaper>, ReminderError> {
     let dir = metadata::metadata_dir(vault);
     let entries = match fs::read_dir(&dir) {
@@ -1051,6 +2133,7 @@ fn load_reminder_papers(
     }
     names.sort();
     let mut papers = BTreeMap::new();
+    let mut collector = SearchCollector::default();
     for sha256 in names {
         let record = match metadata::read_metadata(vault, &sha256) {
             Ok(Some(record)) => record,
@@ -1059,9 +2142,13 @@ fn load_reminder_papers(
         if !matches!(record.state.as_str(), "pending" | "snoozed") || record.due_date.is_none() {
             continue;
         }
-        let Some(rel_path) =
-            resolve_metadata_path(vault, index, &sha256, record.last_known_rel_path.as_str())
-        else {
+        let Some(rel_path) = resolve_metadata_path(
+            vault,
+            index,
+            &sha256,
+            record.last_known_rel_path.as_str(),
+            &mut collector,
+        ) else {
             continue;
         };
         let mut record = record;
@@ -1075,6 +2162,9 @@ fn load_reminder_papers(
                 metadata: Some(record),
             },
         );
+    }
+    if let Some(search) = search {
+        search.enqueue(collector.items);
     }
     Ok(papers)
 }
@@ -1097,23 +2187,39 @@ fn shelf_for_path(rel_path: &str) -> Option<String> {
         .map(|shelf| shelf.folder_name().to_string())
 }
 
+fn year_for_path(rel_path: &str) -> Option<i32> {
+    let mut parts = rel_path.split('/');
+    let first = parts.next()?;
+    let second = parts.next()?;
+    shelf_for_path(&format!("{first}/{second}"))?;
+    if second.len() == 4 && second.bytes().all(|byte| byte.is_ascii_digit()) {
+        second.parse().ok()
+    } else {
+        None
+    }
+}
+
 fn resolve_metadata_path(
     vault: &Path,
     index: Option<&dyn Papers>,
     sha256: &str,
     metadata_path: &str,
+    collector: &mut SearchCollector,
 ) -> Option<String> {
     match index {
-        Some(index) => index_paper_path(vault, index, sha256, Some(metadata_path)),
+        Some(index) => {
+            resolve_indexed_path(vault, index, sha256, Some(metadata_path), Some(collector))
+        }
         None => Some(metadata_path.to_string()).filter(|path| is_regular_file(&vault.join(path))),
     }
 }
 
-fn index_paper_path(
+fn resolve_indexed_path(
     vault: &Path,
     index: &dyn Papers,
     sha256: &str,
     metadata_path: Option<&str>,
+    collector: Option<&mut SearchCollector>,
 ) -> Option<String> {
     let indexed_path = index.path_for(sha256);
     if let Some(path) = indexed_path.as_deref() {
@@ -1126,72 +2232,444 @@ fn index_paper_path(
             return Some(path.to_string());
         }
     }
-    indexed_path.as_ref()?;
-    find_path_by_content(vault, sha256)
-}
-
-/// Finds one paper by its content hash when its indexed and remembered paths
-/// are missing, for example after a rename outside Ligpit. It hashes files in
-/// the drawers and Inbox only; it does not scan metadata, OCR, money or QR records.
-fn find_path_by_content(vault: &Path, sha256: &str) -> Option<String> {
-    let mut roots = vec![("Inbox".to_string(), vault.join("Inbox"))];
-    for shelf in paths::shelves() {
-        roots.push((
-            shelf.folder_name().to_string(),
-            paths::shelf_dir(vault, shelf),
-        ));
-    }
-    for (rel_prefix, dir) in roots {
-        if let Some(found) = find_content_below(&dir, &rel_prefix, sha256) {
-            return Some(found);
+    if let (Some(indexed_path), Some(collector)) = (indexed_path.as_deref(), collector) {
+        let sizes = index.sizes_for(sha256);
+        if !sizes.is_empty() {
+            let mut old_paths = vec![indexed_path.to_string()];
+            if let Some(path) = metadata_path {
+                if !old_paths
+                    .iter()
+                    .any(|old| metadata::same_rel_path(old, path))
+                {
+                    old_paths.push(path.to_string());
+                }
+            }
+            collector.add(sha256, sizes, old_paths);
         }
     }
     None
 }
 
-fn find_content_below(dir: &Path, rel_prefix: &str, sha256: &str) -> Option<String> {
-    let entries = fs::read_dir(dir).ok()?;
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if name.starts_with('.') {
-            continue;
-        }
-        let rel_path = format!("{rel_prefix}/{name}");
-        if !metadata::is_valid_rel_path(&rel_path) {
-            continue;
-        }
-        let path = entry.path();
-        match fsops::entry_kind_no_follow(&path) {
-            Ok(Some(fsops::EntryKind::Dir)) => {
-                if let Some(found) = find_content_below(&path, &rel_path, sha256) {
-                    return Some(found);
-                }
+#[derive(Clone)]
+struct SearchItem {
+    sizes: BTreeSet<u64>,
+    old_paths: Vec<String>,
+}
+
+#[derive(Default)]
+struct SearchCollector {
+    items: BTreeMap<String, SearchItem>,
+}
+
+impl SearchCollector {
+    fn add(&mut self, sha256: &str, sizes: BTreeSet<u64>, old_paths: Vec<String>) {
+        let item = self
+            .items
+            .entry(sha256.to_string())
+            .or_insert_with(|| SearchItem {
+                sizes: BTreeSet::new(),
+                old_paths: Vec::new(),
+            });
+        item.sizes.extend(sizes);
+        for path in old_paths {
+            if !item.old_paths.iter().any(|old| old == &path) {
+                item.old_paths.push(path);
             }
-            Ok(Some(fsops::EntryKind::File)) => {
-                if fsops::is_cloud_placeholder(&path).unwrap_or(false) {
+        }
+    }
+}
+
+struct SearchInner {
+    batch: BTreeMap<String, SearchItem>,
+    searching: BTreeSet<String>,
+    negative: BTreeSet<String>,
+}
+
+type FoundPaper = (String, String, Vec<String>);
+
+pub(crate) struct PathSearch {
+    vault: PathBuf,
+    papers: Arc<dyn Papers>,
+    gates: Arc<Gates>,
+    inner: Mutex<SearchInner>,
+    cv: Condvar,
+    cancel: AtomicBool,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl PathSearch {
+    fn new(vault: PathBuf, papers: Arc<dyn Papers>, gates: Arc<Gates>) -> Self {
+        Self {
+            vault,
+            papers,
+            gates,
+            inner: Mutex::new(SearchInner {
+                batch: BTreeMap::new(),
+                searching: BTreeSet::new(),
+                negative: BTreeSet::new(),
+            }),
+            cv: Condvar::new(),
+            cancel: AtomicBool::new(false),
+            worker: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn stop(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.cv.notify_all();
+        let handle = self
+            .worker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+
+    pub fn forget_missing(&self) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.negative.clear();
+    }
+
+    fn enqueue(self: &Arc<Self>, items: BTreeMap<String, SearchItem>) {
+        if items.is_empty() {
+            return;
+        }
+        if self.cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut added = false;
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            for (sha256, item) in items {
+                if inner.negative.contains(&sha256) || inner.searching.contains(&sha256) {
                     continue;
                 }
-                if fsops::sha256_file(&path)
-                    .ok()
-                    .is_some_and(|digest| digest == sha256)
-                {
-                    return Some(rel_path);
+                let entry = inner.batch.entry(sha256).or_insert_with(|| SearchItem {
+                    sizes: BTreeSet::new(),
+                    old_paths: Vec::new(),
+                });
+                entry.sizes.extend(item.sizes);
+                for path in item.old_paths {
+                    if !entry.old_paths.iter().any(|old| old == &path) {
+                        entry.old_paths.push(path);
+                    }
                 }
+                added = true;
             }
-            _ => {}
+        }
+        if added {
+            self.cv.notify_all();
+            self.ensure_worker();
         }
     }
-    None
+
+    fn ensure_worker(self: &Arc<Self>) {
+        let mut guard = self
+            .worker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_some() || self.cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        let shared = Arc::clone(self);
+        *guard = std::thread::Builder::new()
+            .name("ligpit-reminder-search".to_string())
+            .spawn(move || shared.worker_loop())
+            .ok();
+    }
+
+    fn worker_loop(self: Arc<Self>) {
+        loop {
+            let batch = {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                while inner.batch.is_empty() && !self.cancel.load(Ordering::SeqCst) {
+                    inner = self
+                        .cv
+                        .wait(inner)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+                if self.cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                let taken = std::mem::take(&mut inner.batch);
+                for sha256 in taken.keys() {
+                    inner.searching.insert(sha256.clone());
+                }
+                taken
+            };
+            #[cfg(debug_assertions)]
+            let active = testing::ActiveGuard::start_walk();
+            let mut remaining = batch;
+            let mut found = Vec::new();
+            let cancelled = self.walk_all(&mut remaining, &mut found);
+            if !cancelled {
+                for (sha256, path, old_paths) in found {
+                    if self.cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = self.apply_found(&sha256, &path, &old_paths);
+                }
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                for sha256 in inner.searching.iter().cloned().collect::<Vec<_>>() {
+                    inner.searching.remove(&sha256);
+                }
+                if !self.cancel.load(Ordering::SeqCst) {
+                    for sha256 in remaining.keys() {
+                        inner.negative.insert(sha256.clone());
+                    }
+                }
+            } else {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                inner.searching.clear();
+            }
+            #[cfg(debug_assertions)]
+            drop(active);
+        }
+    }
+
+    fn find_one(
+        self: &Arc<Self>,
+        sha256: &str,
+        sizes: BTreeSet<u64>,
+        old_paths: Vec<String>,
+    ) -> Option<String> {
+        if self.cancel.load(Ordering::SeqCst) || sizes.is_empty() {
+            return None;
+        }
+        {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if inner.negative.contains(sha256) {
+                return None;
+            }
+        }
+        let mut remaining = BTreeMap::new();
+        remaining.insert(sha256.to_string(), SearchItem { sizes, old_paths });
+        let mut found: Vec<FoundPaper> = Vec::new();
+        #[cfg(debug_assertions)]
+        let _active = testing::ActiveGuard::start_walk();
+        if self.walk_all(&mut remaining, &mut found) {
+            return None;
+        }
+        if let Some((_, path, _)) = found.into_iter().next() {
+            return Some(path);
+        }
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.negative.insert(sha256.to_string());
+        None
+    }
+
+    pub(crate) fn locate_one(
+        self: &Arc<Self>,
+        sha256: &str,
+        sizes: BTreeSet<u64>,
+        old_paths: Vec<String>,
+    ) -> Option<String> {
+        let found = self.find_one(sha256, sizes, old_paths.clone())?;
+        if self.apply_found(sha256, &found, &old_paths) {
+            Some(found)
+        } else {
+            None
+        }
+    }
+
+    fn apply_found(&self, sha256: &str, new_path: &str, old_paths: &[String]) -> bool {
+        if self.cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        let _gates = if let Some(db) = self.papers.db() {
+            match self.gates.acquire_sha_until(db, sha256, &self.cancel) {
+                Ok(Some(gates)) => Some(gates),
+                _ => return false,
+            }
+        } else {
+            None
+        };
+        if self.cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        match metadata::read_metadata(&self.vault, sha256) {
+            Ok(Some(mut record)) => {
+                if record.last_known_rel_path != new_path {
+                    record.last_known_rel_path = new_path.to_string();
+                    if metadata::write_metadata(&self.vault, &record).is_err() {
+                        return false;
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(_) => return false,
+        }
+        let shelf = shelf_for_path(new_path);
+        let year = year_for_path(new_path);
+        self.papers
+            .relocate_path(sha256, old_paths, new_path, shelf.as_deref(), year);
+        true
+    }
+
+    fn walk_all(
+        &self,
+        remaining: &mut BTreeMap<String, SearchItem>,
+        found: &mut Vec<FoundPaper>,
+    ) -> bool {
+        let mut roots = vec![("Inbox".to_string(), self.vault.join("Inbox"))];
+        for shelf in paths::shelves() {
+            roots.push((
+                shelf.folder_name().to_string(),
+                paths::shelf_dir(&self.vault, shelf),
+            ));
+        }
+        for (rel_prefix, dir) in roots {
+            if self.cancel.load(Ordering::SeqCst) {
+                return true;
+            }
+            if self.walk_dir(&dir, &rel_prefix, remaining, found) {
+                return true;
+            }
+            if remaining.is_empty() {
+                break;
+            }
+        }
+        false
+    }
+
+    fn walk_dir(
+        &self,
+        dir: &Path,
+        rel_prefix: &str,
+        remaining: &mut BTreeMap<String, SearchItem>,
+        found: &mut Vec<FoundPaper>,
+    ) -> bool {
+        if self.cancel.load(Ordering::SeqCst) {
+            return true;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return false;
+        };
+        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            if self.cancel.load(Ordering::SeqCst) {
+                return true;
+            }
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let rel_path = format!("{rel_prefix}/{name}");
+            if !metadata::is_valid_rel_path(&rel_path) {
+                continue;
+            }
+            let path = entry.path();
+            match fsops::entry_kind_no_follow(&path) {
+                Ok(Some(fsops::EntryKind::Dir)) => {
+                    if self.walk_dir(&path, &rel_path, remaining, found) {
+                        return true;
+                    }
+                }
+                Ok(Some(fsops::EntryKind::File)) => {
+                    if fsops::is_cloud_placeholder(&path).unwrap_or(false) {
+                        continue;
+                    }
+                    let Ok(meta) = fs::symlink_metadata(&path) else {
+                        continue;
+                    };
+                    if !meta.is_file() {
+                        continue;
+                    }
+                    let size = meta.len();
+                    if !remaining.values().any(|item| item.sizes.contains(&size)) {
+                        continue;
+                    }
+                    let digest = match hash_file_for_search(&path, &self.cancel) {
+                        Some(digest) => digest,
+                        None => {
+                            if self.cancel.load(Ordering::SeqCst) {
+                                return true;
+                            }
+                            continue;
+                        }
+                    };
+                    if let Some(item) = remaining.remove(&digest) {
+                        found.push((digest, rel_path, item.old_paths));
+                        if remaining.is_empty() {
+                            return false;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn hash_file_for_search(path: &Path, cancel: &AtomicBool) -> Option<String> {
+    #[cfg(debug_assertions)]
+    {
+        testing::record_hash_started();
+        testing::run_hash_hook(cancel);
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Some(hex_digest(hasher.finalize().as_slice()))
 }
 
 fn load_papers_for_coming_up(
     vault: &Path,
     index: Option<&dyn Papers>,
+    search: Option<&Arc<PathSearch>>,
     today: NaiveDate,
     horizon: Option<NaiveDate>,
 ) -> Result<BTreeMap<String, LivePaper>, ReminderError> {
@@ -1201,10 +2679,10 @@ fn load_papers_for_coming_up(
                 .iter()
                 .filter(|row| index_row_in_window(row, today, horizon))
                 .collect();
-            return load_index_papers(vault, index, &candidates);
+            return load_index_papers(vault, index, search, &candidates);
         }
     }
-    load_reminder_papers(vault, index)
+    load_reminder_papers(vault, index, search)
 }
 
 fn index_row_in_window(row: &IndexReminder, today: NaiveDate, horizon: Option<NaiveDate>) -> bool {
@@ -1231,38 +2709,38 @@ fn index_row_in_window(row: &IndexReminder, today: NaiveDate, horizon: Option<Na
     }
 }
 
-fn index_row_could_fire(row: &IndexReminder, today: NaiveDate, time: (u32, u32, u32)) -> bool {
+fn index_row_could_fire(
+    row: &IndexReminder,
+    today: NaiveDate,
+    time: (u32, u32, u32),
+    widest_days: i64,
+) -> bool {
     if !matches!(row.state.as_str(), "pending" | "snoozed") {
         return false;
     }
     let Some(due_date) = parse_date(&row.due_date) else {
         return false;
     };
-    let due_reached = today > due_date || (today == due_date && time >= (NOTICE_HOUR, 0, 0));
     if row.state == "snoozed" {
-        match row.snoozed_until.as_deref().and_then(parse_date) {
-            Some(until) => {
-                if until > today {
-                    return false;
-                }
-                if until == today && time < (NOTICE_HOUR, 0, 0) {
-                    return false;
-                }
-                true
-            }
-            None => due_reached,
-        }
-    } else {
-        due_reached
+        return match row.snoozed_until.as_deref().and_then(parse_date) {
+            Some(until) => until != today || time >= (NOTICE_HOUR, 0, 0),
+            None => true,
+        };
     }
+    let horizon = today
+        .checked_add_days(Days::new(u64::try_from(widest_days + 2).unwrap_or(0)))
+        .unwrap_or(NaiveDate::MAX);
+    due_date <= horizon
 }
 
 fn load_index_papers(
     vault: &Path,
     index: &dyn Papers,
+    search: Option<&Arc<PathSearch>>,
     rows: &[&IndexReminder],
 ) -> Result<BTreeMap<String, LivePaper>, ReminderError> {
     let mut papers = BTreeMap::new();
+    let mut collector = SearchCollector::default();
     for row in rows {
         if papers.contains_key(&row.sha256) {
             continue;
@@ -1274,9 +2752,13 @@ fn load_index_papers(
         if !matches!(record.state.as_str(), "pending" | "snoozed") || record.due_date.is_none() {
             continue;
         }
-        let Some(rel_path) =
-            resolve_index_row_path(vault, index, row, record.last_known_rel_path.as_str())
-        else {
+        let Some(rel_path) = resolve_index_row_path(
+            vault,
+            index,
+            row,
+            record.last_known_rel_path.as_str(),
+            &mut collector,
+        ) else {
             continue;
         };
         let mut record = record;
@@ -1291,6 +2773,9 @@ fn load_index_papers(
             },
         );
     }
+    if let Some(search) = search {
+        search.enqueue(collector.items);
+    }
     Ok(papers)
 }
 
@@ -1299,11 +2784,28 @@ fn resolve_index_row_path(
     index: &dyn Papers,
     row: &IndexReminder,
     metadata_path: &str,
+    collector: &mut SearchCollector,
 ) -> Option<String> {
     if index.is_at(&row.path, &row.sha256) && is_regular_file(&vault.join(&row.path)) {
         return Some(row.path.clone());
     }
-    resolve_metadata_path(vault, Some(index), &row.sha256, metadata_path)
+    if let Some(path) =
+        resolve_metadata_path(vault, Some(index), &row.sha256, metadata_path, collector)
+    {
+        return Some(path);
+    }
+    if !collector.items.contains_key(&row.sha256) {
+        let mut paths = vec![row.path.clone()];
+        if !paths
+            .iter()
+            .any(|old| metadata::same_rel_path(old, metadata_path))
+        {
+            paths.push(metadata_path.to_string());
+        }
+        let sizes = BTreeSet::from([row.bytes]);
+        collector.add(&row.sha256, sizes, paths);
+    }
+    None
 }
 
 fn load_live_papers(vault: &Path) -> Result<BTreeMap<String, LivePaper>, ReminderError> {
@@ -1454,5 +2956,349 @@ fn summary_notice(items: &[NoticeItem], today: NaiveDate) -> Notice {
         title: NOTICE_TITLE.to_string(),
         body,
         items: items.to_vec(),
+    }
+}
+
+#[cfg(debug_assertions)]
+pub mod testing {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    static SEARCH_WALKS: AtomicUsize = AtomicUsize::new(0);
+    static SEARCH_HASHES: AtomicUsize = AtomicUsize::new(0);
+    static ACTIVE_SEARCHES: AtomicUsize = AtomicUsize::new(0);
+
+    thread_local! {
+        static THREAD_HASHES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn reset_search_stats() {
+        SEARCH_WALKS.store(0, Ordering::SeqCst);
+        SEARCH_HASHES.store(0, Ordering::SeqCst);
+    }
+
+    pub fn search_walks() -> usize {
+        SEARCH_WALKS.load(Ordering::SeqCst)
+    }
+
+    pub fn search_hashes() -> usize {
+        SEARCH_HASHES.load(Ordering::SeqCst)
+    }
+
+    pub fn active_searches() -> usize {
+        ACTIVE_SEARCHES.load(Ordering::SeqCst)
+    }
+
+    pub fn reset_thread_hashes() {
+        THREAD_HASHES.with(|count| count.set(0));
+    }
+
+    pub fn thread_hashes() -> usize {
+        THREAD_HASHES.with(Cell::get)
+    }
+
+    pub(super) fn record_hash_started() {
+        SEARCH_HASHES.fetch_add(1, Ordering::SeqCst);
+        THREAD_HASHES.with(|count| count.set(count.get().saturating_add(1)));
+    }
+
+    pub(super) struct ActiveGuard;
+
+    impl ActiveGuard {
+        pub(super) fn start_walk() -> Self {
+            SEARCH_WALKS.fetch_add(1, Ordering::SeqCst);
+            ACTIVE_SEARCHES.fetch_add(1, Ordering::SeqCst);
+            Self
+        }
+    }
+
+    impl Drop for ActiveGuard {
+        fn drop(&mut self) {
+            ACTIVE_SEARCHES.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    pub struct HashPause {
+        started: Mutex<bool>,
+        started_cv: Condvar,
+        released: AtomicBool,
+    }
+
+    impl HashPause {
+        fn new() -> Self {
+            Self {
+                started: Mutex::new(false),
+                started_cv: Condvar::new(),
+                released: AtomicBool::new(false),
+            }
+        }
+
+        pub fn wait_started(&self, timeout: Duration) -> bool {
+            let started = Instant::now();
+            let mut state = self
+                .started
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            while !*state {
+                let elapsed = started.elapsed();
+                if elapsed >= timeout {
+                    return false;
+                }
+                let remaining = timeout.saturating_sub(elapsed);
+                let (next, _) = self
+                    .started_cv
+                    .wait_timeout(state, remaining)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state = next;
+            }
+            true
+        }
+
+        pub fn release(&self) {
+            self.released.store(true, Ordering::SeqCst);
+        }
+
+        fn wait(&self, cancel: &AtomicBool) {
+            {
+                let mut started = self
+                    .started
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *started = true;
+                self.started_cv.notify_all();
+            }
+            while !self.released.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    static NEXT_PAUSE: OnceLock<Mutex<Option<Arc<HashPause>>>> = OnceLock::new();
+
+    pub fn pause_next_hash() -> Arc<HashPause> {
+        let pause = Arc::new(HashPause::new());
+        let slot = NEXT_PAUSE.get_or_init(|| Mutex::new(None));
+        *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&pause));
+        pause
+    }
+
+    pub(super) fn run_hash_hook(cancel: &AtomicBool) {
+        let pause = NEXT_PAUSE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(pause) = pause {
+            pause.wait(cancel);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration as ChronoDuration;
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn new(seed: u64) -> Self {
+            Self(seed)
+        }
+
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0
+        }
+
+        fn range(&mut self, low: i64, high: i64) -> i64 {
+            let span = (high - low + 1) as u64;
+            low + (self.next() % span) as i64
+        }
+    }
+
+    fn timestamp_us(date: NaiveDate, hour: u32, minute: u32, offset: &FixedOffset) -> i64 {
+        offset
+            .from_local_datetime(&date.and_hms_opt(hour, minute, 0).expect("time"))
+            .single()
+            .expect("local")
+            .timestamp_micros()
+    }
+
+    fn settle_at(
+        paper: &DecisionPaper<'_>,
+        start_mark: &NoticeMark,
+        now: DateTime<FixedOffset>,
+    ) -> (
+        Vec<(i64, NoticeMark)>,
+        NoticeMark,
+        Option<DateTime<FixedOffset>>,
+    ) {
+        let mut mark = start_mark.clone();
+        let mut events = Vec::new();
+        for _ in 0..8 {
+            let decision = decide_paper(paper, &mark, now);
+            if let Some(notice_mark) = decision.notice_mark {
+                assert_ne!(notice_mark, mark, "a notice must change the mark");
+                events.push((now.timestamp_micros(), notice_mark.clone()));
+                mark = notice_mark;
+                continue;
+            }
+            if let Some(quiet_mark) = decision.quiet_mark {
+                if quiet_mark != mark {
+                    mark = quiet_mark;
+                    continue;
+                }
+            }
+            return (events, mark, decision.next_moment);
+        }
+        panic!("decision did not settle at {now}");
+    }
+
+    fn minute_walk(
+        paper: &DecisionPaper<'_>,
+        initial: &NoticeMark,
+        start: DateTime<FixedOffset>,
+        end: DateTime<FixedOffset>,
+    ) -> Vec<(i64, NoticeMark)> {
+        let mut mark = initial.clone();
+        let mut out = Vec::new();
+        let mut now = start;
+        while now <= end {
+            let (events, next_mark, _) = settle_at(paper, &mark, now);
+            out.extend(events);
+            mark = next_mark;
+            now += ChronoDuration::minutes(1);
+        }
+        out
+    }
+
+    fn stepping_walk(
+        paper: &DecisionPaper<'_>,
+        initial: &NoticeMark,
+        mut now: DateTime<FixedOffset>,
+        end: DateTime<FixedOffset>,
+    ) -> Vec<(i64, NoticeMark)> {
+        let mut mark = initial.clone();
+        let mut out = Vec::new();
+        let mut steps = 0usize;
+        loop {
+            steps += 1;
+            assert!(steps < 5000, "stepping walk did not finish");
+            let decision = decide_paper(paper, &mark, now);
+            if let Some(notice_mark) = decision.notice_mark {
+                assert_ne!(notice_mark, mark, "a notice must change the mark");
+                out.push((now.timestamp_micros(), notice_mark.clone()));
+                mark = notice_mark;
+                continue;
+            }
+            if let Some(quiet_mark) = decision.quiet_mark {
+                if quiet_mark != mark {
+                    mark = quiet_mark;
+                    continue;
+                }
+            }
+            let Some(next) = decision.next_moment else {
+                break;
+            };
+            assert!(
+                next > now,
+                "timer woke for something the tick ignores at {now}: {next}"
+            );
+            if next > end {
+                break;
+            }
+            now = next;
+        }
+        out
+    }
+
+    #[test]
+    fn random_reminders_next_due_moment_matches_minute_walk_over_400_cases() {
+        let offset = FixedOffset::east_opt(0).expect("offset");
+        let base = NaiveDate::from_ymd_opt(2026, 3, 1).expect("base");
+        let day_leads = [
+            Lead::Days(0),
+            Lead::Days(1),
+            Lead::Days(2),
+            Lead::Days(3),
+            Lead::Days(7),
+        ];
+        for case in 0..400u64 {
+            let mut rng =
+                Rng::new(0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9));
+            let due = base + ChronoDuration::days(rng.range(-4, 10));
+            let mut leads = Vec::new();
+            for lead in day_leads {
+                if !rng.next().is_multiple_of(3) {
+                    leads.push(lead);
+                }
+            }
+            if rng.next().is_multiple_of(8) {
+                leads.push(Lead::Months(1));
+            }
+            if leads.is_empty() {
+                leads.push(Lead::Days(0));
+            }
+            let snoozed = rng.next() % 100 < 35;
+            let snoozed_until = if snoozed {
+                if rng.next().is_multiple_of(10) {
+                    None
+                } else {
+                    Some(due + ChronoDuration::days(rng.range(-3, 9)))
+                }
+            } else {
+                None
+            };
+            let origin_date = due + ChronoDuration::days(rng.range(-8, 9));
+            let saved_origin_us = if rng.next() % 100 < 15 {
+                None
+            } else {
+                let hour = rng.range(0, 23) as u32;
+                let minute = rng.range(0, 59) as u32;
+                Some(timestamp_us(origin_date, hour, minute, &offset))
+            };
+            let state = if snoozed { "snoozed" } else { "pending" };
+            let paper = DecisionPaper {
+                due_date: due,
+                state,
+                snoozed_until,
+                saved_origin_us,
+                leads: &leads,
+            };
+            let mut key_dates: Vec<NaiveDate> =
+                leads.iter().map(|lead| lead_date(due, *lead)).collect();
+            key_dates.push(due);
+            if let Some(until) = snoozed_until {
+                key_dates.push(until);
+            }
+            if saved_origin_us.is_some() {
+                key_dates.push(origin_date);
+            }
+            let first_date = key_dates.iter().copied().min().expect("date");
+            let last_date = key_dates.iter().copied().max().expect("date");
+            let start_date = first_date - ChronoDuration::days(1);
+            let end_date = last_date + ChronoDuration::days(1);
+            let start = offset
+                .from_local_datetime(&start_date.and_hms_opt(0, 0, 0).expect("start"))
+                .single()
+                .expect("local start");
+            let end = offset
+                .from_local_datetime(&end_date.and_hms_opt(23, 59, 0).expect("end"))
+                .single()
+                .expect("local end");
+            let initial = NoticeMark::default();
+            let minute = minute_walk(&paper, &initial, start, end);
+            let stepped = stepping_walk(&paper, &initial, start, end);
+            assert_eq!(
+                stepped, minute,
+                "case {case}: due={due} state={state} snoozed_until={snoozed_until:?} origin={saved_origin_us:?} leads={leads:?}"
+            );
+        }
     }
 }
