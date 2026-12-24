@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -343,24 +344,24 @@ fn check_money_subdir(vault: &Path, create: bool) -> Result<Option<PathBuf>, Mon
 }
 
 fn read_capped(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, MoneyError> {
-    match kind_of(path)? {
-        None => return Ok(None),
-        Some(EntryKind::Link) => {
-            return Err(MoneyError::Link {
-                path: path.to_path_buf(),
-            })
-        }
-        Some(EntryKind::File) => {}
-        Some(_) => {
-            return Err(MoneyError::NotFile {
-                path: path.to_path_buf(),
-            })
-        }
-    }
-    let meta = fs::symlink_metadata(path).map_err(|source| MoneyError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let meta =
+        match fsops::entry_kind_and_metadata_no_follow(path).map_err(|source| MoneyError::Io {
+            path: path.to_path_buf(),
+            source,
+        })? {
+            None => return Ok(None),
+            Some((EntryKind::Link, _)) => {
+                return Err(MoneyError::Link {
+                    path: path.to_path_buf(),
+                })
+            }
+            Some((EntryKind::File, meta)) => meta,
+            Some((_kind, _)) => {
+                return Err(MoneyError::NotFile {
+                    path: path.to_path_buf(),
+                })
+            }
+        };
     if meta.len() > limit {
         return Err(MoneyError::TooLarge {
             path: path.to_path_buf(),
@@ -553,31 +554,37 @@ fn write_record(
     metadata::atomic_replace_file(&path, &bytes).map_err(|source| MoneyError::Write {
         path: path.clone(),
         source,
-    })
+    })?;
+    cache_put_record(vault, record);
+    Ok(())
 }
 
 /// Reads a money record strictly. Missing files return `None`; damaged files,
 /// newer versions, repeated keys and links are errors and never used.
 pub fn read(vault: &Path, sha256: &str) -> Result<Option<MoneyRecord>, MoneyError> {
+    note_money_read();
     if !metadata::is_valid_sha256(sha256) {
         return Err(MoneyError::InvalidHash);
     }
     if check_money_subdir(vault, false)?.is_none() {
         return Ok(None);
     }
-    let path = record_path(vault, sha256);
-    let bytes = match read_capped(&path, MAX_MONEY_RECORD_BYTES)? {
+    read_record_file(&record_path(vault, sha256), sha256)
+}
+
+fn read_record_file(path: &Path, sha256: &str) -> Result<Option<MoneyRecord>, MoneyError> {
+    let bytes = match read_capped(path, MAX_MONEY_RECORD_BYTES)? {
         None => return Ok(None),
         Some(bytes) => bytes,
     };
     let metadata::UniqueJsonValue(value) =
         serde_json::from_slice(&bytes).map_err(|_| MoneyError::Corrupt {
-            path: path.clone(),
+            path: path.to_path_buf(),
             reason: "expected valid JSON with no repeated fields".to_string(),
         })?;
     let Some(object) = value.as_object() else {
         return Err(MoneyError::Corrupt {
-            path,
+            path: path.to_path_buf(),
             reason: "expected a JSON object".to_string(),
         });
     };
@@ -585,22 +592,24 @@ pub fn read(vault: &Path, sha256: &str) -> Result<Option<MoneyRecord>, MoneyErro
         .get("version")
         .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| MoneyError::Corrupt {
-            path: path.clone(),
+            path: path.to_path_buf(),
             reason: "missing or invalid version".to_string(),
         })?;
     if version != u64::from(MONEY_RECORD_VERSION) {
         return Err(MoneyError::UnsupportedVersion {
-            path,
+            path: path.to_path_buf(),
             version: u32::try_from(version).unwrap_or(u32::MAX),
         });
     }
     let record: MoneyRecord = serde_json::from_value(value).map_err(|_| MoneyError::Corrupt {
-        path: path.clone(),
+        path: path.to_path_buf(),
         reason: "record fields do not match version 1".to_string(),
     })?;
-    validate_record_fields(&record, &path)?;
+    validate_record_fields(&record, path)?;
     if record.sha256 != sha256 {
-        return Err(MoneyError::HashMismatch { path });
+        return Err(MoneyError::HashMismatch {
+            path: path.to_path_buf(),
+        });
     }
     Ok(Some(record))
 }
@@ -660,12 +669,325 @@ pub fn list(vault: &Path) -> Result<Vec<MoneyRecord>, MoneyError> {
         if !metadata::is_valid_sha256(stem) {
             continue;
         }
-        if let Ok(Some(record)) = read(vault, stem) {
+        note_money_read();
+        if let Ok(Some(record)) = read_record_file(&dir.join(name), stem) {
             records.push(record);
         }
     }
     records.sort_by(|left, right| left.sha256.cmp(&right.sha256));
     Ok(records)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ChoiceEntry {
+    sha256: String,
+    currency: String,
+    kind_type: Option<String>,
+    filed_at_us: Option<i64>,
+    store: Option<String>,
+}
+
+struct ChoiceCache {
+    root: PathBuf,
+    records: HashMap<String, MoneyRecord>,
+    entries: HashMap<String, ChoiceEntry>,
+    usual_currency: Option<String>,
+    shop_currencies: HashMap<String, String>,
+}
+
+impl ChoiceCache {
+    fn new(root: &Path, records: Vec<MoneyRecord>) -> Self {
+        let mut record_map = HashMap::new();
+        let mut entries = HashMap::new();
+        for record in records {
+            if let Some(entry) = choice_entry(root, &record) {
+                entries.insert(record.sha256.clone(), entry);
+            }
+            record_map.insert(record.sha256.clone(), record);
+        }
+        let mut cache = Self {
+            root: root.to_path_buf(),
+            records: record_map,
+            entries,
+            usual_currency: None,
+            shop_currencies: HashMap::new(),
+        };
+        cache.rebuild_summary();
+        cache
+    }
+
+    fn rebuild_summary(&mut self) {
+        let mut ordered: Vec<&ChoiceEntry> = self.entries.values().collect();
+        ordered.sort_by(|left, right| {
+            right
+                .filed_at_us
+                .cmp(&left.filed_at_us)
+                .then_with(|| right.currency.cmp(&left.currency))
+                .then_with(|| right.sha256.cmp(&left.sha256))
+        });
+        self.usual_currency = ordered.first().map(|entry| entry.currency.clone());
+        self.shop_currencies.clear();
+        for entry in ordered {
+            let Some(shop) = entry
+                .store
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            self.shop_currencies
+                .entry(shop.to_ascii_lowercase())
+                .or_insert_with(|| entry.currency.clone());
+        }
+    }
+
+    fn put(&mut self, sha256: &str, record: Option<MoneyRecord>, entry: Option<ChoiceEntry>) {
+        match record {
+            Some(record) => {
+                if self.records.get(sha256) != Some(&record) {
+                    self.records.insert(sha256.to_string(), record);
+                }
+            }
+            None => {
+                self.records.remove(sha256);
+            }
+        }
+        let typed_changed = match entry {
+            Some(entry) => {
+                if self.entries.get(sha256) == Some(&entry) {
+                    false
+                } else {
+                    self.entries.insert(sha256.to_string(), entry);
+                    true
+                }
+            }
+            None => self.entries.remove(sha256).is_some(),
+        };
+        if typed_changed {
+            self.rebuild_summary();
+        }
+    }
+}
+
+static CHOICE_CACHE: Mutex<Option<ChoiceCache>> = Mutex::new(None);
+
+fn choice_entry(root: &Path, record: &MoneyRecord) -> Option<ChoiceEntry> {
+    if record.source != MoneySource::Typed {
+        return None;
+    }
+    let currency = record.currency.as_deref()?;
+    amounts::decimal_places(currency)?;
+    let metadata = metadata::read_metadata(root, &record.sha256).ok().flatten();
+    let filed_at_us = metadata.as_ref().and_then(|value| value.filed_at_us);
+    let store = metadata
+        .as_ref()
+        .and_then(|value| value.store.clone())
+        .or_else(|| record.kind_type.clone());
+    Some(ChoiceEntry {
+        sha256: record.sha256.clone(),
+        currency: currency.to_string(),
+        kind_type: record.kind_type.clone(),
+        filed_at_us,
+        store,
+    })
+}
+
+fn ensure_choice_cache(vault: &Path) -> bool {
+    let loaded = CHOICE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .is_some_and(|cache| cache.root == vault);
+    if loaded {
+        return true;
+    }
+    let Ok(records) = list(vault) else {
+        return false;
+    };
+    let cache = ChoiceCache::new(vault, records);
+    let mut guard = CHOICE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.as_ref().is_some_and(|cache| cache.root == vault) {
+        return true;
+    }
+    *guard = Some(cache);
+    true
+}
+
+/// The saved record for suggestions, taken from the list read once per
+/// session. A scan or folder change clears the list.
+pub(crate) fn suggestion_record(vault: &Path, sha256: &str) -> Option<MoneyRecord> {
+    if !ensure_choice_cache(vault) {
+        return None;
+    }
+    let guard = CHOICE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .as_ref()
+        .filter(|cache| cache.root == vault)
+        .and_then(|cache| cache.records.get(sha256).cloned())
+}
+
+/// Drops the saved list of typed currency choices. Called when a scan or a
+/// folder change means the list may not match what is on disk.
+pub(crate) fn clear_choice_cache() {
+    *CHOICE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+fn cache_put_record(vault: &Path, record: &MoneyRecord) {
+    let entry = choice_entry(vault, record);
+    let mut guard = CHOICE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(cache) = guard.as_mut().filter(|cache| cache.root == vault) else {
+        return;
+    };
+    cache.put(&record.sha256, Some(record.clone()), entry);
+}
+
+fn cache_forget_sha(vault: &Path, sha256: &str) {
+    let mut guard = CHOICE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(cache) = guard.as_mut().filter(|cache| cache.root == vault) else {
+        return;
+    };
+    cache.put(sha256, None, None);
+}
+
+/// Updates the shop and filing time kept for a typed record when its paper's
+/// saved details change.
+pub(crate) fn note_paper_metadata(
+    vault: &Path,
+    sha256: &str,
+    filed_at_us: Option<i64>,
+    store: Option<String>,
+) {
+    let mut guard = CHOICE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(cache) = guard.as_mut().filter(|cache| cache.root == vault) else {
+        return;
+    };
+    let Some(entry) = cache.entries.get_mut(sha256) else {
+        return;
+    };
+    let next_store = store.or_else(|| entry.kind_type.clone());
+    if entry.filed_at_us == filed_at_us && entry.store == next_store {
+        return;
+    }
+    entry.filed_at_us = filed_at_us;
+    entry.store = next_store;
+    cache.rebuild_summary();
+}
+
+/// Re-reads one paper after Undo or a changed paper moved its details.
+pub(crate) fn refresh_cached_choices(vault: &Path, sha256: &str) {
+    let loaded = CHOICE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .is_some_and(|cache| cache.root == vault);
+    if !loaded {
+        return;
+    }
+    let record = match read(vault, sha256) {
+        Ok(Some(record)) => Some(record),
+        _ => None,
+    };
+    let entry = record
+        .as_ref()
+        .and_then(|record| choice_entry(vault, record));
+    let mut guard = CHOICE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(cache) = guard.as_mut().filter(|cache| cache.root == vault) else {
+        return;
+    };
+    cache.put(sha256, record, entry);
+}
+
+/// The currency chosen most often for this shop and the most recent usual
+/// currency, taken only from typed records. Newest typed records win. The
+/// list of records is read once per session and kept up to date in memory.
+pub(crate) fn typed_currency_choices(
+    vault: &Path,
+    shop: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    if !ensure_choice_cache(vault) {
+        return (None, None);
+    }
+    let wanted_shop = shop
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase);
+    let guard = CHOICE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(cache) = guard.as_ref().filter(|cache| cache.root == vault) else {
+        return (None, None);
+    };
+    let usual_currency = cache.usual_currency.clone();
+    let shop_currency = wanted_shop.and_then(|wanted| cache.shop_currencies.get(&wanted).cloned());
+    (shop_currency, usual_currency)
+}
+
+/// Fills an amount from a finished reading into a record that is waiting for
+/// it. A typed record keeps its chosen currency, place count and direction;
+/// only the amount (and any needed doubt mark) is filled in.
+pub(crate) fn fill_missing_amount(
+    record: &mut MoneyRecord,
+    reading: &AmountReading,
+    doc_kind: DocKind,
+) -> bool {
+    if reading.total_minor.is_none() {
+        return false;
+    }
+    let filled = MoneyRecord::from_reading(
+        record.sha256.clone(),
+        record.last_known_rel_path.clone(),
+        doc_kind,
+        reading,
+    );
+    if record.source == MoneySource::Typed {
+        if record.total_minor.is_some() {
+            return false;
+        }
+        if let Some(currency) = record.currency.clone() {
+            let mut converted = filled;
+            if set_currency(&mut converted, Some(&currency)).is_err() {
+                return false;
+            }
+            let Some(total) = converted.total_minor else {
+                return false;
+            };
+            record.total_minor = Some(total);
+            record.amount_needs_check = record.amount_needs_check || converted.amount_needs_check;
+            return true;
+        }
+        record.total_minor = filled.total_minor;
+        record.places = filled.places;
+        record.amount_needs_check = record.amount_needs_check || filled.amount_needs_check;
+        return true;
+    }
+    if record.total_minor.is_some() {
+        return false;
+    }
+    let mut updated = filled;
+    updated.doc_kind = record.doc_kind;
+    if updated.money_direction.is_none() {
+        updated.money_direction = record.money_direction;
+    }
+    if updated.extra.is_empty() {
+        updated.extra = record.extra.clone();
+    }
+    *record = updated;
+    true
 }
 
 fn windows_in_use(error: &io::Error) -> bool {
@@ -694,19 +1016,30 @@ pub fn remove(vault: &Path, sha256: &str) -> Result<bool, MoneyError> {
         return Err(MoneyError::InvalidHash);
     }
     if check_money_subdir(vault, false)?.is_none() {
+        cache_forget_sha(vault, sha256);
         return Ok(false);
     }
     let path = record_path(vault, sha256);
     match kind_of(&path)? {
-        None => Ok(false),
+        None => {
+            cache_forget_sha(vault, sha256);
+            Ok(false)
+        }
         Some(EntryKind::Link) => Err(MoneyError::Link { path }),
         Some(EntryKind::File) => {
             if read(vault, sha256)?.is_none() {
+                cache_forget_sha(vault, sha256);
                 return Ok(false);
             }
             match remove_file_retry(&path) {
-                Ok(()) => Ok(true),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Ok(()) => {
+                    cache_forget_sha(vault, sha256);
+                    Ok(true)
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    cache_forget_sha(vault, sha256);
+                    Ok(false)
+                }
                 Err(source) => Err(MoneyError::Io { path, source }),
             }
         }
@@ -1010,4 +1343,34 @@ pub fn recover_left_behind(
     }
     copied.sort_by(|left, right| left.sha256.cmp(&right.sha256));
     Ok(copied)
+}
+
+#[cfg(debug_assertions)]
+fn note_money_read() {
+    testing::record_money_read();
+}
+
+#[cfg(not(debug_assertions))]
+fn note_money_read() {}
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod testing {
+    use std::cell::Cell;
+
+    thread_local! {
+        static MONEY_READS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn reset_reads() {
+        MONEY_READS.with(|count| count.set(0));
+    }
+
+    pub fn read_count() -> usize {
+        MONEY_READS.with(|count| count.get())
+    }
+
+    pub(crate) fn record_money_read() {
+        MONEY_READS.with(|count| count.set(count.get() + 1));
+    }
 }

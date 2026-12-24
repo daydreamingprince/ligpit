@@ -10,6 +10,9 @@ use ligpit_lib::commands::{AppState, OcrProgressPayload};
 use ligpit_lib::db::Db;
 use ligpit_lib::fsops;
 use ligpit_lib::metadata;
+use ligpit_lib::money;
+use ligpit_lib::money::{DocKind as MoneyDocKind, MoneyRecord, MoneySource};
+use ligpit_lib::money_backfill;
 use ligpit_lib::ocr::{OcrEngine, OcrOutput};
 use ligpit_lib::search;
 use ligpit_lib::vault;
@@ -299,5 +302,165 @@ fn shelf_summary_probe() {
         "shelf probe shelf_summary second {:?} total {}",
         t.elapsed(),
         summary.iter().map(|row| row.count).sum::<usize>()
+    );
+}
+
+fn count_money_files(root: &Path) -> usize {
+    std::fs::read_dir(root.join(".ligpit").join("money"))
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| entry.file_name().to_string_lossy().ends_with(".json"))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+#[test]
+#[ignore]
+fn money_5000_papers_probe() {
+    let temp = temp_dir("speed-money");
+    let root = temp.path().join("Vault");
+    let data = temp.path().join("app-data");
+    vault::create_vault(&root).unwrap();
+    let paper_count: usize = std::env::var("MONEY_PROBE_PAPERS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(5000);
+    let typed_count: usize = std::env::var("MONEY_PROBE_TYPED")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(500);
+    let text = "ACME HARDWARE\nTOTAL PHP 1,250.00";
+    let setup = Instant::now();
+    for i in 0..paper_count {
+        let rel = format!("Receipts/2026/paper-{i:05}.png");
+        let path = root.join(&rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, format!("invented paper {i}")).unwrap();
+        let sha = fsops::sha256_file(&path).unwrap();
+        metadata::write_ocr_record(
+            &root,
+            &sha,
+            &metadata::OcrRecord {
+                engine: Some("mock".to_string()),
+                state: "done".to_string(),
+                text: text.to_string(),
+            },
+        )
+        .unwrap();
+        let mut meta = metadata::Metadata::new(&sha, &rel);
+        meta.store = Some(format!("Shop {}", i % 20));
+        meta.date = Some("2026-03-14".to_string());
+        meta.state = "none".to_string();
+        meta.filed_at_us = Some(1_700_000_000_000_000 + i as i64);
+        metadata::write_metadata(&root, &meta).unwrap();
+        if i >= paper_count - typed_count {
+            let mut record =
+                MoneyRecord::new(&sha, &rel, MoneyDocKind::Receipt, MoneySource::Typed);
+            record.total_minor = Some("125000".to_string());
+            record.currency = Some("PHP".to_string());
+            record.places = 2;
+            money::write(&root, &record).unwrap();
+        }
+    }
+    let inbox_rel = "Inbox/guess.png";
+    let inbox_path = root.join(inbox_rel);
+    std::fs::create_dir_all(inbox_path.parent().unwrap()).unwrap();
+    std::fs::write(&inbox_path, b"invented inbox paper").unwrap();
+    let inbox_sha = fsops::sha256_file(&inbox_path).unwrap();
+    metadata::write_ocr_record(
+        &root,
+        &inbox_sha,
+        &metadata::OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: "CORNER SHOP\nTOTAL 45.00".to_string(),
+        },
+    )
+    .unwrap();
+    let file_rel = "Inbox/file.png";
+    let file_path = root.join(file_rel);
+    std::fs::write(&file_path, b"invented filing paper").unwrap();
+    let file_sha = fsops::sha256_file(&file_path).unwrap();
+    metadata::write_ocr_record(
+        &root,
+        &file_sha,
+        &metadata::OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: text.to_string(),
+        },
+    )
+    .unwrap();
+    println!("setup {:?}", setup.elapsed());
+
+    let pause = money_backfill::testing::pause_at_index(0);
+    let state = AppState::new(&data, Arc::new(QuietEngine));
+    let t = Instant::now();
+    state.vault_choose(&root).unwrap();
+    println!("open vault {:?}", t.elapsed());
+    assert!(
+        pause.wait_reached(Duration::from_secs(60)),
+        "backfill paused at first untyped paper"
+    );
+    let inbox_id = state
+        .list_inbox()
+        .unwrap()
+        .iter()
+        .find(|row| row.path == inbox_rel)
+        .unwrap()
+        .id;
+
+    let t = Instant::now();
+    let first = state.suggest_file(inbox_id).unwrap();
+    println!("one suggestion (first, loads list) {:?}", t.elapsed());
+    assert!(first.money.is_some());
+    let t = Instant::now();
+    for _ in 0..200 {
+        state.suggest_file(inbox_id).unwrap();
+    }
+    println!("200 suggestions {:?}", t.elapsed());
+
+    let file_id = state
+        .list_inbox()
+        .unwrap()
+        .iter()
+        .find(|row| row.path == file_rel)
+        .unwrap()
+        .id;
+    let t = Instant::now();
+    state
+        .file_file(
+            file_id,
+            ligpit_lib::commands::FileEdits {
+                shelf: Some("Receipts".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    println!("one filing {:?}", t.elapsed());
+    let before_release = count_money_files(&root);
+    pause.release();
+    money_backfill::testing::clear();
+    let t = Instant::now();
+    let target = paper_count + 1;
+    while count_money_files(&root) < target {
+        if t.elapsed() > Duration::from_secs(300) {
+            panic!(
+                "backfill did not finish: {} of {} (before release {})",
+                count_money_files(&root),
+                target,
+                before_release
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    println!(
+        "whole backfill of {} papers with {} typed {:?} (records before release {})",
+        paper_count,
+        typed_count,
+        t.elapsed(),
+        before_release
     );
 }

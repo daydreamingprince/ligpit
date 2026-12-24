@@ -1032,6 +1032,18 @@ impl Db {
         Ok(changed)
     }
 
+    pub fn files_by_sha(&self, sha256: &str) -> Result<Vec<FileRow>, DbError> {
+        let conn = self.lock_conn()?;
+        let sql = format!("SELECT {FILE_ROW_COLUMNS} FROM files WHERE sha256 = ?1 ORDER BY id ASC");
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([sha256], file_row_from_row)?;
+        let mut files = Vec::new();
+        for row in rows {
+            files.push(row?);
+        }
+        Ok(files)
+    }
+
     pub fn find_file_by_sha(&self, sha256: &str) -> Result<Option<FileRow>, DbError> {
         let conn = self.lock_conn()?;
         let sql = format!(

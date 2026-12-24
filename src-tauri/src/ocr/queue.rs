@@ -686,6 +686,16 @@ fn finish_reading(inner: &Inner, job: &Job, sha256: &str, reading: &Reading) -> 
         }
         Ok(_) => {
             emit(inner, &job.path, reading.state, reading.detail.as_deref());
+            let rows = inner
+                .with_db(|db| db.files_by_sha(sha256))
+                .and_then(|rows| rows.ok())
+                .unwrap_or_default();
+            crate::money_backfill::fill_after_finished_reading(
+                &inner.vault,
+                &rows,
+                &reading.text,
+                reading.state_name,
+            );
             false
         }
         Err(_) => {

@@ -615,24 +615,25 @@ fn check_ligpit_subdir(
 }
 
 fn read_capped(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, MetadataError> {
-    match kind_of(path)? {
+    let meta = match fsops::entry_kind_and_metadata_no_follow(path).map_err(|source| {
+        MetadataError::Io {
+            path: path.to_path_buf(),
+            source,
+        }
+    })? {
         None => return Ok(None),
-        Some(EntryKind::Link) => {
+        Some((EntryKind::Link, _)) => {
             return Err(MetadataError::Link {
                 path: path.to_path_buf(),
             })
         }
-        Some(EntryKind::File) => {}
-        Some(_) => {
+        Some((EntryKind::File, meta)) => meta,
+        Some((_kind, _)) => {
             return Err(MetadataError::NotFile {
                 path: path.to_path_buf(),
             })
         }
-    }
-    let meta = fs::symlink_metadata(path).map_err(|source| MetadataError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    };
     if meta.len() > limit {
         return Err(MetadataError::TooLarge {
             path: path.to_path_buf(),

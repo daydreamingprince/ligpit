@@ -632,6 +632,7 @@ impl AppState {
             inner.shown_names.clear();
             inner.own_filenames.clear();
         }
+        crate::money::clear_choice_cache();
         let queue = Arc::new(
             OcrQueue::with_engine(&root, Arc::clone(&db), Arc::clone(&self.engine))
                 .map_err(|_| CommandError::new("readingFailed", "Text reading couldn't start."))?,
@@ -1084,12 +1085,8 @@ impl Gates {
         db: &Db,
         sha256: &str,
     ) -> Result<ShaGates, crate::db::DbError> {
-        let rows = db.files()?;
-        let mut ids: Vec<i64> = rows
-            .into_iter()
-            .filter(|row| row.sha256 == sha256)
-            .map(|row| row.id)
-            .collect();
+        let rows = db.files_by_sha(sha256)?;
+        let mut ids: Vec<i64> = rows.into_iter().map(|row| row.id).collect();
         ids.sort_unstable();
         ids.dedup();
         let files = ids.into_iter().map(|id| self.acquire_file(id)).collect();
@@ -1463,7 +1460,7 @@ pub mod testing {
     static PAGE_IMAGE_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
     static IMPORT_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
     static IMPORT_AFTER_PAUSE: Mutex<Option<(Arc<PauseGate>, String, usize)>> = Mutex::new(None);
-    static FILING_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
+    static FILING_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
 
     pub fn pause_next_page_image(marker: &str) -> Arc<PauseGate> {
         let gate = Arc::new(PauseGate::new());
@@ -1514,21 +1511,19 @@ pub mod testing {
 
     pub fn pause_next_filing(marker: &str) -> Arc<PauseGate> {
         let gate = Arc::new(PauseGate::new());
-        *FILING_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) =
-            Some((Arc::clone(&gate), marker.to_string()));
+        FILING_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((Arc::clone(&gate), marker.to_string()));
         gate
     }
 
     pub(crate) fn take_filing_pause_for(path: &str) -> Option<Arc<PauseGate>> {
         let mut slot = FILING_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
-        let matches = slot
-            .as_ref()
-            .is_some_and(|(_, marker)| path.contains(marker.as_str()));
-        if matches {
-            slot.take().map(|(gate, _)| gate)
-        } else {
-            None
-        }
+        let index = slot
+            .iter()
+            .position(|(_, marker)| path.contains(marker.as_str()))?;
+        Some(slot.remove(index).0)
     }
 
     pub(crate) fn take_import_pause_for<I: Iterator<Item = String>>(

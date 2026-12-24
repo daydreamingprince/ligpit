@@ -84,49 +84,7 @@ pub(crate) fn typed_currency_choices(
     root: &Path,
     shop: Option<&str>,
 ) -> (Option<String>, Option<String>) {
-    let Ok(records) = money::list(root) else {
-        return (None, None);
-    };
-    let mut typed: Vec<(Option<i64>, String, String, Option<String>)> = Vec::new();
-    for record in records {
-        if record.source != MoneySource::Typed {
-            continue;
-        }
-        let Some(currency) = record.currency.as_deref() else {
-            continue;
-        };
-        if amounts::decimal_places(currency).is_none() {
-            continue;
-        }
-        let metadata = metadata::read_metadata(root, &record.sha256).ok().flatten();
-        let filed_at = metadata.as_ref().and_then(|value| value.filed_at_us);
-        let store = metadata
-            .as_ref()
-            .and_then(|value| value.store.clone())
-            .or_else(|| record.kind_type.clone());
-        typed.push((filed_at, currency.to_string(), record.sha256, store));
-    }
-    typed.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
-            .then_with(|| right.1.cmp(&left.1))
-            .then_with(|| right.2.cmp(&left.2))
-    });
-    let usual_currency = typed.first().map(|(_, currency, _, _)| currency.clone());
-    let wanted_shop = shop.map(str::trim).filter(|value| !value.is_empty());
-    let shop_currency = wanted_shop.and_then(|wanted| {
-        typed
-            .iter()
-            .find(|(_, _, _, store)| {
-                store
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|store| store.eq_ignore_ascii_case(wanted))
-            })
-            .map(|(_, currency, _, _)| currency.clone())
-    });
-    (shop_currency, usual_currency)
+    money::typed_currency_choices(root, shop)
 }
 
 fn basename(path: &str) -> &str {
@@ -144,12 +102,97 @@ fn modified_date_from_ms(mtime_ms: i64) -> Option<NaiveDate> {
         .map(|time| time.date_naive())
 }
 
+pub(crate) fn read_ocr_text_for_money(vault: &Path, sha256: &str) -> (String, bool) {
+    match metadata::read_ocr_record(vault, sha256) {
+        Ok(Some(record)) => {
+            let finished = matches!(record.state.as_str(), "done" | "partial" | "no_text");
+            let text = record.text.replace("\r\n", "\n").replace('\r', "\n");
+            (text, finished)
+        }
+        _ => (String::new(), false),
+    }
+}
+
+pub(crate) fn read_finished_text(vault: &Path, sha256: &str) -> Option<String> {
+    let (text, finished) = read_ocr_text_for_money(vault, sha256);
+    finished.then_some(text)
+}
+
 pub(crate) fn read_text(vault: &Path, sha256: &str) -> String {
-    metadata::read_ocr_record(vault, sha256)
+    read_ocr_text_for_money(vault, sha256).0
+}
+
+/// Fills the money record when a reading finishes for a paper that is already
+/// filed. A badly damaged record is left byte-for-byte alone.
+pub(crate) fn fill_after_finished_reading(
+    vault: &Path,
+    rows: &[FileRow],
+    text: &str,
+    ocr_state: &str,
+) {
+    if !matches!(ocr_state, "done" | "partial" | "no_text") {
+        return;
+    }
+    let Some(row) = rows.iter().find(|row| {
+        row.shelf.is_some()
+            && metadata::is_valid_sha256(&row.sha256)
+            && metadata::is_valid_rel_path(&row.vault_rel_path)
+    }) else {
+        return;
+    };
+    let Ok(existing) = money::read(vault, &row.sha256) else {
+        return;
+    };
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let filename = basename(&row.vault_rel_path);
+    let suggestion = suggestion_for_parts(filename, &normalized, row.mtime_ms);
+    let auto_allowed = !matches!(suggestion.doc_kind, RuleDocKind::Id | RuleDocKind::Letter);
+    let shop = metadata::read_metadata(vault, &row.sha256)
         .ok()
         .flatten()
-        .map(|record| record.text.replace("\r\n", "\n").replace('\r', "\n"))
-        .unwrap_or_default()
+        .and_then(|record| record.store)
+        .or_else(|| row.store_text.clone());
+    let (shop_currency, usual_currency) = typed_currency_choices(vault, shop.as_deref());
+    let choices = CurrencyChoices {
+        shop_currency: shop_currency.as_deref(),
+        usual_currency: usual_currency.as_deref(),
+    };
+    let reading = if existing.is_none() && !auto_allowed {
+        None
+    } else {
+        read_money_from_text(&normalized, suggestion.doc_kind, &choices)
+    };
+    let doc_kind = money_doc_kind(suggestion.doc_kind);
+    match existing {
+        None => {
+            if !auto_allowed {
+                return;
+            }
+            let record = match reading {
+                Some(reading) => {
+                    MoneyRecord::from_reading(&row.sha256, &row.vault_rel_path, doc_kind, &reading)
+                }
+                None => MoneyRecord::new(
+                    &row.sha256,
+                    &row.vault_rel_path,
+                    doc_kind,
+                    MoneySource::Read,
+                ),
+            };
+            let _ = money::write(vault, &record);
+        }
+        Some(mut record) => {
+            if record.total_minor.is_some() {
+                return;
+            }
+            let Some(reading) = reading else {
+                return;
+            };
+            if money::fill_missing_amount(&mut record, &reading, doc_kind) {
+                let _ = money::write(vault, &record);
+            }
+        }
+    }
 }
 
 pub(crate) fn suggestion_for_parts(filename: &str, text: &str, mtime_ms: i64) -> rules::Suggestion {
@@ -205,12 +248,20 @@ pub(crate) fn run(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<At
         if current.sha256 != row.sha256 || current.shelf.is_none() {
             continue;
         }
+        if matches!(current.ocr_state.as_str(), "queued" | "running") {
+            continue;
+        }
         if cancel.load(Ordering::SeqCst) {
             break;
         }
-        let text = read_text(root, &current.sha256);
+        let Some(text) = read_finished_text(root, &current.sha256) else {
+            continue;
+        };
         let filename = basename(&current.vault_rel_path);
         let suggestion = suggestion_for_parts(filename, &text, current.mtime_ms);
+        if amount_kind_for_doc(suggestion.doc_kind).is_none() {
+            continue;
+        }
         let shop = metadata::read_metadata(root, &current.sha256)
             .ok()
             .flatten()
@@ -221,9 +272,6 @@ pub(crate) fn run(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<At
             shop_currency: shop_currency.as_deref(),
             usual_currency: usual_currency.as_deref(),
         };
-        if amount_kind_for_doc(suggestion.doc_kind).is_none() {
-            continue;
-        }
         let reading = read_money_from_text(&text, suggestion.doc_kind, &choices);
         let record = match reading {
             Some(reading) => MoneyRecord::from_backfill(

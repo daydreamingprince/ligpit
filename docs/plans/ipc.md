@@ -43,14 +43,14 @@ Command error codes:
 | `invalidDate` | A date was not a real `YYYY-MM-DD` date. |
 | `metadataFailed` | The file's metadata could not be saved. |
 | `invalidAmount` | A money field was not a valid amount, currency code or direction. Nothing was changed. |
-| `moneyFailed` | The paper's money record could not be read or saved. Nothing was changed. |
+| `moneyFailed` | A typed money change could not be read or saved, or the paper's money record is damaged. Nothing was changed. Damaged records never block filing, moving or Undo when no typed money change is involved, and are left untouched. |
 | `moveFailed` | A move failed and nothing was lost. For `file_file` the file is still in Inbox; for a filed paper the message names a read-only folder or says nothing was changed. |
 | `notFiled` | `move_file` or `rename_file` was called on a paper still in Inbox. |
 | `invalidName` | `rename_file` was called with an empty name. |
 | `fileChanged` | The file's bytes no longer match what Ligpit filed, so nothing was moved. |
 | `fileInUse` | Windows refused the move because another program has the file open. |
 | `notDownloaded` | The file is a synced-folder placeholder that is not downloaded. |
-| `newerLigpit` | A newer Ligpit saved this paper's details. Nothing was moved or written. |
+| `newerLigpit` | A newer Ligpit saved this paper's details or money record and a typed money change would replace it. Nothing was moved or written. Without a typed money change, a newer money record is left untouched and does not block the action. |
 | `unsupported` | Ligpit does not read this type of file. |
 | `showFailed` | The system could not show the file in Finder or Explorer. |
 | `indexFailed` | The index could not be read, rebuilt or updated. |
@@ -507,11 +507,16 @@ overwritten and a collision gets a numbered suffix. Metadata `.ligpit` JSON is
 written before and after the move; if the index update fails after the move,
 the file and metadata are still correct after a rebuild and the command returns
 `indexFailed`. A file still being read can be filed, and its OCR result lands on
-the new row by content hash. Money edits are checked and the money record is
-written beside the pre-move metadata; if writing money fails, papers, metadata
-and money are left as they were and nothing moves. Calling `file_file` twice
-quickly files once: the second call returns the same filed file with `from` set
-to the new path.
+the new row by content hash. Money edits are checked and saved with the paper.
+When no amount was typed, a paper with no finished reading gets no money record
+yet; when its reading finishes, an amount is filled in if it is still filed.
+A finished reading that truly has no amount may keep an empty record so it is
+not read again. A damaged or newer money record never blocks filing: it is left
+byte-for-byte untouched and the paper still files. If disk refuses to save a
+self-read amount, the paper still files and the background backfill fills it in
+later. If a typed amount cannot be saved, papers, metadata and money are left
+as they were and nothing moves. Calling `file_file` twice quickly files once:
+the second call returns the same filed file with `from` set to the new path.
 
 ### `undo_filing(id)`
 
@@ -585,7 +590,8 @@ for a double call, for undo right after `file_file`, `move_file` or
 `rename_file` returns, for undo while another paper is being moved, and for
 filing the same paper again after undo. Undo also puts back or removes the
 money record written by filing; if the money record was changed after filing
-it is kept. If the move back succeeds but the index update fails, it returns
+it is kept, and a damaged or newer money record is left untouched while the
+paper still returns to Inbox. If the move back succeeds but the index update fails, it returns
 `indexFailed`; the file and metadata are already restored and the next start
 shows the file correctly.
 
@@ -603,7 +609,11 @@ Result: none (`null` on the wire).
 The record is rescaled to the new currency's decimal places using whole-number
 arithmetic; a change that cannot be exact keeps the old total and places and
 sets `amountNeedsCheck`. Choosing a currency makes the answer `typed`, so
-reading or backfill never replaces it. Invalid codes return `invalidAmount`
+reading or backfill never replaces it, except that a later reading fills in a
+missing amount while keeping the chosen currency. A filed paper with no saved
+record starts from its saved reading, just as `file_file` does; if its reading
+has not finished, the record keeps the chosen currency and no amount, and the
+later reading fills in only the amount. Invalid codes return `invalidAmount`
 and change nothing. The command takes the file gates for every index row with
 the same content hash in ascending id order, then the content gate, then the
 shared folder lock, before writing. Only filed papers can be changed; an
