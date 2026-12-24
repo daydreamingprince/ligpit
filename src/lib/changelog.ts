@@ -29,7 +29,7 @@ export interface EntriesForVersionOptions {
 
 /**
  * Entries for the running version and older, newest first. Unreleased is only
- * included in development builds. Sections keep their `forDevelopers` mark.
+ * included in development builds, and only when it lists something. Sections keep their `forDevelopers` mark.
  */
 export function entriesForVersion(
   runningVersion: string,
@@ -38,7 +38,7 @@ export function entriesForVersion(
   const source = options.changelog ?? changelog;
   const includeUnreleased = options.includeUnreleased ?? import.meta.env.DEV;
   return source.versions.filter((entry) => {
-    if (entry.version === 'Unreleased') return includeUnreleased;
+    if (entry.version === 'Unreleased') return includeUnreleased && entry.sections.length > 0;
     return compareSemver(entry.version, runningVersion) <= 0;
   });
 }

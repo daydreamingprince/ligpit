@@ -80,6 +80,6 @@ test('What’s new lists the bundled changelog', async ({ page }) => {
   const news = page.getByRole('dialog', { name: 'What’s new' });
   await expect(news.getByRole('heading', { name: 'What’s new' })).toBeVisible();
   await expect(news).toContainText('You have version 0.1.0');
-  await expect(news.getByRole('heading', { level: 2 })).toContainText('Unreleased');
-  await expect(news).toContainText('There is nothing to download yet.');
+  await expect(news.getByRole('heading', { level: 2 })).toContainText('Version 0.1.0');
+  await expect(news).toContainText('Salamat for trying it.');
 });

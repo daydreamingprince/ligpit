@@ -88,6 +88,11 @@ Second paragraph with a [link](https://example.com/a).
   assert.match(notes, /First paragraph\.\n\nSecond paragraph with a \[link\]\(https:\/\/example\.com\/a\)\./);
 });
 
+test('ends the notes with the closing words of the entry', () => {
+  const text = '# Changelog\n\n## [2.0.0] - 2027-01-01\n\n### Added\n\n- One thing.\n\nThank you.\n';
+  assert.match(releaseNotesForVersion(text, '2.0.0'), /- One thing\.\n\nThank you\.\n$/);
+});
+
 test('refuses a version that has no entry', () => {
   assert.throws(
     () => releaseNotesForVersion(SAMPLE, '9.9.9'),

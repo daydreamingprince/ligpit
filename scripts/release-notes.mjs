@@ -79,6 +79,9 @@ function renderEntry(entry) {
         .join('\n')}`);
     }
   }
+  for (const part of paragraphs(entry.outro ?? [])) {
+    blocks.push(renderTokens(part));
+  }
   return `${blocks.join('\n\n')}\n`;
 }
 

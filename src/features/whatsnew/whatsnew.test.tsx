@@ -48,9 +48,10 @@ describe('What’s new', () => {
     // Loading the real module takes a turn or two.
     await import('../../lib/changelog');
     await open();
-    expect(await screen.findByRole('heading', { level: 2, name: /Unreleased, in progress/ })).toBeVisible();
+    expect(await screen.findByRole('heading', { level: 2, name: /Version 0\.1\.0/ })).toBeVisible();
     expect(screen.getByRole('button', { name: /^About Esc/ })).toHaveFocus();
-    expect(entriesForVersion('0.1.0', { includeUnreleased: false })).toEqual([]);
+    expect(entriesForVersion('0.1.0', { includeUnreleased: false }).map((e) => e.version)).toEqual(['0.1.0']);
+    expect(screen.getByText(/Salamat for trying it\./)).toBeVisible();
   });
 
   it('goes back one step at a time on Escape, returning focus and letting no key through', async () => {
