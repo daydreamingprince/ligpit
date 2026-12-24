@@ -1,0 +1,1802 @@
+[
+  {
+    "id": "ph2-01-sari-tin-cash-change",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "ALING MERCY SARI-SARI\nBrgy. Bagong Silang, Quezon City\nVAT Reg TIN 100-200-300-000\n2x Bear Brand 12.00 each   24.00\n1x Lucky Me pancit canton  15.50\nTOTAL DUE             ₱ 39.50\nCASH                  ₱ 50.00\nSUKLI                  ₱ 10.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 3950,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total due with peso sign and Philippine TIN; cash and sukli excluded"
+    }
+  },
+  {
+    "id": "ph2-02-sari-photo-columns-tin",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "TINDAHAN NI MANONG PEDRO\nVAT Reg TIN 000-555-777-000\nSan Pedro, Laguna\nSUB TOTAL\nVAT 12%\nTOTAL\nCASH\nSUKLI\n1,0O0.OO\n107.14\n1,107.14\n1,500.00\n392.86",
+    "choices": {},
+    "expected": {
+      "amount_minor": 110714,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "phone photo with torn label and figure columns; O for zero in subtotal; total row 1,107.14; TIN shows PHP"
+    }
+  },
+  {
+    "id": "ph2-03-supermarket-senior-vat",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "FRESHMARK SUPERMARKET\nQuezon City\nGroceries           2,150.00\nSenior discount      430.00\nVATable Sales      1,535.71\nVAT 12%              184.29\nVAT-Exempt Sales         0.00\nTOTAL DUE           1,720.00\nCash                2,000.00\nChange                280.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 172000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Philippine address; total due after senior discount; VATable, VAT and VAT-exempt lines excluded"
+    }
+  },
+  {
+    "id": "ph2-04-pwd-discount-columns",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "LOLA'S CARINDERIA\nVAT REG TIN 000-888-111-000\nPWD ID: SAMPLE-0001\nGross\nLess VAT\nLess PWD 20%\nTOTAL DUE\nCASH\nCHANGE\n1,250.00\n133.93\n223.21\n892.86\n1,000.00\n107.14",
+    "choices": {},
+    "expected": {
+      "amount_minor": 89286,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns; PWD discount and VAT lines excluded; total due 892.86; TIN shows PHP"
+    }
+  },
+  {
+    "id": "ph2-05-sari-ocr-comma-dot",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SARI-SARI NI ATE BABY\nTIN 000-123-456-000\nSafeguard 2x 45,00 = 9O,OO\nTOTAL 1O8,5O\nBAYAD 15O,OO\nSUKLI 41,50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 10850,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "phone photo with O for zero and comma read for dot; total 108.50; TIN shows PHP; bayad and sukli excluded"
+    }
+  },
+  {
+    "id": "ph2-06-sari-missing-sign-no-clue",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "KAPITBAHAY STORE\nTOTAL\n 185.50\nCASH 200.00\nSUKLI 14.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 18550,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "no currency sign and no address or tax clue, so currency is asked; clear total figure is kept in hundredths"
+    }
+  },
+  {
+    "id": "ph2-07-photo-missing-sign-address",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SARI STORE\nCebu City\nTOTAL 250.00\nCash 300.00\nChange 50.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 25000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "address clue Cebu City settles PHP without a currency sign; cash and change excluded"
+    }
+  },
+  {
+    "id": "ph2-08-missing-sign-tin-only",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "BAHAY TINDAHAN\nVAT REG TIN 000-777-888-000\nTOTAL 640.00\nCASH 1,000.00\nCHANGE 360.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 64000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "only the VAT TIN shows the Philippines; total 640.00 is clear"
+    }
+  },
+  {
+    "id": "ph2-09-cut-total-faded",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SARI-SARI\nTIN 000-111-222-000\nItem 15.00\nSUBTOTAL 15.00\nTOTAL",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "faded phone photo cut off after the total label; no total figure; item and subtotal must not be taken"
+    }
+  },
+  {
+    "id": "ph2-10-faded-ocr-no-sign",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "EATERY FADED\nulam 95.OO\nrice 3O.OO\nT0TAL 125.OO\nCASH 15O\nsalamat",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12500,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "faded thermal phone photo with O for zero; total 125.00 is clear, no clue so currency asks"
+    }
+  },
+  {
+    "id": "ph2-11-photo-columns-missing-figure",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SARI STORE\nTIN 000-000-000-001\nSUBTOTAL\nVAT\nTOTAL\nCASH\nCHANGE\n500.00\n60.00\n560.00\n600.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 56000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "torn columns with the change figure faded away; total still lines up with third label and is marked for check; TIN shows PHP"
+    }
+  },
+  {
+    "id": "ph2-12-supermarket-columns-excluded",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "MINIMART PHOTO\nDavao City\nSUBTOTAL\nVAT\nTOTAL\nCASH\nCHANGE\n340.00\n40.80\n38O.8O\n500.00\n119.20",
+    "choices": {},
+    "expected": {
+      "amount_minor": 38080,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns; O for zero in total 380.80; Davao City settles PHP; cash and change excluded"
+    }
+  },
+  {
+    "id": "ph2-13-service-charge-columns",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "ALON GROCERY\nDavao City\nSUBTOTAL\nSERVICE CHARGE\nTOTAL\nCASH\nCHANGE\n900.00\n45.00\n945.00\n1,000.00\n55.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 94500,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns; subtotal and service charge excluded; total 945.00"
+    }
+  },
+  {
+    "id": "ph2-14-row-columns",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "KUBO MART\nManila, Philippines\nTOTAL          CASH\n₱1,280.00     ₱1,500.00\nCHANGE        ₱220.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 128000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "row with total and cash side by side; total lines up with first figure; cash and change excluded"
+    }
+  },
+  {
+    "id": "ph2-15-gcash-fee-ocr",
+    "country": "PH",
+    "kind": "payment_screenshot",
+    "text": "GCash e-Receipt\nY0u sent ₱l,000.00 to JU** C.\nFee ₱15.00\nTotal debited ₱1,015.00\nRef No. 0000-1111",
+    "choices": {},
+    "expected": {
+      "amount_minor": 100000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "phone photo with O and l OCR swaps; sent amount 1,000.00 wins over fee and total debited"
+    }
+  },
+  {
+    "id": "ph2-16-maya-received",
+    "country": "PH",
+    "kind": "payment_screenshot",
+    "text": "Maya\nYou received ₱2,450.00 from M. Sample\nReference 000-000-000\nSuccessful",
+    "choices": {},
+    "expected": {
+      "amount_minor": 245000,
+      "currency": "PHP",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Maya receipt says received, so money is in"
+    }
+  },
+  {
+    "id": "ph2-17-gcash-request-pending",
+    "country": "PH",
+    "kind": "payment_screenshot",
+    "text": "GCash\nPayment request ₱400.00\nNot yet paid",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "PHP",
+      "direction": "not_payment",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "payment request not yet paid is not money moved and is marked"
+    }
+  },
+  {
+    "id": "ph2-18-ereceipt-paid-label",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "Payment successful\nYou paid with Maya\nPHP 1,299.00\nMerchant: Sample Shop\nBalance after: PHP 9,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 129900,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "two label lines above one figure; paid 1,299.00 is the total and balance after is excluded"
+    }
+  },
+  {
+    "id": "ph2-19-ereceipt-sent-total",
+    "country": "PH",
+    "kind": "payment_screenshot",
+    "text": "MadeUpPay\nExpress Send\nAmount 500.00\nTotal Amount Sent P515.00\nRef No. 9012 345 678901\nDate Dec 12, 2026",
+    "choices": {},
+    "expected": {
+      "amount_minor": 51500,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total amount sent including fee is the payment; P prefix on amount"
+    }
+  },
+  {
+    "id": "ph2-20-power-previous-balance",
+    "country": "PH",
+    "kind": "bill",
+    "text": "ILAW NG BAYAN ELECTRIC\nStatement of Account\nPrevious Balance        1,250.00\nCurrent Charges        2,345.60\nLate Payment Surcharge   25.00\nTOTAL AMOUNT DUE   PHP 3,620.60\nDue Date: 12/22/2026",
+    "choices": {},
+    "expected": {
+      "amount_minor": 362060,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "power bill; previous balance and surcharge lines are not the total; total amount due is 3,620.60"
+    }
+  },
+  {
+    "id": "ph2-21-power-vat-minimum",
+    "country": "PH",
+    "kind": "bill",
+    "text": "MERALCO-LIKE POWER\nQuezon City, Philippines\nBill Date 04 Dec 2026\nPrevious Balance      1,000.00\nCurrent Charges       1,800.00\nVAT 12%                 216.00\nTOTAL AMOUNT DUE    ₱3,016.00\nMinimum Amount Due  ₱ 500.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 301600,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "previous balance, VAT and minimum due are excluded; total amount due 3,016.00"
+    }
+  },
+  {
+    "id": "ph2-22-water-previous-balance",
+    "country": "PH",
+    "kind": "bill",
+    "text": "TUBIG NG LUNGSOD\nTIN 000-444-555-000\nPrevious Balance    350.00\nCurrent Charges     420.00\nTOTAL AMOUNT DUE    770.00\nAmount After Due Date  800.80",
+    "choices": {},
+    "expected": {
+      "amount_minor": 77000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "water bill without a sign; TIN shows PHP; amount after due date and previous balance excluded; total due 770.00"
+    }
+  },
+  {
+    "id": "ph2-23-water-missing-sign-no-clue",
+    "country": "PH",
+    "kind": "bill",
+    "text": "LUNGSOD WATER\nBilling Period Nov 2026\nTotal Amount Due 350.50\nDue Date 12/20/2026",
+    "choices": {},
+    "expected": {
+      "amount_minor": 35050,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "no currency sign and no address or tax clue; currency asks while the clear total 350.50 is kept"
+    }
+  },
+  {
+    "id": "ph2-24-internet-bill",
+    "country": "PH",
+    "kind": "bill",
+    "text": "NETLINK FIBER\nManila, Philippines\nMonthly Plan          1,499.00\nPrevious Balance        149.90\nLess Payment           -149.90\nTOTAL AMOUNT DUE  PHP 1,499.00\nDue Date 15 Dec 2026",
+    "choices": {},
+    "expected": {
+      "amount_minor": 149900,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "previous balance and payment lines excluded; total amount due 1,499.00"
+    }
+  },
+  {
+    "id": "ph2-25-card-previous-minimum",
+    "country": "PH",
+    "kind": "bill",
+    "text": "BANKO SAMPLE CARD\nStatement Date 05 Dec 2026\nPrevious Balance       4,000.00\nPayments              -1,500.00\nPurchases              2,250.00\nFinance Charge            75.00\nTotal Amount Due   PHP 4,825.00\nMinimum Amount Due PHP   500.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 482500,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "card statement; previous balance, payments, purchases and minimum are excluded; total amount due 4,825.00"
+    }
+  },
+  {
+    "id": "ph2-26-card-minimum-only",
+    "country": "PH",
+    "kind": "bill",
+    "text": "CARD STATEMENT\nManila, Philippines\nPrevious Balance 5,000.00\nMinimum Payment Due 500.00\nPayment Due Date 04 Jan 2027",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "only previous balance and minimum payment are shown, so no payable total is invented"
+    }
+  },
+  {
+    "id": "ph2-27-card-total-due",
+    "country": "PH",
+    "kind": "bill",
+    "text": "CCARD\nTIN 000-111-222-333\nStatement Balance  2,000.00\nTotal Due          2,050.00\nAmount After Due Date 2,152.50\nMinimum Due         200.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 205000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total due beats statement balance; amount after due date and minimum due excluded"
+    }
+  },
+  {
+    "id": "ph2-28-instalment-amount-due",
+    "country": "PH",
+    "kind": "bill",
+    "text": "BAHAY APPLIANCE FINANCING\nInstalment Notice 4 of 12\nLoan principal 25,000.00\nPaid to date 6,249.99\nOutstanding balance 18,750.01\nAMOUNT DUE THIS MONTH PHP 2,083.33\nDue 15 Dec 2026",
+    "choices": {},
+    "expected": {
+      "amount_minor": 208333,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "instalment notice; amount due this month is the payable figure, not principal or outstanding balance"
+    }
+  },
+  {
+    "id": "ph2-29-instalment-contract",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "FURNITURE STORE\nCebu City\nTOTAL CONTRACT PRICE 60,000.00\nINSTALLMENT PAYMENT 5,000.00\nBALANCE 55,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "contract price and instalment payment both appear, so the amount is left empty and marked"
+    }
+  },
+  {
+    "id": "ph2-30-payslip-net",
+    "country": "PH",
+    "kind": "payslip",
+    "text": "SAMPLE MANUFACTURING\nPAYSLIP Nov 2026\nGross Pay 32,000.00\nSSS 1,400.00\nPhilHealth 450.00\nPag-IBIG 200.00\nWithholding Tax 2,850.00\nTotal Deductions 4,900.00\nNET PAY PHP 27,100.00\nYTD Gross 352,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2710000,
+      "currency": "PHP",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "net pay wins over gross, deductions and year-to-date gross; money in"
+    }
+  },
+  {
+    "id": "ph2-31-payslip-photo-columns",
+    "country": "PH",
+    "kind": "payslip",
+    "text": "PAYSLIP\nTIN 000-555-666-000\nGROSS PAY\nDEDUCTIONS\nNET PAY\n28,000.00\n3,360.00\n24,640.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2464000,
+      "currency": "PHP",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn payslip columns; net pay row is 24,640.00; TIN shows PHP; money in"
+    }
+  },
+  {
+    "id": "ph2-32-refund-slip",
+    "country": "PH",
+    "kind": "refund",
+    "text": "SARI-SARI STORE\nREFUND SLIP\nReturned milk 2 pcs\nTOTAL REFUND -120.00\nRefunded in cash ₱120.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "PHP",
+      "direction": "in",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "refund slip is money in and stays empty marked"
+    }
+  },
+  {
+    "id": "ph2-33-credit-note",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "ABC TRADING\nCREDIT NOTE\nItem return 500.00\nTotal credit 500.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "in",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "credit note is money in and stays empty marked; no currency clue"
+    }
+  },
+  {
+    "id": "ph2-34-quotation",
+    "country": "PH",
+    "kind": "quotation",
+    "text": "GAWANG KUSINA\nQUOTATION No. 2026-07\nMaterials 12,000.00\nLabor 5,000.00\nTOTAL 17,000.00\nValid 15 days",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "quotation is not a payment and stays empty"
+    }
+  },
+  {
+    "id": "ph2-35-warranty-price-paid",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "APPLIANCE WARRANTY CARD\nModel: WM-SAMPLE\nSerial 000111222\nPurchased 01 Dec 2026\nPrice Paid ₱18,500.00\nWarranty 1 year",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1850000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "warranty card shows price paid, which is money out"
+    }
+  },
+  {
+    "id": "ph2-36-warranty-no-price",
+    "country": "PH",
+    "kind": "other",
+    "text": "LIMITED WARRANTY\nProduct: Rice Cooker\nValid 12 months\nKeep this card",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "warranty card with no price is not a payment"
+    }
+  },
+  {
+    "id": "ph2-37-medical-bill-discount",
+    "country": "PH",
+    "kind": "bill",
+    "text": "HOSPITAL NG SAMPLE\nManila, Philippines\nRoom Charges      4,500.00\nMedicines           850.00\nLaboratory        1,200.00\nSenior Discount   1,310.00\nTOTAL AMOUNT DUE PHP 5,240.00\nHMO Coverage      3,000.00\nBalance After HMO  2,240.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 524000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "medical bill; senior discount and balance after HMO excluded; total amount due 5,240.00"
+    }
+  },
+  {
+    "id": "ph2-38-medical-vat-exempt",
+    "country": "PH",
+    "kind": "bill",
+    "text": "CLINIKA SAMPLE\nTIN 000-333-444-000\nServices 2,000.00\nVAT-Exempt 0.00\nTotal Amount Due 1,800.00\nCash 2,000.00\nChange 200.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 180000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "medical clinic receipt; TIN shows PHP; total amount due 1,800.00; cash and change excluded"
+    }
+  },
+  {
+    "id": "ph2-39-senior-discount-columns",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "KARINDERYA\nBarangay Poblacion, Makati City\nMenu 1,000.00\nLess Senior Citizen 20% 200.00\nVAT Exempt Sale 800.00\nTOTAL DUE 800.00\nCash 1,000.00\nChange 200.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 80000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "senior discount and VAT exempt lines excluded; total due 800.00"
+    }
+  },
+  {
+    "id": "ph2-40-supermarket-photo-columns",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SUPERMARKET PHOTO\nCebu City\nSUB TOTAL\nVAT\nTOTAL\nCASH\nCHANGE\n1,120.00\n134.40\n1,254.40\n1,500.00\n245.60",
+    "choices": {},
+    "expected": {
+      "amount_minor": 125440,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns; subtotal, VAT, cash and change excluded; total 1,254.40"
+    }
+  },
+  {
+    "id": "ph2-41-attached-label-total",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SARI-SARI NI KUYA\nTIN 000-555-111-000\n2x Softdrinks 120.00 240.00\n3x Skyflakes 40.00 120.00\nTOTAL360.00\nCASH500.00\nSUKLI140.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 36000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "labels run into figures without a space; TIN shows PHP; total 360.00; cash and sukli excluded"
+    }
+  },
+  {
+    "id": "ph2-42-missing-decimal-corroborated",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "MINI MART\nTIN 000-222-333-000\nCider 3@3.25 9.75\nTOTAL 975\nCASH 10.00\nCHANGE 0.25",
+    "choices": {},
+    "expected": {
+      "amount_minor": 975,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "OCR dropped the decimal point in total 975; cash less change and the item price show 9.75, so it is read and marked for check"
+    }
+  },
+  {
+    "id": "ph2-43-bakery-comma-decimal",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "BAKERY\nTIN 000-999-888-000\nPandesal 10 pcs 25,00\nTOTAL 25,00\nCash 50,00\nChange 25,00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2500,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "comma read for dot in every figure; total 25.00; TIN shows PHP"
+    }
+  },
+  {
+    "id": "ph2-44-photo-broken-lines",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "TINDAHAN PHOTO\nPasig City\nIce cream 45.00\nBread 30.00\nTOTAL\nAMOUNT DUE\n₱75.00\nCASH ₱100.00\nCHANGE ₱25.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 7500,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "phone photo breaks the total label across two lines; figure is marked because the label was split"
+    }
+  },
+  {
+    "id": "ph2-45-mayan-gcash-fee-label",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "Bayad Online\nBill payment\nAmount due 1,250.00\nService fee 25.00\nTOTAL₱1,275.00\nReference 000-1234",
+    "choices": {},
+    "expected": {
+      "amount_minor": 127500,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total with label joined to peso sign is 1,275.00; service fee line excluded from total label"
+    }
+  },
+  {
+    "id": "ph2-46-medical-labs-photo",
+    "country": "PH",
+    "kind": "bill",
+    "text": "LABORATORY SAMPLE\nQuezon City\nCBC 350.00\nUrinalysis 200.00\nTOTAL\n₱550.00\nHMO 300.00\nBalance after HMO 250.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 55000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "medical lab bill; total label above peso figure; HMO and balance after excluded; total 550.00"
+    }
+  },
+  {
+    "id": "us2-01-photo-total-charged",
+    "country": "US",
+    "kind": "receipt",
+    "text": "CEDAR GRILL\nAustin, TX 78701\nBurger 14.50\nFries 4.00\nSUB\nTAX\nTOTAL\nTIP\nTOTAL CHARGED\n18.50\n1.53\n20.03\n4.00\n24.O3",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2403,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns; O for zero in total charged; total charged including tip is 24.03; state clue settles USD"
+    }
+  },
+  {
+    "id": "us2-02-suggested-tips-only",
+    "country": "US",
+    "kind": "receipt",
+    "text": "BLUE HERON CAFE\nSeattle, WA\nSubtotal 40.00\nTax 3.20\nTOTAL $43.20\nSuggested Tips:\n18% 7.20\n20% 8.00\n22% 8.80\nThank you",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4320,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "suggested tip lines are excluded; total 43.20 remains"
+    }
+  },
+  {
+    "id": "us2-03-tip-line-and-suggested",
+    "country": "US",
+    "kind": "receipt",
+    "text": "HARBOR DINER\nPortland, OR 97205\nFood 30.00\nTax 2.40\nSubtotal 32.40\nTip (18%) 5.83\nTotal 38.23\nSuggested tip 20% 6.48",
+    "choices": {},
+    "expected": {
+      "amount_minor": 3823,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "actual tip line excluded, total 38.23; suggested tip also excluded"
+    }
+  },
+  {
+    "id": "us2-04-fuel-receipt",
+    "country": "US",
+    "kind": "receipt",
+    "text": "QUICKGAS\nDenver, CO\nPUMP 03\nGALLONS 12.500\nPRICE/GAL $3.499\nFUEL TOTAL $43.74\nCARD ****1111",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4374,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "fuel total is the total; gallons and price per gallon are not chosen"
+    }
+  },
+  {
+    "id": "us2-05-fuel-photo-columns",
+    "country": "US",
+    "kind": "receipt",
+    "text": "GAS PHOTO\nSalt Lake City, UT\nGALLONS\nPRICE PER GAL\nTOTAL\n10.250\n3.299\n33.81",
+    "choices": {},
+    "expected": {
+      "amount_minor": 3381,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns: total is the third figure 33.81; state clue settles USD"
+    }
+  },
+  {
+    "id": "us2-06-grocery-photo-missing-sign",
+    "country": "US",
+    "kind": "receipt",
+    "text": "GROCERY PHOTO\nBoise, ID 83702\nBread 3.50\nMilk 4.25\nSUBTOTAL 7.75\nTAX 0.58\nTOTAL 8.33\nCASH 10.00\nCHANGE 1.67",
+    "choices": {},
+    "expected": {
+      "amount_minor": 833,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "no dollar sign; US state code in address settles USD; total 8.33"
+    }
+  },
+  {
+    "id": "us2-07-card-new-balance",
+    "country": "US",
+    "kind": "bill",
+    "text": "CARD SERVICES\nDallas, TX\nPrevious Balance 1,000.00\nPayments -1,000.00\nNew Purchases 350.25\nFINANCE CHARGE 5.00\nNEW BALANCE $355.25\nMINIMUM PAYMENT DUE $35.00\nCredit Limit $5,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 35525,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "new balance is 355.25; previous balance, payments, minimum and credit limit excluded"
+    }
+  },
+  {
+    "id": "us2-08-payslip",
+    "country": "US",
+    "kind": "payslip",
+    "text": "PAY STATEMENT\nMemphis, TN\nGross Pay 3,200.00\nFederal Tax 420.00\nSocial Security 198.40\nMedicare 46.40\nNET PAY 2,535.20\nYTD Gross 76,800.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 253520,
+      "currency": "USD",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "net pay 2,535.20; state clue settles USD; gross and taxes excluded; money in"
+    }
+  },
+  {
+    "id": "us2-09-refund",
+    "country": "US",
+    "kind": "refund",
+    "text": "RETURN RECEIPT\nTOTAL -$18.50\nRefund to card\nAustin, TX",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "USD",
+      "direction": "in",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "return receipt is money in and stays empty marked; state clue settles USD"
+    }
+  },
+  {
+    "id": "us2-10-medical-bill",
+    "country": "US",
+    "kind": "bill",
+    "text": "CLINIC BILL\nAustin, TX\nOffice Visit 250.00\nLab Work 120.00\nInsurance Adjustment -150.00\nTOTAL AMOUNT DUE $220.00\nPrevious Balance $0.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 22000,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total amount due 220.00; insurance adjustment and previous balance excluded"
+    }
+  },
+  {
+    "id": "us2-11-quotation",
+    "country": "US",
+    "kind": "quotation",
+    "text": "QUOTATION\nDenver, CO\nMaterials $600.00\nLabor $900.00\nTOTAL QUOTE $1,500.00\nValid 30 days",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "USD",
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "quotation is not a payment and stays empty; state clue settles USD"
+    }
+  },
+  {
+    "id": "us2-12-warranty-price-paid",
+    "country": "US",
+    "kind": "receipt",
+    "text": "WARRANTY CERTIFICATE\nModel: SAMPLE-1\nPrice Paid $79.99\nPurchased in Austin, TX",
+    "choices": {},
+    "expected": {
+      "amount_minor": 7999,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "warranty card with price paid 79.99; state clue settles USD"
+    }
+  },
+  {
+    "id": "us2-13-photo-columns-tip",
+    "country": "US",
+    "kind": "receipt",
+    "text": "PHOTO DINER\nSeattle, WA\nSUBTOTAL\nTAX\nTIP\nTOTAL CHARGED\n40.00\n3.20\n7.20\n50.40",
+    "choices": {},
+    "expected": {
+      "amount_minor": 5040,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns; total charged gets last figure 50.40; subtotal, tax and tip excluded"
+    }
+  },
+  {
+    "id": "us2-14-two-totals-ambiguous",
+    "country": "US",
+    "kind": "receipt",
+    "text": "STORE RECEIPT\nAustin, TX\nTOTAL $30.00\nGRAND TOTAL $35.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "two equally strong totals differ, so the amount is empty and marked"
+    }
+  },
+  {
+    "id": "eu2-01-germany-receipt",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "BÄCKEREI MUSTER\nBerlin\nBrötchen 2,40\nKaffee 3,20\nSUMME EUR 5,60\nBAR 10,00\nRÜCKGELD 4,40",
+    "choices": {},
+    "expected": {
+      "amount_minor": 560,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "German comma decimals; Summe EUR is 5.60; Bar and Rückgeld excluded"
+    }
+  },
+  {
+    "id": "eu2-02-germany-columns",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "EDEKA MUSTER\nBerlin\nZWISCHENSUMME\nMWST 19%\nSUMME\nBAR\nRÜCKGELD\n40,00\n7,60\n47,60\n50,00\n2,40",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4760,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns; Zwischensumme, MwSt, Bar and Rückgeld excluded; Summe 47.60; Berlin clue settles EUR"
+    }
+  },
+  {
+    "id": "eu2-03-france-bill-balance",
+    "country": "FR",
+    "kind": "bill",
+    "text": "ATELIER EXEMPLE\nLyon\nTotal TTC        1 250,00 €\nAcompte versé     250,00 €\nReste à payer   1 000,00 €\nÉchéance 30/12/2026",
+    "choices": {},
+    "expected": {
+      "amount_minor": 100000,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "reste a payer 1,000.00 is what remains due; total TTC and deposit excluded"
+    }
+  },
+  {
+    "id": "eu2-04-france-photo-columns",
+    "country": "FR",
+    "kind": "receipt",
+    "text": "BOULANGERIE MUSTER\nLyon\nTotal HT\nTVA 20%\nTOTAL TTC\n8,00\n1,60\n9,60",
+    "choices": {},
+    "expected": {
+      "amount_minor": 960,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns without a sign; Lyon settles EUR; Total HT and TVA excluded; total TTC 9.60"
+    }
+  },
+  {
+    "id": "eu2-05-spain-receipt",
+    "country": "ES",
+    "kind": "receipt",
+    "text": "BAR EL EJEMPLO\nMadrid\nBocadillo 5,50\nCafé 2,50\nBASE IMPONIBLE 7,00\nIVA 10% 0,70\nTOTAL 7,70 €\nEFECTIVO 10,00\nCAMBIO 2,30",
+    "choices": {},
+    "expected": {
+      "amount_minor": 770,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "IVA, efectivo and cambio excluded; total 7.70"
+    }
+  },
+  {
+    "id": "eu2-06-spain-medical",
+    "country": "ES",
+    "kind": "bill",
+    "text": "CLÍNICA MUESTRA\nMadrid\nConsulta 80,00\nAnálisis 45,00\nTotal a pagar 125,00 €",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12500,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total a pagar is 125.00"
+    }
+  },
+  {
+    "id": "eu2-07-italy-receipt",
+    "country": "IT",
+    "kind": "receipt",
+    "text": "TRATTORIA CAMPIONE\nRoma\nCoperto x2 4,00\nPizza 24,00\nTOTALE EURO 28,00\nDI CUI IVA 2,26",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2800,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Totale Euro with euro word is 28.00; IVA excluded"
+    }
+  },
+  {
+    "id": "eu2-08-italy-columns",
+    "country": "IT",
+    "kind": "receipt",
+    "text": "NEGOZIO MUSTER\nRoma\nSUBTOTALE\nIVA\nTOTALE\nCONTANTI\n20,00\n4,40\n24,40\n30,00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2440,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns; subtotal, IVA and contanti excluded; totale 24.40; Roma settles EUR"
+    }
+  },
+  {
+    "id": "eu2-09-netherlands-missing-sign",
+    "country": "NL",
+    "kind": "receipt",
+    "text": "SUPER VOORBEELD\nUtrecht\nMelk 2,49\nKaas 4,96\nTOTAAL 7,45\nPINNEN 7,45",
+    "choices": {},
+    "expected": {
+      "amount_minor": 745,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "no euro sign; Utrecht address clue settles EUR; totaal 7.45"
+    }
+  },
+  {
+    "id": "eu2-10-austria-label-next-line",
+    "country": "AT",
+    "kind": "receipt",
+    "text": "PAPIERHAUS MUSTER\nGraz\nKalender 19,90\nNetto 16,58 USt 20% 3,32\nGesamt EUR\n19,90",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1990,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "currency code EUR is on the label line above its figure, so EUR is read with certainty; Gesamt 19.90"
+    }
+  },
+  {
+    "id": "eu2-11-portugal-receipt",
+    "country": "PT",
+    "kind": "receipt",
+    "text": "CAFÉ EXEMPLO\nLisboa\nBica 1,20\nPastel 2,30\nIVA incluído\nTOTAL 3,50 €\nDinheiro 5,00\nTroco 1,50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 350,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "euro sign on total; IVA, Dinheiro and Troco excluded; total 3.50"
+    }
+  },
+  {
+    "id": "eu2-12-belgium-receipt",
+    "country": "BE",
+    "kind": "receipt",
+    "text": "SUPER MARCHÉ\nBruxelles\nPain 2,10\nLait 1,85\nTOTAL 3,95 €\nBancontact",
+    "choices": {},
+    "expected": {
+      "amount_minor": 395,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total with euro sign 3.95"
+    }
+  },
+  {
+    "id": "eu2-13-finland-bill",
+    "country": "FI",
+    "kind": "bill",
+    "text": "ESIMERKKI OY\nTampere\nVeroton 100,00\nALV 24% 24,00\nMaksettava 124,00 EUR\nEräpäivä 18.12.2026",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12400,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Finnish Maksettava total 124.00 with EUR code; Veroton and ALV excluded"
+    }
+  },
+  {
+    "id": "eu2-14-ireland-photo",
+    "country": "IE",
+    "kind": "receipt",
+    "text": "MURPHY'S STORE\nDublin\nTea 3.50\nBread 2.80\nTOTAL €6.30\nCASH €10.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 630,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "phone photo with euro sign joined to figure; total 6.30"
+    }
+  },
+  {
+    "id": "uk2-01-receipt-vat",
+    "country": "GB",
+    "kind": "receipt",
+    "text": "THE ROSE & CROWN\nLeeds\nLunch 24.00\nVAT 20% included\nTOTAL £24.00\nCARD £24.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2400,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Leeds address clue settles GBP; total 24.00; VAT included excluded"
+    }
+  },
+  {
+    "id": "uk2-02-photo-columns-ocr",
+    "country": "GB",
+    "kind": "receipt",
+    "text": "CORNER SHOP\nManchester\nSUBTOTAL\nVAT\nTOTAL\nCASH\nCHANGE\n18.OO\n1.5O\n19.5O\n2O.OO\nO.5O",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1950,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns with O for zero; total 19.50; Manchester settles GBP; cash and change excluded"
+    }
+  },
+  {
+    "id": "uk2-03-energy-bill",
+    "country": "GB",
+    "kind": "bill",
+    "text": "BRIGHTWATT ENERGY\nLondon\nCharges this month £80.00\nPrevious Balance £20.00\nTOTAL TO PAY £100.00\nPay by 19 December 2026",
+    "choices": {},
+    "expected": {
+      "amount_minor": 10000,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "London clue settles GBP; previous balance excluded; total to pay 100.00"
+    }
+  },
+  {
+    "id": "uk2-04-refund",
+    "country": "GB",
+    "kind": "refund",
+    "text": "HARLOW & FINCH\nREFUND\nTeapot 18.99-\nTOTAL -£18.99\nTo your card",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "in",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "refund is money in and stays empty marked; bare pound sign with no clue asks currency"
+    }
+  },
+  {
+    "id": "uk2-05-payslip",
+    "country": "GB",
+    "kind": "payslip",
+    "text": "KESTREL DESIGN LTD\nLondon\nPayslip Dec 2026\nGross Pay 2,500.00\nIncome Tax 290.50\nNational Insurance 116.20\nPension 50.13\nNET PAY £2,043.17",
+    "choices": {},
+    "expected": {
+      "amount_minor": 204317,
+      "currency": "GBP",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "London clue settles GBP; net pay 2,043.17; money in"
+    }
+  },
+  {
+    "id": "uk2-06-quotation",
+    "country": "GB",
+    "kind": "quotation",
+    "text": "FENCEPOST GARDENS\nLondon\nQUOTE\nNet £533.33\nVAT £106.67\nQuote total £640.00\nValid 30 days",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "GBP",
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "quotation is not a payment and stays empty; London clue settles GBP"
+    }
+  },
+  {
+    "id": "uk2-07-medical-bill",
+    "country": "GB",
+    "kind": "bill",
+    "text": "CLINIC\nLondon\nConsultation £120.00\nPrescription £15.00\nTOTAL DUE £135.00\nPAID BY CARD £135.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 13500,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total due beats paid by card; London clue settles GBP"
+    }
+  },
+  {
+    "id": "jp2-01-receipt-total",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "サンプル書店 東京 Japan\nノート ¥1,200\nペン ¥300\n合計 ¥1,500\n(内消費税 10% ¥150)\nお預り ¥2,000\nお釣り ¥500",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1500,
+      "currency": "JPY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Japanese receipt; gokei 1,500 yen is total; tax and cash/change lines excluded"
+    }
+  },
+  {
+    "id": "jp2-02-photo-columns",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "みほんストア\nShibuya, Tokyo\n小計\n税込\n合計\n現金\nお釣り\n800\n80\n880\n1,000\n120",
+    "choices": {},
+    "expected": {
+      "amount_minor": 880,
+      "currency": "JPY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns without yen signs; Tokyo address clue settles JPY; total 880"
+    }
+  },
+  {
+    "id": "jp2-03-power-bill",
+    "country": "JP",
+    "kind": "bill",
+    "text": "みほん電力 ご請求書\n2026年12月分\n電気料金 7,655円\n消費税 765円\nご請求金額 8,420円\nお支払期限 12月28日",
+    "choices": {},
+    "expected": {
+      "amount_minor": 8420,
+      "currency": "JPY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Japanese power bill; requested amount 8,420 yen is total; tax excluded"
+    }
+  },
+  {
+    "id": "jp2-04-missing-sign-address",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "東京商店\nTokyo\nTOTAL\n1,280\nCASH 2,000\nCHANGE 720",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1280,
+      "currency": "JPY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "no yen sign; Tokyo address clue settles JPY with zero decimal places; total 1,280"
+    }
+  },
+  {
+    "id": "jp2-05-refund",
+    "country": "JP",
+    "kind": "refund",
+    "text": "みほん堂\nTokyo\n領収書\n金 3,200円也\n但 返品として\n返金 3,200円",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "JPY",
+      "direction": "in",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "refund is money in and stays empty marked; yen symbols settle JPY"
+    }
+  },
+  {
+    "id": "kr2-01-receipt-total",
+    "country": "KR",
+    "kind": "receipt",
+    "text": "샘플분식 서울\n김밥 4,500\n라면 3,500\n과세물품가액 7,143\n부가세 857\n합계 8,000원\n카드 ****-1234",
+    "choices": {},
+    "expected": {
+      "amount_minor": 8000,
+      "currency": "KRW",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Korean receipt; 합계 8,000 won is total; taxable value and VAT excluded; won suffix settles KRW"
+    }
+  },
+  {
+    "id": "kr2-02-photo-columns",
+    "country": "KR",
+    "kind": "receipt",
+    "text": "편의점 샘플\n서울\n과세물품가액\n부가세\n합계\n현금\n5,455\n545\n6,000\n10,000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 6000,
+      "currency": "KRW",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn Korean columns; total 6,000 won; Seoul clue settles KRW"
+    }
+  },
+  {
+    "id": "kr2-03-refund",
+    "country": "KR",
+    "kind": "refund",
+    "text": "샘플서점 대구\n환불 영수증\n도서 반품 -15,000\n환불금액 15,000원",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "KRW",
+      "direction": "in",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "refund receipt is money in and stays empty marked; Daegu clue and won suffix settle KRW"
+    }
+  },
+  {
+    "id": "kr2-04-payslip",
+    "country": "KR",
+    "kind": "payslip",
+    "text": "샘플회사 서울\n급여명세서\n총급여 3,000,000\n공제 400,000\n실수령액 2,600,000원",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2600000,
+      "currency": "KRW",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Korean payslip; take-home amount 2,600,000 won; gross and deduction excluded; money in"
+    }
+  },
+  {
+    "id": "in2-01-gst-invoice",
+    "country": "IN",
+    "kind": "invoice",
+    "text": "NA MUNA FURNITURE PVT LTD, Pune\nTAX INVOICE GSTIN 00SAMPLE0000X0Z0\nTaxable value 1,04,624.00\nCGST @9% 9,416.00\nSGST @9% 9,416.00\nGRAND TOTAL ₹ 1,23,456.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12345600,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Indian GST invoice; Indian grouping; grand total 1,23,456.00; taxable and GST lines excluded"
+    }
+  },
+  {
+    "id": "in2-02-receipt-rs",
+    "country": "IN",
+    "kind": "receipt",
+    "text": "UDAHARAN SWEETS, Jaipur\nKaju katli 500.00\nCGST 9% 45.00\nSGST 9% 45.00\nTotal Rs. 590.00\nUPI paid",
+    "choices": {},
+    "expected": {
+      "amount_minor": 59000,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Jaipur address clue settles INR; CGST and SGST excluded; total Rs. 590.00"
+    }
+  },
+  {
+    "id": "in2-03-photo-columns-gst",
+    "country": "IN",
+    "kind": "receipt",
+    "text": "KIRANA STORE\nMumbai\nGSTIN 00AAAAA0000A0Z0\nSUBTOTAL\nCGST 6%\nSGST 6%\nTOTAL\nCASH\nCHANGE\n1,000.00\n60.00\n60.00\n1,120.00\n2,000.00\n880.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 112000,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns; GSTIN settles INR; subtotal, CGST, SGST, cash and change excluded; total 1,120.00"
+    }
+  },
+  {
+    "id": "in2-04-refund",
+    "country": "IN",
+    "kind": "refund",
+    "text": "BOOK STALL\nMumbai\nREFUND RECEIPT\nRefund amount ₹499.00\nGSTIN 00AAAAA0000A0Z0",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "INR",
+      "direction": "in",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "refund receipt is money in and stays empty marked; rupee sign and GSTIN settle INR"
+    }
+  },
+  {
+    "id": "in2-05-credit-note",
+    "country": "IN",
+    "kind": "receipt",
+    "text": "SAMPLEKART Credit Note, Bengaluru\nGSTIN 00SAMPLE0000X0Z0\nRefund to source\nTotal refund ₹499.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "INR",
+      "direction": "in",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "credit note is money in and stays empty marked; rupee sign settles INR"
+    }
+  },
+  {
+    "id": "in2-06-power-bill-currency-footer",
+    "country": "IN",
+    "kind": "bill",
+    "text": "NAMUNA VIDYUT BOARD\nConsumer No 000123456789\nNet bill amount 1,847.00\nPayable after due date 1,900.00\nDue date 20-12-2026\nAmounts in ₹",
+    "choices": {},
+    "expected": {
+      "amount_minor": 184700,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "rupee sign printed on a separate footer line decides INR; net bill amount 1,847.00; after-due amount excluded"
+    }
+  },
+  {
+    "id": "id2-01-receipt-rp",
+    "country": "ID",
+    "kind": "receipt",
+    "text": "TOKO CONTOH Bandung\nKemeja Rp 90.000\nCelana Rp 99.000\nTOTAL Rp 189.000\nTUNAI Rp 200.000\nKEMBALI Rp 11.000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 18900000,
+      "currency": "IDR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Indonesian dot grouping with Rp; total 189.000 is 189,000.00 rupiah; tunai and kembali excluded"
+    }
+  },
+  {
+    "id": "id2-02-decimal-comma",
+    "country": "ID",
+    "kind": "receipt",
+    "text": "WARUNG SAMPLE\nJakarta\nNasi goreng 25.000,00\nEs teh 5.000,00\nTOTAL Rp 30.000,00\nBAYAR Rp 50.000,00\nKEMBALI Rp 20.000,00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 3000000,
+      "currency": "IDR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Indonesian dot grouping and comma decimals; total 30.000,00 is 30,000.00 rupiah; bayar and kembali excluded"
+    }
+  },
+  {
+    "id": "id2-03-photo-columns",
+    "country": "ID",
+    "kind": "receipt",
+    "text": "MINIMARKET SAMPLE\nSurabaya\nSUBTOTAL\nPPN 11%\nTOTAL\nTUNAI\n100.000\n11.000\n111.000\n150.000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 11100000,
+      "currency": "IDR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns without Rp; Surabaya address clue settles IDR; subtotal, PPN and tunai excluded; total 111.000"
+    }
+  },
+  {
+    "id": "id2-04-refund",
+    "country": "ID",
+    "kind": "refund",
+    "text": "TOKO SAMPLE\nBandung\nNOTA RETUR\nTotal retur Rp 50.000",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "IDR",
+      "direction": "in",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "refund note is money in and stays empty marked; Rp settles IDR"
+    }
+  },
+  {
+    "id": "sg2-01-receipt-gst",
+    "country": "SG",
+    "kind": "receipt",
+    "text": "SAMPLE KOPITIAM\n12 Example Road, Singapore 000012\nGST Reg No. 00-0000000-X\nKopi 2.00\nToast 3.00\nSUBTOTAL 5.00\nGST 9% 0.45\nTOTAL $5.45\nNETS",
+    "choices": {},
+    "expected": {
+      "amount_minor": 545,
+      "currency": "SGD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Singapore address and GST registration settle SGD for the dollar total; GST and subtotal excluded"
+    }
+  },
+  {
+    "id": "sg2-02-photo-columns",
+    "country": "SG",
+    "kind": "receipt",
+    "text": "HAWKER STALL\nSingapore 000001\nSUBTOTAL\nGST 9%\nTOTAL\nCASH\nCHANGE\n10.00\n0.90\n10.90\n20.00\n9.10",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1090,
+      "currency": "SGD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns without dollar sign; Singapore address clue settles SGD; total 10.90"
+    }
+  },
+  {
+    "id": "sg2-03-ereceipt-missing-sign-no-clue",
+    "country": "SG",
+    "kind": "receipt",
+    "text": "GRABLIKE RIDE\nTrip fare 18.80\nTotal 18.80\nPaid by card",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1880,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "no currency sign and no clue; currency asks while clear total 18.80 is kept in hundredths"
+    }
+  },
+  {
+    "id": "sg2-04-utility-bill",
+    "country": "SG",
+    "kind": "bill",
+    "text": "HARBORLINE UTILITIES\nGST Reg No M00000000X\nTotal Amount Due $120.00\nMinimum Payment Due $20.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12000,
+      "currency": "SGD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "GST registration settles SGD; minimum payment excluded; total amount due 120.00"
+    }
+  },
+  {
+    "id": "au2-01-receipt-abn",
+    "country": "AU",
+    "kind": "receipt",
+    "text": "BANKSIA HARDWARE\nFremantle WA\nABN 00 000 000 000\nTAX INVOICE\nNails $25.00\nPaint $35.00\nTOTAL $66.00\nGST incl. $6.00\nEFTPOS",
+    "choices": {},
+    "expected": {
+      "amount_minor": 6600,
+      "currency": "AUD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "ABN settles AUD for the dollar total; GST included excluded; total 66.00"
+    }
+  },
+  {
+    "id": "au2-02-photo-columns",
+    "country": "AU",
+    "kind": "receipt",
+    "text": "COFFEE CART\nSydney NSW\nABN 00 000 000 000\nSUBTOTAL\nGST\nTOTAL\nCASH\n4.00\n0.40\n4.40\n10.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 440,
+      "currency": "AUD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns without dollar sign; Sydney and ABN settle AUD; subtotal, GST and cash excluded; total 4.40"
+    }
+  },
+  {
+    "id": "au2-03-fuel-receipt",
+    "country": "AU",
+    "kind": "receipt",
+    "text": "OUTBACK FUEL\nPerth WA\nABN 00 000 000 000\nLITRES 30.00\nPRICE/L $1.80\nTOTAL $54.00\nVISA",
+    "choices": {},
+    "expected": {
+      "amount_minor": 5400,
+      "currency": "AUD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "fuel receipt; total 54.00; litres and price per litre excluded; ABN settles AUD"
+    }
+  },
+  {
+    "id": "au2-04-quotation",
+    "country": "AU",
+    "kind": "quotation",
+    "text": "HANDY HELPERS\nSydney NSW\nQUOTE - paint two rooms\nTotal quoted $1,500.00\nCall 0400 000 000",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "AUD",
+      "direction": "not_payment",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "quotation is not a payment and stays empty; Sydney clue settles AUD"
+    }
+  },
+  {
+    "id": "gulf2-01-uae",
+    "country": "AE",
+    "kind": "receipt",
+    "text": "SAMPLE PERFUMES\nDubai, U.A.E.\nTRN 000000000000000\nTAX INVOICE\nAmount 150.00\nVAT 5% 7.50\nTotal AED 157.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 15750,
+      "currency": "AED",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "UAE receipt; total AED 157.50; VAT excluded; TRN and Dubai settle AED"
+    }
+  },
+  {
+    "id": "gulf2-02-saudi-photo-columns",
+    "country": "SA",
+    "kind": "receipt",
+    "text": "سوق المثال\nRiyadh\nSUBTOTAL\nVAT 15%\nTOTAL\nCASH\nCHANGE\n400.00\n60.00\n460.00\n500.00\n40.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 46000,
+      "currency": "SAR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns without a sign; Riyadh address clue settles SAR; VAT, subtotal, cash and change excluded; total 460.00"
+    }
+  },
+  {
+    "id": "gulf2-03-kuwait-kd",
+    "country": "KW",
+    "kind": "receipt",
+    "text": "NAMOUTHAJ MARKET\nSalmiya, Kuwait\nItems 10.500\nDelivery 2.250\nTOTAL KD 12.750\nKNET",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12750,
+      "currency": "KWD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Kuwaiti three-decimal dinars; Salmiya and Kuwait settle KWD; total 12.750"
+    }
+  },
+  {
+    "id": "gulf2-04-bahrain",
+    "country": "BH",
+    "kind": "receipt",
+    "text": "SAMPLE CAFE Manama, Kingdom of Bahrain\nSubtotal 3.818\nVAT 10% 0.382\nTOTAL BD 4.200\nCash 5.000\nChange 0.800",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4200,
+      "currency": "BHD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Bahraini three-decimal dinars; Bahrain clue settles BHD; total 4.200; VAT, cash and change excluded"
+    }
+  },
+  {
+    "id": "gulf2-05-oman",
+    "country": "OM",
+    "kind": "bill",
+    "text": "EXAMPLE TELECOM\nMuscat, Oman\nMonthly charges 22.000\nVAT 5% 1.100\nAmount due OMR 23.100",
+    "choices": {},
+    "expected": {
+      "amount_minor": 23100,
+      "currency": "OMR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Omani three-decimal rials; OMR code settles currency; amount due 23.100; VAT excluded"
+    }
+  },
+  {
+    "id": "gulf2-06-qatar",
+    "country": "QA",
+    "kind": "receipt",
+    "text": "EXAMPLE PHARMACY\nDoha, Qatar\nTotal QR 89.00\nCard ****9999",
+    "choices": {},
+    "expected": {
+      "amount_minor": 8900,
+      "currency": "QAR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Qatari two-decimal riyals; Doha and Qatar settle QAR; total 89.00"
+    }
+  },
+  {
+    "id": "ca2-01-receipt-hst",
+    "country": "CA",
+    "kind": "receipt",
+    "text": "BOREAL BOOKS\nOttawa, ON K0A 0A0\nSubtotal 30.00\nHST 13% 3.90\nTOTAL $33.90\nINTERAC",
+    "choices": {},
+    "expected": {
+      "amount_minor": 3390,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "HST tax clue settles CAD for the dollar total; subtotal and HST excluded; total 33.90"
+    }
+  },
+  {
+    "id": "ca2-02-card-new-balance",
+    "country": "CA",
+    "kind": "bill",
+    "text": "MAPLE LEAF CARD\nToronto, ON\nPrevious Balance $500.00\nPayments -$500.00\nNew Charges $200.00\nNEW BALANCE $200.00\nMINIMUM PAYMENT $20.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 20000,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Toronto address clue settles CAD; new balance 200.00; previous balance, payments and minimum excluded"
+    }
+  },
+  {
+    "id": "mx2-01-receipt-tip",
+    "country": "MX",
+    "kind": "receipt",
+    "text": "TAQUERÍA LA MUESTRA\nPuebla, Pue. México\nRFC XAXX010101000\nConsumo $200.00\nPropina $30.00\nTOTAL $230.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 23000,
+      "currency": "MXN",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "RFC clue settles MXN; propina excluded; total 230.00 includes tip"
+    }
+  },
+  {
+    "id": "mx2-02-photo-columns",
+    "country": "MX",
+    "kind": "receipt",
+    "text": "TIENDA FOTO\nGuadalajara, Jalisco, México\nSUBTOTAL\nIVA 16%\nTOTAL\nEFECTIVO\nCAMBIO\n500.00\n80.00\n580.00\n600.00\n20.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 58000,
+      "currency": "MXN",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "torn columns without a sign; Mexico address clue settles MXN; subtotal, IVA, efectivo and cambio excluded; total 580.00"
+    }
+  },
+  {
+    "id": "hk2-01-receipt-explicit",
+    "country": "HK",
+    "kind": "receipt",
+    "text": "範例茶樓 SAMPLE TEA HOUSE\nKowloon, Hong Kong\nFood HK$300.00\n10% service HK$30.00\nTotal 總計 HK$330.00\nOctopus",
+    "choices": {},
+    "expected": {
+      "amount_minor": 33000,
+      "currency": "HKD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "HK$ settles HKD; 10% service excluded from total; total 330.00"
+    }
+  },
+  {
+    "id": "hk2-02-no-clue-shared-dollar",
+    "country": "HK",
+    "kind": "receipt",
+    "text": "GADGET STALL\nUSB cable set $129.00\nNO REFUND",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "shared dollar sign with no country, tax or address clue asks for currency and leaves the amount marked empty"
+    }
+  }
+]
