@@ -125,9 +125,14 @@ pub(crate) fn read_text(vault: &Path, sha256: &str) -> String {
     read_ocr_text_for_money(vault, sha256).0
 }
 
+enum WorkerMessage {
+    ReadingFinished(String),
+    ShopAnswer { shop_key: String, currency: String },
+}
+
 struct WorkerEntry {
     token: u64,
-    sender: Sender<String>,
+    sender: Sender<WorkerMessage>,
 }
 
 static WORKERS: Mutex<Option<HashMap<PathBuf, WorkerEntry>>> = Mutex::new(None);
@@ -141,7 +146,7 @@ pub(crate) fn spawn_worker(
     gates: Arc<Gates>,
     cancel: Arc<AtomicBool>,
 ) -> Option<(u64, JoinHandle<()>)> {
-    let (sender, receiver) = mpsc::channel::<String>();
+    let (sender, receiver) = mpsc::channel::<WorkerMessage>();
     let token = NEXT_WORKER.fetch_add(1, Ordering::SeqCst);
     {
         let mut guard = WORKERS
@@ -192,7 +197,30 @@ pub(crate) fn notify_reading_finished(vault: &Path, sha256: &str) {
             .map(|entry| entry.sender.clone())
     };
     if let Some(sender) = sender {
-        let _ = sender.send(sha256.to_string());
+        let _ = sender.send(WorkerMessage::ReadingFinished(sha256.to_string()));
+    }
+}
+
+/// Names a shop answer to the background money thread. Filing sends this
+/// instead of scanning or changing other papers on its own thread.
+pub(crate) fn notify_shop_answer(vault: &Path, shop: Option<&str>, currency: &str) {
+    let Some(shop_key) = shop.and_then(money::shop_key) else {
+        return;
+    };
+    let sender = {
+        let guard = WORKERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .as_ref()
+            .and_then(|map| map.get(vault))
+            .map(|entry| entry.sender.clone())
+    };
+    if let Some(sender) = sender {
+        let _ = sender.send(WorkerMessage::ShopAnswer {
+            shop_key,
+            currency: currency.to_string(),
+        });
     }
 }
 
@@ -201,7 +229,7 @@ fn run_worker(
     db: &Arc<Db>,
     gates: &Arc<Gates>,
     cancel: &Arc<AtomicBool>,
-    receiver: Receiver<String>,
+    receiver: Receiver<WorkerMessage>,
 ) {
     let _ = money::load_choice_cache(root, Some(cancel));
     if cancel.load(Ordering::SeqCst) {
@@ -215,7 +243,7 @@ fn run_worker(
             break;
         }
         match receiver.recv() {
-            Ok(sha256) => {
+            Ok(WorkerMessage::ReadingFinished(sha256)) => {
                 if cancel.load(Ordering::SeqCst) {
                     break;
                 }
@@ -223,8 +251,114 @@ fn run_worker(
                 #[cfg(debug_assertions)]
                 testing::note_fill_done();
             }
+            Ok(WorkerMessage::ShopAnswer { shop_key, currency }) => {
+                if cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                fill_shop_answer(root, db, gates, cancel, &shop_key, &currency);
+                #[cfg(debug_assertions)]
+                testing::note_fill_done();
+            }
             Err(_) => break,
         }
+    }
+}
+
+fn store_for_sha(root: &Path, db: &Db, sha256: &str) -> Option<String> {
+    metadata::read_metadata(root, sha256)
+        .ok()
+        .flatten()
+        .and_then(|record| record.store)
+        .or_else(|| {
+            db.files_by_sha(sha256)
+                .ok()
+                .and_then(|rows| rows.into_iter().find_map(|row| row.store_text))
+        })
+}
+
+fn shop_answer_current(root: &Path, shop_key: &str, currency: &str) -> bool {
+    money::remembered_shop_currency(root, shop_key).as_deref() == Some(currency)
+}
+
+/// Fills older untyped papers for one shop answer. Every paper is checked
+/// again under its own gates, and the answer, the paper's shop and the
+/// record are checked again before writing so Undo, a newer answer, a typed
+/// amount, record removal or closing all win.
+fn fill_shop_answer(
+    root: &Path,
+    db: &Arc<Db>,
+    gates: &Arc<Gates>,
+    cancel: &Arc<AtomicBool>,
+    shop_key: &str,
+    currency: &str,
+) {
+    if !shop_answer_current(root, shop_key, currency) {
+        return;
+    }
+    let Ok(records) = money::list(root) else {
+        return;
+    };
+    for record in records {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        if !shop_answer_current(root, shop_key, currency) {
+            break;
+        }
+        if record.source == MoneySource::Typed || record.currency.is_some() {
+            continue;
+        }
+        let sha256 = record.sha256;
+        let matches_shop = || {
+            store_for_sha(root, db, &sha256)
+                .as_deref()
+                .and_then(money::shop_key)
+                .as_deref()
+                == Some(shop_key)
+        };
+        if !matches_shop() {
+            continue;
+        }
+        #[cfg(debug_assertions)]
+        testing::maybe_pause_before_fill(&sha256, Some(cancel));
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        if !shop_answer_current(root, shop_key, currency) {
+            break;
+        }
+        let Ok(Some(_gates)) = gates.acquire_sha_until(db, &sha256, cancel) else {
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            continue;
+        };
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        if !shop_answer_current(root, shop_key, currency) {
+            break;
+        }
+        let Ok(Some(mut current)) = money::read(root, &sha256) else {
+            continue;
+        };
+        if current.source == MoneySource::Typed || current.currency.is_some() {
+            continue;
+        }
+        if !matches_shop() {
+            continue;
+        }
+        if !shop_answer_current(root, shop_key, currency) {
+            break;
+        }
+        if money::set_backfill_currency(&mut current, Some(currency)).is_err() {
+            continue;
+        }
+        if !shop_answer_current(root, shop_key, currency) {
+            break;
+        }
+        let _ = money::write(root, &current);
+        drop(_gates);
     }
 }
 
@@ -333,7 +467,9 @@ pub(crate) fn suggestion_for_parts(filename: &str, text: &str, mtime_ms: i64) ->
 }
 
 /// The backfill part of the background job. Stops at the next paper when
-/// `cancel` is set.
+/// `cancel` is set. Existing untyped records are filled only when their shop
+/// has a remembered answer; new records use that answer and never the usual
+/// currency.
 fn run_backfill(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<AtomicBool>) {
     let Ok(rows) = db.files() else {
         return;
@@ -350,9 +486,19 @@ fn run_backfill(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<Atom
         if matches!(row.ocr_state.as_str(), "queued" | "running") {
             continue;
         }
-        match money::read(root, &row.sha256) {
-            Ok(Some(_)) | Err(_) => continue,
-            Ok(None) => {}
+        let existing = match money::read(root, &row.sha256) {
+            Ok(Some(record)) => Some(record),
+            Ok(None) => None,
+            Err(_) => continue,
+        };
+        if let Some(record) = existing.as_ref() {
+            if record.source == MoneySource::Typed || record.currency.is_some() {
+                continue;
+            }
+            let store = store_for_sha(root, db, &row.sha256);
+            if typed_currency_choices(root, store.as_deref()).0.is_none() {
+                continue;
+            }
         }
         #[cfg(debug_assertions)]
         testing::pause_at(index, cancel);
@@ -365,10 +511,11 @@ fn run_backfill(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<Atom
         if cancel.load(Ordering::SeqCst) {
             break;
         }
-        match money::read(root, &row.sha256) {
-            Ok(Some(_)) | Err(_) => continue,
-            Ok(None) => {}
-        }
+        let existing = match money::read(root, &row.sha256) {
+            Ok(Some(record)) => Some(record),
+            Ok(None) => None,
+            Err(_) => continue,
+        };
         let Ok(Some(current)) = db.file_by_id(row.id) else {
             continue;
         };
@@ -381,6 +528,21 @@ fn run_backfill(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<Atom
         if cancel.load(Ordering::SeqCst) {
             break;
         }
+        let store = store_for_sha(root, db, &current.sha256);
+        if let Some(mut record) = existing {
+            if record.source == MoneySource::Typed || record.currency.is_some() {
+                continue;
+            }
+            let Some(currency) = typed_currency_choices(root, store.as_deref()).0 else {
+                continue;
+            };
+            if money::set_backfill_currency(&mut record, Some(&currency)).is_err() {
+                continue;
+            }
+            let _ = money::write(root, &record);
+            drop(gates);
+            continue;
+        }
         let Some(text) = read_finished_text(root, &current.sha256) else {
             continue;
         };
@@ -389,7 +551,12 @@ fn run_backfill(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<Atom
         if amount_kind_for_doc(suggestion.doc_kind).is_none() {
             continue;
         }
-        let reading = read_money_from_text(&text, suggestion.doc_kind, &CurrencyChoices::default());
+        let shop_answer = typed_currency_choices(root, store.as_deref()).0;
+        let choices = CurrencyChoices {
+            shop_currency: shop_answer.as_deref(),
+            usual_currency: None,
+        };
+        let reading = read_money_from_text(&text, suggestion.doc_kind, &choices);
         let record = match reading {
             Some(reading) => MoneyRecord::from_backfill(
                 &current.sha256,

@@ -721,6 +721,226 @@ fn fold_shop_char(ch: char) -> &'static str {
     }
 }
 
+const SHOP_KINDS: &[&str] = &[
+    "pharmacy",
+    "pharmacies",
+    "drugstore",
+    "drugstores",
+    "chemist",
+    "chemists",
+    "apothecary",
+    "botica",
+    "farmacia",
+    "bakery",
+    "bakeries",
+    "bakeshop",
+    "patisserie",
+    "cafe",
+    "cafes",
+    "cafeteria",
+    "coffee",
+    "coffeeshop",
+    "espresso",
+    "tea",
+    "teahouse",
+    "restaurant",
+    "restaurants",
+    "eatery",
+    "eateries",
+    "diner",
+    "diners",
+    "bistro",
+    "grill",
+    "kitchen",
+    "carinderia",
+    "karinderya",
+    "clinic",
+    "clinics",
+    "medical",
+    "hospital",
+    "hospitals",
+    "dental",
+    "dentist",
+    "dentists",
+    "orthodontist",
+    "doctor",
+    "doctors",
+    "health",
+    "healthcare",
+    "lab",
+    "labs",
+    "laboratory",
+    "diagnostic",
+    "diagnostics",
+    "therapy",
+    "rehab",
+    "veterinary",
+    "vet",
+    "animal",
+    "hardware",
+    "hardwares",
+    "tools",
+    "lumber",
+    "construction",
+    "builder",
+    "builders",
+    "optical",
+    "optics",
+    "optician",
+    "optometry",
+    "eyewear",
+    "eyeglasses",
+    "vision",
+    "salon",
+    "salons",
+    "barber",
+    "barbershop",
+    "spa",
+    "spas",
+    "nails",
+    "beauty",
+    "hotel",
+    "hotels",
+    "motel",
+    "inn",
+    "hostel",
+    "resort",
+    "lodge",
+    "apartment",
+    "apartments",
+    "condo",
+    "condominium",
+    "market",
+    "markets",
+    "supermarket",
+    "minimart",
+    "grocery",
+    "groceries",
+    "mart",
+    "shop",
+    "shops",
+    "store",
+    "stores",
+    "boutique",
+    "boutiques",
+    "mall",
+    "outlet",
+    "outlets",
+    "laundry",
+    "laundromat",
+    "laundries",
+    "dryclean",
+    "drycleaning",
+    "tailor",
+    "tailors",
+    "tailoring",
+    "butcher",
+    "butchers",
+    "meat",
+    "fish",
+    "seafood",
+    "fruit",
+    "fruits",
+    "vegetable",
+    "vegetables",
+    "produce",
+    "florist",
+    "flowers",
+    "flower",
+    "bookstore",
+    "bookshop",
+    "books",
+    "stationery",
+    "school",
+    "schools",
+    "academy",
+    "tutorial",
+    "learning",
+    "daycare",
+    "electronics",
+    "electronic",
+    "appliance",
+    "appliances",
+    "furniture",
+    "computer",
+    "computers",
+    "mobile",
+    "phones",
+    "phone",
+    "auto",
+    "automotive",
+    "car",
+    "cars",
+    "motor",
+    "motorcycle",
+    "garage",
+    "tire",
+    "tires",
+    "towing",
+    "carwash",
+    "repair",
+    "repairs",
+    "service",
+    "services",
+    "center",
+    "centre",
+    "care",
+    "bank",
+    "banking",
+    "insurance",
+    "pawnshop",
+    "remittance",
+    "gas",
+    "gasoline",
+    "fuel",
+    "petrol",
+    "station",
+    "gym",
+    "fitness",
+    "studio",
+    "church",
+];
+
+fn is_dash_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '-' | '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}'
+    )
+}
+
+fn is_shop_kind_word(word: &str) -> bool {
+    SHOP_KINDS.contains(&word)
+}
+
+fn has_shop_kind(words: &[String]) -> bool {
+    words.iter().any(|word| is_shop_kind_word(word))
+}
+
+fn shop_words(text: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars().flat_map(char::to_lowercase) {
+        if ch.is_alphanumeric() {
+            let folded = fold_shop_char(ch);
+            if folded.is_empty() {
+                for lower in ch.to_string().chars().flat_map(char::to_lowercase) {
+                    if lower.is_alphanumeric() {
+                        current.push(lower);
+                    }
+                }
+            } else {
+                current.push_str(folded);
+            }
+        } else if !current.is_empty() {
+            words.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
 /// Normalises a shop name so ordinary spelling differences match while
 /// genuinely different shops stay apart. Returns `None` when no name remains.
 pub(crate) fn shop_key(shop: &str) -> Option<String> {
@@ -743,50 +963,34 @@ pub(crate) fn shop_key(shop: &str) -> Option<String> {
         if before.is_empty() {
             break;
         }
+        let inner = &trimmed[index + open.len_utf8()..trimmed.len() - last.len_utf8()];
+        if has_shop_kind(&shop_words(inner)) {
+            break;
+        }
         text = before;
     }
     let mut cut = None;
     for (index, ch) in text.char_indices() {
-        let branch_dash = matches!(
-            ch,
-            '-' | '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}'
-        ) && {
-            let before = &text[..index];
-            let after = &text[index + ch.len_utf8()..];
-            !before.trim().is_empty()
-                && (before.chars().last().is_some_and(char::is_whitespace)
-                    || after.chars().next().is_some_and(char::is_whitespace)
-                    || before.chars().any(char::is_whitespace))
-        };
-        if branch_dash {
-            cut = Some(index);
-            break;
+        if !is_dash_char(ch) {
+            continue;
         }
+        let before = &text[..index];
+        let after = &text[index + ch.len_utf8()..];
+        if before.trim().is_empty() || after.trim().is_empty() {
+            continue;
+        }
+        let spaced = before.chars().last().is_some_and(char::is_whitespace)
+            || after.chars().next().is_some_and(char::is_whitespace);
+        if !spaced || has_shop_kind(&shop_words(after)) {
+            continue;
+        }
+        cut = Some(index);
+        break;
     }
     if let Some(index) = cut {
         text = text[..index].trim_end();
     }
-    let mut words: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for ch in text.chars().flat_map(char::to_lowercase) {
-        if ch.is_alphanumeric() {
-            let folded = fold_shop_char(ch);
-            if folded.is_empty() {
-                for lower in ch.to_string().chars().flat_map(char::to_lowercase) {
-                    if lower.is_alphanumeric() {
-                        current.push(lower);
-                    }
-                }
-            } else {
-                current.push_str(folded);
-            }
-        } else if !current.is_empty() {
-            words.push(std::mem::take(&mut current));
-        }
-    }
-    if !current.is_empty() {
-        words.push(current);
-    }
+    let mut words = shop_words(text);
     while matches!(
         words.last().map(String::as_str),
         Some("inc" | "corp" | "store")
@@ -1020,6 +1224,17 @@ impl ChoiceCache {
             wanted_shop.and_then(|wanted| state.shop_currencies.get(&wanted).cloned());
         (shop_currency, usual_currency)
     }
+
+    fn shop_currency_for_key(&self, shop_key: &str) -> Option<String> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !state.loaded {
+            return None;
+        }
+        state.shop_currencies.get(shop_key).cloned()
+    }
 }
 
 static CHOICE_CACHES: Mutex<Option<HashMap<PathBuf, Weak<ChoiceCache>>>> = Mutex::new(None);
@@ -1066,6 +1281,7 @@ fn choice_entry(root: &Path, record: &MoneyRecord) -> Option<ChoiceEntry> {
     }
     let currency = record.currency.as_deref()?;
     amounts::decimal_places(currency)?;
+    let typed_at_us = typed_answer_time(record)?;
     let metadata = metadata::read_metadata(root, &record.sha256).ok().flatten();
     let filed_at_us = metadata.as_ref().and_then(|value| value.filed_at_us);
     let store = metadata
@@ -1077,7 +1293,7 @@ fn choice_entry(root: &Path, record: &MoneyRecord) -> Option<ChoiceEntry> {
         currency: currency.to_string(),
         kind_type: record.kind_type.clone(),
         filed_at_us,
-        typed_at_us: typed_answer_time(record),
+        typed_at_us: Some(typed_at_us),
         store,
     })
 }
@@ -1086,6 +1302,10 @@ pub(crate) fn mark_typed_answer(record: &mut MoneyRecord, at_us: i64) {
     record
         .extra
         .insert(TYPED_ANSWER_AT_FIELD.to_string(), serde_json::json!(at_us));
+}
+
+pub(crate) fn clear_typed_answer(record: &mut MoneyRecord) {
+    record.extra.remove(TYPED_ANSWER_AT_FIELD);
 }
 
 fn typed_answer_time(record: &MoneyRecord) -> Option<i64> {
@@ -1166,6 +1386,15 @@ pub(crate) fn typed_currency_choices(
         return (None, None);
     };
     cache.choices(shop)
+}
+
+/// The remembered answer for a normalized shop key, or `None` when that shop
+/// has not been answered or the answer was undone.
+pub(crate) fn remembered_shop_currency(vault: &Path, shop_key: &str) -> Option<String> {
+    if shop_key.is_empty() {
+        return None;
+    }
+    active_choice_cache(vault).and_then(|cache| cache.shop_currency_for_key(shop_key))
 }
 
 /// Fills an amount from a finished reading into a record that is waiting for
@@ -1317,6 +1546,9 @@ fn set_currency_impl(
     };
     if new_places > MAX_PLACES {
         return Err(MoneyError::InvalidCurrency);
+    }
+    if new_currency.is_none() {
+        clear_typed_answer(record);
     }
     if record.places > MAX_PLACES {
         return Err(MoneyError::InvalidField {
@@ -1743,6 +1975,112 @@ mod tests {
     }
 
     #[test]
+    fn shop_key_cuts_only_at_spaced_branch_dashes_not_shop_kinds() {
+        let base = shop_key("Pine Mart").expect("base key");
+        assert_eq!(
+            shop_key("Pine Mart-Pharmacy"),
+            shop_key("Pine Mart Pharmacy"),
+            "a dash without a space is part of the name, not a branch separator"
+        );
+        assert_ne!(shop_key("Pine Mart-Pharmacy"), Some(base.clone()));
+        for kind in [
+            "Pharmacy",
+            "Bakery",
+            "Cafe",
+            "Clinic",
+            "Hardware",
+            "Optical",
+            "Restaurant",
+            "Hotel",
+        ] {
+            assert_eq!(
+                shop_key(&format!("Pine Mart - {kind}")),
+                shop_key(&format!("Pine Mart {kind}")),
+                "a dash before the shop kind {kind:?} is not a branch separator"
+            );
+            assert_ne!(
+                shop_key(&format!("Pine Mart - {kind}")),
+                Some(base.clone()),
+                "{kind:?} is a different shop"
+            );
+        }
+        for variant in [
+            "Pine Mart - Makati",
+            "Pine Mart- Makati",
+            "Pine Mart -Makati",
+        ] {
+            assert_eq!(shop_key(variant), Some(base.clone()), "branch {variant:?}");
+        }
+        assert_ne!(shop_key("Pine Mart - Makati Pharmacy"), Some(base.clone()));
+        assert_ne!(
+            shop_key("Pine Mart (Pharmacy)"),
+            Some(base.clone()),
+            "a bracket naming a shop kind is not a branch"
+        );
+
+        assert_eq!(
+            shop_key("ΠΑΝΤΟΠΩΛΕΙΟ"),
+            shop_key("παντοπωλειο"),
+            "Greek letters form a case-insensitive key"
+        );
+        assert_eq!(
+            shop_key("ПЯТЁРОЧКА"),
+            shop_key("пятёрочка"),
+            "Cyrillic letters form a case-insensitive key"
+        );
+        assert_eq!(
+            shop_key("日本語商店"),
+            Some("日本語商店".to_string()),
+            "Japanese letters form a key"
+        );
+    }
+
+    #[test]
+    fn only_records_with_a_currency_answer_time_are_remembered() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().join("Vault");
+        std::fs::create_dir_all(&root).expect("vault dir");
+        let sha = "b".repeat(64);
+        let mut meta = metadata::Metadata::new(&sha, "Receipts/2026/b.png");
+        meta.store = Some("Shop B".to_string());
+        meta.filed_at_us = Some(1_700_000_000_000_000);
+        metadata::write_metadata(&root, &meta).expect("metadata");
+        let mut record = MoneyRecord::new(
+            &sha,
+            "Receipts/2026/b.png",
+            DocKind::Receipt,
+            MoneySource::Typed,
+        );
+        record.total_minor = Some("100".to_string());
+        record.currency = Some("PHP".to_string());
+        record.places = 2;
+        write(&root, &record).expect("write legacy typed record");
+
+        let legacy = ChoiceCache::empty(&root);
+        legacy.load(None);
+        assert_eq!(
+            legacy.choices(Some("Shop B")),
+            (None, None),
+            "a typed record from before typed_at_us was never an answer"
+        );
+
+        mark_typed_answer(&mut record, 1_700_000_000_000_001);
+        write(&root, &record).expect("write answer record");
+        let answered = ChoiceCache::empty(&root);
+        answered.load(None);
+        assert_eq!(
+            answered.choices(Some("Shop B")),
+            (Some("PHP".to_string()), Some("PHP".to_string()))
+        );
+
+        set_currency(&mut record, None).expect("clear currency");
+        assert!(
+            record.extra.get(TYPED_ANSWER_AT_FIELD).is_none(),
+            "clearing the currency also ends its answer"
+        );
+    }
+
+    #[test]
     fn refresh_marks_the_list_changed_while_it_is_still_loading() {
         let temp = tempfile::tempdir().expect("temp");
         let root = temp.path().join("Vault");
@@ -1761,6 +2099,7 @@ mod tests {
         record.total_minor = Some("100".to_string());
         record.currency = Some("PHP".to_string());
         record.places = 2;
+        mark_typed_answer(&mut record, 1_700_000_000_000_000);
         write(&root, &record).expect("write record");
 
         let cache = ChoiceCache::empty(&root);

@@ -927,38 +927,6 @@ fn apply_prepared_edits(record: &mut Metadata, prepared: &PreparedEdits) {
     }
 }
 
-fn fill_backfill_papers_for_shop(session: &VaultSession, shop: Option<&str>, currency: &str) {
-    let Some(shop) = shop.and_then(money::shop_key) else {
-        return;
-    };
-    let Ok(records) = money::list(&session.root) else {
-        return;
-    };
-    for mut record in records {
-        if record.source == MoneySource::Typed || record.currency.is_some() {
-            continue;
-        }
-        let store = metadata::read_metadata(&session.root, &record.sha256)
-            .ok()
-            .flatten()
-            .and_then(|metadata| metadata.store)
-            .or_else(|| {
-                session
-                    .db
-                    .files_by_sha(&record.sha256)
-                    .ok()
-                    .and_then(|rows| rows.into_iter().find_map(|row| row.store_text))
-            });
-        if store.as_deref().and_then(money::shop_key).as_deref() != Some(shop.as_str()) {
-            continue;
-        }
-        if money::set_backfill_currency(&mut record, Some(currency)).is_err() {
-            continue;
-        }
-        let _ = money::write(&session.root, &record);
-    }
-}
-
 fn shop_for_row(session: &VaultSession, row: &FileRow) -> Option<String> {
     metadata::read_metadata(&session.root, &row.sha256)
         .ok()
@@ -2419,10 +2387,14 @@ impl AppState {
         metadata_record.reminder_note = details.reminder_note.clone();
         metadata_record.state = details.state.clone();
         let filed_at_us = self.next_filed_at_us();
-        if prepared.has_money() {
+        let mut chosen_currency: Option<String> = None;
+        if prepared.money_currency.is_some() {
             if let Some(record) = written_money.as_mut() {
-                if record.source == MoneySource::Typed && record.currency.is_some() {
-                    money::mark_typed_answer(record, filed_at_us);
+                if record.source == MoneySource::Typed {
+                    if let Some(currency) = record.currency.clone() {
+                        money::mark_typed_answer(record, filed_at_us);
+                        chosen_currency = Some(currency);
+                    }
                 }
             }
         }
@@ -2763,18 +2735,12 @@ impl AppState {
                 "This file moved, but Ligpit couldn't save all its details. It will repair this when it next starts.",
             ));
         }
-        if prepared.has_money() {
-            if let Some(record) = written_money.as_ref() {
-                if record.source == MoneySource::Typed {
-                    if let Some(currency) = record.currency.as_deref() {
-                        fill_backfill_papers_for_shop(
-                            &session,
-                            metadata_record.store.as_deref(),
-                            currency,
-                        );
-                    }
-                }
-            }
+        if let Some(currency) = chosen_currency.as_deref() {
+            crate::money_backfill::notify_shop_answer(
+                &session.root,
+                metadata_record.store.as_deref(),
+                currency,
+            );
         }
         let has_amount_record = written_money
             .as_ref()
@@ -3285,17 +3251,19 @@ impl AppState {
             money::MoneyError::InvalidCurrency => invalid_currency(),
             _ => invalid_amount(),
         })?;
+        let chose_currency =
+            currency.is_some() && record.source == MoneySource::Typed && record.currency.is_some();
+        if chose_currency {
+            money::mark_typed_answer(&mut record, self.next_filed_at_us());
+        }
         if record == before {
             return Ok(());
         }
-        if record.source == MoneySource::Typed && record.currency.is_some() {
-            money::mark_typed_answer(&mut record, self.next_filed_at_us());
-        }
         write_money_record(&session.root, &record)?;
-        if record.source == MoneySource::Typed {
+        if chose_currency {
             if let Some(currency) = record.currency.as_deref() {
                 let shop = shop_for_row(&session, &row);
-                fill_backfill_papers_for_shop(&session, shop.as_deref(), currency);
+                crate::money_backfill::notify_shop_answer(&session.root, shop.as_deref(), currency);
             }
         }
         Ok(())
