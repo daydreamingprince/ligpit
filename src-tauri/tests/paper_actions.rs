@@ -970,6 +970,10 @@ fn rotate_locked_pdf_keeps_needs_password_and_does_not_read_it() {
         .join("locked.pdf");
     let bytes = read_file(&fixture_pdf);
     let (id, _, sha) = import_image(&fx, "locked.pdf", &bytes);
+    assert!(
+        fx.state.wait_until_ocr_idle(WAIT_TIMEOUT),
+        "the locked PDF should settle"
+    );
     assert_eq!(
         fx.state.get_file(id).expect("row").ocr_state,
         OcrState::NeedsPassword
@@ -1095,6 +1099,14 @@ fn read_again_handles_failed_and_no_text_and_refuses_locked_pdf() {
         .join("fixtures")
         .join("locked.pdf");
     let (locked_id, _, _) = import_image(&fx, "locked.pdf", &read_file(&fixture_pdf));
+    assert!(
+        fx.state.wait_until_ocr_idle(WAIT_TIMEOUT),
+        "the locked PDF should settle"
+    );
+    assert_eq!(
+        fx.state.get_file(locked_id).expect("row").ocr_state,
+        OcrState::NeedsPassword
+    );
     let error = fx
         .state
         .read_again(locked_id)

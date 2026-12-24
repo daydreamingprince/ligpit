@@ -41,6 +41,37 @@ impl Drop for TestGuard {
     }
 }
 
+struct WatcherClock {
+    caller: std::thread::ThreadId,
+    watcher_samples: AtomicUsize,
+}
+
+impl WatcherClock {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            caller: std::thread::current().id(),
+            watcher_samples: AtomicUsize::new(0),
+        })
+    }
+
+    fn reset_watcher_samples(&self) {
+        self.watcher_samples.store(0, Ordering::SeqCst);
+    }
+}
+
+impl Clock for WatcherClock {
+    fn sample(&self) -> (Duration, Duration) {
+        let awake = if std::thread::current().id() == self.caller
+            || self.watcher_samples.fetch_add(1, Ordering::SeqCst) == 0
+        {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(121)
+        };
+        (awake, awake)
+    }
+}
+
 struct MockEngine {
     calls: AtomicUsize,
 }
@@ -716,6 +747,8 @@ fn page_pictures_reuse_last_document_helper_and_end_it() {
 fn cache_watcher_sleeps_while_idle_and_wakes_once_at_the_timeout() {
     let _serial = serial();
     let _guard = TestGuard;
+    let clock = WatcherClock::new();
+    pdf::testing::set_clock(Arc::clone(&clock) as Arc<dyn Clock>);
     let bytes = text_pdf("Watcher timing paper 6363");
 
     let _ = pdf::render_page(&bytes, 0, 72).expect("warm render");
@@ -741,6 +774,7 @@ fn cache_watcher_sleeps_while_idle_and_wakes_once_at_the_timeout() {
         "cache watcher must not time out while there is no document"
     );
 
+    clock.reset_watcher_samples();
     pdf::testing::set_cache_idle_timeout(Duration::from_millis(120));
     let _ = pdf::render_page(&bytes, 0, 72).expect("cached render");
     let deadline = Instant::now() + WAIT_TIMEOUT;
