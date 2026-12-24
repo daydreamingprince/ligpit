@@ -2231,3 +2231,80 @@ fn closing_folder_stops_the_money_thread_while_a_fill_is_paused() {
     pause.release();
     ligpit_lib::money_backfill::testing::clear();
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn idle_folder_worker_does_not_wake_and_closes_quickly() {
+    let _serial = test_lock();
+    let fx = fixture_with(TestEngine::fixed(RECEIPT_TEXT), "ligpit-money-idle-worker");
+    assert!(
+        wait_until(WAIT_TIMEOUT, || {
+            ligpit_lib::money_backfill::testing::worker_waits() > 0
+                && money::testing::choice_cache_ready(&fx.root)
+        }),
+        "the worker reaches its waiting loop after the backfill"
+    );
+    ligpit_lib::money_backfill::testing::reset_worker_timeouts();
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(
+        ligpit_lib::money_backfill::testing::worker_timeouts(),
+        0,
+        "an idle folder's worker does not wake on its own"
+    );
+    let started = Instant::now();
+    drop(fx.state);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "closing an idle folder is quick, took {elapsed:?}"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn closing_is_quick_with_a_paper_waiting_in_the_worker_queue() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-close-queued");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let old_rel = "Receipts/2026/old.png";
+    write_file(&vault_path(&root, old_rel), &synthetic_png(48));
+    let old_sha = fsops::sha256_file(&vault_path(&root, old_rel)).expect("hash");
+    seed_ocr(&root, &old_sha, RECEIPT_TEXT);
+    filed_metadata(&root, &old_sha, old_rel, "Acme Hardware");
+
+    let pause = ligpit_lib::money_backfill::testing::pause_at_index(0);
+    let engine = GatedEngine::new(RECEIPT_TEXT);
+    let state = open_existing(
+        &app_data,
+        &root,
+        Arc::clone(&engine) as Arc<dyn OcrEngine + Send + Sync>,
+    );
+    assert!(pause.wait_reached(WAIT_TIMEOUT), "backfill is paused");
+    let (_, _, _) = {
+        let source = temp.path().join("late.png");
+        write_file(&source, &synthetic_png(49));
+        let imports = state
+            .import_paths(vec![source.to_string_lossy().into_owned()])
+            .expect("import");
+        assert_eq!(imports.len(), 1);
+        (
+            imports[0].id.expect("id"),
+            imports[0].path.clone().expect("path"),
+            imports[0].sha256.clone().expect("sha"),
+        )
+    };
+    assert!(engine.wait_started(WAIT_TIMEOUT), "reading starts");
+    engine.release();
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    std::thread::sleep(Duration::from_millis(50));
+    let started = Instant::now();
+    drop(state);
+    let elapsed = started.elapsed();
+    pause.release();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "closing with a queued paper is quick, took {elapsed:?}"
+    );
+}

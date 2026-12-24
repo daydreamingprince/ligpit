@@ -885,6 +885,7 @@ impl ChoiceCache {
 
     fn refresh(&self, vault: &Path, sha256: &str) {
         if !self.is_loaded() {
+            self.changes.fetch_add(1, Ordering::SeqCst);
             return;
         }
         let record = match read(vault, sha256) {
@@ -1559,5 +1560,59 @@ pub mod testing {
 
     pub fn choice_cache_ready(vault: &std::path::Path) -> bool {
         super::active_choice_cache(vault).is_some_and(|cache| cache.is_loaded())
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn refresh_marks_the_list_changed_while_it_is_still_loading() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().join("Vault");
+        std::fs::create_dir_all(&root).expect("vault dir");
+        let sha = "a".repeat(64);
+        let mut meta = metadata::Metadata::new(&sha, "Receipts/2026/a.png");
+        meta.store = Some("Shop A".to_string());
+        meta.filed_at_us = Some(1_700_000_000_000_000);
+        metadata::write_metadata(&root, &meta).expect("metadata");
+        let mut record = MoneyRecord::new(
+            &sha,
+            "Receipts/2026/a.png",
+            DocKind::Receipt,
+            MoneySource::Typed,
+        );
+        record.total_minor = Some("100".to_string());
+        record.currency = Some("PHP".to_string());
+        record.places = 2;
+        write(&root, &record).expect("write record");
+
+        let cache = ChoiceCache::empty(&root);
+        let pause = testing::pause_next_choice_cache_load();
+        let loading = {
+            let cache = Arc::clone(&cache);
+            std::thread::spawn(move || cache.load(None))
+        };
+        assert!(
+            pause.wait_reached(Duration::from_secs(5)),
+            "the first list read reaches the pause"
+        );
+        let changed = {
+            let mut changed = read(&root, &sha).expect("read").expect("record");
+            set_currency(&mut changed, Some("JPY")).expect("change currency");
+            changed
+        };
+        let bytes = serde_json::to_vec_pretty(&changed).expect("serialize");
+        std::fs::write(record_path(&root, &sha), bytes).expect("save changed record");
+        cache.refresh(&root, &sha);
+        pause.release();
+        assert!(loading.join().expect("join"));
+        assert_eq!(
+            cache.choices(Some("Shop A")).0.as_deref(),
+            Some("JPY"),
+            "a record refreshed while the list was loading is not missed"
+        );
     }
 }

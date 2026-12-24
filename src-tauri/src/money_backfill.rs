@@ -12,10 +12,9 @@ use chrono::{Local, NaiveDate};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 /// Maps the rules' paper kinds to the amount reader's kinds. A guessed
 /// receipt keeps its amount only when labels clearly said it is a payment.
@@ -209,11 +208,13 @@ fn run_worker(
         return;
     }
     run_backfill(root, db, gates, cancel);
+    #[cfg(debug_assertions)]
+    testing::note_worker_waiting();
     loop {
         if cancel.load(Ordering::SeqCst) {
             break;
         }
-        match receiver.recv_timeout(Duration::from_millis(25)) {
+        match receiver.recv() {
             Ok(sha256) => {
                 if cancel.load(Ordering::SeqCst) {
                     break;
@@ -222,8 +223,7 @@ fn run_worker(
                 #[cfg(debug_assertions)]
                 testing::note_fill_done();
             }
-            Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(_) => break,
         }
     }
 }
@@ -478,6 +478,8 @@ pub mod testing {
     static PAUSE: Mutex<Option<(usize, Arc<Pause>)>> = Mutex::new(None);
     static PAUSE_FILL: Mutex<Vec<(String, Arc<Pause>)>> = Mutex::new(Vec::new());
     static FILLS_DONE: AtomicUsize = AtomicUsize::new(0);
+    static WORKER_WAITS: AtomicUsize = AtomicUsize::new(0);
+    static WORKER_TIMEOUTS: AtomicUsize = AtomicUsize::new(0);
 
     pub fn pause_at_index(index: usize) -> Arc<Pause> {
         let pause = Arc::new(Pause::new());
@@ -530,6 +532,22 @@ pub mod testing {
 
     pub(crate) fn note_fill_done() {
         FILLS_DONE.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn worker_waits() -> usize {
+        WORKER_WAITS.load(Ordering::SeqCst)
+    }
+
+    pub fn worker_timeouts() -> usize {
+        WORKER_TIMEOUTS.load(Ordering::SeqCst)
+    }
+
+    pub fn reset_worker_timeouts() {
+        WORKER_TIMEOUTS.store(0, Ordering::SeqCst);
+    }
+
+    pub(crate) fn note_worker_waiting() {
+        WORKER_WAITS.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn clear() {
