@@ -1648,15 +1648,12 @@ fn load_ocr_records(
             }
             let (mtime, size) = fingerprint?;
             if stamp.ocr_mtime_ns == Some(mtime) && stamp.ocr_size == Some(size) {
-                let version = match metadata::read_ocr_record_mark_fast(vault, stem).ok()? {
-                    metadata::OcrRecordMark::Missing => return None,
-                    metadata::OcrRecordMark::Unmarked => None,
-                    metadata::OcrRecordMark::Checked(version) => Some(version),
-                };
+                // The check mark is read by the background scan after opening,
+                // not once per saved record while the Vault is being indexed.
                 cache
                     .ocr
                     .get(stem)
-                    .map(|(record, rotation)| (record.clone(), *rotation, version))
+                    .map(|(record, rotation)| (record.clone(), *rotation, None))
             } else {
                 None
             }

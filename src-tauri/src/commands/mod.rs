@@ -211,7 +211,7 @@ impl VaultSession {
     /// reading to return.
     pub(crate) fn stop_reading(&self) {
         self.queue.close();
-        crate::pdf::worker::end_cached_document();
+        crate::pdf::worker::end_cached_document_for_folder(&self.root);
         let handle = self
             .progress_thread
             .lock()

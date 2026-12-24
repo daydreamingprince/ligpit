@@ -1106,6 +1106,68 @@ fn first_preview_in_a_new_folder_does_not_wait_for_a_slow_open() {
     );
 }
 
+#[test]
+fn closing_one_folder_does_not_cancel_another_folders_pdf_open() {
+    let _serial = serial();
+    let _guard = TestGuard;
+    let temp_a = temp_dir("ligpit-pdf-folder-close-a");
+    let state_a = Arc::new(AppState::new(
+        temp_a.path().join("app-data"),
+        Arc::new(MockEngine {
+            calls: AtomicUsize::new(0),
+        }),
+    ));
+    state_a
+        .vault_choose(temp_a.path().join("Vault A"))
+        .expect("choose vault A");
+
+    let temp_b = temp_dir("ligpit-pdf-folder-close-b");
+    let state_b = Arc::new(AppState::new(
+        temp_b.path().join("app-data"),
+        Arc::new(MockEngine {
+            calls: AtomicUsize::new(0),
+        }),
+    ));
+    let vault_b = temp_b.path().join("Vault B");
+    state_b.vault_choose(&vault_b).expect("choose vault B");
+    write_file(
+        &vault_b.join("Inbox").join("paper.pdf"),
+        &text_pdf("Other folder preview 9595"),
+    );
+    state_b.rebuild_index().expect("rebuild B");
+    assert!(state_b.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let id = state_b.list_inbox().expect("inbox B")[0].id;
+
+    pdf::testing::set_ready_delay(Duration::from_millis(400));
+    pdf::testing::reset_last_session_pid();
+    let first = {
+        let state_b = Arc::clone(&state_b);
+        std::thread::spawn(move || state_b.get_page_count(id))
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pdf::testing::last_session_pid() == 0 {
+        assert!(Instant::now() < deadline, "B helper should start");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let second = {
+        let state_b = Arc::clone(&state_b);
+        std::thread::spawn(move || state_b.get_page_count(id))
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pdf::testing::preview_waiters() == 0 {
+        assert!(Instant::now() < deadline, "second B preview should wait");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    drop(state_a);
+
+    let first_result = first.join().expect("first B thread");
+    let second_result = second.join().expect("second B thread");
+    assert_eq!(first_result.expect("first B page count"), 1);
+    assert_eq!(second_result.expect("second B page count"), 1);
+    drop(state_b);
+}
+
 #[cfg(target_os = "macos")]
 fn process_alive(pid: u32) -> bool {
     std::process::Command::new("/bin/kill")

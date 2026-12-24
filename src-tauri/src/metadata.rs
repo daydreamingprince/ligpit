@@ -216,6 +216,14 @@ fn note_metadata_read() {
     testing::record_metadata_read();
 }
 
+#[cfg(debug_assertions)]
+fn note_ocr_mark_read() {
+    testing::record_ocr_mark_read();
+}
+
+#[cfg(not(debug_assertions))]
+fn note_ocr_mark_read() {}
+
 #[cfg(not(debug_assertions))]
 fn note_metadata_read() {}
 
@@ -225,12 +233,26 @@ pub mod testing {
     use std::cell::Cell;
     use std::io;
     use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
 
     type ReplaceHook = Arc<dyn Fn(&Path) -> Option<io::Error> + Send + Sync>;
 
     thread_local! {
         static METADATA_READS: Cell<usize> = const { Cell::new(0) };
+    }
+    static OCR_MARK_READS: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn reset_ocr_mark_reads() {
+        OCR_MARK_READS.store(0, Ordering::SeqCst);
+    }
+
+    pub fn ocr_mark_reads() -> usize {
+        OCR_MARK_READS.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn record_ocr_mark_read() {
+        OCR_MARK_READS.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn reset_reads() {
@@ -1159,19 +1181,8 @@ pub fn read_ocr_record_mark(vault: &Path, sha256: &str) -> Result<OcrRecordMark,
     read_ocr_record_mark_file(&path)
 }
 
-/// Reads the mark from a record whose folder and file kind were already
-/// checked by the caller, avoiding repeated folder checks during a scan.
-pub(crate) fn read_ocr_record_mark_fast(
-    vault: &Path,
-    sha256: &str,
-) -> Result<OcrRecordMark, MetadataError> {
-    if !is_valid_sha256(sha256) {
-        return Err(MetadataError::InvalidHash);
-    }
-    read_ocr_record_mark_file(&ocr_path(vault, sha256))
-}
-
 fn read_ocr_record_mark_file(path: &Path) -> Result<OcrRecordMark, MetadataError> {
+    note_ocr_mark_read();
     let mut file = File::open(path).map_err(|source| MetadataError::Io {
         path: path.to_path_buf(),
         source,

@@ -15,14 +15,15 @@ use super::{
 };
 use crate::clock::{self, Clock, WaitError};
 use image::{DynamicImage, RgbaImage};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 #[cfg(debug_assertions)]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{mpsc, Condvar, Mutex, MutexGuard, Once};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, Once, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -185,7 +186,7 @@ pub mod testing {
     }
 
     pub fn clear_cached_document() {
-        super::end_cached_document();
+        super::end_all_cached_documents();
     }
 
     pub fn cache_watcher_wakes() -> usize {
@@ -624,6 +625,7 @@ struct CachedDocument {
     bytes: Vec<u8>,
     pages: usize,
     session: PdfSession,
+    folder: Option<PathBuf>,
     last_used: Duration,
 }
 
@@ -673,16 +675,36 @@ impl CacheWake {
 static PREVIEW_LOCK: Mutex<()> = Mutex::new(());
 static PREVIEW_WAITING: AtomicUsize = AtomicUsize::new(0);
 static CACHED_DOCUMENT: Mutex<Option<CachedDocument>> = Mutex::new(None);
-static CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
+static DEFAULT_FOLDER_EPOCH: OnceLock<Arc<AtomicU64>> = OnceLock::new();
+static FOLDER_EPOCHS: OnceLock<Mutex<HashMap<PathBuf, Arc<AtomicU64>>>> = OnceLock::new();
 static CACHE_WAKE: CacheWake = CacheWake::new();
 static CACHE_WATCHER: Once = Once::new();
+
+fn folder_epoch(folder: Option<&Path>) -> Arc<AtomicU64> {
+    let Some(folder) = folder else {
+        return Arc::clone(DEFAULT_FOLDER_EPOCH.get_or_init(|| Arc::new(AtomicU64::new(0))));
+    };
+    let mut epochs = FOLDER_EPOCHS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Arc::clone(
+        epochs
+            .entry(folder.to_path_buf())
+            .or_insert_with(|| Arc::new(AtomicU64::new(0))),
+    )
+}
 
 // Lock order: a preview request takes PREVIEW_LOCK first, then briefly
 // CACHED_DOCUMENT while looking up or storing the cached document. The cache
 // lock is never held while starting, drawing with, or dropping a preview
-// helper. A folder change takes only CACHED_DOCUMENT (never PREVIEW_LOCK),
-// bumps CACHE_EPOCH, and drops the old document outside the lock, so it does
-// not wait for a helper and cannot deadlock with a preview request.
+// helper. A folder change bumps only that folder's epoch, takes the cached
+// document only when it belongs to that folder (taking CACHED_DOCUMENT never
+// PREVIEW_LOCK), and drops the old document outside the lock, so it does not
+// wait for a helper and cannot deadlock with a preview request. The raw
+// PREVIEW_WAITING count is used only as a hint that some preview is queued on
+// the process-wide lock; a folder's own epoch decides whether its request
+// yields.
 fn lock_preview() -> MutexGuard<'static, ()> {
     PREVIEW_WAITING.fetch_add(1, Ordering::SeqCst);
     let guard = PREVIEW_LOCK
@@ -768,11 +790,18 @@ fn ensure_cache_watcher() {
     });
 }
 
-pub(crate) fn end_cached_document() {
+pub(crate) fn end_cached_document_for_folder(folder: &Path) {
+    folder_epoch(Some(folder)).fetch_add(1, Ordering::SeqCst);
     let old = {
         let mut cache = lock_cache();
-        CACHE_EPOCH.fetch_add(1, Ordering::SeqCst);
-        cache.take()
+        if cache
+            .as_ref()
+            .is_some_and(|entry| entry.folder.as_deref() == Some(folder))
+        {
+            cache.take()
+        } else {
+            None
+        }
     };
     let had_document = old.is_some();
     drop(old);
@@ -781,9 +810,44 @@ pub(crate) fn end_cached_document() {
     }
 }
 
+#[cfg(debug_assertions)]
+fn end_all_cached_documents() {
+    if let Some(default) = DEFAULT_FOLDER_EPOCH.get() {
+        default.fetch_add(1, Ordering::SeqCst);
+    }
+    if let Some(folders) = FOLDER_EPOCHS.get() {
+        for epoch in folders
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+        {
+            epoch.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let old = lock_cache().take();
+    let had_document = old.is_some();
+    drop(old);
+    if had_document {
+        signal_cache_watcher();
+    }
+}
+
 pub(crate) fn open_cached(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
+    open_cached_in_folder_or_default(bytes, None)
+}
+
+pub(crate) fn open_cached_in_folder(bytes: &[u8], folder: &Path) -> Result<PdfOpen, PdfError> {
+    open_cached_in_folder_or_default(bytes, Some(folder))
+}
+
+fn open_cached_in_folder_or_default(
+    bytes: &[u8],
+    folder: Option<&Path>,
+) -> Result<PdfOpen, PdfError> {
     ensure_cache_watcher();
-    let request_epoch = CACHE_EPOCH.load(Ordering::SeqCst);
+    let epoch = folder_epoch(folder);
+    let request_epoch = epoch.load(Ordering::SeqCst);
+    let folder_key = folder.map(Path::to_path_buf);
     let preview = lock_preview();
     let mut discarded: Vec<CachedDocument> = Vec::new();
     let mut stray = None;
@@ -791,7 +855,7 @@ pub(crate) fn open_cached(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
         let old = {
             let mut cache = lock_cache();
             if let Some(entry) = cache.as_mut() {
-                if entry.bytes.as_slice() == bytes {
+                if entry.folder == folder_key && entry.bytes.as_slice() == bytes {
                     entry.last_used = current_clock().now();
                     let pages = entry.pages;
                     return Ok(PdfOpen::Ok(super::PdfDocumentInfo { pages }));
@@ -800,7 +864,7 @@ pub(crate) fn open_cached(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
             cache.take()
         };
         drop(old);
-        let mut session = match PdfSession::start_for_picture() {
+        let mut session = match PdfSession::start_for_picture(folder) {
             Ok(session) => session,
             Err(error) => return Err(error),
         };
@@ -809,7 +873,7 @@ pub(crate) fn open_cached(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
                 match state {
                     PdfOpen::Ok(info) => {
                         let mut cache = lock_cache();
-                        if CACHE_EPOCH.load(Ordering::SeqCst) == request_epoch {
+                        if epoch.load(Ordering::SeqCst) == request_epoch {
                             if let Some(other) = cache.take() {
                                 discarded.push(other);
                             }
@@ -817,6 +881,7 @@ pub(crate) fn open_cached(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
                                 bytes: bytes.to_vec(),
                                 pages: info.pages,
                                 session,
+                                folder: folder_key,
                                 last_used: current_clock().now(),
                             });
                         } else {
@@ -848,7 +913,7 @@ pub(crate) fn render_page_cached(
     if dpi == 0 {
         return Err(PdfError::InvalidDpi);
     }
-    render_cached(bytes, page, RenderRequest::Dpi(dpi))
+    render_cached(bytes, page, RenderRequest::Dpi(dpi), None)
 }
 
 pub(crate) fn render_page_fitted_cached(
@@ -859,7 +924,19 @@ pub(crate) fn render_page_fitted_cached(
     if max_px == 0 {
         return Err(PdfError::InvalidDpi);
     }
-    render_cached(bytes, page, RenderRequest::Fit(max_px))
+    render_cached(bytes, page, RenderRequest::Fit(max_px), None)
+}
+
+pub(crate) fn render_page_fitted_cached_in_folder(
+    bytes: &[u8],
+    page: usize,
+    max_px: u32,
+    folder: &Path,
+) -> Result<DynamicImage, PdfError> {
+    if max_px == 0 {
+        return Err(PdfError::InvalidDpi);
+    }
+    render_cached(bytes, page, RenderRequest::Fit(max_px), Some(folder))
 }
 
 #[derive(Clone, Copy)]
@@ -872,12 +949,14 @@ fn render_cached(
     bytes: &[u8],
     page: usize,
     request: RenderRequest,
+    folder: Option<&Path>,
 ) -> Result<DynamicImage, PdfError> {
     ensure_cache_watcher();
-    let request_epoch = CACHE_EPOCH.load(Ordering::SeqCst);
-    match render_page_cached_once(bytes, page, request, request_epoch) {
-        Err(PdfError::HelperLost) if CACHE_EPOCH.load(Ordering::SeqCst) == request_epoch => {
-            render_page_cached_once(bytes, page, request, request_epoch)
+    let epoch = folder_epoch(folder);
+    let request_epoch = epoch.load(Ordering::SeqCst);
+    match render_page_cached_once(bytes, page, request, request_epoch, folder, &epoch) {
+        Err(PdfError::HelperLost) if epoch.load(Ordering::SeqCst) == request_epoch => {
+            render_page_cached_once(bytes, page, request, request_epoch, folder, &epoch)
         }
         Err(PdfError::HelperLost) => Err(PdfError::TimedOut),
         result => result,
@@ -889,8 +968,11 @@ fn render_page_cached_once(
     page: usize,
     request: RenderRequest,
     request_epoch: u64,
+    folder: Option<&Path>,
+    epoch: &Arc<AtomicU64>,
 ) -> Result<DynamicImage, PdfError> {
     let preview = lock_preview();
+    let folder_key = folder.map(Path::to_path_buf);
     let mut discarded: Vec<CachedDocument> = Vec::new();
     let mut stray = None;
     let result = (|| {
@@ -899,7 +981,7 @@ fn render_page_cached_once(
             let mut cache = lock_cache();
             let same_document = cache
                 .as_ref()
-                .is_some_and(|entry| entry.bytes.as_slice() == bytes);
+                .is_some_and(|entry| entry.folder == folder_key && entry.bytes.as_slice() == bytes);
             if same_document {
                 old = None;
                 cache.take()
@@ -912,7 +994,7 @@ fn render_page_cached_once(
         let mut entry = match cached {
             Some(entry) => entry,
             None => {
-                let mut session = match PdfSession::start_for_picture() {
+                let mut session = match PdfSession::start_for_picture(folder) {
                     Ok(session) => session,
                     Err(error) => return Err(error),
                 };
@@ -935,6 +1017,7 @@ fn render_page_cached_once(
                     bytes: bytes.to_vec(),
                     pages,
                     session,
+                    folder: folder_key.clone(),
                     last_used: current_clock().now(),
                 }
             }
@@ -952,7 +1035,7 @@ fn render_page_cached_once(
             return result;
         }
         let mut cache = lock_cache();
-        if CACHE_EPOCH.load(Ordering::SeqCst) == request_epoch {
+        if epoch.load(Ordering::SeqCst) == request_epoch {
             if let Some(other) = cache.take() {
                 discarded.push(other);
             }
@@ -973,14 +1056,16 @@ pub(crate) struct PdfSession {
     pipes: Option<ChildPipes>,
     timeout: Duration,
     clock: std::sync::Arc<dyn Clock>,
+    epoch: Arc<AtomicU64>,
     dead: Option<PdfError>,
     counted: bool,
     preview: bool,
 }
 
 impl PdfSession {
-    fn start(reading: bool) -> Result<Self, PdfError> {
-        let startup_epoch = CACHE_EPOCH.load(Ordering::SeqCst);
+    fn start(reading: bool, folder: Option<&Path>) -> Result<Self, PdfError> {
+        let epoch = folder_epoch(folder);
+        let startup_epoch = epoch.load(Ordering::SeqCst);
         let program = helper_program()?;
         let mut command = Command::new(program);
         command
@@ -1027,6 +1112,7 @@ impl PdfSession {
             }),
             timeout: current_timeout(reading),
             clock: current_clock(),
+            epoch,
             dead: None,
             counted: true,
             preview: !reading,
@@ -1040,11 +1126,11 @@ impl PdfSession {
     }
 
     pub(crate) fn start_for_reading() -> Result<Self, PdfError> {
-        Self::start(true)
+        Self::start(true, None)
     }
 
-    pub(crate) fn start_for_picture() -> Result<Self, PdfError> {
-        Self::start(false)
+    pub(crate) fn start_for_picture(folder: Option<&Path>) -> Result<Self, PdfError> {
+        Self::start(false, folder)
     }
 
     fn terminate(&mut self) {
@@ -1078,7 +1164,7 @@ impl PdfSession {
             let outcome = if self.preview {
                 let deadline = self.clock.now().saturating_add(startup_timeout());
                 loop {
-                    if CACHE_EPOCH.load(Ordering::SeqCst) != startup_epoch
+                    if self.epoch.load(Ordering::SeqCst) != startup_epoch
                         && PREVIEW_WAITING.load(Ordering::SeqCst) > 0
                     {
                         break Err(PdfError::TimedOut);
@@ -1143,10 +1229,10 @@ impl PdfSession {
             });
             let outcome =
                 if self.preview && matches!(kind, KIND_OPEN | KIND_RENDER | KIND_RENDER_FIT) {
-                    let request_epoch = CACHE_EPOCH.load(Ordering::SeqCst);
+                    let request_epoch = self.epoch.load(Ordering::SeqCst);
                     let deadline = self.clock.now().saturating_add(timeout);
                     loop {
-                        if CACHE_EPOCH.load(Ordering::SeqCst) != request_epoch
+                        if self.epoch.load(Ordering::SeqCst) != request_epoch
                             && PREVIEW_WAITING.load(Ordering::SeqCst) > 0
                         {
                             break Err(PdfError::TimedOut);

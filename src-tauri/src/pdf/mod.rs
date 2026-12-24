@@ -135,37 +135,7 @@ pub(crate) fn prepare_picture_rects(mut rects: Vec<PdfPictureRect>) -> Vec<PdfPi
             && rect.right > rect.left
             && rect.bottom > rect.top
     });
-    if rects.len() > MAX_PICTURE_RECTS {
-        rects.truncate(MAX_PICTURE_RECTS);
-    }
-    loop {
-        let mut merged = false;
-        'pairs: for first in 0..rects.len() {
-            for second in first + 1..rects.len() {
-                let a = rects[first];
-                let b = rects[second];
-                let touch_x = a.left <= b.right + PICTURE_TOUCH_TOLERANCE_POINTS
-                    && b.left <= a.right + PICTURE_TOUCH_TOLERANCE_POINTS;
-                let touch_y = a.top <= b.bottom + PICTURE_TOUCH_TOLERANCE_POINTS
-                    && b.top <= a.bottom + PICTURE_TOUCH_TOLERANCE_POINTS;
-                if touch_x && touch_y {
-                    let union = PdfPictureRect {
-                        left: a.left.min(b.left),
-                        top: a.top.min(b.top),
-                        right: a.right.max(b.right),
-                        bottom: a.bottom.max(b.bottom),
-                    };
-                    rects[first] = union;
-                    rects.remove(second);
-                    merged = true;
-                    break 'pairs;
-                }
-            }
-        }
-        if !merged {
-            break;
-        }
-    }
+    while merge_touching_rects_once(&mut rects) {}
     rects.retain(|rect| {
         rect.right - rect.left >= MIN_CODE_PICTURE_SIDE_POINTS
             && rect.bottom - rect.top >= MIN_CODE_PICTURE_SIDE_POINTS
@@ -176,6 +146,81 @@ pub(crate) fn prepare_picture_rects(mut rects: Vec<PdfPictureRect>) -> Vec<PdfPi
             .then_with(|| a.left.total_cmp(&b.left))
     });
     rects
+}
+
+/// One sweep pass joins every pair of touching rectangles at once. A further
+/// pass is needed only when a joined bounding box now reaches a rectangle that
+/// none of its parts reached on their own.
+fn merge_touching_rects_once(rects: &mut Vec<PdfPictureRect>) -> bool {
+    let count = rects.len();
+    if count < 2 {
+        return false;
+    }
+    let mut parent: Vec<usize> = (0..count).collect();
+    fn find(parent: &mut [usize], mut index: usize) -> usize {
+        while parent[index] != index {
+            let next = parent[parent[index]];
+            parent[index] = next;
+            index = next;
+        }
+        index
+    }
+    fn union(parent: &mut [usize], a: usize, b: usize) -> bool {
+        let root_a = find(parent, a);
+        let root_b = find(parent, b);
+        if root_a == root_b {
+            return false;
+        }
+        let (low, high) = if root_a < root_b {
+            (root_a, root_b)
+        } else {
+            (root_b, root_a)
+        };
+        parent[high] = low;
+        true
+    }
+    let mut order: Vec<usize> = (0..count).collect();
+    order.sort_by(|&a, &b| {
+        rects[a]
+            .left
+            .total_cmp(&rects[b].left)
+            .then_with(|| rects[a].top.total_cmp(&rects[b].top))
+    });
+    let mut active: Vec<usize> = Vec::new();
+    let mut merged = false;
+    for &index in &order {
+        let current = rects[index];
+        active.retain(|&other| rects[other].right + PICTURE_TOUCH_TOLERANCE_POINTS >= current.left);
+        for &other in &active {
+            let candidate = rects[other];
+            if current.top <= candidate.bottom + PICTURE_TOUCH_TOLERANCE_POINTS
+                && candidate.top <= current.bottom + PICTURE_TOUCH_TOLERANCE_POINTS
+                && union(&mut parent, index, other)
+            {
+                merged = true;
+            }
+        }
+        active.push(index);
+    }
+    if !merged {
+        return false;
+    }
+    let mut merged_rects: Vec<Option<PdfPictureRect>> = vec![None; count];
+    for (index, current) in rects.iter().enumerate() {
+        let root = find(&mut parent, index);
+        let current = *current;
+        merged_rects[root] = Some(match merged_rects[root] {
+            None => current,
+            Some(existing) => PdfPictureRect {
+                left: existing.left.min(current.left),
+                top: existing.top.min(current.top),
+                right: existing.right.max(current.right),
+                bottom: existing.bottom.max(current.bottom),
+            },
+        });
+    }
+    *rects = merged_rects.into_iter().flatten().collect();
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -520,7 +565,7 @@ pub(crate) fn direct_page_image_coverage(bytes: &[u8], page: usize) -> Result<f6
 
 fn page_display_and_unrotated_size(
     pdf_page: &PdfPage<'_>,
-) -> Result<(f32, f32, f32, f32, PdfPageRenderRotation), PdfError> {
+) -> Result<(f32, f32, f32, f32, PdfPageRenderRotation, PdfRect), PdfError> {
     let display_width = pdf_page.width().value;
     let display_height = pdf_page.height().value;
     if !display_width.is_finite()
@@ -537,25 +582,46 @@ fn page_display_and_unrotated_size(
         }
         _ => (display_width, display_height),
     };
+    let boundaries = pdf_page.boundaries();
+    let drawing_box = boundaries
+        .crop()
+        .ok()
+        .map(|boundary| boundary.bounds)
+        .filter(|rect| {
+            rect.width().value.is_finite()
+                && rect.height().value.is_finite()
+                && rect.width().value > 0.0
+                && rect.height().value > 0.0
+        })
+        .or_else(|| boundaries.media().ok().map(|boundary| boundary.bounds))
+        .filter(|rect| {
+            rect.width().value.is_finite()
+                && rect.height().value.is_finite()
+                && rect.width().value > 0.0
+                && rect.height().value > 0.0
+        })
+        .unwrap_or_else(|| PdfRect::new_from_values(0.0, 0.0, unrotated_height, unrotated_width));
     Ok((
         display_width,
         display_height,
         unrotated_width,
         unrotated_height,
         rotation,
+        drawing_box,
     ))
 }
 
 fn map_pdf_bounds_to_display(
     bounds: PdfRect,
+    drawing_box: PdfRect,
     unrotated_width: f32,
     unrotated_height: f32,
     rotation: PdfPageRenderRotation,
 ) -> Option<PdfPictureRect> {
-    let left = bounds.left().value;
-    let right = bounds.right().value;
-    let bottom = bounds.bottom().value;
-    let top = bounds.top().value;
+    let left = bounds.left().value - drawing_box.left().value;
+    let right = bounds.right().value - drawing_box.left().value;
+    let bottom = bounds.bottom().value - drawing_box.bottom().value;
+    let top = bounds.top().value - drawing_box.bottom().value;
     if !left.is_finite()
         || !right.is_finite()
         || !bottom.is_finite()
@@ -591,25 +657,395 @@ fn map_pdf_bounds_to_display(
     })
 }
 
-fn collect_picture_bounds<'a>(object: &PdfPageObject<'a>, depth: usize, out: &mut Vec<PdfRect>) {
-    if depth > 8 || out.len() >= MAX_PICTURE_RECTS {
+/// Object and segment work allowed before an unusual page is treated as one
+/// full-page picture instead of walking or dropping its contents silently.
+const MAX_VECTOR_OBJECTS: usize = 4096;
+const MAX_VECTOR_SEGMENTS: usize = 32_768;
+const MAX_FORM_DEPTH: usize = 8;
+const MAX_SIMPLE_PATH_SEGMENTS: usize = 8;
+const MIN_BIG_PATH_SEGMENTS: usize = 64;
+const MIN_VECTOR_PARTS: usize = 32;
+const MIN_VECTOR_MODULES_PER_SIDE: f32 = 12.0;
+
+#[derive(Clone, Copy)]
+struct SimpleVectorPart {
+    bounds: PdfRect,
+    short_side: f32,
+}
+
+#[derive(Default)]
+struct PageVectorWork {
+    pictures: Vec<PdfRect>,
+    parts: Vec<SimpleVectorPart>,
+    big_paths: Vec<(PdfRect, f32)>,
+    objects: usize,
+    segments: usize,
+    overflow: bool,
+}
+
+fn transform_pdf_rect(bounds: PdfRect, matrix: &PdfMatrix) -> PdfRect {
+    let (x1, y1) = matrix.apply_to_points(bounds.left(), bounds.bottom());
+    let (x2, y2) = matrix.apply_to_points(bounds.left(), bounds.top());
+    let (x3, y3) = matrix.apply_to_points(bounds.right(), bounds.bottom());
+    let (x4, y4) = matrix.apply_to_points(bounds.right(), bounds.top());
+    let xs = [x1.value, x2.value, x3.value, x4.value];
+    let ys = [y1.value, y2.value, y3.value, y4.value];
+    let left = xs.iter().copied().fold(f32::INFINITY, f32::min);
+    let right = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let bottom = ys.iter().copied().fold(f32::INFINITY, f32::min);
+    let top = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    PdfRect::new_from_values(bottom, left, top, right)
+}
+
+fn matrix_scale(matrix: &PdfMatrix) -> f32 {
+    let a = matrix.a();
+    let b = matrix.b();
+    let c = matrix.c();
+    let d = matrix.d();
+    let sx = (a * a + b * b).sqrt();
+    let sy = (c * c + d * d).sqrt();
+    let scale = (sx * sy).sqrt();
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+fn collect_picture_bounds<'a>(
+    object: &PdfPageObject<'a>,
+    depth: usize,
+    transform: &PdfMatrix,
+    work: &mut PageVectorWork,
+) {
+    if work.overflow {
         return;
     }
+    if depth > MAX_FORM_DEPTH || work.objects >= MAX_VECTOR_OBJECTS {
+        work.overflow = true;
+        return;
+    }
+    work.objects += 1;
     match object.object_type() {
         PdfPageObjectType::Image => {
+            if work.pictures.len() >= MAX_PICTURE_RECTS {
+                work.overflow = true;
+                return;
+            }
             if let Ok(bounds) = object.bounds() {
-                out.push(bounds.to_rect());
+                work.pictures
+                    .push(transform_pdf_rect(bounds.to_rect(), transform));
+            }
+        }
+        PdfPageObjectType::Path => {
+            let Some(path) = object.as_path_object() else {
+                return;
+            };
+            if !matches!(
+                path.fill_mode(),
+                Ok(PdfPathFillMode::EvenOdd) | Ok(PdfPathFillMode::Winding)
+            ) {
+                return;
+            }
+            let Ok(raw_bounds) = object.bounds() else {
+                return;
+            };
+            let local_bounds = raw_bounds.to_rect();
+            let local_width = local_bounds.width().value;
+            let local_height = local_bounds.height().value;
+            if !local_width.is_finite()
+                || !local_height.is_finite()
+                || local_width <= 0.0
+                || local_height <= 0.0
+            {
+                return;
+            }
+            let bounds = transform_pdf_rect(local_bounds, transform);
+            let width = bounds.width().value;
+            let height = bounds.height().value;
+            if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+                return;
+            }
+            let segments = path.segments();
+            let segment_count: usize = segments.len().try_into().unwrap_or(usize::MAX);
+            if work.segments.saturating_add(segment_count) > MAX_VECTOR_SEGMENTS {
+                work.overflow = true;
+                return;
+            }
+            work.segments += segment_count;
+            let mut has_curve = false;
+            let mut line_segments = 0usize;
+            let mut start_x = 0.0_f32;
+            let mut start_y = 0.0_f32;
+            let mut prev_x = 0.0_f32;
+            let mut prev_y = 0.0_f32;
+            let mut has_prev = false;
+            let mut min_x = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            let mut min_dx = f32::INFINITY;
+            let mut min_dy = f32::INFINITY;
+            for segment in segments.iter() {
+                let (x, y) = segment.point();
+                let x = x.value;
+                let y = y.value;
+                if !x.is_finite() || !y.is_finite() {
+                    has_curve = true;
+                    break;
+                }
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+                match segment.segment_type() {
+                    PdfPathSegmentType::BezierTo => {
+                        has_curve = true;
+                        break;
+                    }
+                    PdfPathSegmentType::MoveTo => {
+                        start_x = x;
+                        start_y = y;
+                        prev_x = x;
+                        prev_y = y;
+                        has_prev = true;
+                        line_segments += 1;
+                    }
+                    PdfPathSegmentType::LineTo => {
+                        line_segments += 1;
+                        if has_prev {
+                            let dx = (x - prev_x).abs();
+                            let dy = (y - prev_y).abs();
+                            if dx > 0.0001 && dy <= 0.0001 {
+                                min_dx = min_dx.min(dx);
+                            } else if dy > 0.0001 && dx <= 0.0001 {
+                                min_dy = min_dy.min(dy);
+                            }
+                        }
+                        prev_x = x;
+                        prev_y = y;
+                        has_prev = true;
+                        if segment.is_close() {
+                            let dx = (start_x - prev_x).abs();
+                            let dy = (start_y - prev_y).abs();
+                            if dx > 0.0001 && dy <= 0.0001 {
+                                min_dx = min_dx.min(dx);
+                            } else if dy > 0.0001 && dx <= 0.0001 {
+                                min_dy = min_dy.min(dy);
+                            }
+                            prev_x = start_x;
+                            prev_y = start_y;
+                        }
+                    }
+                    PdfPathSegmentType::Unknown => {}
+                }
+            }
+            if has_curve || line_segments == 0 {
+                return;
+            }
+            let raw_width = max_x - min_x;
+            let raw_height = max_y - min_y;
+            if raw_width <= 0.0 || raw_height <= 0.0 {
+                return;
+            }
+            let scale_x = local_width / raw_width;
+            let scale_y = local_height / raw_height;
+            let scaled_dx = if min_dx.is_finite() {
+                min_dx * scale_x
+            } else {
+                f32::INFINITY
+            };
+            let scaled_dy = if min_dy.is_finite() {
+                min_dy * scale_y
+            } else {
+                f32::INFINITY
+            };
+            let module = scaled_dx.min(scaled_dy) * matrix_scale(transform);
+            let module = if module.is_finite() && module > 0.0 {
+                module
+            } else {
+                0.0
+            };
+            if line_segments >= MIN_BIG_PATH_SEGMENTS {
+                work.big_paths.push((bounds, module));
+            } else if line_segments <= MAX_SIMPLE_PATH_SEGMENTS {
+                work.parts.push(SimpleVectorPart {
+                    bounds,
+                    short_side: width.min(height),
+                });
             }
         }
         PdfPageObjectType::XObjectForm => {
             if let Some(form) = object.as_x_object_form_object() {
+                let form_matrix = object.matrix().unwrap_or_else(|_| PdfMatrix::identity());
+                let child_transform = transform.multiply(form_matrix);
                 for child in form.iter() {
-                    collect_picture_bounds(&child, depth + 1, out);
+                    collect_picture_bounds(&child, depth + 1, &child_transform, work);
+                    if work.overflow {
+                        return;
+                    }
                 }
             }
         }
         _ => {}
     }
+}
+
+fn vector_candidates(work: &PageVectorWork) -> Vec<PdfRect> {
+    let mut candidates = Vec::new();
+    for &(bounds, module) in &work.big_paths {
+        let width = bounds.width().value;
+        let height = bounds.height().value;
+        let max_side = width.max(height);
+        let min_side = width.min(height);
+        if min_side < MIN_CODE_PICTURE_SIDE_POINTS
+            || max_side / min_side > 1.35
+            || module <= 0.0
+            || min_side / module < MIN_VECTOR_MODULES_PER_SIDE
+        {
+            continue;
+        }
+        let expand = 4.0 * module;
+        candidates.push(PdfRect::new_from_values(
+            bounds.bottom().value - expand,
+            bounds.left().value - expand,
+            bounds.top().value + expand,
+            bounds.right().value + expand,
+        ));
+    }
+    if work.parts.len() < MIN_VECTOR_PARTS {
+        return candidates;
+    }
+    let mut short_sides: Vec<f32> = work.parts.iter().map(|part| part.short_side).collect();
+    short_sides.sort_by(|a, b| a.total_cmp(b));
+    let median = short_sides[short_sides.len() / 2];
+    let small_limit = median * 8.0;
+    let parts: Vec<SimpleVectorPart> = work
+        .parts
+        .iter()
+        .copied()
+        .filter(|part| part.short_side <= small_limit)
+        .collect();
+    if parts.len() < MIN_VECTOR_PARTS {
+        return candidates;
+    }
+    let count = parts.len();
+    let mut parent: Vec<usize> = (0..count).collect();
+    fn find(parent: &mut [usize], mut index: usize) -> usize {
+        while parent[index] != index {
+            let next = parent[parent[index]];
+            parent[index] = next;
+            index = next;
+        }
+        index
+    }
+    fn union(parent: &mut [usize], a: usize, b: usize) {
+        let root_a = find(parent, a);
+        let root_b = find(parent, b);
+        if root_a != root_b {
+            let (low, high) = if root_a < root_b {
+                (root_a, root_b)
+            } else {
+                (root_b, root_a)
+            };
+            parent[high] = low;
+        }
+    }
+    let tolerance = (median * 2.5).max(PICTURE_TOUCH_TOLERANCE_POINTS);
+    let mut order: Vec<usize> = (0..count).collect();
+    order.sort_by(|&a, &b| {
+        parts[a]
+            .bounds
+            .left()
+            .value
+            .total_cmp(&parts[b].bounds.left().value)
+            .then_with(|| {
+                parts[a]
+                    .bounds
+                    .top()
+                    .value
+                    .total_cmp(&parts[b].bounds.top().value)
+            })
+    });
+    let mut active: Vec<usize> = Vec::new();
+    for &index in &order {
+        let current = parts[index].bounds;
+        active
+            .retain(|&other| parts[other].bounds.right().value + tolerance >= current.left().value);
+        for &other in &active {
+            let candidate = parts[other].bounds;
+            if current.bottom().value <= candidate.top().value + tolerance
+                && candidate.bottom().value <= current.top().value + tolerance
+            {
+                union(&mut parent, index, other);
+            }
+        }
+        active.push(index);
+    }
+    #[derive(Default)]
+    struct Cluster {
+        bounds: Option<PdfRect>,
+        count: usize,
+        area: f32,
+        short_sides: Vec<f32>,
+    }
+    let mut clusters: Vec<Cluster> = Vec::new();
+    let mut root_to_cluster = vec![usize::MAX; count];
+    for (index, part) in parts.iter().enumerate() {
+        let root = find(&mut parent, index);
+        if root_to_cluster[root] == usize::MAX {
+            root_to_cluster[root] = clusters.len();
+            clusters.push(Cluster::default());
+        }
+        let cluster = &mut clusters[root_to_cluster[root]];
+        let bounds = part.bounds;
+        cluster.bounds = Some(match cluster.bounds {
+            None => bounds,
+            Some(existing) => PdfRect::new_from_values(
+                existing.bottom().value.min(bounds.bottom().value),
+                existing.left().value.min(bounds.left().value),
+                existing.top().value.max(bounds.top().value),
+                existing.right().value.max(bounds.right().value),
+            ),
+        });
+        cluster.count += 1;
+        cluster.area += bounds.width().value * bounds.height().value;
+        cluster.short_sides.push(part.short_side);
+    }
+    for mut cluster in clusters {
+        let Some(bounds) = cluster.bounds else {
+            continue;
+        };
+        let width = bounds.width().value;
+        let height = bounds.height().value;
+        let max_side = width.max(height);
+        let min_side = width.min(height);
+        let area = width * height;
+        if cluster.count < MIN_VECTOR_PARTS
+            || min_side < MIN_CODE_PICTURE_SIDE_POINTS
+            || max_side / min_side > 1.35
+            || area <= 0.0
+        {
+            continue;
+        }
+        let density = cluster.area / area;
+        if !(0.12..=0.85).contains(&density) {
+            continue;
+        }
+        cluster.short_sides.sort_by(|a, b| a.total_cmp(b));
+        let module = cluster.short_sides[cluster.short_sides.len() / 2];
+        if module <= 0.0 || min_side / module < MIN_VECTOR_MODULES_PER_SIDE {
+            continue;
+        }
+        let expand = 4.0 * module;
+        candidates.push(PdfRect::new_from_values(
+            bounds.bottom().value - expand,
+            bounds.left().value - expand,
+            bounds.top().value + expand,
+            bounds.right().value + expand,
+        ));
+    }
+    candidates
 }
 
 /// Returns picture rectangles on a page that are big enough on paper to hold a
@@ -631,17 +1067,36 @@ pub(crate) fn direct_page_picture_rects(
     }
     let page_index = i32::try_from(page).map_err(|_| PdfError::PageOutOfRange { page, pages })?;
     let pdf_page = document.pages().get(page_index).map_err(map_page_error)?;
-    let (display_width, display_height, unrotated_width, unrotated_height, rotation) =
+    let (display_width, display_height, unrotated_width, unrotated_height, rotation, drawing_box) =
         page_display_and_unrotated_size(&pdf_page)?;
-    let mut bounds = Vec::new();
+    let full_page = PdfPictureRect {
+        left: 0.0,
+        top: 0.0,
+        right: display_width,
+        bottom: display_height,
+    };
+    let mut work = PageVectorWork::default();
     for object in pdf_page.objects().iter() {
-        collect_picture_bounds(&object, 0, &mut bounds);
+        collect_picture_bounds(&object, 0, &PdfMatrix::identity(), &mut work);
+        if work.overflow {
+            return Ok(vec![full_page]);
+        }
+    }
+    let vector_rects = vector_candidates(&work);
+    let mut bounds = work.pictures;
+    bounds.extend(vector_rects);
+    if bounds.len() > MAX_PICTURE_RECTS {
+        return Ok(vec![full_page]);
     }
     let mut rects = Vec::with_capacity(bounds.len());
     for bound in bounds {
-        if let Some(rect) =
-            map_pdf_bounds_to_display(bound, unrotated_width, unrotated_height, rotation)
-        {
+        if let Some(rect) = map_pdf_bounds_to_display(
+            bound,
+            drawing_box,
+            unrotated_width,
+            unrotated_height,
+            rotation,
+        ) {
             let clamped = PdfPictureRect {
                 left: rect.left.clamp(0.0, display_width),
                 top: rect.top.clamp(0.0, display_height),
@@ -689,7 +1144,7 @@ pub(crate) fn direct_render_picture_rect(
     }
     let page_index = i32::try_from(page).map_err(|_| PdfError::PageOutOfRange { page, pages })?;
     let pdf_page = document.pages().get(page_index).map_err(map_page_error)?;
-    let (display_width, display_height, _, _, _) = page_display_and_unrotated_size(&pdf_page)?;
+    let (display_width, display_height, _, _, _, _) = page_display_and_unrotated_size(&pdf_page)?;
 
     let max_edge = f64::from(MAX_RENDER_EDGE_PX);
     let scale = f64::from(dpi) / 72.0;
@@ -816,6 +1271,11 @@ pub fn open(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
     worker::open_cached(bytes)
 }
 
+/// Opens a PDF whose helper and cache belong to `folder`.
+pub(crate) fn open_in_folder(bytes: &[u8], folder: &Path) -> Result<PdfOpen, PdfError> {
+    worker::open_cached_in_folder(bytes, folder)
+}
+
 /// Extracts the embedded text layer in the timed reader process.
 pub fn extract_text(bytes: &[u8]) -> Result<PdfText, PdfError> {
     let mut session = PdfSession::start_for_reading()?;
@@ -852,6 +1312,16 @@ pub fn render_page_fitted(
     max_px: u32,
 ) -> Result<DynamicImage, PdfError> {
     worker::render_page_fitted_cached(bytes, page, max_px)
+}
+
+/// Renders a page with a helper and cache that belong to `folder`.
+pub(crate) fn render_page_fitted_in_folder(
+    bytes: &[u8],
+    page: usize,
+    max_px: u32,
+    folder: &Path,
+) -> Result<DynamicImage, PdfError> {
+    worker::render_page_fitted_cached_in_folder(bytes, page, max_px, folder)
 }
 
 /// Renders with an already loaded PDFium while serializing against the app's calls.
@@ -1111,6 +1581,43 @@ mod tests {
             picture(10.0, 10.0, 10.0, 100.0),
         ];
         assert!(prepare_picture_rects(invalid).is_empty());
+    }
+
+    #[test]
+    fn thousand_touching_strips_join_fast_and_in_any_order() {
+        let strips: Vec<PdfPictureRect> = (0..MAX_PICTURE_RECTS)
+            .map(|index| {
+                let left = index as f32 * 30.0;
+                picture(left, 0.0, left + 30.0, 60.0)
+            })
+            .collect();
+        let worst: Vec<PdfPictureRect> = strips.iter().rev().copied().collect();
+        let interleaved: Vec<PdfPictureRect> = (0..MAX_PICTURE_RECTS)
+            .map(|index| {
+                if index % 2 == 0 {
+                    strips[index / 2]
+                } else {
+                    strips[MAX_PICTURE_RECTS - 1 - index / 2]
+                }
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let from_worst = prepare_picture_rects(worst);
+        let elapsed = started.elapsed();
+        let expected = vec![picture(0.0, 0.0, MAX_PICTURE_RECTS as f32 * 30.0, 60.0)];
+        assert_eq!(from_worst, expected);
+        assert_eq!(prepare_picture_rects(strips), expected);
+        assert_eq!(prepare_picture_rects(interleaved), expected);
+        #[cfg(not(debug_assertions))]
+        assert!(
+            elapsed < std::time::Duration::from_millis(5),
+            "1,024 strips in worst order took {elapsed:?}"
+        );
+        #[cfg(debug_assertions)]
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "1,024 strips in worst order took {elapsed:?} in debug"
+        );
     }
 
     #[cfg(debug_assertions)]

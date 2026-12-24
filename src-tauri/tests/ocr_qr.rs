@@ -1090,6 +1090,111 @@ fn turned_paper_with_code_saves_done_empty_again_after_rotation() {
 }
 
 #[test]
+fn opening_checked_papers_defers_record_header_reads_and_hides_unmarked_signed_secret_at_once() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-open-deferred-mark");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    vault::create_vault(&vault_root).expect("vault");
+    let db = Arc::new(ligpit_lib::db::Db::open(&app_data).expect("db"));
+    let signed_rel = "Inbox/signed-unmarked.png";
+    let mut checked_texts = Vec::new();
+    for index in 0..40u8 {
+        let rel = format!("Inbox/safe-{index:02}.png");
+        let image = RgbImage::from_fn(24, 24, |x, y| Rgb([index, (x * 3) as u8, (y * 5) as u8]));
+        write_file(&vault_root.join(&rel), &png_bytes(&image));
+        checked_texts.push((rel, format!("Safe checked line {index:03}")));
+    }
+    let signed_image = RgbImage::from_fn(26, 26, |x, y| Rgb([200, (x * 7) as u8, (y * 2) as u8]));
+    let signed_path = vault_root.join(signed_rel);
+    write_file(&signed_path, &png_bytes(&signed_image));
+    vault::rebuild_index(&vault_root, &db).expect("initial index");
+    let rows = db.files().expect("files");
+    let hash_for = |rel: &str| {
+        rows.iter()
+            .find(|row| row.vault_rel_path == rel)
+            .expect("row")
+            .sha256
+            .clone()
+    };
+    for (rel, text) in &checked_texts {
+        metadata::write_ocr_record_checked_with_rotation(
+            &vault_root,
+            &hash_for(rel),
+            &OcrRecord {
+                engine: Some("mock".to_string()),
+                state: "done".to_string(),
+                text: text.clone(),
+            },
+            None,
+            Some(metadata::OCR_CODE_CHECK_VERSION),
+        )
+        .expect("checked record");
+    }
+    let secret = "IMMEDIATEOPENSECRET7733";
+    metadata::write_ocr_record(
+        &vault_root,
+        &hash_for(signed_rel),
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: format!("Wi-Fi password: {secret}\nSaved old line"),
+        },
+    )
+    .expect("unmarked signed record");
+    drop(db);
+    ligpit_lib::ocr::queue::testing::mark_cloud_placeholder_for(&signed_path);
+    let engine = TextEngine::new("SHOULD NOT RUN 0110");
+    {
+        let first = AppState::new(&app_data, engine.clone());
+        first.vault_choose(&vault_root).expect("first choose vault");
+        assert!(first.wait_until_ocr_idle(WAIT_TIMEOUT));
+    }
+    metadata::testing::reset_ocr_mark_reads();
+    ligpit_lib::ocr::queue::testing::hold_unmarked_scan(true);
+    let state = AppState::new(&app_data, engine.clone());
+    state.vault_use_existing(&vault_root).expect("reopen vault");
+    assert_eq!(
+        metadata::testing::ocr_mark_reads(),
+        0,
+        "opening must not read every OCR record header before background scan"
+    );
+    assert!(
+        state.search(secret).expect("search secret").is_empty(),
+        "an unmarked signed record must not be searchable immediately after opening"
+    );
+    assert_eq!(
+        state
+            .search("Safe checked line 000")
+            .expect("search safe checked")
+            .len(),
+        1,
+        "checked ordinary records are usable at once"
+    );
+    let signed_id = state
+        .list_inbox()
+        .expect("inbox")
+        .into_iter()
+        .find(|row| row.path.ends_with("signed-unmarked.png"))
+        .expect("signed row")
+        .id;
+    let preview = state.get_preview_text(signed_id).expect("preview signed");
+    assert!(!preview.text.contains(secret), "{}", preview.text);
+    ligpit_lib::ocr::queue::testing::hold_unmarked_scan(false);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        metadata::testing::ocr_mark_reads() > 0,
+        "the background scan must read record headers after opening"
+    );
+    assert!(
+        state.search(secret).expect("search after check").is_empty(),
+        "an unmarked secret still cannot be shown before it is checked"
+    );
+    ligpit_lib::ocr::queue::testing::clear_cloud_placeholder_for(&signed_path);
+    drop(state);
+}
+
+#[test]
 fn unmarked_safe_reading_is_usable_at_once_and_checked_in_background() {
     let _serial = serial();
     let temp = temp_dir("ligpit-qr-unmarked-visible");

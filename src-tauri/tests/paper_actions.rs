@@ -251,22 +251,14 @@ fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
     condition()
 }
 
-/// Fixture closing cancels in-flight PDF previews in the process-wide PDF
-/// cache, so these binary tests keep one fixture open at a time.
-static FIXTURE_SERIAL: Mutex<()> = Mutex::new(());
-
 struct Fixture {
     temp: TempDir,
     app_data: PathBuf,
     root: PathBuf,
     state: Arc<AppState>,
-    _serial: std::sync::MutexGuard<'static, ()>,
 }
 
 fn fixture_with(engine: Arc<TestEngine>, prefix: &str) -> Fixture {
-    let serial = FIXTURE_SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let temp = temp_dir(prefix);
     let app_data = temp.path().join("app-data");
     let root = temp.path().join("Vault");
@@ -277,7 +269,6 @@ fn fixture_with(engine: Arc<TestEngine>, prefix: &str) -> Fixture {
         app_data,
         root,
         state,
-        _serial: serial,
     }
 }
 
@@ -727,9 +718,7 @@ fn undo_is_forgotten_after_restart() {
         app_data,
         state,
         root: _,
-        _serial: serial,
     } = fx;
-    drop(serial);
     drop(state);
 
     let restarted = AppState::new(&app_data, engine);
@@ -881,9 +870,7 @@ fn rotation_survives_restart_and_deleted_index_and_old_records_load() {
         app_data,
         root,
         state,
-        _serial: serial,
     } = fx;
-    drop(serial);
     drop(state);
     let index = ligpit_lib::db::index_path(&app_data);
     let _ = fs::remove_file(&index);
@@ -1381,9 +1368,7 @@ fn crash_at_each_move_or_rename_step_leaves_one_whole_paper_and_restart_fixes_th
                 app_data,
                 root,
                 state,
-                _serial: serial,
             } = fx;
-            drop(serial);
             drop(state);
             let restarted = AppState::new(&app_data, engine.clone());
             let rows: Vec<_> = restarted
@@ -1468,9 +1453,7 @@ fn crash_after_move_before_metadata_or_index_restart_fixes_index_and_undo_works(
         app_data,
         root,
         state,
-        _serial: serial,
     } = fx;
-    drop(serial);
     drop(state);
     let restarted = AppState::new(&app_data, engine.clone());
     let bills = restarted.list_shelf("Bills").expect("bills");
@@ -1534,9 +1517,7 @@ fn crash_after_move_before_metadata_or_index_restart_fixes_index_and_undo_works(
         app_data,
         root,
         state,
-        _serial: serial,
     } = fx;
-    drop(serial);
     drop(state);
     let restarted = AppState::new(&app_data, engine);
     let receipts = restarted.list_shelf("Receipts").expect("receipts");
@@ -1694,9 +1675,7 @@ fn restart_reconciles_a_turn_saved_in_metadata_without_rebuilding() {
         app_data,
         state,
         root: _,
-        _serial: serial,
     } = fx;
-    drop(serial);
     drop(state);
     let restarted = AppState::new(&app_data, engine.clone());
     assert_eq!(restarted.get_file(id).expect("row").rotated_deg, 270);
@@ -2117,9 +2096,7 @@ fn stopped_dated_move_leaves_one_whole_paper_and_restart_fixes_the_index() {
             app_data,
             root,
             state,
-            _serial: serial,
         } = fx;
-        drop(serial);
         drop(state);
         let restarted = AppState::new(&app_data, engine.clone());
         let receipts = restarted.list_shelf("Receipts").expect("receipts");
@@ -2156,9 +2133,7 @@ fn stopped_dated_move_leaves_one_whole_paper_and_restart_fixes_the_index() {
         app_data,
         root,
         state,
-        _serial: serial,
     } = fx;
-    drop(serial);
     drop(state);
     let restarted = AppState::new(&app_data, engine);
     let bills = restarted.list_shelf("Bills").expect("bills");
@@ -2548,9 +2523,7 @@ fn copy_fallback_stop_between_publish_and_delete_restarts_as_two_papers() {
         app_data,
         root,
         state,
-        _serial: serial,
     } = fx;
-    drop(serial);
     drop(state);
     let restarted = AppState::new(&app_data, engine);
     let receipts = restarted.list_shelf("Receipts").expect("receipts");
@@ -2856,9 +2829,7 @@ fn undo_with_a_failed_details_write_does_not_promise_a_repair() {
         app_data,
         root,
         state,
-        _serial: serial,
     } = fx;
-    drop(serial);
     drop(state);
     let restarted = AppState::new(&app_data, engine);
     assert!(restarted.wait_until_ocr_idle(WAIT_TIMEOUT));

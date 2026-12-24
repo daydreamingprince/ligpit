@@ -1265,7 +1265,10 @@ impl AppState {
             let mut ocr_state = "queued".to_string();
             if ext == "pdf" {
                 if let Ok(file_bytes) = read_pdf_capped(&published.path) {
-                    if matches!(pdf::open(&file_bytes), Ok(PdfOpen::NeedsPassword)) {
+                    if matches!(
+                        pdf::open_in_folder(&file_bytes, &session.root),
+                        Ok(PdfOpen::NeedsPassword)
+                    ) {
                         ocr_state = "needs_password".to_string();
                         let _ = metadata::write_ocr_state(
                             &session.root,
@@ -2901,26 +2904,28 @@ impl AppState {
         let ext = row.ext.to_ascii_lowercase();
         let image = if ext == "pdf" {
             let bytes = read_pdf_capped(&path)?;
-            pdf::render_page_fitted(&bytes, page, cap).map_err(|error| match error {
-                PdfError::NeedsPassword => {
-                    CommandError::new("needsPassword", "This PDF needs its password.")
-                }
-                PdfError::PageOutOfRange { .. } => {
-                    CommandError::new("pageOutOfRange", "This page isn't in the file.")
-                }
-                PdfError::DocumentTooLarge | PdfError::InvalidDpi => {
-                    CommandError::new("tooLarge", "This file is too large to show.")
-                }
-                PdfError::LibraryNotFound(_) | PdfError::LibraryUnavailable(_) => {
-                    CommandError::new("pdfUnavailable", "This copy of Ligpit can't open PDFs.")
-                }
-                PdfError::Invalid
-                | PdfError::RenderFailed
-                | PdfError::TimedOut
-                | PdfError::HelperLost => {
-                    CommandError::new("unreadable", "This page couldn't be shown.")
-                }
-            })?
+            pdf::render_page_fitted_in_folder(&bytes, page, cap, &session.root).map_err(
+                |error| match error {
+                    PdfError::NeedsPassword => {
+                        CommandError::new("needsPassword", "This PDF needs its password.")
+                    }
+                    PdfError::PageOutOfRange { .. } => {
+                        CommandError::new("pageOutOfRange", "This page isn't in the file.")
+                    }
+                    PdfError::DocumentTooLarge | PdfError::InvalidDpi => {
+                        CommandError::new("tooLarge", "This file is too large to show.")
+                    }
+                    PdfError::LibraryNotFound(_) | PdfError::LibraryUnavailable(_) => {
+                        CommandError::new("pdfUnavailable", "This copy of Ligpit can't open PDFs.")
+                    }
+                    PdfError::Invalid
+                    | PdfError::RenderFailed
+                    | PdfError::TimedOut
+                    | PdfError::HelperLost => {
+                        CommandError::new("unreadable", "This page couldn't be shown.")
+                    }
+                },
+            )?
         } else if is_image_ext(&ext) {
             if page != 0 {
                 return Err(CommandError::new(
@@ -2968,7 +2973,7 @@ impl AppState {
         let ext = row.ext.to_ascii_lowercase();
         if ext == "pdf" {
             let bytes = read_pdf_capped(&path)?;
-            match pdf::open(&bytes) {
+            match pdf::open_in_folder(&bytes, &session.root) {
                 Ok(PdfOpen::Ok(info)) => Ok(u32::try_from(info.pages).unwrap_or(u32::MAX)),
                 Ok(PdfOpen::NeedsPassword) => Err(CommandError::new(
                     "needsPassword",

@@ -1594,6 +1594,8 @@ fn spawn_unmarked_scan(inner: &Arc<Inner>) {
 }
 
 fn run_unmarked_scan(inner: &Arc<Inner>) {
+    #[cfg(debug_assertions)]
+    testing::wait_for_unmarked_scan_release();
     loop {
         let mut state = lock_state(inner);
         if state.cancelled {
@@ -2222,6 +2224,32 @@ pub mod testing {
     /// Number of hash serialization locks (bounded stripes, not one per file).
     pub fn sha_lock_count(queue: &OcrQueue) -> usize {
         lock_state(&queue.inner).sha_stripes.len()
+    }
+
+    fn unmarked_scan_gate() -> &'static (Mutex<bool>, std::sync::Condvar) {
+        static GATE: OnceLock<(Mutex<bool>, std::sync::Condvar)> = OnceLock::new();
+        GATE.get_or_init(|| (Mutex::new(false), std::sync::Condvar::new()))
+    }
+
+    /// Test hook: holds the background record-mark scan before it reads any
+    /// record header, so a test can look at the vault right after opening.
+    pub fn hold_unmarked_scan(hold: bool) {
+        let (lock, changed) = unmarked_scan_gate();
+        let mut holding = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *holding = hold;
+        if !hold {
+            changed.notify_all();
+        }
+    }
+
+    pub(super) fn wait_for_unmarked_scan_release() {
+        let (lock, changed) = unmarked_scan_gate();
+        let mut holding = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *holding {
+            holding = changed
+                .wait(holding)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
     }
 
     static COULD_NOT_CHECK: AtomicUsize = AtomicUsize::new(0);
