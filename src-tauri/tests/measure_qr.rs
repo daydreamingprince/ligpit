@@ -50,6 +50,32 @@ fn document_page(width: u32, height: u32) -> RgbImage {
     page
 }
 
+fn printed_like(width: u32, height: u32) -> RgbImage {
+    let mut page = RgbImage::from_pixel(width, height, Rgb([247, 245, 240]));
+    for line in 0..(height / 70) {
+        let y = 90 + line * 70;
+        if y + 18 >= height {
+            break;
+        }
+        let mut x = width / 14;
+        for word in 0..(4 + (line as usize % 6)) {
+            let len = width / 22 + ((word as u32 * 37 + line * 19) % (width / 12));
+            let end = (x as usize + len as usize).min(width as usize - width as usize / 14);
+            for yy in y..(y + 11).min(height) {
+                for xx in x as usize..end {
+                    let value = 30 + ((xx * 7 + yy as usize * 13 + line as usize * 31) % 25) as u8;
+                    page.put_pixel(xx as u32, yy, Rgb([value, value, value + 2]));
+                }
+            }
+            x += len + width / 90;
+            if x >= width - width / 9 {
+                break;
+            }
+        }
+    }
+    page
+}
+
 #[test]
 #[ignore = "measurement harness; run with --ignored --nocapture"]
 fn measure_no_code_overhead() {
@@ -60,6 +86,7 @@ fn measure_no_code_overhead() {
             RgbImage::from_pixel(800, 1000, Rgb([248, 248, 246])),
         ),
         ("text-like 1200x1600", document_page(1200, 1600)),
+        ("printed 1600x1200", printed_like(1600, 1200)),
     ] {
         let bytes = png(&image);
         let old = best_cpu_duration(2, name, || {

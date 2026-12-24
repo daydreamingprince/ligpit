@@ -1,8 +1,9 @@
 //! Tests for finding QR codes in page pictures and keeping their secrets out
 //! of saved readings. Every payload and picture below is invented in test code.
 
-use image::{DynamicImage, Rgb, RgbImage};
-use ligpit_lib::qr_detect::{detect_codes, DetectError, MAX_CODES};
+use image::{DynamicImage, GenericImageView, Rgb, RgbImage};
+use ligpit_lib::qr_detect::testing as qr_testing;
+use ligpit_lib::qr_detect::{check_codes, detect_codes, CodeCheck, DetectError, MAX_CODES};
 use qrcode::{types::Color, EcLevel, QrCode};
 use std::time::{Duration, Instant};
 
@@ -493,4 +494,58 @@ fn wifi_secrets_to_remove_are_hidden_and_include_escaped_and_malformed_passwords
 
     assert!(secrets_to_remove("https://example.test/no-wifi").is_empty());
     assert!(secrets_to_remove(b"WIFI:T:WPA;S:Net;P:secret\xff;;").is_empty());
+}
+
+#[test]
+fn failed_check_retries_once_on_a_smaller_copy_and_reports_could_not_check() {
+    let just_too_wide = DynamicImage::new_rgb8(20_001, 1);
+    assert_eq!(check_codes(&just_too_wide), CodeCheck::NoCodes);
+
+    let too_wide_even_halved = DynamicImage::new_rgb8(40_003, 1);
+    assert!(matches!(
+        check_codes(&too_wide_even_halved),
+        CodeCheck::CouldNotCheck(DetectError::TooLarge)
+    ));
+
+    qr_testing::fail_size(123, 77, DetectError::TooSlow);
+    qr_testing::fail_size(62, 39, DetectError::TooSlow);
+    let slow = DynamicImage::new_rgb8(123, 77);
+    assert!(matches!(
+        check_codes(&slow),
+        CodeCheck::CouldNotCheck(DetectError::TooSlow)
+    ));
+    qr_testing::clear();
+
+    let bits = qr_bits("crash-invented");
+    let size = qr_size(&bits, 8);
+    let mut page = blank_page(size + 60, size + 60);
+    draw_qr_bits(&mut page, &bits, 30, 30, 8, false);
+    let image = DynamicImage::ImageRgb8(page);
+    let (width, height) = image.dimensions();
+    qr_testing::panic_size(width, height);
+    qr_testing::panic_size(width.div_ceil(2), height.div_ceil(2));
+    assert!(matches!(
+        check_codes(&image),
+        CodeCheck::CouldNotCheck(DetectError::Failed)
+    ));
+    qr_testing::clear();
+}
+
+#[test]
+fn retry_on_a_smaller_copy_can_find_a_code_after_the_first_attempt_fails() {
+    let text = "retry-invented";
+    let bits = qr_bits(text);
+    let size = qr_size(&bits, 10);
+    let mut page = blank_page(size + 80, size + 80);
+    draw_qr_bits(&mut page, &bits, 40, 40, 10, false);
+    let image = DynamicImage::ImageRgb8(page);
+    let (width, height) = image.dimensions();
+    qr_testing::fail_size(width, height, DetectError::TooSlow);
+    match check_codes(&image) {
+        CodeCheck::Codes(codes) => {
+            assert_eq!(payloads(&codes), vec![text.as_bytes().to_vec()])
+        }
+        other => panic!("expected the smaller retry to find the code: {other:?}"),
+    }
+    qr_testing::clear();
 }

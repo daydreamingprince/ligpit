@@ -95,6 +95,42 @@ impl fmt::Display for DetectError {
 
 impl std::error::Error for DetectError {}
 
+/// The three answers to looking at one page picture for codes:
+/// none, codes found, or the picture could not be checked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CodeCheck {
+    NoCodes,
+    Codes(Vec<DetectedCode>),
+    CouldNotCheck(DetectError),
+}
+
+/// Checks one page picture, trying once more on a smaller copy of the same
+/// page when the first check fails.
+pub fn check_codes(image: &DynamicImage) -> CodeCheck {
+    match detect_codes(image) {
+        Ok(codes) if codes.is_empty() => CodeCheck::NoCodes,
+        Ok(codes) => CodeCheck::Codes(codes),
+        Err(error) => {
+            let smaller = smaller_page_copy(image);
+            match detect_codes(&smaller) {
+                Ok(codes) if codes.is_empty() => CodeCheck::NoCodes,
+                Ok(codes) => CodeCheck::Codes(codes),
+                Err(_) => CodeCheck::CouldNotCheck(error),
+            }
+        }
+    }
+}
+
+fn smaller_page_copy(image: &DynamicImage) -> DynamicImage {
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
+        return image.clone();
+    }
+    let new_width = width.div_ceil(2).max(1);
+    let new_height = height.div_ceil(2).max(1);
+    image.thumbnail_exact(new_width, new_height)
+}
+
 /// Finds QR codes in a page picture.
 ///
 /// Normal and inverted pages are both tried so dark-on-light and light-on-dark
@@ -104,12 +140,26 @@ pub fn detect_codes(image: &DynamicImage) -> Result<Vec<DetectedCode>, DetectErr
     if source_width == 0 || source_height == 0 {
         return Ok(Vec::new());
     }
+    #[cfg(debug_assertions)]
+    if let Some(error) = testing::injected_error(source_width, source_height) {
+        return Err(error);
+    }
     if source_width > decode::MAX_IMAGE_EDGE_PX
         || source_height > decode::MAX_IMAGE_EDGE_PX
         || u64::from(source_width).saturating_mul(u64::from(source_height))
             > decode::MAX_IMAGE_PIXELS
     {
         return Err(DetectError::TooLarge);
+    }
+
+    #[cfg(debug_assertions)]
+    {
+        let crashed = catch_unwind(AssertUnwindSafe(|| {
+            testing::maybe_panic(source_width, source_height);
+        }));
+        if crashed.is_err() {
+            return Err(DetectError::Failed);
+        }
     }
 
     let started = Instant::now();
@@ -204,6 +254,8 @@ impl SampleSource<'_> {
 /// reading papers without codes stays fast. A match is only a hint: rqrr
 /// still decides what is really a code.
 fn may_contain_qr(image: &DynamicImage, started: Instant) -> bool {
+    #[cfg(debug_assertions)]
+    testing::record_finder_run();
     let (width, height) = image.dimensions();
     let (w, h) = (width as usize, height as usize);
     let fallback;
@@ -525,4 +577,81 @@ fn same_code(left: &DetectedCode, right: &DetectedCode) -> bool {
     let (lx, ly) = center(&left.corners);
     let (rx, ry) = center(&right.corners);
     (lx - rx).abs() < 0.05 && (ly - ry).abs() < 0.05
+}
+
+#[cfg(debug_assertions)]
+pub mod testing {
+    use super::DetectError;
+    use std::collections::{HashMap, HashSet};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, OnceLock};
+
+    #[derive(Default)]
+    struct Faults {
+        errors: HashMap<(u32, u32), DetectError>,
+        panics: HashSet<(u32, u32)>,
+    }
+
+    fn faults() -> &'static Mutex<Faults> {
+        static FAULTS: OnceLock<Mutex<Faults>> = OnceLock::new();
+        FAULTS.get_or_init(|| Mutex::new(Faults::default()))
+    }
+
+    pub fn fail_size(width: u32, height: u32, error: DetectError) {
+        faults()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .errors
+            .insert((width, height), error);
+    }
+
+    pub fn panic_size(width: u32, height: u32) {
+        faults()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .panics
+            .insert((width, height));
+    }
+
+    pub fn clear() {
+        let mut faults = faults()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        faults.errors.clear();
+        faults.panics.clear();
+    }
+
+    pub(crate) fn injected_error(width: u32, height: u32) -> Option<DetectError> {
+        faults()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .errors
+            .get(&(width, height))
+            .copied()
+    }
+
+    pub(crate) fn maybe_panic(width: u32, height: u32) {
+        let should_panic = faults()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .panics
+            .contains(&(width, height));
+        if should_panic {
+            panic!("injected decoder crash");
+        }
+    }
+
+    static FINDER_RUNS: AtomicUsize = AtomicUsize::new(0);
+
+    pub(crate) fn record_finder_run() {
+        FINDER_RUNS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn finder_runs() -> usize {
+        FINDER_RUNS.load(Ordering::SeqCst)
+    }
+
+    pub fn reset_finder_runs() {
+        FINDER_RUNS.store(0, Ordering::SeqCst);
+    }
 }

@@ -349,21 +349,63 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
     started: Instant,
     degrees: i32,
 ) -> Result<OcrBytesResult> {
-    let mut reader = pdf::PdfSession::start_for_reading()?;
-    match reader.open(bytes)? {
-        PdfOpen::NeedsPassword => {
-            return Ok(OcrBytesResult {
-                outcome: OcrOutcome::NeedsPassword,
-                partial: false,
-            })
-        }
-        PdfOpen::Invalid => return Err(PdfError::Invalid.into()),
-        PdfOpen::Ok(info) => {
-            if info.pages == 0 {
-                return Ok(OcrBytesResult {
-                    outcome: OcrOutcome::NoText,
+    ocr_pdf_with_page_hook(
+        bytes,
+        engine,
+        cancelled,
+        started,
+        degrees,
+        false,
+        true,
+        |_| {},
+    )
+    .0
+}
+
+/// Turns a PDF's pages once for text reading. Every turned page picture is
+/// passed to `on_page_picture`; when `scan_extra_pages` is set, pages whose
+/// own text mentions a secret sign or whose page holds a picture are turned
+/// even though their own text is already usable. Returns how many pages that
+/// should have been looked at could not be turned.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ocr_pdf_with_page_hook<E: OcrEngine + ?Sized, F: FnMut(&DynamicImage)>(
+    bytes: &[u8],
+    engine: &E,
+    cancelled: &dyn Fn() -> bool,
+    started: Instant,
+    degrees: i32,
+    scan_extra_pages: bool,
+    read_text: bool,
+    mut on_page_picture: F,
+) -> (Result<OcrBytesResult>, usize, bool) {
+    let mut missed_pictures = 0usize;
+    let mut reader = match pdf::PdfSession::start_for_reading() {
+        Ok(reader) => reader,
+        Err(error) => return (Err(error.into()), missed_pictures, false),
+    };
+    match reader.open(bytes) {
+        Ok(PdfOpen::NeedsPassword) => {
+            return (
+                Ok(OcrBytesResult {
+                    outcome: OcrOutcome::NeedsPassword,
                     partial: false,
-                });
+                }),
+                missed_pictures,
+                false,
+            )
+        }
+        Ok(PdfOpen::Invalid) => return (Err(PdfError::Invalid.into()), missed_pictures, false),
+        Err(error) => return (Err(error.into()), missed_pictures, false),
+        Ok(PdfOpen::Ok(info)) => {
+            if info.pages == 0 {
+                return (
+                    Ok(OcrBytesResult {
+                        outcome: OcrOutcome::NoText,
+                        partial: false,
+                    }),
+                    missed_pictures,
+                    true,
+                );
             }
         }
     }
@@ -371,12 +413,16 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
     let pages = match reader.extract_pages() {
         Ok(pages) => pages,
         Err(PdfError::NeedsPassword) => {
-            return Ok(OcrBytesResult {
-                outcome: OcrOutcome::NeedsPassword,
-                partial: false,
-            })
+            return (
+                Ok(OcrBytesResult {
+                    outcome: OcrOutcome::NeedsPassword,
+                    partial: false,
+                }),
+                missed_pictures,
+                false,
+            )
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return (Err(error.into()), missed_pictures, false),
     };
 
     let mut sections: Vec<String> = Vec::new();
@@ -389,22 +435,34 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
 
     for (index, page_text) in pages.iter().enumerate() {
         if cancelled() {
-            return Err(OcrError::Cancelled);
+            return (Err(OcrError::Cancelled), missed_pictures, false);
         }
         let own_text_alnum = alnum_count(page_text);
         let has_text = own_text_alnum >= MIN_TEXT_ALNUM;
         let mut needs_ocr = !has_text;
-        if has_text && own_text_alnum < PDF_OCR_IMAGE_MAX_TEXT_ALNUM {
+        let mut page_coverage: Option<f64> = None;
+        let mut coverage_unknown = false;
+        if has_text && (own_text_alnum < PDF_OCR_IMAGE_MAX_TEXT_ALNUM || scan_extra_pages) {
             match reader.page_image_coverage(index) {
                 Ok(coverage) => {
-                    if coverage >= PDF_OCR_IMAGE_MIN_COVERAGE {
+                    page_coverage = Some(coverage);
+                    if own_text_alnum < PDF_OCR_IMAGE_MAX_TEXT_ALNUM
+                        && coverage >= PDF_OCR_IMAGE_MIN_COVERAGE
+                    {
                         needs_ocr = true;
                     }
                 }
                 Err(error @ (PdfError::TimedOut | PdfError::HelperLost)) => {
-                    return Err(error.into())
+                    if own_text_alnum < PDF_OCR_IMAGE_MAX_TEXT_ALNUM || !scan_extra_pages {
+                        return (Err(error.into()), missed_pictures, false);
+                    }
+                    coverage_unknown = true;
                 }
-                Err(_) => {}
+                Err(_) => {
+                    if scan_extra_pages {
+                        coverage_unknown = true;
+                    }
+                }
             }
         }
 
@@ -416,6 +474,25 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
             Vec::new()
         };
         if !needs_ocr {
+            let mentions_sign = scan_extra_pages && crate::qr::mentions_secret_sign(page_text);
+            let has_picture =
+                page_coverage.is_some_and(|coverage| coverage > 0.0) || coverage_unknown;
+            if scan_extra_pages && (mentions_sign || has_picture) {
+                match reader.render_page(index, PDF_RENDER_DPI) {
+                    Ok(image) => {
+                        #[cfg(debug_assertions)]
+                        testing::record_page_drawn();
+                        let image = rotate_image(image, degrees);
+                        if cancelled() {
+                            return (Err(OcrError::Cancelled), missed_pictures, false);
+                        }
+                        on_page_picture(&image);
+                    }
+                    Err(_) => {
+                        missed_pictures += 1;
+                    }
+                }
+            }
             if !own_trimmed.is_empty() {
                 sections.push(own_trimmed.to_string());
                 all_lines.extend(own_lines);
@@ -424,15 +501,28 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
         }
 
         let image = match reader.render_page(index, PDF_RENDER_DPI) {
-            Ok(image) => rotate_image(image, degrees),
-            Err(PdfError::NeedsPassword) => {
-                return Ok(OcrBytesResult {
-                    outcome: OcrOutcome::NeedsPassword,
-                    partial: false,
-                })
+            Ok(image) => {
+                #[cfg(debug_assertions)]
+                testing::record_page_drawn();
+                rotate_image(image, degrees)
             }
-            Err(error @ (PdfError::TimedOut | PdfError::HelperLost)) => return Err(error.into()),
+            Err(PdfError::NeedsPassword) => {
+                missed_pictures += 1;
+                return (
+                    Ok(OcrBytesResult {
+                        outcome: OcrOutcome::NeedsPassword,
+                        partial: false,
+                    }),
+                    missed_pictures,
+                    false,
+                );
+            }
+            Err(error @ (PdfError::TimedOut | PdfError::HelperLost)) => {
+                missed_pictures += 1;
+                return (Err(error.into()), missed_pictures, false);
+            }
             Err(error) => {
+                missed_pictures += 1;
                 failed_pages += 1;
                 last_page_error = Some(error.into());
                 if has_text && !own_trimmed.is_empty() {
@@ -443,7 +533,11 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
             }
         };
         if cancelled() {
-            return Err(OcrError::Cancelled);
+            return (Err(OcrError::Cancelled), missed_pictures, false);
+        }
+        on_page_picture(&image);
+        if !read_text {
+            continue;
         }
         match ocr_engine_with_retry(engine, &image, cancelled) {
             Ok(output) => {
@@ -472,7 +566,7 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
                 all_lines.extend(ocr_lines);
                 all_lines.extend(unique_own);
             }
-            Err(OcrError::Cancelled) => return Err(OcrError::Cancelled),
+            Err(OcrError::Cancelled) => return (Err(OcrError::Cancelled), missed_pictures, false),
             Err(OcrError::Unavailable) => {
                 failed_pages += 1;
                 saw_unavailable = true;
@@ -511,37 +605,53 @@ fn ocr_pdf<E: OcrEngine + ?Sized>(
 
     if failed_pages > 0 {
         if has_usable_text {
-            return Ok(OcrBytesResult {
-                outcome: OcrOutcome::Done(OcrOutput {
-                    text,
-                    lines: all_lines,
-                    engine: engine_id,
-                    duration_ms: started.elapsed().as_millis() as u64,
+            return (
+                Ok(OcrBytesResult {
+                    outcome: OcrOutcome::Done(OcrOutput {
+                        text,
+                        lines: all_lines,
+                        engine: engine_id,
+                        duration_ms: started.elapsed().as_millis() as u64,
+                    }),
+                    partial: true,
                 }),
-                partial: true,
-            });
+                missed_pictures,
+                true,
+            );
         }
         if saw_unavailable && last_page_error.is_none() {
-            return Err(OcrError::Unavailable);
+            return (Err(OcrError::Unavailable), missed_pictures, true);
         }
-        return Err(last_page_error.unwrap_or(OcrError::Engine));
+        return (
+            Err(last_page_error.unwrap_or(OcrError::Engine)),
+            missed_pictures,
+            true,
+        );
     }
 
     if !has_usable_text {
-        return Ok(OcrBytesResult {
-            outcome: OcrOutcome::NoText,
-            partial: false,
-        });
+        return (
+            Ok(OcrBytesResult {
+                outcome: OcrOutcome::NoText,
+                partial: false,
+            }),
+            missed_pictures,
+            true,
+        );
     }
-    Ok(OcrBytesResult {
-        outcome: OcrOutcome::Done(OcrOutput {
-            text,
-            lines: all_lines,
-            engine: engine_id,
-            duration_ms: started.elapsed().as_millis() as u64,
+    (
+        Ok(OcrBytesResult {
+            outcome: OcrOutcome::Done(OcrOutput {
+                text,
+                lines: all_lines,
+                engine: engine_id,
+                duration_ms: started.elapsed().as_millis() as u64,
+            }),
+            partial: false,
         }),
-        partial: false,
-    })
+        missed_pictures,
+        true,
+    )
 }
 
 pub(crate) fn ocr_bytes_cancellable<E: OcrEngine + ?Sized>(
@@ -588,4 +698,28 @@ pub fn ocr_file_with_engine<E: OcrEngine + ?Sized>(path: &Path, engine: &E) -> R
 pub fn ocr_file(path: &Path) -> Result<OcrOutcome> {
     let engine = default_engine();
     ocr_file_with_engine(path, engine.as_ref())
+}
+
+#[cfg(debug_assertions)]
+pub mod testing {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static PAGE_DRAWINGS: AtomicUsize = AtomicUsize::new(0);
+
+    pub(crate) fn record_page_drawn() {
+        PAGE_DRAWINGS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn page_drawings() -> usize {
+        PAGE_DRAWINGS.load(Ordering::SeqCst)
+    }
+
+    pub fn finder_runs() -> usize {
+        crate::qr_detect::testing::finder_runs()
+    }
+
+    pub fn reset_activity() {
+        PAGE_DRAWINGS.store(0, Ordering::SeqCst);
+        crate::qr_detect::testing::reset_finder_runs();
+    }
 }

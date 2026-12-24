@@ -1524,6 +1524,36 @@ fn push_wifi_password_field(key: &str, value: &str, out: &mut Vec<Secret>) {
 /// remove them. It is in-memory only and returns no secrets for other kinds.
 /// Malformed `WIFI:` payloads are scanned too, because a password printed
 /// beside a damaged code is still a secret.
+/// Whether printed text mentions a sign of a secret (case, space and
+/// linebreak insensitive). Used to look at PDF page pictures even when their
+/// own text would otherwise be trusted, and to withhold text when a page
+/// could not be checked for codes.
+pub fn mentions_secret_sign(text: &str) -> bool {
+    const SIGNS: &[&str] = &[
+        "otpauth",
+        "authenticator",
+        "two-factor",
+        "twofactor",
+        "2fa",
+        "one-timecode",
+        "onetimecode",
+        "setupkey",
+        "secretkey",
+        "recovery",
+        "backupcodes",
+        "wi-fipassword",
+        "wifipassword",
+        "password",
+        "passphrase",
+    ];
+    let compact: String = text
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .flat_map(|ch| ch.to_lowercase())
+        .collect();
+    SIGNS.iter().any(|sign| compact.contains(sign))
+}
+
 pub fn secrets_to_remove(payload: impl AsRef<[u8]>) -> Vec<Secret> {
     let bytes = payload.as_ref();
     if bytes.is_empty() || bytes.len() > MAX_PAYLOAD_BYTES {

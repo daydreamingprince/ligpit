@@ -2843,3 +2843,36 @@ fn masked_numbers_do_not_become_labels() {
         assert_eq!(masked.suggested_file_name("png"), "QR.png");
     }
 }
+
+#[test]
+fn secret_sign_matches_case_spaces_and_linebreaks() {
+    use ligpit_lib::qr::mentions_secret_sign;
+
+    for text in [
+        "otpauth://totp/Sample:demo?secret=1",
+        "Authenticator setup",
+        "two-factor login",
+        "Two Factor login",
+        "2FA code",
+        "One-time code below",
+        "one time\ncode below",
+        "Setup\nKey: 1234",
+        "SECRET KEY: 1234",
+        "Account recovery codes",
+        "Backup Codes",
+        "Wi-Fi password: x",
+        "WiFi password: x",
+        "Wi Fi\nPassword: x",
+        "Passphrase: x",
+    ] {
+        assert!(mentions_secret_sign(text), "expected a sign in {text:?}");
+    }
+    for text in [
+        "Sample Hardware receipt number 8842",
+        "Total paid 42.10 thanks for shopping",
+        "Invoice 4242 thanks",
+        "A safe ordinary bill with no sign",
+    ] {
+        assert!(!mentions_secret_sign(text), "unexpected sign in {text:?}");
+    }
+}

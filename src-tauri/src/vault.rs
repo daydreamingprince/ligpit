@@ -828,6 +828,7 @@ struct RecordCache {
     stamps: HashMap<String, db::RecordStamp>,
     metadata: HashMap<String, Metadata>,
     ocr: HashMap<String, (OcrRecord, Option<i32>)>,
+    check_versions: HashMap<String, u32>,
 }
 
 impl RecordCache {
@@ -1563,7 +1564,7 @@ fn load_ocr_records(
     cache: Option<&RecordCache>,
     stamps: &mut HashMap<String, db::RecordStamp>,
     changed: &mut HashSet<String>,
-) -> BTreeMap<String, (OcrRecord, Option<i32>)> {
+) -> BTreeMap<String, (OcrRecord, Option<i32>, Option<u32>)> {
     let mut records = BTreeMap::new();
     let dir = metadata::ocr_dir(vault);
     match kind_of(&dir) {
@@ -1647,7 +1648,11 @@ fn load_ocr_records(
             }
             let (mtime, size) = fingerprint?;
             if stamp.ocr_mtime_ns == Some(mtime) && stamp.ocr_size == Some(size) {
-                cache.ocr.get(stem).cloned()
+                let version = *cache.check_versions.get(stem)?;
+                cache
+                    .ocr
+                    .get(stem)
+                    .map(|(record, rotation)| (record.clone(), *rotation, Some(version)))
             } else {
                 None
             }
@@ -1656,8 +1661,8 @@ fn load_ocr_records(
             records.insert(stem.to_string(), record);
             continue;
         }
-        match metadata::read_ocr_record_with_rotation(vault, stem) {
-            Ok(Some((record, rotation))) => {
+        match metadata::read_ocr_record_full(vault, stem) {
+            Ok(Some((record, rotation, code_check))) => {
                 if let Some((mtime, size)) = fingerprint {
                     let old = cache.and_then(|cache| cache.stamps.get(stem));
                     let mut stamp = stamps
@@ -1672,7 +1677,7 @@ fn load_ocr_records(
                     }
                     stamps.insert(stem.to_string(), stamp);
                 }
-                records.insert(stem.to_string(), (record, rotation));
+                records.insert(stem.to_string(), (record, rotation, code_check));
             }
             Ok(None) => {}
             Err(error) => {
@@ -2372,24 +2377,31 @@ fn scan_vault_inner(
             continue;
         }
         match ocr_records.get(&file.sha256) {
-            Some((record, rotation)) => {
+            Some((record, rotation, code_check)) => {
                 let current_rotation = file
                     .metadata
                     .as_ref()
                     .and_then(|metadata| metadata.rotated_deg)
                     .unwrap_or(0);
                 let turned = rotation.unwrap_or(0) != current_rotation;
-                file.ocr_state = if turned {
+                let checked = metadata::code_check_is_current(*code_check);
+                let withhold = !checked && !record.text.is_empty();
+                file.ocr_state = if turned || withhold {
                     "queued".to_string()
                 } else {
                     record.state.clone()
                 };
-                file.ocr_engine = record.engine.clone();
-                file.ocr_text = if record.text.is_empty() {
-                    None
+                if withhold {
+                    file.ocr_engine = None;
+                    file.ocr_text = None;
                 } else {
-                    Some(record.text.clone())
-                };
+                    file.ocr_engine = record.engine.clone();
+                    file.ocr_text = if record.text.is_empty() {
+                        None
+                    } else {
+                        Some(record.text.clone())
+                    };
+                }
                 if file.ocr_state == "queued" {
                     requeued_ocr += 1;
                 }
@@ -2430,25 +2442,37 @@ fn scan_vault_inner(
         let ext = extension_for_path(&rel_path);
         let (bytes, mtime) = file_stat_without_open(&root.join(&rel_path));
         let (ocr_state, ocr_engine, ocr_text) = match ocr_records.get(&record.sha256) {
-            Some((ocr, rotation)) => {
+            Some((ocr, rotation, code_check)) => {
                 let current_rotation = record.rotated_deg.unwrap_or(0);
                 let turned = rotation.unwrap_or(0) != current_rotation;
-                if turned {
+                let checked = metadata::code_check_is_current(*code_check);
+                let withhold = !checked && !ocr.text.is_empty();
+                if turned || withhold {
                     requeued_ocr += 1;
                 }
-                (
-                    if turned {
-                        "queued".to_string()
-                    } else {
-                        ocr.state.clone()
-                    },
-                    ocr.engine.clone(),
-                    if ocr.text.is_empty() {
-                        None
-                    } else {
-                        Some(ocr.text.clone())
-                    },
-                )
+                if withhold {
+                    ("queued".to_string(), None, None)
+                } else if turned {
+                    (
+                        "queued".to_string(),
+                        ocr.engine.clone(),
+                        if ocr.text.is_empty() {
+                            None
+                        } else {
+                            Some(ocr.text.clone())
+                        },
+                    )
+                } else {
+                    (
+                        ocr.state.clone(),
+                        ocr.engine.clone(),
+                        if ocr.text.is_empty() {
+                            None
+                        } else {
+                            Some(ocr.text.clone())
+                        },
+                    )
+                }
             }
             None => {
                 requeued_ocr += 1;
@@ -2899,6 +2923,7 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
         stamps,
         metadata: cached_metadata,
         ocr: cached_ocr,
+        check_versions: metadata::read_code_check_cache(&root),
     };
     let (scan, stamp_updates) = scan_vault_inner(&root, Some(known), Some(&cache))?;
     let result: Result<(usize, usize), db::DbError> = (|| {

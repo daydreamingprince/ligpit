@@ -10,6 +10,7 @@ use crate::paths::is_windows_reserved;
 use chrono::NaiveDate;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
@@ -22,6 +23,10 @@ use unicode_normalization::UnicodeNormalization;
 pub const METADATA_VERSION: u32 = 1;
 pub const MAX_METADATA_BYTES: u64 = 64 * 1024;
 pub const MAX_OCR_BYTES: u64 = 8 * 1024 * 1024;
+/// Version of the page code check recorded in an OCR record header.
+/// Older records with a missing or smaller version are checked again before
+/// their text is used.
+pub const OCR_CODE_CHECK_VERSION: u32 = 1;
 pub const MAX_FIELD_BYTES: usize = 8 * 1024;
 pub const REMINDER_STATES: [&str; 4] = ["none", "pending", "snoozed", "done"];
 pub const OCR_STATES: [&str; 7] = [
@@ -160,6 +165,13 @@ pub struct OcrRecord {
     pub engine: Option<String>,
     pub state: String,
     pub text: String,
+}
+
+pub type OcrRecordFull = (OcrRecord, Option<i32>, Option<u32>);
+
+/// Whether a saved reading was checked for codes by this version of the check.
+pub fn code_check_is_current(version: Option<u32>) -> bool {
+    version.is_some_and(|version| version >= OCR_CODE_CHECK_VERSION)
 }
 
 #[derive(Debug, Error)]
@@ -1107,6 +1119,60 @@ fn validate_engine(engine: Option<&str>) -> Result<Option<String>, MetadataError
     }
 }
 
+/// Returns the remembered code-check versions for saved readings. This is a
+/// derived cache: entries hold only hashes and versions, never text or code
+/// contents, and a missing entry simply means the record is read directly.
+pub fn read_code_check_cache(vault: &Path) -> HashMap<String, u32> {
+    let mut versions = HashMap::new();
+    let dir = ocr_dir(vault);
+    if !matches!(kind_of(&dir), Ok(Some(EntryKind::Dir))) {
+        return versions;
+    }
+    let path = dir.join(".code-checks");
+    if !matches!(kind_of(&path), Ok(Some(EntryKind::File))) {
+        return versions;
+    }
+    if fs::metadata(&path)
+        .map(|meta| meta.len() > MAX_OCR_BYTES)
+        .unwrap_or(true)
+    {
+        return versions;
+    }
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return versions;
+    };
+    for line in raw.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(hash), Some(version), None) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        if !is_valid_sha256(hash) {
+            continue;
+        }
+        if let Ok(version) = version.parse::<u32>() {
+            versions.insert(hash.to_string(), version);
+        }
+    }
+    versions
+}
+
+fn remember_code_check(vault: &Path, sha256: &str, version: u32) {
+    static CACHE_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+    let lock = CACHE_LOCK.get_or_init(|| std::sync::Mutex::new(()));
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let path = ocr_dir(vault).join(".code-checks");
+    if matches!(
+        kind_of(&path),
+        Ok(Some(EntryKind::Link | EntryKind::Dir | EntryKind::Other))
+    ) {
+        return;
+    }
+    let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) else {
+        return;
+    };
+    let _ = writeln!(file, "{sha256} {version}");
+}
+
 pub fn write_ocr_record(
     vault: &Path,
     sha256: &str,
@@ -1120,6 +1186,29 @@ pub fn write_ocr_record_with_rotation(
     sha256: &str,
     record: &OcrRecord,
     rotation: Option<i32>,
+) -> Result<(), MetadataError> {
+    write_ocr_record_full(vault, sha256, record, rotation, None)
+}
+
+/// Writes an OCR record together with the version of the page code check
+/// that cleared its text. The header holds only that version, never a code or
+/// a count of secrets.
+pub fn write_ocr_record_checked_with_rotation(
+    vault: &Path,
+    sha256: &str,
+    record: &OcrRecord,
+    rotation: Option<i32>,
+    code_check: Option<u32>,
+) -> Result<(), MetadataError> {
+    write_ocr_record_full(vault, sha256, record, rotation, code_check)
+}
+
+fn write_ocr_record_full(
+    vault: &Path,
+    sha256: &str,
+    record: &OcrRecord,
+    rotation: Option<i32>,
+    code_check: Option<u32>,
 ) -> Result<(), MetadataError> {
     if !is_valid_sha256(sha256) {
         return Err(MetadataError::InvalidHash);
@@ -1164,6 +1253,11 @@ pub fn write_ocr_record_with_rotation(
         out.push_str(&degrees.to_string());
         out.push('\n');
     }
+    if let Some(version) = code_check {
+        out.push_str("code-check: ");
+        out.push_str(&version.to_string());
+        out.push('\n');
+    }
     out.push('\n');
     out.push_str(&record.text);
     if out.len() as u64 > MAX_OCR_BYTES {
@@ -1172,7 +1266,9 @@ pub fn write_ocr_record_with_rotation(
             limit: MAX_OCR_BYTES,
         });
     }
-    atomic_replace_file_locked(&path, out.as_bytes())
+    atomic_replace_file_locked(&path, out.as_bytes())?;
+    remember_code_check(vault, sha256, code_check.unwrap_or(0));
+    Ok(())
 }
 
 pub fn write_ocr_text(vault: &Path, sha256: &str, text: &str) -> Result<(), MetadataError> {
@@ -1190,7 +1286,7 @@ pub fn write_ocr_text_with_engine(
     } else {
         "done"
     };
-    write_ocr_record(
+    write_ocr_record_checked_with_rotation(
         vault,
         sha256,
         &OcrRecord {
@@ -1202,6 +1298,8 @@ pub fn write_ocr_text_with_engine(
             state: state.to_string(),
             text: text.to_string(),
         },
+        None,
+        Some(OCR_CODE_CHECK_VERSION),
     )
 }
 
@@ -1237,6 +1335,15 @@ pub fn read_ocr_record_with_rotation(
     vault: &Path,
     sha256: &str,
 ) -> Result<Option<(OcrRecord, Option<i32>)>, MetadataError> {
+    Ok(read_ocr_record_full(vault, sha256)?
+        .map(|(record, rotation, _code_check)| (record, rotation)))
+}
+
+/// Reads an OCR record with its saved turn and code-check version, if any.
+pub fn read_ocr_record_full(
+    vault: &Path,
+    sha256: &str,
+) -> Result<Option<OcrRecordFull>, MetadataError> {
     if !is_valid_sha256(sha256) {
         return Err(MetadataError::InvalidHash);
     }
@@ -1256,6 +1363,7 @@ pub fn read_ocr_record_with_rotation(
     let mut engine: Option<String> = None;
     let mut state: Option<String> = None;
     let mut rotation: Option<i32> = None;
+    let mut code_check: Option<u32> = None;
     let mut saw_header = false;
     if let Some((line, after)) = split_header_line(rest) {
         if let Some(value) = line.strip_prefix("engine:") {
@@ -1295,6 +1403,19 @@ pub fn read_ocr_record_with_rotation(
                     rest = after3;
                 }
             }
+            if let Some((line4, after4)) = split_header_line(rest) {
+                if let Some(value) = line4.strip_prefix("code-check:") {
+                    let parsed = value.trim().parse::<u32>().ok();
+                    let Some(parsed) = parsed else {
+                        return Err(MetadataError::InvalidField {
+                            field: "code-check",
+                            reason: "expected a check version".to_string(),
+                        });
+                    };
+                    code_check = Some(parsed);
+                    rest = after4;
+                }
+            }
         }
     }
     if saw_header {
@@ -1316,6 +1437,7 @@ pub fn read_ocr_record_with_rotation(
             text: rest.to_string(),
         },
         rotation,
+        code_check,
     )))
 }
 
