@@ -374,6 +374,8 @@ pub fn is_cloud_placeholder_metadata(path: &Path, meta: &fs::Metadata) -> bool {
     if testing::is_marked_cloud_placeholder(path) {
         return true;
     }
+    #[cfg(not(debug_assertions))]
+    let _ = path;
     #[cfg(windows)]
     let windows_attributes = {
         use std::os::windows::fs::MetadataExt;

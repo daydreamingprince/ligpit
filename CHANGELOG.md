@@ -18,9 +18,11 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - Filed papers go into ordinary folders by drawer and year, with names you can read, like `Receipts/2026/2026-12-18_Fennel-and-Rye_receipt.png`. You can open them without Ligpit.
 - Undo puts a filed paper back on your desk under its old name. If the file has changed since, Ligpit leaves it alone and tells you.
 - Undo only ever takes back the paper it names, also when several are being filed at once.
+- On a Mac, remove a paper you don't want. It goes to the Trash, and Undo puts it back. Windows comes later.
 - If the drive with your folder is unplugged, a drawer or a paper you are looking at says so. It no longer says the paper is gone.
 - Messy scans are read more carefully: swapped letters and numbers in dates, missing spaces and Filipino wording such as "isang taon" are understood.
-- Receipts are named after the first thing you bought, like "Hex key set", when the paper lists its items.
+- A receipt for one thing is named after it, like "Hex key set". When a receipt lists several things, Ligpit leaves them out of the name and uses the shop and the date.
+- Banners like "Sale" or "Paid", titles cut in two and branch numbers are left out of shop names. A date like 03/04/2026 follows the order of other dates on the same paper; when nothing on the paper proves it, Ligpit asks you to check.
 - The shop is told apart from titles like "Sales Invoice", and quantities and currency signs are left out of item names.
 - Totals with the currency sign after the number, like 24.50 €, count as receipt totals too.
 - Photos of up to 50 megapixels open, the full size many newer phones take.
@@ -74,6 +76,7 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 **Your folder**
 
+- A paper you edit several times in another app keeps its date, shop and other details. Two copies of one paper keep theirs too when you turn, move or undo one of them.
 - The first screen shows the drawers Ligpit will make in your folder.
 - Choose where your papers live. Ligpit tells you first if the folder already has files, syncs to a cloud service or can't be written to.
 - When saved names or dates in your folder need a look, for example after two computers synced, a small tag above the drawers says what happened and what to do.

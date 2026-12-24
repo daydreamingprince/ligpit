@@ -544,43 +544,75 @@ fn created_year_dirs_path(vault: &Path) -> PathBuf {
     vault.join(".ligpit").join(CREATED_YEAR_DIRS_FILE)
 }
 
-/// Lists the year folders this Vault knows Ligpit created. The record is
-/// untrusted input from a synced folder: links, oversized, damaged or
-/// unexpected entries are ignored.
-pub fn read_created_year_dirs(vault: &Path) -> HashSet<String> {
-    let mut out = HashSet::new();
-    if !matches!(kind_of(vault), Ok(Some(EntryKind::Dir))) {
-        return out;
+fn parse_created_year_dirs_file(path: &Path) -> Option<HashSet<String>> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_CREATED_YEAR_DIRS_BYTES {
+        return None;
     }
-    let dir = vault.join(".ligpit");
-    if !matches!(kind_of(&dir), Ok(Some(EntryKind::Dir))) {
-        return out;
-    }
-    let path = created_year_dirs_path(vault);
-    if !matches!(kind_of(&path), Ok(Some(EntryKind::File))) {
-        return out;
-    }
-    let Ok(meta) = fs::symlink_metadata(&path) else {
-        return out;
-    };
-    if meta.len() > MAX_CREATED_YEAR_DIRS_BYTES {
-        return out;
-    }
-    let Ok(bytes) = fs::read(&path) else {
-        return out;
-    };
-    let Ok(parsed) = serde_json::from_slice::<CreatedYearDirsFile>(&bytes) else {
-        return out;
-    };
+    let bytes = fs::read(path).ok()?;
+    let parsed = serde_json::from_slice::<CreatedYearDirsFile>(&bytes).ok()?;
     if parsed.version != 1 {
-        return out;
+        return None;
     }
+    let mut out = HashSet::new();
     for rel in parsed.dirs {
         if is_year_dir_rel(&rel) {
             out.insert(rel);
         }
     }
-    out
+    Some(out)
+}
+
+/// Moves a damaged created-year record aside before a fresh one replaces it.
+/// Returns false when no safe backup name or rename is available.
+fn keep_aside_broken_created_year_dirs(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    for attempt in 0..64u32 {
+        let nonce: u64 = rand::random();
+        let name = if attempt == 0 {
+            format!("{file_name}.broken-{nonce:016x}")
+        } else {
+            format!("{file_name}.broken-{nonce:016x}-{attempt}")
+        };
+        let target = parent.join(name);
+        if fs::symlink_metadata(&target).is_ok() {
+            continue;
+        }
+        match fs::rename(path, &target) {
+            Ok(()) => {
+                if let Ok(dir) = fs::File::open(parent) {
+                    let _ = dir.sync_all();
+                }
+                return true;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Lists the year folders this Vault knows Ligpit created. The record is
+/// untrusted input from a synced folder: links, oversized, damaged or
+/// unexpected entries are ignored.
+pub fn read_created_year_dirs(vault: &Path) -> HashSet<String> {
+    if !matches!(kind_of(vault), Ok(Some(EntryKind::Dir))) {
+        return HashSet::new();
+    }
+    let dir = vault.join(".ligpit");
+    if !matches!(kind_of(&dir), Ok(Some(EntryKind::Dir))) {
+        return HashSet::new();
+    }
+    let path = created_year_dirs_path(vault);
+    if !matches!(kind_of(&path), Ok(Some(EntryKind::File))) {
+        return HashSet::new();
+    }
+    parse_created_year_dirs_file(&path).unwrap_or_default()
 }
 
 /// Saves the created year folder list. Failures are best effort: losing the
@@ -593,7 +625,14 @@ pub fn write_created_year_dirs(vault: &Path, dirs: &HashSet<String>) -> bool {
     }
     let path = created_year_dirs_path(vault);
     match kind_of(&path) {
-        Ok(Some(EntryKind::File)) | Ok(None) => {}
+        Ok(Some(EntryKind::File)) => {
+            if parse_created_year_dirs_file(&path).is_none()
+                && !keep_aside_broken_created_year_dirs(&path)
+            {
+                return false;
+            }
+        }
+        Ok(None) => {}
         _ => return false,
     }
     let mut sorted: Vec<String> = dirs
@@ -822,6 +861,32 @@ struct KnownFile {
     sha256: String,
     bytes: u64,
     mtime_ms: i64,
+}
+
+fn known_files_from_rows(rows: &[db::FileRow]) -> HashMap<String, KnownFile> {
+    rows.iter()
+        .map(|row| {
+            (
+                metadata::normalize_rel_path(&row.vault_rel_path),
+                KnownFile {
+                    sha256: row.sha256.clone(),
+                    bytes: row.bytes.max(0) as u64,
+                    mtime_ms: row.mtime_ms,
+                },
+            )
+        })
+        .collect()
+}
+
+fn previous_sha_by_path(rows: &[db::FileRow]) -> HashMap<String, String> {
+    rows.iter()
+        .map(|row| {
+            (
+                metadata::normalize_rel_path(&row.vault_rel_path),
+                row.sha256.clone(),
+            )
+        })
+        .collect()
 }
 
 struct RecordCache {
@@ -2097,13 +2162,14 @@ fn migration_deferred(
 }
 
 pub fn scan_vault(root: impl AsRef<Path>) -> Result<VaultScan, VaultError> {
-    Ok(scan_vault_inner(root, None, None)?.0)
+    Ok(scan_vault_inner(root, None, None, None)?.0)
 }
 
 fn scan_vault_inner(
     root: impl AsRef<Path>,
     known: Option<HashMap<String, KnownFile>>,
     cache: Option<&RecordCache>,
+    predecessor_by_path: Option<&HashMap<String, String>>,
 ) -> Result<(VaultScan, Vec<db::RecordStamp>), VaultError> {
     #[cfg(debug_assertions)]
     testing::record_scan_call();
@@ -2225,15 +2291,33 @@ fn scan_vault_inner(
                     .collect()
             })
             .unwrap_or_default();
-        if candidates.len() > 1 {
-            let issue = VaultIssue {
-                kind: IssueKind::AmbiguousMetadata,
-                rel_path: Some(file.rel_path.clone()),
-                detail: "multiple metadata records match this path".to_string(),
-            };
-            issues.push(issue.clone());
-            recovery.push(issue);
-        } else if let Some(old) = candidates.into_iter().next().cloned() {
+        let old_candidate = if candidates.len() == 1 {
+            Some(candidates[0].clone())
+        } else if candidates.len() > 1 {
+            let previous_sha = predecessor_by_path
+                .and_then(|predecessors| predecessors.get(&normalized_path))
+                .map(String::as_str);
+            let matching: Vec<&Metadata> = candidates
+                .iter()
+                .copied()
+                .filter(|record| Some(record.sha256.as_str()) == previous_sha)
+                .collect();
+            if matching.len() == 1 {
+                Some(matching[0].clone())
+            } else {
+                let issue = VaultIssue {
+                    kind: IssueKind::AmbiguousMetadata,
+                    rel_path: Some(file.rel_path.clone()),
+                    detail: "multiple metadata records match this path".to_string(),
+                };
+                issues.push(issue.clone());
+                recovery.push(issue);
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(old) = old_candidate {
             let old_hash_held_elsewhere = present_hashes.contains(old.sha256.as_str())
                 || known_files.as_ref().is_some_and(|known| {
                     known.iter().any(|(path, known)| {
@@ -2698,7 +2782,9 @@ fn path_proved_gone(
 }
 
 pub fn rebuild_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, VaultError> {
-    let (mut scan, record_stamps) = scan_vault_inner(root, None, None)?;
+    let previous_rows_before_scan = db.files()?;
+    let predecessors = previous_sha_by_path(&previous_rows_before_scan);
+    let (mut scan, record_stamps) = scan_vault_inner(root, None, None, Some(&predecessors))?;
     let root = scan.root.clone();
     let conn = db.lock_conn()?;
     let result: Result<(usize, usize), db::DbError> = (|| {
@@ -2905,19 +2991,8 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
     let previous_rows = db.files()?;
     let stamps = db.record_stamps()?;
     let fts_ocr_by_id = db.fts_ocr_by_id()?;
-    let known: HashMap<String, KnownFile> = previous_rows
-        .iter()
-        .map(|row| {
-            (
-                metadata::normalize_rel_path(&row.vault_rel_path),
-                KnownFile {
-                    sha256: row.sha256.clone(),
-                    bytes: row.bytes.max(0) as u64,
-                    mtime_ms: row.mtime_ms,
-                },
-            )
-        })
-        .collect();
+    let known = known_files_from_rows(&previous_rows);
+    let predecessors = previous_sha_by_path(&previous_rows);
     let mut cached_metadata: HashMap<String, Metadata> = HashMap::new();
     let mut cached_ocr: HashMap<String, (OcrRecord, Option<i32>)> = HashMap::new();
     for row in &previous_rows {
@@ -2950,7 +3025,8 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
         metadata: cached_metadata,
         ocr: cached_ocr,
     };
-    let (scan, stamp_updates) = scan_vault_inner(&root, Some(known), Some(&cache))?;
+    let (scan, stamp_updates) =
+        scan_vault_inner(&root, Some(known), Some(&cache), Some(&predecessors))?;
     let result: Result<(usize, usize), db::DbError> = (|| {
         let conn = db.lock_conn()?;
 

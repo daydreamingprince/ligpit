@@ -41,6 +41,8 @@ const scenario: Scenario = {
   documents: setup.documents,
   importDelayMs: setup.importDelayMs,
   textSize: setup.textSize,
+  onlyCopy: setup.onlyCopy,
+  noTrash: setup.noTrash,
   pageImage: (paper, maxPx) => drawPaper(paper, maxPx),
 };
 

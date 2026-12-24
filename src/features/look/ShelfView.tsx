@@ -141,13 +141,15 @@ export function ShelfView({ shelf, store, count, onLook, onBack }: Props) {
       <div className="tray">
         <WoodGrain seed={SHELVES.indexOf(shelf) + 1} />
         <div className="tray-floor">
-          {files === null && <p className="shelf-empty">Ligpit couldn’t read this drawer. Your files are unchanged.</p>}
-          {files?.length === 0 && (
-            <div className="shelf-empty">
-              <h2>Nothing in {shelf} yet.</h2>
-              <p>File a paper here and it will be waiting for you.</p>
-            </div>
-          )}
+          {files === null && <p className="shelf-empty">Ligpit couldn’t read this drawer. Your files are unchanged. Go back to the desk and open it again.</p>}
+          <div className="shelf-status" role="status">
+            {files?.length === 0 && (
+              <div className="shelf-empty">
+                <h2>Nothing in {shelf} yet.</h2>
+                <p>Papers you file in this drawer show here.</p>
+              </div>
+            )}
+          </div>
           {!!files?.length && (
             <div className="shelf-body">
               <div className="shelf-index">
@@ -159,7 +161,7 @@ export function ShelfView({ shelf, store, count, onLook, onBack }: Props) {
                       </h2>
                       {papers.map(({ file, i }) => (
                         <div key={file.id} role="option" tabIndex={i === at ? 0 : -1} aria-selected={i === at} className={`shelf-row${leaving === file.id ? ' leaving' : ''}`} onClick={() => setAt(i)} onDoubleClick={() => onLook(file.id)}>
-                          <PageCanvas file={file} maxPx={240} width={40} height={52} onMissing={(code) => remember(file.id, code)} />
+                          <PageCanvas file={file} maxPx={240} width={40} height={52} crop={0.5} onMissing={(code) => remember(file.id, code)} />
                           <span>
                             <b>{titleFromFilename(file.filename)}</b>
                             <small className="mono">{file.date && formatDate(file.date)}</small>
@@ -180,7 +182,7 @@ export function ShelfView({ shelf, store, count, onLook, onBack }: Props) {
               {current && (
                 <>
                   <button ref={setRoom} type="button" className={`shelf-paper${leaving === current.id ? ' leaving' : ''}`} aria-label={`Look closer at ${titleFromFilename(current.filename)}`} onClick={() => onLook(current.id)}>
-                    <PageCanvas key={current.id} file={current} maxPx={1400} width={Math.max(120, Math.min(340, size.width - 16))} height={Math.max(120, Math.min(440, size.height - 16))} first onMissing={(code) => remember(current.id, code)} />
+                    <PageCanvas key={current.id} file={current} maxPx={1400} crop={0.4} width={Math.max(120, Math.min(340, size.width - 16))} height={Math.max(120, Math.min(440, size.height - 16))} first onMissing={(code) => remember(current.id, code)} />
                   </button>
                   <FiledSentence key={current.id} file={current} store={store} onLook={onLook} onLeave={leave} onDone={toRow} />
                 </>

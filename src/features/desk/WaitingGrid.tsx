@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { RemoveButton } from '../remove/RemoveButton';
 import { SmallPaper } from '../intake/SmallPaper';
 import { Icon } from '../shell/Icon';
 import { PageCanvas, PDF_UNAVAILABLE } from './PageCanvas';
@@ -36,6 +37,7 @@ const Card = memo(function Card({ paper, current, active, unavailable, onPlace, 
     <li
       className={paper.needsLook ? 'look-at' : undefined}
       role="option"
+      data-paper={paper.id}
       aria-selected={current}
       tabIndex={active ? 0 : -1}
       aria-label={`${paper.title}, ${note}`}
@@ -89,6 +91,11 @@ export function WaitingGrid({ papers, currentId, filter, reading, onFilter, onBa
     list.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
   }, [filter]);
 
+  // A removed paper takes the keyboard with it: hand it to the paper now marked.
+  useEffect(() => {
+    if (document.activeElement?.matches('body, .win')) list.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+  }, [papers.length]);
+
   const keys = (event: KeyboardEvent<HTMLUListElement>) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
@@ -136,6 +143,7 @@ export function WaitingGrid({ papers, currentId, filter, reading, onFilter, onBa
           </button>
         </div>
         {reading && <Meter done={reading.done} total={reading.total} />}
+        {shown.filter((p) => p.id === active).map((p) => <RemoveButton key={p.id} id={p.id} title={p.title} />)}
       </div>
       {/* Always there, so that the words are spoken when they arrive. */}
       <div role="status">{shown.length === 0 && <p className="none-here">Nothing needs a look.</p>}</div>

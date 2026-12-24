@@ -132,7 +132,9 @@ code{font:500 .92em var(--font-mono)}
 .closed .pull{display:flex;justify-content:center}
 
 /* the last part of the room: the front edge of the desk, in the same wood and lamp light */
-.foot{--wood-ink:#FBEFD8;--wood-ink-2:#EBD5AE;color:var(--wood-ink);background:#3E2210}
+/* No colour on the board itself: a fast scroll can show it before the ground on it is painted, and a flat
+   brown block stood there for that moment. The ground is opaque and gives the footer all of its look. */
+.foot{--wood-ink:#FBEFD8;--wood-ink-2:#EBD5AE;color:var(--wood-ink)}
 .foot>.ground{display:grid;grid-template-columns:minmax(14rem,1fr) minmax(0,2.6fr);gap:var(--space-5) var(--space-7);padding:40px var(--gutter) max(var(--space-5),env(safe-area-inset-bottom));position:relative;
  background:
   radial-gradient(60% 70% at 62% 0,rgb(255 190 96/.3),rgb(255 190 96/0) 100%),
@@ -156,8 +158,8 @@ code{font:500 .92em var(--font-mono)}
 .foot :is(a,button):focus-visible{outline:3px solid #FFD98A;outline-offset:2px}
 .fdrawer .free{font-size:.9375rem;line-height:1.5;max-width:14rem;padding:8px 0;color:var(--wood-ink-2)}
 .foot-last{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-3) var(--space-5);border-top:1px solid rgb(255 222 168/.18);padding-top:var(--space-4)}
-.made{position:relative;background:#F4E7CB url(/img/grain.webp);color:#231F1A;padding:11px 92px 11px 16px;border-radius:2px;rotate:-.8deg;box-shadow:0 6px 10px -3px rgb(10 3 0/.6);font-weight:600;font-size:.9375rem}
-.made .ink{position:absolute;right:8px;top:50%;translate:0 -50%;rotate:-9deg;font:600 .75rem/1 var(--font-mono);letter-spacing:.1em;text-transform:uppercase;color:#8E2F22}
+.made{position:relative;background:#F4E7CB url(/img/grain.webp);color:#231F1A;padding:11px 5.75rem 11px 1rem;border-radius:2px;rotate:-.8deg;box-shadow:0 6px 10px -3px rgb(10 3 0/.6);font-weight:600;font-size:.9375rem}
+.made .ink{position:absolute;right:.5rem;top:50%;translate:0 -50%;rotate:-9deg;font:600 .75rem/1 var(--font-mono);letter-spacing:.1em;text-transform:uppercase;color:#8E2F22}
 .made .ink:not(:empty){border:2px double #8E2F22;border-radius:4px;padding:4px 6px}
 .made .ink.down{animation:inked .26s var(--ease-out)}
 @keyframes inked{from{scale:1.7;opacity:0}60%{scale:.94;opacity:1}}
@@ -167,7 +169,7 @@ code{font:500 .92em var(--font-mono)}
 .stamper:active svg{translate:0 2px}
 .foot .fine{margin-left:auto;font-size:.8125rem;color:var(--wood-ink-2)}
 .foot .fine a{color:var(--wood-ink-2)}
-@media (prefers-color-scheme:dark){.foot{background:#21140A}.foot>.ground{filter:brightness(.82) saturate(.92)}}
+@media (prefers-color-scheme:dark){.foot>.ground{filter:brightness(.82) saturate(.92)}}
 @media (max-width:799px){
  .foot>.ground{grid-template-columns:minmax(0,1fr)}
  .fdrawers{grid-template-columns:repeat(2,minmax(0,1fr))}

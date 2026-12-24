@@ -67,3 +67,5 @@ details[open] > summary > .news-chevron { rotate: 90deg; }
   .news-entry + .news-entry .news-margin { border-top: 1px solid var(--color-hairline); }
   .news-entry + .news-entry .news-body { border-top: 0; }
 }
+/* The same honey wood edge as the other cards on the desk. */
+.news-page { border-top: 6px solid var(--color-wood); }

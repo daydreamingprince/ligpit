@@ -33,11 +33,15 @@
 .shelfview .shelf-paper:hover .page { rotate: 0deg; }
 .shelfview .shelf-paper:active .page { scale: 0.985; }
 
+.shelfview .shelf-status { display: flex; min-width: 0; }
+.shelfview .shelf-status:not(:empty) { flex: 1; }
 .shelfview .shelf-empty { margin: auto; max-width: min(380px, calc(100% - 2 * var(--space-4))); padding: var(--space-6) var(--space-7); text-align: center; color: var(--color-ink-secondary); background: var(--color-paper); border-radius: 3px; box-shadow: var(--shadow-sheet); rotate: -0.6deg; }
 .shelfview .shelf-empty h2 { color: var(--color-ink); font-size: var(--text-xl); margin-bottom: var(--space-2); line-height: var(--leading-tight); }
 
 /* The sentence about the chosen paper, written on its own slip. */
-.shelfview .shelf-body .filed-scroll { background: var(--color-paper); border-radius: 3px; box-shadow: var(--shadow-low); padding: var(--space-4); }
+.shelfview .shelf-row b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+/* A shadow at the foot of the card while there is more below it. */
+.shelfview .shelf-body .filed-scroll { background: linear-gradient(transparent, var(--color-paper) 70%) bottom / 100% 3rem no-repeat local, linear-gradient(transparent, rgb(60 40 10 / 0.18)) bottom / 100% 1rem no-repeat scroll, var(--color-paper); border-radius: 3px; box-shadow: var(--shadow-low); padding: var(--space-4); }
 
 /* Going to another drawer: the paper drops out of this one. */
 .shelfview .shelf-paper .page, .shelfview .shelf-row { transition: transform var(--duration-drop) var(--ease-drop), opacity var(--duration-drop) var(--ease-drop), rotate var(--duration-fast) var(--ease-out), scale var(--duration-press) var(--ease-out); }
@@ -46,6 +50,11 @@
 
 /* The list fills its index card; global.css still gives it a width of its own. */
 .shelfview .shelf-index .shelf-list { width: auto; flex: 1; }
+/* A short drawer, as with large text: the empty card widens so it is not cut off. */
+@container drawer (max-height: 14rem) {
+  .shelfview .shelf-empty { max-width: calc(100% - 2 * var(--space-2)); padding: var(--space-2) var(--space-4); }
+  .shelfview .shelf-empty h2 { font-size: var(--text-md); margin-bottom: 0; }
+}
 @container (max-height: 700px) or (max-height: 42rem) { .shelfview .shelf-at span + span { display: none; } }
 
 @container (max-width: 1080px) or (max-width: 60rem) {

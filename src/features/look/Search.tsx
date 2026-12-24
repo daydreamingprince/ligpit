@@ -325,13 +325,13 @@ export function Search({ recent, titles, last, onQuery, indexing, onOpen, onClos
       </div>
     );
 
-  const count = shown?.total === 1 ? '1 file' : `${shown?.total ?? 0} files`;
+  const count = shown?.total === 1 ? '1 paper' : `${shown?.total ?? 0} papers`;
   const nothing = !!shown?.results && !rows.length;
   const more = !!shown?.results && shown.results.length < shown.total;
-  const status = !asked ? 'Type a name, a store or any word on the page.'
+  const status = !asked ? 'Type a name, a shop or any word on the page.'
     : !shown ? ''
       : !shown.results ? 'Search isn’t ready. Your files are unchanged. Try again in a moment.'
-        : !rows.length ? `No files match “${sought}”. Try fewer words, or part of a name.`
+        : !rows.length ? `No papers match “${sought}”. Try fewer words, or part of a name.`
           : `${count}. Arrows to move, Enter to look.`;
 
   return (
@@ -361,7 +361,7 @@ export function Search({ recent, titles, last, onQuery, indexing, onOpen, onClos
             setActive(0);
           }}
         />
-        {indexing && <p className="search-note">Still indexing your files. Results may be incomplete.</p>}
+        {indexing && <p className="search-note">Still reading your files. Some may not show yet.</p>}
         <p className="search-close" role="status">
           {shown?.correction && `Nothing has “${shown.correction.typed}”. These have “${shown.correction.used}”.`}
         </p>
@@ -411,7 +411,7 @@ export function Search({ recent, titles, last, onQuery, indexing, onOpen, onClos
               </li>
             ) : (
               <>
-                <li>Check the spelling, or type just the start of a word.</li>
+                <li>Type just the start of a word.</li>
                 <li>Try the shop, the item, or a month such as March 2024.</li>
               </>
             )}

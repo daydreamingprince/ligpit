@@ -35,7 +35,12 @@ const idOf = e => e.date ? `v${slug(e.version)}` : 'unreleased';
 const nameOf = e => e.date ? `Version ${e.version}` : 'Unreleased';
 
 const list = items => items.length ? `<ul>\n${items.map(i => `<li>${words(i)}</li>`).join('\n')}\n</ul>` : '';
-const lists = s => [list(s.items), ...s.groups.map(g => `<h4>${escape(g.title)}</h4>\n${list(g.items)}`)].filter(Boolean).join('\n');
+/* with an id, a long section also gets links to its groups */
+const lists = (s, id) => [
+  id && s.groups.length > 1 ? `<p class="jumps">${s.groups.map(g => `<a href="#${id}-${slug(g.title)}">${escape(g.title)} <span>${g.items.length}</span></a>`).join(' ')}</p>` : '',
+  list(s.items),
+  ...s.groups.map(g => `<h4${id ? ` id="${id}-${slug(g.title)}"` : ''}>${escape(g.title)}</h4>\n${list(g.items)}`)
+].filter(Boolean).join('\n');
 /* what the notes of one version say, with ids under a prefix so the page's jump links can find them */
 function notes(entry, prefix) {
   const jumps = entry.sections.filter(s => !s.forDevelopers);
@@ -44,7 +49,7 @@ function notes(entry, prefix) {
     prefix && jumps.length > 1 ? `<p class="jumps">${jumps.map(s => `<a${known(s) ? ' class="known"' : ''} href="#${prefix}-${slug(s.title)}">${escape(s.title)} <span>${count(s)}</span></a>`).join(' ')}</p>` : '',
     ...entry.sections.map(s => s.forDevelopers
       ? `<details class="section dev">\n<summary>${escape(s.title)}</summary>\n${lists(s)}\n</details>`
-      : `<section class="section${known(s) ? ' known' : ''}">\n<h3${prefix ? ` id="${prefix}-${slug(s.title)}"` : ''}>${escape(s.title)}</h3>\n${lists(s)}\n</section>`)
+      : `<section class="section${known(s) ? ' known' : ''}">\n<h3${prefix ? ` id="${prefix}-${slug(s.title)}"` : ''}>${escape(s.title)}</h3>\n${lists(s, prefix && `${prefix}-${slug(s.title)}`)}\n</section>`)
   ].filter(Boolean).join('\n');
 }
 
@@ -69,6 +74,8 @@ const page = `<!doctype html>
 <title>What’s new in Ligpit</title>
 <meta name="description" content="Every change you would notice in Ligpit, newest first, in plain words.">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#EDE7DA" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121110" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="${SITE}/changelog/">
 <link rel="alternate" type="application/atom+xml" href="/changelog/feed.xml" title="What’s new in Ligpit">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -83,7 +90,7 @@ const page = `<!doctype html>
 <header class="top"><a class="brand" href="/"><img src="/favicon.svg" alt="" width="24" height="24"><span>Ligpit</span></a><nav aria-label="Site"><a href="/">Home</a><a href="/get/">Get Ligpit</a><a href="/help/">Help</a><a href="/changelog/" aria-current="page">What’s new</a><a href="https://github.com/daydreamingprince/ligpit">Source code</a><a href="https://github.com/sponsors/daydreamingprince">Support</a></nav></header>
 <main class="logbook" id="main" tabindex="-1">
 <div class="head">
-<h1>${escape(log.title)}</h1>
+<h1>${escape(log.title.replace(/'/g, '’'))}</h1>
 <p><a href="/changelog/feed.xml">Follow with a feed reader</a></p>
 </div>
 <div class="about">

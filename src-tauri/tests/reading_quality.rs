@@ -747,6 +747,13 @@ fn hostile_inputs(len: usize) -> Vec<(&'static str, String)> {
     dates.truncate(len);
     out.push(("near_miss_dates", dates));
 
+    let mut proving = String::new();
+    while proving.len() < len {
+        proving.push_str("Date: 23/05/2026 or 05/06/2026 ");
+    }
+    proving.truncate(len);
+    out.push(("dates_on_one_line", proving));
+
     let mut labels = String::new();
     while labels.len() < len {
         labels.push_str("due date due date due date due date ");
@@ -860,4 +867,88 @@ fn long_and_hostile_inputs_stay_fast() {
             "hostile input {name} should stay linear: {took_small:?} -> {took:?} ({ratio:.1}x)"
         );
     }
+}
+
+fn alpha_code(mut value: usize) -> String {
+    let mut bytes = Vec::new();
+    loop {
+        bytes.push(b'A' + (value % 26) as u8);
+        value /= 26;
+        if value == 0 {
+            break;
+        }
+        value -= 1;
+    }
+    bytes.reverse();
+    String::from_utf8(bytes).expect("ascii letters")
+}
+
+fn receipt_with_many_item_lines(count: usize, same_item: bool) -> String {
+    let mut out =
+        String::from("HARBOR POINT AUTOCARE\nOFFICIAL RECEIPT No. 55001\nDate: 14 Mar 2026\n");
+    for index in 0..count {
+        let name = if same_item {
+            "Widget kit".to_string()
+        } else {
+            format!("Widget kit {}", alpha_code(index))
+        };
+        out.push_str(&format!("{name} 1 12.50\n"));
+    }
+    out.push_str(
+        "Subtotal 6,250.00\nTOTAL DUE 6,250.00\nCash 7,000.00\nChange 750.00\nThank you\n",
+    );
+    out
+}
+
+#[test]
+fn receipt_with_500_item_lines_stays_fast() {
+    let distinct = receipt_with_many_item_lines(500, false);
+    let elapsed = best_cpu_duration(2, "500 item lines receipt", || {
+        let got = suggest(SuggestInput {
+            filename: "scan.pdf",
+            text: &distinct,
+            today: today(),
+            date_order: DateOrder::Dmy,
+            exif_date: None,
+            modified_date: None,
+        });
+        assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+        assert_eq!(got.item, None);
+        assert!(
+            !got.doubtful_fields.iter().any(|field| field == "item"),
+            "item must be omitted, not doubtful: {:?}",
+            got.doubtful_fields
+        );
+    });
+    println!(
+        "perf 500 distinct item lines ({} bytes): {elapsed:?} cpu",
+        distinct.len()
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "500 distinct item lines took too long: {elapsed:?} cpu"
+    );
+
+    let same = receipt_with_many_item_lines(500, true);
+    let elapsed_same = best_cpu_duration(2, "500 repeated item lines receipt", || {
+        let got = suggest(SuggestInput {
+            filename: "scan.pdf",
+            text: &same,
+            today: today(),
+            date_order: DateOrder::Dmy,
+            exif_date: None,
+            modified_date: None,
+        });
+        assert_eq!(got.shelf, Some(ShelfKind::Receipts));
+        assert_eq!(got.item.as_deref(), Some("Widget kit"));
+        assert!(!got.doubtful_fields.iter().any(|field| field == "item"));
+    });
+    println!(
+        "perf 500 repeated item lines ({} bytes): {elapsed_same:?} cpu",
+        same.len()
+    );
+    assert!(
+        elapsed_same < Duration::from_secs(2),
+        "500 repeated item lines took too long: {elapsed_same:?} cpu"
+    );
 }

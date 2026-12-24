@@ -46,6 +46,20 @@ fn is_ubiquitous_on_macos(_path: &Path) -> bool {
     false
 }
 
+/// Matches a service folder name on its own, with a parenthesised account
+/// label such as `Dropbox (Company Name)`, or with a dash suffix such as
+/// `OneDrive - Company`. Similar names like `Dropbox backup notes` do not
+/// match.
+fn matches_service_folder(lower: &str, service: &str) -> bool {
+    if lower == service {
+        return true;
+    }
+    let Some(rest) = lower.strip_prefix(service) else {
+        return false;
+    };
+    rest.starts_with(" (") || rest.starts_with(" -") || rest.starts_with('-')
+}
+
 /// Detects whether `path` sits inside a supported synced folder. Read-only:
 /// it only inspects path components, environment variables, `.stfolder`, and
 /// on macOS Foundation's iCloud status for existing ancestors (needed for
@@ -64,22 +78,22 @@ pub fn detect_synced_root(path: &Path) -> Option<SyncKind> {
         if let Some(name) = ancestor.file_name().and_then(|name| name.to_str()) {
             let lower = name.to_lowercase();
             if lower == "com~apple~clouddocs"
-                || lower.contains("icloud drive")
-                || lower.contains("iclouddrive")
+                || matches_service_folder(&lower, "icloud drive")
+                || matches_service_folder(&lower, "iclouddrive")
             {
                 return Some(SyncKind::ICloudDrive);
             }
-            if lower.contains("google drive")
-                || lower.starts_with("googledrive")
-                || lower.starts_with("google-drive")
+            if matches_service_folder(&lower, "google drive")
+                || matches_service_folder(&lower, "googledrive")
+                || matches_service_folder(&lower, "google-drive")
                 || lower == "my drive"
             {
                 return Some(SyncKind::GoogleDrive);
             }
-            if lower.starts_with("onedrive") {
+            if matches_service_folder(&lower, "onedrive") {
                 return Some(SyncKind::OneDrive);
             }
-            if lower == "dropbox" {
+            if matches_service_folder(&lower, "dropbox") {
                 return Some(SyncKind::Dropbox);
             }
         }

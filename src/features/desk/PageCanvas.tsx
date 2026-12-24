@@ -27,7 +27,7 @@ const CAPTION: Record<string, string> = {
   needsPassword: 'Locked PDF',
   heicUnavailable: 'HEIC photo',
   tooLarge: 'Too large to show',
-  pdfUnavailable: PDF_UNAVAILABLE,
+  pdfUnavailable: `${PDF_UNAVAILABLE} Your file is unchanged. Install Ligpit again.`,
   fileMissing: 'File not found',
   notFound: 'File not found',
 };
@@ -115,7 +115,8 @@ export function PageCanvas({ file, maxPx, width, height, first, crop, className,
   const size = fit(Math.max(ratio, crop ?? 0), width, height);
   const caption = blank ? file.ext.toUpperCase() : missing ? CAPTION[missing] ?? NO_PICTURE : null;
   const tight = Math.min(width, height) <= 48;
-  const marked = tight && (missing === 'pdfUnavailable' || caption === NO_PICTURE);
+  // No sentence fits a box this small, so it takes a mark and keeps the words as its name.
+  const marked = tight && !!missing;
   return (
     <span
       className={`page ${className ?? ''}`}
@@ -130,7 +131,7 @@ export function PageCanvas({ file, maxPx, width, height, first, crop, className,
       {caption && (
         <span className={`page-caption${marked ? ' mark' : ''}`}>
           {marked ? (
-            <Icon name="page" />
+            <Icon name={missing === 'needsPassword' ? 'lock' : 'page'} />
           ) : (
             <>
               {missing === 'needsPassword' && <Icon name="lock" />}

@@ -65,7 +65,7 @@ export async function turned(core: FakeCore) {
 export async function again(core: FakeCore) {
   await look();
   (await find('.preview button', /^Show the text/)).click();
-  const read = await find('.preview-text button', /^Try reading again/);
+  const read = await find('.preview-text button', /^Read it again/);
   core.hold('read_again');
   read.click();
 }

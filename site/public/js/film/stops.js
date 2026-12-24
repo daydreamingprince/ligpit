@@ -352,6 +352,52 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
      the window; where it is not, the last stop comes before it and it rises over the picture after */
   const footShown = () => { const f = $('.foot')?.offsetHeight || 0; return f > H * .42 ? 0 : f; };
 
+  /* ---------- the cabinet above the desk's front edge ----------
+     Where the edge is too tall to share the window with the last stop, it would rise through the drawer
+     labels. One more stop, at the very bottom, takes the eye to where the cabinet stands whole above it. */
+  function aboveFoot(subject, still, edge) {
+    const span = (list, lo, hi) => [Math.min(...list) - lo, Math.max(...list) + hi];
+    const corners = (xs, ys, zs) => xs.flatMap(x => ys.flatMap(y => zs.map(z => V(x, y, z))));
+    const home = axis => set.drawers.map(d => d.home[axis]);
+    /* the case stands a little past its drawers */
+    const xs = span(home('x'), .48, .48), ys = span(home('y'), .345, .35), zs = span(home('z'), .39, .35);
+    const cabinet = corners(xs, ys, zs);
+    /* each drawer's front, with its label and handle */
+    const front = d => corners([-1, 1].map(a => d.home.x + a * (d.W - .05) / 2), [-1, 1].map(b => d.home.y + b * (d.H - .03) / 2), [d.home.z + d.D / 2 + .03]);
+    const eye = camera.clone();
+    /* where points of the room lie on screen for one knot's camera */
+    const seen = (v, points) => {
+      eye.position.set(v[0], v[1], v[2]);
+      eye.lookAt(v[3], v[4], v[5]);
+      eye.setViewOffset(W, H, v[6], v[7], W, H);
+      eye.updateMatrixWorld();
+      const at = points.map(p => { tmp.copy(p).project(eye); return [(tmp.x + 1) / 2 * W, (1 - tmp.y) / 2 * H]; });
+      const [left, right] = span(at.map(p => p[0]), 0, 0), [top, bottom] = span(at.map(p => p[1]), 0, 0);
+      return { left, right, top, bottom };
+    };
+    const at = V((xs[0] + xs[1]) / 2, (ys[0] + ys[1]) / 2, (zs[0] + zs[1]) / 2), from = subject.from.clone().normalize();
+    const knot = (dist, ox, oy) => [...from.clone().multiplyScalar(dist).add(at).toArray(), ...at.toArray(), ox, oy, subject.hour, subject.aim.x, subject.aim.y, subject.aim.z];
+    const top = 20, air = 16, wide = W * .9, high = edge - air - top;
+    if (high > 0) {
+      let dist = 8;
+      for (let i = 0; i < 8; i++) {
+        const b = seen(knot(dist, 0, 0), cabinet);
+        dist *= Math.max((b.right - b.left) / wide, (b.bottom - b.top) / high);
+      }
+      const b = seen(knot(dist, 0, 0), cabinet);
+      const face = seen(knot(dist, 0, 0), front(set.drawers[0]));
+      /* a drawer narrower than this cannot be read */
+      if (face.right - face.left >= 96) return knot(dist, (b.left + b.right) / 2 - W / 2, (b.top + b.bottom) / 2 - (top + edge - air) / 2);
+    }
+    /* no room to show it: the eye stays, and where the edge would cut the labels it covers the cabinet or
+       clears the labels, whichever is the smaller move */
+    const whole = seen(still, cabinet), labels = seen(still, set.drawers.flatMap(front));
+    if (edge <= labels.top || edge >= labels.bottom) return null;
+    const down = edge + 8 - whole.top, up = labels.bottom - (edge - 8), v = still.slice();
+    v[7] += down < up ? -down : up;
+    return v;
+  }
+
   /* the part of the window the words of a stop leave free, and the camera that fits a box into it */
   function frameBox(section, subject) {
     const slip = section.id === 'night' ? section.querySelector('.offline .wrap') : section.querySelector('.wrap > div:not(.check-paper)');
@@ -401,6 +447,11 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
         knots.push({ y, v: [...pos.toArray(), ...s.at.toArray(), f.ox, f.oy, s.hour, s.aim.x, s.aim.y, s.aim.z] });
       }
     }
+    /* (only where there is scrolling left after the last stop: slopes() needs y to rise) */
+    if (!footShown() && bottom - marks.end[1] > 1) {
+      const v = aboveFoot(subjects.end, knots[knots.length - 1].v, H - $('.foot').offsetHeight);
+      if (v) knots.push({ y: bottom, v });
+    }
     slopes();
     /* would the night's view cut the calendar? On an upright screen it always does, at the corner; on some wide ones, at the top */
     calendarLeaves = tall || knots.slice(9, 11).some(({ v }) => {
@@ -417,7 +468,7 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
 
   let relay = 0;
   const watch = new ResizeObserver(() => { cancelAnimationFrame(relay); relay = requestAnimationFrame(() => { if (knots.length) { layout(W, H); dispatchEvent(new Event('ligpit:moved')); } }); });
-  document.querySelectorAll('.stop .wrap > div:not(.check-paper), .night .wrap').forEach(e => watch.observe(e));
+  document.querySelectorAll('.stop .wrap > div:not(.check-paper), .night .wrap, .foot').forEach(e => watch.observe(e));
 
   /* a smooth path through the knots that never overshoots one (Fritsch and Carlson) */
   function slopes() {

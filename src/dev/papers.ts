@@ -5,6 +5,8 @@ import { fileNameFor } from '../features/desk/format';
 export type Art = 'warranty' | 'receipt' | 'bill' | 'idcard' | 'medical' | 'letter' | 'photo' | 'crumpled' | 'locked' | 'longReceipt';
 
 export interface FakePaper {
+  /** Its file is no longer on the disk. */
+  gone?: boolean;
   art: Art;
   view: FileView;
   suggestion: SuggestionView;

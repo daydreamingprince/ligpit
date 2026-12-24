@@ -184,6 +184,8 @@ export class DeskStore {
   /** The last move or rename made in an open drawer: Undo takes that back first. */
   private change: { id: number; back: string } | null = null;
   private line: Promise<unknown> = Promise.resolve();
+  /** Puts back the paper just removed: Undo does that before anything older. */
+  private back: (() => Promise<void>) | null = null;
 
   getState = () => this.state;
   subscribe = (listener: () => void) => {
@@ -287,7 +289,10 @@ export class DeskStore {
     this.moves.clear();
     this.answered.clear();
     this.returning.clear();
-    if (!same) this.change = null;
+    if (!same) {
+      this.change = null;
+      this.back = null;
+    }
     forgetPages();
     if (this.state.phase === 'problem' || this.state.phase === 'missing') this.set({ phase: 'loading' });
     this.set({
@@ -833,6 +838,7 @@ export class DeskStore {
       return;
     }
     this.change = null;
+    this.back = null;
     const shelf = paper.shelf;
     const id = paper.id;
     const edits = editsForEngine(paper, this.state.edits[id] ?? {});
@@ -963,6 +969,14 @@ export class DeskStore {
 
   /** Takes back the latest filing. The paper returns at once; its file follows. */
   undo = () => {
+    const back = this.back;
+    if (back && this.state.phase === 'desk') {
+      this.back = null;
+      this.markToken += 1;
+      this.set({ slip: null, mark: null });
+      void this.inTurn(back);
+      return;
+    }
     const change = this.change;
     if (change && this.state.phase === 'desk') {
       this.change = null;
@@ -1061,6 +1075,39 @@ export class DeskStore {
     this.set({ files, currentId, view: files.length ? this.state.view : 'desk' });
   }
 
+  /* ----- removing ----- */
+
+  /** The file has gone to the Trash: off the desk and out of its drawer, with Undo in the slip. */
+  async takenOff(file: FileView, message: string, putBack: () => Promise<void>) {
+    const { id } = file;
+    this.leaveInDrawer(id);
+    // A filing of a paper that is not there cannot be taken back.
+    const filings = this.state.filed.filter((f) => f.file.id === id && !f.moved);
+    filings.forEach((f) => (f.moved = true));
+    if (this.change?.id === id) this.change = null;
+    this.back = async () => {
+      filings.forEach((f) => (f.moved = false));
+      await putBack();
+    };
+    this.markToken += 1;
+    const shelf = file.shelf ?? undefined;
+    this.set({ slip: { id: ++this.counter, message, shelf, ms: 8000, undo: true }, mark: null, menuOpen: false, nudge: false });
+    this.announce(message);
+    this.touch(id);
+    this.gather();
+    this.countPages();
+    await this.reload();
+    this.refreshWaiting();
+  }
+
+  async broughtBack(file: FileView) {
+    this.gone.delete(file.id);
+    await this.reload();
+    if (!file.shelf) this.select(file.id);
+    this.touch(file.id);
+    this.refreshWaiting();
+  }
+
   /* ----- papers already in a drawer ----- */
 
   /** One command on a filed paper at a time, in the order they were asked for. */
@@ -1121,6 +1168,7 @@ export class DeskStore {
   /** Says what changed, with Undo. `back` is what to say once it is undone. */
   changed(id: number, message: string, shelf: Shelf, back: string) {
     this.change = { id, back };
+    this.back = null;
     this.markToken += 1;
     this.set({ slip: { id: ++this.counter, message, shelf, ms: 8000, undo: true }, mark: null });
     this.announce(message);

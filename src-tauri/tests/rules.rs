@@ -1978,8 +1978,8 @@ fn multiple_store_or_item_labels_are_flagged_doubtful() {
         "scan.pdf",
         "ACME HARDWARE\nOFFICIAL RECEIPT\nItem: Hammer\nItem: Saw\nDate: 2026-03-14\n",
     ));
-    assert_eq!(item_conflict.item.as_deref(), Some("Hammer"));
-    assert!(item_conflict
+    assert_eq!(item_conflict.item, None);
+    assert!(!item_conflict
         .doubtful_fields
         .iter()
         .any(|field| field == "item"));
@@ -2556,10 +2556,14 @@ fn item1_ordinary_till_receipts_are_recognised_by_structure() {
         .doubtful_fields
         .iter()
         .any(|field| field == "date"));
-    assert_eq!(supermarket.item.as_deref(), Some("Rice 5kg"));
+    assert_eq!(supermarket.item, None);
+    assert!(!supermarket
+        .doubtful_fields
+        .iter()
+        .any(|field| field == "item"));
     assert_eq!(
         supermarket.filename,
-        "2026-12-19_Sunrise-Supermarket_rice-5kg-receipt.jpg"
+        "2026-12-19_Sunrise-Supermarket_receipt.jpg"
     );
 
     let mart = checked_suggest(review3_input(
@@ -2856,10 +2860,7 @@ fn a_total_followed_by_a_currency_sign_still_reads_as_a_till_receipt() {
 
 #[test]
 fn the_same_receipt_with_and_without_each_trailing_sign_gives_the_same_shelf() {
-    const SIGNS: &[&str] = &[
-        "zł", "Kč", "₹", "₩", "₫", "฿", "€", "£", "¥", "₱", "¢", "₺", "₽", "₪",
-    ];
-    for sign in SIGNS {
+    for sign in ligpit_lib::ocr::group::TRAILING_CURRENCY_SIGNS {
         let plain_till = "Greenleaf Grocery\n11 Dec 2026\nBread 49.99\nTotal 49.99\n";
         let signed_till =
             format!("Greenleaf Grocery\n11 Dec 2026\nBread 49.99\nTotal 49.99{sign}\n");
@@ -3049,7 +3050,8 @@ fn hard_receipt_titles_and_products_are_recognised() {
          Service work is guaranteed for 30 days from completion date.\n",
     ));
     assert_eq!(service.shelf, Some(ShelfKind::Receipts));
-    assert_eq!(service.item.as_deref(), Some("Brake Pads Front Set"));
+    assert_eq!(service.item, None);
+    assert!(!service.doubtful_fields.iter().any(|field| field == "item"));
     assert_eq!(service.reminder, None);
 
     let refill = checked_suggest(input(
@@ -3513,7 +3515,8 @@ fn q1b_b_cafe_name_with_branch_word_is_not_trimmed() {
     ));
     assert_eq!(got.date, d(2026, 11, 14));
     assert_eq!(got.store.as_deref(), Some("Olive Branch Cafe"));
-    assert_eq!(got.item.as_deref(), Some("Flat white"));
+    assert_eq!(got.item, None);
+    assert!(!got.doubtful_fields.iter().any(|field| field == "item"));
     assert_eq!(got.shelf, Some(ShelfKind::Receipts));
     assert_eq!(got.reminder, None);
 }
@@ -3527,7 +3530,8 @@ fn q1b_c_furniture_world_is_store_not_item_label() {
     ));
     assert_eq!(got.date, d(2026, 11, 14));
     assert_eq!(got.store.as_deref(), Some("Furniture World"));
-    assert_eq!(got.item.as_deref(), Some("Oak side table"));
+    assert_eq!(got.item, None);
+    assert!(!got.doubtful_fields.iter().any(|field| field == "item"));
     assert_eq!(got.shelf, Some(ShelfKind::Receipts));
 }
 
@@ -3607,7 +3611,8 @@ fn q1b_i_service_receipt_title_is_not_store_and_item_is_full() {
     ));
     assert_eq!(got.date, d(2026, 12, 2));
     assert_eq!(got.store.as_deref(), Some("Volt Garage"));
-    assert_eq!(got.item.as_deref(), Some("Battery replacement labour"));
+    assert_eq!(got.item, None);
+    assert!(!got.doubtful_fields.iter().any(|field| field == "item"));
     assert_eq!(got.shelf, Some(ShelfKind::Receipts));
 }
 
@@ -3786,7 +3791,7 @@ fn q1b_extra_papers_hold_the_line() {
                    Bread 1 50.00\nMilk 1 80.00\nPromo points valid until 31 Mar 2027\nTotal 130.00\n",
             date: d(2027, 1, 8),
             store: Some("Cedar Grocery"),
-            item: Some("Bread"),
+            item: None,
             shelf: Some(Receipts),
             reminder: None,
         },
@@ -3825,7 +3830,7 @@ fn q1b_extra_papers_hold_the_line() {
                    Blender 1 2,500.00\nKettle 1 500.00\nWarranty: 2 years from purchase\nTotal 3,000.00\n",
             date: d(2027, 2, 20),
             store: Some("Bright Home"),
-            item: Some("Blender"),
+            item: None,
             shelf: Some(Receipts),
             reminder: Some(d(2029, 2, 20)),
         },
@@ -3837,7 +3842,7 @@ fn q1b_extra_papers_hold_the_line() {
                    Total 1,100.00\n",
             date: d(2027, 3, 6),
             store: Some("Fixit Garage"),
-            item: Some("Oil change"),
+            item: None,
             shelf: Some(Receipts),
             reminder: None,
         },
@@ -3847,7 +3852,7 @@ fn q1b_extra_papers_hold_the_line() {
                    Wrench 1 500.00\nScrewdriver 1 100.00\nTotal 600.00\n",
             date: d(2027, 3, 9),
             store: Some("Ironwood Tools"),
-            item: Some("Wrench"),
+            item: None,
             shelf: Some(Receipts),
             reminder: None,
         },
@@ -3887,7 +3892,7 @@ fn q1b_extra_papers_hold_the_line() {
                    Vaccination record folder 1 150.00\nCat toy 1 200.00\nTotal 350.00\n",
             date: d(2027, 3, 16),
             store: Some("Paws & Claws"),
-            item: Some("Vaccination record folder"),
+            item: None,
             shelf: Some(Receipts),
             reminder: None,
         },
@@ -3897,7 +3902,7 @@ fn q1b_extra_papers_hold_the_line() {
                    Warranty card 1 20.00\nPen 1 15.00\nTotal 35.00\n",
             date: d(2027, 3, 17),
             store: Some("Corner Shop"),
-            item: Some("Warranty card"),
+            item: None,
             shelf: Some(Receipts),
             reminder: None,
         },
@@ -3907,7 +3912,7 @@ fn q1b_extra_papers_hold_the_line() {
                    Passport cover 1 250.00\nMap 1 120.00\nTotal 370.00\n",
             date: d(2027, 3, 18),
             store: Some("Travel Store"),
-            item: Some("Passport cover"),
+            item: None,
             shelf: Some(Receipts),
             reminder: None,
         },
@@ -3917,7 +3922,7 @@ fn q1b_extra_papers_hold_the_line() {
                    Contract paper 1 80.00\nFolder 1 40.00\nTotal 120.00\n",
             date: d(2027, 3, 19),
             store: Some("Stationery Hub"),
-            item: Some("Contract paper"),
+            item: None,
             shelf: Some(Receipts),
             reminder: None,
         },
@@ -3938,7 +3943,7 @@ fn q1b_extra_papers_hold_the_line() {
                    Soap 1 60.00\nShampoo 1 90.00\nPromo Period: 1 Mar 2027 to 31 Mar 2027\nTotal 150.00\n",
             date: d(2027, 3, 2),
             store: Some("Maple Mart"),
-            item: Some("Soap"),
+            item: None,
             shelf: Some(Receipts),
             reminder: None,
         },
@@ -3958,7 +3963,7 @@ fn q1b_extra_papers_hold_the_line() {
                    Date: 5 Apr 2027\nHammer 1 300.00\nNails 1 50.00\nTotal 350.00\n",
             date: d(2027, 4, 5),
             store: Some("Acme Tools"),
-            item: Some("Hammer"),
+            item: None,
             shelf: Some(Receipts),
             reminder: None,
         },
@@ -3968,7 +3973,7 @@ fn q1b_extra_papers_hold_the_line() {
                    Date: 6 Apr 2027\nLamp 1 500.00\nBulb 1 50.00\nTotal 550.00\n",
             date: d(2027, 4, 6),
             store: Some("Sunrise Wholesale"),
-            item: Some("Lamp"),
+            item: None,
             shelf: Some(Receipts),
             reminder: None,
         },
@@ -4458,7 +4463,7 @@ Bulb 1 50.00
 Total 949.00"##,
             d(2027, 1, 6),
             None,
-            Some("Desk lamp"),
+            None,
             Some(ShelfKind::Receipts),
         ),
         reader_paper(
@@ -4498,7 +4503,7 @@ Belt 320.00
 Total 770.00"##,
             d(2027, 1, 9),
             None,
-            Some("Canvas bag"),
+            None,
             Some(ShelfKind::Receipts),
         ),
         reader_paper(
@@ -4554,7 +4559,7 @@ Table 4 2
 Total 245.00"##,
             d(2027, 1, 12),
             None,
-            Some("Milk"),
+            None,
             Some(ShelfKind::Receipts),
         ),
         reader_paper(
@@ -4654,7 +4659,7 @@ Mug 2
 Total 1,430.00"##,
             d(2027, 1, 5),
             None,
-            Some("Kettle"),
+            None,
             Some(ShelfKind::Receipts),
         ),
         reader_paper(
@@ -4669,7 +4674,7 @@ Bread
 Total 150.00"##,
             d(2027, 1, 6),
             None,
-            Some("Milk"),
+            None,
             Some(ShelfKind::Receipts),
         ),
         reader_paper(
@@ -4684,7 +4689,7 @@ Table 1
 Total 7,300.00"##,
             d(2027, 1, 7),
             None,
-            Some("Chair"),
+            None,
             Some(ShelfKind::Receipts),
         ),
         reader_paper(
@@ -4699,7 +4704,7 @@ Bulb 2
 Total 999.00"##,
             d(2027, 1, 8),
             None,
-            Some("Desk lamp"),
+            None,
             Some(ShelfKind::Receipts),
         ),
         reader_paper(
@@ -4784,7 +4789,7 @@ Mug 2 180.00
 Total 1,430.00"##,
             d(2027, 1, 12),
             None,
-            Some("Kettle"),
+            None,
             Some(ShelfKind::Receipts),
         ),
         reader_paper(
@@ -4824,7 +4829,7 @@ Bread 2
 Total 205.00"##,
             d(2027, 1, 14),
             None,
-            Some("Milk"),
+            None,
             Some(ShelfKind::Receipts),
         ),
         reader_paper(
@@ -5024,12 +5029,8 @@ fn simple_item_lines_are_used_for_name() {
 fn separate_price_blocks_are_paired_when_clear() {
     for (name, body, want_item) in [
         ("single", "Shirt 1\n500.00\n", Some("Shirt")),
-        (
-            "several",
-            "Kettle 1\nMug 2\n1,250.00\n180.00\n",
-            Some("Kettle"),
-        ),
-        ("names_only", "Milk\nBread\n95.00\n55.00\n", Some("Milk")),
+        ("several", "Kettle 1\nMug 2\n1,250.00\n180.00\n", None),
+        ("names_only", "Milk\nBread\n95.00\n55.00\n", None),
         ("mismatch", "Kettle 1\nMug 2\n1,250.00\n", None),
     ] {
         let text = format!("Maple Kitchen\nReceipt\nDate: 5 Jan 2027\n{body}Total 1,430.00\n");
@@ -5101,9 +5102,9 @@ fn ordinary_till_receipts_use_clear_simple_item_lines() {
             Some("Electric fan"),
         ),
         (
-            "prices_without_quantity_use_first_item",
+            "prices_without_quantity_with_two_things_have_no_item",
             "Corner Dairy\n12-19-26 18:02\nMilk 1L 89.00\nBread 55.00\nTOTAL 144.00\nCASH 200.00\n",
-            Some("Milk 1L"),
+            None,
         ),
     ] {
         let got = checked_suggest(input("scan.jpg", text));
@@ -5135,7 +5136,7 @@ Pencil 1 12.00
 Total 102.00"##,
             want_date: d(2026, 12, 3),
             want_store: Some("Paper Trail"),
-            want_item: Some("Notebook"),
+            want_item: None,
             want_shelf: Some(ShelfKind::Receipts),
         },
         N27Paper {
@@ -5148,7 +5149,7 @@ Socks 2 200.00
 Total 1,450.00"##,
             want_date: d(2026, 12, 4),
             want_store: Some("Cotton Lane"),
-            want_item: Some("Cardigan"),
+            want_item: None,
             want_shelf: Some(ShelfKind::Receipts),
         },
         N27Paper {
@@ -5173,7 +5174,7 @@ Rice 5 kg 1 310.00
 Total 395.00"##,
             want_date: d(2026, 12, 5),
             want_store: Some("Greenleaf Grocery"),
-            want_item: Some("Tin foil"),
+            want_item: None,
             want_shelf: Some(ShelfKind::Receipts),
         },
         N27Paper {
@@ -5202,7 +5203,7 @@ VAT 12% 36.60
 Total 341.60"##,
             want_date: d(2026, 12, 7),
             want_store: Some("Kape Corner"),
-            want_item: Some("Latte"),
+            want_item: None,
             want_shelf: Some(ShelfKind::Receipts),
         },
         N27Paper {
@@ -5330,7 +5331,7 @@ Total
 155.00"##,
             want_date: d(2026, 12, 9),
             want_store: Some("Lucky Mart"),
-            want_item: Some("Milk"),
+            want_item: None,
             want_shelf: Some(ShelfKind::Receipts),
         },
         N27Paper {
@@ -5450,7 +5451,7 @@ Belt 1 600.00
 Total 950.00"##,
             want_date: d(2026, 12, 9),
             want_store: Some("Leather Row"),
-            want_item: Some("Card holder"),
+            want_item: None,
             want_shelf: Some(ShelfKind::Receipts),
         },
         N27Paper {
@@ -5463,7 +5464,7 @@ Vitamin C 20 100.00
 Total 145.00"##,
             want_date: d(2026, 12, 9),
             want_store: Some("Botika ni Aling Nena"),
-            want_item: Some("Paracetamol 500 mg"),
+            want_item: None,
             want_shelf: Some(ShelfKind::Receipts),
         },
         N27Paper {
@@ -5728,7 +5729,7 @@ Cushion cover 1 399.00
 Total 639.00"##,
             want_date: d(2026, 12, 11),
             want_store: Some("Juniper Home"),
-            want_item: Some("Tea towel"),
+            want_item: None,
             want_reminder: None,
             want_shelf: Some(ShelfKind::Receipts),
         },
@@ -5907,7 +5908,7 @@ Official Receipt
 Total 430.00"##,
             want_date: d(2026, 12, 11),
             want_store: Some("Kape Corner"),
-            want_item: Some("Flat white"),
+            want_item: None,
             want_reminder: None,
             want_shelf: Some(ShelfKind::Receipts),
         },
@@ -6042,7 +6043,7 @@ ID lace 1 50.00
 Total 800.00"##,
             want_date: d(2026, 12, 11),
             want_store: Some("Sunrise Academy"),
-            want_item: Some("Science textbook"),
+            want_item: None,
             want_reminder: None,
             want_shelf: Some(ShelfKind::Receipts),
         },
@@ -6243,7 +6244,8 @@ fn set_menu_item_keeps_the_word_set() {
     ));
     assert_eq!(got.shelf, Some(ShelfKind::Receipts));
     assert_eq!(got.store.as_deref(), Some("Blue Door Cafe"));
-    assert_eq!(got.item.as_deref(), Some("Set Menu A"));
+    assert_eq!(got.item, None);
+    assert!(!got.doubtful_fields.iter().any(|field| field == "item"));
 }
 
 #[test]
@@ -6309,28 +6311,28 @@ fn total_due_paid_by_eftpos_stays_a_receipt() {
             DateOrder::Dmy,
             "Harbour Hardware",
             d(2026, 2, 14),
-            "Hammer",
+            None,
         ),
         (
             "ROSIE'S DINER\n03/09/2026\nBurger 11.00\nFries 4.00\nTotal Due $15.00\nCredit Card $15.00\n",
             DateOrder::Mdy,
             "Rosie's Diner",
             d(2026, 3, 9),
-            "Burger",
+            None,
         ),
         (
             "CORK HEALTH FOODS\n5 Jan 2026\nOat milk 3.10\nTOTAL DUE 3.10\nDebit Card 3.10\n",
             DateOrder::Dmy,
             "Cork Health Foods",
             d(2026, 1, 5),
-            "Oat milk",
+            Some("Oat milk"),
         ),
     ] {
         let got = checked_suggest(country_input(text, order));
         assert_eq!(got.shelf, Some(ShelfKind::Receipts), "{shop}");
         assert_eq!(got.store.as_deref(), Some(shop));
         assert_eq!(got.date, date);
-        assert_eq!(got.item.as_deref(), Some(item));
+        assert_eq!(got.item.as_deref(), item);
         assert_eq!(got.reminder, None);
     }
 }
@@ -6344,7 +6346,8 @@ fn member_number_on_a_receipt_does_not_make_it_an_id() {
     assert_eq!(got.shelf, Some(ShelfKind::Receipts));
     assert_eq!(got.store.as_deref(), Some("Freshway Market"));
     assert_eq!(got.date, d(2026, 3, 12));
-    assert_eq!(got.item.as_deref(), Some("Milk"));
+    assert_eq!(got.item, None);
+    assert!(!got.doubtful_fields.iter().any(|field| field == "item"));
 }
 
 #[test]
@@ -6641,10 +6644,8 @@ fn vatable_sales_line_is_never_the_item() {
         DateOrder::Mdy,
     );
     assert_eq!(ph.shelf, Some(ShelfKind::Receipts));
-    assert_eq!(
-        ph.item.as_deref().map(str::to_ascii_lowercase).as_deref(),
-        Some("c2 green tea")
-    );
+    assert_eq!(ph.item, None);
+    assert!(!ph.doubtful_fields.iter().any(|field| field == "item"));
     let indian = noisy_receipt(
         "SPICE GARDEN RESTAURANT\nTax Invoice\nDate: 21/03/2026\nPaneer Tikka\n1\n250.00\nCGST 6.25\nSGST 6.25\nTotal 262.50\n",
         DateOrder::Dmy,
@@ -7204,4 +7205,1738 @@ fn tagalog_water_notice_is_a_bill() {
         got.reminder.as_ref().map(|entry| entry.date),
         Some(d(2026, 3, 20))
     );
+}
+
+#[test]
+fn q35_non_shop_headings_and_sample_marks_never_name_the_shop() {
+    let mut failures = Vec::new();
+    let document_titles = [
+        "AGREEMENT",
+        "AGREEMENT TO SELL",
+        "CERTIFICATE OF EMPLOYMENT",
+        "CERTIFICATE",
+        "PASSPORT",
+        "BUSINESS PERMIT",
+        "PERMIT",
+        "DRIVING LICENCE",
+        "LICENCE",
+        "APPLICATION FORM",
+        "FORM",
+        "BANK STATEMENT",
+        "STATEMENT",
+        "OFFICIAL RECEIPT",
+        "KASUNDUAN SA PAGBIBILI",
+        "SERTIPIKO NG KATAPATAN",
+        "PASAPORTE",
+        "PAHINTULOT SA NEGOSYO",
+        "LISENSYA SA PAGMAMANEHO",
+        "PORMA NG APLIKASYON",
+        "PAHAYAG NG ACCOUNT",
+        "CONTRATO DE ALQUILER",
+        "CERTIFICADO DE EMPLEO",
+        "PERMISO DE CONDUCIR",
+        "LICENCIA DE NEGOCIO",
+        "FORMULARIO DE SOLICITUD",
+        "ESTADO DE CUENTA",
+        "CONTRAT DE LOCATION",
+        "CERTIFICAT DE TRAVAIL",
+        "PERMIS DE CONDUIRE",
+        "FORMULAIRE DE DEMANDE",
+        "RELEVE DE COMPTE",
+        "VERTRAG",
+        "BESCHEINIGUNG",
+        "FUHRERSCHEIN",
+        "ANTRAG",
+        "FORMULAR",
+        "KONTOAUSZUG",
+        "CONTRATTO DI LAVORO",
+        "CERTIFICATO",
+        "PERMESSO",
+        "PATENTE",
+        "MODULO",
+        "ESTRATTO CONTO",
+        "CONTRATO",
+        "CERTIDAO DE NASCIMENTO",
+        "LICENCA DE FUNCIONAMENTO",
+        "FORMULARIO DE PEDIDO",
+        "EXTRATO DE CONTA",
+        "OVEREENKOMST",
+        "CERTIFICAAT",
+        "VERGUNNING",
+        "RIJBEWIJS",
+        "FORMULIER",
+        "AFSCHRIFT",
+        "PERJANJIAN KERJA",
+        "SERTIFIKAT",
+        "IZIN TINGGAL",
+        "FORMULIR PENDAFTARAN",
+        "LAPORAN KEUANGAN",
+    ];
+    let body_tail = "Date: 11 Dec 2026\nClaw Hammer 1 450.00\nTotal 450.00\n";
+    for title in document_titles {
+        let only = format!("{title}\n{body_tail}");
+        let got = checked_suggest(input("scan.pdf", &only));
+        if got.store.is_some() {
+            failures.push(format!("title-only {title:?}: got {:?}", got.store));
+        }
+        let named = format!("{title}\nLAKESIDE BOOKS\n{body_tail}");
+        let got = checked_suggest(input("scan.pdf", &named));
+        if got.store.as_deref() != Some("Lakeside Books") {
+            failures.push(format!("title {title:?} before name: got {:?}", got.store));
+        }
+    }
+
+    let headings = [
+        ("PAYMENT", "Lakeside Books"),
+        ("PAYMENT: CASH", "Lakeside Books"),
+        ("PAYMENT METHOD: GCASH", "Lakeside Books"),
+        ("MODE OF PAYMENT", "Lakeside Books"),
+        ("PAYMENT RECEIVED", "Lakeside Books"),
+        ("PAID BY CARD", "Lakeside Books"),
+        ("PARKING AREA", "Harbor Point Mall"),
+        ("PARKING TICKET NO. 0045", "Harbor Point Mall"),
+        ("TICKET NO 0045", "Harbor Point Mall"),
+        ("ADMISSION TICKET", "Harbor Point Mall"),
+        ("BIG SALE TODAY", "Lakeside Books"),
+        ("SALE", "Lakeside Books"),
+        ("PROMO", "Lakeside Books"),
+        ("50% OFF", "Lakeside Books"),
+        ("BUY 1 TAKE 1", "Lakeside Books"),
+        ("CLEARANCE SALE", "Lakeside Books"),
+        ("SAMPLE", "Lakeside Cafe"),
+        ("SPECIMEN", "Lakeside Cafe"),
+        ("SAMPLE COPY", "Lakeside Cafe"),
+        ("SAMPLE ONLY", "Lakeside Cafe"),
+    ];
+    for (heading, name) in headings {
+        let only = format!("{heading}\n{body_tail}");
+        let got = checked_suggest(input("scan.pdf", &only));
+        if got.store.as_deref() != Some(name) && got.store.is_some() {
+            failures.push(format!("heading-only {heading:?}: got {:?}", got.store));
+        }
+        let named = format!("{heading}\n{name}\n{body_tail}");
+        let got = checked_suggest(input("scan.pdf", &named));
+        if got.store.as_deref() != Some(name) {
+            failures.push(format!(
+                "heading {heading:?} before {name:?}: got {:?}",
+                got.store
+            ));
+        }
+    }
+
+    let sample_label = checked_suggest(input(
+        "scan.pdf",
+        "Store: SAMPLE\nDate: 11 Dec 2026\nClaw Hammer 1 450.00\nTotal 450.00\n",
+    ));
+    if sample_label.store.is_some() {
+        failures.push(format!(
+            "sample-only store label: got {:?}",
+            sample_label.store
+        ));
+    }
+
+    for (name, body) in [
+        (
+            "SM Parking",
+            "SM PARKING\nTicket No 0045\nDate: 11 Dec 2026\nTotal 50.00\n",
+        ),
+        (
+            "City Parking",
+            "City Parking\nParking fee 60.00\nDate: 11 Dec 2026\nTotal 60.00\n",
+        ),
+    ] {
+        let got = checked_suggest(input("scan.pdf", body));
+        if got.store.as_deref() != Some(name) {
+            failures.push(format!("real name {name:?}: got {:?}", got.store));
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "q35 shop names:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35_split_heading_joins_the_next_line_or_stays_empty() {
+    let mut failures = Vec::new();
+    for (heading, continuation, want) in [
+        ("State of", "California", Some("State of California")),
+        ("Government of", "Canada", Some("Government of Canada")),
+        (
+            "Office of",
+            "City Treasurer",
+            Some("Office of City Treasurer"),
+        ),
+        ("STATE OF", "NEW YORK", Some("State of New York")),
+        (
+            "Office of the",
+            "City Treasurer",
+            Some("Office of the City Treasurer"),
+        ),
+        ("Province of", "Ontario", Some("Province of Ontario")),
+        ("Estado de", "California", Some("Estado de California")),
+    ] {
+        let text = format!(
+            "{heading}\n{continuation}\nRECEIPT\nDate: 11 Dec 2026\nClaw Hammer 1 450.00\nTotal 450.00\n"
+        );
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.store.as_deref() != want {
+            failures.push(format!(
+                "{heading:?} + {continuation:?}: got {:?}, want {:?}",
+                got.store, want
+            ));
+        }
+        // Also in a paper that names itself with a receipt title.
+        let text = format!(
+            "{heading}\n{continuation}\nSALES RECEIPT\nDate: 11 Dec 2026\nClaw Hammer 1 450.00\nTotal 450.00\n"
+        );
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.store.as_deref() != want {
+            failures.push(format!(
+                "{heading:?} + {continuation:?} with receipt title: got {:?}, want {:?}",
+                got.store, want
+            ));
+        }
+    }
+
+    for (heading, following) in [
+        ("State of", "Date: 11 Dec 2026"),
+        ("Government of", "SAMPLE"),
+        ("Office of", "42 Sample Street"),
+        ("State of", ""),
+        ("Office of the", "PAYMENT: CASH"),
+    ] {
+        let text = format!("{heading}\n{following}\nClaw Hammer 1 450.00\nTotal 450.00\n");
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.store.is_some() {
+            failures.push(format!(
+                "{heading:?} with bad continuation {following:?}: got {:?}, want None",
+                got.store
+            ));
+        }
+    }
+
+    let id_text = "PASSPORT\nOffice of the\nCity Civil Registrar\nSurname: SAMPLE\nGiven Name: Robin\nDate of Birth: 14 Feb 1990\n";
+    let got = checked_suggest(input("scan.pdf", id_text));
+    if got.store.as_deref() != Some("Office of the City Civil Registrar") {
+        failures.push(format!(
+            "passport split office heading: got {:?}",
+            got.store
+        ));
+    }
+
+    let label = checked_suggest(input(
+        "scan.pdf",
+        "Store: State of\nDate: 11 Dec 2026\nClaw Hammer 1 450.00\nTotal 450.00\n",
+    ));
+    if label.store.is_some() {
+        failures.push(format!(
+            "labeled incomplete heading: got {:?}, want None",
+            label.store
+        ));
+    }
+
+    assert!(
+        failures.is_empty(),
+        "q35 split headings:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35_branch_codes_brackets_and_company_endings_clean_the_same_everywhere() {
+    let mut failures = Vec::new();
+    let mut check = |name: &str, text: &str, want: &str| {
+        let got = checked_suggest(input("scan.pdf", text));
+        if got.store.as_deref() != Some(want) {
+            failures.push(format!(
+                "{name}: got {:?}, want {:?}\n  text: {text:?}",
+                got.store, want
+            ));
+        }
+    };
+    let tail = "RECEIPT\nDate: 11 Dec 2026\nClaw Hammer 1 450.00\nTotal 450.00\n";
+
+    check(
+        "labeled branch",
+        &format!("Store: Acme Tools Branch 12\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "labeled branch number word",
+        &format!("Store: Acme Tools Branch No. 12\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading branch number",
+        &format!("ACME TOOLS BRANCH 12\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading store code hash",
+        &format!("ACME TOOLS STORE #12\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading store code words",
+        &format!("ACME TOOLS STORE CODE 004\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading store code no",
+        &format!("ACME TOOLS STORE NO. 004\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading outlet code",
+        &format!("ACME TOOLS OUTLET 7\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading bare hash code",
+        &format!("ACME TOOLS #12\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading unclosed bracket branch",
+        &format!("ACME TOOLS (BRANCH 12\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading unclosed bracket",
+        &format!("ACME TOOLS (MAIN\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "labeled unclosed bracket branch",
+        &format!("Store: Acme Tools (BRANCH 12\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading closed bracket branch",
+        &format!("ACME TOOLS (BRANCH 12)\n{tail}"),
+        "Acme Tools",
+    );
+    check(
+        "heading closed bracket place kept",
+        &format!("ACME TOOLS (WEST)\n{tail}"),
+        "Acme Tools (West)",
+    );
+    check(
+        "party branch number",
+        "Order Receipt\nSeller: Acme Tools Branch 12\nDate: 11 Dec 2026\nClaw Hammer 1 450.00\nTotal 450.00\n",
+        "Acme Tools",
+    );
+    check(
+        "heading named branch with address",
+        &format!("ACME TOOLS BRANCH MAKATI\n{tail}12 Makati City\n"),
+        "Acme Tools",
+    );
+    check(
+        "labeled named branch with address",
+        &format!("Store: Acme Tools Branch Makati\n{tail}12 Makati City\n"),
+        "Acme Tools",
+    );
+
+    for (name, heading, want) in [
+        ("company ltd", "ACME TOOLS LTD", "Acme Tools Ltd"),
+        (
+            "company pty ltd",
+            "ACME TOOLS PTY LTD",
+            "Acme Tools Pty Ltd",
+        ),
+        (
+            "company sdn bhd",
+            "ACME TOOLS SDN BHD",
+            "Acme Tools Sdn Bhd",
+        ),
+        ("company gmbh", "ACME TOOLS GMBH", "Acme Tools GmbH"),
+        ("company inc", "ACME TOOLS INC", "Acme Tools Inc"),
+        ("company corp", "ACME TOOLS CORP", "Acme Tools Corp"),
+        ("company co", "ACME TOOLS CO", "Acme Tools Co"),
+        ("company llc", "ACME TOOLS LLC", "Acme Tools LLC"),
+        (
+            "company ending before branch",
+            "ACME TOOLS INC BRANCH 12",
+            "Acme Tools Inc",
+        ),
+        (
+            "company co before store code",
+            "ACME TOOLS CO. STORE #12",
+            "Acme Tools Co",
+        ),
+        (
+            "company ltd unclosed bracket",
+            "ACME TOOLS LTD (BRANCH 12",
+            "Acme Tools Ltd",
+        ),
+    ] {
+        check(name, &format!("{heading}\n{tail}"), want);
+    }
+    check(
+        "labeled company ending before branch",
+        &format!("Store: Acme Tools Ltd Branch 12\n{tail}"),
+        "Acme Tools Ltd",
+    );
+    check(
+        "known company ending kept",
+        &format!("Harbor Insurance Inc\n{tail}"),
+        "Harbor Insurance Inc",
+    );
+    check(
+        "known co ending kept",
+        &format!("Miller Feed Co\n{tail}"),
+        "Miller Feed Co",
+    );
+    check(
+        "olive branch cafe kept",
+        "Olive Branch Cafe\nOfficial Receipt\nDate: 11 Dec 2026\nFlat white 1 150.00\nTotal 150.00\n",
+        "Olive Branch Cafe",
+    );
+
+    assert!(
+        failures.is_empty(),
+        "q35 store cleaning:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35_date_pieces_foreign_totals_and_grades_are_not_items() {
+    let mut failures = Vec::new();
+    let receipt_head = "ACME HARDWARE\nRECEIPT\nDate: 14 Mar 2026\n";
+
+    for candidate in [
+        "14 Mar 2026",
+        "March 2026",
+        "2026",
+        "Mar",
+        "14/03/2026",
+        "14 de Marzo de 2026",
+        "Kabuuan",
+        "Kabuuang halaga",
+        "Summe",
+        "Gesamtbetrag",
+        "Montant",
+        "Importe",
+        "Totale",
+        "Valor",
+        "Jumlah",
+        "Totaal",
+        "TTC",
+        "Diesel",
+        "Premium",
+        "Regular",
+        "Unleaded",
+        "RON 95",
+        "XL",
+        "Large",
+        "Medium",
+        "Small",
+        "Size 10",
+        "M",
+        "US 9",
+        "42",
+        "3XL",
+        "Extra Large",
+        "One Size",
+    ] {
+        let text = format!("{receipt_head}Item: {candidate}\nTotal 120.00\n");
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.item.is_some() {
+            failures.push(format!(
+                "labeled Item: {candidate:?}: got {:?}, want None",
+                got.item
+            ));
+        }
+    }
+
+    for (name, line) in [
+        ("date day month year", "14 Mar 2026 120.00"),
+        ("date month year", "March 2026 120.00"),
+        ("date numeric", "14/03/2026 120.00"),
+        ("date range", "14-15 Mar 2026 120.00"),
+        ("filipino total", "KABUUAN 120.00"),
+        ("filipino total phrase", "KABUUANG HALAGA 120.00"),
+        ("filipino bayad", "BAYAD 120.00"),
+        ("german summe", "SUMME 120.00"),
+        ("german phrase", "GESAMTBETRAG 120.00"),
+        ("german zu zahlen", "ZU ZAHLEN 120.00"),
+        ("french montant", "MONTANT 120.00"),
+        ("french ttc", "TOTAL TTC 120.00"),
+        ("french a payer", "NET A PAYER 120.00"),
+        ("spanish importe", "IMPORTE 120.00"),
+        ("spanish a pagar", "TOTAL A PAGAR 120.00"),
+        ("italian totale", "TOTALE 120.00"),
+        ("italian euro", "TOTALE EURO 120.00"),
+        ("italian da pagare", "DA PAGARE 120.00"),
+        ("portuguese valor", "VALOR A PAGAR 120.00"),
+        ("portuguese total geral", "TOTAL GERAL 120.00"),
+        ("dutch te betalen", "TE BETALEN 120.00"),
+        ("malay jumlah", "JUMLAH PERLU DIBAYAR 120.00"),
+        ("indonesian jumlah", "JUMLAH BAYAR 120.00"),
+        ("fuel diesel", "DIESEL 120.00"),
+        ("fuel premium", "PREMIUM 120.00"),
+        ("fuel regular", "REGULAR 120.00"),
+        ("fuel unleaded", "UNLEADED 120.00"),
+        ("fuel ron 95", "RON 95 120.00"),
+        ("fuel petrol", "PETROL 120.00"),
+        ("size xl", "XL 120.00"),
+        ("size large", "LARGE 120.00"),
+        ("size medium", "MEDIUM 120.00"),
+        ("size small", "SMALL 120.00"),
+        ("size number", "SIZE 10 120.00"),
+        ("size us", "US 9 120.00"),
+        ("size 3xl", "3XL 120.00"),
+        ("size extra large", "EXTRA LARGE 120.00"),
+        ("size one size", "ONE SIZE 120.00"),
+    ] {
+        let text = format!("{receipt_head}{line}\nTotal 120.00\nCash 150.00\n");
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.item.is_some() {
+            failures.push(format!(
+                "priced {name} ({line:?}): got {:?}, want None",
+                got.item
+            ));
+        }
+    }
+
+    for (name, lines, want) in [
+        (
+            "real item after date piece",
+            "March 2026 120.00\nSoy candle 2 240.00\nTotal 240.00\n",
+            "Soy candle",
+        ),
+        (
+            "real item after foreign total",
+            "KABUUAN 50.00\nSoap 50.00\nTotal 50.00\n",
+            "Soap",
+        ),
+        (
+            "real item after fuel grade",
+            "DIESEL 120.00\nEngine oil 120.00\nTotal 240.00\n",
+            "Engine oil",
+        ),
+        (
+            "real item after size grade",
+            "XL 120.00\nCotton shirt 120.00\nTotal 240.00\n",
+            "Cotton shirt",
+        ),
+    ] {
+        let text = format!("{receipt_head}{lines}");
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.item.as_deref() != Some(want) {
+            failures.push(format!("{name}: got {:?}, want Some({want:?})", got.item));
+        }
+    }
+
+    for keep in [
+        "Diesel Engine Oil",
+        "Premium Coffee",
+        "Regular Milk",
+        "XL shirt",
+        "Large Pizza",
+        "Size 10 Shoes",
+        "March Bar",
+        "May Bar",
+        "12V Battery",
+        "Total Care Shampoo",
+        "Value Pack",
+    ] {
+        let text = format!("{receipt_head}Item: {keep}\nTotal 120.00\n");
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.item.as_deref() != Some(keep) {
+            failures.push(format!("kept item {keep:?}: got {:?}", got.item));
+        }
+        let priced = format!("{receipt_head}{keep} 1 250.00\nTotal 250.00\n");
+        let got = checked_suggest(input("scan.pdf", &priced));
+        if got.item.as_deref() != Some(keep) {
+            failures.push(format!("kept priced item {keep:?}: got {:?}", got.item));
+        }
+    }
+
+    assert!(failures.is_empty(), "q35 items:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn q35_paper_date_order_clue_and_due_date_share_order() {
+    let mut failures = Vec::new();
+
+    for order in [DateOrder::Mdy, DateOrder::Dmy] {
+        let got = checked_suggest(country_input(
+            "ACME HARDWARE\nSALES INVOICE\nInvoice Date: 03/04/2026\nDelivery: 25/04/2026\n",
+            order,
+        ));
+        if got.date != d(2026, 4, 3)
+            || got.date_needs_check
+            || got.doubtful_fields.iter().any(|field| field == "date")
+        {
+            failures.push(format!(
+                "day>12 proves Dmy under {order:?}: date={} check={} doubtful={:?}",
+                got.date, got.date_needs_check, got.doubtful_fields
+            ));
+        }
+    }
+
+    for order in [DateOrder::Dmy, DateOrder::Mdy] {
+        let got = checked_suggest(country_input(
+            "ACME HARDWARE\nSALES INVOICE\nInvoice Date: 03/04/2026\nDelivery: 04/25/2026\n",
+            order,
+        ));
+        if got.date != d(2026, 3, 4)
+            || got.date_needs_check
+            || got.doubtful_fields.iter().any(|field| field == "date")
+        {
+            failures.push(format!(
+                "month>12 proves Mdy under {order:?}: date={} check={} doubtful={:?}",
+                got.date, got.date_needs_check, got.doubtful_fields
+            ));
+        }
+    }
+
+    for (name, text, injected, want, want_check) in [
+        (
+            "country France suggests day-first but asks for a check",
+            "ACME HARDWARE\n12 Rue de la Gare\nFRANCE\nSALES INVOICE\nInvoice Date: 03/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "country United States suggests month-first but asks for a check",
+            "ACME HARDWARE\nUNITED STATES\nSALES INVOICE\nInvoice Date: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "city Quezon City suggests Philippine order but asks for a check",
+            "ACE HARDWARE\nQuezon City\nRECEIPT\nDate: 03/02/2026\n",
+            DateOrder::Dmy,
+            d(2026, 3, 2),
+            true,
+        ),
+        (
+            "currency PHP suggests Philippine order but asks for a check",
+            "ACME XPRESS\nRECEIPT\nDate: 03/02/2026\nTotal PHP 50.00\n",
+            DateOrder::Dmy,
+            d(2026, 3, 2),
+            true,
+        ),
+        (
+            "country Germany suggests day-first but asks for a check",
+            "MUSTER LADEN\nGERMANY\nRECHNUNG\nDatum: 03/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "country clue cannot overrule another date with month above 12",
+            "ACME HARDWARE\nFRANCE\nSALES INVOICE\nInvoice Date: 03/04/2026\nDelivery: 04/25/2026\n",
+            DateOrder::Dmy,
+            d(2026, 3, 4),
+            false,
+        ),
+        (
+            "no clue keeps injected Mdy and asks for a check",
+            "ACME HARDWARE\nSALES INVOICE\nInvoice Date: 03/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "no clue keeps injected Dmy and asks for a check",
+            "ACME HARDWARE\nSALES INVOICE\nInvoice Date: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "named date day above 12 does not prove numeric order",
+            "PINE UTILITY\nBILL\nBill Date: 03/04/2026\nVisit: 23 February 2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "ordinary word try is not a Turkish lira clue",
+            "PINE UTILITY\nBILL\nTry our new tea shop\nBill Date: 03/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 4),
+            true,
+        ),
+    ] {
+        let got = checked_suggest(country_input(text, injected));
+        let has_date_doubt = got.doubtful_fields.iter().any(|field| field == "date");
+        if got.date != want || got.date_needs_check != want_check || has_date_doubt != want_check {
+            failures.push(format!(
+                "{name}: date={} check={} doubtful={:?}, want {want} check={want_check}",
+                got.date, got.date_needs_check, got.doubtful_fields
+            ));
+        }
+    }
+
+    for (name, text, injected, want_date, want_reminder, want_check) in [
+        (
+            "no proof both ambiguous follow injected Mdy",
+            "PINE UTILITY\nBILL\nBill Date: 03/04/2026\nDue Date: 05/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 4),
+            d(2026, 5, 4),
+            true,
+        ),
+        (
+            "no proof both ambiguous follow injected Dmy",
+            "PINE UTILITY\nBILL\nBill Date: 03/04/2026\nDue Date: 05/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 4, 3),
+            d(2026, 4, 5),
+            true,
+        ),
+        (
+            "paper day>12 makes due date day-first too",
+            "PINE UTILITY\nBILL\nBill Date: 25/03/2026\nDue Date: 03/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 25),
+            d(2026, 4, 3),
+            false,
+        ),
+        (
+            "due date day>12 proves the paper date day-first",
+            "PINE UTILITY\nBILL\nBill Date: 03/04/2026\nDue Date: 25/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 4, 3),
+            d(2026, 4, 25),
+            false,
+        ),
+        (
+            "country clue makes due date follow the same order and asks",
+            "PINE UTILITY\nUNITED KINGDOM\nBILL\nBill Date: 03/04/2026\nDue Date: 05/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 4, 3),
+            d(2026, 4, 5),
+            true,
+        ),
+        (
+            "country clue marks an ambiguous due date on a sure paper date",
+            "PINE UTILITY\nUNITED KINGDOM\nBILL\nBill Date: 14 March 2026\nDue Date: 05/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 14),
+            d(2026, 4, 5),
+            true,
+        ),
+        (
+            "no clue marks an ambiguous due date on a sure paper date",
+            "PINE UTILITY\nBILL\nBill Date: 14 March 2026\nDue Date: 05/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 14),
+            d(2026, 5, 4),
+            true,
+        ),
+    ] {
+        let got = checked_suggest(country_input(text, injected));
+        let reminder = got.reminder.as_ref().map(|entry| entry.date);
+        if got.date != want_date
+            || reminder != Some(want_reminder)
+            || got.date_needs_check != want_check
+        {
+            failures.push(format!(
+                "{name}: date={} reminder={reminder:?} check={}, want {want_date} {want_reminder} check={want_check}",
+                got.date, got.date_needs_check
+            ));
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "q35 date order:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35b_places_only_hint_and_only_a_same_style_date_proves_order() {
+    let mut failures = Vec::new();
+
+    for (name, text, injected, want_date, want_check) in [
+        (
+            "Canadian paper with food and address",
+            "SAMPLE FOODS, Toronto, ON Canada, 03/04/2026\nRECEIPT\nBread 1 5.00\nTotal 5.00\n",
+            DateOrder::Dmy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "Made in USA on a paper from Cebu City",
+            "SARI-SARI STORE\nCebu City\nMade in USA\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "shop named Texas Chicken gives no place clue",
+            "TEXAS CHICKEN\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "shop named Hamilton Books gives no place clue",
+            "HAMILTON BOOKS\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "US address with state letters and ZIP suggests month-first",
+            "ACME HARDWARE\nAustin, TX 78701\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "Quezon City suggests month-first and asks",
+            "ACME HARDWARE\nQuezon City\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "Metro Manila suggests month-first and asks",
+            "ACME HARDWARE\nMetro Manila\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "two countries that disagree use the setting",
+            "ACME HARDWARE\nCANADA\nGERMANY\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Dmy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "two countries that disagree use the setting in month-first",
+            "ACME HARDWARE\nCANADA\nGERMANY\nRECEIPT\nDate: 03/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "day above 12 in another separator is not proof",
+            "ACME HARDWARE\nSALES INVOICE\nInvoice Date: 03/04/2026\nDelivery: 25.04.2026\n",
+            DateOrder::Mdy,
+            d(2026, 3, 4),
+            true,
+        ),
+        (
+            "month above 12 in another separator is not proof",
+            "ACME HARDWARE\nSALES INVOICE\nInvoice Date: 03/04/2026\nDelivery: 04.25.2026\n",
+            DateOrder::Dmy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "ISO date is not proof for a slash date",
+            "ACME HARDWARE\nSALES INVOICE\nInvoice Date: 03/04/2026\nExpires: 2026-04-25\n",
+            DateOrder::Dmy,
+            d(2026, 4, 3),
+            true,
+        ),
+        (
+            "same style day above 12 proves day-first even against a country",
+            "ACME HARDWARE\nUNITED STATES\nSALES INVOICE\nInvoice Date: 03/04/2026\nDelivery: 25/04/2026\n",
+            DateOrder::Mdy,
+            d(2026, 4, 3),
+            false,
+        ),
+    ] {
+        let got = checked_suggest(country_input(text, injected));
+        let has_date_doubt = got.doubtful_fields.iter().any(|field| field == "date");
+        if got.date != want_date || got.date_needs_check != want_check || has_date_doubt != want_check {
+            failures.push(format!(
+                "{name}: date={} check={} doubtful={:?}, want {want_date} check={want_check}",
+                got.date, got.date_needs_check, got.doubtful_fields
+            ));
+        }
+    }
+
+    for place in [
+        "HAMILTON",
+        "WASHINGTON",
+        "VIRGINIA",
+        "PHOENIX",
+        "OXFORD",
+        "NAGA",
+        "ROXAS",
+        "IMUS",
+        "TEXAS",
+        "TORONTO",
+        "MANILA",
+        "CALIFORNIA",
+        "NEW YORK",
+        "LONDON",
+        "PARIS",
+        "TOKYO",
+        "BERLIN",
+    ] {
+        let text = format!("ACME HARDWARE\n{place}\nRECEIPT\nDate: 03/04/2026\n");
+        let got = checked_suggest(country_input(&text, DateOrder::Dmy));
+        if got.date != d(2026, 4, 3) || !got.date_needs_check {
+            failures.push(format!(
+                "{place} must not choose an order: date={} check={}",
+                got.date, got.date_needs_check
+            ));
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "q35b places and proof:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35b_business_endings_make_document_word_names_shops() {
+    let tail = "RECEIPT\nDate: 14 Mar 2026\nClaw Hammer 1 450.00\nTotal 450.00\n";
+    let mut failures = Vec::new();
+    for (heading, want) in [
+        ("PASSPORT OFFICE", Some("Passport Office")),
+        ("LICENSING OFFICE", Some("Licensing Office")),
+        ("CERTIFICATE FRAMES CO", Some("Certificate Frames Co")),
+        ("BOOKS AND TOYS", Some("Books and Toys")),
+        ("PASSPORT APPLICATION FORM", None),
+        ("STATEMENT OF ACCOUNT", None),
+    ] {
+        let text = format!("{heading}\n{tail}");
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.store.as_deref() != want {
+            failures.push(format!("{heading}: store={:?}, want {:?}", got.store, want));
+        }
+    }
+    for heading in [
+        "PASSPORT OFFICE",
+        "LICENSING OFFICE",
+        "CERTIFICATE FRAMES CO",
+    ] {
+        let text = format!("{heading}\n{tail}");
+        let got = checked_suggest(input("scan.pdf", &text));
+        let expected = match heading {
+            "PASSPORT OFFICE" => "Passport Office",
+            "LICENSING OFFICE" => "Licensing Office",
+            _ => "Certificate Frames Co",
+        };
+        if got.store.as_deref() != Some(expected) {
+            failures.push(format!("{heading}: store={:?}, want {expected}", got.store));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "q35b business endings:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35b_ordinary_english_total_words_with_quantity_are_items() {
+    let mut failures = Vec::new();
+    for (name, text, want) in [
+        (
+            "Pin without a Dutch sign is an item",
+            "ACME HARDWARE\nRECEIPT\nDate: 14 Mar 2026\n2 Pin 45.00\nTotal 45.00\n",
+            Some("Pin"),
+        ),
+        (
+            "Bar without a German sign is an item",
+            "ACME HARDWARE\nRECEIPT\nDate: 14 Mar 2026\n3 Bar 45.00\nTotal 45.00\n",
+            Some("Bar"),
+        ),
+        (
+            "Pin with a Dutch sign elsewhere is a total word",
+            "ACME HARDWARE\nFACTUUR\nDatum: 14 Mar 2026\n2 Pin 45.00\nTotaal 45.00\n",
+            None,
+        ),
+        (
+            "Bar with a German sign elsewhere is a total word",
+            "ACME HARDWARE\nRECHNUNG\nDatum: 14 Mar 2026\n2 Bar 45.00\nSumme 45.00\n",
+            None,
+        ),
+        (
+            "Pin standing among totals is a total word",
+            "ACME HARDWARE\nRECEIPT\nDate: 14 Mar 2026\nTotal 100.00\n2 Pin 45.00\n",
+            None,
+        ),
+    ] {
+        let got = checked_suggest(input("scan.pdf", text));
+        if got.item.as_deref() != want {
+            failures.push(format!("{name}: item={:?}, want {want:?}", got.item));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "q35b ordinary English total words:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35b_foreign_articles_and_company_endings_keep_ordinary_capitals() {
+    let tail = "RECEIPT\nDate: 14 Mar 2026\nClaw Hammer 1 450.00\nTotal 450.00\n";
+    let mut failures = Vec::new();
+    for (heading, want) in [
+        ("TACOS EL REY", "Tacos El Rey"),
+        ("LE PAIN", "Le Pain"),
+        ("SAS SHOES", "Sas Shoes"),
+        ("ACME TOOLS SAS", "Acme Tools SAS"),
+        ("TACOS LA REY", "Tacos La Rey"),
+        ("CASA DE MANILA", "Casa De Manila"),
+        ("MÜLLER WERKZEUGE GMBH (BRANCH 4)", "Müller Werkzeuge GmbH"),
+        (
+            "KEDAI RUNCIT JAYA SDN BHD STORE CODE 007",
+            "Kedai Runcit Jaya Sdn Bhd",
+        ),
+    ] {
+        let text = format!("{heading}\n{tail}");
+        let got = checked_suggest(input("scan.pdf", &text));
+        if got.store.as_deref() != Some(want) {
+            failures.push(format!("{heading}: store={:?}, want {want:?}", got.store));
+        }
+    }
+    let mixed = format!("Tacos EL Rey\n{tail}");
+    let got = checked_suggest(input("scan.pdf", &mixed));
+    if got.store.as_deref() != Some("Tacos EL Rey") {
+        failures.push(format!("mixed-case Tacos EL Rey: store={:?}", got.store));
+    }
+    assert!(
+        failures.is_empty(),
+        "q35b capitals:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q35b_summary_and_total_words_share_one_list() {
+    let source = include_str!("../src/rules.rs");
+    assert!(
+        source.contains("const COMMON_TOTAL_WORDS"),
+        "summary and total words should share one common list"
+    );
+    assert!(
+        source.contains("const SUMMARY_EXTRA_WORDS"),
+        "summary-only words should live in a short differing list"
+    );
+    let total_start = source
+        .find("fn is_total_word(word: &str) -> bool {")
+        .expect("is_total_word exists");
+    let total_end = total_start
+        + source[total_start..]
+            .find("\n}\n")
+            .expect("is_total_word closes");
+    let total_body = &source[total_start..total_end];
+    assert!(
+        total_body.contains("COMMON_TOTAL_WORDS"),
+        "is_total_word should read the shared list"
+    );
+    let summary_start = source
+        .find("fn is_summary_word(word: &str) -> bool {")
+        .expect("is_summary_word exists");
+    let summary_end = summary_start
+        + source[summary_start..]
+            .find("\n}\n")
+            .expect("is_summary_word closes");
+    let summary_body = &source[summary_start..summary_end];
+    assert!(
+        summary_body.contains("COMMON_TOTAL_WORDS") && summary_body.contains("SUMMARY_EXTRA_WORDS"),
+        "is_summary_word should read both lists without duplicating words"
+    );
+}
+
+#[test]
+fn q45_one_thing_slips_keep_their_single_item() {
+    let slips = [
+        (
+            "quantity_two",
+            "Alder Corner\nOfficial Receipt\nDate: 9 Dec 2026\nOat drink 2 190.00\nTotal 190.00\n",
+            "Oat drink",
+        ),
+        (
+            "quantity_x",
+            "Bramble Pantry\nOfficial Receipt\nDate: 9 Dec 2026\n2 x Oat drink 190.00\nTotal 190.00\n",
+            "Oat drink",
+        ),
+        (
+            "described_size",
+            "Cedar Threads\nOfficial Receipt\nDate: 9 Dec 2026\nCotton shirt 1 500.00\nSize: L\nTotal 500.00\n",
+            "Cotton shirt",
+        ),
+        (
+            "described_colour",
+            "Dune Wear\nOfficial Receipt\nDate: 9 Dec 2026\nCanvas cap 1 250.00\nColour: Navy Blue\nTotal 250.00\n",
+            "Canvas cap",
+        ),
+        (
+            "described_serial",
+            "Ember Audio\nOfficial Receipt\nDate: 9 Dec 2026\nWired earphones 1 650.00\nSerial No: EX-4471\nTotal 650.00\n",
+            "Wired earphones",
+        ),
+        (
+            "described_barcode",
+            "Fern Books\nOfficial Receipt\nDate: 9 Dec 2026\nPocket notebook 1 85.00\nBarcode: 4801234567890\nTotal 85.00\n",
+            "Pocket notebook",
+        ),
+        (
+            "service_charge_before",
+            "Gale Diner\nOfficial Receipt\nDate: 9 Dec 2026\nService charge 1 18.00\nMushroom soup 1 180.00\nTotal 198.00\n",
+            "Mushroom soup",
+        ),
+        (
+            "bag_after",
+            "Harbor Market\nOfficial Receipt\nDate: 9 Dec 2026\nLaundry soap 1 120.00\nPlastic bag 1 3.00\nTotal 123.00\n",
+            "Laundry soap",
+        ),
+        (
+            "bag_before",
+            "Ivy Grocer\nOfficial Receipt\nDate: 9 Dec 2026\nPaper bag 1 2.00\nBrown eggs 1 95.00\nTotal 97.00\n",
+            "Brown eggs",
+        ),
+        (
+            "tip_after",
+            "Juniper Cafe\nOfficial Receipt\nDate: 9 Dec 2026\nIced tea 1 110.00\nTip 1 20.00\nTotal 130.00\n",
+            "Iced tea",
+        ),
+        (
+            "deposit_before",
+            "Kaya Drinks\nOfficial Receipt\nDate: 9 Dec 2026\nContainer deposit 1 10.00\nSparkling water 1 85.00\nTotal 95.00\n",
+            "Sparkling water",
+        ),
+        (
+            "discount_before",
+            "Lark Outfitters\nOfficial Receipt\nDate: 9 Dec 2026\nEmployee discount 1 20.00\nRain poncho 1 420.00\nTotal 400.00\n",
+            "Rain poncho",
+        ),
+        (
+            "tax_before",
+            "Moss Hardware\nOfficial Receipt\nDate: 9 Dec 2026\nCity tax 1 12.00\nPaint brush 1 160.00\nTotal 172.00\n",
+            "Paint brush",
+        ),
+        (
+            "rounding_after",
+            "North Pier Store\nOfficial Receipt\nDate: 9 Dec 2026\nRope coil 1 240.00\nRounding 1 0.40\nTotal 240.40\n",
+            "Rope coil",
+        ),
+        (
+            "points_after",
+            "Orchid Pharmacy\nOfficial Receipt\nDate: 9 Dec 2026\nVitamin drops 1 320.00\nPoints 1 20.00\nTotal 340.00\n",
+            "Vitamin drops",
+        ),
+        (
+            "change_after",
+            "Pine Kiosk\nOfficial Receipt\nDate: 9 Dec 2026\nSticker sheet 1 60.00\nCash 100.00\nChange 1 40.00\nTotal 60.00\n",
+            "Sticker sheet",
+        ),
+        (
+            "warranty_text_after",
+            "Quartz Appliances\nOfficial Receipt\nDate: 9 Dec 2026\nDesk fan 1 890.00\nWarranty: 1 year from purchase\nTotal 890.00\n",
+            "Desk fan",
+        ),
+        (
+            "same_thing_twice",
+            "River Books\nOfficial Receipt\nDate: 9 Dec 2026\nSketch pad 1 95.00\nSketch pad 1 95.00\nTotal 190.00\n",
+            "Sketch pad",
+        ),
+        (
+            "same_thing_quantity",
+            "Sage Tea House\nOfficial Receipt\nDate: 9 Dec 2026\nTea tin 2 400.00\nTea tin 1 200.00\nTotal 600.00\n",
+            "Tea tin",
+        ),
+        (
+            "delivery_fee_with_one_thing",
+            "Tide Electronics\nOfficial Receipt\nDate: 9 Dec 2026\nUSB cable 1 180.00\nDelivery fee 1 50.00\nTotal 230.00\n",
+            "USB cable",
+        ),
+    ];
+    assert_eq!(slips.len(), 20);
+    let mut failures = Vec::new();
+    for (name, text, want_item) in slips {
+        let got = checked_suggest(input("scan.png", text));
+        if got.item.as_deref() != Some(want_item) {
+            failures.push(format!(
+                "{name}: item {:?}, want {want_item:?} (doubtful {:?})",
+                got.item, got.doubtful_fields
+            ));
+        }
+        if got.doubtful_fields.iter().any(|field| field == "item") {
+            failures.push(format!(
+                "{name}: one-thing slip should not flag item doubtful: {:?}",
+                got.doubtful_fields
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "q45 one-thing slips:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q45_several_things_slips_have_no_item_and_no_item_doubt() {
+    let slips = [
+        (
+            "two_items",
+            "Amber Grocery\nOfficial Receipt\nDate: 9 Dec 2026\nMilk 1 95.00\nBread 1 55.00\nTotal 150.00\n",
+        ),
+        (
+            "quantities_two_items",
+            "Birch Bakery\nOfficial Receipt\nDate: 9 Dec 2026\nTea 2 140.00\nCoffee 1 180.00\nTotal 320.00\n",
+        ),
+        (
+            "x_quantities_two_items",
+            "Coral Stationery\nOfficial Receipt\nDate: 9 Dec 2026\n2 x Pencil 20.00\n1 x Eraser 15.00\nTotal 35.00\n",
+        ),
+        (
+            "table_header_two_items",
+            "Dawn Office\nOfficial Receipt\nDate: 9 Dec 2026\nItem Qty Price\nNotebook 1 90.00\nPencil case 1 120.00\nTotal 210.00\n",
+        ),
+        (
+            "price_block_quantities",
+            "Elm Kitchen\nOfficial Receipt\nDate: 9 Dec 2026\nKettle 1\nMug 2\n1,250.00\n180.00\nTotal 1,430.00\n",
+        ),
+        (
+            "price_block_names_only",
+            "Fable Dairy\nOfficial Receipt\nDate: 9 Dec 2026\nMilk\nBread\n95.00\n55.00\nTotal 150.00\n",
+        ),
+        (
+            "wrapped_name_then_second_item",
+            "Grove Home\nOfficial Receipt\nDate: 9 Dec 2026\nHand soap\nRefill pouch 1 220.00\nToothbrush 1 85.00\nTotal 305.00\n",
+        ),
+        (
+            "wrapped_name_price_on_first_line",
+            "Hearth Linens\nOfficial Receipt\nDate: 9 Dec 2026\nLaundry\ndetergent 1 240.00\nFabric softener 1 180.00\nTotal 420.00\n",
+        ),
+        (
+            "torn_column_price_under_name",
+            "Inlet Market\nOfficial Receipt\nDate: 9 Dec 2026\nMilk 1 95.00\nBread\n55.00\nTotal 150.00\n",
+        ),
+        (
+            "torn_columns_side_by_side",
+            "Jade Pharmacy\nOfficial Receipt\nDate: 9 Dec 2026\nMilk 1        Bread 1\n95.00         55.00\nTotal 150.00\n",
+        ),
+        (
+            "two_items_plus_service_charge",
+            "Kite Hardware\nOfficial Receipt\nDate: 9 Dec 2026\nPaint brush 1 160.00\nSandpaper 1 70.00\nService charge 1 20.00\nTotal 250.00\n",
+        ),
+        (
+            "two_items_plus_bag",
+            "Loom Outfitters\nOfficial Receipt\nDate: 9 Dec 2026\nRain poncho 1 420.00\nCotton shirt 1 500.00\nBag 1 3.00\nTotal 923.00\n",
+        ),
+        (
+            "three_items",
+            "Maple Toys\nOfficial Receipt\nDate: 9 Dec 2026\nPuzzle box 1 350.00\nBuilding blocks 1 420.00\nSticker sheet 1 60.00\nTotal 830.00\n",
+        ),
+        (
+            "cafe_two_items",
+            "Nook Cafe\nOfficial Receipt\nDate: 9 Dec 2026\nFlat white 1 150.00\nBanana loaf 1 95.00\nTotal 245.00\n",
+        ),
+        (
+            "measured_quantity_two_items",
+            "Orion Fuel\nOfficial Receipt\nDate: 9 Dec 2026\nDiesel 20.5 L 1 1,230.00\nOil filter 1 450.00\nTotal 1,680.00\n",
+        ),
+        (
+            "order_receipt_two_items",
+            "Pearl Lane\nOrder Receipt\nDate: 9 Dec 2026\nDesk lamp 1 899.00\nBulb 1 50.00\nTotal 949.00\n",
+        ),
+        (
+            "grocery_two_items",
+            "Quill Wholesale\nOfficial Receipt\nDate: 9 Dec 2026\nRice 5 kg 1 310.00\nDental floss 1 85.00\nTotal 395.00\n",
+        ),
+        (
+            "two_items_plus_warranty_text",
+            "Reed Music\nOfficial Receipt\nDate: 9 Dec 2026\nGuitar strings 1 380.00\nTuner 1 250.00\nWarranty: 6 months\nTotal 630.00\n",
+        ),
+        (
+            "two_items_between_described_lines",
+            "Slate Studio\nOfficial Receipt\nDate: 9 Dec 2026\nSketch pad 1 95.00\nSize: L\nColour: Grey\nInk pen 1 60.00\nTotal 155.00\n",
+        ),
+        (
+            "two_items_plus_delivery_fee",
+            "Thorn Market\nOfficial Receipt\nDate: 9 Dec 2026\nSoap bar 1 80.00\nShampoo bottle 1 220.00\nDelivery fee 1 40.00\nTotal 340.00\n",
+        ),
+    ];
+    assert_eq!(slips.len(), 20);
+    let mut failures = Vec::new();
+    for (name, text) in slips {
+        let got = checked_suggest(input("scan.png", text));
+        if got.shelf != Some(ShelfKind::Receipts) {
+            failures.push(format!("{name}: shelf {:?}, want receipts", got.shelf));
+        }
+        if got.item.is_some() {
+            failures.push(format!("{name}: item {:?}, want none", got.item));
+        }
+        if got.doubtful_fields.iter().any(|field| field == "item") {
+            failures.push(format!(
+                "{name}: item should be omitted, not doubtful: {:?}",
+                got.doubtful_fields
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "q45 several-things slips:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q45_labelled_subject_warranty_bill_medical_and_id_items_keep_today_behaviour() {
+    let labelled = checked_suggest(input(
+        "scan.png",
+        "Good Threads\nOfficial Receipt\nDate: 9 Dec 2026\nItem: Replacement zip\nMilk 1 95.00\nBread 1 55.00\nTotal 150.00\n",
+    ));
+    assert_eq!(labelled.item.as_deref(), Some("Replacement zip"));
+    assert!(!labelled.doubtful_fields.iter().any(|field| field == "item"));
+
+    let subject = checked_suggest(input(
+        "scan.png",
+        "Bright Lamps\nOrder Receipt\nSubject: Replacement filter\nDate: 9 Dec 2026\nBulb 1 50.00\nCord 1 20.00\nTotal 70.00\n",
+    ));
+    assert_eq!(subject.item.as_deref(), Some("Replacement filter"));
+    assert!(!subject.doubtful_fields.iter().any(|field| field == "item"));
+
+    let warranty = checked_suggest(input(
+        "scan.png",
+        "Northstar Appliances\nWarranty Card\nProduct: Electric Kettle\nPurchased: 4 Mar 2026\nWarranty ends: 4 Mar 2028\nReplacement filter 1 100.00\nDescaling brush 1 50.00\nTotal 150.00\n",
+    ));
+    assert_eq!(warranty.shelf, Some(ShelfKind::Warranties));
+    assert_eq!(warranty.item.as_deref(), Some("Electric Kettle"));
+    assert!(!warranty.doubtful_fields.iter().any(|field| field == "item"));
+
+    let bill = checked_suggest(input(
+        "scan.png",
+        "Bay Power\nElectricity Bill\nStatement Date: 1 Dec 2026\nDue date: 20 Dec 2026\nGeneration from natural gas 40.20\nTransmission 20.10\nTotal amount due 60.30\n",
+    ));
+    assert_eq!(bill.shelf, Some(ShelfKind::Bills));
+    assert_eq!(bill.item.as_deref(), Some("electricity"));
+
+    let medical = checked_suggest(input(
+        "scan.png",
+        "MIRANDA FAMILY PHARMACY\nPHARMACY PRESCRIPTION RECEIPT\nDate: 26 April 2026\nMEDICATION / ITEM QTY PRICE TOTAL\nVitamin D3 Capsule 1 box 620.00 620.00\nParacetamol 1 box 40.00 40.00\nTOTAL 660.00\nCASH 660.00\n",
+    ));
+    assert_eq!(medical.shelf, Some(ShelfKind::Medical));
+    assert_eq!(medical.item.as_deref(), Some("Vitamin D3 Capsule"));
+
+    let id = checked_suggest(input(
+        "scan.png",
+        "REPUBLIC OF EXAMPLE\nDRIVER'S LICENSE\nDate of birth 4 May 1990\nExpires 8 Aug 2030\nHeight 170 cm\nEyes Brown\n",
+    ));
+    assert_eq!(id.shelf, Some(ShelfKind::Ids));
+    assert_eq!(id.item.as_deref(), Some("driver's license"));
+}
+
+#[test]
+fn q45_itemless_receipt_keeps_shop_and_builds_kind_filename() {
+    let with_shop = checked_suggest(input(
+        "scan.png",
+        "Good Threads\nOfficial Receipt\nDate: 9 Dec 2026\nMilk 1 95.00\nBread 1 55.00\nTotal 150.00\n",
+    ));
+    assert_eq!(with_shop.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(with_shop.item, None);
+    assert_eq!(with_shop.store.as_deref(), Some("Good Threads"));
+    assert!(!with_shop
+        .doubtful_fields
+        .iter()
+        .any(|field| field == "item"));
+    assert_eq!(with_shop.filename, "2026-12-09_Good-Threads_receipt.png");
+
+    let no_shop = checked_suggest(input(
+        "scan.png",
+        "Official Receipt\nDate: 9 Dec 2026\nMilk 1 95.00\nBread 1 55.00\nTotal 150.00\n",
+    ));
+    assert_eq!(no_shop.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(no_shop.item, None);
+    assert_eq!(no_shop.store, None);
+    assert!(!no_shop.doubtful_fields.iter().any(|field| field == "item"));
+    assert_eq!(no_shop.filename, "2026-12-09_receipt.png");
+}
+
+#[test]
+fn q48_one_thing_slips_keep_their_name_with_non_thing_lines() {
+    let slips = [
+        (
+            "dentist_paid_by_client",
+            "Bright Smile Dental\nOfficial Receipt\nDate: 9 Dec 2026\nDental cleaning 1 95.00\nPaid by client 95.00\nTotal 95.00\n",
+            "Dental cleaning",
+        ),
+        (
+            "dentist_payment_guardian",
+            "Liffey Dental\nReceipt\nDate: 9 Dec 2026\nScale and polish 1 95.00\nPayment by guardian\nSettled in cash\nTotal 95.00\n",
+            "Scale and polish",
+        ),
+        (
+            "dentist_received_customer",
+            "North Maple Dental\nReceipt\nDate: 9 Dec 2026\nX-ray 1 140.00\nReceived from customer\nTotal 140.00\n",
+            "X-ray",
+        ),
+        (
+            "vet_insurance_paid",
+            "Paws Clinic\nReceipt\nDate: 9 Dec 2026\nPet check-up 1 120.00\nInsurance paid\nTotal 120.00\n",
+            "Pet check-up",
+        ),
+        (
+            "vet_settled_cash_amount",
+            "Tierklinik Nord\nReceipt\nDate: 9 Dec 2026\nSettled in cash 45.00\nCat vaccination 1 45.00\nTotal 45.00\n",
+            "Cat vaccination",
+        ),
+        (
+            "appliance_motor_warranty",
+            "Bright Home Appliances\nSales Receipt\nDate: 9 Dec 2026\nElectric kettle 1 120.00\n3 YEARS MOTOR WARRANTY\nTotal 120.00\n",
+            "Electric kettle",
+        ),
+        (
+            "appliance_battery_guarantee",
+            "Northline Appliances\nReceipt\nDate: 9 Dec 2026\nCordless vacuum 1 240.00\n10 yr battery guarantee\nTotal 240.00\n",
+            "Cordless vacuum",
+        ),
+        (
+            "appliance_guarantee_included",
+            "Harbour Electrical\nTax Invoice\nDate: 9 Dec 2026\nToaster 1 55.00\n1 year guarantee included.\nTotal 55.00\n",
+            "Toaster",
+        ),
+        (
+            "appliance_warranty_parts_labour",
+            "Southern Appliances\nTax Invoice\nDate: 9 Dec 2026\nWarranty 24 months parts and labour\nMicrowave oven 1 310.00\nTotal 310.00\n",
+            "Microwave oven",
+        ),
+        (
+            "appliance_guarantee_months",
+            "Mabuhay Home Store\nOfficial Receipt\nDate: 9 Dec 2026\nBlender 1 2,500.00\nGuarantee: 6 months\nTotal 2,500.00\n",
+            "Blender",
+        ),
+        (
+            "appliance_delivery",
+            "Summit Appliance Co\nSales Receipt\nDate: 9 Dec 2026\nDelivery 15.00\nMini fridge 1 420.00\nAmount tendered 500.00\nTotal 435.00\n",
+            "Mini fridge",
+        ),
+        (
+            "appliance_free_delivery",
+            "Maple Appliances\nReceipt\nDate: 9 Dec 2026\nDish rack 1 70.00\nFree delivery\nTotal 70.00\n",
+            "Dish rack",
+        ),
+        (
+            "appliance_installation",
+            "Elektro Haus\nReceipt\nDate: 9 Dec 2026\nInstallation 30.00\nWashing machine 1 890.00\nTotal 920.00\n",
+            "Washing machine",
+        ),
+        (
+            "appliance_motor_warranty_under_thing",
+            "Crown Appliances\nTax Invoice\nDate: 9 Dec 2026\nCooker hood 1 450.00\n3 YEARS MOTOR WARRANTY\nTotal 450.00\n",
+            "Cooker hood",
+        ),
+        (
+            "appliance_warranty_labour_amount",
+            "Northern Home\nReceipt\nDate: 9 Dec 2026\nWarranty 24 months parts and labour 120.00\nAir fryer 1 200.00\nTotal 200.00\n",
+            "Air fryer",
+        ),
+        (
+            "appliance_battery_charger_product",
+            "Volt Phone Shop\nSales Receipt\nDate: 9 Dec 2026\nBattery charger 1 39.00\n10 yr battery guarantee\nTotal 39.00\n",
+            "Battery charger",
+        ),
+        (
+            "appliance_installation_kit_product",
+            "Fixit Supply\nSales Receipt\nDate: 9 Dec 2026\nInstallation kit 1 65.00\nInstallation 30.00\nTotal 95.00\n",
+            "Installation kit",
+        ),
+        (
+            "appliance_warranty_card_holder_product",
+            "Stationery World\nReceipt\nDate: 9 Dec 2026\nWarranty card holder 1 15.00\n1 year guarantee included.\nTotal 15.00\n",
+            "Warranty card holder",
+        ),
+        (
+            "appliance_delivery_bag_product",
+            "Parcel Corner\nTax Invoice\nDate: 9 Dec 2026\nDelivery bag 1 12.00\nDelivery 15.00\nTotal 27.00\n",
+            "Delivery bag",
+        ),
+        (
+            "ac_haul_away",
+            "Island Aircon\nReceipt\nDate: 9 Dec 2026\nHaul away 20.00\nAir conditioner 1 1,250.00\nTotal 1,270.00\n",
+            "Air conditioner",
+        ),
+        (
+            "ac_recycling_fee",
+            "Breeze Aircon\nReceipt\nDate: 9 Dec 2026\nWall unit 1 1,900.00\nRecycling fee 12.00\nTotal 1,912.00\n",
+            "Wall unit",
+        ),
+        (
+            "tyre_assembly_fee",
+            "Tread Fast Tyres\nTax Invoice\nDate: 9 Dec 2026\nTyre 1 450.00\nAssembly fee 25.00\nTotal 475.00\n",
+            "Tyre",
+        ),
+        (
+            "tyre_uk_recycling_fee",
+            "Ring Road Tyres\nTax Invoice\nDate: 9 Dec 2026\nCar tyre 1 320.00\nRecycling fee 12.00\nTotal 332.00\n",
+            "Car tyre",
+        ),
+        (
+            "tyre_carriage",
+            "Reifen Zentrum\nReceipt\nDate: 9 Dec 2026\nWinter tyre 1 520.00\nCarriage 25.00\nTotal 545.00\n",
+            "Winter tyre",
+        ),
+        (
+            "tyre_paid_visa",
+            "Pit Stop Tyres\nSales Receipt\nDate: 9 Dec 2026\nPAID BY VISA 412.00\nAll season tyre 1 412.00\nTotal 412.00\n",
+            "All season tyre",
+        ),
+        (
+            "optician_insurance_paid",
+            "Clear Vision Optical\nSales Receipt\nDate: 9 Dec 2026\nEyeglasses 1 350.00\nInsurance paid 200.00\nPaid by client 150.00\nTotal 350.00\n",
+            "Eyeglasses",
+        ),
+        (
+            "optician_amount_tendered",
+            "Harbour Optical\nTax Invoice\nDate: 9 Dec 2026\nSunglasses 1 240.00\nAmount tendered\nTotal 240.00\n",
+            "Sunglasses",
+        ),
+        (
+            "hair_payment_guardian_amount",
+            "Clip Joint Salon\nTax Invoice\nDate: 9 Dec 2026\nHaircut 1 45.00\nPayment by guardian 45.00\nTotal 45.00\n",
+            "Haircut",
+        ),
+        (
+            "hair_paid_client",
+            "Curl Up Hair\nTax Invoice\nDate: 9 Dec 2026\nColour treatment 1 180.00\nPaid by client\nTotal 180.00\n",
+            "Colour treatment",
+        ),
+        (
+            "courier_carriage",
+            "Outback Couriers\nTax Invoice\nDate: 9 Dec 2026\nBoxed parcel 1 22.00\nCarriage 25.00\nTotal 47.00\n",
+            "Boxed parcel",
+        ),
+        (
+            "courier_total_paid_by_card",
+            "Green Post\nReceipt\nDate: 9 Dec 2026\nCourier satchel 1 9.00\nTotal paid by card 9.00\nTotal 9.00\n",
+            "Courier satchel",
+        ),
+        (
+            "phone_battery_guarantee",
+            "Cell Express\nOfficial Receipt\nDate: 9 Dec 2026\nPower bank 1 1,290.00\n10 yr battery guarantee\nTotal 1,290.00\n",
+            "Power bank",
+        ),
+        (
+            "phone_installation",
+            "Down Under Mobile\nTax Invoice\nDate: 9 Dec 2026\nSIM card 1 10.00\nInstallation 30.00\nTotal 40.00\n",
+            "SIM card",
+        ),
+        (
+            "phone_received_customer_amount",
+            "Cell Zone\nSales Receipt\nDate: 9 Dec 2026\nPhone case 1 300.00\nReceived from customer 300.00\nTotal 300.00\n",
+            "Phone case",
+        ),
+        (
+            "school_balance",
+            "Oakwood School\nTax Invoice\nDate: 9 Dec 2026\nBalance 0.00\nSchool jumper 1 24.00\nTotal 24.00\n",
+            "School jumper",
+        ),
+        (
+            "school_payment_guardian_amount",
+            "Sunrise Academy\nOfficial Receipt\nDate: 9 Dec 2026\nScience textbook 1 850.00\nPayment by guardian 850.00\nTotal 850.00\n",
+            "Science textbook",
+        ),
+        (
+            "school_payday_planner_product",
+            "Campus Store\nSales Receipt\nDate: 9 Dec 2026\nPayday planner 1 18.00\nPaid by client 18.00\nTotal 18.00\n",
+            "Payday planner",
+        ),
+        (
+            "fuel_pump_total_after",
+            "Rapid Fuel Station\nOfficial Receipt\nDate: 9 Dec 2026\nDiesel 20.5 L 1 1,230.00\nPUMP TOTAL 1,230.00\nTotal 1,230.00\n",
+            "Diesel",
+        ),
+        (
+            "fuel_pump_total_before",
+            "Southern Fuel\nTax Invoice\nDate: 9 Dec 2026\nPUMP TOTAL 1,230.00\nDiesel 20.5 L 1 1,230.00\nTotal 1,230.00\n",
+            "Diesel",
+        ),
+        (
+            "fuel_net_amount",
+            "Highway Fuel\nReceipt\nDate: 9 Dec 2026\nPetrol 20 L 1 120.00\nNet amount 120.00\nTotal 120.00\n",
+            "Petrol",
+        ),
+    ];
+    assert_eq!(slips.len(), 40);
+    let mut failures = Vec::new();
+    for (name, text, want_item) in slips {
+        let got = checked_suggest(input("scan.png", text));
+        if got.shelf != Some(ShelfKind::Receipts) {
+            failures.push(format!("{name}: shelf {:?}, want receipts", got.shelf));
+        }
+        if got.item.as_deref() != Some(want_item) {
+            failures.push(format!("{name}: item {:?}, want {want_item:?}", got.item));
+        }
+        if got.doubtful_fields.iter().any(|field| field == "item") {
+            failures.push(format!(
+                "{name}: one-thing slip should not flag item doubtful: {:?}",
+                got.doubtful_fields
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "q48 one-thing slips:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q48_two_things_plus_non_thing_lines_keep_no_item() {
+    let slips = [
+        (
+            "dentist_paid_by_client",
+            "Bright Smile Dental\nOfficial Receipt\nDate: 9 Dec 2026\nDental cleaning 1 95.00\nFilling 1 120.00\nPaid by client 95.00\nTotal 215.00\n",
+        ),
+        (
+            "vet_insurance_paid",
+            "Riverbend Veterinary\nSales Receipt\nDate: 9 Dec 2026\nRabies vaccination 1 85.00\nWellness exam 1 150.00\nInsurance paid\nTotal 235.00\n",
+        ),
+        (
+            "appliance_motor_warranty",
+            "Bright Home Appliances\nSales Receipt\nDate: 9 Dec 2026\nElectric kettle 1 120.00\nToaster 1 55.00\n3 YEARS MOTOR WARRANTY\nTotal 175.00\n",
+        ),
+        (
+            "appliance_battery_guarantee",
+            "Northline Appliances\nReceipt\nDate: 9 Dec 2026\nCordless vacuum 1 240.00\nDish rack 1 70.00\n10 yr battery guarantee\nTotal 310.00\n",
+        ),
+        (
+            "ac_installation",
+            "Cool Air Center\nOfficial Receipt\nDate: 9 Dec 2026\nSplit air conditioner 1 2,400.00\nRemote control 1 25.00\nInstallation 30.00\nTotal 2,455.00\n",
+        ),
+        (
+            "tyre_assembly_recycling",
+            "Tread Fast Tyres\nTax Invoice\nDate: 9 Dec 2026\nTyre 1 450.00\nWheel balance 1 40.00\nAssembly fee 25.00\nRecycling fee 12.00\nTotal 527.00\n",
+        ),
+        (
+            "optician_guarantee",
+            "Lens Lane Opticians\nTax Invoice\nDate: 9 Dec 2026\nReading glasses 1 120.00\nLens cleaner 1 15.00\nGuarantee: 6 months\nTotal 135.00\n",
+        ),
+        (
+            "hair_payment_guardian",
+            "Clip Joint Salon\nTax Invoice\nDate: 9 Dec 2026\nHaircut 1 45.00\nBlow dry 1 60.00\nPayment by guardian 45.00\nTotal 105.00\n",
+        ),
+        (
+            "courier_free_delivery",
+            "Parcel Post Studio\nTax Invoice\nDate: 9 Dec 2026\nPadded mailer 1 8.00\nDocument envelope 1 12.00\nFree delivery\nTotal 20.00\n",
+        ),
+        (
+            "phone_warranty_parts_labour",
+            "Cell Express\nOfficial Receipt\nDate: 9 Dec 2026\nPower bank 1 1,290.00\nPhone case 1 300.00\nWarranty 24 months parts and labour\nTotal 1,590.00\n",
+        ),
+        (
+            "school_received_customer",
+            "Sunrise Academy\nOfficial Receipt\nDate: 9 Dec 2026\nScience textbook 1 850.00\nLab coat 1 120.00\nReceived from customer 300.00\nTotal 970.00\n",
+        ),
+        (
+            "fuel_pump_total",
+            "Rapid Fuel Station\nOfficial Receipt\nDate: 9 Dec 2026\nDiesel 20.5 L 1 1,230.00\nEngine oil 1 450.00\nPUMP TOTAL 1,230.00\nTotal 1,680.00\n",
+        ),
+        (
+            "appliance_net_amount",
+            "Maple Appliances\nReceipt\nDate: 9 Dec 2026\nDish rack 1 70.00\nMini fridge 1 420.00\nNet amount 490.00\nTotal 490.00\n",
+        ),
+        (
+            "courier_total_paid_by_card",
+            "Green Post\nReceipt\nDate: 9 Dec 2026\nCourier satchel 1 9.00\nBoxed parcel 1 22.00\nTotal paid by card 31.00\nTotal 31.00\n",
+        ),
+        (
+            "tyre_carriage",
+            "Reifen Zentrum\nReceipt\nDate: 9 Dec 2026\nWinter tyre 1 520.00\nCar tyre 1 320.00\nCarriage 25.00\nTotal 865.00\n",
+        ),
+        (
+            "ac_haul_away",
+            "Island Aircon\nReceipt\nDate: 9 Dec 2026\nAir conditioner 1 1,250.00\nWall unit 1 1,900.00\nHaul away 20.00\nTotal 3,170.00\n",
+        ),
+        (
+            "dentist_settled_cash",
+            "Smile Care Dental\nOfficial Receipt\nDate: 9 Dec 2026\nTooth extraction 1 950.00\nDental cleaning 1 95.00\nSettled in cash\nTotal 1,045.00\n",
+        ),
+        (
+            "phone_guarantee_included",
+            "Mobile Hub\nTax Invoice\nDate: 9 Dec 2026\nPhone charger 1 25.00\nSIM card 1 10.00\n1 year guarantee included.\nTotal 35.00\n",
+        ),
+        (
+            "school_balance_amount_tendered",
+            "Oakwood School\nTax Invoice\nDate: 9 Dec 2026\nBalance 0.00\nSchool jumper 1 24.00\nBackpack 1 45.00\nAmount tendered 100.00\nTotal 69.00\n",
+        ),
+        (
+            "appliance_delivery_and_battery_charger",
+            "Volt Phone Shop\nSales Receipt\nDate: 9 Dec 2026\nBattery charger 1 39.00\nPhone charger 1 25.00\nDelivery 15.00\nTotal 79.00\n",
+        ),
+    ];
+    assert_eq!(slips.len(), 20);
+    let mut failures = Vec::new();
+    for (name, text) in slips {
+        let got = checked_suggest(input("scan.png", text));
+        if got.shelf != Some(ShelfKind::Receipts) {
+            failures.push(format!("{name}: shelf {:?}, want receipts", got.shelf));
+        }
+        if got.item.is_some() {
+            failures.push(format!("{name}: item {:?}, want none", got.item));
+        }
+        if got.doubtful_fields.iter().any(|field| field == "item") {
+            failures.push(format!(
+                "{name}: item should be omitted, not doubtful: {:?}",
+                got.doubtful_fields
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "q48 two-things slips:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn q48_warranty_paper_and_receipt_with_guarantee_keep_drawer_and_reminder() {
+    let booklet = checked_suggest(input(
+        "scan.pdf",
+        "Lakeside Appliances warranty booklet\n\
+         Page 1 of 24\n\
+         Date of purchase: 5 Nov 2026\n\
+         Warranty period: 24 months\n",
+    ));
+    assert_eq!(booklet.shelf, Some(ShelfKind::Warranties));
+    assert_eq!(booklet.doc_kind, DocKind::Warranty);
+    assert_eq!(booklet.item, None);
+    let reminder = booklet.reminder.expect("booklet warranty should remind");
+    assert_eq!(reminder.date, d(2028, 11, 5));
+    assert_eq!(reminder.kind, ReminderKind::Warranty);
+
+    let guarantee = checked_suggest(input(
+        "scan.pdf",
+        "Northstar Appliances\nGUARANTEE CARD\nPurchased: 4 Mar 2026\n\
+         Guarantee: 24 months\n",
+    ));
+    assert_eq!(guarantee.shelf, Some(ShelfKind::Warranties));
+    assert_eq!(guarantee.date, d(2026, 3, 4));
+    let reminder = guarantee.reminder.expect("guarantee paper should remind");
+    assert_eq!(reminder.date, d(2028, 3, 4));
+
+    let receipt = checked_suggest(input(
+        "scan.pdf",
+        "Bay Hardware\nOfficial Receipt\nDate: 6 Nov 2026\n\
+         Claw hammer 1 450.00\n\
+         Warranty: 1 year from purchase\n\
+         1 year guarantee included.\n\
+         Delivery 15.00\n\
+         Total 465.00\n",
+    ));
+    assert_eq!(receipt.shelf, Some(ShelfKind::Receipts));
+    assert_eq!(receipt.doc_kind, DocKind::Receipt);
+    assert_eq!(receipt.item.as_deref(), Some("Claw hammer"));
+    assert!(!receipt.doubtful_fields.iter().any(|field| field == "item"));
+    let reminder = receipt.reminder.expect("receipt warranty should remind");
+    assert_eq!(reminder.date, d(2027, 11, 6));
 }

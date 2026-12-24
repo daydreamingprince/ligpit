@@ -1304,7 +1304,7 @@ async function visitScenario(ctx, known) {
     const results = search.getByRole('listbox', { name: 'Results' }).getByRole('option');
     await expect(results).toHaveCount(1, { timeout: 10_000 });
     await expect(results.first()).toContainText(/marmalade/i);
-    await expect(search.getByText('1 file. Arrows to move, Enter to look.')).toBeVisible();
+    await expect(search.getByText('1 paper. Arrows to move, Enter to look.')).toBeVisible();
     await snap(page, 'visit-07-search-marmalade');
   });
 

@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// File name of the app-data marker recording which app version warmed up OCR.
 pub const WARMUP_MARKER_FILE: &str = "ocr-warmup.txt";
 
-const ACCEPTED_EXTENSIONS: [&str; 8] = ["pdf", "jpg", "jpeg", "png", "webp", "tif", "tiff", "heic"];
+/// File endings Ligpit reads and keeps in suggested names.
+pub const ACCEPTED_EXTENSIONS: &[&str] =
+    &["pdf", "jpg", "jpeg", "png", "webp", "tif", "tiff", "heic"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -122,6 +124,12 @@ fn base_name(src: &Path) -> String {
 /// listed by name but never sent to OCR.
 pub fn is_accepted_extension(ext: &str) -> bool {
     ACCEPTED_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
+}
+
+/// Whether a readable ending is an image format rather than a PDF.
+pub fn is_image_extension(ext: &str) -> bool {
+    let lower = ext.to_ascii_lowercase();
+    lower != "pdf" && ACCEPTED_EXTENSIONS.contains(&lower.as_str())
 }
 
 fn max_bytes_for_ext(ext: &str) -> u64 {

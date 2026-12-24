@@ -18,3 +18,6 @@
 .about-link button { min-width: 164px; height: auto; min-height: var(--control-height); flex: none; }
 .about-link .primary { min-height: var(--control-height-primary); }
 .about-link span { font-size: var(--text-xs); color: var(--color-ink-secondary); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+/* The front edge of the desk, so this screen is plainly part of it. */
+.about { border-bottom: 14px solid var(--color-wood); box-shadow: inset 0 -3px 0 var(--color-cabinet); }
+@media (forced-colors: active) { .about { border-bottom: 0; } }

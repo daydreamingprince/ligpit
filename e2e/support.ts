@@ -27,6 +27,8 @@ export interface Setup {
   stores?: Scenario['stores'];
   documents?: Scenario['documents'];
   importDelayMs?: Scenario['importDelayMs'];
+  onlyCopy?: Scenario['onlyCopy'];
+  noTrash?: Scenario['noTrash'];
   whatsNew?: 'real' | 'three' | 'long' | 'empty' | 'unreadable';
 }
 
@@ -54,6 +56,15 @@ export const SHELF_COUNTS: [number, string | null][] = [
   [6, '2026-12-06_Juniper-Street_prescription.pdf'],
   [11, '2026-10-01_Larkspur-Walk_tenancy-letter.pdf'],
 ];
+
+/** Say which computer the page sees, whatever the test runs on. Call it before openApp. */
+export async function pretend(page: Page, computer: 'mac' | 'windows') {
+  await page.addInitScript((mac) => {
+    const agent = navigator.userAgent.replace(/\([^)]*\)/, mac ? '(Macintosh; Intel Mac OS X 10_15_7)' : '(Windows NT 10.0; Win64; x64)');
+    Object.defineProperty(navigator, 'platform', { configurable: true, get: () => (mac ? 'MacIntel' : 'Win32') });
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, get: () => agent });
+  }, computer === 'mac');
+}
 
 export async function openApp(page: Page, setup: Setup = {}) {
   await page.addInitScript((value) => {

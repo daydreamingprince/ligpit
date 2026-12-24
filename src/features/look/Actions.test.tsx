@@ -295,7 +295,7 @@ describe('turning and reading again', () => {
     await waitFor(() => expect(core.called('rotate_file')).toEqual([{ id: 1, clockwise: true }, { id: 1, clockwise: false }]));
     core.fail('rotate_file', 'metadataFailed');
     await click(button('Turn right'));
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('This turn couldn’t be saved. Your file is unchanged.'));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('This turn couldn’t be saved. Your file is unchanged. Try again.'));
     await click(button('Dismiss'));
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -305,13 +305,13 @@ describe('turning and reading again', () => {
     await click(button('Show the text'));
     const before = document.querySelector('pre')!.textContent;
     const release = core.hold('read_again');
-    await click(button('Try reading again'));
+    await click(button('Read it again'));
     expect(screen.getAllByText(/Waiting to be read…/).length).toBeGreaterThan(0);
     expect(document.querySelector('pre')!.textContent).toBe(before);
-    expect(screen.queryByRole('button', { name: 'Try reading again' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Read it again' })).toBeNull();
     await act(async () => release());
     await waitFor(() => expect(core.called('read_again')).toEqual([{ id: 1 }]));
-    await waitFor(() => expect(button('Try reading again')).toBeInTheDocument());
+    await waitFor(() => expect(button('Read it again')).toBeInTheDocument());
   });
 
   it('offers to read a failed page again, and keeps focus in the preview', async () => {
@@ -322,7 +322,8 @@ describe('turning and reading again', () => {
     await click(button('Show the text'));
     await screen.findByText('Ligpit couldn’t read this page.');
     core.hold('read_again');
-    await click(button('Try reading again'));
+    // The paper on the desk behind offers the same words.
+    await click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Read it again' }));
     expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true);
     await press('Escape');
     expect(screen.queryByRole('dialog')).toBeNull();

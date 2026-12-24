@@ -67,7 +67,7 @@ export function Editable({ field, value, placeholder, doubtful, onInput, onCommi
       role="textbox"
       tabIndex={0}
       spellCheck={false}
-      aria-label={`${SLOT_LABEL[field]}${doubtful ? ', please check' : ''}`}
+      aria-label={`${SLOT_LABEL[field]}${value ? '' : `, ${placeholder}`}${doubtful ? ', please check' : ''}`}
       data-placeholder={placeholder}
       onInput={(event) => onInput((event.currentTarget.textContent ?? '').replace(/\n/g, ' '))}
       onFocus={() => {
@@ -285,7 +285,7 @@ export function Sentence(props: Props) {
           data-keep-focus
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          aria-label={`Drawer: ${paper.shelf ?? 'not chosen'}. Change`}
+          aria-label={paper.shelf ? `Drawer: ${paper.shelf}. Change` : `${placeholderFor(paper, 'shelf')} Drawer not chosen`}
           onClick={() => onMenu(!menuOpen)}
         >
           {paper.shelf ?? placeholderFor(paper, 'shelf')}
@@ -353,7 +353,9 @@ export function Sentence(props: Props) {
       <div className="say-mid">
         <div className="say-scroll" ref={scroll} onScroll={markMore}>
           <p className="sentence">{words}</p>
-          {reading && slowRead && <p className="note"><Icon name="info" /><span>{NOTES.slowFirstRead}</span></p>}
+          <div role="status">
+            {reading && slowRead && <p className="note"><Icon name="info" /><span>{NOTES.slowFirstRead}</span></p>}
+          </div>
           {!reading && note && (
             <p className="note">
               <Icon name={paper.state === 'locked' && !unread ? 'lock' : 'info'} />

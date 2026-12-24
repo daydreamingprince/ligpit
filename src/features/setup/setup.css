@@ -32,3 +32,9 @@
   .welcome .card-head { gap: var(--space-1); }
   .welcome .card-head canvas { width: 88px; height: 88px; }
 }
+/* Folder trouble is laid out as the first screen is: everything down the middle, one way on. */
+.sheet-card:not(.welcome) { width: 560px; align-items: center; text-align: center; text-wrap: balance; }
+.sheet-card:not(.welcome) > .mini-drawers, .sheet-card:not(.welcome) > .pathbox, .sheet-card:not(.welcome) > .card-acts { align-self: stretch; }
+.sheet-card .pathbox { text-align: start; }
+.card-acts > button { flex: 1 1 12rem; }
+.welcome > .fine { align-self: stretch; text-align: center; }

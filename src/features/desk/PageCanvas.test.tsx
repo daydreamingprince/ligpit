@@ -26,7 +26,7 @@ async function fillPictureSlots(core: ReturnType<typeof installFakeCore>) {
   return { release, blockers };
 }
 
-const NO_PDF = 'This copy of Ligpit can’t open PDFs.';
+const NO_PDF = 'This copy of Ligpit can’t open PDFs. Your file is unchanged. Install Ligpit again.';
 
 describe('PageCanvas', () => {
   it('says this copy cannot open PDFs when PDFium fails, in the page and its name', async () => {

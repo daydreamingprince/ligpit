@@ -31,6 +31,7 @@ const HANDLERS: Record<Handler, () => string> = {
   // The lines above the first mark only stop a held key on a button.
   preview: () => part('Preview.tsx', "if (event.key === 'Escape'", 'const layer'),
   layer: () => part('useLayer.ts', 'const onKeyDown', 'return {'),
+  remove: () => part('RemoveLayer.tsx', 'const keys = (event: KeyboardEvent) => {', "window.addEventListener('keydown', keys, true)"),
   size: () => part('textSize.ts', 'function keys(', 'export async function startTextSize'),
 };
 
@@ -66,6 +67,7 @@ describe('the keys card matches the code', () => {
     expect(listening).toEqual([
       // Listed on the card.
       'App.tsx', 'KeysButton.tsx', 'Preview.tsx', 'textSize.ts', 'TextSizeButton.tsx', 'Search.tsx', 'Sentence.tsx', 'ShelfView.tsx', 'WaitingGrid.tsx', 'useLayer.ts',
+      'RemoveLayer.tsx',
       // Their own screens, with Esc and Tab only, where the card does not open.
       'AboutScreen.tsx', 'WhatsNew.tsx', 'FolderNotices.tsx',
       // Only stops a held key from acting twice.

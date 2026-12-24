@@ -1507,6 +1507,78 @@ pub fn remove(vault: &Path, sha256: &str) -> Result<bool, MoneyError> {
     }
 }
 
+/// Removes a record because the last copy of its paper left the Vault,
+/// returning the exact bytes so Undo can put the same file back. Unlike
+/// [`remove`], damaged and newer records are taken too, while links and
+/// non-file entries are refused and left alone.
+pub(crate) fn take_for_trash(vault: &Path, sha256: &str) -> Result<Option<Vec<u8>>, MoneyError> {
+    if !metadata::is_valid_sha256(sha256) {
+        return Err(MoneyError::InvalidHash);
+    }
+    if check_money_subdir(vault, false)?.is_none() {
+        cache_forget_sha(vault, sha256);
+        return Ok(None);
+    }
+    let path = record_path(vault, sha256);
+    match kind_of(&path)? {
+        None => {
+            cache_forget_sha(vault, sha256);
+            Ok(None)
+        }
+        Some(EntryKind::Link) => Err(MoneyError::Link { path }),
+        Some(EntryKind::File) => {
+            let bytes = fs::read(&path).map_err(|source| MoneyError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            match remove_file_retry(&path) {
+                Ok(()) => {
+                    cache_forget_sha(vault, sha256);
+                    Ok(Some(bytes))
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    cache_forget_sha(vault, sha256);
+                    Ok(None)
+                }
+                Err(source) => Err(MoneyError::Io { path, source }),
+            }
+        }
+        Some(_) => Err(MoneyError::NotFile { path }),
+    }
+}
+
+/// Puts back the exact bytes taken by [`take_for_trash`]. The choice list is
+/// updated from the restored file, or forgets the hash if it is damaged.
+pub(crate) fn restore_trashed_bytes(
+    vault: &Path,
+    sha256: &str,
+    bytes: &[u8],
+) -> Result<(), MoneyError> {
+    if !metadata::is_valid_sha256(sha256) {
+        return Err(MoneyError::InvalidHash);
+    }
+    let Some(_dir) = check_money_subdir(vault, true)? else {
+        return Err(MoneyError::NotDirectory {
+            path: vault.to_path_buf(),
+        });
+    };
+    let path = record_path(vault, sha256);
+    match kind_of(&path)? {
+        None | Some(EntryKind::File) => {}
+        Some(EntryKind::Link) => return Err(MoneyError::Link { path }),
+        Some(_) => return Err(MoneyError::NotFile { path }),
+    }
+    metadata::atomic_replace_file(&path, bytes).map_err(|source| MoneyError::Write {
+        path: path.clone(),
+        source,
+    })?;
+    match read_record_file(&path, sha256) {
+        Ok(Some(record)) => cache_put_record(vault, &record),
+        _ => cache_forget_sha(vault, sha256),
+    }
+    Ok(())
+}
+
 /// Changes a record's currency, rescaling the number with whole-number maths.
 ///
 /// Currencies with 0, 2 or 3 decimal places are exact both ways when the

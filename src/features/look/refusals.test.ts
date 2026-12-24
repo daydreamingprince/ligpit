@@ -38,6 +38,6 @@ describe('command refusals', () => {
     expect(refusal('metadataFailed', 'renamed')).toBe(
       'This file couldn’t be renamed, so it’s unchanged. Ligpit couldn’t save its details.',
     );
-    expect(refusal('metadataFailed', 'turned')).toBe('This turn couldn’t be saved. Your file is unchanged.');
+    expect(refusal('metadataFailed', 'turned')).toBe('This turn couldn’t be saved. Your file is unchanged. Try again.');
   });
 });

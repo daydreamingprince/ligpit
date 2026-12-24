@@ -11,6 +11,7 @@ import { Sentence } from './features/desk/Sentence';
 import { useSize } from './features/desk/useSize';
 import { WaitingGrid } from './features/desk/WaitingGrid';
 import { FolderNotices } from './features/recovery/FolderNotices';
+import { RemoveLayer } from './features/remove/RemoveLayer';
 import { DropOverlay } from './features/intake/DropOverlay';
 import { KnownPapers, papersNow, placeOf } from './features/intake/KnownPapers';
 import { useHasRead } from './features/intake/useHasRead';
@@ -478,6 +479,7 @@ export default function App() {
         />
       )}
       {desk && preview && <Preview key={preview.id} onChanged={store.turned} id={preview.id} withText={preview.withText} query={preview.query} onClose={() => setPreview(null)} onNoFolder={() => void store.checkFolder()} />}
+      {desk && <RemoveLayer store={store} onRemoved={() => setPreview(null)} />}
       <DropOverlay visible={dropping && desk} />
       <div className="sr" aria-live="polite">
         <span key={state.announcement.id}>{state.announcement.text}</span>

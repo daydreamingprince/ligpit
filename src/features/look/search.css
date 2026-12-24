@@ -41,7 +41,7 @@
 }
 .search-also { margin-top: calc(-1 * var(--space-2)); font-size: var(--text-sm); color: var(--color-ink-secondary); text-align: center; }
 .search-state:not(.alone) + .search-also { padding: 0 var(--space-2); text-align: start; }
-.search-tips { align-self: center; max-width: 100%; overflow-y: auto; min-height: 0; padding: 0 var(--space-4) var(--space-2) var(--space-6); font-size: var(--text-sm); color: var(--color-ink-secondary); }
+.search-tips { align-self: center; max-width: 100%; overflow-y: auto; min-height: 0; padding: 0 var(--space-4) var(--space-2); list-style: none; text-align: center; text-wrap: balance; font-size: var(--text-sm); color: var(--color-ink-secondary); }
 .search-tips li + li { margin-top: var(--space-1); }
 
 /* The large preview: the name and Close on one line, the tools beside or below them. */
@@ -61,3 +61,6 @@
 
 /* The words searched for, in the text Ligpit read. */
 .preview-text mark { background: none; color: inherit; font-weight: var(--weight-semibold); text-decoration: underline 2px var(--color-accent); text-underline-offset: 3px; }
+
+/* The same honey wood edge as the keys and text size cards. */
+.search { border-top: 6px solid var(--color-wood); }

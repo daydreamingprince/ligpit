@@ -27,4 +27,12 @@
 .preview-no.in-text { align-items: flex-start; }
 .preview-text .filed-link { align-self: flex-start; }
 .preview-text > .secondary { align-self: flex-start; }
-.preview-text > p:empty { display: none; }
+.preview-text > p:empty { margin: 0; min-height: 0; }
+
+/* A button at its end stays where the keyboard is. */
+.preview .tb[aria-disabled='true'] { opacity: 0.45; cursor: default; }
+.preview .tb[aria-disabled='true']:hover { background: none; }
+@media (forced-colors: active) { .preview .tb[aria-disabled='true'] { opacity: 1; color: GrayText; } }
+
+/* Said to a screen reader only. */
+.preview-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

@@ -2694,7 +2694,7 @@ fn joined_total_and_tax_label_line_is_marked() {
 }
 
 #[test]
-fn money_exam_fixture_keeps_owner_corrections() {
+fn money_exam_fixture_keeps_corrected_answers() {
     let exam = papers(MONEY_EXAM_JSON);
     assert_eq!(exam.len(), 130);
     let ids: HashSet<&str> = exam.iter().map(|paper| paper.id.as_str()).collect();

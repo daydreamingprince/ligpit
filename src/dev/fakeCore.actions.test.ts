@@ -2,10 +2,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearMocks } from '@tauri-apps/api/mocks';
 import { titleFromFilename } from '../features/desk/format';
-import { installFakeCore } from './fakeCore';
+import { FAILURE_MESSAGES, installFakeCore, normalizeRequestedFilename, sanitizeComponent } from './fakeCore';
 import { fake } from './papers';
 import {
-  fileFile, getFile, listShelf, moveFile, onOcrProgress, readAgain, renameFile, rotateFile, shelfSummary, undoFiling,
+  fileFile, getFile, getPreviewText, listInbox, listShelf, moveFile, onOcrProgress, readAgain, recentFilings,
+  removalCheck, removeFile, renameFile, restoreRemoved, rotateFile, search, shelfSummary, undoFiling, vaultUseExisting,
 } from '../lib/ipc';
 
 afterEach(() => clearMocks());
@@ -73,5 +74,481 @@ describe('fake core filing', () => {
     expect(titleFromFilename(file.filename)).toBe('Hedge cutter warranty, Harbourside');
     const drawer = (await shelfSummary()).find((s) => s.shelf === 'Warranties')!;
     expect(drawer.lastFiledTitle).toBe(file.filename);
+  });
+});
+
+const refusal = async (work: Promise<unknown>) => {
+  try {
+    await work;
+  } catch (error) {
+    return error as { code: string; message: string };
+  }
+  throw new Error('expected the fake core to refuse');
+};
+
+const png = (id: number, date: string) => fake(id, 'receipt', { date, ext: 'png' });
+
+const steps: { rust: string; run: () => Promise<void> }[] = [
+  {
+    rust: 'src-tauri/tests/filing.rs::sanitize_component_handles_windows_reserved_names',
+    run: async () => {
+      const expected: [string, string][] = [
+        ['CON', '_CON'], ['NUL.txt', '_NUL.txt'], ['COM1', '_COM1'], ['LPT9', '_LPT9'],
+        ['con', '_con'], ['prn.pdf', '_prn.pdf'], ['AUX', '_AUX'], ['com9.log', '_com9.log'],
+        ['COM10.txt', 'COM10.txt'], ['LPT10.txt', 'LPT10.txt'], ['COM¹', '_COM¹'],
+        ['COM².txt', '_COM².txt'], ['COM³', '_COM³'], ['LPT¹', '_LPT¹'], ['LPT².log', '_LPT².log'],
+        ['lpt³', '_lpt³'], ['CONIN$', '_CONIN$'], ['CONOUT$.txt', '_CONOUT$.txt'], ['conin$', '_conin$'],
+        ['CONINX', 'CONINX'],
+      ];
+      for (const [input, output] of expected) expect(sanitizeComponent(input), input).toBe(output);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/filing.rs::sanitize_component_removes_bidi_controls_and_keeps_rtl_text_and_emoji',
+    run: async () => {
+      const bidi = ['\u061c', '\u200e', '\u200f', '\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069'];
+      for (const ch of bidi) expect(sanitizeComponent(`fdp${ch}exe.pdf`), `U+${ch.codePointAt(0)!.toString(16)}`).toBe('fdpexe.pdf');
+      expect(sanitizeComponent('exe\u202efdp.exe')).toBe('exefdp.exe');
+      expect(sanitizeComponent('فاتورة ٢٠٢٦.pdf')).toBe('فاتورة ٢٠٢٦.pdf');
+      expect(sanitizeComponent('עברית.pdf')).toBe('עברית.pdf');
+      expect(sanitizeComponent('😀 receipt.pdf')).toBe('😀 receipt.pdf');
+    },
+  },
+  {
+    rust: 'src-tauri/tests/filing.rs::sanitize_component_strips_forbidden_characters_and_controls',
+    run: async () => {
+      expect(sanitizeComponent('a<>:"/\\|?*b')).toBe('a b');
+      expect(sanitizeComponent('a\u0000b\nc\td')).toBe('a b c d');
+      expect(sanitizeComponent('  acme   hardware  ')).toBe('acme hardware');
+      expect(sanitizeComponent('invoice: #7 / copy')).toBe('invoice #7 copy');
+      expect(sanitizeComponent('report.pdf. . ')).toBe('report.pdf');
+      expect(sanitizeComponent('name... ')).toBe('name');
+      expect(sanitizeComponent('.hidden')).toBe('hidden');
+      expect(sanitizeComponent('')).toBe('untitled');
+      expect(sanitizeComponent('.')).toBe('untitled');
+      expect(sanitizeComponent('..')).toBe('untitled');
+      expect(sanitizeComponent(' ... ')).toBe('untitled');
+      expect(sanitizeComponent('///')).toBe('untitled');
+      expect(sanitizeComponent('Cafe\u0301.pdf')).toBe('Café.pdf');
+      const long = sanitizeComponent(`${'a'.repeat(200)}.pdf`);
+      expect([...long].length).toBeLessThanOrEqual(116);
+      expect(long.endsWith('.pdf')).toBe(true);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/paper_actions.rs::renaming_to_only_the_extension_keeps_the_extension',
+    run: async () => {
+      expect(normalizeRequestedFilename('.png', 'png')).toBe('untitled.png');
+      const paper = png(1, '2026-03-14');
+      installFakeCore({ inbox: [paper] });
+      await fileFile(1, { shelf: 'Receipts', filename: 'receipt.png' });
+      const renamed = await renameFile(1, '.png');
+      expect(renamed.file.filename).toBe('untitled.png');
+      expect(renamed.file.path).toBe('Receipts/2026/untitled.png');
+    },
+  },
+  {
+    rust: 'src-tauri/tests/paper_actions.rs::rename_file_handles_accents_long_names_and_case_collisions',
+    run: async () => {
+      const first = png(1, '2026-03-14');
+      const second = png(2, '2026-01-02');
+      installFakeCore({ inbox: [first, second] });
+      await fileFile(1, { shelf: 'Receipts', filename: 'receipt.png' });
+      await fileFile(2, { shelf: 'Receipts', filename: 'report.png' });
+      const accented = await renameFile(1, 'Café facture');
+      expect(accented.file.path).toBe('Receipts/2026/Café facture.png');
+      expect(accented.file.filename).toBe('Café facture.png');
+      expect((await getPreviewText(1)).text).toContain('Keep this for your records.');
+      const longName = `${'Receipt with a very long name '.repeat(20)}.png`;
+      const long = await renameFile(1, longName);
+      expect([...long.file.filename].length).toBeLessThanOrEqual(120);
+      expect(long.file.filename.endsWith('.png')).toBe(true);
+      const collision = await renameFile(1, 'Report');
+      expect(collision.file.path).toBe('Receipts/2026/Report (2).png');
+      const cased = await renameFile(2, 'REPORT');
+      expect(cased.file.path.toLowerCase()).toBe('receipts/2026/report.png');
+      expect(cased.file.filename).toBe('REPORT.png');
+    },
+  },
+  {
+    rust: 'src-tauri/tests/paper_actions.rs::move_file_changes_year_with_date_and_rename_uses_safe_collisions',
+    run: async () => {
+      const first = png(1, '2026-03-14');
+      const second = png(2, '2025-02-03');
+      installFakeCore({ inbox: [first, second] });
+      await fileFile(1, { shelf: 'Receipts', filename: 'receipt.png' });
+      await fileFile(2, { shelf: 'Receipts', filename: 'receipt.png' });
+      const moved = await moveFile(1, 'Receipts', '2025-02-03');
+      expect(moved.file.path).toBe('Receipts/2025/receipt (2).png');
+      expect(moved.file.year).toBe(2025);
+      expect(moved.file.date).toBe('2025-02-03');
+      expect((await listShelf('Receipts')).map((file) => file.filename).sort()).toEqual([
+        'receipt (2).png', 'receipt.png',
+      ]);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/paper_actions.rs::move_undo_restores_the_year_and_suffixes_an_occupied_old_name',
+    run: async () => {
+      const core = installFakeCore({ inbox: [png(1, '2026-03-14')] });
+      await fileFile(1, { shelf: 'Receipts', filename: 'receipt.png' });
+      const moved = await moveFile(1, 'Bills', '2025-02-03');
+      expect(moved.file.path).toBe('Bills/2025/receipt.png');
+      core.externalTake('Receipts', 2026, 'receipt.png');
+      const undone = await undoFiling(1);
+      expect(undone.restoredName).toBe('changed');
+      expect(undone.file.path).toBe('Receipts/2026/receipt (2).png');
+      expect(undone.file.date).toBe('2026-03-14');
+      expect(undone.file.year).toBe(2026);
+      expect((await shelfSummary()).find((shelf) => shelf.shelf === 'Bills')?.count).toBe(0);
+      expect((await shelfSummary()).find((shelf) => shelf.shelf === 'Receipts')?.count).toBe(1);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/paper_actions.rs::undoing_a_rename_keeps_a_page_turn_made_after_it',
+    run: async () => {
+      installFakeCore({ inbox: [png(1, '2026-03-14')] });
+      await fileFile(1, { shelf: 'Receipts', filename: 'receipt.png' });
+      await renameFile(1, 'other.png');
+      const turned = await rotateFile(1, true);
+      expect(turned.rotatedDeg).toBe(90);
+      expect(turned.ocrState).toBe('queued');
+      await vi.waitFor(async () => expect((await getFile(1)).ocrState).toBe('done'));
+      const undone = await undoFiling(1);
+      expect(undone.file.rotatedDeg).toBe(90);
+      expect((await getFile(1)).rotatedDeg).toBe(90);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/paper_actions.rs::filing_an_already_filed_paper_again_keeps_the_original_undo_step',
+    run: async () => {
+      const paper = png(1, '2026-03-14');
+      installFakeCore({ inbox: [paper] });
+      const filed = await fileFile(1, { shelf: 'Receipts', filename: 'receipt.png' });
+      const again = await fileFile(1, { shelf: 'Receipts', filename: 'receipt.png' });
+      expect(again.file.path).toBe(filed.file.path);
+      const undone = await undoFiling(1);
+      expect(undone.file.path).toBe(paper.view.path);
+      expect(undone.file.shelf).toBeNull();
+      expect((await listInbox()).map((file) => file.id)).toEqual([1]);
+      expect(await listShelf('Receipts')).toEqual([]);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/paper_actions.rs::move_and_rename_refuse_inbox_papers_and_empty_names',
+    run: async () => {
+      const paper = png(1, '2026-03-14');
+      installFakeCore({ inbox: [paper] });
+      for (const work of [moveFile(1, 'Bills'), renameFile(1, 'new.png')]) {
+        const error = await refusal(work);
+        expect(error.code).toBe('notFiled');
+        expect(error.message).toBe('File this paper first, then move or rename it.');
+      }
+      await fileFile(1, { shelf: 'Receipts', filename: 'receipt.png' });
+      const empty = await refusal(renameFile(1, '   '));
+      expect(empty).toMatchObject({ code: 'invalidName', message: 'Enter a name for this file.' });
+      const invalidShelf = await refusal(moveFile(1, 'Drawer 7' as never));
+      expect(invalidShelf).toMatchObject({ code: 'invalidShelf', message: 'Choose one of the six drawers.' });
+    },
+  },
+  {
+    rust: 'src-tauri/tests/paper_actions.rs::rotate_locked_pdf_keeps_needs_password_and_does_not_read_it',
+    run: async () => {
+      const locked = fake(1, 'receipt', { date: '2026-03-14', ext: 'pdf', ocr: 'needsPassword', name: 'locked' });
+      installFakeCore({ inbox: [locked] });
+      const states: string[] = [];
+      const unlisten = await onOcrProgress((progress) => {
+        for (const file of progress.files) states.push(file.state);
+      });
+      const turned = await rotateFile(1, true);
+      expect(turned.rotatedDeg).toBe(90);
+      expect(turned.ocrState).toBe('needsPassword');
+      await new Promise((done) => setTimeout(done, 10));
+      expect(states).toEqual([]);
+      expect((await getFile(1)).ocrState).toBe('needsPassword');
+      unlisten();
+    },
+  },
+  {
+    rust: 'src-tauri/tests/paper_actions.rs::read_again_keeps_old_text_until_new_text_is_ready_and_queues_twice_once',
+    run: async () => {
+      const paper = fake(1, 'receipt', { date: '2026-03-14' });
+      installFakeCore({ inbox: [paper] });
+      await fileFile(1, { shelf: 'Receipts' });
+      const before = await getPreviewText(1);
+      expect(before.state).toBe('done');
+      expect(before.text).toContain('Keep this for your records.');
+      expect((await search('records')).results.map((hit) => hit.id)).toEqual([1]);
+      const states: string[] = [];
+      const unlisten = await onOcrProgress((progress) => {
+        for (const file of progress.files) states.push(file.state);
+      });
+      const first = await readAgain(1);
+      expect(['queued', 'running']).toContain(first.ocrState);
+      const second = await readAgain(1);
+      expect(['queued', 'running']).toContain(second.ocrState);
+      const old = await getPreviewText(1);
+      expect(old.state).toBe('done');
+      expect(old.text).toBe(before.text);
+      expect((await search('records')).results.map((hit) => hit.id)).toEqual([1]);
+      await vi.waitFor(() => expect(states).toEqual(['running', 'done']));
+      await new Promise((done) => setTimeout(done, 10));
+      expect(states).toEqual(['running', 'done']);
+      expect((await getFile(1)).ocrState).toBe('done');
+      expect((await getPreviewText(1)).state).toBe('done');
+      unlisten();
+    },
+  },
+  {
+    rust: 'src-tauri/tests/paper_actions.rs::read_again_handles_failed_and_no_text_and_refuses_locked_pdf',
+    run: async () => {
+      const failed = fake(1, 'receipt', { date: '2026-03-14', ocr: 'failed' });
+      const empty = fake(2, 'receipt', { date: '2026-03-14', ocr: 'noText' });
+      const locked = fake(3, 'receipt', { date: '2026-03-14', ext: 'pdf', ocr: 'needsPassword', name: 'locked' });
+      installFakeCore({ inbox: [failed, empty, locked] });
+      expect((await getPreviewText(2)).state).toBe('noText');
+      expect((await getPreviewText(2)).text).toBe('');
+      for (const id of [1, 2]) {
+        const asked = await readAgain(id);
+        expect(['queued', 'running']).toContain(asked.ocrState);
+        await vi.waitFor(async () => expect((await getFile(id)).ocrState).toBe('done'));
+        expect((await getPreviewText(id)).text).toContain('Keep this for your records.');
+      }
+      const error = await refusal(readAgain(3));
+      expect(error).toMatchObject({ code: 'needsPassword', message: 'This PDF needs its password.' });
+      expect((await getFile(3)).ocrState).toBe('needsPassword');
+    },
+  },
+  {
+    rust: 'src-tauri/tests/paper_actions.rs::a_file_changed_during_the_move_is_not_filed_or_moved',
+    run: async () => {
+      const paper = png(1, '2026-03-14');
+      const core = installFakeCore({ inbox: [paper] });
+      core.fail('file_file', 'fileChanged');
+      const filing = await refusal(fileFile(1, { shelf: 'Receipts' }));
+      expect(filing).toMatchObject({ code: 'fileChanged', message: FAILURE_MESSAGES.fileChanged });
+      expect((await getFile(1)).path).toBe(paper.view.path);
+      expect(await listShelf('Receipts')).toEqual([]);
+      core.fail('file_file', null);
+      await fileFile(1, { shelf: 'Receipts', filename: 'receipt.png' });
+      core.fail('move_file', 'fileChanged');
+      const moving = await refusal(moveFile(1, 'Bills'));
+      expect(moving).toMatchObject({ code: 'fileChanged', message: 'This file changed, so nothing was moved.' });
+      expect((await getFile(1)).path).toBe('Receipts/2026/receipt.png');
+      expect(await listShelf('Bills')).toEqual([]);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/paper_actions.rs::a_filing_move_failure_after_saving_details_leaves_no_new_record',
+    run: async () => {
+      const paper = png(1, '2026-03-14');
+      const core = installFakeCore({ inbox: [paper] });
+      core.fail('file_file', 'moveFailed');
+      const error = await refusal(fileFile(1, { shelf: 'Receipts' }));
+      expect(error).toMatchObject({ code: 'moveFailed', message: FAILURE_MESSAGES.moveFailed });
+      expect((await getFile(1)).path).toBe(paper.view.path);
+      expect(await listShelf('Receipts')).toEqual([]);
+      expect((await listInbox()).map((file) => file.id)).toEqual([1]);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/paper_actions.rs::a_file_changed_during_the_move_is_not_filed_or_moved (after a move: later answers)',
+    run: async () => {
+      const paper = png(1, '2026-03-14');
+      const core = installFakeCore({ inbox: [paper] });
+      await fileFile(1, { shelf: 'Receipts', filename: 'receipt.png' });
+      const movedMessage = "This file moved, but Ligpit couldn't save all its details. It will repair this when it next starts.";
+      core.fail('move_file', { code: 'metadataFailed', message: movedMessage, after: true });
+      const moved = await refusal(moveFile(1, 'Bills'));
+      expect(moved).toMatchObject({ code: 'metadataFailed', message: movedMessage });
+      expect((await getFile(1)).path).toBe('Bills/2026/receipt.png');
+      const backMessage = "This file moved back, but Ligpit couldn't undo all its details. Check them.";
+      core.fail('move_file', null);
+      await moveFile(1, 'Receipts', '2026-03-14');
+      await moveFile(1, 'Bills');
+      core.fail('undo_filing', { code: 'moveFailed', message: backMessage, after: true });
+      const back = await refusal(undoFiling(1));
+      expect(back).toMatchObject({ code: 'moveFailed', message: backMessage });
+      expect((await getFile(1)).path).toBe('Receipts/2026/receipt.png');
+    },
+  },
+  {
+    rust: 'src-tauri/tests/remove.rs::removal_check_reports_name_copies_reading_and_trash_without_changes',
+    run: async () => {
+      const paper = fake(1, 'receipt', { date: '2026-04-10' });
+      installFakeCore({ inbox: [paper] });
+      const filed = await fileFile(1, { shelf: 'Receipts', filename: 'Corner Shop.png' });
+      const check = await removalCheck(1);
+      expect(check.name).toBe(filed.file.filename);
+      expect(check.onlyCopy).toBe(false);
+      expect(check.otherCopies).toBe(0);
+      expect(check.reading).toBe(false);
+      expect(check.canTrash).toBe(true);
+      expect((await refusal(removalCheck(999999))).code).toBe('notFound');
+      const reading = fake(2, 'receipt', { date: '2026-04-10', ocr: 'running' });
+      installFakeCore({ inbox: [reading] });
+      expect((await removalCheck(2)).reading).toBe(true);
+      installFakeCore({ inbox: [fake(1, 'receipt')], noTrash: true });
+      expect((await removalCheck(1)).canTrash).toBe(false);
+      const e = await refusal(removeFile(1));
+      expect(e).toMatchObject({ code: 'noTrash', message: FAILURE_MESSAGES.noTrash });
+      expect((await listInbox()).map((file) => file.id)).toEqual([1]);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/remove.rs::remove_file_moves_only_the_vault_copy_to_trash_and_returns_the_file',
+    run: async () => {
+      const paper = fake(1, 'receipt', { date: '2026-04-11' });
+      installFakeCore({ inbox: [paper] });
+      const filed = await fileFile(1, { shelf: 'Receipts', filename: 'receipt.png' });
+      const removed = await removeFile(1);
+      expect(removed.file.id).toBe(1);
+      expect(removed.file.path).toBe(filed.file.path);
+      expect(removed.file.sha256).toBe(paper.view.sha256);
+      expect((await refusal(getFile(1))).code).toBe('notFound');
+      expect((await refusal(removalCheck(1))).code).toBe('notFound');
+      expect(await listShelf('Receipts')).toEqual([]);
+      expect((await shelfSummary()).find((shelf) => shelf.shelf === 'Receipts')?.count).toBe(0);
+      expect(await recentFilings(10)).toEqual([]);
+      expect((await search('records')).results).toEqual([]);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/remove.rs::remove_file_moves_a_waiting_paper_and_restore_brings_it_back_to_inbox',
+    run: async () => {
+      const paper = fake(1, 'receipt', { date: '2026-04-10' });
+      installFakeCore({ inbox: [paper] });
+      const check = await removalCheck(1);
+      expect(check.onlyCopy).toBe(false);
+      expect(check.name).toBe(paper.view.filename);
+      expect(check.otherCopies).toBe(0);
+      const removed = await removeFile(1);
+      expect(removed.file.id).toBe(1);
+      expect(removed.file.path).toBe(paper.view.path);
+      expect(await listInbox()).toEqual([]);
+      expect((await search('records')).results).toEqual([]);
+      const restored = await restoreRemoved(1);
+      expect(restored.restoredName).toBe('original');
+      expect(restored.file.id).toBe(1);
+      expect(restored.file.path).toBe(paper.view.path);
+      expect((await listInbox()).map((file) => file.id)).toEqual([1]);
+      expect((await getFile(1)).ocrState).toBe('done');
+      expect((await search('records')).results.map((hit) => hit.id)).toEqual([1]);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/remove.rs::restore_removed_puts_back_bytes_name_details_text_and_counts',
+    run: async () => {
+      const paper = fake(1, 'receipt', { date: '2026-04-15' });
+      installFakeCore({ inbox: [paper] });
+      const filed = await fileFile(1, {
+        shelf: 'Receipts', date: '2026-04-15', store: 'Corner Shop', item: 'Table Lamp', dueDate: '2027-04-05',
+      });
+      const before = await getFile(1);
+      expect(before.store).toBe('Corner Shop');
+      expect(before.item).toBe('Table Lamp');
+      expect(before.dueDate).toBe('2027-04-05');
+      await removeFile(1);
+      expect((await refusal(getFile(1))).code).toBe('notFound');
+      const restored = await restoreRemoved(1);
+      expect(restored.restoredName).toBe('original');
+      expect(restored.file.path).toBe(filed.file.path);
+      expect(restored.file.filename).toBe(before.filename);
+      expect(restored.file.store).toBe('Corner Shop');
+      expect(restored.file.item).toBe('Table Lamp');
+      expect(restored.file.date).toBe('2026-04-15');
+      expect(restored.file.dueDate).toBe('2027-04-05');
+      expect((await getFile(1)).store).toBe('Corner Shop');
+      expect((await listShelf('Receipts')).map((file) => file.id)).toEqual([1]);
+      expect((await shelfSummary()).find((shelf) => shelf.shelf === 'Receipts')?.count).toBe(1);
+      expect((await recentFilings(10)).map((file) => file.id)).toEqual([1]);
+      expect((await search('records')).results.map((hit) => hit.id)).toEqual([1]);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/remove.rs::restore_removed_gives_a_taken_name_a_number_and_says_changed',
+    run: async () => {
+      const core = installFakeCore({ inbox: [fake(1, 'receipt', { date: '2026-04-16' })] });
+      const filed = await fileFile(1, { shelf: 'Receipts', date: '2026-04-16', filename: 'Desk.png' });
+      await removeFile(1);
+      core.externalTake('Receipts', 2026, filed.file.filename);
+      const restored = await restoreRemoved(1);
+      expect(restored.restoredName).toBe('changed');
+      expect(restored.file.path).not.toBe(filed.file.path);
+      expect(restored.file.filename).not.toBe(filed.file.filename);
+      expect(restored.file.filename).toContain(' (2)');
+      expect((await getFile(1)).path).toBe(restored.file.path);
+      expect((await shelfSummary()).find((shelf) => shelf.shelf === 'Receipts')?.count).toBe(1);
+      expect((await search('records')).results.map((hit) => hit.id)).toEqual([1]);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/remove.rs::two_removals_and_one_undo_bring_back_only_the_second_paper',
+    run: async () => {
+      const first = fake(1, 'receipt', { date: '2026-04-17', item: 'First Item', store: 'Corner Shop' });
+      const second = fake(2, 'receipt', { date: '2026-04-18', item: 'Second Item', store: 'Corner Shop' });
+      installFakeCore({ inbox: [first, second] });
+      await fileFile(1, { shelf: 'Receipts', date: '2026-04-17', item: 'First Item' });
+      await fileFile(2, { shelf: 'Receipts', date: '2026-04-18', item: 'Second Item' });
+      await removeFile(1);
+      await removeFile(2);
+      expect(await listShelf('Receipts')).toEqual([]);
+      const restored = await restoreRemoved(2);
+      expect(restored.restoredName).toBe('original');
+      expect((await refusal(getFile(1))).code).toBe('notFound');
+      expect((await listShelf('Receipts')).map((file) => file.id)).toEqual([2]);
+      expect((await shelfSummary()).find((shelf) => shelf.shelf === 'Receipts')?.count).toBe(1);
+      expect((await recentFilings(10)).map((file) => file.id)).toEqual([2]);
+      const hits = (await search('Second')).results.map((hit) => hit.id);
+      expect(hits).toContain(2);
+      expect(hits).not.toContain(1);
+      expect((await refusal(restoreRemoved(2))).code).toBe('undoUnavailable');
+      expect((await refusal(restoreRemoved(999999))).code).toBe('undoUnavailable');
+    },
+  },
+  {
+    rust: 'src-tauri/tests/remove.rs::remove_file_refuses_a_changed_or_missing_paper_and_unknown_ids',
+    run: async () => {
+      const gone = fake(1, 'receipt', { date: '2026-04-22' });
+      gone.gone = true;
+      installFakeCore({ inbox: [gone] });
+      expect((await refusal(removeFile(1))).code).toBe('fileMissing');
+      expect((await refusal(removalCheck(1))).code).toBe('fileMissing');
+      expect((await refusal(removeFile(999999))).code).toBe('notFound');
+      expect((await refusal(removalCheck(999999))).code).toBe('notFound');
+      expect((await refusal(restoreRemoved(999999))).code).toBe('undoUnavailable');
+    },
+  },
+  {
+    rust: 'src-tauri/tests/remove.rs::restoring_a_paper_that_was_being_read_queues_it_for_reading_again',
+    run: async () => {
+      const reading = fake(1, 'receipt', { date: '2026-04-23', ocr: 'running' });
+      installFakeCore({ inbox: [reading] });
+      expect((await removalCheck(1)).reading).toBe(true);
+      await removeFile(1);
+      const restored = await restoreRemoved(1);
+      expect(['queued', 'running']).toContain(restored.file.ocrState);
+      await vi.waitFor(async () => expect((await getFile(1)).ocrState).toBe('done'));
+      expect((await getPreviewText(1)).text).toContain('Keep this for your records.');
+    },
+  },
+  {
+    rust: 'src-tauri/src/commands/mod.rs::session (missing folder refuses filing and choosing it again)',
+    run: async () => {
+      const core = installFakeCore({ inbox: [fake(1, 'receipt')], status: { state: 'missing' } });
+      const paper = fake(1, 'receipt');
+      const blocked = await refusal(fileFile(1, { shelf: 'Receipts' }));
+      expect(blocked).toMatchObject({ code: 'vaultMissing', message: FAILURE_MESSAGES.vaultMissing });
+      const again = await refusal(vaultUseExisting('/made-up/Documents/Ligpit Vault'));
+      expect(again.code).toBe('vaultMissing');
+      core.setStatus({ state: 'ready' });
+      expect((await fileFile(1, { shelf: 'Receipts' })).file.id).toBe(paper.view.id);
+    },
+  },
+];
+
+describe('the pretend core follows the Rust core', () => {
+  it.each(steps)('$rust', async ({ run }) => {
+    await run();
   });
 });

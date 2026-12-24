@@ -391,7 +391,7 @@ fn existing_vault_file(session: &VaultSession, rel_path: &str) -> Result<PathBuf
     Ok(path)
 }
 
-fn resolve_row(session: &VaultSession, id: i64) -> Result<FileRow, CommandError> {
+pub(crate) fn resolve_row(session: &VaultSession, id: i64) -> Result<FileRow, CommandError> {
     let row = session
         .db
         .file_by_id(id)
@@ -498,7 +498,7 @@ fn file_view_with_lookup(row: &FileRow, lookup: &OcrLookup) -> FileView {
     }
 }
 
-fn file_view(session: &VaultSession, row: &FileRow) -> FileView {
+pub(crate) fn file_view(session: &VaultSession, row: &FileRow) -> FileView {
     let lookup = OcrLookup::for_row(session, row);
     file_view_with_lookup(row, &lookup)
 }
@@ -559,10 +559,7 @@ fn raw_suggestion_for_row_with_text(
 ) -> Suggestion {
     let filename = basename(&row.vault_rel_path);
     let ext = row.ext.to_ascii_lowercase();
-    let exif_date = if matches!(
-        ext.as_str(),
-        "jpg" | "jpeg" | "tif" | "tiff" | "heic" | "webp"
-    ) {
+    let exif_date = if crate::intake::is_image_extension(&ext) && ext != "png" {
         existing_vault_file(session, &row.vault_rel_path)
             .ok()
             .and_then(|path| exif_date_from_file(&path))
@@ -1246,10 +1243,7 @@ fn encode_png(image: &DynamicImage) -> Result<Vec<u8>, CommandError> {
 }
 
 fn is_image_ext(ext: &str) -> bool {
-    matches!(
-        ext,
-        "jpg" | "jpeg" | "png" | "webp" | "tif" | "tiff" | "heic"
-    )
+    crate::intake::is_image_extension(ext)
 }
 
 fn filed_shelf_kind(row: &FileRow) -> Option<ShelfKind> {
@@ -1369,6 +1363,21 @@ fn metadata_changed_apart_from_turn(written: &Metadata, current: Option<&Metadat
         // A missing record file (deleted or not yet synced) is treated as the
         // filing's own record unchanged, so Undo restores what was there before.
         None => false,
+    }
+}
+
+fn metadata_unchanged_apart_from_turn(written: &Metadata, current: Option<&Metadata>) -> bool {
+    match current {
+        Some(current) => {
+            let mut expected = written.clone();
+            expected.rotated_deg = None;
+            expected.last_known_rel_path.clear();
+            let mut actual = current.clone();
+            actual.rotated_deg = None;
+            actual.last_known_rel_path.clear();
+            expected == actual
+        }
+        None => true,
     }
 }
 
@@ -1681,6 +1690,8 @@ impl AppState {
                 .and_then(|value| value.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
+            let _ = super::remove::record_copied_in(&session.root, &sha);
+            self.mark_copied_in(&sha);
 
             let mut ocr_state = "queued".to_string();
             if ext == "pdf" {
@@ -3581,29 +3592,63 @@ impl AppState {
             Some(current_for_restore)
         } else if other_holder {
             let unchanged = record.written_metadata.as_ref().is_some_and(|written| {
-                current_metadata
-                    .as_ref()
-                    .is_none_or(|current| current == written)
+                metadata_unchanged_apart_from_turn(written, current_metadata.as_ref())
             });
             if unchanged {
+                let current_rotation = current_metadata
+                    .as_ref()
+                    .and_then(|current| current.rotated_deg);
                 let restored = match &record.previous_metadata {
                     Some(previous) => {
+                        let mut restored_metadata = previous.clone();
+                        let previous_path_held_elsewhere = session
+                            .db
+                            .files()
+                            .map(|rows| {
+                                rows.iter().any(|other| {
+                                    other.id != id
+                                        && other.sha256 == record.sha256
+                                        && metadata::same_rel_path(
+                                            &other.vault_rel_path,
+                                            &restored_metadata.last_known_rel_path,
+                                        )
+                                })
+                            })
+                            .unwrap_or(false);
+                        if !previous_path_held_elsewhere {
+                            restored_metadata.last_known_rel_path = restored_rel_path.clone();
+                        }
+                        if current_rotation.is_some() {
+                            restored_metadata.rotated_deg = current_rotation;
+                        }
                         let saved = metadata_writable
-                            && metadata::write_metadata(&session.root, previous).is_ok();
+                            && metadata::write_metadata(&session.root, &restored_metadata).is_ok();
                         details_saved &= saved;
                         if !details_saved {
-                            pending_restore = Some(Some(previous.clone()));
+                            pending_restore = Some(Some(restored_metadata.clone()));
                         }
-                        previous.clone()
+                        restored_metadata
                     }
                     None => {
-                        let saved = metadata_writable
-                            && metadata::remove_metadata(&session.root, &record.sha256).is_ok();
-                        details_saved &= saved;
-                        if !details_saved {
-                            pending_restore = Some(None);
+                        if let Some(rotation) = current_rotation {
+                            let mut kept = Metadata::new(&record.sha256, &restored_rel_path);
+                            kept.set_rotation_deg(rotation);
+                            let saved = metadata_writable
+                                && metadata::write_metadata(&session.root, &kept).is_ok();
+                            details_saved &= saved;
+                            if !details_saved {
+                                pending_restore = Some(Some(kept.clone()));
+                            }
+                            kept
+                        } else {
+                            let saved = metadata_writable
+                                && metadata::remove_metadata(&session.root, &record.sha256).is_ok();
+                            details_saved &= saved;
+                            if !details_saved {
+                                pending_restore = Some(None);
+                            }
+                            Metadata::new(&record.sha256, &restored_rel_path)
                         }
-                        Metadata::new(&record.sha256, &restored_rel_path)
                     }
                 };
                 shared_ok = session

@@ -13,8 +13,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 /// Maps the rules' paper kinds to the amount reader's kinds. A guessed
 /// receipt keeps its amount only when labels clearly said it is a payment.
@@ -133,6 +134,67 @@ enum WorkerMessage {
 struct WorkerEntry {
     token: u64,
     sender: Sender<WorkerMessage>,
+    activity: Arc<WorkerActivity>,
+}
+
+struct WorkerActivity {
+    state: Mutex<(bool, usize)>,
+    changed: Condvar,
+}
+
+impl WorkerActivity {
+    fn new() -> Self {
+        Self {
+            // The initial backfill counts as work until the thread finishes it.
+            state: Mutex::new((true, 0)),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn set_busy(&self, busy: bool, finished_one: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.0 = busy;
+        if finished_one {
+            state.1 = state.1.saturating_sub(1);
+        }
+        self.changed.notify_all();
+    }
+
+    fn note_message(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.1 += 1;
+        self.changed.notify_all();
+    }
+
+    fn drop_message(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.1 = state.1.saturating_sub(1);
+        self.changed.notify_all();
+    }
+
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.0 = false;
+        state.1 = 0;
+        self.changed.notify_all();
+    }
+
+    fn wait_idle(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        while state.0 || state.1 > 0 {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next, _) = self
+                .changed
+                .wait_timeout(state, deadline.saturating_duration_since(now))
+                .unwrap_or_else(|p| p.into_inner());
+            state = next;
+        }
+        true
+    }
 }
 
 static WORKERS: Mutex<Option<HashMap<PathBuf, WorkerEntry>>> = Mutex::new(None);
@@ -148,20 +210,34 @@ pub(crate) fn spawn_worker(
 ) -> Option<(u64, JoinHandle<()>)> {
     let (sender, receiver) = mpsc::channel::<WorkerMessage>();
     let token = NEXT_WORKER.fetch_add(1, Ordering::SeqCst);
+    let activity = Arc::new(WorkerActivity::new());
     {
         let mut guard = WORKERS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard
-            .get_or_insert_with(HashMap::new)
-            .insert(root.clone(), WorkerEntry { token, sender });
+        guard.get_or_insert_with(HashMap::new).insert(
+            root.clone(),
+            WorkerEntry {
+                token,
+                sender,
+                activity: Arc::clone(&activity),
+            },
+        );
     }
     let thread_root = root.clone();
     let thread_token = token;
+    let thread_activity = Arc::clone(&activity);
     match std::thread::Builder::new()
         .name("ligpit-money-backfill".to_string())
         .spawn(move || {
-            run_worker(&thread_root, &db, &gates, &cancel, receiver);
+            run_worker(
+                &thread_root,
+                &db,
+                &gates,
+                &cancel,
+                receiver,
+                &thread_activity,
+            );
             unregister_worker(&thread_root, thread_token);
         }) {
         Ok(handle) => Some((token, handle)),
@@ -169,6 +245,25 @@ pub(crate) fn spawn_worker(
             unregister_worker(&root, token);
             None
         }
+    }
+}
+
+/// Waits until the folder's money thread has finished its backfill and any
+/// message it was asked to handle. Used by tests that inspect the folder
+/// after background work.
+pub(crate) fn wait_until_idle(vault: &Path, timeout: Duration) -> bool {
+    let activity = {
+        let guard = WORKERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .as_ref()
+            .and_then(|map| map.get(vault))
+            .map(|entry| Arc::clone(&entry.activity))
+    };
+    match activity {
+        Some(activity) => activity.wait_idle(timeout),
+        None => true,
     }
 }
 
@@ -180,24 +275,32 @@ pub(crate) fn unregister_worker(vault: &Path, token: u64) {
         return;
     };
     if map.get(vault).is_some_and(|entry| entry.token == token) {
-        map.remove(vault);
+        if let Some(entry) = map.remove(vault) {
+            entry.activity.close();
+        }
     }
 }
 
 /// Names a paper whose reading just finished to the background money thread.
 /// This never waits for a gate, so it is safe on the reading thread.
 pub(crate) fn notify_reading_finished(vault: &Path, sha256: &str) {
-    let sender = {
+    let target = {
         let guard = WORKERS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard
             .as_ref()
             .and_then(|map| map.get(vault))
-            .map(|entry| entry.sender.clone())
+            .map(|entry| (entry.sender.clone(), Arc::clone(&entry.activity)))
     };
-    if let Some(sender) = sender {
-        let _ = sender.send(WorkerMessage::ReadingFinished(sha256.to_string()));
+    if let Some((sender, activity)) = target {
+        activity.note_message();
+        if sender
+            .send(WorkerMessage::ReadingFinished(sha256.to_string()))
+            .is_err()
+        {
+            activity.drop_message();
+        }
     }
 }
 
@@ -207,20 +310,26 @@ pub(crate) fn notify_shop_answer(vault: &Path, shop: Option<&str>, currency: &st
     let Some(shop_key) = shop.and_then(money::shop_key) else {
         return;
     };
-    let sender = {
+    let target = {
         let guard = WORKERS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard
             .as_ref()
             .and_then(|map| map.get(vault))
-            .map(|entry| entry.sender.clone())
+            .map(|entry| (entry.sender.clone(), Arc::clone(&entry.activity)))
     };
-    if let Some(sender) = sender {
-        let _ = sender.send(WorkerMessage::ShopAnswer {
-            shop_key,
-            currency: currency.to_string(),
-        });
+    if let Some((sender, activity)) = target {
+        activity.note_message();
+        if sender
+            .send(WorkerMessage::ShopAnswer {
+                shop_key,
+                currency: currency.to_string(),
+            })
+            .is_err()
+        {
+            activity.drop_message();
+        }
     }
 }
 
@@ -230,12 +339,15 @@ fn run_worker(
     gates: &Arc<Gates>,
     cancel: &Arc<AtomicBool>,
     receiver: Receiver<WorkerMessage>,
+    activity: &WorkerActivity,
 ) {
     let _ = money::load_choice_cache(root, Some(cancel));
     if cancel.load(Ordering::SeqCst) {
+        activity.close();
         return;
     }
     run_backfill(root, db, gates, cancel);
+    activity.set_busy(false, false);
     #[cfg(debug_assertions)]
     testing::note_worker_waiting();
     loop {
@@ -247,7 +359,9 @@ fn run_worker(
                 if cancel.load(Ordering::SeqCst) {
                     break;
                 }
+                activity.set_busy(true, false);
                 fill_named(root, db, gates, cancel, &sha256);
+                activity.set_busy(false, true);
                 #[cfg(debug_assertions)]
                 testing::note_fill_done();
             }
@@ -255,13 +369,16 @@ fn run_worker(
                 if cancel.load(Ordering::SeqCst) {
                     break;
                 }
+                activity.set_busy(true, false);
                 fill_shop_answer(root, db, gates, cancel, &shop_key, &currency);
+                activity.set_busy(false, true);
                 #[cfg(debug_assertions)]
                 testing::note_fill_done();
             }
             Err(_) => break,
         }
     }
+    activity.close();
 }
 
 fn store_for_sha(root: &Path, db: &Db, sha256: &str) -> Option<String> {

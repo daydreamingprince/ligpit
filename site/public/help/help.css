@@ -32,6 +32,13 @@ dd{flex:1 1 9rem}
  .sheet{padding:24px 16px}
  .group{margin-top:32px}
 }
+/* paper prints no backgrounds: tabs and bullets are drawn with ink, and an answer stays in one piece */
 @media print{
  .index{display:none}
+ .sheet{padding:0}
+ .tab{display:table;break-after:avoid;background:none;color:#000;border:1px solid #000;margin-top:4px}
+ .group{margin-top:24px}
+ article{break-inside:avoid;padding:16px 0}
+ h2{break-after:avoid}
+ article li::before{width:0;height:0;background:none;border:2.5px solid #000}
 }
