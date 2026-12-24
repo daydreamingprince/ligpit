@@ -10,7 +10,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "total chosen over subtotal, tax and item count"
     }
   },
@@ -160,7 +160,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "full new balance is the bill total, not the minimum amount due"
     }
   },
@@ -175,7 +175,7 @@
       "currency": "PHP",
       "direction": "in",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "net pay is the amount actually paid to the employee"
     }
   },
@@ -190,7 +190,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "invoice total due with subtotal and VAT separated"
     }
   },
@@ -644,7 +644,7 @@
       "currency": "JPY",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "grouped thousands in 0-decimal JPY"
     }
   },
@@ -659,7 +659,7 @@
       "currency": "SGD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "no currency symbol but Singapore GST/address clue resolves SGD"
     }
   },
@@ -869,7 +869,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "TOTAL DUE is chosen over the deposit line; the Cebu clue chooses PHP."
     }
   },
@@ -884,7 +884,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "The instalment is not the total; the total line is 12,000.00 in PHP."
     }
   },
@@ -929,7 +929,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Quantity is excluded; the money total is 150.00 in PHP and SARI is a word."
     }
   },
@@ -944,7 +944,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": true,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "The total line is cut off; the item price must not be offered as the total."
     }
   },
@@ -959,7 +959,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": true,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "A cut-off total stays empty even with an item and subtotal."
     }
   },
@@ -974,7 +974,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": true,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "A phone number sits between the total label and its amount, so mark the amount for checking."
     }
   },
@@ -1004,7 +1004,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": true,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "A date sits between the total label and amount, so the amount is marked for checking."
     }
   },

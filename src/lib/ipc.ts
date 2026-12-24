@@ -38,6 +38,18 @@ export interface FileView {
   rotatedDeg: number;
 }
 
+export interface ReminderRow {
+  sha256: string;
+  path: string;
+  title: string;
+  shelf: Shelf | null;
+  /** YYYY-MM-DD */
+  dueDate: string;
+  /** "pending" or "snoozed" in the lists. */
+  state: string;
+  note: string | null;
+}
+
 export type DocKind = 'receipt' | 'warranty' | 'bill' | 'id' | 'medical' | 'letter' | 'unknown';
 
 export interface DescribedFile {
@@ -49,6 +61,21 @@ export interface DescribedFile {
 export interface CommandErrorEnvelope {
   code: string;
   message: string;
+}
+
+/** Names as in src-tauri/src/amounts.rs. */
+export type MoneyDirection = 'out' | 'in' | 'notPayment';
+
+export interface AmountReading {
+  /**
+   * Whole smallest units (the core's i64) as text, so very large totals keep every digit.
+   * With no currency, the number is in hundredths.
+   */
+  totalMinor: string | null;
+  currency: string | null;
+  moneyDirection: MoneyDirection | null;
+  amountNeedsCheck: boolean;
+  currencyIsGuess: boolean;
 }
 
 export interface SuggestionView {
@@ -64,6 +91,8 @@ export interface SuggestionView {
   docKind: DocKind;
   doubtfulFields: string[];
   altDate: string | null;
+  /** What the paper says about money, from its saved record first, else its saved text. */
+  money?: AmountReading | null;
 }
 
 export interface FileEdits {
@@ -73,6 +102,9 @@ export interface FileEdits {
   item?: string;
   filename?: string;
   dueDate?: string;
+  totalMinor?: string;
+  currency?: string;
+  moneyDirection?: MoneyDirection;
 }
 
 export interface ImportProgress {

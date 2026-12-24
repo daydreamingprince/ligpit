@@ -40,15 +40,21 @@ Command error codes:
 | `notFile` | The path is not a regular file. |
 | `shelfRequired` | `file_file` was called without a drawer. |
 | `invalidShelf` | The drawer is not one of the six. |
-| `invalidDate` | A date was not a real `YYYY-MM-DD` date. |
-| `metadataFailed` | The file's metadata could not be saved. |
+| `invalidDate` | A date was not a real `YYYY-MM-DD` date, or a snooze date was not after today. |
+| `invalidSha` | A paper's content hash was not valid. Nothing was changed. |
+| `invalidNote` | A reminder note was too long or had an unsupported character. Nothing was changed. |
+| `noReminder` | The paper has no reminder for that action. Nothing was changed. |
+| `nothingToUndo` | There is no reminder action to undo in this Vault session. Nothing was changed. |
+| `metadataFailed` | The file's metadata could not be saved or was damaged. A damaged record is left untouched. |
+| `invalidAmount` | A money field was not a valid amount, currency code or direction. Nothing was changed. |
+| `moneyFailed` | A typed money change could not be read or saved, or the paper's money record is damaged. Nothing was changed. Damaged records never block filing, moving or Undo when no typed money change is involved, and are left untouched. |
 | `moveFailed` | A move failed and nothing was lost. For `file_file` the file is still in Inbox; for a filed paper the message names a read-only folder or says nothing was changed. |
 | `notFiled` | `move_file` or `rename_file` was called on a paper still in Inbox. |
 | `invalidName` | `rename_file` was called with an empty name. |
 | `fileChanged` | The file's bytes no longer match what Ligpit filed, so nothing was moved. |
 | `fileInUse` | Windows refused the move because another program has the file open. |
 | `notDownloaded` | The file is a synced-folder placeholder that is not downloaded. |
-| `newerLigpit` | A newer Ligpit saved this paper's details. Nothing was moved or written. |
+| `newerLigpit` | A newer Ligpit saved this paper's details or money record. Reminder changes and typed money changes refuse it and leave it untouched; nothing was moved or written. Without a typed money change, a newer money record is left untouched and does not block the action. |
 | `unsupported` | Ligpit does not read this type of file. |
 | `showFailed` | The system could not show the file in Finder or Explorer. |
 | `indexFailed` | The index could not be read, rebuilt or updated. |
@@ -156,7 +162,10 @@ arrive at once.
   "item": "Claw Hammer",
   "filename": "2026-03-14_Acme-Hardware_claw-hammer-receipt.png",
   "dueDate": null,
-  "reminderNote": null
+  "reminderNote": null,
+  "totalMinor": null,
+  "currency": null,
+  "moneyDirection": null
 }
 ```
 
@@ -164,7 +173,31 @@ Every field is optional on the wire. `shelf` is required by `file_file`. An
 absent `date`, `store`, `item` or `filename` uses the suggestion; an empty
 string clears an optional value or falls back to the suggested date/name.
 `filename` is always passed through the same safe naming rules as suggestions.
-The year folder comes from the chosen date.
+The year folder comes from the chosen date. `totalMinor` is whole smallest
+units as text in the chosen currency's scale; an empty string removes the
+amount. `currency` is a three-letter ISO 4217 code (uppercased) or an empty
+string is invalid; when `totalMinor` is also present it is taken to be in that
+currency's scale, otherwise the saved amount is rescaled. `moneyDirection` is
+`out`, `in` or `notPayment`. Invalid values return `invalidAmount` before
+anything changes. Any money edit makes the saved record `typed`, so reading or
+backfill never replaces it, but only choosing a currency counts as a currency
+answer for the shop and the usual currency.
+
+The window sends `currency` only when the person chooses a currency or
+explicitly confirms the currency shown for a guessed paper
+(`currencyIsGuess: true`). To confirm the guessed currency while filing, the
+window sends the shown three-letter code in `currency`, for example
+`{ "store": "Pine Mart", "totalMinor": "4500", "currency": "PHP", "moneyDirection": "out" }`;
+`totalMinor` is optional and, when sent, is in that currency's scale, otherwise
+the saved amount is rescaled. The window must include `currency` even when the
+code equals the guess, and must not include a currency code merely because a
+guess is shown or the person changed only the amount or direction. Correcting
+only the amount sends `totalMinor` (and `moneyDirection` if changed) with
+`currency` omitted or `null`; on a paper with its own clear sign the sign still
+fills the record, and on a guessed-currency paper the guess is not saved, but
+in neither case is the shop remembered or other papers filled. Choosing a
+currency through `money_set_currency` counts as choosing; clearing with `null`
+does not.
 
 ### `FileResult`
 
@@ -177,6 +210,25 @@ The year folder comes from the chosen date.
 
 `file` is the updated `FileView`; `from` is the Vault-relative path before the
 command ran. Returned by `file_file`, `move_file` and `rename_file`.
+
+### `ReminderRow`
+
+```json
+{
+  "sha256": "5f0c...",
+  "path": "Bills/2026/water-bill.pdf",
+  "title": "Water bill, Acme Utilities",
+  "shelf": "Bills",
+  "dueDate": "2026-03-14",
+  "state": "pending",
+  "note": "Bring the blue slip"
+}
+```
+
+One open reminder. `shelf` is `null` for papers in Inbox. `state` is
+`pending` or `snoozed` in the lists; a snoozed reminder is left out until its
+snooze date. `note` is `null` when there is no note. Identical copies of the
+same paper show once.
 
 ## Commands
 
@@ -428,12 +480,44 @@ No network, no model, no default shelf.
   "reminder": null,
   "docKind": "receipt",
   "doubtfulFields": [],
-  "altDate": null
+  "altDate": null,
+  "money": {
+    "totalMinor": "125000",
+    "currency": "PHP",
+    "moneyDirection": "out",
+    "amountNeedsCheck": false,
+    "currencyIsGuess": false
+  }
 }
 ```
 
 `docKind` is `receipt`, `warranty`, `bill`, `id`, `medical`, `letter` or
-`unknown`. `doubtfulFields` names fields to check (for example `date`,
+`unknown`. `money` is `null` when the paper has no amount reading; otherwise
+it holds the saved money record first, or an amount worked out from the saved
+text when no record exists. A guessed currency is shown with
+`currencyIsGuess: true` and is never saved; an amount with no currency yet is
+in hundredths (`currency: null`). A clear currency sign or code on the paper
+settles the currency by itself, whatever was remembered. A country, address or
+tax clue alone is only a guess, offered after the usual currency; a clue beside
+a shared sign (`$`, `kr`, `¥`, `£`, `₩`, `Rs`) may settle which currency that
+sign means. A person's chosen currency for a shop settles that shop's later
+papers without a guess mark, matching the same shop written with different
+capitals, spaces, accents, `Inc.`, `Corp.`, `Store`, or a branch in brackets or
+after a dash that has a space on at least one side. A dash is not a branch
+separator when the words after it name a kind of shop (for example pharmacy,
+bakery, cafe, clinic, hardware or optical), so `Pine Mart-Pharmacy` and
+`Pine Mart - Pharmacy` are not merged into `Pine Mart`; when unsure, Ligpit
+treats the names as two shops. Letters outside Latin (Japanese, Greek, Cyrillic
+and others) keep their letters in the key. A paper with no shop name asks each
+time and offers the usual currency first. The newest chosen answer for a shop
+wins; papers already filed stay as they are, except that a background fill can
+fill the currency of older untyped papers for that shop that have none. Currency
+choices come only from typed records that carry the recorded currency-choice
+time; a typed record from before that marker existed is not remembered as an
+answer (this branch was never released). That list is read once in the
+background after opening and kept current as records change, and each open
+folder has its own list.
+`doubtfulFields` names fields to check (for example `date`,
 `shelf`, `store`, `item`). When an ambiguous numeric date has two readings,
 `dateNeedsCheck` is true and `altDate` holds the other reading (also listed as
 `date` in `doubtfulFields`). `reminder` is `null` or
@@ -485,8 +569,34 @@ overwritten and a collision gets a numbered suffix. Metadata `.ligpit` JSON is
 written before and after the move; if the index update fails after the move,
 the file and metadata are still correct after a rebuild and the command returns
 `indexFailed`. A file still being read can be filed, and its OCR result lands on
-the new row by content hash. Calling `file_file` twice quickly files once: the
-second call returns the same filed file with `from` set to the new path.
+the new row by content hash. Money edits are checked and saved with the paper.
+When no amount was typed, a paper with no finished reading gets no money record
+yet; when its reading finishes, an amount is filled in if it is still filed. A
+reading that finishes while the paper is being filed is filled in after filing
+without reopening the folder. A finished reading that truly has no amount may
+keep an empty record so it is not read again. A damaged or newer money record
+never blocks filing: it is left byte-for-byte untouched and the paper still
+files. Only choosing a currency in `FileEdits` (a non-empty `currency`) counts as a
+currency answer; correcting only the amount or direction does not, even when
+the paper has its own clear sign or was shown with a guessed currency. Choosing
+a currency remembers it for the normalised shop in this folder and sends a
+background fill job to the folder's money worker, off the filing thread.
+`file_file` returns without waiting for that fill. The worker fills older
+papers for that shop that have no currency and are not typed, taking each
+paper's gates, re-reading its record and shop, and writing only if the answer
+is still current, the record still exists, is still untyped and still has no
+currency, rescaling amounts with the same rule and marking any inexact amount
+for check. A newer answer for the shop, Undo of the answer before its turn,
+removing the record, a typed amount or closing the folder wins. Work remaining
+after an early close finishes on the next opening using the remembered shop
+answer. A kept reading, backfill or clear sign does not change what was
+remembered. Backfill leaves currency open and marks the amount for check when
+the paper's shop has no remembered answer; when the shop has one, backfill uses
+that answer, never the usual currency, both for papers with no record and for
+remaining untyped papers with no currency. If disk refuses to save a self-read
+amount, the paper still files and the background backfill fills it in later. If a typed amount cannot be saved,
+papers, metadata and money are left as they were and nothing moves. Calling `file_file` twice quickly files once:
+the second call returns the same filed file with `from` set to the new path.
 
 ### `undo_filing(id)`
 
@@ -558,9 +668,52 @@ stays as it is. If the old year folder was created by the move and is now
 empty, it is removed; drawer folders are never removed. The command is safe
 for a double call, for undo right after `file_file`, `move_file` or
 `rename_file` returns, for undo while another paper is being moved, and for
-filing the same paper again after undo. If the move back succeeds but the index
-update fails, it returns `indexFailed`; the file and metadata are already
-restored and the next start shows the file correctly.
+filing the same paper again after undo. Undo also puts back or removes the
+money record written by filing; if the money record was changed after filing
+it is kept, and a damaged or newer money record is left untouched while the
+paper still returns to Inbox. If the undone filing supplied a shop's remembered
+currency and no other filed paper still carries that answer, the shop asks
+again, and a background fill job for that answer stops at its next check;
+papers already filled stay as they are. If the move back succeeds but the
+index update fails, it returns
+`indexFailed`; the file and metadata are already restored and the next start
+shows the file correctly.
+
+### `money_set_currency(id, currency?)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `id` | number | Index id of a filed paper. |
+| `currency` | string or null | Three-letter ISO 4217 code, or `null` to clear the chosen currency. |
+
+Result: none (`null` on the wire).
+
+The record is rescaled to the new currency's decimal places using whole-number
+arithmetic; a change that cannot be exact keeps the old total and places and
+sets `amountNeedsCheck`. Choosing a non-null currency makes the answer
+`typed`, so reading or backfill never replaces it, except that a later reading
+fills in a missing amount while keeping the chosen currency. It also records a
+new currency-choice time for that paper's normalised shop in this folder for
+later papers, and sends the folder's background money worker to fill older
+untyped papers for that shop that have none, rescaling their amounts by the
+same rule. Choosing the same currency again still records a new answer time
+and sends the fill. The worker takes each paper's gates, re-reads the record
+and shop, and writes only while the answer is still current, the record still
+exists, is still untyped and still has no currency; a newer answer, Undo before
+its turn, removing the record, a typed amount or closing wins, and remaining
+work finishes on the next opening using the remembered answer. Choosing `null`
+does not count as an answer: it clears the currency and its choice-time marker
+without changing the record's source, and when there is no saved record it
+changes nothing. A filed paper with no saved record starts from its saved
+reading, just as `file_file` does; if its reading has not finished, the record
+keeps the chosen currency and no amount, and the later reading fills in only
+the amount. Invalid codes return `invalidAmount` and change nothing. The
+command takes the file gates for every index row with the same content hash in
+ascending id order, then the content gate, then the shared folder lock, before
+writing. Only filed papers can be changed; an unfiled paper with no saved
+record returns `notFiled`.
 
 ### `move_file(id, shelf, date?)`
 
@@ -989,6 +1142,138 @@ network. If the system cannot launch the browser the command returns
 `openFailed` with the message
 `Couldn't open your browser. You can copy the address.`, and the About screen
 shows that sentence while keeping each address on screen to copy.
+
+### `coming_up(today)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `today` | string | Local calendar date as `YYYY-MM-DD`. |
+
+Result: `ReminderRow[]` of overdue papers and papers due within 30 days of
+`today`, inclusive, overdue first and then by due date. A snoozed reminder
+stays out until its snooze date. Papers are read from the index and only open
+reminders have their saved details opened; no money record, QR record or saved
+paper text is read. The old `reminders` table is not read. A paper whose
+indexed path is missing is matched by content when possible, so a rename
+outside Ligpit still appears at its new path.
+
+### `list_reminders(today)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `today` | string | Local calendar date as `YYYY-MM-DD`. |
+
+Result: `ReminderRow[]` of every open reminder, however far off, in the same
+order as `coming_up`. There is no 30-day limit. A snoozed reminder stays out
+until its snooze date. The same read rules apply: no money record, QR record
+or saved paper text is read.
+
+### `set_reminder(sha256, dueDate, note)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `sha256` | string | Content hash of a paper in the Vault. |
+| `dueDate` | string | Local calendar date as `YYYY-MM-DD`. |
+| `note` | string or null | Optional short note; whitespace only is stored as `null`. |
+
+Result: no value (`null`).
+
+Sets the reminder to `pending` and clears any snooze and undo state for it.
+The note is trimmed and limited to 8192 bytes. The paper is found through the
+index by content; the folder is not scanned. If the indexed path is missing,
+the paper's content is matched on disk at its new path and its saved path is
+updated. The command takes all file gates for the hash in ascending id order,
+then the content gate, then the Vault session's reminder lock, and updates the
+index so drawer lists show the new date, note and state immediately. A damaged
+or newer saved-details record is left untouched and returns `metadataFailed`
+or `newerLigpit`. Errors return `invalidSha`, `invalidDate`, `invalidNote`,
+`notFound`, `noVault` or `metadataFailed` with a plain sentence and no path or
+paper text.
+
+### `remove_reminder(sha256)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `sha256` | string | Content hash of a paper in the Vault. |
+
+Result: no value (`null`).
+
+Clears the reminder's due date, note and snooze, sets its state to `none` and
+clears its notice mark. Takes the same gates and updates the index like
+`set_reminder`. A paper with no reminder returns `noReminder`. Damaged or newer
+saved details are left untouched.
+
+### `snooze_reminder(sha256, until)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `sha256` | string | Content hash of a paper in the Vault. |
+| `until` | string | Date after today as `YYYY-MM-DD`. |
+
+Result: no value (`null`).
+
+Sets an open reminder to `snoozed` until `until`; it reappears in Coming Up and
+the full list on that date. `until` must be after today's local date. Takes the
+same gates and updates the index like `set_reminder`, so a snooze during a
+filing, move, rename or Undo cannot be overwritten. `until` today or earlier,
+or an invalid date, returns `invalidDate`. A paper with no open reminder
+returns `noReminder`.
+
+### `done_reminder(sha256)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `sha256` | string | Content hash of a paper in the Vault. |
+
+Result: no value (`null`).
+
+Marks an open reminder `done` and clears its notice mark. It leaves the due
+date and note in saved details and removes it from the lists. The undo state
+is kept in the current Vault session only. Takes the same gates and updates
+the index like `set_reminder`. A paper with no open reminder returns
+`noReminder`.
+
+### `undo_done(sha256)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `sha256` | string | Content hash of a paper in the Vault. |
+
+Result: no value (`null`).
+
+Puts back a reminder marked done in this Vault session, restoring its earlier
+state and snooze date. After a restart, a still-`done` paper can still be put
+back as pending or snoozed. Takes the same gates and updates the index.
+Returns `nothingToUndo` when there is nothing to put back.
+
+### `undo_snooze(sha256)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `sha256` | string | Content hash of a paper in the Vault. |
+
+Result: no value (`null`).
+
+Puts a snoozed reminder back to its earlier state, snooze date and notice mark
+from this Vault session. The undo state is dropped when another folder is
+opened or the app restarts. Takes the same gates and updates the index.
+Returns `nothingToUndo` when there is no snooze to undo.
 
 ## Events
 

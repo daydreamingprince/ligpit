@@ -2108,6 +2108,7 @@ fn scan_vault_inner(
     #[cfg(debug_assertions)]
     testing::record_scan_call();
     let root = root.as_ref().to_path_buf();
+    crate::money::clear_choice_cache(&root);
     validate_scan_structure(&root)?;
     metadata::apply_pending_restores(&root);
 
@@ -2257,6 +2258,12 @@ fn scan_vault_inner(
             } else {
                 match metadata::migrate_metadata(&root, &old.sha256, &file.sha256, &file.rel_path) {
                     Ok(migrated) => {
+                        let _ = crate::money::carry_over(
+                            &root,
+                            &old.sha256,
+                            &file.sha256,
+                            &file.rel_path,
+                        );
                         metadata_records.remove(&old.sha256);
                         metadata_records.insert(file.sha256.clone(), migrated);
                         if let Some(map) = metadata_shas_by_path.as_mut() {
@@ -2285,6 +2292,14 @@ fn scan_vault_inner(
                 }
             }
         }
+    }
+
+    if scan_complete && migration_complete {
+        let papers: Vec<(&str, &str)> = files
+            .iter()
+            .map(|file| (file.sha256.as_str(), file.rel_path.as_str()))
+            .collect();
+        let _ = crate::money::recover_left_behind(&root, &papers);
     }
 
     let mut paths_by_sha: BTreeMap<&str, Vec<&str>> = BTreeMap::new();

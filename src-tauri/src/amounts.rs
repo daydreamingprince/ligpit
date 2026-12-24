@@ -949,6 +949,26 @@ fn line_near_markers(tokens: &[String], spans: &[Span], adjacent_amount: bool) -
                 reason: "near_money_symbol",
             });
         }
+        if token == "đ" || (token.ends_with('đ') && token.chars().any(|ch| ch.is_ascii_digit())) {
+            markers.push(NearMarker::Resolved {
+                code: "VND".to_string(),
+                reason: "near_money_symbol",
+            });
+        }
+        if token.starts_with('R')
+            && token.len() > 1
+            && !token.starts_with("R$")
+            && token[1..]
+                .chars()
+                .next()
+                .map(|ch| ch.is_ascii_digit())
+                .unwrap_or(false)
+        {
+            markers.push(NearMarker::Resolved {
+                code: "ZAR".to_string(),
+                reason: "near_money_symbol",
+            });
+        }
         let lower_token = token.to_ascii_lowercase();
         let cleaned_lower = clean_code_token(token).to_ascii_lowercase();
         let rs_attached = (lower_token.starts_with("rs.")
@@ -991,6 +1011,7 @@ fn line_near_markers(tokens: &[String], spans: &[Span], adjacent_amount: bool) -
         }
         let word_alias = match lower_token.as_str() {
             "euro" | "euros" => Some("EUR"),
+            "人民币" | "人民幣" | "renminbi" => Some("CNY"),
             "rupiah" => Some("IDR"),
             "ringgit" => Some("MYR"),
             "baht" => Some("THB"),
@@ -1006,13 +1027,16 @@ fn line_near_markers(tokens: &[String], spans: &[Span], adjacent_amount: bool) -
         }
         if let Some((code, attached)) = explicit_code_in_token_strict(token) {
             let cleaned = clean_code_token(token);
+            let label_before = spans
+                .iter()
+                .any(|span| span.kind != LabelKind::Excluded && span.end < index);
             let accepted = if attached {
                 !is_ambiguous_code_word(&code)
             } else if is_ambiguous_code_word(&code) {
                 ambiguous_code_placement(tokens, index, cleaned, spans)
-                    && (next_amount || prev_amount)
+                    && (next_amount || prev_amount || adjacent_amount || label_before)
             } else {
-                next_amount || prev_amount
+                next_amount || prev_amount || adjacent_amount || label_before
             };
             if accepted {
                 markers.push(NearMarker::Resolved {
@@ -1057,10 +1081,17 @@ fn line_index_has_amount(info: &LineInfo) -> bool {
         .any(|amount| amount.raw.numeric.chars().any(|ch| ch.is_ascii_digit()))
 }
 
-fn all_text_markers(infos: &[LineInfo], skip: &[usize]) -> Vec<NearMarker> {
+fn all_text_markers(
+    infos: &[LineInfo],
+    skip: &[usize],
+    skip_amount_lines: bool,
+) -> Vec<NearMarker> {
     let mut markers = Vec::new();
     for (index, info) in infos.iter().enumerate() {
         if skip.binary_search(&index).is_ok() {
+            continue;
+        }
+        if skip_amount_lines && !info.amounts.is_empty() {
             continue;
         }
         markers.extend(line_near_markers(&info.tokens, &info.spans, false));
@@ -1069,8 +1100,30 @@ fn all_text_markers(infos: &[LineInfo], skip: &[usize]) -> Vec<NearMarker> {
         .iter()
         .any(|marker| matches!(marker, NearMarker::Resolved { .. }))
     {
+        for (index, info) in infos.iter().enumerate() {
+            if skip.binary_search(&index).is_ok() {
+                continue;
+            }
+            if skip_amount_lines && !info.amounts.is_empty() {
+                continue;
+            }
+            for token in &info.tokens {
+                for (symbol, code) in CLEAR_SYMBOLS {
+                    if token.contains(symbol) {
+                        markers.push(NearMarker::Resolved {
+                            code: (*code).to_string(),
+                            reason: "near_money_symbol",
+                        });
+                        break;
+                    }
+                }
+            }
+        }
         for index in 0..infos.len() {
             if skip.binary_search(&index).is_ok() {
+                continue;
+            }
+            if skip_amount_lines && !infos[index].amounts.is_empty() {
                 continue;
             }
             if let Some((code, ambiguous)) = standalone_code_line(&infos[index].tokens) {
@@ -1154,6 +1207,8 @@ const CLEAR_SYMBOLS: &[(&str, &str)] = &[
     ("₾", "GEL"),
     ("৳", "BDT"),
     ("円", "JPY"),
+    ("Kč", "CZK"),
+    ("원", "KRW"),
 ];
 const RS_CODES: &[&str] = &["INR", "PKR", "LKR", "NPR", "MUR", "SCR"];
 const POUND_CODES: &[&str] = &[
@@ -1592,6 +1647,7 @@ const TAX_CLUES: &[(&str, &[&str])] = &[
     ("PHP", &["vat reg tin", "vat registered tin"]),
     ("USD", &["sales tax"]),
     ("INR", &["gstin"]),
+    ("KRW", &["부가세"]),
     ("SGD", &["gst reg", "gst registration", "uen"]),
     ("AUD", &["abn"]),
     ("CAD", &["hst", "gsthst", "gst hst"]),
@@ -1799,7 +1855,7 @@ fn clue_currency(text: &str, words: &[String]) -> Option<CurrencyClue> {
                 let clue = CurrencyClue {
                     code: code.to_string(),
                     reason: "country_clue",
-                    weak: !strong,
+                    weak: true,
                 };
                 if strong {
                     return Some(clue);
@@ -1815,7 +1871,7 @@ fn clue_currency(text: &str, words: &[String]) -> Option<CurrencyClue> {
                 let clue = CurrencyClue {
                     code: code.to_string(),
                     reason: "address_clue",
-                    weak: !strong,
+                    weak: true,
                 };
                 if strong {
                     return Some(clue);
@@ -1828,7 +1884,7 @@ fn clue_currency(text: &str, words: &[String]) -> Option<CurrencyClue> {
         return Some(CurrencyClue {
             code: "USD".to_string(),
             reason: "address_clue",
-            weak: false,
+            weak: true,
         });
     }
     for &(code, phrases) in TAX_CLUES {
@@ -1843,7 +1899,7 @@ fn clue_currency(text: &str, words: &[String]) -> Option<CurrencyClue> {
             let clue = CurrencyClue {
                 code: code.to_string(),
                 reason: "tax_clue",
-                weak,
+                weak: true,
             };
             if !weak {
                 return Some(clue);
@@ -1855,7 +1911,7 @@ fn clue_currency(text: &str, words: &[String]) -> Option<CurrencyClue> {
         return Some(CurrencyClue {
             code: "PHP".to_string(),
             reason: "tax_clue",
-            weak: false,
+            weak: true,
         });
     }
     weak_clue
@@ -2000,8 +2056,10 @@ fn resolve_near_markers(
 /// Resolves the currency from page clues and the person's saved choices.
 ///
 /// It stores nothing. A currency code or symbol beside the chosen money line
-/// wins first. A clear country, address or tax clue settles a bare dollar,
-/// yen or an unmarked total. The shop and usual choices are always guesses.
+/// wins first. A clue beside a shared sign settles which currency that sign
+/// means. A remembered shop answer settles the shop's papers without a guess
+/// mark. A clue alone is only a guess, offered after the usual currency. The
+/// usual choice is always a guess.
 pub fn resolve_currency(clues: &str, choices: CurrencyChoices<'_>) -> CurrencyChoice {
     let text = cap_text(clues, MAX_TEXT_BYTES);
     let infos = build_line_infos(text);
@@ -2058,7 +2116,7 @@ pub fn resolve_currency(clues: &str, choices: CurrencyChoices<'_>) -> CurrencyCh
             }
         }
     } else {
-        markers = all_text_markers(&infos, &[]);
+        markers = all_text_markers(&infos, &[], false);
     }
     if let Some(choice) = resolved_marker_choice(&markers) {
         return choice;
@@ -2069,7 +2127,7 @@ pub fn resolve_currency(clues: &str, choices: CurrencyChoices<'_>) -> CurrencyCh
         return choice;
     }
     if markers.is_empty() && !chosen.is_empty() && chosen.len() < infos.len() {
-        markers = all_text_markers(&infos, &chosen);
+        markers = all_text_markers(&infos, &chosen, clue.is_some());
         if let Some(choice) = resolve_near_markers(&markers, clue.as_ref()) {
             return choice;
         }
@@ -2087,10 +2145,24 @@ pub fn resolve_currency(clues: &str, choices: CurrencyChoices<'_>) -> CurrencyCh
         .iter()
         .any(|marker| matches!(marker, NearMarker::AmbiguousShared { .. }));
     if let Some(code) = choices.shop_currency.and_then(normalize_currency_code) {
-        if !has_dollar || is_dollar_currency(&code) {
+        let compatible = if has_dollar {
+            is_dollar_currency(&code)
+        } else if has_yen {
+            YEN_CODES.contains(&code.as_str())
+        } else if has_p {
+            code == "PHP"
+        } else if has_shared {
+            markers.iter().any(|marker| match marker {
+                NearMarker::AmbiguousShared { codes } => codes.contains(&code.as_str()),
+                _ => false,
+            })
+        } else {
+            true
+        };
+        if compatible {
             return CurrencyChoice {
                 currency: Some(code),
-                is_guess: true,
+                is_guess: false,
                 needs_check: false,
                 reason: if has_dollar {
                     "dollar_shop_guess"
@@ -2290,6 +2362,11 @@ const EXCLUSION_PHRASES: &[&[&str]] = &[
     &["prelevement"],
     &["fee"],
     &["fees"],
+    &["surcharge"],
+    &["surcharges"],
+    &["late", "payment", "surcharge"],
+    &["late", "fee"],
+    &["late", "fees"],
     &["fee", "amount"],
     &["qty"],
     &["quantity"],
@@ -2399,6 +2476,31 @@ const EXCLUSION_PHRASES: &[&[&str]] = &[
     &["veksel"],
     &["vekslepenger"],
     &["byttepenger"],
+    &["pwd"],
+    &["senior"],
+    &["senior", "discount"],
+    &["senior", "citizen"],
+    &["senior", "citizen", "discount"],
+    &["service", "charges"],
+    &["cgst"],
+    &["sgst"],
+    &["igst"],
+    &["cgstsgst"],
+    &["vatexempt"],
+    &["zero", "rated"],
+    &["zerorated"],
+    &["内消費税"],
+    &["内税"],
+    &["hotově"],
+    &["hotove"],
+    &["vráceno"],
+    &["vraceno"],
+    &["sub"],
+    &["현금"],
+    &["과세물품가액"],
+    &["부가세"],
+    &["총급여"],
+    &["공제"],
 ];
 
 const LABEL_PHRASES: &[(&[&str], LabelKind)] = &[
@@ -2417,7 +2519,16 @@ const LABEL_PHRASES: &[(&[&str], LabelKind)] = &[
     (&["balance", "due"], LabelKind::AmountDue),
     (&["total", "na", "babayaran"], LabelKind::AmountDue),
     (&["kabuuang", "bayarin"], LabelKind::AmountDue),
+    (&["kabuuang", "babayaran"], LabelKind::AmountDue),
     (&["halagang", "babayaran"], LabelKind::AmountDue),
+    (&["net", "payable"], LabelKind::AmountDue),
+    (&["maksettava"], LabelKind::AmountDue),
+    (&["total", "deposit"], LabelKind::AmountDue),
+    (&["ご請求金額"], LabelKind::AmountDue),
+    (&["celkem"], LabelKind::Total),
+    (&["합계"], LabelKind::Total),
+    (&["실수령액"], LabelKind::NetPay),
+    (&["金"], LabelKind::Total),
     (&["net", "a", "payer"], LabelKind::AmountDue),
     (&["montant", "a", "payer"], LabelKind::AmountDue),
     (&["importe", "a", "pagar"], LabelKind::AmountDue),
@@ -2525,6 +2636,46 @@ static SORTED_LABEL_PHRASES: LazyLock<Vec<(&'static [&'static str], LabelKind)>>
         phrases
     });
 
+static JOINED_LABEL_SUFFIXES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let mut suffixes = Vec::new();
+    for (phrase, _) in LABEL_PHRASES {
+        for word in *phrase {
+            if word.chars().count() >= 2 {
+                let normalized = normalize_label_token(word);
+                if !normalized.is_empty() {
+                    suffixes.push(normalized);
+                }
+            }
+        }
+    }
+    for phrase in EXCLUSION_PHRASES {
+        for word in *phrase {
+            if word.chars().count() >= 2 {
+                let normalized = normalize_label_token(word);
+                if !normalized.is_empty() {
+                    suffixes.push(normalized);
+                }
+            }
+        }
+    }
+    suffixes.sort();
+    suffixes.dedup();
+    suffixes
+});
+
+fn prefix_ends_with_joined_label(prefix: &str) -> bool {
+    if prefix.len() > 32 {
+        return false;
+    }
+    let normalized = normalize_label_token(prefix);
+    if normalized.is_empty() {
+        return false;
+    }
+    JOINED_LABEL_SUFFIXES
+        .iter()
+        .any(|suffix| normalized.ends_with(suffix.as_str()))
+}
+
 #[derive(Clone, Debug)]
 struct RawAmount {
     numeric: String,
@@ -2549,7 +2700,7 @@ fn currency_symbol_prefixes() -> &'static [&'static str] {
         "₪", "₺", "₽", "₦", "₵", "₡", "₲", "₭", "₮", "₸", "₼", "₾", "৳", "$", "PHP", "USD", "EUR",
         "GBP", "JPY", "CNY", "INR", "KRW", "THB", "SGD", "HKD", "AUD", "CAD", "CHF", "KWD", "BHD",
         "AED", "SAR", "MXN", "NZD", "TWD", "IDR", "MYR", "VND", "Rs.", "Rs", "Rp", "RM", "kr",
-        "Kr", "円",
+        "Kr", "円", "Kč", "원", "đ",
     ]
 }
 
@@ -2561,6 +2712,10 @@ fn strip_leading_currency<'a>(
     loop {
         if s.starts_with('(') && s.ends_with(')') {
             *negative = true;
+            s = &s[1..];
+            continue;
+        }
+        if s.starts_with('(') {
             s = &s[1..];
             continue;
         }
@@ -2617,6 +2772,18 @@ fn strip_leading_currency<'a>(
                 continue;
             }
         }
+        if let Some(rest) = s.strip_prefix('R') {
+            if rest
+                .chars()
+                .next()
+                .map(|ch| ch.is_ascii_digit())
+                .unwrap_or(false)
+            {
+                *has_currency = true;
+                s = rest;
+                continue;
+            }
+        }
         if let Some(rest) = s
             .strip_prefix('-')
             .or_else(|| s.strip_prefix('−'))
@@ -2638,6 +2805,10 @@ fn strip_leading_currency<'a>(
 fn strip_trailing_currency<'a>(mut s: &'a str, has_currency: &mut bool) -> &'a str {
     loop {
         if let Some(rest) = s.strip_suffix(')') {
+            s = rest;
+            continue;
+        }
+        if let Some(rest) = s.strip_suffix('也') {
             s = rest;
             continue;
         }
@@ -2765,6 +2936,21 @@ fn normalize_label_token(token: &str) -> String {
             continue;
         }
         for lower in ch.to_lowercase() {
+            let code = lower as u32;
+            let keep_composed = matches!(
+                code,
+                0x3040..=0x30ff
+                    | 0x3400..=0x9fff
+                    | 0xac00..=0xd7af
+                    | 0x1100..=0x11ff
+                    | 0x3130..=0x318f
+            );
+            if keep_composed {
+                if lower.is_alphanumeric() {
+                    out.push(lower);
+                }
+                continue;
+            }
             for part in lower.to_string().nfd() {
                 if is_combining_mark(part) {
                     continue;
@@ -2802,6 +2988,7 @@ struct LabeledCandidate {
     kind: LabelKind,
     line_index: usize,
     token_index: usize,
+    needs_check: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -2835,7 +3022,12 @@ fn tokenize_line(line: &str) -> Vec<String> {
                     .unwrap_or(false);
             let after_label =
                 matches!(prev, ':' | ';') || (!prev.is_ascii() && !is_currency_symbol_char(prev));
-            if (starts_money || p_plus_digit) && after_label {
+            let joined_label = (starts_money || p_plus_digit)
+                && prev.is_ascii_alphabetic()
+                && start
+                    .map(|token_start| prefix_ends_with_joined_label(&line[token_start..index]))
+                    .unwrap_or(false);
+            if (starts_money || p_plus_digit) && (after_label || joined_label) {
                 if let Some(token_start) = start.replace(index) {
                     raw_tokens.push((token_start, index));
                 }
@@ -2991,7 +3183,7 @@ fn find_spans(tokens: &[String]) -> Vec<Span> {
             continue;
         }
         for start in 0..=filtered.len() - len {
-            if (*phrase == ["purchase"] || *phrase == ["purchases"])
+            if (*phrase == ["purchase"] || *phrase == ["purchases"] || *phrase == ["deposit"])
                 && start > 0
                 && filtered[start - 1].1 == "total"
             {
@@ -3041,6 +3233,16 @@ fn find_spans(tokens: &[String]) -> Vec<Span> {
     spans
 }
 
+fn token_is_parenthesized_integer(token: &str) -> bool {
+    let trimmed = token.trim();
+    trimmed.len() >= 3
+        && trimmed.starts_with('(')
+        && trimmed.ends_with(')')
+        && trimmed[1..trimmed.len() - 1]
+            .chars()
+            .all(|ch| ch.is_ascii_digit())
+}
+
 fn build_line_infos(text: &str) -> Vec<LineInfo> {
     let mut infos = Vec::new();
     for line in text.lines().take(MAX_LINES) {
@@ -3061,6 +3263,13 @@ fn build_line_infos(text: &str) -> Vec<LineInfo> {
             if let Some(raw) = extract_amount_token(token) {
                 amounts.push(AmountToken { token_index, raw });
             }
+        }
+        if amounts.len() > 1
+            && amounts
+                .iter()
+                .any(|amount| !token_is_parenthesized_integer(&tokens[amount.token_index]))
+        {
+            amounts.retain(|amount| !token_is_parenthesized_integer(&tokens[amount.token_index]));
         }
         let label_only = !spans.is_empty() && amounts.is_empty();
         let amount_only = spans.is_empty() && !amounts.is_empty();
@@ -3104,11 +3313,159 @@ fn best_span_kind(spans: &[Span]) -> LabelKind {
     best
 }
 
+fn is_ignorable_metadata_line(info: &LineInfo) -> bool {
+    if !info.amounts.is_empty() || info.spans.is_empty() {
+        return false;
+    }
+    if !info
+        .spans
+        .iter()
+        .all(|span| span.kind == LabelKind::Excluded)
+    {
+        return false;
+    }
+    info.tokens.iter().any(|token| {
+        let normalized = normalize_label_token(token);
+        matches!(
+            normalized.as_str(),
+            "id" | "no" | "ref" | "reg" | "tin" | "acct" | "account"
+        )
+    })
+}
+
+fn amount_token_is_phone_noise(token: &str, raw: &RawAmount) -> bool {
+    if raw.had_sep || raw.has_currency {
+        return false;
+    }
+    let digits = raw.numeric.chars().filter(|ch| ch.is_ascii_digit()).count();
+    digits >= 9 || (digits >= 4 && token.trim_start().starts_with('0'))
+}
+
+fn line_looks_like_phone(info: &LineInfo) -> bool {
+    let mut digits = 0usize;
+    let mut any_leading_zero = false;
+    let mut any_text = false;
+    for token in &info.tokens {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        any_text = true;
+        if trimmed.starts_with('0') {
+            any_leading_zero = true;
+        }
+        for ch in trimmed.chars() {
+            if ch.is_ascii_digit() {
+                digits += 1;
+            } else if !matches!(ch, ' ' | '-' | '(' | ')' | '+') {
+                return false;
+            }
+        }
+    }
+    any_text && any_leading_zero && digits >= 7
+}
+
+fn token_is_currency_only(token: &str) -> bool {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.chars().all(|ch| {
+        matches!(
+            ch,
+            '₱' | '₨'
+                | '₹'
+                | '$'
+                | '£'
+                | '€'
+                | '¥'
+                | '₩'
+                | '₫'
+                | '円'
+                | '원'
+                | '元'
+                | '也'
+                | ':'
+        )
+    }) {
+        return true;
+    }
+    let upper = trimmed
+        .trim_matches(|ch: char| !ch.is_ascii_alphabetic())
+        .to_ascii_uppercase();
+    decimal_places(&upper).is_some()
+}
+
+fn line_is_figure_only(info: &LineInfo) -> bool {
+    if info.amounts.is_empty() {
+        return false;
+    }
+    let amount_indices: Vec<usize> = info.amounts.iter().map(|a| a.token_index).collect();
+    info.tokens
+        .iter()
+        .enumerate()
+        .all(|(index, token)| amount_indices.contains(&index) || token_is_currency_only(token))
+}
+
+fn amount_info_is_phone_noise(info: &LineInfo) -> bool {
+    if info.amounts.is_empty() {
+        return false;
+    }
+    if line_looks_like_phone(info) {
+        return true;
+    }
+    if info.amounts.len() == 1 {
+        let amount = &info.amounts[0];
+        return amount_token_is_phone_noise(&info.tokens[amount.token_index], &amount.raw);
+    }
+    let mut total_digits = 0usize;
+    let mut any_leading_zero = false;
+    for amount in &info.amounts {
+        if amount.raw.had_sep || amount.raw.has_currency {
+            return false;
+        }
+        let digits = amount
+            .raw
+            .numeric
+            .chars()
+            .filter(|ch| ch.is_ascii_digit())
+            .count();
+        if digits == 0 {
+            return false;
+        }
+        total_digits += digits;
+        if info.tokens[amount.token_index]
+            .trim_start()
+            .starts_with('0')
+        {
+            any_leading_zero = true;
+        }
+    }
+    total_digits >= 7 || any_leading_zero
+}
+
+fn inline_candidate_may_be_shifted(infos: &[LineInfo], line_index: usize) -> bool {
+    let previous_is_label = line_index > 0
+        && infos[line_index - 1].label_only
+        && !infos[line_index - 1].spans.is_empty()
+        && !is_ignorable_metadata_line(&infos[line_index - 1]);
+    let next = infos.get(line_index + 1);
+    let next_is_figure = next
+        .map(|info| {
+            info.amount_only && line_is_figure_only(info) && !amount_info_is_phone_noise(info)
+        })
+        .unwrap_or(false);
+    previous_is_label && next_is_figure
+}
+
 fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmount>) {
     let mut labeled = Vec::new();
     let mut unlabeled = Vec::new();
+    let mut used_figure_lines = vec![false; infos.len()];
+    let mut split_figure_blocks = 0usize;
     for (line_index, info) in infos.iter().enumerate() {
         if !info.spans.is_empty() && !info.amounts.is_empty() {
+            let shifted = inline_candidate_may_be_shifted(infos, line_index);
             for amount in &info.amounts {
                 if let Some(kind) = nearest_span(&info.spans, amount.token_index) {
                     if kind != LabelKind::Excluded {
@@ -3117,6 +3474,7 @@ fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmou
                             kind,
                             line_index,
                             token_index: amount.token_index,
+                            needs_check: shifted,
                         });
                     }
                 } else {
@@ -3132,52 +3490,241 @@ fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmou
 
     let mut index = 0usize;
     while index < infos.len() {
+        if is_ignorable_metadata_line(&infos[index]) {
+            index += 1;
+            continue;
+        }
         if infos[index].label_only {
             let label_start = index;
             let mut label_end = index;
-            while label_end < infos.len() && infos[label_end].label_only {
+            while label_end < infos.len()
+                && infos[label_end].label_only
+                && !is_ignorable_metadata_line(&infos[label_end])
+            {
                 label_end += 1;
             }
-            let amount_start = label_end;
-            let mut amount_end = label_end;
-            while amount_end < infos.len() && infos[amount_end].amount_only {
-                amount_end += 1;
+            let mut figure_rows: Vec<(usize, Vec<&AmountToken>)> = Vec::new();
+            let mut noise_lines: Vec<usize> = Vec::new();
+            let mut scan = label_end;
+            while scan < infos.len() {
+                let info = &infos[scan];
+                if is_ignorable_metadata_line(info) {
+                    scan += 1;
+                    continue;
+                }
+                if !info.amount_only || !line_is_figure_only(info) {
+                    break;
+                }
+                if amount_info_is_phone_noise(info) {
+                    noise_lines.push(scan);
+                } else {
+                    figure_rows.push((scan, info.amounts.iter().collect()));
+                }
+                scan += 1;
             }
             let label_count = label_end - label_start;
-            let amount_count = amount_end - amount_start;
-            if amount_count > 0 && label_count == amount_count {
-                for offset in 0..label_count {
-                    let label_line = &infos[label_start + offset];
-                    let amount_line = &infos[amount_start + offset];
-                    let spans = &label_line.spans;
-                    let amounts = &amount_line.amounts;
-                    if spans.len() == amounts.len() {
-                        for (span, amount) in spans.iter().zip(amounts.iter()) {
-                            if span.kind != LabelKind::Excluded {
+            let row_count = figure_rows.len();
+            for (figure_line, _) in &figure_rows {
+                used_figure_lines[*figure_line] = true;
+            }
+            let label_texts: Vec<Vec<String>> = infos[label_start..label_end]
+                .iter()
+                .map(|info| {
+                    info.tokens
+                        .iter()
+                        .map(|token| normalize_label_token(token))
+                        .collect()
+                })
+                .collect();
+            let duplicate_label_line = label_texts
+                .iter()
+                .enumerate()
+                .any(|(left, text)| !text.is_empty() && label_texts[left + 1..].contains(text));
+            let joined_label_gap = infos[label_start..label_end].iter().any(|info| {
+                if info.spans.len() < 2 {
+                    return false;
+                }
+                let first = info.spans.iter().map(|span| span.start).min().unwrap_or(0);
+                let last = info.spans.iter().map(|span| span.end).max().unwrap_or(0);
+                (first..=last).any(|token_index| {
+                    let covered = info
+                        .spans
+                        .iter()
+                        .any(|span| token_index >= span.start && token_index <= span.end);
+                    !covered
+                        && info
+                            .tokens
+                            .get(token_index)
+                            .map(|token| token.chars().any(|ch| ch.is_ascii_digit() || ch == '%'))
+                            .unwrap_or(false)
+                })
+            });
+            let duplicate_block = duplicate_label_line || joined_label_gap;
+            let extra_label_text = infos[label_start..label_end].iter().any(|info| {
+                let first = info.spans.iter().map(|span| span.start).min().unwrap_or(0);
+                let uncovered_before = info
+                    .tokens
+                    .iter()
+                    .enumerate()
+                    .filter(|(token_index, token)| {
+                        *token_index < first
+                            && token.chars().any(|ch| ch.is_alphabetic())
+                            && normalize_currency_code(token).is_none()
+                    })
+                    .count();
+                uncovered_before >= 2
+            });
+            let repeated_figure_value = |figure_line: usize, amount: &AmountToken| {
+                figure_rows.iter().any(|(other_line, amounts)| {
+                    *other_line != figure_line
+                        && amounts.iter().any(|other| {
+                            other.raw.numeric == amount.raw.numeric
+                                && other.raw.negative == amount.raw.negative
+                        })
+                })
+            };
+            if row_count > 0 {
+                split_figure_blocks += 1;
+                if label_count > row_count && row_count == 1 && figure_rows[0].1.len() == 1 {
+                    let (figure_line, amounts) = &figure_rows[0];
+                    let amount = amounts[0];
+                    let mut kinds: Vec<(LabelKind, bool)> = Vec::new();
+                    for label_line in &infos[label_start..label_end] {
+                        let kind = best_span_kind(&label_line.spans);
+                        let excluded = kind == LabelKind::Excluded;
+                        if !excluded {
+                            kinds.push((kind, true));
+                        } else {
+                            kinds.push((kind, false));
+                        }
+                    }
+                    let winner = kinds
+                        .iter()
+                        .filter(|(kind, _)| *kind != LabelKind::Excluded)
+                        .map(|(kind, _)| *kind)
+                        .max_by_key(|kind| kind.priority());
+                    if let Some(winner) = winner {
+                        let other_high = kinds.iter().any(|(kind, non_excluded)| {
+                            *non_excluded
+                                && *kind != winner
+                                && kind.priority() > LabelKind::Payment.priority()
+                        });
+                        let noise_before = noise_lines.iter().any(|&noise| noise < *figure_line);
+                        labeled.push(LabeledCandidate {
+                            raw: amount.raw.clone(),
+                            kind: winner,
+                            line_index: *figure_line,
+                            token_index: amount.token_index,
+                            needs_check: noise_before
+                                || other_high
+                                || duplicate_block
+                                || extra_label_text
+                                || repeated_figure_value(*figure_line, amount),
+                        });
+                    }
+                } else if label_count > row_count {
+                    for row in 0..row_count {
+                        let (figure_line, amounts) = &figure_rows[row];
+                        let spans = &infos[label_start + row].spans;
+                        if spans.len() == amounts.len() {
+                            for (span, amount) in spans.iter().zip(amounts.iter()) {
+                                if span.kind != LabelKind::Excluded {
+                                    labeled.push(LabeledCandidate {
+                                        raw: amount.raw.clone(),
+                                        kind: span.kind,
+                                        line_index: *figure_line,
+                                        token_index: amount.token_index,
+                                        needs_check: true,
+                                    });
+                                }
+                            }
+                        } else if amounts.len() == 1 {
+                            let kind = best_span_kind(spans);
+                            if kind != LabelKind::Excluded {
                                 labeled.push(LabeledCandidate {
-                                    raw: amount.raw.clone(),
-                                    kind: span.kind,
-                                    line_index: amount_start + offset,
-                                    token_index: amount.token_index,
+                                    raw: amounts[0].raw.clone(),
+                                    kind,
+                                    line_index: *figure_line,
+                                    token_index: amounts[0].token_index,
+                                    needs_check: true,
                                 });
                             }
                         }
-                    } else if amounts.len() == 1 && !spans.is_empty() {
-                        let kind = best_span_kind(spans);
-                        if kind != LabelKind::Excluded {
-                            labeled.push(LabeledCandidate {
-                                raw: amounts[0].raw.clone(),
-                                kind,
-                                line_index: amount_start + offset,
-                                token_index: amounts[0].token_index,
-                            });
+                    }
+                } else {
+                    let mut offset = 0usize;
+                    let mut offset_uncertain = false;
+                    if label_count < row_count {
+                        let deficit = row_count - label_count;
+                        let mut available = 0usize;
+                        let mut back = label_start;
+                        while back > 0 {
+                            let prev = &infos[back - 1];
+                            if prev.spans.is_empty() && prev.amounts.is_empty() {
+                                available += 1;
+                                back -= 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        offset = deficit;
+                        offset_uncertain = available <= deficit;
+                    }
+                    for row in 0..label_count {
+                        let figure_index = row + offset;
+                        if figure_index >= row_count {
+                            break;
+                        }
+                        let (figure_line, amounts) = &figure_rows[figure_index];
+                        let spans = &infos[label_start + row].spans;
+                        let noise_before = noise_lines.iter().any(|&noise| noise < *figure_line);
+                        let needs_check = noise_before
+                            || offset_uncertain
+                            || duplicate_block
+                            || extra_label_text
+                            || repeated_figure_value(*figure_line, amounts[0]);
+                        if spans.len() == amounts.len() {
+                            for (span, amount) in spans.iter().zip(amounts.iter()) {
+                                if span.kind != LabelKind::Excluded {
+                                    labeled.push(LabeledCandidate {
+                                        raw: amount.raw.clone(),
+                                        kind: span.kind,
+                                        line_index: *figure_line,
+                                        token_index: amount.token_index,
+                                        needs_check,
+                                    });
+                                }
+                            }
+                        } else if amounts.len() == 1 {
+                            let kind = best_span_kind(spans);
+                            if kind != LabelKind::Excluded {
+                                labeled.push(LabeledCandidate {
+                                    raw: amounts[0].raw.clone(),
+                                    kind,
+                                    line_index: *figure_line,
+                                    token_index: amounts[0].token_index,
+                                    needs_check,
+                                });
+                            }
                         }
                     }
                 }
             }
-            index = amount_end.max(index + 1);
+            index = scan.max(index + 1);
         } else {
             index += 1;
+        }
+    }
+    let leftover_figure_lines = infos.iter().enumerate().any(|(line_index, info)| {
+        !used_figure_lines[line_index]
+            && info.amount_only
+            && line_is_figure_only(info)
+            && !amount_info_is_phone_noise(info)
+            && !is_ignorable_metadata_line(info)
+    });
+    if leftover_figure_lines || split_figure_blocks > 2 {
+        for candidate in &mut labeled {
+            candidate.needs_check = true;
         }
     }
     (labeled, unlabeled)
@@ -3374,7 +3921,22 @@ fn direction_for(
                 MoneyDirection::Out
             }
         }
-        DocumentKind::Receipt | DocumentKind::Bill | DocumentKind::Invoice => MoneyDirection::Out,
+        DocumentKind::Receipt | DocumentKind::Bill | DocumentKind::Invoice => {
+            if has_any_phrase(
+                words,
+                &[
+                    &["no", "payment", "needed"],
+                    &["no", "payment", "due"],
+                    &["no", "payment", "required"],
+                    &["cash", "deposit", "slip"],
+                    &["deposit", "slip"],
+                ],
+            ) {
+                MoneyDirection::NotPayment
+            } else {
+                MoneyDirection::Out
+            }
+        }
     }
 }
 
@@ -3389,8 +3951,137 @@ fn amount_has_credit_marker(info: &LineInfo, token_index: usize) -> bool {
     false
 }
 
+fn has_unresolved_symbol_guard(text: &str, words: &[String]) -> bool {
+    if text
+        .chars()
+        .any(|ch| matches!(ch, '¥' | '£' | '$' | '₩' | '₨'))
+    {
+        return true;
+    }
+    words.iter().any(|word| word == "rs")
+}
+
+fn has_japanese_or_korean_script(text: &str) -> bool {
+    text.chars().any(|ch| {
+        matches!(
+            ch as u32,
+            0x3040..=0x30ff | 0xac00..=0xd7af | 0x1100..=0x11ff | 0x3130..=0x318f
+        )
+    })
+}
+
+fn infer_unknown_exponent(text: &str) -> u8 {
+    if has_japanese_or_korean_script(text) {
+        0
+    } else {
+        2
+    }
+}
+
+fn line_has_word(tokens: &[String], words: &[&str]) -> bool {
+    tokens.iter().any(|token| {
+        let normalized = normalize_label_token(token);
+        words.contains(&normalized.as_str())
+    })
+}
+
+fn cash_change_delta(infos: &[LineInfo], code: &str, exponent: u8, style: SepStyle) -> Option<i64> {
+    let mut cash: Option<i64> = None;
+    let mut change: Option<i64> = None;
+    for info in infos {
+        if info.amounts.is_empty() {
+            continue;
+        }
+        let is_cash = line_has_word(
+            &info.tokens,
+            &["cash", "tendered", "bayad", "given", "gegeben"],
+        );
+        let is_change = line_has_word(
+            &info.tokens,
+            &[
+                "change",
+                "sukli",
+                "wechselgeld",
+                "cambio",
+                "retour",
+                "vraceno",
+            ],
+        );
+        if !is_cash && !is_change {
+            continue;
+        }
+        for amount in &info.amounts {
+            if amount.raw.negative {
+                continue;
+            }
+            if let Ok(parsed) = parse_with_style(&amount.raw.numeric, code, exponent, style) {
+                if is_cash && cash.is_none() {
+                    cash = Some(parsed.minor_units);
+                }
+                if is_change && change.is_none() {
+                    change = Some(parsed.minor_units);
+                }
+            }
+        }
+    }
+    match (cash, change) {
+        (Some(cash), Some(change)) if cash > change => Some(cash - change),
+        _ => None,
+    }
+}
+
+fn service_fee_amount(
+    infos: &[LineInfo],
+    code: &str,
+    exponent: u8,
+    style: SepStyle,
+) -> Option<i64> {
+    let mut total = 0i64;
+    let mut found = false;
+    for info in infos {
+        if info.amounts.is_empty() {
+            continue;
+        }
+        let has_fee = info.tokens.iter().any(|token| {
+            let normalized = normalize_label_token(token);
+            matches!(normalized.as_str(), "fee" | "fees")
+        });
+        if !has_fee {
+            continue;
+        }
+        for amount in &info.amounts {
+            if amount.raw.negative {
+                continue;
+            }
+            if let Ok(parsed) = parse_with_style(&amount.raw.numeric, code, exponent, style) {
+                total = total.saturating_add(parsed.minor_units);
+                found = true;
+            }
+        }
+    }
+    found.then_some(total)
+}
+
+fn reconstruct_missing_decimal(
+    raw: &RawAmount,
+    parsed_minor: i64,
+    delta: Option<i64>,
+) -> Option<i64> {
+    if !raw.numeric.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let literal = raw.numeric.parse::<i64>().ok()?;
+    let delta = delta?;
+    if delta > 0 && literal == delta && parsed_minor != delta {
+        Some(delta)
+    } else {
+        None
+    }
+}
+
 fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -> AmountReading {
     let text = cap_text(text, MAX_TEXT_BYTES);
+    let words = whole_text_words(text);
     let currency_choice = if let Some(code) = context.currency.and_then(normalize_currency_code) {
         CurrencyChoice {
             currency: Some(code),
@@ -3405,17 +4096,47 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
     let currency_is_guess = currency_choice.is_guess;
     let currency_needs_check = currency_choice.needs_check;
     if kind == DocumentKind::Other {
+        if has_any_phrase(&words, &[&["store", "credit", "issued"]]) {
+            let infos = build_line_infos(text);
+            let (labeled, unlabeled) = collect_candidates(&infos);
+            let mut store_credit_amount = None;
+            for candidate in &labeled {
+                if let Ok(parsed) =
+                    parse_with_style(&candidate.raw.numeric, "USD", 2, SepStyle::Unknown)
+                {
+                    store_credit_amount = Some(parsed.minor_units);
+                    break;
+                }
+            }
+            if store_credit_amount.is_none() {
+                for raw in &unlabeled {
+                    if let Ok(parsed) = parse_with_style(&raw.numeric, "USD", 2, SepStyle::Unknown)
+                    {
+                        store_credit_amount = Some(parsed.minor_units);
+                        break;
+                    }
+                }
+            }
+            if let Some(amount) = store_credit_amount {
+                return AmountReading {
+                    total_minor: Some(amount),
+                    currency: None,
+                    money_direction: Some(MoneyDirection::NotPayment),
+                    amount_needs_check: false,
+                    currency_is_guess: false,
+                    reason: "amount_label",
+                };
+            }
+        }
         return AmountReading {
             total_minor: None,
-            currency,
+            currency: None,
             money_direction: Some(MoneyDirection::NotPayment),
             amount_needs_check: false,
-            currency_is_guess,
+            currency_is_guess: false,
             reason: "no_amount",
         };
     }
-    let words = whole_text_words(text);
-
     if kind == DocumentKind::Refund
         || has_any_phrase(&words, CREDIT_NOTE_PHRASES)
         || has_refund_heading(text)
@@ -3474,36 +4195,33 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
             reason: "instalment_contract",
         };
     }
-    if currency.is_none() {
+    let currency_unknown = currency.is_none();
+    if currency_unknown && has_unresolved_symbol_guard(text, &words) {
         let has_amount = text.lines().take(MAX_LINES).any(|line| {
             tokenize_line(line)
                 .iter()
                 .any(|token| extract_amount_token(token).is_some())
         });
-        if has_amount {
-            return AmountReading {
-                total_minor: None,
-                currency: None,
-                money_direction: Some(direction_for(kind, &words, None)),
-                amount_needs_check: true,
-                currency_is_guess,
-                reason: "currency_unknown",
-            };
-        }
         return AmountReading {
             total_minor: None,
             currency: None,
             money_direction: Some(direction_for(kind, &words, None)),
             amount_needs_check: true,
-            currency_is_guess,
-            reason: "no_amount",
+            currency_is_guess: false,
+            reason: if has_amount {
+                "currency_unknown"
+            } else {
+                "no_amount"
+            },
         };
     }
 
     let infos = build_line_infos(text);
-    let (labeled, unlabeled) = collect_candidates(&infos);
+    let (mut labeled, unlabeled) = collect_candidates(&infos);
+    if kind != DocumentKind::Payslip {
+        labeled.retain(|candidate| candidate.kind != LabelKind::NetPay);
+    }
     let direction = direction_for(kind, &words, None);
-
     if labeled.is_empty() && unlabeled.is_empty() {
         return AmountReading {
             total_minor: None,
@@ -3514,27 +4232,24 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
             reason: "no_amount",
         };
     }
-    let Some(code) = currency.as_deref() else {
-        return AmountReading {
-            total_minor: None,
-            currency: None,
-            money_direction: Some(direction),
-            amount_needs_check: true,
-            currency_is_guess,
-            reason: "currency_unknown",
+    let (exponent, parse_code) = if let Some(code) = currency.as_deref() {
+        let Some(exponent) = decimal_places(code) else {
+            return AmountReading {
+                total_minor: None,
+                currency: None,
+                money_direction: Some(direction),
+                amount_needs_check: true,
+                currency_is_guess: false,
+                reason: "currency_unknown",
+            };
         };
-    };
-    let Some(exponent) = decimal_places(code) else {
-        return AmountReading {
-            total_minor: None,
-            currency: None,
-            money_direction: Some(direction),
-            amount_needs_check: true,
-            currency_is_guess,
-            reason: "currency_unknown",
-        };
+        (exponent, code)
+    } else {
+        let exponent = infer_unknown_exponent(text);
+        (exponent, if exponent == 0 { "JPY" } else { "USD" })
     };
     let style = detect_style(&infos, exponent);
+    let cash_delta = cash_change_delta(&infos, parse_code, exponent, style);
 
     if !labeled.is_empty() {
         let max_priority = labeled
@@ -3546,7 +4261,24 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
             .iter()
             .filter(|candidate| candidate.kind.priority_for(kind) == max_priority)
             .collect();
-        if best.iter().any(|candidate| candidate.raw.negative) {
+        let negative = best.iter().any(|candidate| candidate.raw.negative);
+        let parenthesized_negative = best.iter().all(|candidate| {
+            candidate.raw.negative
+                && infos
+                    .get(candidate.line_index)
+                    .and_then(|info| info.tokens.get(candidate.token_index))
+                    .map(|token| {
+                        let trimmed = token.trim();
+                        trimmed.starts_with('(') && trimmed.ends_with(')')
+                    })
+                    .unwrap_or(false)
+        });
+        let received_words = has_any_phrase(
+            &words,
+            &[&["received"], &["resibo"], &["natanggap"], &["recu"]],
+        );
+        let parenthesized_received = parenthesized_negative && received_words;
+        if negative && !parenthesized_received {
             return AmountReading {
                 total_minor: None,
                 currency,
@@ -3556,12 +4288,40 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                 reason: "negative_amount",
             };
         }
-        let mut parsed = Vec::new();
+        let mut parsed: Vec<(ParsedAmount, LabelKind)> = Vec::new();
         let mut had_error = false;
         let mut error_kind: Option<AmountError> = None;
         for candidate in &best {
-            match parse_with_style(&candidate.raw.numeric, code, exponent, style) {
-                Ok(amount) => parsed.push((amount, candidate.kind)),
+            match parse_with_style(&candidate.raw.numeric, parse_code, exponent, style) {
+                Ok(mut amount) => {
+                    if let Some(reconstructed) =
+                        reconstruct_missing_decimal(&candidate.raw, amount.minor_units, cash_delta)
+                    {
+                        amount.minor_units = reconstructed;
+                        amount.needs_check = true;
+                    }
+                    if !candidate.raw.had_sep && !matches!(style, SepStyle::Unknown) {
+                        let corroborated = infos.iter().enumerate().any(|(line_index, info)| {
+                            info.amounts.iter().any(|token| {
+                                token.raw.had_sep
+                                    && !(line_index == candidate.line_index
+                                        && token.token_index == candidate.token_index)
+                                    && parse_with_style(
+                                        &token.raw.numeric,
+                                        parse_code,
+                                        exponent,
+                                        style,
+                                    )
+                                    .map(|other| other.minor_units == amount.minor_units)
+                                    .unwrap_or(false)
+                            })
+                        });
+                        if !corroborated {
+                            amount.needs_check = true;
+                        }
+                    }
+                    parsed.push((amount, candidate.kind));
+                }
                 Err(err) => {
                     had_error = true;
                     error_kind = Some(err);
@@ -3616,31 +4376,184 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                 reason: "ambiguous_candidates",
             };
         }
-        let (parsed_amount, chosen_kind) = parsed[0];
+        let mut parsed_amount = parsed[0].0;
+        let mut chosen_kind = parsed[0].1;
+        let mut amount_due_with_fee = false;
+        if chosen_kind == LabelKind::AmountDue {
+            if let Some(fee) = service_fee_amount(&infos, parse_code, exponent, style) {
+                for candidate in &labeled {
+                    if candidate.kind == LabelKind::Total
+                        && candidate.kind.priority_for(kind) < max_priority
+                    {
+                        if let Ok(total_amount) =
+                            parse_with_style(&candidate.raw.numeric, parse_code, exponent, style)
+                        {
+                            if total_amount.minor_units != parsed_amount.minor_units
+                                && parsed_amount
+                                    .minor_units
+                                    .checked_add(fee)
+                                    .map(|sum| sum == total_amount.minor_units)
+                                    .unwrap_or(false)
+                            {
+                                parsed_amount = total_amount;
+                                chosen_kind = candidate.kind;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if chosen_kind == LabelKind::AmountDue {
+                    amount_due_with_fee = true;
+                }
+            }
+        }
+        let mut total_due_mismatch = false;
+        if chosen_kind == LabelKind::AmountDue {
+            for candidate in &labeled {
+                if candidate.kind == LabelKind::Total
+                    && candidate.kind.priority_for(kind) < max_priority
+                {
+                    if let Ok(total_amount) =
+                        parse_with_style(&candidate.raw.numeric, parse_code, exponent, style)
+                    {
+                        if total_amount.minor_units > parsed_amount.minor_units {
+                            let difference = total_amount.minor_units - parsed_amount.minor_units;
+                            let explained_by_credit = infos.iter().any(|info| {
+                                let has_credit_word = info.tokens.iter().any(|token| {
+                                    matches!(
+                                        normalize_label_token(token).as_str(),
+                                        "deposit"
+                                            | "acompte"
+                                            | "verse"
+                                            | "versement"
+                                            | "arrhes"
+                                            | "payment"
+                                            | "paid"
+                                            | "paye"
+                                            | "less"
+                                            | "remise"
+                                            | "discount"
+                                            | "credit"
+                                            | "advance"
+                                            | "down"
+                                    )
+                                });
+                                has_credit_word
+                                    && info.amounts.iter().any(|token| {
+                                        parse_with_style(
+                                            &token.raw.numeric,
+                                            parse_code,
+                                            exponent,
+                                            style,
+                                        )
+                                        .map(|value| value.minor_units == difference)
+                                        .unwrap_or(false)
+                                    })
+                            });
+                            if !explained_by_credit {
+                                total_due_mismatch = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let trailing_dash_check = best
             .iter()
             .any(|candidate| candidate.raw.trailing_dash_check);
+        let block_check = best.iter().any(|candidate| candidate.needs_check);
         let credit_marker = best.iter().any(|candidate| {
             infos
                 .get(candidate.line_index)
                 .map(|info| amount_has_credit_marker(info, candidate.token_index))
                 .unwrap_or(false)
         });
+        let has_change_word = words.iter().any(|word| {
+            matches!(
+                word.as_str(),
+                "change" | "sukli" | "wechselgeld" | "cambio" | "retour" | "vraceno"
+            )
+        });
+        let tendered_kind = has_change_word
+            && matches!(
+                chosen_kind,
+                LabelKind::Payment | LabelKind::AmountPaid | LabelKind::Received
+            );
+        let generic_amount_kind = chosen_kind == LabelKind::Amount
+            && infos.iter().any(|info| {
+                info.spans.iter().any(|span| {
+                    span.kind == LabelKind::Amount
+                        && span.start == 0
+                        && span.end == 0
+                        && info
+                            .tokens
+                            .first()
+                            .map(|token| normalize_label_token(token) == "amount")
+                            .unwrap_or(false)
+                })
+            });
+        let paid_on_bill = matches!(kind, DocumentKind::Bill | DocumentKind::Invoice)
+            && chosen_kind == LabelKind::AmountPaid;
+        let total_with_deposit = chosen_kind == LabelKind::Total
+            && infos.iter().any(|info| {
+                !info.amounts.is_empty()
+                    && info.tokens.iter().any(|token| {
+                        matches!(
+                            normalize_label_token(token).as_str(),
+                            "deposit"
+                                | "acompte"
+                                | "verse"
+                                | "versement"
+                                | "arrhes"
+                                | "advance"
+                                | "down"
+                        )
+                    })
+            });
+        let statement_after_due = chosen_kind == LabelKind::StatementBalance
+            && has_any_phrase(
+                &words,
+                &[
+                    &["after", "due"],
+                    &["after", "due", "date"],
+                    &["payable", "after", "due"],
+                    &["payable", "after", "due", "date"],
+                ],
+            );
         let chosen_direction = if credit_marker {
             MoneyDirection::In
+        } else if parsed_amount.minor_units == 0
+            && matches!(
+                kind,
+                DocumentKind::Receipt | DocumentKind::Bill | DocumentKind::Invoice
+            )
+        {
+            MoneyDirection::NotPayment
         } else {
             direction_for(kind, &words, Some(chosen_kind))
         };
         return AmountReading {
             total_minor: Some(parsed_amount.minor_units),
-            currency,
+            currency: if currency_unknown { None } else { currency },
             money_direction: Some(chosen_direction),
             amount_needs_check: parsed_amount.needs_check
                 || trailing_dash_check
-                || currency_needs_check
+                || block_check
+                || (!currency_unknown && currency_needs_check)
                 || stray_quotation_with_total
-                || credit_marker,
-            currency_is_guess,
+                || credit_marker
+                || tendered_kind
+                || generic_amount_kind
+                || statement_after_due
+                || paid_on_bill
+                || amount_due_with_fee
+                || total_due_mismatch
+                || total_with_deposit,
+            currency_is_guess: if currency_unknown {
+                false
+            } else {
+                currency_is_guess
+            },
             reason: chosen_kind.reason(),
         };
     }
@@ -3682,11 +4595,21 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
         };
     }
     let mut parsed_unlabeled: Vec<ParsedAmount> = Vec::new();
+    let mut unlabeled_trailing_dash = false;
     for raw in &unlabeled {
         if raw.negative || (!raw.had_sep && !raw.has_currency) {
             continue;
         }
-        if let Ok(amount) = parse_with_style(&raw.numeric, code, exponent, style) {
+        if raw.trailing_dash_check {
+            unlabeled_trailing_dash = true;
+        }
+        if let Ok(mut amount) = parse_with_style(&raw.numeric, parse_code, exponent, style) {
+            if let Some(reconstructed) =
+                reconstruct_missing_decimal(raw, amount.minor_units, cash_delta)
+            {
+                amount.minor_units = reconstructed;
+                amount.needs_check = true;
+            }
             parsed_unlabeled.push(amount);
         }
     }
@@ -3714,12 +4637,31 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
             reason: "no_total_label",
         };
     }
+    let unlabeled_check = true;
+    let _ = (
+        unlabeled_trailing_dash,
+        stray_quotation_with_total,
+        currency_needs_check,
+    );
+    let unlabeled_direction = if first_value == 0
+        && matches!(
+            kind,
+            DocumentKind::Receipt | DocumentKind::Bill | DocumentKind::Invoice
+        ) {
+        MoneyDirection::NotPayment
+    } else {
+        direction
+    };
     AmountReading {
         total_minor: Some(first_value),
-        currency,
-        money_direction: Some(direction),
-        amount_needs_check: true,
-        currency_is_guess,
+        currency: if currency_unknown { None } else { currency },
+        money_direction: Some(unlabeled_direction),
+        amount_needs_check: unlabeled_check,
+        currency_is_guess: if currency_unknown {
+            false
+        } else {
+            currency_is_guess
+        },
         reason: "unlabeled_amount",
     }
 }

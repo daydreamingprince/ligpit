@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 pub mod files;
 pub mod links;
+pub mod reminders;
 pub mod search;
 pub mod vault;
 
@@ -26,6 +27,7 @@ pub use files::{
     FileEdits, FileResult, FileView, PageImage, PreviewText, ReminderView, ShelfSummary,
     SuggestionView, UndoResult,
 };
+pub use reminders::ReminderRow;
 pub use search::SearchResult;
 pub use vault::{SettingsView, VaultChoice, VaultInspect, VaultState, VaultStatus};
 
@@ -202,14 +204,25 @@ pub(crate) struct VaultSession {
     pub(crate) root: PathBuf,
     pub(crate) db: Arc<Db>,
     pub(crate) queue: Arc<OcrQueue>,
+    pub(crate) reminders: Mutex<crate::reminders::Reminders>,
     pub(crate) waiting_details: Arc<Mutex<HashMap<String, String>>>,
+    pub(crate) choice_cache: Arc<crate::money::ChoiceCache>,
+    pub(crate) money_reading_cache: Mutex<crate::commands::files::MoneyReadingCache>,
     progress_thread: Mutex<Option<JoinHandle<()>>>,
+    backfill_cancel: Arc<AtomicBool>,
+    backfill_token: u64,
+    backfill_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl VaultSession {
     /// Stops the reading queue and progress thread without waiting for a long
     /// reading to return.
     pub(crate) fn stop_reading(&self) {
+        self.backfill_cancel.store(true, Ordering::SeqCst);
+        if self.backfill_token != 0 {
+            crate::money_backfill::unregister_worker(&self.root, self.backfill_token);
+        }
+        crate::money::unregister_choice_cache(&self.root, &self.choice_cache);
         self.queue.close();
         crate::pdf::worker::end_cached_document_for_folder(&self.root);
         let handle = self
@@ -220,6 +233,19 @@ impl VaultSession {
         if let Some(handle) = handle {
             let _ = handle.join();
         }
+        let handle = self
+            .backfill_thread
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+        self.choice_cache.clear();
+        self.money_reading_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
     }
 
     /// Stops background reading and closes the index connection.
@@ -274,6 +300,8 @@ pub(crate) struct FilingUndoRecord {
     pub(crate) previous_row: crate::db::FileRow,
     pub(crate) previous_metadata: Option<crate::metadata::Metadata>,
     pub(crate) written_metadata: Option<crate::metadata::Metadata>,
+    pub(crate) previous_money: Option<crate::money::MoneyRecord>,
+    pub(crate) written_money: Option<crate::money::MoneyRecord>,
     pub(crate) year_dir_rel: String,
     pub(crate) filing_completed: bool,
 }
@@ -310,10 +338,7 @@ pub struct AppState {
     pub(crate) inner: Mutex<Inner>,
     init: Mutex<InitPhase>,
     init_cv: Condvar,
-    file_gate: Mutex<HashSet<i64>>,
-    file_gate_cv: Condvar,
-    content_gate: Mutex<HashSet<String>>,
-    content_gate_cv: Condvar,
+    pub(crate) gates: Arc<Gates>,
     storage_gate: Mutex<()>,
     import_gate: Mutex<()>,
     filed_at_clock: AtomicI64,
@@ -408,10 +433,7 @@ impl AppState {
             }),
             init: Mutex::new(InitPhase::Pending),
             init_cv: Condvar::new(),
-            file_gate: Mutex::new(HashSet::new()),
-            file_gate_cv: Condvar::new(),
-            content_gate: Mutex::new(HashSet::new()),
-            content_gate_cv: Condvar::new(),
+            gates: Arc::new(Gates::new()),
             storage_gate: Mutex::new(()),
             import_gate: Mutex::new(()),
             filed_at_clock: AtomicI64::new(0),
@@ -625,10 +647,36 @@ impl AppState {
             inner.shown_names.clear();
             inner.own_filenames.clear();
         }
-        let queue = Arc::new(
-            OcrQueue::with_engine(&root, Arc::clone(&db), Arc::clone(&self.engine))
-                .map_err(|_| CommandError::new("readingFailed", "Text reading couldn't start."))?,
-        );
+        let choice_cache = crate::money::ChoiceCache::empty(&root);
+        crate::money::register_choice_cache(&root, &choice_cache);
+        let backfill_cancel = Arc::new(AtomicBool::new(false));
+        let (backfill_token, backfill_thread) = match crate::money_backfill::spawn_worker(
+            root.clone(),
+            Arc::clone(&db),
+            Arc::clone(&self.gates),
+            Arc::clone(&backfill_cancel),
+        ) {
+            Some((token, handle)) => (token, Some(handle)),
+            None => (0, None),
+        };
+        let queue = match OcrQueue::with_engine(&root, Arc::clone(&db), Arc::clone(&self.engine)) {
+            Ok(queue) => Arc::new(queue),
+            Err(_) => {
+                backfill_cancel.store(true, Ordering::SeqCst);
+                if backfill_token != 0 {
+                    crate::money_backfill::unregister_worker(&root, backfill_token);
+                }
+                crate::money::unregister_choice_cache(&root, &choice_cache);
+                if let Some(handle) = backfill_thread {
+                    let _ = handle.join();
+                }
+                choice_cache.clear();
+                return Err(CommandError::new(
+                    "readingFailed",
+                    "Text reading couldn't start.",
+                ));
+            }
+        };
         let waiting_details = Arc::new(Mutex::new(HashMap::new()));
         let progress_thread = spawn_progress_forwarder(
             queue.subscribe(),
@@ -636,6 +684,10 @@ impl AppState {
             Arc::clone(&self.sink),
             Arc::clone(&waiting_details),
         );
+        let reminders = Mutex::new(crate::reminders::Reminders::with_papers(
+            root.clone(),
+            Arc::clone(&db),
+        ));
         let sync_kind = sync::detect_synced_root(&root);
         let status = VaultStatus {
             state: VaultState::Ready,
@@ -650,8 +702,14 @@ impl AppState {
                 root,
                 db,
                 queue,
+                reminders,
                 waiting_details,
+                choice_cache,
+                money_reading_cache: Mutex::new(crate::commands::files::MoneyReadingCache::new()),
                 progress_thread: Mutex::new(Some(progress_thread)),
+                backfill_cancel,
+                backfill_token,
+                backfill_thread: Mutex::new(backfill_thread),
             },
             status,
         ))
@@ -868,37 +926,20 @@ impl AppState {
         Ok(report)
     }
 
-    pub(crate) fn acquire_file_gate<'a>(&'a self, id: i64) -> FileGateGuard<'a> {
-        let mut held = self
-            .file_gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        while held.contains(&id) {
-            held = self
-                .file_gate_cv
-                .wait(held)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-        held.insert(id);
-        FileGateGuard { state: self, id }
+    pub(crate) fn acquire_file_gate(&self, id: i64) -> FileGateGuard {
+        self.gates.acquire_file(id)
     }
 
-    pub(crate) fn acquire_content_gate(&self, sha256: &str) -> ContentGateGuard<'_> {
-        let mut held = self
-            .content_gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        while held.contains(sha256) {
-            held = self
-                .content_gate_cv
-                .wait(held)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-        held.insert(sha256.to_string());
-        ContentGateGuard {
-            state: self,
-            sha256: sha256.to_string(),
-        }
+    pub(crate) fn acquire_content_gate(&self, sha256: &str) -> ContentGateGuard {
+        self.gates.acquire_content(sha256)
+    }
+
+    pub(crate) fn acquire_sha_gates(
+        &self,
+        db: &Db,
+        sha256: &str,
+    ) -> Result<ShaGates, crate::db::DbError> {
+        self.gates.acquire_sha(db, sha256)
     }
 
     /// Microseconds since the Unix epoch, strictly increasing in this process
@@ -1068,37 +1109,202 @@ impl AppState {
     }
 }
 
-pub(crate) struct FileGateGuard<'a> {
-    state: &'a AppState,
-    id: i64,
+pub(crate) struct Gates {
+    file: Mutex<HashSet<i64>>,
+    file_cv: Condvar,
+    content: Mutex<HashSet<String>>,
+    content_cv: Condvar,
 }
 
-impl Drop for FileGateGuard<'_> {
-    fn drop(&mut self) {
+impl Gates {
+    pub(crate) fn acquire_sha(
+        self: &Arc<Self>,
+        db: &Db,
+        sha256: &str,
+    ) -> Result<ShaGates, crate::db::DbError> {
+        let rows = db.files_by_sha(sha256)?;
+        let mut ids: Vec<i64> = rows.into_iter().map(|row| row.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let files = ids.into_iter().map(|id| self.acquire_file(id)).collect();
+        let content = self.acquire_content(sha256);
+        Ok(ShaGates {
+            _files: files,
+            content: Some(content),
+        })
+    }
+
+    pub(crate) fn acquire_sha_until(
+        self: &Arc<Self>,
+        db: &Db,
+        sha256: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Option<ShaGates>, crate::db::DbError> {
+        let rows = db.files_by_sha(sha256)?;
+        let mut ids: Vec<i64> = rows.into_iter().map(|row| row.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let mut files = Vec::new();
+        for id in ids {
+            let Some(guard) = self.acquire_file_until(id, cancel) else {
+                return Ok(None);
+            };
+            files.push(guard);
+        }
+        let Some(content) = self.acquire_content_until(sha256, cancel) else {
+            return Ok(None);
+        };
+        Ok(Some(ShaGates {
+            _files: files,
+            content: Some(content),
+        }))
+    }
+
+    fn acquire_file_until(self: &Arc<Self>, id: i64, cancel: &AtomicBool) -> Option<FileGateGuard> {
         let mut held = self
-            .state
-            .file_gate
+            .file
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        held.remove(&self.id);
-        self.state.file_gate_cv.notify_all();
+        while held.contains(&id) {
+            if cancel.load(Ordering::SeqCst) {
+                return None;
+            }
+            let (next, _) = self
+                .file_cv
+                .wait_timeout(held, Duration::from_millis(10))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            held = next;
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        held.insert(id);
+        Some(FileGateGuard {
+            gates: Arc::clone(self),
+            id,
+        })
+    }
+
+    fn acquire_content_until(
+        self: &Arc<Self>,
+        sha256: &str,
+        cancel: &AtomicBool,
+    ) -> Option<ContentGateGuard> {
+        let mut held = self
+            .content
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while held.contains(sha256) {
+            if cancel.load(Ordering::SeqCst) {
+                return None;
+            }
+            let (next, _) = self
+                .content_cv
+                .wait_timeout(held, Duration::from_millis(10))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            held = next;
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        held.insert(sha256.to_string());
+        Some(ContentGateGuard {
+            gates: Arc::clone(self),
+            sha256: sha256.to_string(),
+        })
+    }
+
+    fn new() -> Self {
+        Self {
+            file: Mutex::new(HashSet::new()),
+            file_cv: Condvar::new(),
+            content: Mutex::new(HashSet::new()),
+            content_cv: Condvar::new(),
+        }
+    }
+
+    fn acquire_file(self: &Arc<Self>, id: i64) -> FileGateGuard {
+        let mut held = self
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while held.contains(&id) {
+            held = self
+                .file_cv
+                .wait(held)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        held.insert(id);
+        FileGateGuard {
+            gates: Arc::clone(self),
+            id,
+        }
+    }
+
+    fn acquire_content(self: &Arc<Self>, sha256: &str) -> ContentGateGuard {
+        let mut held = self
+            .content
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while held.contains(sha256) {
+            held = self
+                .content_cv
+                .wait(held)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        held.insert(sha256.to_string());
+        ContentGateGuard {
+            gates: Arc::clone(self),
+            sha256: sha256.to_string(),
+        }
     }
 }
 
-pub(crate) struct ContentGateGuard<'a> {
-    state: &'a AppState,
+pub(crate) struct ShaGates {
+    _files: Vec<FileGateGuard>,
+    content: Option<ContentGateGuard>,
+}
+
+impl ShaGates {
+    pub(crate) fn release_content(&mut self) {
+        self.content = None;
+    }
+}
+
+pub(crate) struct FileGateGuard {
+    gates: Arc<Gates>,
+    id: i64,
+}
+
+impl Drop for FileGateGuard {
+    fn drop(&mut self) {
+        let mut held = self
+            .gates
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        held.remove(&self.id);
+        self.gates.file_cv.notify_all();
+    }
+}
+
+pub(crate) struct ContentGateGuard {
+    gates: Arc<Gates>,
     sha256: String,
 }
 
-impl Drop for ContentGateGuard<'_> {
+impl Drop for ContentGateGuard {
     fn drop(&mut self) {
         let mut held = self
-            .state
-            .content_gate
+            .gates
+            .content
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         held.remove(&self.sha256);
-        self.state.content_gate_cv.notify_all();
+        self.gates.content_cv.notify_all();
     }
 }
 
@@ -1305,6 +1511,8 @@ pub mod testing {
     thread_local! {
         static FAIL_NEXT_INDEX_UPDATE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_POST_MOVE_METADATA_WRITE: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT_MONEY_WRITE: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT_POST_MOVE_MONEY_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_IMPORT_INDEX_INSERT: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_SETTINGS_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_LIVE_INDEX_MOVE: Cell<bool> = const { Cell::new(false) };
@@ -1378,7 +1586,12 @@ pub mod testing {
     static PAGE_IMAGE_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
     static IMPORT_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
     static IMPORT_AFTER_PAUSE: Mutex<Option<(Arc<PauseGate>, String, usize)>> = Mutex::new(None);
-    static FILING_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
+    static FILING_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
+    static FILING_AFTER_READING_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> =
+        Mutex::new(Vec::new());
+    static CHANGED_FILING_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
+    static EDIT_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
+    static UNDO_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
 
     pub fn pause_next_page_image(marker: &str) -> Arc<PauseGate> {
         let gate = Arc::new(PauseGate::new());
@@ -1429,21 +1642,125 @@ pub mod testing {
 
     pub fn pause_next_filing(marker: &str) -> Arc<PauseGate> {
         let gate = Arc::new(PauseGate::new());
-        *FILING_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) =
-            Some((Arc::clone(&gate), marker.to_string()));
+        FILING_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((Arc::clone(&gate), marker.to_string()));
         gate
     }
 
     pub(crate) fn take_filing_pause_for(path: &str) -> Option<Arc<PauseGate>> {
         let mut slot = FILING_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
-        let matches = slot
-            .as_ref()
-            .is_some_and(|(_, marker)| path.contains(marker.as_str()));
-        if matches {
-            slot.take().map(|(gate, _)| gate)
-        } else {
-            None
-        }
+        let index = slot
+            .iter()
+            .position(|(_, marker)| path.contains(marker.as_str()))?;
+        Some(slot.remove(index).0)
+    }
+
+    pub fn pause_next_filing_after_reading(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        FILING_AFTER_READING_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub(crate) fn take_filing_after_reading_pause_for(path: &str) -> Option<Arc<PauseGate>> {
+        let mut slot = FILING_AFTER_READING_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let index = slot
+            .iter()
+            .position(|(_, marker)| path.contains(marker.as_str()))?;
+        Some(slot.remove(index).0)
+    }
+
+    pub fn pause_next_changed_filing(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        CHANGED_FILING_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub(crate) fn take_changed_filing_pause_for(path: &str) -> Option<Arc<PauseGate>> {
+        let mut slot = CHANGED_FILING_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let index = slot
+            .iter()
+            .position(|(_, marker)| path.contains(marker.as_str()))?;
+        Some(slot.remove(index).0)
+    }
+
+    pub fn clear_changed_filing_pauses() {
+        CHANGED_FILING_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+    }
+
+    pub fn pause_next_edit(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        EDIT_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub fn pause_next_move(marker: &str) -> Arc<PauseGate> {
+        pause_next_edit(marker)
+    }
+
+    pub fn pause_next_rename(marker: &str) -> Arc<PauseGate> {
+        pause_next_edit(marker)
+    }
+
+    pub fn clear_edit_pauses() {
+        EDIT_PAUSE.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+
+    pub(crate) fn take_edit_pause_for(path: &str) -> Option<Arc<PauseGate>> {
+        let mut slot = EDIT_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
+        let index = slot
+            .iter()
+            .position(|(_, marker)| path.contains(marker.as_str()))?;
+        Some(slot.remove(index).0)
+    }
+
+    pub fn pause_next_undo(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        UNDO_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub fn pause_next_undo_filing(marker: &str) -> Arc<PauseGate> {
+        pause_next_undo(marker)
+    }
+
+    pub fn clear_undo_pauses() {
+        UNDO_PAUSE.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+
+    pub(crate) fn take_undo_pause_for(path: &str) -> Option<Arc<PauseGate>> {
+        let mut slot = UNDO_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
+        let index = slot
+            .iter()
+            .position(|(_, marker)| path.contains(marker.as_str()))?;
+        Some(slot.remove(index).0)
+    }
+
+    pub fn money_reading_cache_stats(
+        state: &super::AppState,
+        root: &std::path::Path,
+    ) -> (usize, usize) {
+        crate::commands::files::testing::money_reading_cache_stats(state, root)
     }
 
     pub(crate) fn take_import_pause_for<I: Iterator<Item = String>>(
@@ -1472,6 +1789,16 @@ pub mod testing {
         FAIL_NEXT_POST_MOVE_METADATA_WRITE.with(|flag| flag.set(true));
     }
 
+    /// Makes the next money record write on this thread fail.
+    pub fn fail_next_money_write() {
+        FAIL_NEXT_MONEY_WRITE.with(|flag| flag.set(true));
+    }
+
+    /// Makes the next money record write after a move on this thread fail.
+    pub fn fail_next_post_move_money_write() {
+        FAIL_NEXT_POST_MOVE_MONEY_WRITE.with(|flag| flag.set(true));
+    }
+
     /// Makes the next `import_paths` index insert on this thread fail after
     /// the copy into Inbox.
     pub fn fail_next_import_index_insert() {
@@ -1498,6 +1825,22 @@ pub mod testing {
 
     pub(crate) fn take_fail_next_post_move_metadata_write() -> bool {
         FAIL_NEXT_POST_MOVE_METADATA_WRITE.with(|flag| {
+            let value = flag.get();
+            flag.set(false);
+            value
+        })
+    }
+
+    pub(crate) fn take_fail_next_money_write() -> bool {
+        FAIL_NEXT_MONEY_WRITE.with(|flag| {
+            let value = flag.get();
+            flag.set(false);
+            value
+        })
+    }
+
+    pub(crate) fn take_fail_next_post_move_money_write() -> bool {
+        FAIL_NEXT_POST_MOVE_MONEY_WRITE.with(|flag| {
             let value = flag.get();
             flag.set(false);
             value
@@ -1540,6 +1883,16 @@ pub(crate) fn take_fail_next_post_move_metadata_write() -> bool {
 }
 
 #[cfg(not(debug_assertions))]
+pub(crate) fn take_fail_next_money_write() -> bool {
+    false
+}
+
+#[cfg(not(debug_assertions))]
+pub(crate) fn take_fail_next_post_move_money_write() -> bool {
+    false
+}
+
+#[cfg(not(debug_assertions))]
 pub(crate) fn take_fail_next_import_index_insert() -> bool {
     false
 }
@@ -1557,6 +1910,7 @@ pub(crate) fn take_fail_next_live_index_move() -> bool {
 #[cfg(debug_assertions)]
 pub(crate) use testing::{
     take_fail_next_import_index_insert, take_fail_next_index_update,
-    take_fail_next_live_index_move, take_fail_next_post_move_metadata_write,
+    take_fail_next_live_index_move, take_fail_next_money_write,
+    take_fail_next_post_move_metadata_write, take_fail_next_post_move_money_write,
     take_fail_next_settings_write,
 };

@@ -13,7 +13,6 @@ use crate::fsops::{self, EntryKind};
 use crate::metadata;
 use crate::paths;
 use chrono::{NaiveDate, NaiveDateTime};
-use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs::{self, File};
@@ -2710,91 +2709,6 @@ fn check_qr_subdir(vault: &Path, create: bool) -> Result<Option<PathBuf>, QrStor
     Ok(Some(dir))
 }
 
-/// A JSON value that refuses repeated keys in any object, so two readers can
-/// never see different values in one saved record.
-struct UniqueJsonValue(serde_json::Value);
-
-impl<'de> Deserialize<'de> for UniqueJsonValue {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct UniqueValueVisitor;
-
-        impl<'de> Visitor<'de> for UniqueValueVisitor {
-            type Value = UniqueJsonValue;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a JSON value with no repeated object fields")
-            }
-
-            fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
-                Ok(UniqueJsonValue(serde_json::Value::Bool(value)))
-            }
-
-            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
-                Ok(UniqueJsonValue(serde_json::Value::Number(value.into())))
-            }
-
-            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
-                Ok(UniqueJsonValue(serde_json::Value::Number(value.into())))
-            }
-
-            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
-                Ok(UniqueJsonValue(serde_json::Number::from_f64(value).map_or(
-                    serde_json::Value::Null,
-                    serde_json::Value::Number,
-                )))
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
-                Ok(UniqueJsonValue(serde_json::Value::String(
-                    value.to_string(),
-                )))
-            }
-
-            fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
-                Ok(UniqueJsonValue(serde_json::Value::String(value)))
-            }
-
-            fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(UniqueJsonValue(serde_json::Value::Null))
-            }
-
-            fn visit_none<E>(self) -> Result<Self::Value, E> {
-                Ok(UniqueJsonValue(serde_json::Value::Null))
-            }
-
-            fn visit_seq<A>(self, mut access: A) -> Result<Self::Value, A::Error>
-            where
-                A: SeqAccess<'de>,
-            {
-                let mut values = Vec::new();
-                while let Some(element) = access.next_element::<UniqueJsonValue>()? {
-                    values.push(element.0);
-                }
-                Ok(UniqueJsonValue(serde_json::Value::Array(values)))
-            }
-
-            fn visit_map<A>(self, mut access: A) -> Result<Self::Value, A::Error>
-            where
-                A: MapAccess<'de>,
-            {
-                let mut map = serde_json::Map::new();
-                while let Some((key, value)) = access.next_entry::<String, UniqueJsonValue>()? {
-                    if map.contains_key(&key) {
-                        return Err(de::Error::custom("repeated JSON field"));
-                    }
-                    map.insert(key, value.0);
-                }
-                Ok(UniqueJsonValue(serde_json::Value::Object(map)))
-            }
-        }
-
-        deserializer.deserialize_any(UniqueValueVisitor)
-    }
-}
-
 fn read_capped(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, QrStoreError> {
     match kind_of(path)? {
         None => return Ok(None),
@@ -2965,7 +2879,7 @@ pub fn read_record(vault: &Path, sha256: &str) -> Result<Option<QrRecord>, QrSto
         None => return Ok(None),
         Some(bytes) => bytes,
     };
-    let UniqueJsonValue(value) =
+    let metadata::UniqueJsonValue(value) =
         serde_json::from_slice(&bytes).map_err(|_| QrStoreError::Corrupt {
             path: path.clone(),
             reason: "expected valid JSON with no repeated fields".to_string(),

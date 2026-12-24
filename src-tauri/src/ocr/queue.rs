@@ -854,6 +854,7 @@ fn finish_reading(
         }
         Ok(_) => {
             emit(inner, &job.path, reading.state, reading.detail.as_deref());
+            crate::money_backfill::notify_reading_finished(&inner.vault, sha256);
             false
         }
         Err(_) => {
