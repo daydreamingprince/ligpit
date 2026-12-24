@@ -9,9 +9,13 @@ use crate::metadata;
 use crate::money::{self, DocKind, MoneyRecord, MoneySource};
 use crate::rules::{self, DocKind as RuleDocKind, SuggestInput};
 use chrono::{Local, NaiveDate};
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 /// Maps the rules' paper kinds to the amount reader's kinds. A guessed
 /// receipt keeps its amount only when labels clearly said it is a payment.
@@ -122,37 +126,164 @@ pub(crate) fn read_text(vault: &Path, sha256: &str) -> String {
     read_ocr_text_for_money(vault, sha256).0
 }
 
-/// Fills the money record when a reading finishes for a paper that is already
-/// filed. A badly damaged record is left byte-for-byte alone.
-pub(crate) fn fill_after_finished_reading(
-    vault: &Path,
-    rows: &[FileRow],
-    text: &str,
-    ocr_state: &str,
+struct WorkerEntry {
+    token: u64,
+    sender: Sender<String>,
+}
+
+static WORKERS: Mutex<Option<HashMap<PathBuf, WorkerEntry>>> = Mutex::new(None);
+static NEXT_WORKER: AtomicU64 = AtomicU64::new(1);
+
+/// Starts the one background money thread for a folder. It loads the choice
+/// cache, runs the backfill, then stays alive for papers named later.
+pub(crate) fn spawn_worker(
+    root: PathBuf,
+    db: Arc<Db>,
+    gates: Arc<Gates>,
+    cancel: Arc<AtomicBool>,
+) -> Option<(u64, JoinHandle<()>)> {
+    let (sender, receiver) = mpsc::channel::<String>();
+    let token = NEXT_WORKER.fetch_add(1, Ordering::SeqCst);
+    {
+        let mut guard = WORKERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .get_or_insert_with(HashMap::new)
+            .insert(root.clone(), WorkerEntry { token, sender });
+    }
+    let thread_root = root.clone();
+    let thread_token = token;
+    match std::thread::Builder::new()
+        .name("ligpit-money-backfill".to_string())
+        .spawn(move || {
+            run_worker(&thread_root, &db, &gates, &cancel, receiver);
+            unregister_worker(&thread_root, thread_token);
+        }) {
+        Ok(handle) => Some((token, handle)),
+        Err(_) => {
+            unregister_worker(&root, token);
+            None
+        }
+    }
+}
+
+pub(crate) fn unregister_worker(vault: &Path, token: u64) {
+    let mut guard = WORKERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(map) = guard.as_mut() else {
+        return;
+    };
+    if map.get(vault).is_some_and(|entry| entry.token == token) {
+        map.remove(vault);
+    }
+}
+
+/// Names a paper whose reading just finished to the background money thread.
+/// This never waits for a gate, so it is safe on the reading thread.
+pub(crate) fn notify_reading_finished(vault: &Path, sha256: &str) {
+    let sender = {
+        let guard = WORKERS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .as_ref()
+            .and_then(|map| map.get(vault))
+            .map(|entry| entry.sender.clone())
+    };
+    if let Some(sender) = sender {
+        let _ = sender.send(sha256.to_string());
+    }
+}
+
+fn run_worker(
+    root: &Path,
+    db: &Arc<Db>,
+    gates: &Arc<Gates>,
+    cancel: &Arc<AtomicBool>,
+    receiver: Receiver<String>,
 ) {
-    if !matches!(ocr_state, "done" | "partial" | "no_text") {
+    let _ = money::load_choice_cache(root, Some(cancel));
+    if cancel.load(Ordering::SeqCst) {
         return;
     }
-    let Some(row) = rows.iter().find(|row| {
-        row.shelf.is_some()
-            && metadata::is_valid_sha256(&row.sha256)
-            && metadata::is_valid_rel_path(&row.vault_rel_path)
-    }) else {
+    run_backfill(root, db, gates, cancel);
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        match receiver.recv_timeout(Duration::from_millis(25)) {
+            Ok(sha256) => {
+                if cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                fill_named(root, db, gates, cancel, &sha256);
+                #[cfg(debug_assertions)]
+                testing::note_fill_done();
+            }
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+/// Fills a money record for one named paper under the usual gates, reading
+/// everything again after taking them. A badly damaged record is left alone.
+fn fill_named(
+    root: &Path,
+    db: &Arc<Db>,
+    gates: &Arc<Gates>,
+    cancel: &Arc<AtomicBool>,
+    sha256: &str,
+) {
+    if !metadata::is_valid_sha256(sha256) {
+        return;
+    }
+    #[cfg(debug_assertions)]
+    testing::maybe_pause_before_fill(sha256, Some(cancel));
+    if cancel.load(Ordering::SeqCst) {
+        return;
+    }
+    let Ok(Some(_gates)) = gates.acquire_sha_until(db, sha256, cancel) else {
         return;
     };
-    let Ok(existing) = money::read(vault, &row.sha256) else {
+    if cancel.load(Ordering::SeqCst) {
+        return;
+    }
+    let Ok(rows) = db.files_by_sha(sha256) else {
         return;
     };
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let Some(row) = rows
+        .into_iter()
+        .find(|row| row.shelf.is_some() && metadata::is_valid_rel_path(&row.vault_rel_path))
+    else {
+        return;
+    };
+    if matches!(row.ocr_state.as_str(), "queued" | "running") {
+        return;
+    }
+    let Ok(existing) = money::read(root, sha256) else {
+        return;
+    };
+    if existing
+        .as_ref()
+        .is_some_and(|record| record.total_minor.is_some())
+    {
+        return;
+    }
+    let Some(text) = read_finished_text(root, sha256) else {
+        return;
+    };
     let filename = basename(&row.vault_rel_path);
-    let suggestion = suggestion_for_parts(filename, &normalized, row.mtime_ms);
+    let suggestion = suggestion_for_parts(filename, &text, row.mtime_ms);
     let auto_allowed = !matches!(suggestion.doc_kind, RuleDocKind::Id | RuleDocKind::Letter);
-    let shop = metadata::read_metadata(vault, &row.sha256)
+    let shop = metadata::read_metadata(root, sha256)
         .ok()
         .flatten()
         .and_then(|record| record.store)
         .or_else(|| row.store_text.clone());
-    let (shop_currency, usual_currency) = typed_currency_choices(vault, shop.as_deref());
+    let (shop_currency, usual_currency) = typed_currency_choices(root, shop.as_deref());
     let choices = CurrencyChoices {
         shop_currency: shop_currency.as_deref(),
         usual_currency: usual_currency.as_deref(),
@@ -160,7 +291,7 @@ pub(crate) fn fill_after_finished_reading(
     let reading = if existing.is_none() && !auto_allowed {
         None
     } else {
-        read_money_from_text(&normalized, suggestion.doc_kind, &choices)
+        read_money_from_text(&text, suggestion.doc_kind, &choices)
     };
     let doc_kind = money_doc_kind(suggestion.doc_kind);
     match existing {
@@ -170,16 +301,11 @@ pub(crate) fn fill_after_finished_reading(
             }
             let record = match reading {
                 Some(reading) => {
-                    MoneyRecord::from_reading(&row.sha256, &row.vault_rel_path, doc_kind, &reading)
+                    MoneyRecord::from_reading(sha256, &row.vault_rel_path, doc_kind, &reading)
                 }
-                None => MoneyRecord::new(
-                    &row.sha256,
-                    &row.vault_rel_path,
-                    doc_kind,
-                    MoneySource::Read,
-                ),
+                None => MoneyRecord::new(sha256, &row.vault_rel_path, doc_kind, MoneySource::Read),
             };
-            let _ = money::write(vault, &record);
+            let _ = money::write(root, &record);
         }
         Some(mut record) => {
             if record.total_minor.is_some() {
@@ -189,7 +315,7 @@ pub(crate) fn fill_after_finished_reading(
                 return;
             };
             if money::fill_missing_amount(&mut record, &reading, doc_kind) {
-                let _ = money::write(vault, &record);
+                let _ = money::write(root, &record);
             }
         }
     }
@@ -206,8 +332,9 @@ pub(crate) fn suggestion_for_parts(filename: &str, text: &str, mtime_ms: i64) ->
     })
 }
 
-/// The background job. Stops at the next paper when `cancel` is set.
-pub(crate) fn run(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<AtomicBool>) {
+/// The backfill part of the background job. Stops at the next paper when
+/// `cancel` is set.
+fn run_backfill(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<AtomicBool>) {
     let Ok(rows) = db.files() else {
         return;
     };
@@ -232,7 +359,7 @@ pub(crate) fn run(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<At
         if cancel.load(Ordering::SeqCst) {
             break;
         }
-        let Ok(gates) = gates.acquire_sha(db, &row.sha256) else {
+        let Ok(Some(gates)) = gates.acquire_sha_until(db, &row.sha256, cancel) else {
             continue;
         };
         if cancel.load(Ordering::SeqCst) {
@@ -295,7 +422,7 @@ pub(crate) fn run(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<At
 /// Test-only pause control for stopping the background job partway through.
 #[cfg(debug_assertions)]
 pub mod testing {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
 
     pub struct Pause {
@@ -333,9 +460,24 @@ pub mod testing {
             guard.1 = true;
             self.cv.notify_all();
         }
+
+        fn enter_and_wait(&self, cancel: Option<&Arc<AtomicBool>>) {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.0 = true;
+            self.cv.notify_all();
+            while !guard.1 && !cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                let (next, _) = self
+                    .cv
+                    .wait_timeout(guard, std::time::Duration::from_millis(10))
+                    .unwrap_or_else(|p| p.into_inner());
+                guard = next;
+            }
+        }
     }
 
     static PAUSE: Mutex<Option<(usize, Arc<Pause>)>> = Mutex::new(None);
+    static PAUSE_FILL: Mutex<Vec<(String, Arc<Pause>)>> = Mutex::new(Vec::new());
+    static FILLS_DONE: AtomicUsize = AtomicUsize::new(0);
 
     pub fn pause_at_index(index: usize) -> Arc<Pause> {
         let pause = Arc::new(Pause::new());
@@ -355,19 +497,44 @@ pub mod testing {
         let Some(pause) = matching else {
             return;
         };
-        let mut guard = pause.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.0 = true;
-        pause.cv.notify_all();
-        while !guard.1 && !cancel.load(Ordering::SeqCst) {
-            let (next, _) = pause
-                .cv
-                .wait_timeout(guard, std::time::Duration::from_millis(10))
-                .unwrap_or_else(|p| p.into_inner());
-            guard = next;
-        }
+        pause.enter_and_wait(Some(cancel));
+    }
+
+    pub fn pause_before_fill(sha256: &str) -> Arc<Pause> {
+        let pause = Arc::new(Pause::new());
+        PAUSE_FILL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((sha256.to_string(), Arc::clone(&pause)));
+        pause
+    }
+
+    pub(crate) fn maybe_pause_before_fill(sha256: &str, cancel: Option<&Arc<AtomicBool>>) {
+        let matching = {
+            let mut slot = PAUSE_FILL.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(index) = slot.iter().position(|(at, _)| at == sha256) else {
+                return;
+            };
+            slot.remove(index).1
+        };
+        matching.enter_and_wait(cancel);
+    }
+
+    pub fn fills_done() -> usize {
+        FILLS_DONE.load(Ordering::SeqCst)
+    }
+
+    pub fn reset_fills_done() {
+        FILLS_DONE.store(0, Ordering::SeqCst);
+    }
+
+    pub(crate) fn note_fill_done() {
+        FILLS_DONE.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn clear() {
         *PAUSE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        PAUSE_FILL.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        FILLS_DONE.store(0, Ordering::SeqCst);
     }
 }

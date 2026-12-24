@@ -19,11 +19,12 @@ use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::State;
 
@@ -977,28 +978,63 @@ fn money_doc_kind(doc_kind: DocKind) -> MoneyDocKind {
 }
 
 #[derive(Clone)]
-struct CachedMoneyReading {
-    text: String,
+pub(crate) struct CachedMoneyReading {
+    text_hash: [u8; 32],
     doc_kind: DocKind,
     shop_currency: Option<String>,
     usual_currency: Option<String>,
     reading: Option<crate::amounts::AmountReading>,
 }
 
-struct MoneyReadingCache {
-    root: PathBuf,
+pub(crate) struct MoneyReadingCache {
     entries: HashMap<String, CachedMoneyReading>,
+    order: VecDeque<String>,
 }
 
-static MONEY_READING_CACHE: Mutex<Option<MoneyReadingCache>> = Mutex::new(None);
+impl MoneyReadingCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+
+    fn insert(&mut self, sha256: String, entry: CachedMoneyReading) {
+        if !self.entries.contains_key(&sha256) {
+            while self.entries.len() >= 32 {
+                let Some(oldest) = self.order.pop_front() else {
+                    break;
+                };
+                self.entries.remove(&oldest);
+            }
+            self.order.push_back(sha256.clone());
+        }
+        self.entries.insert(sha256, entry);
+    }
+}
+
+fn reading_text_hash(text: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    let digest = hasher.finalize();
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(digest.as_slice());
+    hash
+}
 
 fn money_reading_from_text(
-    root: &Path,
+    session: &VaultSession,
     row: &FileRow,
     doc_kind: DocKind,
     text: &str,
     saved_store: Option<Option<String>>,
 ) -> Option<crate::amounts::AmountReading> {
+    let root = &session.root;
     let saved_store = match saved_store {
         Some(store) => store,
         None => metadata::read_metadata(root, &row.sha256)
@@ -1009,17 +1045,15 @@ fn money_reading_from_text(
     let saved_shop = saved_store.or_else(|| row.store_text.clone());
     let (shop_currency, usual_currency) =
         crate::money_backfill::typed_currency_choices(root, saved_shop.as_deref());
+    let text_hash = reading_text_hash(text);
     {
-        let guard = MONEY_READING_CACHE
+        let guard = session
+            .money_reading_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(cached) = guard
-            .as_ref()
-            .filter(|cache| cache.root == root)
-            .and_then(|cache| cache.entries.get(&row.sha256))
-        {
+        if let Some(cached) = guard.entries.get(&row.sha256) {
             if cached.doc_kind == doc_kind
-                && cached.text == text
+                && cached.text_hash == text_hash
                 && cached.shop_currency == shop_currency
                 && cached.usual_currency == usual_currency
             {
@@ -1033,27 +1067,20 @@ fn money_reading_from_text(
     };
     let reading = crate::money_backfill::read_money_from_text(text, doc_kind, &choices);
     {
-        let mut guard = MONEY_READING_CACHE
+        let mut guard = session
+            .money_reading_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard.as_ref().is_none_or(|cache| cache.root != root) {
-            *guard = Some(MoneyReadingCache {
-                root: root.to_path_buf(),
-                entries: HashMap::new(),
-            });
-        }
-        if let Some(cache) = guard.as_mut() {
-            cache.entries.insert(
-                row.sha256.clone(),
-                CachedMoneyReading {
-                    text: text.to_string(),
-                    doc_kind,
-                    shop_currency,
-                    usual_currency,
-                    reading: reading.clone(),
-                },
-            );
-        }
+        guard.insert(
+            row.sha256.clone(),
+            CachedMoneyReading {
+                text_hash,
+                doc_kind,
+                shop_currency,
+                usual_currency,
+                reading: reading.clone(),
+            },
+        );
     }
     reading
 }
@@ -1103,7 +1130,7 @@ fn money_view_for_row(
             Some(record) => record.currency.is_none() && record.source != MoneySource::Typed,
         };
     let reading = if needs_reading {
-        money_reading_from_text(&session.root, row, doc_kind, text, saved_store)
+        money_reading_from_text(session, row, doc_kind, text, saved_store)
     } else {
         None
     };
@@ -2157,7 +2184,7 @@ impl AppState {
         let session = self.session()?;
         let initial = resolve_row(&session, id)?;
         ensure_row_path_inside_vault(&session, &initial)?;
-        let sha_gates = self
+        let mut sha_gates = self
             .acquire_sha_gates(&session.db, &initial.sha256)
             .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
         let row = resolve_row(&session, id)?;
@@ -2217,9 +2244,15 @@ impl AppState {
         let actual_sha =
             fsops::sha256_file(&source_path).map_err(|error| map_move_error(&error))?;
         if actual_sha != row.sha256 {
-            // Release the old content gate before taking the new content
-            // gate, so two changed papers can never wait on each other.
-            drop(sha_gates);
+            // Release only the old content gate before taking the new one, so
+            // swapped papers can never deadlock while two filings of the same
+            // changed paper still wait on the paper's own file gate.
+            sha_gates.release_content();
+            #[cfg(debug_assertions)]
+            if let Some(pause) = super::testing::take_changed_filing_pause_for(&row.vault_rel_path)
+            {
+                pause.enter_and_wait();
+            }
             let (shared_existing, changed_shared) =
                 self.ingest_changed_inbox_file(&session, &row, &source_path, &actual_sha, &edits)?;
             let message = if changed_shared {
@@ -2244,6 +2277,12 @@ impl AppState {
         };
         let (ocr_text, reading_finished) =
             crate::money_backfill::read_ocr_text_for_money(&session.root, &row.sha256);
+        #[cfg(debug_assertions)]
+        if let Some(pause) =
+            super::testing::take_filing_after_reading_pause_for(&row.vault_rel_path)
+        {
+            pause.enter_and_wait();
+        }
         let suggestion = raw_suggestion_for_row_with_text(&session, &row, &ocr_text);
         let details = resolve_filing_details(previous_metadata.as_ref(), &suggestion, &prepared);
         let auto_record_allowed = !matches!(suggestion.doc_kind, DocKind::Id | DocKind::Letter);
@@ -2256,7 +2295,7 @@ impl AppState {
             Some(record)
         } else if reading_finished && auto_record_allowed {
             let reading = money_reading_from_text(
-                &session.root,
+                &session,
                 &row,
                 suggestion.doc_kind,
                 &ocr_text,
@@ -2673,6 +2712,16 @@ impl AppState {
                 "moveFailed",
                 "This file moved, but Ligpit couldn't save all its details. It will repair this when it next starts.",
             ));
+        }
+        let has_amount_record = written_money
+            .as_ref()
+            .is_some_and(|record| record.total_minor.is_some());
+        if !has_amount_record {
+            let (_, finished_now) =
+                crate::money_backfill::read_ocr_text_for_money(&session.root, &row.sha256);
+            if finished_now {
+                crate::money_backfill::notify_reading_finished(&session.root, &row.sha256);
+            }
         }
         Ok(FileResult {
             file: view,
@@ -3143,8 +3192,7 @@ impl AppState {
                     crate::money_backfill::read_ocr_text_for_money(&session.root, &row.sha256);
                 let doc_kind = raw_suggestion_for_row_with_text(&session, &row, &text).doc_kind;
                 if finished {
-                    let reading =
-                        money_reading_from_text(&session.root, &row, doc_kind, &text, None);
+                    let reading = money_reading_from_text(&session, &row, doc_kind, &text, None);
                     match reading {
                         Some(reading) => MoneyRecord::from_reading(
                             row.sha256.clone(),
@@ -4140,4 +4188,24 @@ pub async fn recent_filings(
     tauri::async_runtime::spawn_blocking(move || state.recent_filings(limit))
         .await
         .map_err(|_| CommandError::internal())?
+}
+
+#[cfg(debug_assertions)]
+pub mod testing {
+    use crate::commands::AppState;
+    use std::path::Path;
+
+    pub fn money_reading_cache_stats(state: &AppState, root: &Path) -> (usize, usize) {
+        let Some(session) = state.session_opt() else {
+            return (0, 0);
+        };
+        if session.root != root {
+            return (0, 0);
+        }
+        let guard = session
+            .money_reading_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (guard.entries.len(), 0)
+    }
 }

@@ -13,7 +13,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use thiserror::Error;
 
@@ -687,35 +688,16 @@ struct ChoiceEntry {
     store: Option<String>,
 }
 
-struct ChoiceCache {
-    root: PathBuf,
+#[derive(Default)]
+struct ChoiceCacheState {
+    loaded: bool,
     records: HashMap<String, MoneyRecord>,
     entries: HashMap<String, ChoiceEntry>,
     usual_currency: Option<String>,
     shop_currencies: HashMap<String, String>,
 }
 
-impl ChoiceCache {
-    fn new(root: &Path, records: Vec<MoneyRecord>) -> Self {
-        let mut record_map = HashMap::new();
-        let mut entries = HashMap::new();
-        for record in records {
-            if let Some(entry) = choice_entry(root, &record) {
-                entries.insert(record.sha256.clone(), entry);
-            }
-            record_map.insert(record.sha256.clone(), record);
-        }
-        let mut cache = Self {
-            root: root.to_path_buf(),
-            records: record_map,
-            entries,
-            usual_currency: None,
-            shop_currencies: HashMap::new(),
-        };
-        cache.rebuild_summary();
-        cache
-    }
-
+impl ChoiceCacheState {
     fn rebuild_summary(&mut self) {
         let mut ordered: Vec<&ChoiceEntry> = self.entries.values().collect();
         ordered.sort_by(|left, right| {
@@ -770,7 +752,207 @@ impl ChoiceCache {
     }
 }
 
-static CHOICE_CACHE: Mutex<Option<ChoiceCache>> = Mutex::new(None);
+pub(crate) struct ChoiceCache {
+    root: PathBuf,
+    state: Mutex<ChoiceCacheState>,
+    changes: AtomicU64,
+}
+
+impl ChoiceCache {
+    pub(crate) fn empty(root: &Path) -> Arc<Self> {
+        Arc::new(Self {
+            root: root.to_path_buf(),
+            state: Mutex::new(ChoiceCacheState::default()),
+            changes: AtomicU64::new(0),
+        })
+    }
+
+    fn build_state(&self, records: Vec<MoneyRecord>) -> ChoiceCacheState {
+        let mut state = ChoiceCacheState {
+            loaded: true,
+            ..ChoiceCacheState::default()
+        };
+        for record in records {
+            if let Some(entry) = choice_entry(&self.root, &record) {
+                state.entries.insert(record.sha256.clone(), entry);
+            }
+            state.records.insert(record.sha256.clone(), record);
+        }
+        state.rebuild_summary();
+        state
+    }
+
+    pub(crate) fn clear(&self) {
+        self.changes.fetch_add(1, Ordering::SeqCst);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *state = ChoiceCacheState::default();
+    }
+
+    pub(crate) fn load(&self, cancel: Option<&AtomicBool>) -> bool {
+        loop {
+            if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                return false;
+            }
+            let before = self.changes.load(Ordering::SeqCst);
+            let Ok(records) = list(&self.root) else {
+                return false;
+            };
+            let next = self.build_state(records);
+            #[cfg(debug_assertions)]
+            testing::pause_choice_cache_load(cancel);
+            if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                return false;
+            }
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.loaded {
+                return true;
+            }
+            if self.changes.load(Ordering::SeqCst) != before {
+                drop(state);
+                continue;
+            }
+            *state = next;
+            return true;
+        }
+    }
+
+    fn is_loaded(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .loaded
+    }
+
+    fn cached_record(&self, sha256: &str) -> Option<Option<MoneyRecord>> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !state.loaded {
+            return None;
+        }
+        Some(state.records.get(sha256).cloned())
+    }
+
+    fn put_record_cache(
+        &self,
+        sha256: &str,
+        record: Option<MoneyRecord>,
+        entry: Option<ChoiceEntry>,
+    ) {
+        self.changes.fetch_add(1, Ordering::SeqCst);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.loaded {
+            state.put(sha256, record, entry);
+        }
+    }
+
+    fn note_metadata(&self, sha256: &str, filed_at_us: Option<i64>, store: Option<String>) {
+        self.changes.fetch_add(1, Ordering::SeqCst);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !state.loaded {
+            return;
+        }
+        let changed = match state.entries.get_mut(sha256) {
+            Some(entry) => {
+                let next_store = store.or_else(|| entry.kind_type.clone());
+                if entry.filed_at_us == filed_at_us && entry.store == next_store {
+                    false
+                } else {
+                    entry.filed_at_us = filed_at_us;
+                    entry.store = next_store;
+                    true
+                }
+            }
+            None => false,
+        };
+        if changed {
+            state.rebuild_summary();
+        }
+    }
+
+    fn refresh(&self, vault: &Path, sha256: &str) {
+        if !self.is_loaded() {
+            return;
+        }
+        let record = match read(vault, sha256) {
+            Ok(Some(record)) => Some(record),
+            _ => None,
+        };
+        let entry = record
+            .as_ref()
+            .and_then(|record| choice_entry(vault, record));
+        self.put_record_cache(sha256, record, entry);
+    }
+
+    fn choices(&self, shop: Option<&str>) -> (Option<String>, Option<String>) {
+        let wanted_shop = shop
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_ascii_lowercase);
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !state.loaded {
+            return (None, None);
+        }
+        let usual_currency = state.usual_currency.clone();
+        let shop_currency =
+            wanted_shop.and_then(|wanted| state.shop_currencies.get(&wanted).cloned());
+        (shop_currency, usual_currency)
+    }
+}
+
+static CHOICE_CACHES: Mutex<Option<HashMap<PathBuf, Weak<ChoiceCache>>>> = Mutex::new(None);
+
+pub(crate) fn register_choice_cache(vault: &Path, cache: &Arc<ChoiceCache>) {
+    let mut guard = CHOICE_CACHES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .get_or_insert_with(HashMap::new)
+        .insert(vault.to_path_buf(), Arc::downgrade(cache));
+}
+
+pub(crate) fn unregister_choice_cache(vault: &Path, cache: &Arc<ChoiceCache>) {
+    let mut guard = CHOICE_CACHES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(map) = guard.as_mut() else {
+        return;
+    };
+    let same = map
+        .get(vault)
+        .and_then(Weak::upgrade)
+        .is_some_and(|current| Arc::ptr_eq(&current, cache));
+    if same {
+        map.remove(vault);
+    }
+}
+
+fn active_choice_cache(vault: &Path) -> Option<Arc<ChoiceCache>> {
+    let guard = CHOICE_CACHES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.as_ref()?.get(vault)?.upgrade()
+}
+
+pub(crate) fn load_choice_cache(vault: &Path, cancel: Option<&AtomicBool>) -> bool {
+    active_choice_cache(vault).is_some_and(|cache| cache.load(cancel))
+}
 
 fn choice_entry(root: &Path, record: &MoneyRecord) -> Option<ChoiceEntry> {
     if record.source != MoneySource::Typed {
@@ -793,71 +975,42 @@ fn choice_entry(root: &Path, record: &MoneyRecord) -> Option<ChoiceEntry> {
     })
 }
 
-fn ensure_choice_cache(vault: &Path) -> bool {
-    let loaded = CHOICE_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .is_some_and(|cache| cache.root == vault);
-    if loaded {
-        return true;
-    }
-    let Ok(records) = list(vault) else {
-        return false;
-    };
-    let cache = ChoiceCache::new(vault, records);
-    let mut guard = CHOICE_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if guard.as_ref().is_some_and(|cache| cache.root == vault) {
-        return true;
-    }
-    *guard = Some(cache);
-    true
-}
-
 /// The saved record for suggestions, taken from the list read once per
 /// session. A scan or folder change clears the list.
 pub(crate) fn suggestion_record(vault: &Path, sha256: &str) -> Option<MoneyRecord> {
-    if !ensure_choice_cache(vault) {
-        return None;
+    let Some(cache) = active_choice_cache(vault) else {
+        return read(vault, sha256).ok().flatten();
+    };
+    match cache.cached_record(sha256) {
+        Some(record) => record,
+        None => read(vault, sha256).ok().flatten(),
     }
-    let guard = CHOICE_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard
-        .as_ref()
-        .filter(|cache| cache.root == vault)
-        .and_then(|cache| cache.records.get(sha256).cloned())
 }
 
-/// Drops the saved list of typed currency choices. Called when a scan or a
-/// folder change means the list may not match what is on disk.
-pub(crate) fn clear_choice_cache() {
-    *CHOICE_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+/// Drops the saved list of typed currency choices and reloads it when this
+/// folder is still open. Called when a scan or a folder change means the list
+/// may not match what is on disk.
+pub(crate) fn clear_choice_cache(vault: &Path) {
+    let Some(cache) = active_choice_cache(vault) else {
+        return;
+    };
+    cache.clear();
+    let _ = cache.load(None);
 }
 
 fn cache_put_record(vault: &Path, record: &MoneyRecord) {
-    let entry = choice_entry(vault, record);
-    let mut guard = CHOICE_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(cache) = guard.as_mut().filter(|cache| cache.root == vault) else {
+    let Some(cache) = active_choice_cache(vault) else {
         return;
     };
-    cache.put(&record.sha256, Some(record.clone()), entry);
+    let entry = choice_entry(vault, record);
+    cache.put_record_cache(&record.sha256, Some(record.clone()), entry);
 }
 
 fn cache_forget_sha(vault: &Path, sha256: &str) {
-    let mut guard = CHOICE_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(cache) = guard.as_mut().filter(|cache| cache.root == vault) else {
+    let Some(cache) = active_choice_cache(vault) else {
         return;
     };
-    cache.put(sha256, None, None);
+    cache.put_record_cache(sha256, None, None);
 }
 
 /// Updates the shop and filing time kept for a typed record when its paper's
@@ -868,48 +1021,18 @@ pub(crate) fn note_paper_metadata(
     filed_at_us: Option<i64>,
     store: Option<String>,
 ) {
-    let mut guard = CHOICE_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(cache) = guard.as_mut().filter(|cache| cache.root == vault) else {
+    let Some(cache) = active_choice_cache(vault) else {
         return;
     };
-    let Some(entry) = cache.entries.get_mut(sha256) else {
-        return;
-    };
-    let next_store = store.or_else(|| entry.kind_type.clone());
-    if entry.filed_at_us == filed_at_us && entry.store == next_store {
-        return;
-    }
-    entry.filed_at_us = filed_at_us;
-    entry.store = next_store;
-    cache.rebuild_summary();
+    cache.note_metadata(sha256, filed_at_us, store);
 }
 
 /// Re-reads one paper after Undo or a changed paper moved its details.
 pub(crate) fn refresh_cached_choices(vault: &Path, sha256: &str) {
-    let loaded = CHOICE_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .is_some_and(|cache| cache.root == vault);
-    if !loaded {
-        return;
-    }
-    let record = match read(vault, sha256) {
-        Ok(Some(record)) => Some(record),
-        _ => None,
-    };
-    let entry = record
-        .as_ref()
-        .and_then(|record| choice_entry(vault, record));
-    let mut guard = CHOICE_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(cache) = guard.as_mut().filter(|cache| cache.root == vault) else {
+    let Some(cache) = active_choice_cache(vault) else {
         return;
     };
-    cache.put(sha256, record, entry);
+    cache.refresh(vault, sha256);
 }
 
 /// The currency chosen most often for this shop and the most recent usual
@@ -919,22 +1042,10 @@ pub(crate) fn typed_currency_choices(
     vault: &Path,
     shop: Option<&str>,
 ) -> (Option<String>, Option<String>) {
-    if !ensure_choice_cache(vault) {
-        return (None, None);
-    }
-    let wanted_shop = shop
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_ascii_lowercase);
-    let guard = CHOICE_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(cache) = guard.as_ref().filter(|cache| cache.root == vault) else {
+    let Some(cache) = active_choice_cache(vault) else {
         return (None, None);
     };
-    let usual_currency = cache.usual_currency.clone();
-    let shop_currency = wanted_shop.and_then(|wanted| cache.shop_currencies.get(&wanted).cloned());
-    (shop_currency, usual_currency)
+    cache.choices(shop)
 }
 
 /// Fills an amount from a finished reading into a record that is waiting for
@@ -1357,6 +1468,9 @@ fn note_money_read() {}
 #[doc(hidden)]
 pub mod testing {
     use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
 
     thread_local! {
         static MONEY_READS: Cell<usize> = const { Cell::new(0) };
@@ -1372,5 +1486,78 @@ pub mod testing {
 
     pub(crate) fn record_money_read() {
         MONEY_READS.with(|count| count.set(count.get() + 1));
+    }
+
+    pub struct Pause {
+        state: Mutex<(bool, bool)>,
+        cv: Condvar,
+    }
+
+    impl Pause {
+        fn new() -> Self {
+            Self {
+                state: Mutex::new((false, false)),
+                cv: Condvar::new(),
+            }
+        }
+
+        pub fn wait_reached(&self, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            while !guard.0 {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let (next, _) = self
+                    .cv
+                    .wait_timeout(guard, deadline - now)
+                    .unwrap_or_else(|p| p.into_inner());
+                guard = next;
+            }
+            true
+        }
+
+        pub fn release(&self) {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.1 = true;
+            self.cv.notify_all();
+        }
+
+        fn enter_and_wait(&self, cancel: Option<&AtomicBool>) {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.0 = true;
+            self.cv.notify_all();
+            while !guard.1 && !cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                let (next, _) = self
+                    .cv
+                    .wait_timeout(guard, Duration::from_millis(10))
+                    .unwrap_or_else(|p| p.into_inner());
+                guard = next;
+            }
+        }
+    }
+
+    static LOAD_PAUSE: Mutex<Option<Arc<Pause>>> = Mutex::new(None);
+
+    pub fn pause_next_choice_cache_load() -> Arc<Pause> {
+        let pause = Arc::new(Pause::new());
+        *LOAD_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&pause));
+        pause
+    }
+
+    pub(crate) fn pause_choice_cache_load(cancel: Option<&AtomicBool>) {
+        let pause = LOAD_PAUSE.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(pause) = pause {
+            pause.enter_and_wait(cancel);
+        }
+    }
+
+    pub fn clear_choice_cache_load_pause() {
+        *LOAD_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    pub fn choice_cache_ready(vault: &std::path::Path) -> bool {
+        super::active_choice_cache(vault).is_some_and(|cache| cache.is_loaded())
     }
 }

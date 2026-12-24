@@ -2094,8 +2094,8 @@ fn scan_vault_inner(
 ) -> Result<(VaultScan, Vec<db::RecordStamp>), VaultError> {
     #[cfg(debug_assertions)]
     testing::record_scan_call();
-    crate::money::clear_choice_cache();
     let root = root.as_ref().to_path_buf();
+    crate::money::clear_choice_cache(&root);
     validate_scan_structure(&root)?;
     metadata::apply_pending_restores(&root);
 

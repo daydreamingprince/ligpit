@@ -203,8 +203,11 @@ pub(crate) struct VaultSession {
     pub(crate) db: Arc<Db>,
     pub(crate) queue: Arc<OcrQueue>,
     pub(crate) waiting_details: Arc<Mutex<HashMap<String, String>>>,
+    pub(crate) choice_cache: Arc<crate::money::ChoiceCache>,
+    pub(crate) money_reading_cache: Mutex<crate::commands::files::MoneyReadingCache>,
     progress_thread: Mutex<Option<JoinHandle<()>>>,
     backfill_cancel: Arc<AtomicBool>,
+    backfill_token: u64,
     backfill_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -213,6 +216,10 @@ impl VaultSession {
     /// reading to return.
     pub(crate) fn stop_reading(&self) {
         self.backfill_cancel.store(true, Ordering::SeqCst);
+        if self.backfill_token != 0 {
+            crate::money_backfill::unregister_worker(&self.root, self.backfill_token);
+        }
+        crate::money::unregister_choice_cache(&self.root, &self.choice_cache);
         self.queue.close();
         crate::pdf::worker::end_cached_document();
         let handle = self
@@ -231,6 +238,11 @@ impl VaultSession {
         if let Some(handle) = handle {
             let _ = handle.join();
         }
+        self.choice_cache.clear();
+        self.money_reading_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
     }
 
     /// Stops background reading and closes the index connection.
@@ -632,11 +644,36 @@ impl AppState {
             inner.shown_names.clear();
             inner.own_filenames.clear();
         }
-        crate::money::clear_choice_cache();
-        let queue = Arc::new(
-            OcrQueue::with_engine(&root, Arc::clone(&db), Arc::clone(&self.engine))
-                .map_err(|_| CommandError::new("readingFailed", "Text reading couldn't start."))?,
-        );
+        let choice_cache = crate::money::ChoiceCache::empty(&root);
+        crate::money::register_choice_cache(&root, &choice_cache);
+        let backfill_cancel = Arc::new(AtomicBool::new(false));
+        let (backfill_token, backfill_thread) = match crate::money_backfill::spawn_worker(
+            root.clone(),
+            Arc::clone(&db),
+            Arc::clone(&self.gates),
+            Arc::clone(&backfill_cancel),
+        ) {
+            Some((token, handle)) => (token, Some(handle)),
+            None => (0, None),
+        };
+        let queue = match OcrQueue::with_engine(&root, Arc::clone(&db), Arc::clone(&self.engine)) {
+            Ok(queue) => Arc::new(queue),
+            Err(_) => {
+                backfill_cancel.store(true, Ordering::SeqCst);
+                if backfill_token != 0 {
+                    crate::money_backfill::unregister_worker(&root, backfill_token);
+                }
+                crate::money::unregister_choice_cache(&root, &choice_cache);
+                if let Some(handle) = backfill_thread {
+                    let _ = handle.join();
+                }
+                choice_cache.clear();
+                return Err(CommandError::new(
+                    "readingFailed",
+                    "Text reading couldn't start.",
+                ));
+            }
+        };
         let waiting_details = Arc::new(Mutex::new(HashMap::new()));
         let progress_thread = spawn_progress_forwarder(
             queue.subscribe(),
@@ -653,25 +690,17 @@ impl AppState {
             message: None,
             recovery,
         };
-        let backfill_cancel = Arc::new(AtomicBool::new(false));
-        let backfill_thread = {
-            let root = root.clone();
-            let db = Arc::clone(&db);
-            let gates = Arc::clone(&self.gates);
-            let cancel = Arc::clone(&backfill_cancel);
-            std::thread::Builder::new()
-                .name("ligpit-money-backfill".to_string())
-                .spawn(move || crate::money_backfill::run(&root, &db, &gates, &cancel))
-                .ok()
-        };
         Ok((
             VaultSession {
                 root,
                 db,
                 queue,
                 waiting_details,
+                choice_cache,
+                money_reading_cache: Mutex::new(crate::commands::files::MoneyReadingCache::new()),
                 progress_thread: Mutex::new(Some(progress_thread)),
                 backfill_cancel,
+                backfill_token,
                 backfill_thread: Mutex::new(backfill_thread),
             },
             status,
@@ -1093,7 +1122,90 @@ impl Gates {
         let content = self.acquire_content(sha256);
         Ok(ShaGates {
             _files: files,
-            _content: content,
+            content: Some(content),
+        })
+    }
+
+    pub(crate) fn acquire_sha_until(
+        self: &Arc<Self>,
+        db: &Db,
+        sha256: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Option<ShaGates>, crate::db::DbError> {
+        let rows = db.files_by_sha(sha256)?;
+        let mut ids: Vec<i64> = rows.into_iter().map(|row| row.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let mut files = Vec::new();
+        for id in ids {
+            let Some(guard) = self.acquire_file_until(id, cancel) else {
+                return Ok(None);
+            };
+            files.push(guard);
+        }
+        let Some(content) = self.acquire_content_until(sha256, cancel) else {
+            return Ok(None);
+        };
+        Ok(Some(ShaGates {
+            _files: files,
+            content: Some(content),
+        }))
+    }
+
+    fn acquire_file_until(self: &Arc<Self>, id: i64, cancel: &AtomicBool) -> Option<FileGateGuard> {
+        let mut held = self
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while held.contains(&id) {
+            if cancel.load(Ordering::SeqCst) {
+                return None;
+            }
+            let (next, _) = self
+                .file_cv
+                .wait_timeout(held, Duration::from_millis(10))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            held = next;
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        held.insert(id);
+        Some(FileGateGuard {
+            gates: Arc::clone(self),
+            id,
+        })
+    }
+
+    fn acquire_content_until(
+        self: &Arc<Self>,
+        sha256: &str,
+        cancel: &AtomicBool,
+    ) -> Option<ContentGateGuard> {
+        let mut held = self
+            .content
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while held.contains(sha256) {
+            if cancel.load(Ordering::SeqCst) {
+                return None;
+            }
+            let (next, _) = self
+                .content_cv
+                .wait_timeout(held, Duration::from_millis(10))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            held = next;
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        held.insert(sha256.to_string());
+        Some(ContentGateGuard {
+            gates: Arc::clone(self),
+            sha256: sha256.to_string(),
         })
     }
 
@@ -1145,7 +1257,13 @@ impl Gates {
 
 pub(crate) struct ShaGates {
     _files: Vec<FileGateGuard>,
-    _content: ContentGateGuard,
+    content: Option<ContentGateGuard>,
+}
+
+impl ShaGates {
+    pub(crate) fn release_content(&mut self) {
+        self.content = None;
+    }
 }
 
 pub(crate) struct FileGateGuard {
@@ -1461,6 +1579,9 @@ pub mod testing {
     static IMPORT_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
     static IMPORT_AFTER_PAUSE: Mutex<Option<(Arc<PauseGate>, String, usize)>> = Mutex::new(None);
     static FILING_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
+    static FILING_AFTER_READING_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> =
+        Mutex::new(Vec::new());
+    static CHANGED_FILING_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
 
     pub fn pause_next_page_image(marker: &str) -> Arc<PauseGate> {
         let gate = Arc::new(PauseGate::new());
@@ -1524,6 +1645,58 @@ pub mod testing {
             .iter()
             .position(|(_, marker)| path.contains(marker.as_str()))?;
         Some(slot.remove(index).0)
+    }
+
+    pub fn pause_next_filing_after_reading(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        FILING_AFTER_READING_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub(crate) fn take_filing_after_reading_pause_for(path: &str) -> Option<Arc<PauseGate>> {
+        let mut slot = FILING_AFTER_READING_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let index = slot
+            .iter()
+            .position(|(_, marker)| path.contains(marker.as_str()))?;
+        Some(slot.remove(index).0)
+    }
+
+    pub fn pause_next_changed_filing(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        CHANGED_FILING_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub(crate) fn take_changed_filing_pause_for(path: &str) -> Option<Arc<PauseGate>> {
+        let mut slot = CHANGED_FILING_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let index = slot
+            .iter()
+            .position(|(_, marker)| path.contains(marker.as_str()))?;
+        Some(slot.remove(index).0)
+    }
+
+    pub fn clear_changed_filing_pauses() {
+        CHANGED_FILING_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+    }
+
+    pub fn money_reading_cache_stats(
+        state: &super::AppState,
+        root: &std::path::Path,
+    ) -> (usize, usize) {
+        crate::commands::files::testing::money_reading_cache_stats(state, root)
     }
 
     pub(crate) fn take_import_pause_for<I: Iterator<Item = String>>(

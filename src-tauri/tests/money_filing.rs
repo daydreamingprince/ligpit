@@ -11,6 +11,7 @@ use ligpit_lib::fsops::testing as fsops_testing;
 use ligpit_lib::metadata;
 use ligpit_lib::money::{self, DocKind as MoneyDocKind, MoneyDirection, MoneyRecord, MoneySource};
 use ligpit_lib::ocr::{OcrEngine, OcrError, OcrLine, OcrOutput};
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -127,6 +128,101 @@ impl OcrEngine for GatedEngine {
         state.started += 1;
         self.changed.notify_all();
         while !state.released {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        Ok(OcrOutput {
+            text: self.text.clone(),
+            lines: vec![OcrLine {
+                text: self.text.clone(),
+                bbox: None,
+                confidence: Some(0.9),
+            }],
+            engine: "mock".to_string(),
+            duration_ms: 1,
+        })
+    }
+}
+
+struct ScriptedEngine {
+    text: String,
+    state: Mutex<ScriptedState>,
+    changed: Condvar,
+}
+
+struct ScriptedState {
+    started: usize,
+    blocked: HashSet<usize>,
+    released: HashSet<usize>,
+}
+
+impl ScriptedEngine {
+    fn new(text: &str, blocked: &[usize]) -> Arc<Self> {
+        Arc::new(Self {
+            text: text.to_string(),
+            state: Mutex::new(ScriptedState {
+                started: 0,
+                blocked: blocked.iter().copied().collect(),
+                released: HashSet::new(),
+            }),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn wait_call(&self, call: usize, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while state.started < call {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next, _) = self
+                .changed
+                .wait_timeout(state, deadline - now)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = next;
+        }
+        true
+    }
+
+    fn release_call(&self, call: usize) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.released.insert(call);
+        self.changed.notify_all();
+    }
+
+    fn release_all(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let calls: Vec<usize> = state.blocked.iter().copied().collect();
+        for call in calls {
+            state.released.insert(call);
+        }
+        self.changed.notify_all();
+    }
+}
+
+impl OcrEngine for ScriptedEngine {
+    fn ocr_image(&self, _image: &DynamicImage) -> ligpit_lib::ocr::Result<OcrOutput> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.started += 1;
+        let call = state.started;
+        self.changed.notify_all();
+        while state.blocked.contains(&call) && !state.released.contains(&call) {
             state = self
                 .changed
                 .wait(state)
@@ -1520,6 +1616,12 @@ fn suggestions_read_currency_records_once_per_session() {
     seed_ocr(&root, &guess_sha, GUESS_TEXT);
     let state = open_existing(&app_data, &root, TestEngine::fixed(GUESS_TEXT));
     assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        wait_until(WAIT_TIMEOUT, || {
+            money::testing::choice_cache_ready(&root)
+        }),
+        "the background thread loads the choice list after opening"
+    );
     let id = state
         .list_inbox()
         .expect("inbox")
@@ -1533,12 +1635,12 @@ fn suggestions_read_currency_records_once_per_session() {
     let first_money_reads = money::testing::read_count();
     let first_metadata_reads = metadata::testing::read_count();
     assert!(
-        first_money_reads >= typed_count,
-        "first suggestion loads the list once: {first_money_reads}"
+        first_money_reads <= 2,
+        "the first suggestion uses the background list: {first_money_reads}"
     );
     assert!(
-        first_metadata_reads >= typed_count,
-        "first suggestion reads typed details once: {first_metadata_reads}"
+        first_metadata_reads <= 3,
+        "the first suggestion reads saved details at most a few times: {first_metadata_reads}"
     );
     let money = first.money.expect("guessed money");
     assert_eq!(money.currency.as_deref(), Some("JPY"));
@@ -1600,6 +1702,9 @@ fn currency_choices_cache_updates_with_records_and_drops_on_rebuild() {
     seed_ocr(&root, &guess_sha, GUESS_TEXT);
     let state = open_existing(&app_data, &root, TestEngine::fixed(GUESS_TEXT));
     assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(wait_until(WAIT_TIMEOUT, || {
+        money::testing::choice_cache_ready(&root)
+    }));
     let id = state
         .list_inbox()
         .expect("inbox")
@@ -1688,4 +1793,441 @@ fn swapped_contents_do_not_deadlock_two_filings() {
     }
     outcomes.sort();
     assert_eq!(outcomes, vec!["a", "b"]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn paused_fill_does_not_overwrite_a_typed_amount() {
+    let _serial = test_lock();
+    let engine = GatedEngine::new(RECEIPT_TEXT);
+    let fx = fixture_with_any(
+        Arc::clone(&engine) as Arc<dyn OcrEngine + Send + Sync>,
+        "ligpit-money-fill-typed-pause",
+    );
+    let (id, _rel, sha) = import_no_wait(&fx, "receipt.png", 170);
+    assert!(engine.wait_started(WAIT_TIMEOUT), "reading started");
+    file_paper(&fx.state, id, shelf_only("Receipts"));
+    fx.state
+        .money_set_currency(id, Some("PHP"))
+        .expect("choose currency before reading finishes");
+    let before = money::read(&fx.root, &sha)
+        .expect("read")
+        .expect("typed currency record");
+    assert_eq!(before.source, MoneySource::Typed);
+    assert_eq!(before.currency.as_deref(), Some("PHP"));
+    assert_eq!(before.total_minor, None);
+
+    let pause = ligpit_lib::money_backfill::testing::pause_before_fill(&sha);
+    ligpit_lib::money_backfill::testing::reset_fills_done();
+    engine.release();
+    assert!(pause.wait_reached(WAIT_TIMEOUT), "fill paused");
+
+    let mut typed = money::read(&fx.root, &sha)
+        .expect("read")
+        .expect("typed record before amount");
+    typed.total_minor = Some("4321".to_string());
+    typed.source = MoneySource::Typed;
+    money::write(&fx.root, &typed).expect("type a different amount");
+    pause.release();
+    assert!(
+        wait_until(WAIT_TIMEOUT, || {
+            ligpit_lib::money_backfill::testing::fills_done() >= 1
+        }),
+        "the fill finishes after the pause"
+    );
+    let after = money::read(&fx.root, &sha)
+        .expect("read")
+        .expect("final record");
+    assert_eq!(after.total_minor.as_deref(), Some("4321"));
+    assert_eq!(after.currency.as_deref(), Some("PHP"));
+    assert_eq!(after.source, MoneySource::Typed);
+    ligpit_lib::money_backfill::testing::clear();
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn reading_finishing_during_filing_gets_amount_without_reopen() {
+    let _serial = test_lock();
+    let engine = ScriptedEngine::new(RECEIPT_TEXT, &[1, 2, 3]);
+    let fx = fixture_with_any(
+        Arc::clone(&engine) as Arc<dyn OcrEngine + Send + Sync>,
+        "ligpit-money-reading-during-filing",
+    );
+    let (id, _rel, sha) = import_no_wait(&fx, "receipt.png", 171);
+    assert!(engine.wait_call(1, WAIT_TIMEOUT), "reading started");
+    let state = Arc::clone(&fx.state);
+    let pause = ligpit_lib::commands::testing::pause_next_filing_after_reading("receipt.png");
+    let filer = std::thread::spawn(move || state.file_file(id, shelf_only("Receipts")));
+    assert!(
+        pause.wait_started(WAIT_TIMEOUT),
+        "filing paused after checking the reading"
+    );
+    import_no_wait(&fx, "blocker-one.png", 172);
+    assert!(engine.wait_call(2, WAIT_TIMEOUT), "first blocker started");
+    import_no_wait(&fx, "blocker-two.png", 173);
+    engine.release_call(1);
+    assert!(
+        engine.wait_call(3, WAIT_TIMEOUT),
+        "both reading workers are busy, so a reread would wait"
+    );
+    assert!(
+        wait_until(WAIT_TIMEOUT, || {
+            metadata::read_ocr_record(&fx.root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| record.state == "done")
+        }),
+        "the paper's reading finishes while filing is paused"
+    );
+    pause.release();
+    let filed = filer.join().expect("join").expect("filing succeeds");
+    assert!(filed.file.path.starts_with("Receipts/2026/"));
+    let filled = wait_until(Duration::from_secs(2), || {
+        money::read(&fx.root, &sha)
+            .ok()
+            .flatten()
+            .is_some_and(|record| record.total_minor.as_deref() == Some("125000"))
+    });
+    engine.release_all();
+    let _ = fx.state.wait_until_ocr_idle(Duration::from_secs(5));
+    assert!(
+        filled,
+        "the reading that finished during filing is filled without reopening or rereading"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn reading_cache_keeps_32_hashes_and_clears_between_sessions() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-reading-cache-cap");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    for index in 0..40u8 {
+        let rel = format!("Inbox/paper-{index:02}.png");
+        write_file(&vault_path(&root, &rel), &synthetic_png(index));
+        let sha = fsops::sha256_file(&vault_path(&root, &rel)).expect("hash");
+        seed_ocr(
+            &root,
+            &sha,
+            &format!("SHOP {index}\nTOTAL PHP {}.00\nThank you", index + 1),
+        );
+    }
+    let state = open_existing(&app_data, &root, TestEngine::fixed(RECEIPT_TEXT));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let rows = state.list_inbox().expect("inbox");
+    assert_eq!(rows.len(), 40);
+    for row in &rows {
+        state.suggest_file(row.id).expect("suggest each paper");
+    }
+    let (entries, text_bytes) =
+        ligpit_lib::commands::testing::money_reading_cache_stats(&state, &root);
+    assert_eq!(entries, 32, "the reading cache keeps at most 32 papers");
+    assert_eq!(
+        text_bytes, 0,
+        "the reading cache keeps a hash, not the text of each paper"
+    );
+    drop(state);
+
+    let reopened = open_existing(&app_data, &root, TestEngine::fixed(RECEIPT_TEXT));
+    let (entries_after, text_after) =
+        ligpit_lib::commands::testing::money_reading_cache_stats(&reopened, &root);
+    assert_eq!(
+        (entries_after, text_after),
+        (0, 0),
+        "opening the folder starts with an empty reading cache"
+    );
+    assert!(reopened.wait_until_ocr_idle(WAIT_TIMEOUT));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn reading_cache_is_not_shared_between_open_folders() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-reading-cache-sessions");
+    let mut fixtures = Vec::new();
+    for index in 0..2u8 {
+        let root = temp.path().join(format!("Vault-{index}"));
+        let app_data = temp.path().join(format!("app-data-{index}"));
+        ligpit_lib::vault::create_vault(&root).expect("vault");
+        let rel = format!("Inbox/paper-{index}.png");
+        write_file(&vault_path(&root, &rel), &synthetic_png(210 + index));
+        let sha = fsops::sha256_file(&vault_path(&root, &rel)).expect("hash");
+        seed_ocr(
+            &root,
+            &sha,
+            &format!("SHOP {index}\nTOTAL PHP 12.00\nThank you"),
+        );
+        let state = open_existing(&app_data, &root, TestEngine::fixed(RECEIPT_TEXT));
+        assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+        let id = state
+            .list_inbox()
+            .expect("inbox")
+            .iter()
+            .find(|row| row.path == rel)
+            .expect("row")
+            .id;
+        fixtures.push((root, state, id));
+    }
+    fixtures[0]
+        .1
+        .suggest_file(fixtures[0].2)
+        .expect("suggest a");
+    assert_eq!(
+        ligpit_lib::commands::testing::money_reading_cache_stats(&fixtures[0].1, &fixtures[0].0),
+        (1, 0)
+    );
+    fixtures[1]
+        .1
+        .suggest_file(fixtures[1].2)
+        .expect("suggest b");
+    assert_eq!(
+        ligpit_lib::commands::testing::money_reading_cache_stats(&fixtures[1].1, &fixtures[1].0),
+        (1, 0)
+    );
+    assert_eq!(
+        ligpit_lib::commands::testing::money_reading_cache_stats(&fixtures[0].1, &fixtures[0].0),
+        (1, 0),
+        "one open folder's reading cache is not cleared by another folder"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn choice_cache_rechecks_after_a_record_is_written_during_its_load() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-choice-load-race");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+
+    let a_rel = "Receipts/2026/a.png";
+    write_file(&vault_path(&root, a_rel), &synthetic_png(220));
+    let a_sha = fsops::sha256_file(&vault_path(&root, a_rel)).expect("hash");
+    seed_ocr(&root, &a_sha, RECEIPT_TEXT);
+    let mut a_meta = metadata::Metadata::new(&a_sha, a_rel);
+    a_meta.store = Some("Shop A".to_string());
+    a_meta.date = Some("2026-03-14".to_string());
+    a_meta.state = "none".to_string();
+    a_meta.filed_at_us = Some(1_700_000_000_000_000);
+    metadata::write_metadata(&root, &a_meta).expect("a metadata");
+    let mut a_record = MoneyRecord::new(&a_sha, a_rel, MoneyDocKind::Receipt, MoneySource::Typed);
+    a_record.total_minor = Some("100".to_string());
+    a_record.currency = Some("PHP".to_string());
+    a_record.places = 2;
+    money::write(&root, &a_record).expect("a record");
+
+    let b_rel = "Receipts/2026/b.png";
+    write_file(&vault_path(&root, b_rel), &synthetic_png(221));
+    let b_sha = fsops::sha256_file(&vault_path(&root, b_rel)).expect("hash");
+    seed_ocr(&root, &b_sha, RECEIPT_TEXT);
+    let mut b_meta = metadata::Metadata::new(&b_sha, b_rel);
+    b_meta.store = Some("Shop B".to_string());
+    b_meta.date = Some("2026-03-14".to_string());
+    b_meta.state = "none".to_string();
+    b_meta.filed_at_us = Some(1_700_000_001_000_000);
+    metadata::write_metadata(&root, &b_meta).expect("b metadata");
+
+    let guess_rel = "Inbox/guess.png";
+    write_file(&vault_path(&root, guess_rel), &synthetic_png(222));
+    let guess_sha = fsops::sha256_file(&vault_path(&root, guess_rel)).expect("hash");
+    seed_ocr(&root, &guess_sha, GUESS_TEXT);
+
+    let pause = money::testing::pause_next_choice_cache_load();
+    let state = Arc::new(open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed(GUESS_TEXT),
+    ));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let id = state
+        .list_inbox()
+        .expect("inbox")
+        .iter()
+        .find(|row| row.path == guess_rel)
+        .expect("guess row")
+        .id;
+    let suggesting_state = Arc::clone(&state);
+    let suggestion = std::thread::spawn(move || suggesting_state.suggest_file(id));
+    assert!(
+        pause.wait_reached(WAIT_TIMEOUT),
+        "the choice list read is paused"
+    );
+    let mut b_record = MoneyRecord::new(&b_sha, b_rel, MoneyDocKind::Receipt, MoneySource::Typed);
+    b_record.total_minor = Some("100".to_string());
+    b_record.currency = Some("JPY".to_string());
+    b_record.places = 0;
+    money::write(&root, &b_record).expect("write b while the list is paused");
+    pause.release();
+    let _ = suggestion.join();
+
+    let guessed_currency = |state: &AppState| {
+        state
+            .suggest_file(id)
+            .expect("suggest")
+            .money
+            .expect("money")
+            .currency
+    };
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            guessed_currency(&state).as_deref() == Some("JPY")
+        }),
+        "the record written during the paused list read is included"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn choice_cache_loads_in_the_background_per_folder() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-choice-background");
+    let mut roots = Vec::new();
+    let mut states = Vec::new();
+    for (index, currency, places) in [(0u8, "PHP", 2u8), (1, "JPY", 0)] {
+        let root = temp.path().join(format!("Vault-{index}"));
+        let app_data = temp.path().join(format!("app-data-{index}"));
+        ligpit_lib::vault::create_vault(&root).expect("vault");
+        let rel = "Receipts/2026/typed.png";
+        write_file(&vault_path(&root, rel), &synthetic_png(230 + index));
+        let sha = fsops::sha256_file(&vault_path(&root, rel)).expect("hash");
+        seed_ocr(&root, &sha, RECEIPT_TEXT);
+        let mut meta = metadata::Metadata::new(&sha, rel);
+        meta.store = Some(format!("Shop {index}"));
+        meta.date = Some("2026-03-14".to_string());
+        meta.state = "none".to_string();
+        meta.filed_at_us = Some(1_700_000_000_000_000 + index as i64);
+        metadata::write_metadata(&root, &meta).expect("metadata");
+        let mut record = MoneyRecord::new(&sha, rel, MoneyDocKind::Receipt, MoneySource::Typed);
+        record.total_minor = Some("100".to_string());
+        record.currency = Some(currency.to_string());
+        record.places = places;
+        money::write(&root, &record).expect("typed record");
+        let guess_rel = "Inbox/guess.png";
+        write_file(&vault_path(&root, guess_rel), &synthetic_png(240 + index));
+        let guess_sha = fsops::sha256_file(&vault_path(&root, guess_rel)).expect("hash");
+        seed_ocr(&root, &guess_sha, GUESS_TEXT);
+        roots.push((root, app_data));
+    }
+
+    let pause = money::testing::pause_next_choice_cache_load();
+    let first = open_existing(&roots[0].1, &roots[0].0, TestEngine::fixed(GUESS_TEXT));
+    let reached = pause.wait_reached(Duration::from_secs(5));
+    pause.release();
+    money::testing::clear_choice_cache_load_pause();
+    assert!(
+        reached,
+        "the background thread reads the choice list after opening, before any suggestion"
+    );
+    let second = open_existing(&roots[1].1, &roots[1].0, TestEngine::fixed(GUESS_TEXT));
+    assert!(wait_until(WAIT_TIMEOUT, || {
+        money::testing::choice_cache_ready(&roots[0].0)
+            && money::testing::choice_cache_ready(&roots[1].0)
+    }));
+    for (state, root, expected) in [
+        (&first, &roots[0].0, "PHP"),
+        (&second, &roots[1].0, "JPY"),
+        (&first, &roots[0].0, "PHP"),
+        (&second, &roots[1].0, "JPY"),
+    ] {
+        let id = state
+            .list_inbox()
+            .expect("inbox")
+            .iter()
+            .find(|row| row.path == "Inbox/guess.png")
+            .expect("guess row")
+            .id;
+        let view = state.suggest_file(id).expect("suggest");
+        assert_eq!(
+            view.money.expect("money").currency.as_deref(),
+            Some(expected),
+            "each open folder keeps its own choice cache"
+        );
+        assert!(money::testing::choice_cache_ready(root));
+    }
+    states.push(first);
+    states.push(second);
+    drop(states);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn two_filings_of_one_changed_paper_do_not_ingest_together() {
+    let _serial = test_lock();
+    let fx = fixture_with(
+        TestEngine::fixed(RECEIPT_TEXT),
+        "ligpit-money-changed-twice",
+    );
+    let (id, rel, _sha) = import_ready(&fx, "changed.png", 250);
+    let new_bytes = synthetic_png(251);
+    write_file(&vault_path(&fx.root, &rel), &new_bytes);
+
+    let gate_a = ligpit_lib::commands::testing::pause_next_changed_filing("changed.png");
+    let gate_b = ligpit_lib::commands::testing::pause_next_changed_filing("changed.png");
+    let (sender, receiver) = mpsc::channel();
+    for store in ["First", "Second"] {
+        let state = Arc::clone(&fx.state);
+        let sender = sender.clone();
+        let edits = FileEdits {
+            shelf: Some("Receipts".to_string()),
+            store: Some(store.to_string()),
+            ..FileEdits::default()
+        };
+        std::thread::spawn(move || {
+            let result = state
+                .file_file(id, edits)
+                .map(|filed| filed.file.path)
+                .map_err(|error| error.code);
+            let _ = sender.send(result);
+        });
+    }
+    assert!(
+        gate_a.wait_started(WAIT_TIMEOUT),
+        "first changed filing paused"
+    );
+    let second_started = gate_b.wait_started(Duration::from_millis(500));
+    gate_a.release();
+    gate_b.release();
+    let mut codes = Vec::new();
+    for _ in 0..2 {
+        let result = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("both filings finish");
+        codes.push(result.expect_err("changed paper asks to be filed again"));
+    }
+    ligpit_lib::commands::testing::clear_changed_filing_pauses();
+    assert!(
+        !second_started,
+        "a second filing of the same changed paper waits on its file gate instead of running ingest together"
+    );
+    assert_eq!(codes, vec!["fileChanged", "fileChanged"]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn closing_folder_stops_the_money_thread_while_a_fill_is_paused() {
+    let _serial = test_lock();
+    let engine = GatedEngine::new(RECEIPT_TEXT);
+    let fx = fixture_with_any(
+        Arc::clone(&engine) as Arc<dyn OcrEngine + Send + Sync>,
+        "ligpit-money-fill-close",
+    );
+    let (id, _rel, sha) = import_no_wait(&fx, "receipt.png", 180);
+    assert!(engine.wait_started(WAIT_TIMEOUT), "reading started");
+    file_paper(&fx.state, id, shelf_only("Receipts"));
+    fx.state
+        .money_set_currency(id, Some("PHP"))
+        .expect("choose currency");
+    let pause = ligpit_lib::money_backfill::testing::pause_before_fill(&sha);
+    engine.release();
+    assert!(pause.wait_reached(WAIT_TIMEOUT), "fill paused");
+    let started = Instant::now();
+    drop(fx.state);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "closing the folder stops the paused money thread quickly"
+    );
+    pause.release();
+    ligpit_lib::money_backfill::testing::clear();
 }

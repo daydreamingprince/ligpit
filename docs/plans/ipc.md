@@ -455,7 +455,10 @@ No network, no model, no default shelf.
 it holds the saved money record first, or an amount worked out from the saved
 text when no record exists. A guessed currency is shown with
 `currencyIsGuess: true` and is never saved; an amount with no currency yet is
-in hundredths (`currency: null`). `doubtfulFields` names fields to check (for example `date`,
+in hundredths (`currency: null`). Currency choices come from typed records in
+the open folder; that list is read once in the background after opening and
+kept current as records change, and each open folder has its own list.
+`doubtfulFields` names fields to check (for example `date`,
 `shelf`, `store`, `item`). When an ambiguous numeric date has two readings,
 `dateNeedsCheck` is true and `altDate` holds the other reading (also listed as
 `date` in `doubtfulFields`). `reminder` is `null` or
@@ -509,13 +512,14 @@ the file and metadata are still correct after a rebuild and the command returns
 `indexFailed`. A file still being read can be filed, and its OCR result lands on
 the new row by content hash. Money edits are checked and saved with the paper.
 When no amount was typed, a paper with no finished reading gets no money record
-yet; when its reading finishes, an amount is filled in if it is still filed.
-A finished reading that truly has no amount may keep an empty record so it is
-not read again. A damaged or newer money record never blocks filing: it is left
-byte-for-byte untouched and the paper still files. If disk refuses to save a
-self-read amount, the paper still files and the background backfill fills it in
-later. If a typed amount cannot be saved, papers, metadata and money are left
-as they were and nothing moves. Calling `file_file` twice quickly files once:
+yet; when its reading finishes, an amount is filled in if it is still filed. A
+reading that finishes while the paper is being filed is filled in after filing
+without reopening the folder. A finished reading that truly has no amount may
+keep an empty record so it is not read again. A damaged or newer money record
+never blocks filing: it is left byte-for-byte untouched and the paper still
+files. If disk refuses to save a self-read amount, the paper still files and the
+background backfill fills it in later. If a typed amount cannot be saved,
+papers, metadata and money are left as they were and nothing moves. Calling `file_file` twice quickly files once:
 the second call returns the same filed file with `from` set to the new path.
 
 ### `undo_filing(id)`
