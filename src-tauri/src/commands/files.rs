@@ -927,6 +927,46 @@ fn apply_prepared_edits(record: &mut Metadata, prepared: &PreparedEdits) {
     }
 }
 
+fn fill_backfill_papers_for_shop(session: &VaultSession, shop: Option<&str>, currency: &str) {
+    let Some(shop) = shop.and_then(money::shop_key) else {
+        return;
+    };
+    let Ok(records) = money::list(&session.root) else {
+        return;
+    };
+    for mut record in records {
+        if record.source == MoneySource::Typed || record.currency.is_some() {
+            continue;
+        }
+        let store = metadata::read_metadata(&session.root, &record.sha256)
+            .ok()
+            .flatten()
+            .and_then(|metadata| metadata.store)
+            .or_else(|| {
+                session
+                    .db
+                    .files_by_sha(&record.sha256)
+                    .ok()
+                    .and_then(|rows| rows.into_iter().find_map(|row| row.store_text))
+            });
+        if store.as_deref().and_then(money::shop_key).as_deref() != Some(shop.as_str()) {
+            continue;
+        }
+        if money::set_backfill_currency(&mut record, Some(currency)).is_err() {
+            continue;
+        }
+        let _ = money::write(&session.root, &record);
+    }
+}
+
+fn shop_for_row(session: &VaultSession, row: &FileRow) -> Option<String> {
+    metadata::read_metadata(&session.root, &row.sha256)
+        .ok()
+        .flatten()
+        .and_then(|record| record.store)
+        .or_else(|| row.store_text.clone())
+}
+
 fn apply_money_edits_to_record(
     record: &mut MoneyRecord,
     prepared: &PreparedEdits,
@@ -1830,7 +1870,14 @@ impl AppState {
         let text = ocr_text_for_row(&session.root, &row);
         let (mut suggestion, base_filename) = suggestion_for_row_with_text(&session, &row, &text);
         let shelf = suggestion.shelf;
-        let money = money_view_for_row(&session, &row, suggestion.doc_kind, None, &text, None)?;
+        let money = money_view_for_row(
+            &session,
+            &row,
+            suggestion.doc_kind,
+            None,
+            &text,
+            Some(suggestion.store.clone()),
+        )?;
         let shown = shown_name_for(&session, shelf, suggestion.date, &base_filename);
         suggestion.filename = shown.clone();
         self.remember_shown(
@@ -1856,7 +1903,6 @@ impl AppState {
             .ok()
             .flatten();
         let saved_details = saved.as_ref().filter(|record| record.has_filed_details());
-        let saved_store = saved.as_ref().map(|record| record.store.clone());
         let prepared = prepare_edits(edits)?;
         let details = resolve_filing_details(saved_details, &raw, &prepared);
         let original_filename = basename(&row.vault_rel_path).to_string();
@@ -1921,7 +1967,7 @@ impl AppState {
             suggestion.doc_kind,
             Some(&prepared),
             &text,
-            saved_store,
+            Some(suggestion.store.clone()),
         )?;
         let shown = shown_name_for(&session, chosen_shelf, details.date, &base_filename);
         suggestion.filename = shown.clone();
@@ -2286,9 +2332,6 @@ impl AppState {
         let suggestion = raw_suggestion_for_row_with_text(&session, &row, &ocr_text);
         let details = resolve_filing_details(previous_metadata.as_ref(), &suggestion, &prepared);
         let auto_record_allowed = !matches!(suggestion.doc_kind, DocKind::Id | DocKind::Letter);
-        let saved_store = previous_metadata
-            .as_ref()
-            .map(|record| record.store.clone());
         let mut written_money: Option<MoneyRecord> = if money_unreadable {
             None
         } else if let Some(record) = previous_money.clone() {
@@ -2299,7 +2342,7 @@ impl AppState {
                 &row,
                 suggestion.doc_kind,
                 &ocr_text,
-                saved_store,
+                Some(details.store.clone()),
             );
             match reading {
                 Some(reading) => Some(MoneyRecord::from_reading(
@@ -2376,6 +2419,13 @@ impl AppState {
         metadata_record.reminder_note = details.reminder_note.clone();
         metadata_record.state = details.state.clone();
         let filed_at_us = self.next_filed_at_us();
+        if prepared.has_money() {
+            if let Some(record) = written_money.as_mut() {
+                if record.source == MoneySource::Typed && record.currency.is_some() {
+                    money::mark_typed_answer(record, filed_at_us);
+                }
+            }
+        }
         metadata_record.filed_at_us = Some(filed_at_us);
         metadata::write_metadata(&session.root, &metadata_record).map_err(|_| {
             CommandError::new("metadataFailed", "This file's details couldn't be saved.")
@@ -2712,6 +2762,19 @@ impl AppState {
                 "moveFailed",
                 "This file moved, but Ligpit couldn't save all its details. It will repair this when it next starts.",
             ));
+        }
+        if prepared.has_money() {
+            if let Some(record) = written_money.as_ref() {
+                if record.source == MoneySource::Typed {
+                    if let Some(currency) = record.currency.as_deref() {
+                        fill_backfill_papers_for_shop(
+                            &session,
+                            metadata_record.store.as_deref(),
+                            currency,
+                        );
+                    }
+                }
+            }
         }
         let has_amount_record = written_money
             .as_ref()
@@ -3225,7 +3288,17 @@ impl AppState {
         if record == before {
             return Ok(());
         }
-        write_money_record(&session.root, &record)
+        if record.source == MoneySource::Typed && record.currency.is_some() {
+            money::mark_typed_answer(&mut record, self.next_filed_at_us());
+        }
+        write_money_record(&session.root, &record)?;
+        if record.source == MoneySource::Typed {
+            if let Some(currency) = record.currency.as_deref() {
+                let shop = shop_for_row(&session, &row);
+                fill_backfill_papers_for_shop(&session, shop.as_deref(), currency);
+            }
+        }
+        Ok(())
     }
 
     pub fn rotate_file(&self, id: i64, clockwise: bool) -> Result<FileView, CommandError> {

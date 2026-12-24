@@ -25,7 +25,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "phone photo with torn label and figure columns; O for zero in subtotal; total row 1,107.14; TIN shows PHP"
     }
   },
@@ -40,7 +40,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Philippine address; total due after senior discount; VATable, VAT and VAT-exempt lines excluded"
     }
   },
@@ -55,7 +55,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns; PWD discount and VAT lines excluded; total due 892.86; TIN shows PHP"
     }
   },
@@ -70,7 +70,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "phone photo with O for zero and comma read for dot; total 108.50; TIN shows PHP; bayad and sukli excluded"
     }
   },
@@ -100,7 +100,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "address clue Cebu City settles PHP without a currency sign; cash and change excluded"
     }
   },
@@ -115,7 +115,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "only the VAT TIN shows the Philippines; total 640.00 is clear"
     }
   },
@@ -130,7 +130,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": true,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "faded phone photo cut off after the total label; no total figure; item and subtotal must not be taken"
     }
   },
@@ -160,7 +160,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": true,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns with the change figure faded away; total still lines up with third label and is marked for check; TIN shows PHP"
     }
   },
@@ -175,7 +175,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns; O for zero in total 380.80; Davao City settles PHP; cash and change excluded"
     }
   },
@@ -190,7 +190,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns; subtotal and service charge excluded; total 945.00"
     }
   },
@@ -325,7 +325,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "water bill without a sign; TIN shows PHP; amount after due date and previous balance excluded; total due 770.00"
     }
   },
@@ -385,7 +385,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": true,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "only previous balance and minimum payment are shown, so no payable total is invented"
     }
   },
@@ -400,7 +400,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "total due beats statement balance; amount after due date and minimum due excluded"
     }
   },
@@ -430,7 +430,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": true,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "contract price and instalment payment both appear, so the amount is left empty and marked"
     }
   },
@@ -460,7 +460,7 @@
       "currency": "PHP",
       "direction": "in",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn payslip columns; net pay row is 24,640.00; TIN shows PHP; money in"
     }
   },
@@ -565,7 +565,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "medical clinic receipt; TIN shows PHP; total amount due 1,800.00; cash and change excluded"
     }
   },
@@ -580,7 +580,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "senior discount and VAT exempt lines excluded; total due 800.00"
     }
   },
@@ -595,7 +595,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns; subtotal, VAT, cash and change excluded; total 1,254.40"
     }
   },
@@ -610,7 +610,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "labels run into figures without a space; TIN shows PHP; total 360.00; cash and sukli excluded"
     }
   },
@@ -625,7 +625,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": true,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "OCR dropped the decimal point in total 975; cash less change and the item price show 9.75, so it is read and marked for check"
     }
   },
@@ -640,7 +640,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "comma read for dot in every figure; total 25.00; TIN shows PHP"
     }
   },
@@ -700,7 +700,7 @@
       "currency": "USD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns; O for zero in total charged; total charged including tip is 24.03; state clue settles USD"
     }
   },
@@ -730,7 +730,7 @@
       "currency": "USD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "actual tip line excluded, total 38.23; suggested tip also excluded"
     }
   },
@@ -760,7 +760,7 @@
       "currency": "USD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns: total is the third figure 33.81; state clue settles USD"
     }
   },
@@ -775,7 +775,7 @@
       "currency": "USD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "no dollar sign; US state code in address settles USD; total 8.33"
     }
   },
@@ -805,7 +805,7 @@
       "currency": "USD",
       "direction": "in",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "net pay 2,535.20; state clue settles USD; gross and taxes excluded; money in"
     }
   },
@@ -880,7 +880,7 @@
       "currency": "USD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns; total charged gets last figure 50.40; subtotal, tax and tip excluded"
     }
   },
@@ -925,7 +925,7 @@
       "currency": "EUR",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns; Zwischensumme, MwSt, Bar and Rückgeld excluded; Summe 47.60; Berlin clue settles EUR"
     }
   },
@@ -955,7 +955,7 @@
       "currency": "EUR",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns without a sign; Lyon settles EUR; Total HT and TVA excluded; total TTC 9.60"
     }
   },
@@ -1015,7 +1015,7 @@
       "currency": "EUR",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns; subtotal, IVA and contanti excluded; totale 24.40; Roma settles EUR"
     }
   },
@@ -1030,7 +1030,7 @@
       "currency": "EUR",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "no euro sign; Utrecht address clue settles EUR; totaal 7.45"
     }
   },
@@ -1135,7 +1135,7 @@
       "currency": "GBP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns with O for zero; total 19.50; Manchester settles GBP; cash and change excluded"
     }
   },
@@ -1240,7 +1240,7 @@
       "currency": "JPY",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns without yen signs; Tokyo address clue settles JPY; total 880"
     }
   },
@@ -1270,7 +1270,7 @@
       "currency": "JPY",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "no yen sign; Tokyo address clue settles JPY with zero decimal places; total 1,280"
     }
   },
@@ -1315,7 +1315,7 @@
       "currency": "KRW",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn Korean columns; total 6,000 won; Seoul clue settles KRW"
     }
   },
@@ -1390,7 +1390,7 @@
       "currency": "INR",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns; GSTIN settles INR; subtotal, CGST, SGST, cash and change excluded; total 1,120.00"
     }
   },
@@ -1480,7 +1480,7 @@
       "currency": "IDR",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns without Rp; Surabaya address clue settles IDR; subtotal, PPN and tunai excluded; total 111.000"
     }
   },
@@ -1525,7 +1525,7 @@
       "currency": "SGD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns without dollar sign; Singapore address clue settles SGD; total 10.90"
     }
   },
@@ -1585,7 +1585,7 @@
       "currency": "AUD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns without dollar sign; Sydney and ABN settle AUD; subtotal, GST and cash excluded; total 4.40"
     }
   },
@@ -1645,7 +1645,7 @@
       "currency": "SAR",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns without a sign; Riyadh address clue settles SAR; VAT, subtotal, cash and change excluded; total 460.00"
     }
   },
@@ -1660,7 +1660,7 @@
       "currency": "KWD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Kuwaiti three-decimal dinars; Salmiya and Kuwait settle KWD; total 12.750"
     }
   },
@@ -1675,7 +1675,7 @@
       "currency": "BHD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Bahraini three-decimal dinars; Bahrain clue settles BHD; total 4.200; VAT, cash and change excluded"
     }
   },
@@ -1705,7 +1705,7 @@
       "currency": "QAR",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Qatari two-decimal riyals; Doha and Qatar settle QAR; total 89.00"
     }
   },
@@ -1765,7 +1765,7 @@
       "currency": "MXN",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "torn columns without a sign; Mexico address clue settles MXN; subtotal, IVA, efectivo and cambio excluded; total 580.00"
     }
   },

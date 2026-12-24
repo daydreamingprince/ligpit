@@ -389,17 +389,7 @@ fn run_backfill(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<Atom
         if amount_kind_for_doc(suggestion.doc_kind).is_none() {
             continue;
         }
-        let shop = metadata::read_metadata(root, &current.sha256)
-            .ok()
-            .flatten()
-            .and_then(|record| record.store)
-            .or_else(|| current.store_text.clone());
-        let (shop_currency, usual_currency) = typed_currency_choices(root, shop.as_deref());
-        let choices = CurrencyChoices {
-            shop_currency: shop_currency.as_deref(),
-            usual_currency: usual_currency.as_deref(),
-        };
-        let reading = read_money_from_text(&text, suggestion.doc_kind, &choices);
+        let reading = read_money_from_text(&text, suggestion.doc_kind, &CurrencyChoices::default());
         let record = match reading {
             Some(reading) => MoneyRecord::from_backfill(
                 &current.sha256,

@@ -850,7 +850,10 @@ fn resolve_currency_handles_dollar_clues_and_guesses() {
         },
     );
     assert_eq!(shop.currency.as_deref(), Some("SGD"));
-    assert!(shop.is_guess);
+    assert!(
+        !shop.is_guess,
+        "a remembered shop answer settles without a guess mark"
+    );
     let usual = resolve_currency(
         "CORNER SHOP\nTOTAL $18.00",
         CurrencyChoices {
@@ -875,7 +878,7 @@ fn resolve_currency_handles_dollar_clues_and_guesses() {
     let country_without_symbol =
         resolve_currency("Singapore\nGST Reg No: M00000000X\nTOTAL 18.00", none);
     assert_eq!(country_without_symbol.currency.as_deref(), Some("SGD"));
-    assert!(!country_without_symbol.is_guess);
+    assert!(country_without_symbol.is_guess);
 }
 
 #[test]
@@ -1293,24 +1296,31 @@ fn random_and_hostile_text_never_panics_or_runs_away() {
 #[test]
 fn ordinary_words_that_are_codes_need_currency_placement() {
     let none = CurrencyChoices::default();
-    for (text, want) in [
+    for (text, want, guess) in [
         (
             "SARI STORE Manila\nTRY OUR NEW ENSAYMADA\nHALO HALO 85.00\nAMOUNT DUE 85.00",
             "PHP",
+            true,
         ),
         (
             "CUP & SAUCER CAFE\nPortland, OR 97201\nLARGE CUP 4.50\nTOTAL $4.50",
             "USD",
+            false,
         ),
-        ("TOP UP SHOP\nQuezon City\nTOP UP 30.00\nTOTAL 30.00", "PHP"),
+        (
+            "TOP UP SHOP\nQuezon City\nTOP UP 30.00\nTOTAL 30.00",
+            "PHP",
+            true,
+        ),
         (
             "ALL NIGHT DINER\nAustin, TX 78701\nALL SALES FINAL\nEGGS 6.00\nTOTAL $6.00",
             "USD",
+            false,
         ),
     ] {
         let got = resolve_currency(text, none);
         assert_eq!(got.currency.as_deref(), Some(want), "text {text:?}");
-        assert!(!got.is_guess, "clue should not be a guess: {text:?}");
+        assert_eq!(got.is_guess, guess, "text {text:?}");
     }
     let code_inside_word =
         resolve_currency("SARI STORE\nCebu City\nRICE 25.00\nTOTAL P 25.00", none);
@@ -1334,7 +1344,7 @@ fn currency_on_the_total_line_decides() {
     );
     assert_eq!(item.currency.as_deref(), Some("PHP"));
     assert_eq!(item.reason, "address_clue");
-    assert!(!item.is_guess);
+    assert!(item.is_guess);
 }
 
 #[test]
@@ -1371,9 +1381,13 @@ fn currency_reason_codes_name_the_clue() {
             usual_currency: Some("USD"),
         },
     );
-    assert_eq!(settled.currency.as_deref(), Some("EUR"));
-    assert!(!settled.is_guess);
-    assert_eq!(settled.reason, "address_clue");
+    assert_eq!(settled.currency.as_deref(), Some("USD"));
+    assert!(settled.is_guess);
+    assert_eq!(settled.reason, "usual_guess");
+    let clue_alone = resolve_currency("Paris\nTOTAL 12,50", none);
+    assert_eq!(clue_alone.currency.as_deref(), Some("EUR"));
+    assert!(clue_alone.is_guess);
+    assert_eq!(clue_alone.reason, "address_clue");
     let non_dollar_country = resolve_currency(
         "Zurich\nTOTAL $15.00",
         CurrencyChoices {
@@ -1994,7 +2008,7 @@ fn next1_country_words_alone_are_guesses_and_do_not_beat_usual_choice() {
         CurrencyChoices::default(),
     );
     assert_eq!(address.currency.as_deref(), Some("USD"));
-    assert!(!address.is_guess);
+    assert!(address.is_guess);
 }
 
 #[test]
@@ -3106,4 +3120,54 @@ fn long_and_hostile_amount_texts_grow_linearly() {
             "hostile amount input {name} should stay linear: {small:?} -> {big:?} ({ratio:.1}x)"
         );
     }
+}
+
+#[test]
+fn country_clues_are_guesses_and_shared_signs_still_let_a_clue_settle() {
+    let none = CurrencyChoices::default();
+    for (text, want) in [
+        ("Quezon City\nTOTAL 100.00", "PHP"),
+        ("Philippines\nTOTAL 100.00", "PHP"),
+        ("GSTIN 00AAAAA0000A0Z0\nTOTAL 1,000.00", "INR"),
+    ] {
+        let got = resolve_currency(text, none);
+        assert_eq!(got.currency.as_deref(), Some(want), "text {text:?}");
+        assert!(got.is_guess, "a clue alone must be confirmed: {text:?}");
+    }
+    for (text, want) in [
+        ("Toronto, ON\nHST included\nTOTAL $14.99", "CAD"),
+        ("Seoul, South Korea\nTOTAL ₩15,000", "KRW"),
+        ("Cairo, Egypt\nTOTAL £320.00", "EGP"),
+    ] {
+        let got = resolve_currency(text, none);
+        assert_eq!(got.currency.as_deref(), Some(want), "text {text:?}");
+        assert!(
+            !got.is_guess,
+            "a shared sign with a clue still settles: {text:?}"
+        );
+    }
+    let remembered_wins = resolve_currency(
+        "Quezon City\nTOTAL 100.00",
+        CurrencyChoices {
+            shop_currency: Some("USD"),
+            usual_currency: None,
+        },
+    );
+    assert_eq!(remembered_wins.currency.as_deref(), Some("USD"));
+    assert!(
+        !remembered_wins.is_guess,
+        "a remembered shop answer is sure"
+    );
+    let remembered_dollar = resolve_currency(
+        "CORNER SHOP\nTOTAL $18.00",
+        CurrencyChoices {
+            shop_currency: Some("SGD"),
+            usual_currency: Some("USD"),
+        },
+    );
+    assert_eq!(remembered_dollar.currency.as_deref(), Some("SGD"));
+    assert!(
+        !remembered_dollar.is_guess,
+        "a remembered shop answer is not a guess"
+    );
 }

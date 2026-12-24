@@ -157,6 +157,8 @@ impl MoneyRecord {
         } else {
             known_currency.map(|(code, _)| code)
         };
+        let amount_needs_check =
+            reading.amount_needs_check || (source == MoneySource::Backfill && currency.is_none());
         Self {
             version: MONEY_RECORD_VERSION,
             sha256: sha256.into(),
@@ -167,7 +169,7 @@ impl MoneyRecord {
             places,
             currency,
             money_direction: reading.money_direction.map(MoneyDirection::from),
-            amount_needs_check: reading.amount_needs_check,
+            amount_needs_check,
             source,
             extra: Default::default(),
         }
@@ -679,13 +681,123 @@ pub fn list(vault: &Path) -> Result<Vec<MoneyRecord>, MoneyError> {
     Ok(records)
 }
 
+const TYPED_ANSWER_AT_FIELD: &str = "typed_at_us";
+
 #[derive(Clone, PartialEq, Eq)]
 struct ChoiceEntry {
     sha256: String,
     currency: String,
     kind_type: Option<String>,
     filed_at_us: Option<i64>,
+    typed_at_us: Option<i64>,
     store: Option<String>,
+}
+
+fn fold_shop_char(ch: char) -> &'static str {
+    match ch {
+        'a' | 'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => "a",
+        'c' | 'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
+        'd' | 'ď' | 'đ' => "d",
+        'e' | 'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e",
+        'g' | 'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g",
+        'h' | 'ĥ' | 'ħ' => "h",
+        'i' | 'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => "i",
+        'j' | 'ĵ' => "j",
+        'k' | 'ķ' => "k",
+        'l' | 'ĺ' | 'ļ' | 'ľ' | 'ł' => "l",
+        'n' | 'ñ' | 'ń' | 'ņ' | 'ň' => "n",
+        'o' | 'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => "o",
+        'r' | 'ŕ' | 'ŗ' | 'ř' => "r",
+        's' | 'ś' | 'ŝ' | 'ş' | 'š' => "s",
+        't' | 'ţ' | 'ť' => "t",
+        'u' | 'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => "u",
+        'w' | 'ŵ' => "w",
+        'y' | 'ý' | 'ÿ' | 'ŷ' => "y",
+        'z' | 'ź' | 'ż' | 'ž' => "z",
+        'ß' => "ss",
+        'æ' => "ae",
+        'œ' => "oe",
+        _ => "",
+    }
+}
+
+/// Normalises a shop name so ordinary spelling differences match while
+/// genuinely different shops stay apart. Returns `None` when no name remains.
+pub(crate) fn shop_key(shop: &str) -> Option<String> {
+    let mut text = shop.trim();
+    if text.is_empty() {
+        return None;
+    }
+    loop {
+        let trimmed = text.trim_end();
+        let last = trimmed.chars().last()?;
+        let open = match last {
+            ')' => '(',
+            ']' => '[',
+            _ => break,
+        };
+        let Some(index) = trimmed.rfind(open) else {
+            break;
+        };
+        let before = trimmed[..index].trim_end();
+        if before.is_empty() {
+            break;
+        }
+        text = before;
+    }
+    let mut cut = None;
+    for (index, ch) in text.char_indices() {
+        let branch_dash = matches!(
+            ch,
+            '-' | '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}'
+        ) && {
+            let before = &text[..index];
+            let after = &text[index + ch.len_utf8()..];
+            !before.trim().is_empty()
+                && (before.chars().last().is_some_and(char::is_whitespace)
+                    || after.chars().next().is_some_and(char::is_whitespace)
+                    || before.chars().any(char::is_whitespace))
+        };
+        if branch_dash {
+            cut = Some(index);
+            break;
+        }
+    }
+    if let Some(index) = cut {
+        text = text[..index].trim_end();
+    }
+    let mut words: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars().flat_map(char::to_lowercase) {
+        if ch.is_alphanumeric() {
+            let folded = fold_shop_char(ch);
+            if folded.is_empty() {
+                for lower in ch.to_string().chars().flat_map(char::to_lowercase) {
+                    if lower.is_alphanumeric() {
+                        current.push(lower);
+                    }
+                }
+            } else {
+                current.push_str(folded);
+            }
+        } else if !current.is_empty() {
+            words.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    while matches!(
+        words.last().map(String::as_str),
+        Some("inc" | "corp" | "store")
+    ) {
+        words.pop();
+    }
+    if words.is_empty() {
+        None
+    } else {
+        Some(words.join(" "))
+    }
 }
 
 #[derive(Default)]
@@ -701,25 +813,21 @@ impl ChoiceCacheState {
     fn rebuild_summary(&mut self) {
         let mut ordered: Vec<&ChoiceEntry> = self.entries.values().collect();
         ordered.sort_by(|left, right| {
-            right
-                .filed_at_us
-                .cmp(&left.filed_at_us)
+            let left_at = left.typed_at_us.or(left.filed_at_us);
+            let right_at = right.typed_at_us.or(right.filed_at_us);
+            right_at
+                .cmp(&left_at)
                 .then_with(|| right.currency.cmp(&left.currency))
                 .then_with(|| right.sha256.cmp(&left.sha256))
         });
         self.usual_currency = ordered.first().map(|entry| entry.currency.clone());
         self.shop_currencies.clear();
         for entry in ordered {
-            let Some(shop) = entry
-                .store
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            else {
+            let Some(shop) = entry.store.as_deref().and_then(shop_key) else {
                 continue;
             };
             self.shop_currencies
-                .entry(shop.to_ascii_lowercase())
+                .entry(shop)
                 .or_insert_with(|| entry.currency.clone());
         }
     }
@@ -899,10 +1007,7 @@ impl ChoiceCache {
     }
 
     fn choices(&self, shop: Option<&str>) -> (Option<String>, Option<String>) {
-        let wanted_shop = shop
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_ascii_lowercase);
+        let wanted_shop = shop.and_then(shop_key);
         let state = self
             .state
             .lock()
@@ -972,8 +1077,22 @@ fn choice_entry(root: &Path, record: &MoneyRecord) -> Option<ChoiceEntry> {
         currency: currency.to_string(),
         kind_type: record.kind_type.clone(),
         filed_at_us,
+        typed_at_us: typed_answer_time(record),
         store,
     })
+}
+
+pub(crate) fn mark_typed_answer(record: &mut MoneyRecord, at_us: i64) {
+    record
+        .extra
+        .insert(TYPED_ANSWER_AT_FIELD.to_string(), serde_json::json!(at_us));
+}
+
+fn typed_answer_time(record: &MoneyRecord) -> Option<i64> {
+    record
+        .extra
+        .get(TYPED_ANSWER_AT_FIELD)
+        .and_then(serde_json::Value::as_i64)
 }
 
 /// The saved record for suggestions, taken from the list read once per
@@ -1166,6 +1285,23 @@ pub fn remove(vault: &Path, sha256: &str) -> Result<bool, MoneyError> {
 /// number and its old scale are kept, the chosen currency is saved, and the
 /// amount is marked to be checked. Any overflow refuses the whole change.
 pub fn set_currency(record: &mut MoneyRecord, currency: Option<&str>) -> Result<(), MoneyError> {
+    set_currency_impl(record, currency, true)
+}
+
+/// Rescales a backfill record to a chosen currency without making it look
+/// like a person typed it.
+pub(crate) fn set_backfill_currency(
+    record: &mut MoneyRecord,
+    currency: Option<&str>,
+) -> Result<(), MoneyError> {
+    set_currency_impl(record, currency, false)
+}
+
+fn set_currency_impl(
+    record: &mut MoneyRecord,
+    currency: Option<&str>,
+    mark_source_typed: bool,
+) -> Result<(), MoneyError> {
     let (new_currency, new_places) = match currency {
         None => (None, 2u8),
         Some(raw) => {
@@ -1188,7 +1324,7 @@ pub fn set_currency(record: &mut MoneyRecord, currency: Option<&str>) -> Result<
             reason: "expected 0 to 4 decimal places".to_string(),
         });
     }
-    let mark_typed = new_currency.is_some();
+    let mark_typed = mark_source_typed && new_currency.is_some();
     let Some(total) = record.total_minor.as_deref() else {
         record.currency = new_currency;
         record.places = new_places;
@@ -1567,6 +1703,44 @@ pub mod testing {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn shop_names_are_normalized_without_mixing_neighbours() {
+        let base = shop_key("Pine Mart").expect("shop key");
+        for variant in [
+            "PINE MART",
+            "  Pine   Mart ",
+            "Pine Mart Inc.",
+            "Pine Mart Corp.",
+            "Pine Mart Store",
+            "Pine Mart (Makati)",
+            "Pine Mart - Makati",
+            "Pine Mart — Makati",
+        ] {
+            assert_eq!(
+                shop_key(variant),
+                Some(base.clone()),
+                "variant {variant:?} should match Pine Mart"
+            );
+        }
+        assert_eq!(
+            shop_key("Café Pine"),
+            shop_key("CAFE PINE"),
+            "accents are ignored"
+        );
+        assert_ne!(
+            shop_key("Pine Mart"),
+            shop_key("Pine Mart Pharmacy"),
+            "a pharmacy is a different shop"
+        );
+        assert_eq!(shop_key(""), None);
+        assert_eq!(shop_key("   "), None);
+        assert_eq!(shop_key("Store"), None);
+        assert_eq!(
+            shop_key("Pine Mart Pharmacy (Makati)"),
+            shop_key("Pine Mart Pharmacy")
+        );
+    }
 
     #[test]
     fn refresh_marks_the_list_changed_while_it_is_still_loading() {

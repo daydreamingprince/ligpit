@@ -1081,10 +1081,17 @@ fn line_index_has_amount(info: &LineInfo) -> bool {
         .any(|amount| amount.raw.numeric.chars().any(|ch| ch.is_ascii_digit()))
 }
 
-fn all_text_markers(infos: &[LineInfo], skip: &[usize]) -> Vec<NearMarker> {
+fn all_text_markers(
+    infos: &[LineInfo],
+    skip: &[usize],
+    skip_amount_lines: bool,
+) -> Vec<NearMarker> {
     let mut markers = Vec::new();
     for (index, info) in infos.iter().enumerate() {
         if skip.binary_search(&index).is_ok() {
+            continue;
+        }
+        if skip_amount_lines && !info.amounts.is_empty() {
             continue;
         }
         markers.extend(line_near_markers(&info.tokens, &info.spans, false));
@@ -1095,6 +1102,9 @@ fn all_text_markers(infos: &[LineInfo], skip: &[usize]) -> Vec<NearMarker> {
     {
         for (index, info) in infos.iter().enumerate() {
             if skip.binary_search(&index).is_ok() {
+                continue;
+            }
+            if skip_amount_lines && !info.amounts.is_empty() {
                 continue;
             }
             for token in &info.tokens {
@@ -1111,6 +1121,9 @@ fn all_text_markers(infos: &[LineInfo], skip: &[usize]) -> Vec<NearMarker> {
         }
         for index in 0..infos.len() {
             if skip.binary_search(&index).is_ok() {
+                continue;
+            }
+            if skip_amount_lines && !infos[index].amounts.is_empty() {
                 continue;
             }
             if let Some((code, ambiguous)) = standalone_code_line(&infos[index].tokens) {
@@ -1842,7 +1855,7 @@ fn clue_currency(text: &str, words: &[String]) -> Option<CurrencyClue> {
                 let clue = CurrencyClue {
                     code: code.to_string(),
                     reason: "country_clue",
-                    weak: !strong,
+                    weak: true,
                 };
                 if strong {
                     return Some(clue);
@@ -1858,7 +1871,7 @@ fn clue_currency(text: &str, words: &[String]) -> Option<CurrencyClue> {
                 let clue = CurrencyClue {
                     code: code.to_string(),
                     reason: "address_clue",
-                    weak: !strong,
+                    weak: true,
                 };
                 if strong {
                     return Some(clue);
@@ -1871,7 +1884,7 @@ fn clue_currency(text: &str, words: &[String]) -> Option<CurrencyClue> {
         return Some(CurrencyClue {
             code: "USD".to_string(),
             reason: "address_clue",
-            weak: false,
+            weak: true,
         });
     }
     for &(code, phrases) in TAX_CLUES {
@@ -1886,7 +1899,7 @@ fn clue_currency(text: &str, words: &[String]) -> Option<CurrencyClue> {
             let clue = CurrencyClue {
                 code: code.to_string(),
                 reason: "tax_clue",
-                weak,
+                weak: true,
             };
             if !weak {
                 return Some(clue);
@@ -1898,7 +1911,7 @@ fn clue_currency(text: &str, words: &[String]) -> Option<CurrencyClue> {
         return Some(CurrencyClue {
             code: "PHP".to_string(),
             reason: "tax_clue",
-            weak: false,
+            weak: true,
         });
     }
     weak_clue
@@ -2043,8 +2056,10 @@ fn resolve_near_markers(
 /// Resolves the currency from page clues and the person's saved choices.
 ///
 /// It stores nothing. A currency code or symbol beside the chosen money line
-/// wins first. A clear country, address or tax clue settles a bare dollar,
-/// yen or an unmarked total. The shop and usual choices are always guesses.
+/// wins first. A clue beside a shared sign settles which currency that sign
+/// means. A remembered shop answer settles the shop's papers without a guess
+/// mark. A clue alone is only a guess, offered after the usual currency. The
+/// usual choice is always a guess.
 pub fn resolve_currency(clues: &str, choices: CurrencyChoices<'_>) -> CurrencyChoice {
     let text = cap_text(clues, MAX_TEXT_BYTES);
     let infos = build_line_infos(text);
@@ -2101,7 +2116,7 @@ pub fn resolve_currency(clues: &str, choices: CurrencyChoices<'_>) -> CurrencyCh
             }
         }
     } else {
-        markers = all_text_markers(&infos, &[]);
+        markers = all_text_markers(&infos, &[], false);
     }
     if let Some(choice) = resolved_marker_choice(&markers) {
         return choice;
@@ -2112,7 +2127,7 @@ pub fn resolve_currency(clues: &str, choices: CurrencyChoices<'_>) -> CurrencyCh
         return choice;
     }
     if markers.is_empty() && !chosen.is_empty() && chosen.len() < infos.len() {
-        markers = all_text_markers(&infos, &chosen);
+        markers = all_text_markers(&infos, &chosen, clue.is_some());
         if let Some(choice) = resolve_near_markers(&markers, clue.as_ref()) {
             return choice;
         }
@@ -2130,10 +2145,24 @@ pub fn resolve_currency(clues: &str, choices: CurrencyChoices<'_>) -> CurrencyCh
         .iter()
         .any(|marker| matches!(marker, NearMarker::AmbiguousShared { .. }));
     if let Some(code) = choices.shop_currency.and_then(normalize_currency_code) {
-        if !has_dollar || is_dollar_currency(&code) {
+        let compatible = if has_dollar {
+            is_dollar_currency(&code)
+        } else if has_yen {
+            YEN_CODES.contains(&code.as_str())
+        } else if has_p {
+            code == "PHP"
+        } else if has_shared {
+            markers.iter().any(|marker| match marker {
+                NearMarker::AmbiguousShared { codes } => codes.contains(&code.as_str()),
+                _ => false,
+            })
+        } else {
+            true
+        };
+        if compatible {
             return CurrencyChoice {
                 currency: Some(code),
-                is_guess: true,
+                is_guess: false,
                 needs_check: false,
                 reason: if has_dollar {
                     "dollar_shop_guess"

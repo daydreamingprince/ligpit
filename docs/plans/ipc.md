@@ -455,9 +455,19 @@ No network, no model, no default shelf.
 it holds the saved money record first, or an amount worked out from the saved
 text when no record exists. A guessed currency is shown with
 `currencyIsGuess: true` and is never saved; an amount with no currency yet is
-in hundredths (`currency: null`). Currency choices come from typed records in
-the open folder; that list is read once in the background after opening and
-kept current as records change, and each open folder has its own list.
+in hundredths (`currency: null`). A clear currency sign or code on the paper
+settles the currency by itself, whatever was remembered. A country, address or
+tax clue alone is only a guess, offered after the usual currency; a clue beside
+a shared sign (`$`, `kr`, `¥`, `£`, `₩`, `Rs`) may settle which currency that
+sign means. A person's typed answer for a shop settles that shop's later papers
+without a guess mark, matching the same shop written with different capitals,
+spaces, accents, `Inc.`, `Corp.`, `Store`, or a branch in brackets or after a
+dash; neighbouring names stay separate. A paper with no shop name asks each
+time and offers the usual currency first. The newest typed answer for a shop
+wins; papers already filed stay as they are. Currency choices come from typed
+records in the open folder; that list is read once in the background after
+opening and kept current as records change, and each open folder has its own
+list.
 `doubtfulFields` names fields to check (for example `date`,
 `shelf`, `store`, `item`). When an ambiguous numeric date has two readings,
 `dateNeedsCheck` is true and `altDate` holds the other reading (also listed as
@@ -517,7 +527,13 @@ reading that finishes while the paper is being filed is filled in after filing
 without reopening the folder. A finished reading that truly has no amount may
 keep an empty record so it is not read again. A damaged or newer money record
 never blocks filing: it is left byte-for-byte untouched and the paper still
-files. If disk refuses to save a self-read amount, the paper still files and the
+files. When a person types a currency in a filed paper, that answer is
+remembered for the normalised shop in this folder and fills the currency of
+older papers for that shop that have none and were not typed, rescaling their
+amounts with the same rule and marking any inexact amount for check. A kept
+reading, backfill or clear sign does not change what was remembered, and the
+background backfill leaves currency open and marks the amount for check when
+the paper does not settle a currency. If disk refuses to save a self-read amount, the paper still files and the
 background backfill fills it in later. If a typed amount cannot be saved,
 papers, metadata and money are left as they were and nothing moves. Calling `file_file` twice quickly files once:
 the second call returns the same filed file with `from` set to the new path.
@@ -595,7 +611,9 @@ for a double call, for undo right after `file_file`, `move_file` or
 filing the same paper again after undo. Undo also puts back or removes the
 money record written by filing; if the money record was changed after filing
 it is kept, and a damaged or newer money record is left untouched while the
-paper still returns to Inbox. If the move back succeeds but the index update fails, it returns
+paper still returns to Inbox. If the undone filing supplied a shop's remembered
+currency and no other filed paper still carries that answer, the shop asks
+again. If the move back succeeds but the index update fails, it returns
 `indexFailed`; the file and metadata are already restored and the next start
 shows the file correctly.
 
@@ -614,7 +632,10 @@ The record is rescaled to the new currency's decimal places using whole-number
 arithmetic; a change that cannot be exact keeps the old total and places and
 sets `amountNeedsCheck`. Choosing a currency makes the answer `typed`, so
 reading or backfill never replaces it, except that a later reading fills in a
-missing amount while keeping the chosen currency. A filed paper with no saved
+missing amount while keeping the chosen currency. It also becomes the newest
+typed answer for that paper's normalised shop in this folder for later papers,
+and fills the currency of older untyped papers for that shop that have none,
+rescaling their amounts by the same rule. A filed paper with no saved
 record starts from its saved reading, just as `file_file` does; if its reading
 has not finished, the record keeps the chosen currency and no amount, and the
 later reading fills in only the amount. Invalid codes return `invalidAmount`

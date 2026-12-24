@@ -70,7 +70,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "total includes service charge; only total label is chosen"
     }
   },
@@ -85,7 +85,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "discount is excluded and discounted total is chosen"
     }
   },
@@ -130,7 +130,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "OCR put labels and value columns in separate blocks"
     }
   },
@@ -355,7 +355,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "statement balance is the full bill amount; balance after payment and credit limit excluded"
     }
   },
@@ -385,7 +385,7 @@
       "currency": "PHP",
       "direction": "in",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "take home pay is selected over gross pay and deductions"
     }
   },
@@ -430,7 +430,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "tip and service charge lines are not the total label"
     }
   },
@@ -445,7 +445,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "item amounts and subtotal are not chosen over total"
     }
   },
@@ -557,7 +557,7 @@
       "currency": "USD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": true,
+      "currency_is_guess": false,
       "why": "$ alone uses last shop currency before usual currency, marked guess"
     }
   },
@@ -665,7 +665,7 @@
       "currency": "SGD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": true,
+      "currency_is_guess": false,
       "why": "$ alone with last shop choice SGD guess"
     }
   },
@@ -923,7 +923,7 @@
       "currency": "CAD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": true,
+      "currency_is_guess": false,
       "why": "$ alone with last shop choice CAD guess"
     }
   },
@@ -1389,7 +1389,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Manila clue chooses PHP; TOP UP is an ordinary phrase, not the TOP code."
     }
   },
@@ -1644,7 +1644,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Balance due is the amount still owed after the deposit; Manila clue chooses PHP."
     }
   },
@@ -1659,7 +1659,7 @@
       "currency": "CAD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "TOTAL DUE is chosen over the deposit line; the Toronto clue chooses CAD."
     }
   },
@@ -1674,7 +1674,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "The single instalment is not the total; the total line is 3,000.00 in PHP."
     }
   },
@@ -1719,7 +1719,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Item counts are excluded; the money total is 370.00 in PHP."
     }
   },
@@ -1734,7 +1734,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": true,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "The total line is cut off; the single item price must not be offered as the total."
     }
   },
@@ -1749,7 +1749,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": true,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "A cut-off total stays empty even when an item and subtotal are present."
     }
   },
@@ -1764,7 +1764,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": true,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "A phone number sits between the total label and its amount, so the amount is marked for checking."
     }
   },
@@ -1944,7 +1944,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Filipino KABUUAN is the total; SARI-SARI is a shop name word and Cebu clue chooses PHP."
     }
   },
@@ -1962,7 +1962,7 @@
       "currency": "SGD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": true,
+      "currency_is_guess": false,
       "why": "No country clue; the dollar total uses the saved shop currency and marks it as a guess."
     }
   },
@@ -2026,7 +2026,7 @@
       "currency": "EUR",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Paris is a clear country clue, so the unmarked total is EUR without being a guess."
     }
   },
@@ -2056,7 +2056,7 @@
       "currency": "SGD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Singapore address and GST registration clues choose SGD without a guess."
     }
   },
@@ -2071,7 +2071,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "CUP is an item word after STRAW, not a currency; Quezon City clue chooses PHP."
     }
   },
@@ -2086,7 +2086,7 @@
       "currency": "IDR",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Jakarta is a clear country/address clue for IDR; Jumlah is the total and cash/change are excluded."
     }
   },
@@ -2101,7 +2101,7 @@
       "currency": "CAD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Toronto is a clear country clue for CAD; total needs no symbol."
     }
   },
@@ -2131,7 +2131,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Quezon City clue chooses PHP; CUP and TOP are ordinary words here."
     }
   },
@@ -2146,7 +2146,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Manila clue chooses PHP; SARI and TRY are not currency codes."
     }
   },
@@ -2161,7 +2161,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Item counts are excluded; the money total is 320.50 in PHP."
     }
   },
@@ -2206,7 +2206,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "Total amount due is chosen; previous balance, payment, charges and after-due-date amounts are excluded."
     }
   },
@@ -2266,7 +2266,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": true,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "There is no total line; item, subtotal, cash and change must not become the total."
     }
   },
@@ -2296,7 +2296,7 @@
       "currency": "PHP",
       "direction": "out",
       "needs_check": true,
-      "currency_is_guess": false,
+      "currency_is_guess": true,
       "why": "A phone number sits between the total label and amount; mark the amount for checking."
     }
   },

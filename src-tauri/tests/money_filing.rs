@@ -2308,3 +2308,735 @@ fn closing_is_quick_with_a_paper_waiting_in_the_worker_queue() {
         "closing with a queued paper is quick, took {elapsed:?}"
     );
 }
+
+fn seed_inbox_done(root: &Path, rel: &str, seed: u8, text: &str) -> String {
+    write_file(&vault_path(root, rel), &synthetic_png(seed));
+    let sha = fsops::sha256_file(&vault_path(root, rel)).expect("hash");
+    seed_ocr(root, &sha, text);
+    sha
+}
+
+fn seed_filed_done(root: &Path, rel: &str, seed: u8, text: &str, store: &str) -> String {
+    write_file(&vault_path(root, rel), &synthetic_png(seed));
+    let sha = fsops::sha256_file(&vault_path(root, rel)).expect("hash");
+    seed_ocr(root, &sha, text);
+    filed_metadata(root, &sha, rel, store);
+    sha
+}
+
+fn inbox_id_for(state: &AppState, rel: &str) -> i64 {
+    state
+        .list_inbox()
+        .expect("inbox")
+        .iter()
+        .find(|row| row.path == rel)
+        .unwrap_or_else(|| panic!("missing inbox row {rel}"))
+        .id
+}
+
+fn filed_id_for(state: &AppState, shelf: &str, rel: &str) -> i64 {
+    state
+        .list_shelf(shelf)
+        .expect("shelf")
+        .iter()
+        .find(|row| row.path == rel)
+        .unwrap_or_else(|| panic!("missing filed row {rel}"))
+        .id
+}
+
+fn typed_shop_edits(store: &str, total: &str, currency: &str) -> FileEdits {
+    FileEdits {
+        shelf: Some("Receipts".to_string()),
+        date: Some("2026-03-14".to_string()),
+        store: Some(store.to_string()),
+        total_minor: Some(total.to_string()),
+        currency: Some(currency.to_string()),
+        money_direction: Some("out".to_string()),
+        ..FileEdits::default()
+    }
+}
+
+fn shop_only_edits(store: &str) -> FileEdits {
+    FileEdits {
+        shelf: Some("Receipts".to_string()),
+        date: Some("2026-03-14".to_string()),
+        store: Some(store.to_string()),
+        ..FileEdits::default()
+    }
+}
+
+#[test]
+fn shop_answer_settles_next_papers_and_variants_without_a_question() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-shop-answer");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    seed_inbox_done(&root, "Inbox/answer.png", 170, "TOTAL 45.00\nThank you");
+    seed_inbox_done(&root, "Inbox/variant.png", 171, "TOTAL 60.00\nThank you");
+    seed_inbox_done(&root, "Inbox/other.png", 172, "TOTAL 70.00\nThank you");
+    seed_inbox_done(&root, "Inbox/suffix.png", 173, "TOTAL 50.00\nThank you");
+    seed_inbox_done(&root, "Inbox/nameless-1.png", 174, "TOTAL 45.00\nThank you");
+    seed_inbox_done(&root, "Inbox/nameless-2.png", 175, "TOTAL 46.00\nThank you");
+    seed_inbox_done(&root, "Inbox/after.png", 176, "TOTAL 80.00\nThank you");
+    let state = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("TOTAL 45.00\nThank you"),
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let answer_id = inbox_id_for(&state, "Inbox/answer.png");
+    file_paper(
+        &state,
+        answer_id,
+        typed_shop_edits("Pine Mart", "4500", "PHP"),
+    );
+
+    let variant_id = inbox_id_for(&state, "Inbox/variant.png");
+    let variant = state
+        .suggest_file_with_edits(variant_id, &shop_only_edits(" PINE  MART CORP. "))
+        .expect("variant suggestion");
+    let variant_money = variant.money.expect("variant money");
+    assert_eq!(variant_money.currency.as_deref(), Some("PHP"));
+    assert!(
+        !variant_money.currency_is_guess,
+        "a remembered shop answer settles its next paper without a guess mark"
+    );
+    assert_eq!(variant_money.total_minor.as_deref(), Some("6000"));
+    let variant_sha = seed_inbox_done_sha(&root, "Inbox/variant.png");
+    file_paper(&state, variant_id, shop_only_edits("PINE MART CORP."));
+    let variant_record = money::read(&root, &variant_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(variant_record.currency.as_deref(), Some("PHP"));
+    assert_eq!(variant_record.source, MoneySource::Read);
+
+    let other_id = inbox_id_for(&state, "Inbox/other.png");
+    let other = state
+        .suggest_file_with_edits(other_id, &shop_only_edits("Pine Mart Pharmacy"))
+        .expect("other suggestion");
+    let other_money = other.money.expect("other money");
+    assert!(
+        other_money.currency_is_guess,
+        "a neighbouring shop name must ask instead of settling"
+    );
+    let other_sha = seed_inbox_done_sha(&root, "Inbox/other.png");
+    file_paper(&state, other_id, shop_only_edits("Pine Mart Pharmacy"));
+    let other_record = money::read(&root, &other_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(other_record.currency, None);
+    assert_eq!(other_record.source, MoneySource::Read);
+
+    let suffix_id = inbox_id_for(&state, "Inbox/suffix.png");
+    let suffix = state
+        .suggest_file_with_edits(suffix_id, &shop_only_edits("Store"))
+        .expect("suffix suggestion");
+    let suffix_money = suffix.money.expect("suffix money");
+    assert!(
+        suffix_money.currency_is_guess,
+        "a suffix alone cannot name a shop"
+    );
+    let suffix_sha = seed_inbox_done_sha(&root, "Inbox/suffix.png");
+    file_paper(&state, suffix_id, shop_only_edits("Store"));
+    assert_eq!(
+        money::read(&root, &suffix_sha)
+            .expect("read")
+            .expect("record")
+            .currency,
+        None
+    );
+
+    for rel in ["Inbox/nameless-1.png", "Inbox/nameless-2.png"] {
+        let sha = seed_inbox_done_sha(&root, rel);
+        let id = inbox_id_for(&state, rel);
+        let suggested = state.suggest_file(id).expect("nameless suggestion");
+        let nameless_money = suggested.money.expect("nameless money");
+        assert_eq!(
+            nameless_money.currency.as_deref(),
+            Some("PHP"),
+            "the usual currency is offered first for a paper with no shop name"
+        );
+        assert!(
+            nameless_money.currency_is_guess,
+            "a paper with no shop name must ask every time"
+        );
+        file_paper(&state, id, shelf_only("Receipts"));
+        let record = money::read(&root, &sha).expect("read").expect("record");
+        assert_eq!(record.currency, None);
+    }
+
+    drop(state);
+    let reopened = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("TOTAL 45.00\nThank you"),
+    );
+    assert!(reopened.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let after_id = inbox_id_for(&reopened, "Inbox/after.png");
+    assert!(
+        wait_until(WAIT_TIMEOUT, || {
+            reopened
+                .suggest_file_with_edits(after_id, &shop_only_edits("Pine Mart (Makati)"))
+                .ok()
+                .and_then(|view| view.money)
+                .is_some_and(|money| {
+                    money.currency.as_deref() == Some("PHP") && !money.currency_is_guess
+                })
+        }),
+        "the shop answer still settles a variant after closing and opening again"
+    );
+    let other_after = reopened
+        .suggest_file_with_edits(other_id, &shop_only_edits("Pine Mart Pharmacy"))
+        .expect("other after reopen");
+    assert!(
+        other_after.money.expect("money").currency_is_guess,
+        "the neighbouring shop still asks after reopening"
+    );
+}
+
+fn seed_inbox_done_sha(root: &Path, rel: &str) -> String {
+    fsops::sha256_file(&vault_path(root, rel)).expect("hash")
+}
+
+#[test]
+fn two_folders_keep_shop_answers_separate_and_reopen_each() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-two-folders-shop");
+    let root_a = temp.path().join("Vault-A");
+    let root_b = temp.path().join("Vault-B");
+    let app_a = temp.path().join("app-data-a");
+    let app_b = temp.path().join("app-data-b");
+    for root in [&root_a, &root_b] {
+        ligpit_lib::vault::create_vault(root).expect("vault");
+        seed_inbox_done(root, "Inbox/answer.png", 177, "TOTAL 45.00\nThank you");
+        seed_inbox_done(root, "Inbox/next.png", 178, "TOTAL 60.00\nThank you");
+    }
+    let state_a = open_existing(&app_a, &root_a, TestEngine::fixed("TOTAL 45.00\nThank you"));
+    let state_b = open_existing(&app_b, &root_b, TestEngine::fixed("TOTAL 45.00\nThank you"));
+    assert!(state_a.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(state_b.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let answer_a = inbox_id_for(&state_a, "Inbox/answer.png");
+    file_paper(
+        &state_a,
+        answer_a,
+        typed_shop_edits("Pine Mart", "4500", "PHP"),
+    );
+    let next_b = inbox_id_for(&state_b, "Inbox/next.png");
+    let b_view = state_b
+        .suggest_file_with_edits(next_b, &shop_only_edits("Pine Mart"))
+        .expect("folder b suggestion");
+    let b_money = b_view.money.expect("folder b money");
+    assert!(
+        b_money.currency != Some("PHP".to_string()) || b_money.currency_is_guess,
+        "folder A's shop answer must not settle folder B"
+    );
+    let b_sha = seed_inbox_done_sha(&root_b, "Inbox/next.png");
+    file_paper(&state_b, next_b, shop_only_edits("Pine Mart"));
+    let b_record = money::read(&root_b, &b_sha).expect("read").expect("record");
+    assert_eq!(b_record.currency, None);
+
+    drop(state_a);
+    let reopened_a = open_existing(&app_a, &root_a, TestEngine::fixed("TOTAL 45.00\nThank you"));
+    assert!(reopened_a.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let next_a = inbox_id_for(&reopened_a, "Inbox/next.png");
+    assert!(
+        wait_until(WAIT_TIMEOUT, || {
+            reopened_a
+                .suggest_file_with_edits(next_a, &shop_only_edits("Pine Mart Store"))
+                .ok()
+                .and_then(|view| view.money)
+                .is_some_and(|money| {
+                    money.currency.as_deref() == Some("PHP") && !money.currency_is_guess
+                })
+        }),
+        "folder A keeps its answer after reopening"
+    );
+    let b_after = state_b
+        .suggest_file_with_edits(next_b, &shop_only_edits("Pine Mart"))
+        .expect("folder b after a reopen");
+    let b_after_money = b_after.money.expect("money");
+    assert!(
+        b_after_money.currency != Some("PHP".to_string()) || b_after_money.currency_is_guess,
+        "folder B still asks while folder A is open again"
+    );
+    let b_record_after = money::read(&root_b, &b_sha).expect("read").expect("record");
+    assert_eq!(b_record_after.currency, None);
+}
+
+#[test]
+fn newest_shop_answer_applies_to_new_papers_and_older_papers_stay() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-newest-shop");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    for (rel, seed) in [
+        ("Inbox/answer.png", 179u8),
+        ("Inbox/older.png", 180),
+        ("Inbox/new.png", 181),
+    ] {
+        seed_inbox_done(&root, rel, seed, "TOTAL 45.00\nThank you");
+    }
+    let state = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("TOTAL 45.00\nThank you"),
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let answer_id = inbox_id_for(&state, "Inbox/answer.png");
+    file_paper(
+        &state,
+        answer_id,
+        typed_shop_edits("Pine Mart", "4500", "PHP"),
+    );
+    let older_id = inbox_id_for(&state, "Inbox/older.png");
+    let older_sha = seed_inbox_done_sha(&root, "Inbox/older.png");
+    file_paper(&state, older_id, shop_only_edits("Pine Mart"));
+    let older_before = money::read(&root, &older_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(older_before.currency.as_deref(), Some("PHP"));
+    assert_eq!(older_before.source, MoneySource::Read);
+
+    state
+        .money_set_currency(answer_id, Some("JPY"))
+        .expect("newest answer");
+    let older_after = money::read(&root, &older_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(
+        older_after.currency.as_deref(),
+        Some("PHP"),
+        "papers filed before stay as they are"
+    );
+    assert_eq!(older_after.source, MoneySource::Read);
+
+    let new_id = inbox_id_for(&state, "Inbox/new.png");
+    let new_view = state
+        .suggest_file_with_edits(new_id, &shop_only_edits("PINE MART INC."))
+        .expect("new suggestion");
+    let new_money = new_view.money.expect("new money");
+    assert_eq!(new_money.currency.as_deref(), Some("JPY"));
+    assert!(
+        !new_money.currency_is_guess,
+        "new papers get the newest shop answer without a guess mark"
+    );
+
+    drop(state);
+    let reopened = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("TOTAL 45.00\nThank you"),
+    );
+    assert!(reopened.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let new_id = inbox_id_for(&reopened, "Inbox/new.png");
+    assert!(
+        wait_until(WAIT_TIMEOUT, || {
+            reopened
+                .suggest_file_with_edits(new_id, &shop_only_edits("PINE MART INC."))
+                .ok()
+                .and_then(|view| view.money)
+                .is_some_and(|money| {
+                    money.currency.as_deref() == Some("JPY") && !money.currency_is_guess
+                })
+        }),
+        "the newest answer survives closing and opening"
+    );
+}
+
+#[test]
+fn clear_sign_paper_follows_its_sign_and_only_typed_changes_update_memory() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-sign-rule");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    for (rel, seed, text) in [
+        ("Inbox/answer.png", 182u8, "TOTAL 45.00\nThank you"),
+        ("Inbox/signed.png", 183, "TOTAL USD 10.00\nThank you"),
+        ("Inbox/next.png", 184, "TOTAL 55.00\nThank you"),
+        ("Inbox/signed-picked.png", 185, "TOTAL USD 20.00\nThank you"),
+        ("Inbox/after-pick.png", 186, "TOTAL 65.00\nThank you"),
+    ] {
+        seed_inbox_done(&root, rel, seed, text);
+    }
+    let state = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("TOTAL 45.00\nThank you"),
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let answer_id = inbox_id_for(&state, "Inbox/answer.png");
+    file_paper(
+        &state,
+        answer_id,
+        typed_shop_edits("Pine Mart", "4500", "PHP"),
+    );
+    let signed_id = inbox_id_for(&state, "Inbox/signed.png");
+    let signed = state
+        .suggest_file_with_edits(signed_id, &shop_only_edits("Pine Mart"))
+        .expect("signed suggestion");
+    let signed_money = signed.money.expect("signed money");
+    assert_eq!(signed_money.currency.as_deref(), Some("USD"));
+    assert!(
+        !signed_money.currency_is_guess,
+        "the paper's own clear sign wins over the remembered shop answer"
+    );
+    let signed_sha = seed_inbox_done_sha(&root, "Inbox/signed.png");
+    file_paper(&state, signed_id, shop_only_edits("Pine Mart"));
+    let signed_record = money::read(&root, &signed_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(signed_record.currency.as_deref(), Some("USD"));
+    assert_eq!(signed_record.source, MoneySource::Read);
+    assert_eq!(signed_record.total_minor.as_deref(), Some("1000"));
+
+    let next_id = inbox_id_for(&state, "Inbox/next.png");
+    let next = state
+        .suggest_file_with_edits(next_id, &shop_only_edits("Pine Mart"))
+        .expect("next suggestion");
+    let next_money = next.money.expect("next money");
+    assert_eq!(next_money.currency.as_deref(), Some("PHP"));
+    assert!(
+        !next_money.currency_is_guess,
+        "filing a signed paper does not change the remembered answer"
+    );
+
+    let picked_id = inbox_id_for(&state, "Inbox/signed-picked.png");
+    file_paper(&state, picked_id, shop_only_edits("Pine Mart"));
+    state
+        .money_set_currency(picked_id, Some("JPY"))
+        .expect("typed currency change");
+    let after_id = inbox_id_for(&state, "Inbox/after-pick.png");
+    let after = state
+        .suggest_file_with_edits(after_id, &shop_only_edits("Pine Mart"))
+        .expect("after pick suggestion");
+    let after_money = after.money.expect("after pick money");
+    assert_eq!(after_money.currency.as_deref(), Some("JPY"));
+    assert!(
+        !after_money.currency_is_guess,
+        "a person's new typed choice changes the remembered answer"
+    );
+}
+
+#[test]
+fn backfill_leaves_currency_open_and_an_answer_fills_untyped_same_shop_papers() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-backfill-shop");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let old1_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/old1.png",
+        187,
+        "PINE MART\nQuezon City\nTOTAL 45.00\nThank you",
+        "Pine Mart",
+    );
+    let old2_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/old2.png",
+        188,
+        "Pine Mart Inc.\nTOTAL 60.00\nThank you",
+        "Pine Mart Inc.",
+    );
+    let old3_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/old3.png",
+        189,
+        "Pine Mart Pharmacy\nQuezon City\nTOTAL 70.00\nThank you",
+        "Pine Mart Pharmacy",
+    );
+    let old4_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/old4.png",
+        190,
+        "Pine Mart\nTOTAL PHP 100.00\nThank you",
+        "Pine Mart",
+    );
+    let old5_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/typed.png",
+        191,
+        "Pine Mart\nTOTAL 90.00\nThank you",
+        "Pine Mart",
+    );
+    let old6_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/read-open.png",
+        201,
+        "Pine Mart\nTOTAL 80.00\nThank you",
+        "Pine Mart Store",
+    );
+    let mut old6 = MoneyRecord::new(
+        &old6_sha,
+        "Receipts/2026/read-open.png",
+        MoneyDocKind::Receipt,
+        MoneySource::Read,
+    );
+    old6.total_minor = Some("8000".to_string());
+    old6.places = 2;
+    old6.currency = None;
+    old6.amount_needs_check = true;
+    money::write(&root, &old6).expect("read record with open currency");
+    let mut old5 = MoneyRecord::new(
+        &old5_sha,
+        "Receipts/2026/typed.png",
+        MoneyDocKind::Receipt,
+        MoneySource::Typed,
+    );
+    old5.total_minor = Some("9000".to_string());
+    old5.places = 2;
+    old5.currency = Some("PHP".to_string());
+    money::write(&root, &old5).expect("typed record");
+    seed_inbox_done(&root, "Inbox/answer.png", 192, "TOTAL 45.00\nThank you");
+    seed_inbox_done(&root, "Inbox/after.png", 193, "TOTAL 80.00\nThank you");
+    let state = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("TOTAL 45.00\nThank you"),
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        wait_until(WAIT_TIMEOUT, || {
+            [&old1_sha, &old2_sha, &old3_sha, &old4_sha]
+                .iter()
+                .all(|sha| money::read(&root, sha).ok().flatten().is_some())
+        }),
+        "backfill finishes all old papers"
+    );
+    for (name, sha) in [
+        ("old1", &old1_sha),
+        ("old2", &old2_sha),
+        ("old3", &old3_sha),
+    ] {
+        let record = money::read(&root, sha).expect("read").expect("record");
+        assert_eq!(record.source, MoneySource::Backfill, "{name}");
+        assert_eq!(
+            record.currency, None,
+            "backfill leaves currency open: {name}"
+        );
+        assert!(
+            record.amount_needs_check,
+            "backfill marks the amount to be checked: {name}"
+        );
+    }
+    let old4 = money::read(&root, &old4_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(old4.source, MoneySource::Backfill);
+    assert_eq!(old4.currency.as_deref(), Some("PHP"));
+    assert_eq!(old4.total_minor.as_deref(), Some("10000"));
+
+    let answer_id = inbox_id_for(&state, "Inbox/answer.png");
+    file_paper(
+        &state,
+        answer_id,
+        typed_shop_edits("PINE MART", "4500", "JPY"),
+    );
+    let old1 = money::read(&root, &old1_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(old1.currency.as_deref(), Some("JPY"));
+    assert_eq!(old1.places, 0);
+    assert_eq!(old1.total_minor.as_deref(), Some("45"));
+    assert_eq!(old1.source, MoneySource::Backfill);
+    let old2 = money::read(&root, &old2_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(old2.currency.as_deref(), Some("JPY"));
+    assert_eq!(old2.total_minor.as_deref(), Some("60"));
+    assert_eq!(old2.source, MoneySource::Backfill);
+    let old3 = money::read(&root, &old3_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(old3.currency, None, "a different shop is not filled");
+    let old4 = money::read(&root, &old4_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(old4.currency.as_deref(), Some("PHP"));
+    assert_eq!(old4.total_minor.as_deref(), Some("10000"));
+    let old5_after = money::read(&root, &old5_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(old5_after.source, MoneySource::Typed);
+    assert_eq!(old5_after.currency.as_deref(), Some("PHP"));
+    assert_eq!(old5_after.total_minor.as_deref(), Some("9000"));
+    let old6_after = money::read(&root, &old6_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(old6_after.currency.as_deref(), Some("JPY"));
+    assert_eq!(old6_after.places, 0);
+    assert_eq!(old6_after.total_minor.as_deref(), Some("80"));
+    assert_eq!(old6_after.source, MoneySource::Read);
+
+    let old1_id = filed_id_for(&state, "Receipts", "Receipts/2026/old1.png");
+    state
+        .money_set_currency(old1_id, Some("PHP"))
+        .expect("change one filled paper");
+    let old1_after = money::read(&root, &old1_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(old1_after.currency.as_deref(), Some("PHP"));
+    assert_eq!(old1_after.places, 2);
+    assert_eq!(old1_after.total_minor.as_deref(), Some("4500"));
+    assert_eq!(old1_after.source, MoneySource::Typed);
+    let old2_after = money::read(&root, &old2_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(old2_after.currency.as_deref(), Some("JPY"));
+    assert_eq!(old2_after.total_minor.as_deref(), Some("60"));
+
+    let after_id = inbox_id_for(&state, "Inbox/after.png");
+    let after = state
+        .suggest_file_with_edits(after_id, &shop_only_edits("Pine Mart Store"))
+        .expect("after suggestion");
+    let after_money = after.money.expect("after money");
+    assert_eq!(after_money.currency.as_deref(), Some("PHP"));
+    assert!(!after_money.currency_is_guess);
+
+    drop(state);
+    let reopened = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("TOTAL 45.00\nThank you"),
+    );
+    assert!(reopened.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let old1_reopened = money::read(&root, &old1_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(old1_reopened.currency.as_deref(), Some("PHP"));
+    assert_eq!(old1_reopened.source, MoneySource::Typed);
+    let old2_reopened = money::read(&root, &old2_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(old2_reopened.currency.as_deref(), Some("JPY"));
+    let old3_reopened = money::read(&root, &old3_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(old3_reopened.currency, None);
+    let old6_reopened = money::read(&root, &old6_sha)
+        .expect("read")
+        .expect("record");
+    assert_eq!(old6_reopened.currency.as_deref(), Some("JPY"));
+    assert_eq!(old6_reopened.total_minor.as_deref(), Some("80"));
+    let after_id = inbox_id_for(&reopened, "Inbox/after.png");
+    assert!(
+        wait_until(WAIT_TIMEOUT, || {
+            reopened
+                .suggest_file_with_edits(after_id, &shop_only_edits("Pine Mart Store"))
+                .ok()
+                .and_then(|view| view.money)
+                .is_some_and(|money| {
+                    money.currency.as_deref() == Some("PHP") && !money.currency_is_guess
+                })
+        }),
+        "the newest shop answer and filled papers survive reopening"
+    );
+}
+
+#[test]
+fn undo_of_the_answer_filing_removes_the_shop_answer_only_when_no_other_has_it() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-undo-shop");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let old1_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/old1.png",
+        194,
+        "PINE MART\nTOTAL 45.00\nThank you",
+        "Pine Mart",
+    );
+    let old2_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/old2.png",
+        195,
+        "PINE MART INC.\nTOTAL 55.00\nThank you",
+        "Pine Mart Inc.",
+    );
+    seed_inbox_done(&root, "Inbox/answer1.png", 196, "TOTAL 45.00\nThank you");
+    seed_inbox_done(&root, "Inbox/answer2.png", 197, "TOTAL 45.00\nThank you");
+    seed_inbox_done(&root, "Inbox/answer3.png", 198, "TOTAL 45.00\nThank you");
+    seed_inbox_done(&root, "Inbox/next1.png", 199, "TOTAL 65.00\nThank you");
+    seed_inbox_done(&root, "Inbox/next2.png", 200, "TOTAL 75.00\nThank you");
+    let state = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("TOTAL 45.00\nThank you"),
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(wait_until(WAIT_TIMEOUT, || {
+        money::read(&root, &old1_sha).ok().flatten().is_some()
+            && money::read(&root, &old2_sha).ok().flatten().is_some()
+    }));
+    let answer1 = inbox_id_for(&state, "Inbox/answer1.png");
+    file_paper(
+        &state,
+        answer1,
+        typed_shop_edits("Pine Mart", "4500", "PHP"),
+    );
+    assert_eq!(
+        money::read(&root, &old1_sha)
+            .expect("read")
+            .expect("record")
+            .currency
+            .as_deref(),
+        Some("PHP")
+    );
+    state.undo_filing(answer1).expect("undo sole answer");
+    let next1 = inbox_id_for(&state, "Inbox/next1.png");
+    let next1_view = state
+        .suggest_file_with_edits(next1, &shop_only_edits("Pine Mart"))
+        .expect("next1 suggestion");
+    let next1_money = next1_view.money.expect("next1 money");
+    assert!(
+        next1_money.currency != Some("PHP".to_string()) || next1_money.currency_is_guess,
+        "undoing the only answer means the next paper asks again"
+    );
+    let next1_sha = seed_inbox_done_sha(&root, "Inbox/next1.png");
+    file_paper(&state, next1, shop_only_edits("Pine Mart"));
+    assert_eq!(
+        money::read(&root, &next1_sha)
+            .expect("read")
+            .expect("record")
+            .currency,
+        None
+    );
+
+    let answer2 = inbox_id_for(&state, "Inbox/answer2.png");
+    file_paper(
+        &state,
+        answer2,
+        typed_shop_edits("Pine Mart", "4500", "PHP"),
+    );
+    let answer3 = inbox_id_for(&state, "Inbox/answer3.png");
+    file_paper(
+        &state,
+        answer3,
+        typed_shop_edits("Pine Mart", "4500", "JPY"),
+    );
+    state.undo_filing(answer3).expect("undo second answer");
+    drop(state);
+    let reopened = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("TOTAL 45.00\nThank you"),
+    );
+    assert!(reopened.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let next2 = inbox_id_for(&reopened, "Inbox/next2.png");
+    assert!(
+        wait_until(WAIT_TIMEOUT, || {
+            reopened
+                .suggest_file_with_edits(next2, &shop_only_edits("Pine Mart"))
+                .ok()
+                .and_then(|view| view.money)
+                .is_some_and(|money| {
+                    money.currency.as_deref() == Some("PHP") && !money.currency_is_guess
+                })
+        }),
+        "the answer from another paper remains after undo and reopening"
+    );
+}
