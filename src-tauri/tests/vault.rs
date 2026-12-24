@@ -630,6 +630,34 @@ fn metadata_migration_does_not_replace_filed_details() {
 }
 
 #[test]
+fn header_lines_from_a_newer_ligpit_are_not_shown_as_the_papers_words() {
+    let temp = temp_dir("ligpit-newer-header");
+    let root = temp.path().join("Vault");
+    vault::create_vault(&root).expect("vault");
+    let hash = sha('c');
+    let path = metadata::ocr_path(&root, &hash);
+    let read = |raw: &str| {
+        write_file(&path, raw.as_bytes());
+        metadata::read_ocr_record_with_rotation(&root, &hash)
+            .expect("readable")
+            .expect("present")
+    };
+
+    let (record, rotation) = read(
+        "engine: vision\nstate: done\nrotation: 90\ncode-check: 1\nnext-one: a b\n\nBody text",
+    );
+    assert_eq!((record.text.as_str(), rotation), ("Body text", Some(90)));
+    let (record, _) = read("engine: vision\r\nstate: done\r\ncode-check: 1\r\n\r\nBody text");
+    assert_eq!(record.text, "Body text");
+
+    // Words of the paper stay, also when they look like a header.
+    let (record, _) = read("engine: vision\nstate: done\n\ntotal: 120\n\nThank you");
+    assert_eq!(record.text, "total: 120\n\nThank you");
+    let (record, _) = read("engine: vision\nstate: done\ntotal: 120\nThank you");
+    assert_eq!(record.text, "total: 120\nThank you");
+}
+
+#[test]
 fn ocr_record_rejects_unsupported_rotation() {
     let temp = temp_dir("ligpit-ocr-rotation");
     let root = temp.path().join("Vault");

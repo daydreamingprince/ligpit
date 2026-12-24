@@ -1317,6 +1317,29 @@ fn split_header_line(raw: &str) -> Option<(&str, &str)> {
     Some((line, &raw[index + 1..]))
 }
 
+/// Leaves out header lines a newer Ligpit may add, so they are never shown as
+/// the paper's words. They count only when the blank line that ends every
+/// header follows them; otherwise all of it is text.
+fn skip_newer_header_lines(rest: &str) -> &str {
+    let mut after = rest;
+    while let Some((line, next)) = split_header_line(after) {
+        if line.is_empty() {
+            return after;
+        }
+        let is_field = line.split_once(": ").is_some_and(|(key, _)| {
+            (1..=32).contains(&key.len())
+                && key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+        });
+        if !is_field {
+            break;
+        }
+        after = next;
+    }
+    rest
+}
+
 pub fn read_ocr_record(vault: &Path, sha256: &str) -> Result<Option<OcrRecord>, MetadataError> {
     Ok(read_ocr_record_with_rotation(vault, sha256)?.map(|(record, _)| record))
 }
@@ -1386,6 +1409,7 @@ pub fn read_ocr_record_with_rotation(
         }
     }
     if saw_header {
+        rest = skip_newer_header_lines(rest);
         if let Some(stripped) = rest.strip_prefix("\r\n") {
             rest = stripped;
         } else if let Some(stripped) = rest.strip_prefix('\n') {
