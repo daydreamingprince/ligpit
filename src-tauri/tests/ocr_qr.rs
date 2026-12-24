@@ -7,6 +7,7 @@ mod common;
 use common::{read_file, temp_dir, write_file, WAIT_TIMEOUT};
 use image::{DynamicImage, Rgb, RgbImage};
 use ligpit_lib::commands::{AppState, FileEdits, OcrProgressPayload, OcrState};
+use ligpit_lib::fsops::testing as fsops_testing;
 use ligpit_lib::metadata::{self, OcrRecord};
 use ligpit_lib::ocr::{OcrEngine, OcrOutput};
 use ligpit_lib::vault;
@@ -1192,6 +1193,164 @@ fn opening_checked_papers_defers_record_header_reads_and_hides_unmarked_signed_s
     );
     ligpit_lib::ocr::queue::testing::clear_cloud_placeholder_for(&signed_path);
     drop(state);
+}
+
+#[test]
+fn cached_signed_reading_shows_at_once_only_when_its_record_is_checked() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-cached-signed-cloud");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    vault::create_vault(&vault_root).expect("vault");
+    let checked_rel = "Inbox/checked-warranty.png";
+    let unchecked_rel = "Inbox/unchecked-wifi.png";
+    let ordinary_rel = "Inbox/ordinary-safe.png";
+    let checked_path = vault_root.join(checked_rel);
+    let unchecked_path = vault_root.join(unchecked_rel);
+    let ordinary_path = vault_root.join(ordinary_rel);
+    let checked_image = RgbImage::from_fn(25, 25, |x, y| Rgb([10, (x * 3) as u8, (y * 5) as u8]));
+    let unchecked_image = RgbImage::from_fn(27, 27, |x, y| Rgb([20, (x * 7) as u8, (y * 2) as u8]));
+    let ordinary_image =
+        RgbImage::from_fn(29, 29, |x, y| Rgb([30, (x * 11) as u8, (y * 13) as u8]));
+    write_file(&checked_path, &png_bytes(&checked_image));
+    write_file(&unchecked_path, &png_bytes(&unchecked_image));
+    write_file(&ordinary_path, &png_bytes(&ordinary_image));
+    let db = Arc::new(ligpit_lib::db::Db::open(&app_data).expect("db"));
+    vault::rebuild_index(&vault_root, &db).expect("initial index");
+    let rows = db.files().expect("files");
+    let hash_for = |rel: &str| {
+        rows.iter()
+            .find(|row| row.vault_rel_path == rel)
+            .expect("row")
+            .sha256
+            .clone()
+    };
+    let checked_hash = hash_for(checked_rel);
+    let unchecked_hash = hash_for(unchecked_rel);
+    let ordinary_hash = hash_for(ordinary_rel);
+    let checked_text = "Warranty says Password: covered\nKeep warranty line 1201";
+    metadata::write_ocr_record_checked_with_rotation(
+        &vault_root,
+        &checked_hash,
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: checked_text.to_string(),
+        },
+        None,
+        Some(metadata::OCR_CODE_CHECK_VERSION),
+    )
+    .expect("checked signed record");
+    let ordinary_text = "Safe ordinary line 1203";
+    metadata::write_ocr_record_checked_with_rotation(
+        &vault_root,
+        &ordinary_hash,
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: ordinary_text.to_string(),
+        },
+        None,
+        Some(metadata::OCR_CODE_CHECK_VERSION),
+    )
+    .expect("ordinary checked record");
+    let secret = "UNCHECKEDSECRET5544";
+    metadata::write_ocr_record(
+        &vault_root,
+        &unchecked_hash,
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: format!("Saved old line\nWi-Fi password: {secret}\nOther words"),
+        },
+    )
+    .expect("unchecked signed record");
+    vault::rebuild_index(&vault_root, &db).expect("rebuild records");
+    let checked_record_path = vault_root
+        .join(".ligpit/ocr")
+        .join(format!("{checked_hash}.txt"));
+    let unchecked_record_path = vault_root
+        .join(".ligpit/ocr")
+        .join(format!("{unchecked_hash}.txt"));
+    let checked_before = fs::read(&checked_record_path).expect("checked record bytes");
+    let unchecked_before = fs::read(&unchecked_record_path).expect("unchecked record bytes");
+    fsops_testing::mark_cloud_placeholder_for(&checked_path);
+    fsops_testing::mark_cloud_placeholder_for(&unchecked_path);
+    fsops_testing::mark_cloud_placeholder_for(&ordinary_path);
+    for opening in ["first", "second"] {
+        metadata::testing::reset_ocr_mark_reads();
+        vault::reconcile_index(&vault_root, &db).expect("reopen folder");
+        assert_eq!(
+            metadata::testing::ocr_mark_reads(),
+            1,
+            "{opening}: only the signed cached paper may read its record header"
+        );
+        let rows = db.files().expect("files");
+        let checked_row = rows
+            .iter()
+            .find(|row| row.vault_rel_path == checked_rel)
+            .expect("checked row");
+        let unchecked_row = rows
+            .iter()
+            .find(|row| row.vault_rel_path == unchecked_rel)
+            .expect("unchecked row");
+        let ordinary_row = rows
+            .iter()
+            .find(|row| row.vault_rel_path == ordinary_rel)
+            .expect("ordinary row");
+        assert_eq!(
+            checked_row.ocr_state, "done",
+            "{opening}: a checked signed paper must show at once"
+        );
+        assert_eq!(checked_row.ocr_engine.as_deref(), Some("mock"), "{opening}");
+        assert_eq!(
+            ligpit_lib::search::search(&db, "Keep warranty line 1201")
+                .expect("search checked")
+                .len(),
+            1,
+            "{opening}: checked safe words are searchable at once"
+        );
+        assert_eq!(
+            ordinary_row.ocr_state, "done",
+            "{opening}: an ordinary checked paper must show at once"
+        );
+        assert_eq!(
+            ligpit_lib::search::search(&db, "Safe ordinary line 1203")
+                .expect("search ordinary")
+                .len(),
+            1,
+            "{opening}: ordinary words are searchable at once"
+        );
+        assert_eq!(
+            unchecked_row.ocr_state, "queued",
+            "{opening}: an unchecked signed paper stays hidden at once"
+        );
+        assert!(
+            ligpit_lib::search::search(&db, secret)
+                .expect("search secret")
+                .is_empty(),
+            "{opening}"
+        );
+        assert!(
+            ligpit_lib::search::search(&db, "Saved old line")
+                .expect("search old")
+                .is_empty(),
+            "{opening}"
+        );
+    }
+    assert_eq!(
+        fs::read(&checked_record_path).expect("checked record after opens"),
+        checked_before,
+        "a checked reading must be left untouched when the file cannot be read"
+    );
+    assert_eq!(
+        fs::read(&unchecked_record_path).expect("unchecked record after opens"),
+        unchecked_before,
+        "an unchecked reading must be left untouched when the file cannot be read"
+    );
+    fsops_testing::clear_cloud_placeholder_for(&checked_path);
+    fsops_testing::clear_cloud_placeholder_for(&unchecked_path);
+    fsops_testing::clear_cloud_placeholder_for(&ordinary_path);
 }
 
 #[test]

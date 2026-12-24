@@ -1648,12 +1648,19 @@ fn load_ocr_records(
             }
             let (mtime, size) = fingerprint?;
             if stamp.ocr_mtime_ns == Some(mtime) && stamp.ocr_size == Some(size) {
-                // The check mark is read by the background scan after opening,
-                // not once per saved record while the Vault is being indexed.
-                cache
-                    .ocr
-                    .get(stem)
-                    .map(|(record, rotation)| (record.clone(), *rotation, None))
+                // Ordinary cached readings cost no header read; the background
+                // scan reads their marks after opening. A reading whose saved
+                // text has a secret sign must know its check version now, so
+                // a checked one still shows at once and an unchecked one stays
+                // hidden without reading its file.
+                cache.ocr.get(stem).map(|(record, rotation)| {
+                    let code_check = if crate::qr::mentions_secret_sign(&record.text) {
+                        metadata::read_ocr_code_check(vault, stem).ok().flatten()
+                    } else {
+                        None
+                    };
+                    (record.clone(), *rotation, code_check)
+                })
             } else {
                 None
             }
