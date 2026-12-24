@@ -31,9 +31,11 @@ pub mod search;
 pub mod vault;
 
 pub use files::{
-    FileEdits, FileResult, FileView, PageImage, PreviewText, ReminderView, ShelfSummary,
-    SuggestionView, UndoResult,
+    FileEdits, FileResult, FileView, ImportUndoResult, PageImage, PreviewText, ReminderView,
+    ShelfSummary, SuggestionView, UndoResult,
 };
+pub type UndoImportResult = ImportUndoResult;
+pub type UndoDropResult = ImportUndoResult;
 pub use reminders::ReminderRow;
 pub use remove::{RemovalCheck, RemoveResult};
 pub use search::SearchResult;
@@ -338,6 +340,19 @@ pub(crate) struct FilingUndoRecord {
     pub(crate) filing_completed: bool,
 }
 
+/// One copy made by an intake drop, kept for one Undo of the whole drop.
+#[derive(Clone)]
+pub(crate) struct ImportUndoEntry {
+    pub(crate) id: i64,
+    pub(crate) vault_root: PathBuf,
+    pub(crate) rel_path: String,
+    pub(crate) sha256: String,
+    pub(crate) wrote_qr_record: bool,
+    pub(crate) previous_qr_record: Option<Vec<u8>>,
+    pub(crate) written_qr_record: Option<Vec<u8>>,
+    pub(crate) created_dirs: Vec<String>,
+}
+
 #[derive(Clone)]
 pub(crate) struct ShownName {
     pub(crate) base: String,
@@ -356,6 +371,7 @@ pub(crate) struct Inner {
     own_filenames: HashSet<String>,
     removed: HashMap<i64, remove::RemovalRecord>,
     copied_in: HashSet<String>,
+    import_undo: HashMap<i64, ImportUndoEntry>,
 }
 
 enum InitPhase {
@@ -589,6 +605,7 @@ impl AppState {
                 own_filenames: HashSet::new(),
                 removed: HashMap::new(),
                 copied_in: HashSet::new(),
+                import_undo: HashMap::new(),
             }),
             init: Mutex::new(InitPhase::Pending),
             init_cv: Condvar::new(),
@@ -701,6 +718,7 @@ impl AppState {
                     own_filenames: HashSet::new(),
                     removed: HashMap::new(),
                     copied_in: HashSet::new(),
+                    import_undo: HashMap::new(),
                 };
             }
             Err(error) => {
@@ -1334,6 +1352,37 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .copied_in
             .contains(sha256)
+    }
+
+    pub(crate) fn record_import_undo(&self, entry: ImportUndoEntry) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner
+            .session
+            .as_ref()
+            .is_some_and(|session| session.root == entry.vault_root)
+        {
+            inner.import_undo.insert(entry.id, entry);
+        }
+    }
+
+    pub(crate) fn import_undo_record(&self, id: i64) -> Option<ImportUndoEntry> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .import_undo
+            .get(&id)
+            .cloned()
+    }
+
+    pub(crate) fn forget_import_undo(&self, id: i64) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .import_undo
+            .remove(&id);
     }
 
     pub(crate) fn remember_own_filing(&self, shelf: &str, year: i32, filename: &str) {

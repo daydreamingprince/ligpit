@@ -131,13 +131,15 @@ rest of the queue continues.
   "bytes": 2048,
   "id": 12,
   "code": null,
-  "message": null
+  "message": null,
+  "inQrCodes": false
 }
 ```
 
 `status` is one of:
 
-- `imported` — a new copy is in Inbox and indexed.
+- `imported` — a new copy is in Inbox and indexed, or in `QR Codes/<Kind>/`
+  when `inQrCodes` is true.
 - `duplicate` — the same bytes are already in the Vault; `duplicateOf` and
   `path` point at the existing copy. Nothing new is copied, lost or overwritten.
 - `alreadyInVault` — the source path is already inside the Vault; `path` is its
@@ -147,12 +149,49 @@ rest of the queue continues.
   `notDownloaded`, `emptyFile`, `unsupportedType`, `tooLarge`,
   `changedDuringCopy`, `copyFailed`, `indexFailed`.
 
+`inQrCodes` is true only when the dropped picture was mainly a QR code and was
+put in `QR Codes/<Kind>/` with a name made from safe labels only. Its row has
+no shelf, stays out of Inbox and all six drawer counts, and its safe record is
+written to `.ligpit/qr/<sha256>.json`; ids are kept like any other import so
+one Undo can take back a whole drop. Receipts, bills and warranties that merely
+carry a code stay ordinary Inbox papers. When unsure, a picture is ordinary.
+A link in place of `QR Codes` or a kind folder is refused like a drawer link,
+and a record saved by a newer Ligpit is left byte for byte. If a source file
+name holds a secret or the full code text, the reply shows `[hidden]` instead.
+
 If the copy into Inbox succeeds but the index insert fails, the result is
 `imported` with `path`, `sha256` and `bytes` set, `id` null, `code`
 `indexFailed` (or `vaultChanged` when a switch closed the index), and the plain
-message `This file is in Inbox and will be indexed when the index is rebuilt.` A duplicate drop of the same content reports the
+message `This file is in Inbox and will be indexed when the index is rebuilt.`
+For a QR Codes copy the message says `This file is in QR Codes and will be
+indexed when the index is rebuilt.` A duplicate drop of the same content reports the
 existing copy as `duplicate` and does not copy again, even when several drops
 arrive at once.
+
+### `QrRecord`
+
+```json
+{
+  "version": 1,
+  "sha256": "5f0c...",
+  "last_known_rel_path": "QR Codes/Wi-Fi/Sample-Home_QR.png",
+  "kind": "wifi",
+  "person_label": "Sample Home",
+  "app_label": null,
+  "masked_details": ["Network: Sample Home"],
+  "marks": {
+    "fixed_amount": null,
+    "looks_single_use": false,
+    "expiry": null
+  }
+}
+```
+
+No field holds a secret, password, key, account number or full payload.
+`kind` is one of `payment`, `wifi`, `link`, `contact`, `ticket_or_pass`,
+`event`, `sign_in_code`, `other`. The record files live under
+`Vault/.ligpit/qr/` and are read strictly; damaged or newer records are left
+alone.
 
 ### `FileEdits`
 
@@ -359,14 +398,19 @@ Arguments:
 | `paths` | string[] | External source paths from a drop or picker. |
 
 Result: `ImportedFile[]`, one result per input path in the same order. Copies
-are made into `Vault/Inbox` through the safe copy helper; originals are never
-moved or changed. Accepted extensions: PDF, JPEG/JPG, PNG, WebP, TIF/TIFF and
+are made into `Vault/Inbox` through the safe copy helper, except pictures that
+are mainly a QR code go to `Vault/QR Codes/<Kind>/` with a name made from safe
+labels only and `inQrCodes: true`; originals are never moved or changed. Those
+folders and `.ligpit/qr/` are made on first use, never on opening an old
+folder. Accepted extensions: PDF, JPEG/JPG, PNG, WebP, TIF/TIFF and
 HEIC. Images over 64 MiB and PDFs over 128 MiB, empty files, folders, links,
 unsupported types, cloud files that are not downloaded, and files already in
 the Vault each get a plain result and never stop the other paths. Locked PDFs
 are indexed as `needsPassword`. HEIC is accepted on every system; when the
 system decoder is missing the row stays queued and reports `waiting` with a
-plain `ocrDetail`. OCR starts in the background and is not awaited.
+plain `ocrDetail`. OCR starts in the background and is not awaited. A taken QR
+name is numbered, never overwritten; a link in place of `QR Codes` or a kind
+folder is refused as a link; a record saved by a newer Ligpit stays untouched.
 
 ```json
 [
@@ -379,7 +423,8 @@ plain `ocrDetail`. OCR starts in the background and is not awaited.
     "bytes": 2048,
     "id": 12,
     "code": null,
-    "message": null
+    "message": null,
+    "inQrCodes": false
   },
   {
     "sourceName": "notes.txt",
@@ -390,7 +435,8 @@ plain `ocrDetail`. OCR starts in the background and is not awaited.
     "bytes": null,
     "id": null,
     "code": "unsupportedType",
-    "message": "Ligpit takes PDF, JPEG, PNG, WebP, TIFF and HEIC files."
+    "message": "Ligpit takes PDF, JPEG, PNG, WebP, TIFF and HEIC files.",
+    "inQrCodes": false
   }
 ]
 ```
@@ -680,6 +726,33 @@ papers already filled stay as they are. If the move back succeeds but the
 index update fails, it returns
 `indexFailed`; the file and metadata are already restored and the next start
 shows the file correctly.
+
+### `undo_import(ids)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `ids` | number[] | Index ids from one drop, from `import_paths` results. |
+
+Result: `ImportUndoResult` (`undo_drop` is an alias with the same arguments
+and result).
+
+```json
+{ "removed": [12, 13], "stayed": [14], "message": "1 copy changed since the drop, so each one stays where it is." }
+```
+
+One call takes back the copies made by a whole drop. Each unchanged copy is
+moved to the Trash like a basket removal; a QR record written by that drop is
+removed or its previous bytes put back, and the OCR reading saved for that copy
+is removed. Folders created by that drop (`QR Codes`, its kind folder,
+`.ligpit/qr`, `.ligpit/ocr`) are removed only when truly empty; folders that
+existed before the drop stay, even when empty. Originals outside the Vault are
+never moved or changed. A copy whose bytes changed since the drop stays where
+it is; its id is listed in `stayed` and `message` says in plain words that it
+changed and stays. Records that are newer, damaged or changed after the drop
+are left untouched. The history is kept only for the current Vault session;
+unknown ids stay and are reported in `stayed`.
 
 ### `money_set_currency(id, currency?)`
 
@@ -1098,6 +1171,19 @@ Identical bytes in two drawers share one metadata record and its latest
 `filed_at_us`; both existing copies appear in recent filings and, after
 rebuild or reconcile, carry that same latest time with path as the tie-break.
 The window's search "Recent" list before typing calls this with `limit: 6`.
+
+### `qr_list()`
+
+Arguments: none.
+
+Result: `QrRecord[]` for records whose picture is still present in a `QR Codes`
+folder, in vault path order and once per content hash. A picture placed in
+`QR Codes` by hand is listed and never moved; a missing picture, a newer record
+and a damaged record are left out or left alone. `QR Codes` is part of the
+folder scan with no shelf, so its rows are absent from Inbox, all six drawer
+lists and counts and recent filings, while rebuild and start-up repair give the
+same codes back. The index schema stays version 3 and old folders open
+unchanged without creating `QR Codes` or `.ligpit/qr`.
 
 ### `get_settings()`
 

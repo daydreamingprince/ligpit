@@ -133,6 +133,14 @@ export interface ImportedFile {
   id: number | null;
   code: string | null;
   message: string | null;
+  /** True when this picture is mainly a code and went to QR Codes. */
+  inQrCodes?: boolean;
+}
+
+export interface ImportUndoResult {
+  removed: number[];
+  stayed: number[];
+  message: string | null;
 }
 
 export type VaultIssueKind =
@@ -314,6 +322,35 @@ export const rotateFile = (id: number, clockwise: boolean) =>
 export const readAgain = (id: number) => invoke<FileView>('read_again', { id });
 export const showInFolder = (id: number) => invoke<void>('show_in_folder', { id });
 export const undoFiling = (id: number) => invoke<UndoResult>('undo_filing', { id });
+export const undoImport = (ids: number[]) => invoke<ImportUndoResult>('undo_import', { ids });
+export const undoDrop = (ids: number[]) => invoke<ImportUndoResult>('undo_drop', { ids });
+
+// Same names and shapes as src-tauri/src/qr.rs. No field here ever holds a secret.
+export type QrKind = 'payment' | 'wifi' | 'link' | 'contact' | 'ticket_or_pass' | 'event' | 'sign_in_code' | 'other';
+
+export interface FixedAmount {
+  amount: string;
+  currency: string | null;
+}
+
+export interface Marks {
+  fixed_amount: FixedAmount | null;
+  looks_single_use: boolean;
+  expiry: string | null;
+}
+
+export interface QrRecord {
+  version: number;
+  sha256: string;
+  last_known_rel_path: string;
+  kind: QrKind;
+  person_label: string | null;
+  app_label: string | null;
+  masked_details: string[];
+  marks: Marks;
+}
+
+export const qrList = () => invoke<QrRecord[]>('qr_list');
 export const search = (query: string, options: SearchOptions = {}) =>
   invoke<SearchAnswer>('search', { query, ...options });
 export const recentFilings = (limit: number) => invoke<FileView[]>('recent_filings', { limit });

@@ -2913,3 +2913,354 @@ pub fn read_record(vault: &Path, sha256: &str) -> Result<Option<QrRecord>, QrSto
     }
     Ok(Some(record))
 }
+
+// ---------------------------------------------------------------------------
+// QR Codes folder, picture classification and basket records
+// ---------------------------------------------------------------------------
+
+/// Top folder for pictures that are mainly a QR code. Not a seventh drawer.
+pub(crate) const QR_CODES_FOLDER: &str = "QR Codes";
+
+// A page is mainly a code when detected code polygons cover at least this much
+// of the page and at most this much of the remaining page differs from the
+// page's border background (other text, pictures or furniture). Each code box
+// is padded by 21% of its side to include the quiet zone around the code.
+// When in doubt the picture stays ordinary paper.
+const MIN_CODE_AREA_FRACTION: f64 = 0.04;
+const MAX_OTHER_INK_FRACTION: f64 = 0.03;
+const CODE_QUIET_PAD_FRACTION: f32 = 0.21;
+const OTHER_INK_DIFFERENCE: u8 = 64;
+
+// A large, dense picture is treated as ordinary paper without a full decode.
+// This keeps dropping ordinary photos fast; QR screenshots are much smaller
+// per pixel. The numbers are deliberately conservative: unsure means ordinary.
+const DENSE_PHOTO_MIN_PIXELS: u64 = 100_000;
+const DENSE_PHOTO_MIN_BYTES: u64 = 16 * 1024;
+const DENSE_PHOTO_BYTES_PER_PIXEL_DENOMINATOR: u64 = 8;
+
+pub(crate) fn kind_folder_name(kind: QrKind) -> String {
+    paths::sanitize_component(kind.display_name())
+}
+
+pub(crate) fn kind_from_folder_name(name: &str) -> Option<QrKind> {
+    let key = paths::collision_key(name);
+    QrKind::ALL.iter().copied().find(|kind| {
+        paths::collision_key(kind.display_name()) == key || kind.as_str().eq_ignore_ascii_case(name)
+    })
+}
+
+pub(crate) fn is_qr_rel_path(rel_path: &str) -> bool {
+    let normalized = metadata::normalize_rel_path(rel_path);
+    let Some(first) = normalized.split('/').next() else {
+        return false;
+    };
+    paths::collision_key(first) == paths::collision_key(QR_CODES_FOLDER)
+}
+
+fn picture_path(vault: &Path, rel_path: &str) -> PathBuf {
+    rel_path
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .fold(vault.to_path_buf(), |path, part| path.join(part))
+}
+
+fn polygon_area(corners: &[[f32; 2]; 4]) -> f64 {
+    let mut twice = 0.0f64;
+    for index in 0..4 {
+        let [x1, y1] = corners[index];
+        let [x2, y2] = corners[(index + 1) % 4];
+        twice += f64::from(x1) * f64::from(y2) - f64::from(x2) * f64::from(y1);
+    }
+    (twice.abs() * 0.5).clamp(0.0, 1.0)
+}
+
+pub(crate) struct ClassifiedPicture {
+    pub(crate) understanding: Understanding,
+    pub(crate) redactions: Vec<Secret>,
+}
+
+fn push_redaction(redactions: &mut Vec<Secret>, value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    if redactions.iter().any(|secret| secret.expose() == value) {
+        return;
+    }
+    redactions.push(Secret::new(value));
+}
+
+fn payload_redactions(payload: &[u8]) -> Vec<Secret> {
+    let mut redactions = secrets_to_remove(payload);
+    let Ok(text) = std::str::from_utf8(payload) else {
+        return redactions;
+    };
+    let text = text.trim();
+    if text.len() <= 512 {
+        push_redaction(&mut redactions, text);
+    }
+    for part in text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')) {
+        let has_digit = part.chars().any(|ch| ch.is_ascii_digit());
+        let has_letter = part.chars().any(|ch| ch.is_ascii_alphabetic());
+        if has_digit && ((has_letter && part.len() >= 8) || (!has_letter && part.len() >= 6)) {
+            push_redaction(&mut redactions, part);
+        }
+    }
+    if let Some(rest) = text.split_once('?').map(|(_, rest)| rest) {
+        for pair in rest.split('&') {
+            if let Some((key, value)) = pair.split_once('=') {
+                let key = key.to_ascii_lowercase();
+                if matches!(
+                    key.as_str(),
+                    "secret" | "key" | "password" | "token" | "account" | "recovery"
+                ) {
+                    push_redaction(&mut redactions, value);
+                }
+            }
+        }
+    }
+    redactions
+}
+
+/// Replaces any known secret or full payload inside a source file name before
+/// it appears in a reply. Ordinary names without secrets are unchanged.
+pub(crate) fn scrub_source_name(source_name: &str, redactions: &[Secret]) -> String {
+    let mut scrubbed = source_name.to_string();
+    for secret in redactions {
+        let value = secret.expose();
+        if !value.is_empty() && scrubbed.contains(value) {
+            scrubbed = scrubbed.replace(value, "[hidden]");
+        }
+    }
+    scrubbed
+}
+
+fn classify_decoded_picture(image: &image::DynamicImage) -> Option<ClassifiedPicture> {
+    let codes = crate::qr_detect::detect_codes(image).ok()?;
+    if codes.is_empty() {
+        return None;
+    }
+    let total_code_area: f64 = codes
+        .iter()
+        .map(|code| polygon_area(&code.corners))
+        .sum::<f64>()
+        .clamp(0.0, 1.0);
+    if !total_code_area.is_finite() || total_code_area < MIN_CODE_AREA_FRACTION {
+        return None;
+    }
+    let boxes: Vec<(f32, f32, f32, f32)> = codes
+        .iter()
+        .map(|code| {
+            let mut min_x = f32::MAX;
+            let mut min_y = f32::MAX;
+            let mut max_x = f32::MIN;
+            let mut max_y = f32::MIN;
+            for corner in code.corners {
+                if !corner[0].is_finite() || !corner[1].is_finite() {
+                    return (1.0, 1.0, 0.0, 0.0);
+                }
+                min_x = min_x.min(corner[0]);
+                min_y = min_y.min(corner[1]);
+                max_x = max_x.max(corner[0]);
+                max_y = max_y.max(corner[1]);
+            }
+            let pad = CODE_QUIET_PAD_FRACTION * (max_x - min_x).max(max_y - min_y);
+            (
+                (min_x - pad).max(0.0),
+                (min_y - pad).max(0.0),
+                (max_x + pad).min(1.0),
+                (max_y + pad).min(1.0),
+            )
+        })
+        .collect();
+    let luma = image.to_luma8();
+    let (width, height) = (luma.width(), luma.height());
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mut border_sum = 0u64;
+    let mut border_count = 0u64;
+    for x in 0..width {
+        for y in [0, height - 1] {
+            border_sum += u64::from(luma.get_pixel(x, y).0[0]);
+            border_count += 1;
+        }
+    }
+    for y in 0..height {
+        for x in [0, width - 1] {
+            border_sum += u64::from(luma.get_pixel(x, y).0[0]);
+            border_count += 1;
+        }
+    }
+    let background = if border_count == 0 {
+        255
+    } else {
+        (border_sum / border_count) as u8
+    };
+    let mut outside = 0u64;
+    let mut ink = 0u64;
+    for y in 0..height {
+        let fy = (y as f32 + 0.5) / height as f32;
+        for x in 0..width {
+            let fx = (x as f32 + 0.5) / width as f32;
+            let in_code = boxes.iter().any(|(left, top, right, bottom)| {
+                fx >= *left && fx <= *right && fy >= *top && fy <= *bottom
+            });
+            if in_code {
+                continue;
+            }
+            outside += 1;
+            if luma.get_pixel(x, y).0[0].abs_diff(background) > OTHER_INK_DIFFERENCE {
+                ink += 1;
+            }
+        }
+    }
+    let other_ink = if outside == 0 {
+        0.0
+    } else {
+        ink as f64 / outside as f64
+    };
+    if other_ink > MAX_OTHER_INK_FRACTION {
+        return None;
+    }
+    let payload = codes[0].payload.expose();
+    let understanding = understand(payload);
+    let redactions = payload_redactions(payload);
+    Some(ClassifiedPicture {
+        understanding,
+        redactions,
+    })
+}
+
+/// Returns how a dropped picture's main code is understood when the picture
+/// is mainly a code. Ordinary photos and unsure pictures return `None`.
+pub(crate) fn classify_dropped_picture(path: &Path) -> Option<ClassifiedPicture> {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !crate::intake::is_image_extension(&ext) {
+        return None;
+    }
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > crate::decode::MAX_IMAGE_BYTES {
+        return None;
+    }
+    let (width, height) = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    if width == 0
+        || height == 0
+        || width > crate::decode::MAX_IMAGE_EDGE_PX
+        || height > crate::decode::MAX_IMAGE_EDGE_PX
+        || pixels > crate::decode::MAX_IMAGE_PIXELS
+    {
+        return None;
+    }
+    if pixels >= DENSE_PHOTO_MIN_PIXELS
+        && meta.len() >= DENSE_PHOTO_MIN_BYTES
+        && meta
+            .len()
+            .saturating_mul(DENSE_PHOTO_BYTES_PER_PIXEL_DENOMINATOR)
+            >= pixels
+    {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() as u64 > crate::decode::MAX_IMAGE_BYTES {
+        return None;
+    }
+    let image = crate::decode::decode_bytes(&bytes).ok()?;
+    classify_decoded_picture(&image)
+}
+
+/// Makes the safe record for a picture already inside QR Codes, using the
+/// first readable code or the kind folder when the picture cannot be read.
+pub(crate) fn record_for_qr_picture(vault: &Path, rel_path: &str, sha256: &str) -> QrRecord {
+    let kind_from_folder = rel_path
+        .split('/')
+        .nth(1)
+        .and_then(kind_from_folder_name)
+        .unwrap_or(QrKind::Other);
+    let path = picture_path(vault, rel_path);
+    let bytes = fs::read(&path).ok();
+    if let Some(bytes) = bytes.filter(|bytes| bytes.len() as u64 <= crate::decode::MAX_IMAGE_BYTES)
+    {
+        if let Ok(image) = crate::decode::decode_bytes(&bytes) {
+            if let Ok(codes) = crate::qr_detect::detect_codes(&image) {
+                if let Some(code) = codes.first() {
+                    return understand(code.payload.expose()).record(sha256, rel_path);
+                }
+            }
+        }
+    }
+    QrRecord {
+        version: QR_RECORD_VERSION,
+        sha256: sha256.to_string(),
+        last_known_rel_path: rel_path.to_string(),
+        kind: kind_from_folder,
+        person_label: None,
+        app_label: None,
+        masked_details: Vec::new(),
+        marks: Marks::default(),
+    }
+}
+
+/// Takes a QR record for the Trash after the picture itself is there,
+/// returning the exact bytes so Undo can put the same file back. Damaged and
+/// newer records are taken too, while links and non-file entries are refused.
+pub(crate) fn take_for_trash(vault: &Path, sha256: &str) -> Result<Option<Vec<u8>>, QrStoreError> {
+    if !metadata::is_valid_sha256(sha256) {
+        return Err(QrStoreError::InvalidHash);
+    }
+    if check_qr_subdir(vault, false)?.is_none() {
+        return Ok(None);
+    }
+    let path = record_path(vault, sha256);
+    match kind_of(&path)? {
+        None => Ok(None),
+        Some(EntryKind::Link) => Err(QrStoreError::Link { path }),
+        Some(EntryKind::File) => {
+            let bytes = fs::read(&path).map_err(|source| QrStoreError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            match fs::remove_file(&path) {
+                Ok(()) => Ok(Some(bytes)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(source) => Err(QrStoreError::Io { path, source }),
+            }
+        }
+        Some(_) => Err(QrStoreError::NotFile { path }),
+    }
+}
+
+/// Puts back the exact bytes taken by [`take_for_trash`].
+pub(crate) fn restore_trashed_bytes(
+    vault: &Path,
+    sha256: &str,
+    bytes: &[u8],
+) -> Result<(), QrStoreError> {
+    if !metadata::is_valid_sha256(sha256) {
+        return Err(QrStoreError::InvalidHash);
+    }
+    let Some(_dir) = check_qr_subdir(vault, true)? else {
+        return Err(QrStoreError::NotDirectory {
+            path: vault.to_path_buf(),
+        });
+    };
+    let path = record_path(vault, sha256);
+    match kind_of(&path)? {
+        None | Some(EntryKind::File) => {}
+        Some(EntryKind::Link) => return Err(QrStoreError::Link { path }),
+        Some(_) => return Err(QrStoreError::NotFile { path }),
+    }
+    metadata::atomic_replace_file(&path, bytes).map_err(|source| QrStoreError::Write {
+        path: path.clone(),
+        source,
+    })
+}
