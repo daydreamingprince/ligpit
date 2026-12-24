@@ -1,11 +1,18 @@
 import { act } from '@testing-library/react';
+import { clearMocks } from '@tauri-apps/api/mocks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { installFakeCore } from '../../dev/fakeCore';
+import { installFakeCore, type FakeCore } from '../../dev/fakeCore';
 import { fake } from '../../dev/papers';
 import * as ipc from '../../lib/ipc';
-import { listShelf, type SuggestionView } from '../../lib/ipc';
+import {
+  SHELVES, errorCode, getFile, getPageCount, getPageImage, getPreviewText, listInbox, listShelf, moveFile,
+  onImportProgress, onOcrProgress, readAgain, removalCheck, removeFile, renameFile, restoreRemoved, rotateFile,
+  search, shelfSummary, type FileView, type Shelf, type SuggestionView,
+} from '../../lib/ipc';
+import type { Edits } from './paperModel';
 import { createDeskStore, noticeFor } from './deskStore';
 import { NOTES } from './messages';
+import { movedButNotChecked } from '../look/refusals';
 
 describe('desk suggestions', () => {
   it('asks the second copy again after filing the first and shows the typed details', async () => {
@@ -37,9 +44,10 @@ describe('desk suggestions', () => {
     expect(store.current()?.filename).toBe('2026-10-14_Tindahan_groceries-receipt.jpg');
     core.externalTake('Receipts', 2026, '2026-10-14_Tindahan_groceries-receipt.jpg');
     store.file();
-    await vi.waitFor(() => expect(store.current()?.filename).toBe('2026-10-14_Tindahan_groceries-receipt (2).jpg'));
+    await vi.waitFor(() => expect(store.getState().slip?.message).toMatch(/taken while you waited/));
+    expect(core.filed.filter((entry) => entry.id === 1)).toHaveLength(0);
+    expect(store.current()?.filename).toBe('2026-10-14_Tindahan_groceries-receipt (2).jpg');
     expect(store.current()?.id).toBe(1);
-    await vi.waitFor(() => expect(core.filed.filter((entry) => entry.id === 1)).toHaveLength(0));
     store.file();
     await vi.waitFor(() => expect(core.filed.filter((entry) => entry.id === 1)).toHaveLength(1));
     expect(core.filed.find((entry) => entry.id === 1)?.edits.filename).toBeUndefined();
@@ -145,7 +153,7 @@ describe('a filing that fails', () => {
     store.file();
     await vi.waitFor(() => expect(store.getState().slip?.message).toMatch(/Filed in/));
     const message = "This file moved back, but Ligpit couldn't update its list of your papers. Your files are safe in your folder.";
-    core.fail('undo_filing', 'moveFailed', message);
+    core.fail('undo_filing', { code: 'moveFailed', message, after: true });
     const before = core.called('list_inbox').length;
     store.undo();
     await vi.waitFor(() => expect(store.getState().slip?.message).toBe(message));
@@ -162,7 +170,7 @@ describe('a filing that fails', () => {
     await store.moved(moved.file);
     store.changed(1, 'Moved to Bills.', 'Bills', 'Moved back.');
     const message = "This file moved back, but Ligpit couldn't update its list of your papers. Your files are safe in your folder.";
-    core.fail('undo_filing', 'moveFailed', message);
+    core.fail('undo_filing', { code: 'moveFailed', message, after: true });
     const before = core.called('list_inbox').length;
     store.undo();
     await vi.waitFor(() => expect(store.getState().slip?.message).toBe(message));
@@ -706,4 +714,669 @@ describe('a drawer Undo that waited behind another command', () => {
     await tick();
     expect(core.called('undo_filing')).toEqual([{ id: 1 }, { id: 2 }]);
   });
+});
+
+describe('typed words reach the core', () => {
+  it('sends a typed date and item (T1)', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    store.edit(1, { date: '2025-02-03', item: 'Hammer' });
+    store.file();
+    await vi.waitFor(() => expect(core.filed).toHaveLength(1));
+    expect(core.filed[0]!.edits).toEqual({ shelf: 'Receipts', date: '2025-02-03', item: 'Hammer' });
+  });
+
+  it('files nothing while a typed reminder date cannot be read (T3)', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    store.edit(1, { badRemind: 'someday' });
+    store.file();
+    expect(core.called('file_file')).toHaveLength(0);
+    expect(store.getState().files).toHaveLength(1);
+  });
+});
+
+describe('what happens after a command fails', () => {
+  const filedOne = async () => {
+    const all = await started({ inbox: [receipt(1)] });
+    all.store.file();
+    await vi.waitFor(() => expect(all.store.getState().slip?.message).toBe('Filed in Receipts.'));
+    return all;
+  };
+
+  it('says nothing in a folder opened since (T4)', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    const release = core.hold('file_file');
+    core.fail('file_file', 'moveFailed');
+    store.file();
+    await store.open();
+    release();
+    await new Promise((done) => setTimeout(done, 0));
+    expect(store.getState().slip).toBeNull();
+    expect(store.getState().files.map((f) => f.id)).toEqual([1]);
+  });
+
+  it('keeps a moved paper in its drawer when only the index is behind (T5)', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    const message = 'This file moved, but Ligpit couldn’t update its list of your papers. Your files are safe in your folder.';
+    core.fail('file_file', { code: 'moveFailed', message, after: true });
+    store.file();
+    await vi.waitFor(() => expect(store.getState().slip?.message).toBe(message));
+    expect(store.getState().files).toHaveLength(0);
+    expect(core.inbox()).toEqual([]);
+  });
+
+  it('lists a paper that reading mentions and the desk does not have (T9)', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    const second = receipt(2);
+    core.add(second);
+    store.progress(read(second.view.path, 'done'));
+    await vi.waitFor(() => expect(store.getState().files.map((f) => f.id)).toEqual([1, 2]));
+  });
+
+  it('says a vanished file is gone, not that it could not be moved (T10)', async () => {
+    const { core, store } = await started({ inbox: [receipt(1)] });
+    core.fail('file_file', 'fileMissing');
+    store.file();
+    await vi.waitFor(() => expect(store.getState().slip?.message).toBe(NOTES.fileGone));
+  });
+
+  it('says a move cannot be undone (T11)', async () => {
+    const { core, store } = await filedOne();
+    core.fail('undo_filing', 'undoUnavailable');
+    store.changed(1, 'Renamed.', 'Receipts', 'Name put back.');
+    store.undo();
+    await vi.waitFor(() => expect(store.getState().slip?.message).toBe(NOTES.undoRefused));
+  });
+
+  it('can try Undo again after a passing failure (T12)', async () => {
+    const { core, store } = await filedOne();
+    core.fail('undo_filing', 'moveFailed');
+    store.undo();
+    await vi.waitFor(() => expect(store.getState().files).toHaveLength(0));
+    await vi.waitFor(() => expect(core.called('undo_filing')).toHaveLength(1));
+    await vi.waitFor(() => expect(store.getState().slip?.message).toBe(
+      'This file couldn’t be moved, so it’s unchanged. Check that its folder can be written to.',
+    ));
+    expect(store.getState().filed[0]!.undone).toBe(false);
+    core.fail('undo_filing', null);
+    store.undo();
+    await vi.waitFor(() => expect(core.inbox()).toEqual([1]));
+    expect(store.getState().files.map((f) => f.id)).toEqual([1]);
+  });
+
+  it('keeps the paper on the desk when Undo moved it and only the index failed (T13)', async () => {
+    const { core, store } = await filedOne();
+    const message = 'This file moved back, but Ligpit couldn’t update its list of your papers. Your files are safe in your folder.';
+    core.fail('undo_filing', { code: 'moveFailed', message, after: true });
+    store.undo();
+    await vi.waitFor(() => expect(store.getState().slip?.message).toBe(message));
+    expect(store.getState().files.map((f) => f.id)).toEqual([1]);
+    expect(core.inbox()).toEqual([1]);
+  });
+});
+
+type ActionName = 'add' | 'file' | 'word' | 'drawer' | 'turn' | 'remove' | 'undo' | 'search'
+  | 'toggleDrawer' | 'preview' | 'late' | 'refusal' | 'closeOpen' | 'layers';
+
+const WORDS = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Harbour', 'Lamp', 'Note', 'Water'];
+const DATES = ['2026-03-14', '2025-02-03', '2026-11-02', '2024-12-31', '2026-07-04'];
+const SEARCHES = ['harbour', 'receipt', 'groceries', 'Total', 'water', 'alpha', 'zzzz', 'records'];
+const SHELF_LIST = [...SHELVES] as Shelf[];
+const FAIL_CMDS = ['file_file', 'move_file', 'rename_file', 'remove_file', 'undo_filing', 'read_again', 'restore_removed', 'rotate_file'];
+
+function rngFor(seed: number) {
+  let state = seed >>> 0 || 1;
+  return (n: number) => {
+    state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+    return state % n;
+  };
+}
+const pick = <T>(rng: (n: number) => number, list: readonly T[]): T => list[rng(list.length)]!;
+
+interface World {
+  seed: number;
+  rng: (n: number) => number;
+  core: FakeCore;
+  store: ReturnType<typeof createDeskStore>;
+  typed: Map<number, Edits>;
+  filed: FileView[];
+  drawerShelf: Shelf | null;
+  drawerRows: FileView[];
+  drawerSelected: number | null;
+  previewId: number | null;
+  log: string[];
+  releases: (() => void)[];
+}
+
+async function drain() {
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
+}
+
+async function settle(world: World) {
+  for (const release of world.releases.splice(0)) release();
+  for (let round = 0; round < 120; round += 1) {
+    await drain();
+    if (world.core.pending() === 0) {
+      await drain();
+      if (world.core.pending() === 0) return;
+    }
+    await new Promise<void>((done) => setTimeout(done, 0));
+  }
+  throw new Error(`waits still running: ${world.core.pending()} reading(s) left`);
+}
+
+function planFor(seed: number): ActionName[] {
+  const rng = rngFor(seed * 7 + 13);
+  const count = 100 + rng(101);
+  const required: ActionName[] = [
+    'add', 'file', 'word', 'drawer', 'turn', 'remove', 'undo', 'undo', 'search', 'toggleDrawer', 'preview',
+    'preview', 'late', 'refusal', 'refusal', 'closeOpen', 'layers',
+  ];
+  for (let i = required.length - 1; i > 0; i -= 1) {
+    const j = rng(i + 1);
+    [required[i], required[j]] = [required[j]!, required[i]!];
+  }
+  const weighted: ActionName[] = [
+    'add', 'add', 'file', 'file', 'file', 'word', 'word', 'word', 'drawer', 'drawer', 'turn',
+    'remove', 'undo', 'undo', 'search', 'search', 'toggleDrawer', 'preview', 'preview', 'late',
+    'refusal', 'refusal', 'closeOpen', 'layers',
+  ];
+  const plan = [...required];
+  while (plan.length < count) plan.push(pick(rng, weighted));
+  return plan;
+}
+
+async function scanFiled(): Promise<FileView[]> {
+  const lists = await Promise.all(SHELF_LIST.map((shelf) => listShelf(shelf)));
+  return lists.flat();
+}
+
+function draftFor(world: World, id: number, patch: Edits) {
+  world.typed.set(id, { ...world.typed.get(id), ...patch });
+}
+
+async function pickFiled(world: World): Promise<FileView | null> {
+  world.filed = await scanFiled();
+  return world.filed.length ? pick(world.rng, world.filed) : null;
+}
+
+async function actAdd(world: World) {
+  const count = world.rng(5) === 0 ? 2 : 1;
+  const paths = Array.from({ length: count }, (_, i) => `/made-up/Drop/paper-${world.log.length}-${i}.png`);
+  await world.store.add(paths);
+}
+
+async function actFile(world: World) {
+  const { store, rng } = world;
+  const desk = store.getState().files;
+  if (!desk.length) return;
+  const id = pick(rng, desk).id;
+  store.select(id);
+  const paper = store.current();
+  if (!paper) return;
+  if (!paper.shelf) {
+    const shelf = pick(rng, SHELF_LIST);
+    store.chooseShelf(shelf);
+    draftFor(world, id, { shelf });
+  }
+  store.file();
+}
+
+async function actWord(world: World) {
+  const { store, rng } = world;
+  const desk = store.getState().files;
+  if (!desk.length) return;
+  const id = pick(rng, desk).id;
+  store.select(id);
+  const choice = rng(14);
+  let patch: Edits;
+  if (choice < 4) patch = { item: pick(rng, WORDS) };
+  else if (choice < 7) patch = { store: pick(rng, WORDS) };
+  else if (choice < 9) patch = { name: pick(rng, WORDS).toLowerCase() };
+  else if (choice < 10) patch = { date: pick(rng, DATES) };
+  else if (choice < 11) patch = { remind: pick(rng, DATES) };
+  else if (choice < 13) patch = { badRemind: 'someday' };
+  else patch = { badDate: 'not a date' };
+  store.edit(id, patch);
+  draftFor(world, id, patch);
+}
+
+async function actDrawer(world: World) {
+  const { store, rng } = world;
+  const desk = store.getState().files;
+  if (!desk.length) return;
+  const id = pick(rng, desk).id;
+  store.select(id);
+  const shelf = pick(rng, SHELF_LIST);
+  store.chooseShelf(shelf);
+  draftFor(world, id, { shelf });
+}
+
+async function actTurn(world: World) {
+  const { store, rng } = world;
+  const desk = store.getState().files;
+  const target = rng(2) === 0 && desk.length
+    ? pick(rng, desk)
+    : (await pickFiled(world)) ?? (desk.length ? pick(rng, desk) : null);
+  if (!target) return;
+  const before = await getFile(target.id);
+  const clockwise = rng(2) === 0;
+  const turned = await rotateFile(target.id, clockwise);
+  store.turned(turned);
+  const expected = (before.rotatedDeg + (clockwise ? 90 : 270)) % 360;
+  if (turned.rotatedDeg !== expected) throw new Error(`turn of ${target.id}: expected ${expected}, got ${turned.rotatedDeg}`);
+}
+
+async function actRemove(world: World) {
+  const { store, rng } = world;
+  const desk = store.getState().files;
+  await pickFiled(world);
+  const candidates: number[] = [...desk.map((f) => f.id), ...world.filed.map((f) => f.id)];
+  if (!candidates.length) return;
+  const id = pick(rng, candidates);
+  try {
+    const check = await removalCheck(id);
+    if (!check.canTrash) return;
+    const removed = await removeFile(id);
+    if (world.previewId === id) world.previewId = null;
+    if (world.drawerSelected === id) world.drawerSelected = null;
+    await store.takenOff(removed.file, 'Copy moved to the Trash. Your original is unchanged.', async () => {
+      const { file } = await restoreRemoved(id);
+      await store.broughtBack(file);
+    });
+  } catch (error) {
+    const code = errorCode(error);
+    if (code === 'fileMissing' || code === 'notFound') await store.reload();
+  }
+}
+
+async function actUndo(world: World) {
+  const { core, store, rng } = world;
+  const holds = rng(3) === 0;
+  if (holds) {
+    const release = core.holdNext('undo_filing');
+    world.releases.push(release);
+    store.undo();
+    store.undo();
+    release();
+  } else {
+    store.undo();
+    if (rng(3) === 0) store.undo();
+  }
+}
+
+async function actSearch(world: World) {
+  const answer = await search(
+    pick(world.rng, SEARCHES),
+    world.rng(4) === 0 ? { typedDate: { from: pick(world.rng, DATES), to: pick(world.rng, DATES) } } : {},
+  );
+  const seen = new Set<number>();
+  for (const hit of answer.results) {
+    if (seen.has(hit.id)) throw new Error(`search shows paper ${hit.id} twice`);
+    seen.add(hit.id);
+  }
+}
+
+async function actToggleDrawer(world: World) {
+  if (world.drawerShelf !== null) {
+    world.drawerShelf = null;
+    world.drawerRows = [];
+    world.drawerSelected = null;
+    return;
+  }
+  const shelf = pick(world.rng, SHELF_LIST);
+  world.drawerShelf = shelf;
+  world.drawerRows = await listShelf(shelf);
+  world.drawerSelected = world.drawerRows.length ? pick(world.rng, world.drawerRows).id : null;
+}
+
+async function actPreview(world: World) {
+  if (world.previewId !== null) {
+    world.previewId = null;
+    return;
+  }
+  const { store, rng } = world;
+  const desk = store.getState().files;
+  const rows = world.drawerShelf ? await listShelf(world.drawerShelf) : [];
+  const options: number[] = [...desk.map((f) => f.id), ...rows.map((f) => f.id)];
+  if (!options.length) return;
+  const preferred = world.drawerSelected !== null && options.includes(world.drawerSelected)
+    ? world.drawerSelected
+    : pick(rng, options);
+  const id = rng(2) === 0 ? pick(rng, options) : preferred;
+  world.previewId = id;
+  const view = await getFile(id);
+  if (view.id !== id) throw new Error(`preview asked for ${id} and got ${view.id}`);
+  await getPreviewText(id);
+  await getPageCount(id);
+  const image = await getPageImage(id, 1, 800);
+  if (!(image instanceof ArrayBuffer) || image.byteLength === 0) throw new Error('preview page image was empty');
+}
+
+async function actLate(world: World) {
+  const { core, store, rng } = world;
+  const desk = store.getState().files.filter((f) => store.getState().suggestions[f.id]);
+  if (!desk.length) return;
+  const id = pick(rng, desk).id;
+  store.select(id);
+  const releaseOld = core.holdNext('suggest_file');
+  world.releases.push(releaseOld);
+  store.edit(id, { name: 'old name' });
+  await drain();
+  const releaseNew = core.holdNext('suggest_file');
+  world.releases.push(releaseNew);
+  store.edit(id, { name: 'new name' });
+  await drain();
+  // The newer answer arrives first; the older one must not put its name back.
+  releaseNew();
+  await drain();
+  releaseOld();
+  await settle(world);
+  const filename = store.getState().filenames[id] ?? '';
+  if (!filename.includes('new-name')) throw new Error(`late answer replaced the newer name: ${filename}`);
+  if (filename.includes('old-name')) throw new Error(`late answer put the old words back: ${filename}`);
+  draftFor(world, id, { name: 'new name' });
+}
+
+async function actRefusal(world: World) {
+  const { core, store, rng } = world;
+  const desk = store.getState().files;
+  const kind = rng(6);
+  try {
+    if (kind <= 1 && desk.length) {
+      // A filing refused before or after the file moved.
+      const id = pick(rng, desk).id;
+      store.select(id);
+      const paper = store.current();
+      if (!paper) return;
+      if (!paper.shelf) {
+        const shelf = pick(rng, SHELF_LIST);
+        store.chooseShelf(shelf);
+        draftFor(world, id, { shelf });
+      }
+      if (rng(2) === 0) {
+        const message = "This file moved, but Ligpit couldn't update its list of your papers. Your files are safe in your folder.";
+        core.fail('file_file', { code: 'moveFailed', message, after: true });
+      } else {
+        core.fail('file_file', pick(rng, ['moveFailed', 'fileChanged', 'fileMissing', 'indexFailed']));
+      }
+      store.file();
+    } else if (kind === 2) {
+      const moved = await pickFiled(world);
+      if (!moved) return;
+      const shelf = pick(rng, SHELF_LIST);
+      const after = rng(2) === 0;
+      if (after) {
+        core.fail('move_file', {
+          code: 'moveFailed',
+          message: "This file moved, but Ligpit couldn't save all its details. It will repair this when it next starts.",
+          after: true,
+        });
+      } else {
+        core.fail('move_file', pick(rng, ['fileInUse', 'fileChanged', 'metadataFailed', 'newerLigpit']));
+      }
+      try {
+        const result = await moveFile(moved.id, shelf);
+        await store.moved(result.file);
+        store.changed(moved.id, `Moved to ${shelf}.`, shelf, 'Moved back.');
+      } catch (error) {
+        const code = errorCode(error);
+        const message = (error as { message?: string }).message;
+        if (code === 'indexFailed' || movedButNotChecked(code, message)) {
+          await store.lost(moved.id, moved.shelf ?? pick(rng, SHELF_LIST));
+        }
+      }
+    } else if (kind === 3) {
+      const filed = await pickFiled(world);
+      if (!filed) return;
+      core.fail('rename_file', pick(world.rng, ['metadataFailed', 'fileChanged', 'invalidName']));
+      await renameFile(filed.id, pick(world.rng, WORDS)).catch(() => undefined);
+    } else if (kind === 4) {
+      await pickFiled(world);
+      const deskIds = store.getState().files.map((f) => f.id);
+      const candidates = [...deskIds, ...world.filed.map((f) => f.id)];
+      if (!candidates.length) return;
+      const id = pick(rng, candidates);
+      const code = pick(world.rng, ['noTrash', 'fileMissing', 'fileChanged']);
+      core.fail('remove_file', code);
+      try {
+        await removeFile(id);
+      } catch (error) {
+        if (errorCode(error) === 'fileMissing' || errorCode(error) === 'notFound') await store.reload();
+      }
+    } else {
+      const deskIds = store.getState().files.map((f) => f.id);
+      const filed = await pickFiled(world);
+      const target = filed && rng(2) === 0 ? filed : deskIds.length ? desk[0] : null;
+      if (!target) return;
+      if (rng(2) === 0) {
+        core.fail('read_again', pick(rng, ['readFailed', 'needsPassword']));
+        await readAgain(target.id).catch(() => undefined);
+      } else if (rng(2) === 0) {
+        const message = "This file moved back, but Ligpit couldn't undo all its details. Check them.";
+        core.fail('undo_filing', { code: 'moveFailed', message, after: true });
+        store.undo();
+      } else {
+        core.fail('undo_filing', 'undoUnavailable');
+        store.undo();
+      }
+    }
+  } finally {
+    for (const cmd of FAIL_CMDS) core.fail(cmd, null);
+  }
+}
+
+async function actCloseOpen(world: World) {
+  const { store } = world;
+  const desk = store.getState().files;
+  if (desk.length) {
+    const id = pick(world.rng, desk).id;
+    try {
+      const queued = await readAgain(id);
+      store.turned(queued);
+    } catch {
+      // A locked or missing paper refuses before any reading starts.
+    }
+  }
+  await store.open();
+  if (world.drawerShelf !== null) {
+    world.drawerRows = await listShelf(world.drawerShelf);
+    if (world.drawerSelected !== null && !world.drawerRows.some((row) => row.id === world.drawerSelected)) {
+      world.drawerSelected = null;
+    }
+  }
+  if (world.previewId !== null && !(await getFile(world.previewId).catch(() => null))) {
+    world.previewId = null;
+  }
+}
+
+async function actLayers(world: World) {
+  world.previewId = null;
+  world.drawerShelf = null;
+  world.drawerRows = [];
+  world.drawerSelected = null;
+  world.store.openMenu(false);
+  world.store.showDesk();
+}
+
+async function perform(world: World, action: ActionName) {
+  switch (action) {
+    case 'add': return actAdd(world);
+    case 'file': return actFile(world);
+    case 'word': return actWord(world);
+    case 'drawer': return actDrawer(world);
+    case 'turn': return actTurn(world);
+    case 'remove': return actRemove(world);
+    case 'undo': return actUndo(world);
+    case 'search': return actSearch(world);
+    case 'toggleDrawer': return actToggleDrawer(world);
+    case 'preview': return actPreview(world);
+    case 'late': return actLate(world);
+    case 'refusal': return actRefusal(world);
+    case 'closeOpen': return actCloseOpen(world);
+    case 'layers': return actLayers(world);
+  }
+}
+
+async function check(world: World) {
+  const { core, store } = world;
+  const state = store.getState();
+  const fail = (message: string) => {
+    throw new Error(`seed ${world.seed}: ${message}\nsteps:\n${world.log.join('\n')}`);
+  };
+  if (state.phase !== 'desk') fail(`phase is ${state.phase}`);
+  const inbox = await listInbox();
+  const deskIds = state.files.map((file) => file.id);
+  if (new Set(deskIds).size !== deskIds.length) fail(`paper shown twice on desk: ${deskIds.join(', ')}`);
+  const expectedInbox = inbox.map((file) => file.id).sort((a, b) => a - b);
+  const shownDesk = [...deskIds].sort((a, b) => a - b);
+  if (JSON.stringify(shownDesk) !== JSON.stringify(expectedInbox)) {
+    fail(`desk shows [${shownDesk.join(',')}] but Inbox holds [${expectedInbox.join(',')}]`);
+  }
+  const deskPaths = state.files.map((file) => file.path);
+  if (new Set(deskPaths).size !== deskPaths.length) fail(`path shown twice on desk: ${deskPaths.join(', ')}`);
+  for (const file of state.files) if (!file.path.startsWith('Inbox/')) fail(`desk paper ${file.id} has path ${file.path}`);
+
+  const summaries = await shelfSummary();
+  const lists = await Promise.all(SHELF_LIST.map((shelf) => listShelf(shelf)));
+  const allIds = new Set<number>(deskIds);
+  for (let index = 0; index < SHELF_LIST.length; index += 1) {
+    const shelf = SHELF_LIST[index]!;
+    const rows = lists[index]!;
+    const ids = rows.map((file) => file.id);
+    if (new Set(ids).size !== ids.length) fail(`drawer ${shelf} shows a paper twice: ${ids.join(', ')}`);
+    for (const id of ids) {
+      if (allIds.has(id)) fail(`paper ${id} appears in more than one place`);
+      allIds.add(id);
+    }
+    const count = summaries.find((entry) => entry.shelf === shelf)?.count ?? 0;
+    if (rows.length !== count) fail(`drawer ${shelf} lists ${rows.length} papers but says ${count}`);
+    for (const row of rows) {
+      if (row.shelf !== shelf) fail(`drawer ${shelf} lists paper ${row.id} with shelf ${row.shelf}`);
+      if (!row.path.startsWith(`${shelf}/`)) fail(`drawer ${shelf} lists paper ${row.id} at ${row.path}`);
+    }
+  }
+
+  if (state.files.length === 0) {
+    if (state.currentId !== null) fail(`chosen paper ${state.currentId} does not exist`);
+  } else {
+    if (state.currentId === null) fail('papers are on the desk but none is chosen');
+    if (!state.files.some((file) => file.id === state.currentId)) fail(`chosen paper ${state.currentId} is not on the desk`);
+    if (!store.paper(state.currentId)) fail(`chosen paper ${state.currentId} cannot be read`);
+  }
+  if (world.previewId !== null) {
+    const view = await getFile(world.previewId).catch(() => null);
+    if (!view) fail(`preview is open on missing paper ${world.previewId}`);
+  }
+  if (world.drawerSelected !== null && world.drawerShelf !== null) {
+    const rows = lists[SHELF_LIST.indexOf(world.drawerShelf)] ?? [];
+    // A paper can leave an open drawer (a move, an Undo): the open drawer just no longer has it chosen.
+    if (!rows.some((row) => row.id === world.drawerSelected)) world.drawerSelected = null;
+  }
+
+  const allFiled = lists.flat();
+  for (const [id, typed] of world.typed) {
+    if (state.files.some((file) => file.id === id)) {
+      const edits = state.edits[id] ?? {};
+      for (const [key, value] of Object.entries(typed)) {
+        if (value === undefined) continue;
+        if (edits[key as keyof Edits] !== value) {
+          fail(`typed ${key}=${String(value)} on paper ${id} was lost (now ${JSON.stringify(edits)})`);
+        }
+      }
+      continue;
+    }
+    const filed = allFiled.find((file) => file.id === id);
+    if (!filed) continue;
+    if (typed.badDate !== undefined || typed.badRemind !== undefined) {
+      fail(`paper ${id} was filed while a typed date could not be read: ${JSON.stringify(typed)}`);
+    }
+    if (typed.date !== undefined && filed.date !== typed.date) fail(`typed date on paper ${id} was lost when filed`);
+    if (typed.store !== undefined && filed.store !== typed.store) fail(`typed store on paper ${id} was lost when filed`);
+    if (typed.item !== undefined && filed.item !== typed.item) fail(`typed item on paper ${id} was lost when filed`);
+    if (typed.remind !== undefined && filed.dueDate !== typed.remind) fail(`typed reminder on paper ${id} was lost when filed`);
+    const namePart = typed.name?.toLowerCase().replace(/[^a-z0-9]+/g, '-') ?? '';
+    if (typed.name !== undefined && !filed.filename.toLowerCase().includes(namePart)) {
+      fail(`typed name on paper ${id} was lost when filed (${filed.filename})`);
+    }
+  }
+
+  if (core.pending() !== 0) fail(`${core.pending()} reading(s) still running`);
+  if (state.adding !== null) fail('adding files is still showing');
+  if (state.slowRead) fail('slow reading is still showing');
+  if (state.progress && state.progress.running + state.progress.queued > 0) {
+    fail(`reading still running: ${state.progress.running + state.progress.queued}`);
+  }
+}
+
+async function runSeed(seed: number) {
+  const papers = [
+    fake(1, 'receipt', { date: '2026-03-14', shelf: 'Receipts' }),
+    fake(2, 'bill', { date: '2026-11-02', shelf: 'Bills' }),
+    fake(3, 'warranty', { date: '2026-01-20', shelf: 'Warranties' }),
+    fake(4, 'letter', { date: '2025-12-31', shelf: 'Important' }),
+  ];
+  const core = installFakeCore({
+    inbox: papers,
+    shelves: SHELF_LIST.map(() => [0, null] as [number, string | null]),
+    pageImage: async () => new ArrayBuffer(16),
+  });
+  const store = createDeskStore();
+  const world: World = {
+    seed, rng: rngFor(seed), core, store,
+    typed: new Map(), filed: [], drawerShelf: null, drawerRows: [], drawerSelected: null, previewId: null,
+    log: [], releases: [],
+  };
+  const plan = planFor(seed);
+  world.log.push(`seed ${seed} plan: ${plan.join(', ')}`);
+  const stops: (() => void)[] = [];
+  try {
+    stops.push(await onOcrProgress(store.progress));
+    stops.push(await onImportProgress(store.importProgress));
+    await store.start();
+    await settle(world);
+    await check(world);
+    for (let i = 0; i < plan.length; i += 1) {
+      const action = plan[i]!;
+      world.log.push(`step ${String(i + 1).padStart(3, '0')}: ${action}`);
+      try {
+        await perform(world, action);
+        await settle(world);
+        await check(world);
+      } catch (error) {
+        const message = error instanceof Error ? `${error.message}\n${error.stack ?? ''}` : String(error);
+        throw new Error(`step ${i + 1} (${action}) failed\n${message}`);
+      } finally {
+        for (const release of world.releases.splice(0)) release();
+        for (const cmd of FAIL_CMDS) core.fail(cmd, null);
+      }
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`seed ${seed} failed: ${message}\n${world.log.join('\n')}`);
+  } finally {
+    for (const stop of stops) stop();
+    for (const release of world.releases.splice(0)) release();
+  }
+}
+
+
+describe('a random day on the window', () => {
+  afterEach(() => clearMocks());
+
+  it('keeps the desk, drawers and typed words consistent across 100+ random steps', async () => {
+    const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
+    const start = Number(env.LIGPIT_WINDOW_RANDOM_START ?? 1);
+    const seeds = Number(env.LIGPIT_WINDOW_RANDOM_SEEDS ?? 2);
+    const failures: string[] = [];
+    for (let offset = 0; offset < seeds; offset += 1) {
+      const seed = start + offset;
+      try {
+        await runSeed(seed);
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : String(error));
+        if (seeds <= 4) break;
+      }
+    }
+    expect(failures).toEqual([]);
+  }, 120_000);
 });

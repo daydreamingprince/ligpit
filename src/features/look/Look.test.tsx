@@ -192,6 +192,18 @@ describe('search', () => {
     // Thirty key presses over a full list: slow on a busy computer.
   }, 20_000);
 
+  it('does not open a result of the old words while new ones are on the way (T6)', async () => {
+    const core = await open();
+    await press('k', { ctrlKey: true });
+    type('harbour');
+    await within(await screen.findByRole('listbox', { name: 'Results' })).findAllByRole('option');
+    core.hold('search');
+    type('zzzz');
+    await press('Enter');
+    expect(screen.getByRole('dialog', { name: 'Search' })).toBeInTheDocument();
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  });
+
   it('drops an old answer, and says when nothing matches or search fails', async () => {
     const core = await open();
     await press('k', { ctrlKey: true });

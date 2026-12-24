@@ -271,8 +271,8 @@ describe('a button that goes away when it is used', () => {
     (document.activeElement as HTMLElement).blur();
     fireEvent.click(document.querySelector('.front')!);
     await screen.findByRole('button', { name: /Back to desk/ });
-    // Let the drawer finish listing its papers, which places the keyboard itself.
-    await act(() => new Promise((done) => setTimeout(done, 50)));
+    // Once the drawer has listed its papers it places the keyboard itself.
+    await screen.findByText('Nothing in Receipts yet.');
     await press('Escape');
     expect(document.querySelector('.win')).toHaveFocus();
   });

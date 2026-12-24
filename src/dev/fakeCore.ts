@@ -7,6 +7,8 @@ import {
 import { buildPaper } from '../features/desk/paperModel';
 import { fake, type FakePaper } from './papers';
 
+export type FakeFailure = string | { code: string; message?: string; after?: boolean };
+
 export interface Scenario {
   status?: Partial<VaultStatus>;
   inbox?: FakePaper[];
@@ -15,8 +17,8 @@ export interface Scenario {
   mute?: boolean;
   textSize?: number;
   syncKind?: VaultStatus['syncKind'];
-  /** Commands that fail, with the error code and optional message they fail with. */
-  failures?: Partial<Record<string, string | { code: string; message?: string }>>;
+  /** Commands that fail, with the error code, optional message, and whether the work still happened first. */
+  failures?: Partial<Record<string, FakeFailure>>;
 
   dropped?: ImportedFile[];
   pageImage?: (paper: FakePaper, maxPx: number) => Promise<ArrayBuffer>;
@@ -51,9 +53,13 @@ export interface FakeCore {
   progress: (progress: Partial<OcrProgress>) => Promise<void>;
   add: (paper: FakePaper) => void;
   finishReading: (id: number) => Promise<void>;
-  fail: (cmd: string, code: string | null, message?: string) => void;
+  fail: (cmd: string, code: FakeFailure | null, message?: string) => void;
   /** Keeps a command unanswered until the returned function is called. */
   hold: (cmd: string) => () => void;
+  /** Keeps the next call of a command unanswered until the returned function is called. */
+  holdNext: (cmd: string) => () => void;
+  /** How many background readings are still waiting to finish. */
+  pending: () => number;
   /** Adds a name taken by another program after the first suggestion was shown. */
   externalTake: (shelf: Shelf, year: number, filename: string) => void;
   setStatus: (status: Partial<VaultStatus>) => void;
@@ -61,14 +67,188 @@ export interface FakeCore {
 }
 
 const DOCUMENTS = '/made-up/Documents';
-const failure = (code: string, message = 'Fake failure.') => Promise.reject({ code, message });
+
+/** The stable codes' own sentences, copied from the Rust core's CommandError constants. */
+export const FAILURE_MESSAGES: Record<string, string> = {
+  noVault: 'Choose a folder for your Vault first.',
+  vaultMissing: "This Vault folder isn't available. Reconnect the drive or choose another folder.",
+  vaultUnavailable: "This Vault couldn't be opened. Choose another folder.",
+  settingsUnreadable: "Settings couldn't be read. Choose a folder for your Vault.",
+  outsideVault: 'That file is outside the Vault.',
+  notFound: "This file isn't in the index any more.",
+  fileMissing: "This file isn't here any more.",
+  vaultChanged: 'The Vault changed. Try again.',
+  undoUnavailable: "Couldn't undo. The file has since moved or changed, so it stays where it is.",
+  internal: 'Something went wrong. Try again.',
+  shelfRequired: 'Choose a drawer first, keys 1 to 6.',
+  invalidShelf: 'Choose one of the six drawers.',
+  invalidDate: 'Enter a date as YYYY-MM-DD.',
+  invalidName: 'Enter a name for this file.',
+  notFiled: 'File this paper first, then move or rename it.',
+  moveFailed: "This file couldn't be moved. Nothing was changed.",
+  fileChanged: 'This file changed, so it was read again. Press File again.',
+  fileInUse: 'This file is open in another app. Close it and try again.',
+  metadataFailed: "This file's details couldn't be saved.",
+  newerLigpit: "A newer Ligpit saved this paper's details. Update Ligpit to change it.",
+  notDownloaded: "This file isn't downloaded yet. Download it and try again.",
+  detailsWaiting: "This paper's details are still being matched. Try again after Ligpit checks the folder.",
+  showFailed: "Couldn't show this file in its folder.",
+  tooMany: 'Ask about at most 100 papers at once.',
+  readFailed: "This file's text couldn't be read.",
+  unreadable: "This file couldn't be opened.",
+  needsPassword: 'This PDF needs its password.',
+  unsupported: "Ligpit can't read this type of file.",
+  noTrash: 'There’s no Trash on this drive, so nothing was removed. The file is where it was.',
+  searchFailed: 'Search isn’t ready. Try again in a moment.',
+  settingsWriteFailed: "Settings couldn't be saved. Try again.",
+  openFailed: "Couldn't open that link.",
+};
+const failure = (code: string, message = FAILURE_MESSAGES[code] ?? 'Fake failure.') => Promise.reject({ code, message });
+/** Operations whose Rust error text differs from the shared sentence for the same code. */
+const COMMAND_FAILURE_MESSAGES: Record<string, Record<string, string>> = {
+  move_file: { fileChanged: 'This file changed, so nothing was moved.' },
+  rename_file: { fileChanged: 'This file changed, so nothing was moved.' },
+  remove_file: {
+    fileChanged: 'Ligpit couldn’t remove this. Your file is unchanged.',
+    moveFailed: 'Ligpit couldn’t remove this. Your file is unchanged.',
+  },
+  restore_removed: { moveFailed: 'Ligpit couldn’t put it back. Look for it in the Trash.' },
+};
+const failureMessage = (cmd: string, code: string): string =>
+  COMMAND_FAILURE_MESSAGES[cmd]?.[code] ?? FAILURE_MESSAGES[code] ?? 'Fake failure.';
+
+
+const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const WINDOWS_RESERVED = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|COM¹|COM²|COM³|LPT¹|LPT²|LPT³|CONIN\$|CONOUT\$)$/;
+const utf8Length = (text: string) => new TextEncoder().encode(text).length;
+const splitExtension = (name: string): [string, string] => {
+  const at = name.lastIndexOf('.');
+  return at > 0 && at + 1 < name.length ? [name.slice(0, at), name.slice(at)] : [name, ''];
+};
+const takeBounded = (text: string, maxUnits: number, maxBytes: number): string => {
+  let out = '';
+  let units = 0;
+  let bytes = 0;
+  for (const ch of text) {
+    const unitWidth = ch.length;
+    const byteWidth = utf8Length(ch);
+    if (units + unitWidth > maxUnits || bytes + byteWidth > maxBytes) break;
+    out += ch;
+    units += unitWidth;
+    bytes += byteWidth;
+  }
+  return out;
+};
+/** Mirrors paths::truncate_component_to: keep the extension when it fits, else cut and clean up. */
+const truncateComponent = (component: string, maxUnits: number, maxBytes: number): string => {
+  if (maxUnits === 0 || maxBytes === 0) return '';
+  if (component.length <= maxUnits && utf8Length(component) <= maxBytes) return component;
+  const [stem, ext] = splitExtension(component);
+  const extUnits = ext.length;
+  const extBytes = utf8Length(ext);
+  if (ext && extUnits < maxUnits && extBytes < maxBytes) {
+    const stemUnits = maxUnits - extUnits;
+    const stemBytes = maxBytes - extBytes;
+    let cut = takeBounded(stem, stemUnits, stemBytes).trimEnd();
+    if (!cut) cut = takeBounded('_', stemUnits, stemBytes);
+    return `${cut}${ext}`;
+  }
+  let cut = takeBounded(component, maxUnits, maxBytes).replace(/[ .]+$/g, '');
+  if (!cut) {
+    cut = takeBounded('untitled', maxUnits, maxBytes);
+    if (!cut) cut = takeBounded('_', maxUnits, maxBytes);
+  }
+  return cut;
+};
+const sanitizeBasic = (input: string): string => {
+  const normalized = input.normalize('NFC');
+  let replaced = '';
+  for (const ch of normalized) {
+    if (BIDI_CONTROLS.test(ch)) {
+      BIDI_CONTROLS.lastIndex = 0;
+      continue;
+    }
+    BIDI_CONTROLS.lastIndex = 0;
+    const code = ch.codePointAt(0)!;
+    const control = code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+    replaced += control || '<>:"/\\|?*'.includes(ch) ? ' ' : ch;
+  }
+  return replaced.split(/\s+/).filter(Boolean).join(' ').replace(/^[. ]+|[. ]+$/g, '');
+};
+const isWindowsReserved = (name: string): boolean => {
+  const stem = (name.split('.')[0] ?? name).replace(/[ .]+$/g, '').toUpperCase();
+  return WINDOWS_RESERVED.test(stem);
+};
+const sanitizeWithLimits = (input: string, maxUnits: number, maxBytes: number): string => {
+  const basic = sanitizeBasic(input);
+  let name = !basic || basic === '.' || basic === '..' ? 'untitled' : basic;
+  if (isWindowsReserved(name)) name = `_${name}`;
+  const truncated = truncateComponent(name, maxUnits, maxBytes);
+  return truncated || truncateComponent('untitled', maxUnits, maxBytes);
+};
+/** Mirrors paths::sanitize_component (116 units / 251 bytes to leave room for " (2)"). */
+export const sanitizeComponent = (input: string): string => sanitizeWithLimits(input, 116, 251);
+/** Mirrors paths::sanitize_full_component. */
+export const sanitizeFullComponent = (input: string): string => sanitizeWithLimits(input, 120, 255);
+/** Mirrors files::normalize_requested_filename. */
+export const normalizeRequestedFilename = (raw: string, originalExt: string): string => {
+  const trimmed = raw.trim();
+  if (!originalExt) return sanitizeComponent(trimmed);
+  const suffix = `.${originalExt}`;
+  if (trimmed.toLowerCase().endsWith(suffix.toLowerCase())) {
+    const kept = sanitizeFullComponent(trimmed);
+    return kept.toLowerCase().endsWith(suffix.toLowerCase()) ? kept : `untitled.${originalExt}`;
+  }
+  const combined = `${sanitizeComponent(trimmed)}.${originalExt}`;
+  const again = sanitizeFullComponent(combined);
+  return again === 'untitled' ? `untitled.${originalExt}` : again;
+};
+/** Mirrors paths::numbered_component. */
+export const numberedComponent = (base: string, sequence: number, maxUnits = 120): string => {
+  const cap = Math.min(maxUnits, 120);
+  if (sequence <= 1) return truncateComponent(base, cap, 251);
+  const suffix = ` (${sequence})`;
+  const baseUnits = cap - suffix.length;
+  const baseBytes = 255 - utf8Length(suffix);
+  if (baseUnits <= 0 || baseBytes <= 0) return '';
+  const fit = truncateComponent(base, baseUnits, baseBytes);
+  if (!fit) return '';
+  const [stem, ext] = splitExtension(fit);
+  return `${stem}${suffix}${ext}`;
+};
+/** Mirrors paths::collision_key. */
+export const collisionKey = (name: string): string =>
+  name.normalize('NFC').toLowerCase().normalize('NFC').replace(/[ .]+$/g, '');
+
+const canonicalShelf = (raw: unknown): Shelf | null => {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  return SHELVES.find((shelf) => shelf.toLowerCase() === trimmed) ?? null;
+};
+const isValidDate = (raw: string): boolean => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return false;
+  const [year, month, day] = raw.split('-').map(Number);
+  const date = new Date(Date.UTC(year!, month! - 1, day!));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month! - 1 && date.getUTCDate() === day;
+};
+
+let activeFake = 0;
 
 export function installFakeCore(scenario: Scenario = {}): FakeCore {
+  const installed = ++activeFake;
   const documents = scenario.documents ?? DOCUMENTS;
   const windows = documents.includes('\\') && !documents.includes('/');
   const joinPath = (parts: string[]) => parts.join(windows ? '\\' : '/');
   const papers = new Map((scenario.inbox ?? []).map((p) => [p.view.id, p]));
   let inbox: FileView[] = (scenario.inbox ?? []).map((p) => p.view);
+  /** The OCR record's last answer, which stays readable while a re-reading is queued or running. */
+  const textState = new Map<number, OcrState>();
+  const rememberText = (view: FileView) => {
+    if (['done', 'partial', 'noText', 'failed', 'needsPassword', 'unsupported'].includes(view.ocrState)) {
+      textState.set(view.id, view.ocrState);
+    }
+  };
+  for (const paper of papers.values()) rememberText(paper.view);
   const shelves: ShelfSummary[] = SHELVES.map((shelf, i) => ({
     shelf, key: i + 1, count: scenario.shelves?.[i]?.[0] ?? 0, lastFiledTitle: scenario.shelves?.[i]?.[1] ?? null,
   }));
@@ -78,8 +258,12 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   };
   let mute = scenario.mute ?? false;
   let textSize = scenario.textSize ?? 100;
-  const failures: Partial<Record<string, string | { code: string; message?: string }>> = { ...scenario.failures };
+  const failures: Partial<Record<string, FakeFailure>> = { ...scenario.failures };
   const held: Partial<Record<string, Promise<void>>> = {};
+  interface NextHold { used: boolean; done: boolean; promise: Promise<void>; release: () => void }
+  const nextHolds: Partial<Record<string, NextHold[]>> = {};
+  const pendingReadings = new Set<number>();
+  let readingToken = 0;
   interface MovedPaper {
     /** The original Inbox view, used when undoing a filing. */
     view: FileView;
@@ -94,7 +278,10 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   }
   /** What each filing, move or rename would be undone to (one step back). */
   const moved = new Map<number, MovedPaper>();
-  const taken = new Set((scenario.takenNames ?? []).map((name) => name.toLowerCase()));
+  const taken = new Set((scenario.takenNames ?? []).map((name) => {
+    const [shelf, year, ...rest] = name.split('/');
+    return `${shelf}/${year}/${collisionKey(rest.join('/'))}`;
+  }));
   const shown = new Map<number, { base: string; filename: string; shelf: Shelf | null; year: number }>();
   const filedUndo = new Map<number, { entry: MovedPaper; shelves: ShelfSummary[] }>();
   const exhaustedUndo = new Set<number>();
@@ -102,7 +289,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   const drawn = new Map<number, FakePaper>();
   const paperFor = (id: number) => papers.get(id) ?? drawn.get(id);
   /** Removed papers, with what it takes to put each one back. */
-  const binned = new Map<number, { view: FileView; entry?: MovedPaper; waiting: boolean; title: string | null }>();
+  const binned = new Map<number, { view: FileView; entry?: MovedPaper; waiting: boolean; title: string | null; reading: boolean }>();
   const cloneMoved = (entry: MovedPaper): MovedPaper => ({
     ...entry, view: { ...entry.view }, current: { ...entry.current },
   });
@@ -110,7 +297,6 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     entry: cloneMoved(moved.get(id)!),
     shelves: shelves.map((shelf) => ({ ...shelf })),
   });
-  const viewOf = (id: number): FileView | undefined => moved.get(id)?.current ?? paperFor(id)?.view;
   const setLiveView = (id: number, view: FileView) => {
     const entry = moved.get(id);
     if (entry) {
@@ -139,49 +325,23 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       }
     }
   };
-  const splitExtension = (name: string): [string, string] => {
-    const at = name.lastIndexOf('.');
-    return at > 0 ? [name.slice(0, at), name.slice(at)] : [name, ''];
-  };
-  const sanitizeName = (raw: string, ext: string): string => {
-    const suffix = ext ? `.${ext}` : '';
-    const wanted = raw
-      .normalize('NFC')
-      .replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const keepsSuffix = !!suffix && wanted.toLowerCase().endsWith(suffix.toLowerCase());
-    let name = wanted.replace(/^[. ]+|[. ]+$/g, '');
-    if (keepsSuffix) {
-      if (!name.toLowerCase().endsWith(suffix.toLowerCase())) name = `untitled${suffix}`;
-    } else {
-      if (!name || name === '.' || name === '..') name = 'untitled';
-      if (suffix && !name.toLowerCase().endsWith(suffix.toLowerCase())) name = `${name}${suffix}`;
-    }
-    if (name.length > 120) {
-      const [stem, tail] = splitExtension(name);
-      name = `${stem.slice(0, Math.max(1, 120 - tail.length - 4)).trimEnd()}${tail}`;
-    }
-    return name;
-  };
-  const numberedName = (name: string, sequence: number): string => {
-    const [stem, ext] = splitExtension(name);
-    return `${stem} (${sequence})${ext}`;
-  };
-  const uniqueName = (shelf: Shelf, year: number, name: string, id: number): string => {
+  const uniqueName = (shelf: Shelf, year: number, base: string, id: number): string => {
     const used = new Set<string>();
     for (const [otherId, entry] of moved) {
-      if (otherId !== id && entry.shelf === shelf && entry.year === year) used.add(entry.filename.toLowerCase());
+      if (otherId !== id && entry.shelf === shelf && entry.year === year) used.add(collisionKey(entry.filename));
     }
     for (const view of already(shelf)) {
-      if (view.year === year && view.id !== id) used.add(view.filename.toLowerCase());
+      if (view.year === year && view.id !== id) used.add(collisionKey(view.filename));
     }
     for (const other of taken) {
       if (other.startsWith(`${shelf}/${year}/`)) used.add(other.slice(`${shelf}/${year}/`.length));
     }
-    let candidate = name;
+    let candidate = base;
     let sequence = 2;
-    while (used.has(candidate.toLowerCase())) candidate = numberedName(name, sequence++);
+    while (used.has(collisionKey(candidate))) {
+      candidate = numberedComponent(base, sequence++);
+      if (!candidate) return base;
+    }
     return candidate;
   };
   const INSIDE: Record<string, string> = {
@@ -236,9 +396,12 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       drawn.set(id, made);
       const { filename } = made.suggestion;
       const year = Number(date.slice(0, 4));
-      views.push({
+      const shelved: FileView = {
         ...made.view, shelf: shelf as FileView['shelf'], date, year, filename, path: `${shelf}/${year}/${filename}`,
-      });
+      };
+      made.view = shelved;
+      rememberText(shelved);
+      views.push(shelved);
     }
     return views;
   };
@@ -282,9 +445,13 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     return [p.suggestion.store, p.suggestion.item, 'Total 12.00', 'Keep this for your records.'].filter(Boolean).join('\n');
   };
   const scheduleReading = (id: number) => {
+    const token = ++readingToken;
+    pendingReadings.add(token);
+    const finish = () => { pendingReadings.delete(token); };
     setTimeout(() => {
+      if (installed !== activeFake) return finish();
       const view = resolveView(id);
-      if (!view || view.ocrState !== 'queued') return;
+      if (!view || view.ocrState !== 'queued') return finish();
       const running: FileView = { ...view, ocrState: 'running', ocrDetail: null };
       setLiveView(id, running);
       void core.progress({
@@ -292,11 +459,14 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         total: 1, completed: 0, running: 1, queued: 0, waiting: 0, failed: 0,
       }).catch(() => undefined);
       setTimeout(() => {
+        finish();
+        if (installed !== activeFake) return;
         const current = resolveView(id);
         if (!current || current.ocrState !== 'running') return;
         const done: FileView = {
           ...current, ocrState: 'done', ocrDetail: null, ocrEngine: current.ocrEngine ?? 'fake',
         };
+        textState.set(id, 'done');
         setLiveView(id, done);
         void core.progress({
           files: [{ relPath: done.path, state: 'done', detail: null }],
@@ -306,8 +476,19 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     }, 0);
   };
   const describeOne = (id: number, edits?: FileEdits): SuggestionView | { error: { code: string; message: string } } => {
-    const paper = papers.get(id);
-    if (!paper) return { error: { code: 'notFound', message: 'This file isn’t in the index any more.' } };
+    if (binned.has(id)) return { error: { code: 'notFound', message: FAILURE_MESSAGES.notFound! } };
+    const paper = paperFor(id);
+    if (!paper) return { error: { code: 'notFound', message: FAILURE_MESSAGES.notFound! } };
+    const live = moved.get(id)?.current;
+    if (live) {
+      paper.suggestion = {
+        ...paper.suggestion,
+        date: live.date ?? paper.suggestion.date,
+        store: live.store ?? paper.suggestion.store,
+        item: live.item ?? paper.suggestion.item,
+        shelf: live.shelf ?? paper.suggestion.shelf,
+      };
+    }
     const ext = paper.view.ext;
     const date = edits?.date ?? paper.suggestion.date;
     const year = Number(date.slice(0, 4));
@@ -315,7 +496,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     const reworded = edits !== undefined
       && (edits.date !== undefined || edits.store !== undefined || edits.item !== undefined);
     const base = edits?.filename
-      ? sanitizeName(edits.filename, ext)
+      ? normalizeRequestedFilename(edits.filename, ext)
       : reworded
         ? buildPaper(paper.view, paper.suggestion, { date: edits!.date, store: edits!.store, item: edits!.item }, true).filename
         : paper.suggestion.filename;
@@ -341,16 +522,19 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     add: (paper) => {
       papers.set(paper.view.id, paper);
       inbox = [...inbox, paper.view];
+      rememberText(paper.view);
     },
     finishReading: async (id) => {
       const paper = papers.get(id)!;
       paper.view = { ...paper.view, ocrState: 'done' };
+      textState.set(id, 'done');
       inbox = inbox.map((f) => (f.id === id ? paper.view : f));
       await core.progress({ files: [{ relPath: paper.view.path, state: 'done', detail: null }], total: 1, completed: 1 });
     },
     fail: (cmd, code, message) => {
-      if (code) failures[cmd] = message ? { code, message } : code;
-      else delete failures[cmd];
+      if (!code) delete failures[cmd];
+      else if (typeof code === 'string') failures[cmd] = message ? { code, message } : code;
+      else failures[cmd] = code;
     },
     hold: (cmd) => {
       let release!: () => void;
@@ -360,8 +544,22 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         release();
       };
     },
+    holdNext: (cmd) => {
+      const gate: NextHold = {
+        used: false, done: false, promise: Promise.resolve(), release: () => {},
+      };
+      gate.promise = new Promise((resolve) => {
+        gate.release = () => {
+          gate.done = true;
+          resolve();
+        };
+      });
+      (nextHolds[cmd] ??= []).push(gate);
+      return gate.release;
+    },
+    pending: () => pendingReadings.size,
     externalTake: (shelf, year, filename) => {
-      taken.add(`${shelf}/${year}/${filename.toLowerCase()}`);
+      taken.add(`${shelf}/${year}/${collisionKey(filename)}`);
     },
     setStatus: (next) => {
       status = { ...status, ...next };
@@ -373,6 +571,13 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     status = { ...status, state: 'ready', vault: path, code: null, message: null, recovery: [] };
     return { vault: path, syncKind: status.syncKind };
   };
+  /** Mirrors commands::session(): a chosen vault that is missing or unavailable refuses first. */
+  const sessionRefusal = (): string | null => {
+    if (status.state === 'noVault') return 'noVault';
+    if (status.state === 'missing') return 'vaultMissing';
+    if (status.state === 'error' && status.code !== 'settingsUnreadable') return status.code ?? 'vaultUnavailable';
+    return null;
+  };
 
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     vault_status: () => status,
@@ -381,7 +586,11 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       syncKind: scenario.syncKind ?? null, ...scenario.folders?.[a.path as string],
     }),
     vault_choose: (a) => choose(a.path as string),
-    vault_use_existing: (a) => choose(a.path as string),
+    vault_use_existing: (a) => {
+      const path = a.path as string;
+      if (status.state === 'missing' && (!status.vault || status.vault === path)) return failure('vaultMissing');
+      return choose(path);
+    },
     get_settings: () => ({ vaultPath: status.vault, mute, textSize }),
     set_mute: (a) => {
       mute = a.mute as boolean;
@@ -410,36 +619,52 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     },
     file_file: (a) => {
       const id = a.id as number;
-      const edits = a.edits as FileEdits;
-      const paper = papers.get(id)!;
-      if (!edits.shelf) return failure('shelfRequired');
-      if (!(SHELVES as readonly string[]).includes(edits.shelf)) return failure('invalidShelf');
-      const summary = shelves.find((s) => s.shelf === edits.shelf)!;
-      const date = edits.date ?? paper.suggestion.date;
+      const edits = (a.edits ?? {}) as FileEdits;
+      if (binned.has(id)) return failure('notFound');
+      // A paper already in a drawer is answered with itself, before any edit is looked at.
+      if (!inbox.some((file) => file.id === id)) {
+        const filedBefore = moved.get(id)?.current ?? findDrawn(id)?.view;
+        if (filedBefore) return { file: filedBefore, from: filedBefore.path };
+      }
+      const paper = papers.get(id);
+      if (!paper) return failure('notFound');
+      const shelfInput = typeof edits.shelf === 'string' ? edits.shelf.trim() : '';
+      if (!shelfInput) return failure('shelfRequired');
+      const shelf = canonicalShelf(shelfInput);
+      if (!shelf) return failure('invalidShelf');
+      const chosenDate = edits.date?.trim();
+      if (chosenDate && !isValidDate(chosenDate)) return failure('invalidDate');
+      if (paper.gone) {
+        inbox = inbox.filter((file) => file.id !== id);
+        papers.delete(id);
+        return failure('fileMissing');
+      }
+      const summary = shelves.find((s) => s.shelf === shelf)!;
+      const date = chosenDate || paper.suggestion.date;
       const year = Number(date.slice(0, 4));
       // Like the real core, changed words make a new name: the one shown under "Saved as".
       const reworded = edits.date !== undefined || edits.store !== undefined || edits.item !== undefined;
       const { date: typedDate, store: typedStore, item: typedItem } = edits;
-      const base = edits.filename
-        ? sanitizeName(edits.filename, paper.view.ext)
+      const typedName = edits.filename?.trim();
+      const base = typedName
+        ? normalizeRequestedFilename(typedName, paper.view.ext)
         : reworded
           ? buildPaper(paper.view, paper.suggestion, { date: typedDate, store: typedStore, item: typedItem }, true).filename
           : paper.suggestion.filename;
       const stored = shown.get(id);
-      const exact = edits.filename
+      const exact = typedName
         ? base
-        : stored && stored.base === base && stored.shelf === edits.shelf && stored.year === year
+        : stored && stored.base === base && stored.shelf === shelf && stored.year === year
           ? stored.filename
           : null;
-      const shelf = edits.shelf;
       const owner = (name: string): 'own' | 'other' | null => {
-        if (taken.has(`${shelf}/${year}/${name.toLowerCase()}`)) return 'other';
+        if (taken.has(`${shelf}/${year}/${collisionKey(name)}`)) return 'other';
         for (const [otherId, entry] of moved) {
           if (otherId !== id && entry.shelf === shelf && entry.year === year
-            && entry.filename.toLowerCase() === name.toLowerCase()) return 'own';
+            && collisionKey(entry.filename) === collisionKey(name)) return 'own';
         }
         for (const view of already(shelf)) {
-          if (view.year === year && view.id !== id && view.filename.toLowerCase() === name.toLowerCase()) return 'other';
+          if (view.year === year && view.id !== id && collisionKey(view.filename) === collisionKey(name)) return 'other';
         }
         return null;
       };
@@ -449,27 +674,28 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         if (takenBy === 'other') return failure('filenameTaken');
         if (takenBy === 'own') {
           const numberingBase = stored?.base ?? base;
-          filename = uniqueName(edits.shelf, year, numberingBase, id);
+          filename = uniqueName(shelf, year, numberingBase, id);
         } else {
           filename = exact;
         }
       } else {
-        filename = uniqueName(edits.shelf, year, base, id);
+        filename = uniqueName(shelf, year, base, id);
       }
       const store = editOptional(edits.store, paper.suggestion.store);
       const item = editOptional(edits.item, paper.suggestion.item);
       const dueDate = edits.dueDate === undefined
         ? paper.suggestion.reminder?.date ?? null
         : edits.dueDate.trim() || null;
+      const state = dueDate !== null && paper.view.state === 'none' ? 'pending' : paper.view.state;
       const current: FileView = {
-        ...paper.view, shelf: edits.shelf, year, date, store, item, dueDate, filename,
-        path: `${edits.shelf}/${year}/${filename}`,
+        ...paper.view, shelf, year, date, store, item, dueDate, state, filename,
+        path: `${shelf}/${year}/${filename}`,
       };
       core.filed.push({ id, edits });
       inbox = inbox.filter((f) => f.id !== id);
       shown.delete(id);
       moved.set(id, {
-        view: paper.view, shelf: edits.shelf, title: summary.lastFiledTitle,
+        view: paper.view, shelf, title: summary.lastFiledTitle,
         filename, date, year, store, item, current,
       });
       filedUndo.delete(id);
@@ -497,12 +723,14 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     },
     move_file: (a) => {
       const id = a.id as number;
+      const shelf = canonicalShelf(a.shelf);
+      if (!shelf) return failure('invalidShelf');
+      const dateArg = typeof a.date === 'string' && a.date.trim() ? a.date.trim() : null;
+      if (dateArg && !isValidDate(dateArg)) return failure('invalidDate');
+      if (binned.has(id)) return failure('notFound');
       const entry = ensureFiled(id);
       if (!entry) return failure('notFiled');
-      const shelf = a.shelf as Shelf;
-      if (!(SHELVES as readonly string[]).includes(shelf)) return failure('invalidShelf');
-      const dateArg = typeof a.date === 'string' && a.date.trim() ? a.date.trim() : null;
-      if (dateArg && !/^\d{4}-\d{2}-\d{2}$/.test(dateArg)) return failure('invalidDate');
+      if (paperFor(id)?.gone) return failure('fileMissing');
       const date = dateArg ?? entry.date;
       const year = Number(date.slice(0, 4));
       if (shelf === entry.shelf && year === entry.year && date === entry.date) {
@@ -543,11 +771,13 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     },
     rename_file: (a) => {
       const id = a.id as number;
-      const entry = ensureFiled(id);
-      if (!entry) return failure('notFiled');
       const raw = String(a.name ?? '').trim();
       if (!raw) return failure('invalidName');
-      const filenameInput = sanitizeName(raw, entry.current.ext);
+      if (binned.has(id)) return failure('notFound');
+      const entry = ensureFiled(id);
+      if (!entry) return failure('notFiled');
+      if (paperFor(id)?.gone) return failure('fileMissing');
+      const filenameInput = normalizeRequestedFilename(raw, entry.current.ext);
       if (filenameInput === entry.filename) {
         return { file: entry.current, from: entry.current.path };
       }
@@ -567,15 +797,22 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     },
     rotate_file: (a) => {
       const id = a.id as number;
+      if (binned.has(id)) return failure('notFound');
       const view = resolveView(id);
       if (!view) return failure('notFound');
+      if (paperFor(id)?.gone) return failure('fileMissing');
       const step = a.clockwise ? 90 : 270;
       const rotatedDeg = ((view.rotatedDeg || 0) + step) % 360;
-      setLiveView(id, { ...view, rotatedDeg });
+      // Like the Rust core, a turn saves the turn and asks for the page to be read again,
+      // except where reading is impossible (locked PDFs and unsupported types).
+      const reread = view.ocrState !== 'needsPassword' && view.ocrState !== 'unsupported';
+      setLiveView(id, reread ? { ...view, rotatedDeg, ocrState: 'queued', ocrDetail: null } : { ...view, rotatedDeg });
+      if (reread) scheduleReading(id);
       return resolveView(id)!;
     },
     read_again: (a) => {
       const id = a.id as number;
+      if (binned.has(id)) return failure('notFound');
       const view = resolveView(id);
       if (!view) return failure('notFound');
       if (view.ocrState === 'needsPassword') return failure('needsPassword');
@@ -587,8 +824,9 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     },
     removal_check: (a) => {
       const id = a.id as number;
-      const view = binned.has(id) ? undefined : asKept(id);
-      if (!view) return failure('notFound');
+      const gone = paperFor(id)?.gone;
+      const view = binned.has(id) || gone ? undefined : asKept(id);
+      if (!view) return failure(gone ? 'fileMissing' : 'notFound');
       return {
         name: view.filename,
         onlyCopy: !!scenario.onlyCopy?.includes(id),
@@ -599,19 +837,26 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     },
     remove_file: (a) => {
       const id = a.id as number;
+      const gone = paperFor(id)?.gone;
+      const view = binned.has(id) || gone ? undefined : asKept(id);
+      if (!view) return failure(gone ? 'fileMissing' : 'notFound');
       if (scenario.noTrash) return failure('noTrash');
-      const view = binned.has(id) ? undefined : asKept(id);
-      if (!view) return failure('notFound');
       const waiting = inbox.some((f) => f.id === id);
       const entry = waiting ? undefined : ensureFiled(id);
       const summary = entry && shelves.find((s) => s.shelf === entry.shelf)!;
-      binned.set(id, { view, entry, waiting, title: summary?.lastFiledTitle ?? null });
+      binned.set(id, {
+        view, entry, waiting, title: summary?.lastFiledTitle ?? null,
+        reading: view.ocrState === 'queued' || view.ocrState === 'running',
+      });
       if (summary) {
         summary.count -= 1;
         if (summary.lastFiledTitle === entry.filename) summary.lastFiledTitle = null;
       }
       inbox = inbox.filter((f) => f.id !== id);
       moved.delete(id);
+      // Removing a paper ends any filing Undo it had.
+      filedUndo.delete(id);
+      exhaustedUndo.delete(id);
       return { file: view };
     },
     restore_removed: (a) => {
@@ -619,30 +864,87 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const kept = binned.get(id);
       if (!kept) return failure('undoUnavailable');
       binned.delete(id);
+      let restoredName: 'original' | 'changed' = 'original';
+      let restoredView = kept.view;
       if (kept.entry) {
-        moved.set(id, kept.entry);
-        const summary = shelves.find((s) => s.shelf === kept.entry!.shelf)!;
+        const entry = cloneMoved(kept.entry);
+        const used = taken.has(`${entry.shelf}/${entry.year}/${collisionKey(entry.filename)}`)
+          || [...moved.entries()].some(([otherId, other]) => otherId !== id && other.shelf === entry.shelf
+            && other.year === entry.year && collisionKey(other.filename) === collisionKey(entry.filename));
+        if (used) {
+          const filename = uniqueName(entry.shelf, entry.year, entry.filename, id);
+          if (filename !== entry.filename) restoredName = 'changed';
+          entry.filename = filename;
+          entry.current = { ...entry.current, filename, path: `${entry.shelf}/${entry.year}/${filename}` };
+        }
+        if (kept.reading) {
+          entry.current = { ...entry.current, ocrState: 'queued', ocrDetail: null };
+          scheduleReading(id);
+        }
+        moved.set(id, entry);
+        const summary = shelves.find((s) => s.shelf === entry.shelf)!;
         summary.count += 1;
         summary.lastFiledTitle = kept.title;
+        restoredView = entry.current;
       }
-      if (kept.waiting) inbox = [...inbox, kept.view].sort((x, y) => x.id - y.id);
-      return { file: kept.view, restoredName: 'original' };
+      if (kept.waiting) {
+        const used = inbox.some((file) => file.id !== id && collisionKey(file.filename) === collisionKey(kept.view.filename));
+        if (used) {
+          const filename = numberedComponent(kept.view.filename, 2);
+          restoredView = { ...kept.view, filename, path: `Inbox/${filename}` };
+          if (filename !== kept.view.filename) restoredName = 'changed';
+        }
+        inbox = [...inbox, restoredView].sort((x, y) => x.id - y.id);
+        const paper = papers.get(id);
+        if (paper) paper.view = restoredView;
+        if (kept.reading) {
+          setLiveView(id, { ...restoredView, ocrState: 'queued', ocrDetail: null });
+          restoredView = resolveView(id)!;
+          scheduleReading(id);
+        }
+      }
+      return { file: restoredView, restoredName };
     },
     show_in_folder: (a) => {
       const id = a.id as number;
+      if (binned.has(id)) return failure('notFound');
+      if (paperFor(id)?.gone) return failure('fileMissing');
       if (!resolveView(id)) return failure('notFound');
       return null;
     },
     undo_filing: (a) => {
       const id = a.id as number;
+      if (binned.has(id)) return failure('undoUnavailable');
+      if (paperFor(id)?.gone) return failure('undoUnavailable');
+      const currentNow = moved.get(id)?.current;
       const snapshot = filedUndo.get(id);
       if (snapshot) {
         filedUndo.delete(id);
         shelves.forEach((summary, index) => Object.assign(summary, snapshot.shelves[index]!));
         const restored = cloneMoved(snapshot.entry);
+        // A page turn or reading made after the move or rename stays as it is now.
+        if (currentNow) {
+          restored.current = {
+            ...restored.current,
+            rotatedDeg: currentNow.rotatedDeg,
+            ocrState: currentNow.ocrState,
+            ocrEngine: currentNow.ocrEngine,
+            ocrDetail: currentNow.ocrDetail,
+          };
+        }
+        const used = taken.has(`${restored.shelf}/${restored.year}/${collisionKey(restored.filename)}`)
+          || [...moved.entries()].some(([otherId, other]) => otherId !== id && other.shelf === restored.shelf
+            && other.year === restored.year && collisionKey(other.filename) === collisionKey(restored.filename));
+        let restoredName: 'original' | 'changed' = 'original';
+        if (used) {
+          const filename = uniqueName(restored.shelf, restored.year, restored.filename, id);
+          if (filename !== restored.filename) restoredName = 'changed';
+          restored.filename = filename;
+          restored.current = { ...restored.current, filename, path: `${restored.shelf}/${restored.year}/${filename}` };
+        }
         moved.set(id, restored);
         exhaustedUndo.add(id);
-        return { file: restored.current, restoredName: 'original' };
+        return { file: restored.current, restoredName };
       }
       if (exhaustedUndo.has(id)) return failure('undoUnavailable');
       const before = moved.get(id);
@@ -651,9 +953,23 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const summary = shelves.find((s) => s.shelf === before.shelf)!;
       summary.count -= 1;
       summary.lastFiledTitle = before.title;
-      const filename = scenario.nameTaken ? before.view.filename.replace(/(\.\w+)$/, ' (2)$1') : before.view.filename;
-      const view = { ...before.view, filename, path: `Inbox/${filename}` };
-      papers.get(id)!.view = view;
+      const baseName = scenario.nameTaken
+        ? numberedComponent(before.view.filename, 2)
+        : before.view.filename;
+      const view = {
+        ...before.view,
+        filename: baseName,
+        path: `Inbox/${baseName}`,
+        rotatedDeg: currentNow?.rotatedDeg ?? before.view.rotatedDeg,
+        ocrState: currentNow?.ocrState ?? before.view.ocrState,
+        ocrDetail: currentNow?.ocrDetail ?? before.view.ocrDetail,
+        ocrEngine: currentNow?.ocrEngine ?? before.view.ocrEngine,
+      };
+      const paper = papers.get(id);
+      if (paper) {
+        paper.view = view;
+        if (view.ocrState === 'queued') scheduleReading(id);
+      }
       inbox = [...inbox, view].sort((x, y) => x.id - y.id);
       return { file: view, restoredName: scenario.nameTaken ? 'changed' : 'original' };
     },
@@ -716,14 +1032,22 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       });
     },
     get_page_image: (a) => {
-      const view = resolveView(a.id as number);
+      const id = a.id as number;
+      if (binned.has(id)) return failure('notFound');
+      const view = resolveView(id);
       if (!view) return failure('notFound');
       const paper = paperFor(a.id as number)!;
       if (paper.gone) return failure('fileMissing');
       if (view.ocrState === 'needsPassword') return failure('needsPassword');
       return scenario.pageImage ? scenario.pageImage({ ...paper, view }, a.maxPx as number) : failure('unreadable');
     },
-    get_page_count: () => scenario.pageCount ?? 1,
+    get_page_count: (a) => {
+      const id = a.id as number;
+      if (binned.has(id)) return failure('notFound');
+      if (paperFor(id)?.gone) return failure('fileMissing');
+      if (!resolveView(id)) return failure('notFound');
+      return scenario.pageCount ?? 1;
+    },
     search: (a) => {
       const raw = (a.query as string).trim();
       const narrowFrom = typeof a.from === 'string' && a.from ? a.from : null;
@@ -734,13 +1058,21 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const typedActive = typedFrom !== null || typedTo !== null;
       const range = narrowFrom !== null || narrowTo !== null;
       if (!raw && !range && !typedActive) return [];
-      const docs = [...papers.values()].filter((p) => !binned.has(p.view.id)).map((p) => {
-        const view = viewOf(p.view.id) ?? p.view;
-        const filed = moved.has(p.view.id) ? moved.get(p.view.id)!.shelf : null;
+      const allPapers = new Map<number, FakePaper>();
+      for (const paper of papers.values()) allPapers.set(paper.view.id, paper);
+      // The papers that only fill a drawer are scenery: they join once something is done to them.
+      for (const [id, entry] of moved) {
+        if (!allPapers.has(id)) allPapers.set(id, { art: 'photo', view: entry.view, suggestion: fake(id, 'photo').suggestion });
+      }
+      const docs = [...allPapers.values()].filter((p) => !binned.has(p.view.id)).map((p) => {
+        const view = moved.get(p.view.id)?.current ?? p.view;
+        const filed = moved.get(p.view.id)?.shelf ?? view.shelf ?? null;
+        const record = textState.get(p.view.id) ?? view.ocrState;
         return {
           p, view, filed, name: view.filename,
           // A paper not read yet, or one that could not be read, can match on its name only.
-          body: ['done', 'partial', 'noText'].includes(view.ocrState) ? textOf(p.view.id) : '',
+          // Old words stay searchable while a re-reading is queued or running.
+          body: ['done', 'partial', 'noText'].includes(record) ? textOf(p.view.id) : '',
           date: view.date ?? null,
         };
       });
@@ -930,23 +1262,46 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       return page(correctedHits.hits, { typed: raw, used: corrected.join(' ') }, correctedHits.groups);
     },
     get_file: (a) => {
-      const view = asKept(a.id as number);
+      const id = a.id as number;
+      if (binned.has(id)) return failure('notFound');
+      const view = asKept(id);
       if (!view) return failure('notFound');
       return view;
     },
     list_shelf: (a) => {
-      const now = [...moved.values()].filter((m) => m.shelf === a.shelf).map((m) => m.current);
-      return [...now, ...already(a.shelf as string)].sort((x, y) => y.date!.localeCompare(x.date!));
+      const shelf = a.shelf as string;
+      if (!(SHELVES as readonly string[]).includes(shelf)) return failure('invalidShelf');
+      const now = [...moved.values()].filter((m) => m.shelf === shelf).map((m) => m.current);
+      return [...now, ...already(shelf)].sort((x, y) =>
+        (y.year ?? 0) - (x.year ?? 0)
+        || (y.date ?? '').localeCompare(x.date ?? '')
+        || x.path.localeCompare(y.path));
     },
     get_preview_text: (a) => {
-      const view = resolveView(a.id as number);
+      const id = a.id as number;
+      if (binned.has(id)) return failure('notFound');
+      if (paperFor(id)?.gone) return failure('fileMissing');
+      const view = resolveView(id);
       if (!view) return failure('notFound');
-      return { id: view.id, state: view.ocrState, text: view.ocrState === 'done' ? textOf(view.id) : '', engine: 'fake', detail: null };
+      // The stored reading's answer stays readable until the next reading replaces it.
+      const recorded = textState.get(id);
+      const state = recorded ?? view.ocrState;
+      const text = (state === 'done' || state === 'partial') ? textOf(id) : '';
+      const detail = state === 'failed' || state === 'needsPassword' || state === 'unsupported' || state === 'waiting'
+        ? view.ocrDetail : null;
+      return { id, state, text, engine: 'fake', detail };
     },
     'plugin:path|resolve_directory': () => documents,
     'plugin:path|join': (a) => joinPath(a.paths as string[]),
     'plugin:dialog|open': () => scenario.picked ?? null,
   };
+
+  const needsSession = new Set([
+    'list_inbox', 'get_file', 'suggest_file', 'describe_files', 'file_file', 'move_file', 'rename_file',
+    'rotate_file', 'read_again', 'show_in_folder', 'undo_filing', 'removal_check', 'remove_file',
+    'restore_removed', 'get_preview_text', 'get_page_image', 'get_page_count', 'shelf_summary',
+    'list_shelf', 'recent_filings', 'search',
+  ]);
 
   mockWindows('main');
   mockIPC(
@@ -962,32 +1317,37 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
           note();
           return value;
         };
+        const refuse = (code: string, message?: string) => {
+          note();
+          return Promise.reject({ code, message: message ?? failureMessage(cmd, code) });
+        };
         const configured = failures[cmd];
         if (configured) {
           const spec = typeof configured === 'string' ? { code: configured } : configured;
-          if (spec.code === 'moveFailed' && spec.message?.startsWith('This file moved')) {
-            const handler = handlers[cmd];
-            if (handler) {
-              try {
-                const result = handler(payload);
-                if (result && typeof (result as { then?: unknown }).then === 'function') {
-                  void (result as Promise<unknown>).catch(() => undefined);
-                }
-              } catch {
-                // The answer still reports that the file moved.
-              }
+          const handler = handlers[cmd];
+          if (!spec.after) return refuse(spec.code, spec.message);
+          const failAfter = (value?: unknown) => {
+            if (value && typeof (value as { then?: unknown }).then === 'function') {
+              return (value as Promise<unknown>).then(
+                () => refuse(spec.code, spec.message),
+                () => refuse(spec.code, spec.message),
+              );
             }
+            return refuse(spec.code, spec.message);
+          };
+          if (!handler) return failAfter();
+          try {
+            return failAfter(handler(payload));
+          } catch {
+            return refuse(spec.code, spec.message);
           }
-          return failure(spec.code, spec.message).then(finish, (error: unknown) => {
-            note();
-            throw error;
-          });
+        }
+        if (needsSession.has(cmd)) {
+          const blocked = sessionRefusal();
+          if (blocked) return refuse(blocked, status.message ?? undefined);
         }
         const handler = handlers[cmd];
-        if (!handler) return failure('internal').then(finish, (error: unknown) => {
-          note();
-          throw error;
-        });
+        if (!handler) return refuse('internal');
         let result: unknown;
         try {
           result = handler(payload);
@@ -1003,7 +1363,16 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         }
         return finish(result);
       };
-      const wait = held[cmd];
+      let wait = held[cmd];
+      const queue = nextHolds[cmd];
+      if (queue) {
+        while (queue.length && (queue[0]!.done || queue[0]!.used)) queue.shift();
+        if (queue.length) {
+          const gate = queue.shift()!;
+          gate.used = true;
+          wait = gate.promise;
+        }
+      }
       return wait ? wait.then(answer, answer) : answer();
     },
     { shouldMockEvents: true },
