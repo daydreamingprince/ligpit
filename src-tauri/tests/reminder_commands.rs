@@ -226,13 +226,28 @@ fn new_fixture(prefix: &str) -> Fixture {
     }
 }
 
-fn reopen_fixture(fixture: &Fixture, engine: Arc<dyn OcrEngine + Send + Sync>) -> Arc<AppState> {
-    let state = Arc::new(AppState::new(&fixture.app_data, engine));
-    state
-        .vault_use_existing(&fixture.root)
-        .expect("vault opens");
+/// Closes the first Ligpit before the second opens, as the app itself does:
+/// Windows does not let an index be replaced while another copy has it open.
+fn reopen_fixture(fixture: Fixture, engine: Arc<dyn OcrEngine + Send + Sync>) -> Fixture {
+    let Fixture {
+        _temp,
+        root,
+        app_data,
+        state,
+        _prefix,
+    } = fixture;
+    assert_eq!(Arc::strong_count(&state), 1, "nothing else keeps it open");
+    drop(state);
+    let state = Arc::new(AppState::new(&app_data, engine));
+    state.vault_use_existing(&root).expect("vault opens");
     assert_eq!(state.vault_status().state, VaultState::Ready);
-    state
+    Fixture {
+        _temp,
+        root,
+        app_data,
+        state,
+        _prefix,
+    }
 }
 
 fn import_ready(fixture: &Fixture, name: &str, seed: u8) -> (i64, String, String) {
@@ -938,7 +953,8 @@ fn reminders_survive_restart_and_index_rebuild() {
         .expect("done set");
     fx.state.done_reminder(done.clone()).expect("done");
 
-    let reopened = reopen_fixture(&fx, TestEngine::fixed(RECEIPT_TEXT));
+    let fx = reopen_fixture(fx, TestEngine::fixed(RECEIPT_TEXT));
+    let reopened = &fx.state;
     let rows = reopened.list_reminders(&today).expect("list after restart");
     assert_eq!(
         rows.len(),
@@ -959,7 +975,7 @@ fn reminders_survive_restart_and_index_rebuild() {
     assert_eq!(saved_snoozed.state, "snoozed");
     assert_eq!(saved_snoozed.snoozed_until.as_deref(), Some(until.as_str()));
     assert_eq!(metadata_of(&fx.root, &done).state, "done");
-    let row = shelf_row(&reopened, "Bills", &snoozed);
+    let row = shelf_row(reopened, "Bills", &snoozed);
     assert_eq!(row.state.as_deref(), Some("snoozed"));
     assert_eq!(row.snoozed_until.as_deref(), Some(until.as_str()));
 
@@ -971,7 +987,7 @@ fn reminders_survive_restart_and_index_rebuild() {
         .list_reminders(&until)
         .expect("list on snooze day after rebuild");
     assert_eq!(all_on_until.len(), 2);
-    let row = shelf_row(&reopened, "Bills", &snoozed);
+    let row = shelf_row(reopened, "Bills", &snoozed);
     assert_eq!(row.state.as_deref(), Some("snoozed"));
     assert_eq!(row.reminder_note.as_deref(), Some("Snoozed note"));
     assert_eq!(
