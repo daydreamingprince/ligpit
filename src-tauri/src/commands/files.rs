@@ -2850,6 +2850,10 @@ impl AppState {
                 "This paper's details are still being matched. Try again after Ligpit checks the folder.",
             ));
         }
+        #[cfg(debug_assertions)]
+        if let Some(pause) = super::testing::take_edit_pause_for(&row.vault_rel_path) {
+            pause.enter_and_wait();
+        }
         let mut metadata_record = previous_metadata
             .clone()
             .unwrap_or_else(|| metadata_from_row(&row));
@@ -3455,6 +3459,10 @@ impl AppState {
         let current_money_result = money::read(&session.root, &record.sha256);
         let current_money_unreadable = current_money_result.is_err();
         let current_money = current_money_result.ok().flatten();
+        #[cfg(debug_assertions)]
+        if let Some(pause) = super::testing::take_undo_pause_for(&record.filed_rel_path) {
+            pause.enter_and_wait();
+        }
         let (restored_rel_path, restored_filename) = {
             let _storage = self.lock_storage();
             let restore_year_rel = crate::vault::is_year_dir_rel(&restore_parent_rel)

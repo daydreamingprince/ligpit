@@ -40,8 +40,12 @@ Command error codes:
 | `notFile` | The path is not a regular file. |
 | `shelfRequired` | `file_file` was called without a drawer. |
 | `invalidShelf` | The drawer is not one of the six. |
-| `invalidDate` | A date was not a real `YYYY-MM-DD` date. |
-| `metadataFailed` | The file's metadata could not be saved. |
+| `invalidDate` | A date was not a real `YYYY-MM-DD` date, or a snooze date was not after today. |
+| `invalidSha` | A paper's content hash was not valid. Nothing was changed. |
+| `invalidNote` | A reminder note was too long or had an unsupported character. Nothing was changed. |
+| `noReminder` | The paper has no reminder for that action. Nothing was changed. |
+| `nothingToUndo` | There is no reminder action to undo in this Vault session. Nothing was changed. |
+| `metadataFailed` | The file's metadata could not be saved or was damaged. A damaged record is left untouched. |
 | `invalidAmount` | A money field was not a valid amount, currency code or direction. Nothing was changed. |
 | `moneyFailed` | A typed money change could not be read or saved, or the paper's money record is damaged. Nothing was changed. Damaged records never block filing, moving or Undo when no typed money change is involved, and are left untouched. |
 | `moveFailed` | A move failed and nothing was lost. For `file_file` the file is still in Inbox; for a filed paper the message names a read-only folder or says nothing was changed. |
@@ -50,7 +54,7 @@ Command error codes:
 | `fileChanged` | The file's bytes no longer match what Ligpit filed, so nothing was moved. |
 | `fileInUse` | Windows refused the move because another program has the file open. |
 | `notDownloaded` | The file is a synced-folder placeholder that is not downloaded. |
-| `newerLigpit` | A newer Ligpit saved this paper's details or money record and a typed money change would replace it. Nothing was moved or written. Without a typed money change, a newer money record is left untouched and does not block the action. |
+| `newerLigpit` | A newer Ligpit saved this paper's details or money record. Reminder changes and typed money changes refuse it and leave it untouched; nothing was moved or written. Without a typed money change, a newer money record is left untouched and does not block the action. |
 | `unsupported` | Ligpit does not read this type of file. |
 | `showFailed` | The system could not show the file in Finder or Explorer. |
 | `indexFailed` | The index could not be read, rebuilt or updated. |
@@ -206,6 +210,25 @@ does not.
 
 `file` is the updated `FileView`; `from` is the Vault-relative path before the
 command ran. Returned by `file_file`, `move_file` and `rename_file`.
+
+### `ReminderRow`
+
+```json
+{
+  "sha256": "5f0c...",
+  "path": "Bills/2026/water-bill.pdf",
+  "title": "Water bill, Acme Utilities",
+  "shelf": "Bills",
+  "dueDate": "2026-03-14",
+  "state": "pending",
+  "note": "Bring the blue slip"
+}
+```
+
+One open reminder. `shelf` is `null` for papers in Inbox. `state` is
+`pending` or `snoozed` in the lists; a snoozed reminder is left out until its
+snooze date. `note` is `null` when there is no note. Identical copies of the
+same paper show once.
 
 ## Commands
 
@@ -1119,6 +1142,138 @@ network. If the system cannot launch the browser the command returns
 `openFailed` with the message
 `Couldn't open your browser. You can copy the address.`, and the About screen
 shows that sentence while keeping each address on screen to copy.
+
+### `coming_up(today)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `today` | string | Local calendar date as `YYYY-MM-DD`. |
+
+Result: `ReminderRow[]` of overdue papers and papers due within 30 days of
+`today`, inclusive, overdue first and then by due date. A snoozed reminder
+stays out until its snooze date. Papers are read from the index and only open
+reminders have their saved details opened; no money record, QR record or saved
+paper text is read. The old `reminders` table is not read. A paper whose
+indexed path is missing is matched by content when possible, so a rename
+outside Ligpit still appears at its new path.
+
+### `list_reminders(today)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `today` | string | Local calendar date as `YYYY-MM-DD`. |
+
+Result: `ReminderRow[]` of every open reminder, however far off, in the same
+order as `coming_up`. There is no 30-day limit. A snoozed reminder stays out
+until its snooze date. The same read rules apply: no money record, QR record
+or saved paper text is read.
+
+### `set_reminder(sha256, dueDate, note)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `sha256` | string | Content hash of a paper in the Vault. |
+| `dueDate` | string | Local calendar date as `YYYY-MM-DD`. |
+| `note` | string or null | Optional short note; whitespace only is stored as `null`. |
+
+Result: no value (`null`).
+
+Sets the reminder to `pending` and clears any snooze and undo state for it.
+The note is trimmed and limited to 8192 bytes. The paper is found through the
+index by content; the folder is not scanned. If the indexed path is missing,
+the paper's content is matched on disk at its new path and its saved path is
+updated. The command takes all file gates for the hash in ascending id order,
+then the content gate, then the Vault session's reminder lock, and updates the
+index so drawer lists show the new date, note and state immediately. A damaged
+or newer saved-details record is left untouched and returns `metadataFailed`
+or `newerLigpit`. Errors return `invalidSha`, `invalidDate`, `invalidNote`,
+`notFound`, `noVault` or `metadataFailed` with a plain sentence and no path or
+paper text.
+
+### `remove_reminder(sha256)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `sha256` | string | Content hash of a paper in the Vault. |
+
+Result: no value (`null`).
+
+Clears the reminder's due date, note and snooze, sets its state to `none` and
+clears its notice mark. Takes the same gates and updates the index like
+`set_reminder`. A paper with no reminder returns `noReminder`. Damaged or newer
+saved details are left untouched.
+
+### `snooze_reminder(sha256, until)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `sha256` | string | Content hash of a paper in the Vault. |
+| `until` | string | Date after today as `YYYY-MM-DD`. |
+
+Result: no value (`null`).
+
+Sets an open reminder to `snoozed` until `until`; it reappears in Coming Up and
+the full list on that date. `until` must be after today's local date. Takes the
+same gates and updates the index like `set_reminder`, so a snooze during a
+filing, move, rename or Undo cannot be overwritten. `until` today or earlier,
+or an invalid date, returns `invalidDate`. A paper with no open reminder
+returns `noReminder`.
+
+### `done_reminder(sha256)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `sha256` | string | Content hash of a paper in the Vault. |
+
+Result: no value (`null`).
+
+Marks an open reminder `done` and clears its notice mark. It leaves the due
+date and note in saved details and removes it from the lists. The undo state
+is kept in the current Vault session only. Takes the same gates and updates
+the index like `set_reminder`. A paper with no open reminder returns
+`noReminder`.
+
+### `undo_done(sha256)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `sha256` | string | Content hash of a paper in the Vault. |
+
+Result: no value (`null`).
+
+Puts back a reminder marked done in this Vault session, restoring its earlier
+state and snooze date. After a restart, a still-`done` paper can still be put
+back as pending or snoozed. Takes the same gates and updates the index.
+Returns `nothingToUndo` when there is nothing to put back.
+
+### `undo_snooze(sha256)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `sha256` | string | Content hash of a paper in the Vault. |
+
+Result: no value (`null`).
+
+Puts a snoozed reminder back to its earlier state, snooze date and notice mark
+from this Vault session. The undo state is dropped when another folder is
+opened or the app restarts. Takes the same gates and updates the index.
+Returns `nothingToUndo` when there is no snooze to undo.
 
 ## Events
 

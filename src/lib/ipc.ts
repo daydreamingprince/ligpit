@@ -38,6 +38,18 @@ export interface FileView {
   rotatedDeg: number;
 }
 
+export interface ReminderRow {
+  sha256: string;
+  path: string;
+  title: string;
+  shelf: Shelf | null;
+  /** YYYY-MM-DD */
+  dueDate: string;
+  /** "pending" or "snoozed" in the lists. */
+  state: string;
+  note: string | null;
+}
+
 export type DocKind = 'receipt' | 'warranty' | 'bill' | 'id' | 'medical' | 'letter' | 'unknown';
 
 export interface DescribedFile {

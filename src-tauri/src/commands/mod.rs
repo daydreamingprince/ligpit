@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 pub mod files;
 pub mod links;
+pub mod reminders;
 pub mod search;
 pub mod vault;
 
@@ -26,6 +27,7 @@ pub use files::{
     FileEdits, FileResult, FileView, PageImage, PreviewText, ReminderView, ShelfSummary,
     SuggestionView, UndoResult,
 };
+pub use reminders::ReminderRow;
 pub use search::SearchResult;
 pub use vault::{SettingsView, VaultChoice, VaultInspect, VaultState, VaultStatus};
 
@@ -202,6 +204,7 @@ pub(crate) struct VaultSession {
     pub(crate) root: PathBuf,
     pub(crate) db: Arc<Db>,
     pub(crate) queue: Arc<OcrQueue>,
+    pub(crate) reminders: Mutex<crate::reminders::Reminders>,
     pub(crate) waiting_details: Arc<Mutex<HashMap<String, String>>>,
     pub(crate) choice_cache: Arc<crate::money::ChoiceCache>,
     pub(crate) money_reading_cache: Mutex<crate::commands::files::MoneyReadingCache>,
@@ -681,6 +684,10 @@ impl AppState {
             Arc::clone(&self.sink),
             Arc::clone(&waiting_details),
         );
+        let reminders = Mutex::new(crate::reminders::Reminders::with_papers(
+            root.clone(),
+            Arc::clone(&db),
+        ));
         let sync_kind = sync::detect_synced_root(&root);
         let status = VaultStatus {
             state: VaultState::Ready,
@@ -695,6 +702,7 @@ impl AppState {
                 root,
                 db,
                 queue,
+                reminders,
                 waiting_details,
                 choice_cache,
                 money_reading_cache: Mutex::new(crate::commands::files::MoneyReadingCache::new()),
@@ -1582,6 +1590,8 @@ pub mod testing {
     static FILING_AFTER_READING_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> =
         Mutex::new(Vec::new());
     static CHANGED_FILING_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
+    static EDIT_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
+    static UNDO_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
 
     pub fn pause_next_page_image(marker: &str) -> Arc<PauseGate> {
         let gate = Arc::new(PauseGate::new());
@@ -1690,6 +1700,60 @@ pub mod testing {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
+    }
+
+    pub fn pause_next_edit(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        EDIT_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub fn pause_next_move(marker: &str) -> Arc<PauseGate> {
+        pause_next_edit(marker)
+    }
+
+    pub fn pause_next_rename(marker: &str) -> Arc<PauseGate> {
+        pause_next_edit(marker)
+    }
+
+    pub fn clear_edit_pauses() {
+        EDIT_PAUSE.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+
+    pub(crate) fn take_edit_pause_for(path: &str) -> Option<Arc<PauseGate>> {
+        let mut slot = EDIT_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
+        let index = slot
+            .iter()
+            .position(|(_, marker)| path.contains(marker.as_str()))?;
+        Some(slot.remove(index).0)
+    }
+
+    pub fn pause_next_undo(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        UNDO_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub fn pause_next_undo_filing(marker: &str) -> Arc<PauseGate> {
+        pause_next_undo(marker)
+    }
+
+    pub fn clear_undo_pauses() {
+        UNDO_PAUSE.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+
+    pub(crate) fn take_undo_pause_for(path: &str) -> Option<Arc<PauseGate>> {
+        let mut slot = UNDO_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
+        let index = slot
+            .iter()
+            .position(|(_, marker)| path.contains(marker.as_str()))?;
+        Some(slot.remove(index).0)
     }
 
     pub fn money_reading_cache_stats(

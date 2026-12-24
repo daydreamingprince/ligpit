@@ -99,7 +99,7 @@ pub struct IndexReminder {
 }
 
 /// Where the rebuildable index says each paper is and what content it has.
-pub trait Papers {
+pub trait Papers: Send + Sync {
     fn path_for(&self, sha256: &str) -> Option<String>;
     fn is_at(&self, rel_path: &str, sha256: &str) -> bool;
     fn open_reminders(&self) -> Option<Vec<IndexReminder>> {
@@ -482,6 +482,19 @@ impl Reminders {
         let horizon = today
             .checked_add_days(Days::new(COMING_UP_DAYS))
             .unwrap_or(NaiveDate::MAX);
+        self.open_reminders(today, Some(horizon))
+    }
+
+    /// Every open reminder, however far off, in the same order as Coming Up.
+    pub fn list_reminders(&self, today: NaiveDate) -> Result<Vec<ReminderRow>, ReminderError> {
+        self.open_reminders(today, None)
+    }
+
+    fn open_reminders(
+        &self,
+        today: NaiveDate,
+        horizon: Option<NaiveDate>,
+    ) -> Result<Vec<ReminderRow>, ReminderError> {
         let loaded =
             load_papers_for_coming_up(&self.vault, self.papers.as_deref(), today, horizon)?;
         let mut rows = Vec::new();
@@ -503,9 +516,14 @@ impl Reminders {
                     }
                 }
             }
-            let in_window = due_date <= horizon
-                || (metadata.state == "snoozed"
-                    && snoozed_until.is_some_and(|until| until <= horizon));
+            let in_window = match horizon {
+                Some(horizon) => {
+                    due_date <= horizon
+                        || (metadata.state == "snoozed"
+                            && snoozed_until.is_some_and(|until| until <= horizon))
+                }
+                None => true,
+            };
             if !in_window {
                 continue;
             }
@@ -590,6 +608,30 @@ impl Reminders {
         if previous_due.as_deref() != Some(due_key.as_str()) || previous_state == "done" {
             let _ = self.clear_notice_mark(sha256);
         }
+        Ok(())
+    }
+
+    /// Clears the reminder's date, note and snooze and sets its state to `none`.
+    pub fn remove_reminder(&mut self, sha256: &str) -> Result<(), ReminderError> {
+        if !metadata::is_valid_sha256(sha256) {
+            return Err(MetadataError::InvalidHash.into());
+        }
+        let mut record = self.load_reminder(sha256)?;
+        if record.state == "none"
+            && record.due_date.is_none()
+            && record.reminder_note.is_none()
+            && record.snoozed_until.is_none()
+        {
+            return Err(ReminderError::NoReminder);
+        }
+        record.due_date = None;
+        record.reminder_note = None;
+        record.snoozed_until = None;
+        record.state = "none".to_string();
+        metadata::write_metadata(&self.vault, &record)?;
+        self.done_undo.remove(sha256);
+        self.snooze_undo.remove(sha256);
+        self.clear_notice_mark(sha256)?;
         Ok(())
     }
 
@@ -1073,14 +1115,75 @@ fn index_paper_path(
     sha256: &str,
     metadata_path: Option<&str>,
 ) -> Option<String> {
-    if let Some(path) = index.path_for(sha256) {
-        if index.is_at(&path, sha256) && is_regular_file(&vault.join(&path)) {
-            return Some(path);
+    let indexed_path = index.path_for(sha256);
+    if let Some(path) = indexed_path.as_deref() {
+        if index.is_at(path, sha256) && is_regular_file(&vault.join(path)) {
+            return Some(path.to_string());
         }
     }
     if let Some(path) = metadata_path {
         if index.is_at(path, sha256) && is_regular_file(&vault.join(path)) {
             return Some(path.to_string());
+        }
+    }
+    indexed_path.as_ref()?;
+    find_path_by_content(vault, sha256)
+}
+
+/// Finds one paper by its content hash when its indexed and remembered paths
+/// are missing, for example after a rename outside Ligpit. It hashes files in
+/// the drawers and Inbox only; it does not scan metadata, OCR, money or QR records.
+fn find_path_by_content(vault: &Path, sha256: &str) -> Option<String> {
+    let mut roots = vec![("Inbox".to_string(), vault.join("Inbox"))];
+    for shelf in paths::shelves() {
+        roots.push((
+            shelf.folder_name().to_string(),
+            paths::shelf_dir(vault, shelf),
+        ));
+    }
+    for (rel_prefix, dir) in roots {
+        if let Some(found) = find_content_below(&dir, &rel_prefix, sha256) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_content_below(dir: &Path, rel_prefix: &str, sha256: &str) -> Option<String> {
+    let entries = fs::read_dir(dir).ok()?;
+    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let rel_path = format!("{rel_prefix}/{name}");
+        if !metadata::is_valid_rel_path(&rel_path) {
+            continue;
+        }
+        let path = entry.path();
+        match fsops::entry_kind_no_follow(&path) {
+            Ok(Some(fsops::EntryKind::Dir)) => {
+                if let Some(found) = find_content_below(&path, &rel_path, sha256) {
+                    return Some(found);
+                }
+            }
+            Ok(Some(fsops::EntryKind::File)) => {
+                if fsops::is_cloud_placeholder(&path).unwrap_or(false) {
+                    continue;
+                }
+                if fsops::sha256_file(&path)
+                    .ok()
+                    .is_some_and(|digest| digest == sha256)
+                {
+                    return Some(rel_path);
+                }
+            }
+            _ => {}
         }
     }
     None
@@ -1090,7 +1193,7 @@ fn load_papers_for_coming_up(
     vault: &Path,
     index: Option<&dyn Papers>,
     today: NaiveDate,
-    horizon: NaiveDate,
+    horizon: Option<NaiveDate>,
 ) -> Result<BTreeMap<String, LivePaper>, ReminderError> {
     if let Some(index) = index {
         if let Some(rows) = index.open_reminders() {
@@ -1104,7 +1207,7 @@ fn load_papers_for_coming_up(
     load_reminder_papers(vault, index)
 }
 
-fn index_row_in_window(row: &IndexReminder, today: NaiveDate, horizon: NaiveDate) -> bool {
+fn index_row_in_window(row: &IndexReminder, today: NaiveDate, horizon: Option<NaiveDate>) -> bool {
     if !matches!(row.state.as_str(), "pending" | "snoozed") {
         return false;
     }
@@ -1119,8 +1222,13 @@ fn index_row_in_window(row: &IndexReminder, today: NaiveDate, horizon: NaiveDate
             }
         }
     }
-    due_date <= horizon
-        || (row.state == "snoozed" && snoozed_until.is_some_and(|until| until <= horizon))
+    match horizon {
+        Some(horizon) => {
+            due_date <= horizon
+                || (row.state == "snoozed" && snoozed_until.is_some_and(|until| until <= horizon))
+        }
+        None => true,
+    }
 }
 
 fn index_row_could_fire(row: &IndexReminder, today: NaiveDate, time: (u32, u32, u32)) -> bool {
