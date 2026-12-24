@@ -461,8 +461,17 @@ fn missing_paper_is_not_searched_again_until_the_folder_changes_or_opens_again_a
 
     // Opening the folder again picks up a paper that came back in the meantime.
     fs::write(fixture.root.join("Bills/2026/restored.pdf"), deleted_bytes).expect("restore paper");
-    let reopened = Arc::new(AppState::new(&fixture.app_data, Arc::new(QuietEngine)));
-    reopened.vault_use_existing(&fixture.root).expect("reopen");
+    // The first Ligpit closes before the second opens, as the app itself does.
+    let Fixture {
+        _temp,
+        root,
+        app_data,
+        state,
+    } = fixture;
+    assert_eq!(Arc::strong_count(&state), 1, "nothing else keeps it open");
+    drop(state);
+    let reopened = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+    reopened.vault_use_existing(&root).expect("reopen");
     let rows = reopened.coming_up(date_text(today())).expect("coming up");
     assert_eq!(rows.len(), 2);
     let paths: Vec<&str> = rows.iter().map(|row| row.path.as_str()).collect();
