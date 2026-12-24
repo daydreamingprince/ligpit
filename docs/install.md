@@ -4,9 +4,6 @@ Ligpit is a free desktop app that puts your receipts, bills, IDs and PDFs into
 ordinary folders you choose. It works offline, has no account, and does not
 send your papers anywhere. Version 0.1.0 is an early preview.
 
-**Ligpit is not out yet. There is nothing to download.** These steps show how
-it will go.
-
 Ligpit does not have a paid signing certificate yet. That means macOS and
 Windows show a warning the first time you open it. This page tells you what
 warning to expect, why it appears, and how to open Ligpit anyway after you
