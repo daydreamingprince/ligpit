@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "sha256": "8dc0e71bad95e9e58a63c137a8bbd0b3484f729c6dd559d625a2123a906c9ade",
+  "last_known_rel_path": "Warranties/2026/ladder-warranty.png",
+  "store": "Acme Hardware",
+  "item": "Invented Ladder",
+  "date": "2026-04-02",
+  "due_date": "2027-04-15",
+  "reminder_note": "Invented reminder B",
+  "state": "pending",
+  "snoozed_until": null,
+  "filed_at_us": 1798103874876867
+}

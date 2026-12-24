@@ -43,3 +43,8 @@ macOS test using `sips`; they are not committed. Other PDF fixtures (text
 layer, scanned image, mixed text and scanned pages, zero-page and huge-page
 files) are synthesized in `src-tauri/tests/ocr.rs` and
 `src-tauri/tests/pdf_text.rs` so the tests run offline.
+- `v010-round-trip/Vault` is a 96 KB folder made by the real `v0.1.0` code
+  from six synthetic invented PNGs (file, undo and re-file, move, rename,
+  rotate, basket remove and restore, index rebuild). See
+  `v010-round-trip/README.md` for the exact sequence. It checks that present
+  code opens a real old folder without changing its papers or metadata.

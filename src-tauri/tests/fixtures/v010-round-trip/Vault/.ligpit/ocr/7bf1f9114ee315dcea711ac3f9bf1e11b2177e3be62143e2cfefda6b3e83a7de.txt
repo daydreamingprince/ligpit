@@ -1,0 +1,7 @@
+engine: q59-seed
+state: done
+rotation: 270
+
+CORNER SHOP 29838
+TOTAL PHP 89524.50
+Thank you

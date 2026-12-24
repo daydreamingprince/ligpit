@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "sha256": "50a1513f3c1e16e693a1016b324fd9830239e319b634fbf400e1e52424f377ae",
+  "last_known_rel_path": "Medical/2026/passport-again.png",
+  "store": "Example Office",
+  "item": "Invented Passport",
+  "date": "2026-06-03",
+  "due_date": "2027-02-03",
+  "reminder_note": "Invented reminder D",
+  "state": "pending",
+  "snoozed_until": null,
+  "filed_at_us": 1798103875001317
+}

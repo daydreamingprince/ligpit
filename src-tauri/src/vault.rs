@@ -2384,6 +2384,7 @@ fn scan_vault_inner(
             .map(|file| (file.sha256.as_str(), file.rel_path.as_str()))
             .collect();
         let _ = crate::money::recover_left_behind(&root, &papers);
+        let _ = crate::qr::recover_left_behind(&root, &papers);
     }
 
     let mut paths_by_sha: BTreeMap<&str, Vec<&str>> = BTreeMap::new();

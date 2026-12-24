@@ -1770,7 +1770,22 @@ fn carry_over_record(
 /// Conservative check used by recovery: a valid metadata record for another
 /// hash whose path matches, or any record that cannot be read safely, means
 /// metadata cannot prove who owns the path, so nothing is carried over.
-fn metadata_could_own_path(vault: &Path, normalized_rel_path: &str, except_sha256: &str) -> bool {
+fn metadata_is_earlier_copy(old: &metadata::Metadata, new: &metadata::Metadata) -> bool {
+    let mut old = old.clone();
+    let mut new = new.clone();
+    old.sha256.clear();
+    new.sha256.clear();
+    old.last_known_rel_path.clear();
+    new.last_known_rel_path.clear();
+    old == new
+}
+
+fn metadata_other_owner_blocks_path(
+    vault: &Path,
+    normalized_rel_path: &str,
+    new_sha256: &str,
+    new_metadata: &metadata::Metadata,
+) -> bool {
     let dir = metadata::metadata_dir(vault);
     match fs::symlink_metadata(&dir) {
         Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
@@ -1793,12 +1808,16 @@ fn metadata_could_own_path(vault: &Path, normalized_rel_path: &str, except_sha25
         let Some(stem) = name.strip_suffix(".json") else {
             continue;
         };
-        if stem == except_sha256 || !metadata::is_valid_sha256(stem) {
+        if stem == new_sha256 || !metadata::is_valid_sha256(stem) {
             continue;
         }
         match metadata::read_metadata(vault, stem) {
             Ok(Some(record)) => {
+                let same_history = metadata_is_earlier_copy(&record, new_metadata)
+                    || (record.filed_at_us.is_some()
+                        && record.filed_at_us == new_metadata.filed_at_us);
                 if metadata::normalize_rel_path(&record.last_known_rel_path) == normalized_rel_path
+                    && !same_history
                 {
                     return true;
                 }
@@ -1843,24 +1862,35 @@ pub fn recover_left_behind(
         if present_hashes.contains(record.sha256.as_str()) {
             continue;
         }
-        let key = metadata::normalize_rel_path(&record.last_known_rel_path);
-        let Some(owners) = papers_by_path.get(&key) else {
-            continue;
+        let record_key = metadata::normalize_rel_path(&record.last_known_rel_path);
+        let key = match papers_by_path.get(&record_key) {
+            Some(owners) if owners.len() == 1 => record_key,
+            Some(_) => continue,
+            None => {
+                // v0.1 moves and renames update details but leave money and QR
+                // record paths pointing at the old place. Follow the old
+                // details record for this same hash when the old path is empty.
+                let old_metadata = match metadata::read_metadata(vault, &record.sha256) {
+                    Ok(Some(metadata)) => metadata,
+                    _ => continue,
+                };
+                if !metadata::is_valid_rel_path(&old_metadata.last_known_rel_path) {
+                    continue;
+                }
+                let metadata_key = metadata::normalize_rel_path(&old_metadata.last_known_rel_path);
+                if metadata_key == record_key {
+                    continue;
+                }
+                match papers_by_path.get(&metadata_key) {
+                    Some(owners) if owners.len() == 1 => metadata_key,
+                    _ => continue,
+                }
+            }
         };
-        if owners.len() != 1 {
-            continue;
-        }
         candidates.entry(key).or_default().push(record);
     }
     let mut copied = Vec::new();
     for (key, candidates_for_path) in candidates {
-        if candidates_for_path.len() != 1 {
-            continue;
-        }
-        let record = candidates_for_path[0];
-        if record.source != MoneySource::Typed {
-            continue;
-        }
         let Some(owners) = papers_by_path.get(&key) else {
             continue;
         };
@@ -1868,23 +1898,73 @@ pub fn recover_left_behind(
             continue;
         }
         let (new_sha256, new_rel_path) = owners[0];
-        // Only carry over when the details really moved: the old metadata
-        // record is gone, the new hash has a detailed record at the same path,
-        // and no other metadata record still claims that path.
-        let old_metadata_gone = matches!(metadata::read_metadata(vault, &record.sha256), Ok(None));
-        if !old_metadata_gone {
-            continue;
-        }
-        let new_metadata_moved = match metadata::read_metadata(vault, new_sha256) {
-            Ok(Some(metadata)) => {
-                metadata::normalize_rel_path(&metadata.last_known_rel_path) == key
+        let new_metadata = match metadata::read_metadata(vault, new_sha256) {
+            Ok(Some(metadata))
+                if metadata::normalize_rel_path(&metadata.last_known_rel_path) == key =>
+            {
+                metadata
             }
-            _ => false,
+            _ => continue,
         };
-        if !new_metadata_moved {
-            continue;
+        let mut compatible: Vec<(&MoneyRecord, Option<std::time::SystemTime>)> = Vec::new();
+        for record in candidates_for_path {
+            if record.source != MoneySource::Typed {
+                continue;
+            }
+            let old_metadata = match metadata::read_metadata(vault, &record.sha256) {
+                Ok(metadata) => metadata,
+                Err(_) => continue,
+            };
+            let modified = if let Some(old_metadata) = &old_metadata {
+                if metadata::normalize_rel_path(&old_metadata.last_known_rel_path) != key
+                    || !metadata_is_earlier_copy(old_metadata, &new_metadata)
+                {
+                    continue;
+                }
+                fs::metadata(metadata::metadata_path(vault, &record.sha256))
+                    .and_then(|meta| meta.modified())
+                    .ok()
+            } else {
+                None
+            };
+            compatible.push((record, modified));
         }
-        if metadata_could_own_path(vault, &key, new_sha256) {
+        let record = match compatible.len() {
+            0 => continue,
+            1 => compatible[0].0,
+            _ => {
+                let mut newest: Option<std::time::SystemTime> = None;
+                let mut newest_record = None;
+                let mut tied = false;
+                for (candidate, modified) in &compatible {
+                    let Some(modified) = modified else {
+                        tied = true;
+                        break;
+                    };
+                    match newest {
+                        None => {
+                            newest = Some(*modified);
+                            newest_record = Some(*candidate);
+                        }
+                        Some(current) if *modified > current => {
+                            newest = Some(*modified);
+                            newest_record = Some(*candidate);
+                            tied = false;
+                        }
+                        Some(current) if *modified == current => tied = true,
+                        _ => {}
+                    }
+                }
+                if tied {
+                    continue;
+                }
+                let Some(record) = newest_record else {
+                    continue;
+                };
+                record
+            }
+        };
+        if metadata_other_owner_blocks_path(vault, &key, new_sha256, &new_metadata) {
             continue;
         }
         if let Some(new_record) =
