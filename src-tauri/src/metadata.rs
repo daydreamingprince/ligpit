@@ -848,7 +848,58 @@ pub(crate) fn write_pending_restore(
     if bytes.len() as u64 > MAX_PENDING_RESTORE_BYTES {
         return false;
     }
-    atomic_replace_file(&dir.join(format!("{sha256}.json")), &bytes).is_ok()
+    let target = dir.join(format!("{sha256}.json"));
+    match kind_of(&target) {
+        Ok(None) => {}
+        Ok(Some(EntryKind::File)) => {
+            if !valid_pending_restore_record(&target, sha256)
+                && keep_aside_broken_record(&target).is_err()
+            {
+                return false;
+            }
+        }
+        Ok(Some(_)) => {
+            if keep_aside_broken_record(&target).is_err() {
+                return false;
+            }
+        }
+        Err(_) => return false,
+    }
+    atomic_replace_file(&target, &bytes).is_ok()
+}
+
+fn valid_pending_restore_record(path: &Path, sha256: &str) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.len() > MAX_PENDING_RESTORE_BYTES {
+        return false;
+    }
+    let Ok(Some(bytes)) = read_capped(path, MAX_PENDING_RESTORE_BYTES) else {
+        return false;
+    };
+    let Ok(record) = serde_json::from_slice::<PendingRestore>(&bytes) else {
+        return false;
+    };
+    if record.version != METADATA_VERSION || record.sha256 != sha256 {
+        return false;
+    }
+    if record
+        .replaces
+        .as_deref()
+        .is_some_and(|replaces| !is_valid_sha256(replaces))
+    {
+        return false;
+    }
+    if let Some(metadata) = &record.metadata {
+        if metadata.version != METADATA_VERSION
+            || metadata.sha256 != sha256
+            || validate_metadata_fields(metadata).is_err()
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Finishes restore records left by an Undo whose details write failed.
@@ -1113,6 +1164,43 @@ pub fn write_ocr_record(
     record: &OcrRecord,
 ) -> Result<(), MetadataError> {
     write_ocr_record_with_rotation(vault, sha256, record, None)
+}
+
+/// Moves a damaged record to a hidden sibling before a fresh one is written.
+/// Hidden names are ignored by the record scans, so the copy stays available
+/// for recovery without being mistaken for a live record.
+fn keep_aside_broken_record(path: &Path) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "record name is not UTF-8"))?;
+    for attempt in 0..64u32 {
+        let nonce: u64 = rand::random();
+        let name = if attempt == 0 {
+            format!(".broken-{file_name}-{nonce:016x}")
+        } else {
+            format!(".broken-{file_name}-{nonce:016x}-{attempt}")
+        };
+        let target = parent.join(name);
+        if fs::symlink_metadata(&target).is_ok() {
+            continue;
+        }
+        match retry_windows_in_use(|| fs::rename(path, &target)) {
+            Ok(()) => {
+                let _ = sync_parent_dir(parent);
+                return Ok(());
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(source) => return Err(source),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no backup name",
+    ))
 }
 
 pub fn write_ocr_record_with_rotation(

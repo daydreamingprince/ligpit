@@ -544,43 +544,75 @@ fn created_year_dirs_path(vault: &Path) -> PathBuf {
     vault.join(".ligpit").join(CREATED_YEAR_DIRS_FILE)
 }
 
-/// Lists the year folders this Vault knows Ligpit created. The record is
-/// untrusted input from a synced folder: links, oversized, damaged or
-/// unexpected entries are ignored.
-pub fn read_created_year_dirs(vault: &Path) -> HashSet<String> {
-    let mut out = HashSet::new();
-    if !matches!(kind_of(vault), Ok(Some(EntryKind::Dir))) {
-        return out;
+fn parse_created_year_dirs_file(path: &Path) -> Option<HashSet<String>> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_CREATED_YEAR_DIRS_BYTES {
+        return None;
     }
-    let dir = vault.join(".ligpit");
-    if !matches!(kind_of(&dir), Ok(Some(EntryKind::Dir))) {
-        return out;
-    }
-    let path = created_year_dirs_path(vault);
-    if !matches!(kind_of(&path), Ok(Some(EntryKind::File))) {
-        return out;
-    }
-    let Ok(meta) = fs::symlink_metadata(&path) else {
-        return out;
-    };
-    if meta.len() > MAX_CREATED_YEAR_DIRS_BYTES {
-        return out;
-    }
-    let Ok(bytes) = fs::read(&path) else {
-        return out;
-    };
-    let Ok(parsed) = serde_json::from_slice::<CreatedYearDirsFile>(&bytes) else {
-        return out;
-    };
+    let bytes = fs::read(path).ok()?;
+    let parsed = serde_json::from_slice::<CreatedYearDirsFile>(&bytes).ok()?;
     if parsed.version != 1 {
-        return out;
+        return None;
     }
+    let mut out = HashSet::new();
     for rel in parsed.dirs {
         if is_year_dir_rel(&rel) {
             out.insert(rel);
         }
     }
-    out
+    Some(out)
+}
+
+/// Moves a damaged created-year record aside before a fresh one replaces it.
+/// Returns false when no safe backup name or rename is available.
+fn keep_aside_broken_created_year_dirs(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    for attempt in 0..64u32 {
+        let nonce: u64 = rand::random();
+        let name = if attempt == 0 {
+            format!("{file_name}.broken-{nonce:016x}")
+        } else {
+            format!("{file_name}.broken-{nonce:016x}-{attempt}")
+        };
+        let target = parent.join(name);
+        if fs::symlink_metadata(&target).is_ok() {
+            continue;
+        }
+        match fs::rename(path, &target) {
+            Ok(()) => {
+                if let Ok(dir) = fs::File::open(parent) {
+                    let _ = dir.sync_all();
+                }
+                return true;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Lists the year folders this Vault knows Ligpit created. The record is
+/// untrusted input from a synced folder: links, oversized, damaged or
+/// unexpected entries are ignored.
+pub fn read_created_year_dirs(vault: &Path) -> HashSet<String> {
+    if !matches!(kind_of(vault), Ok(Some(EntryKind::Dir))) {
+        return HashSet::new();
+    }
+    let dir = vault.join(".ligpit");
+    if !matches!(kind_of(&dir), Ok(Some(EntryKind::Dir))) {
+        return HashSet::new();
+    }
+    let path = created_year_dirs_path(vault);
+    if !matches!(kind_of(&path), Ok(Some(EntryKind::File))) {
+        return HashSet::new();
+    }
+    parse_created_year_dirs_file(&path).unwrap_or_default()
 }
 
 /// Saves the created year folder list. Failures are best effort: losing the
@@ -593,7 +625,14 @@ pub fn write_created_year_dirs(vault: &Path, dirs: &HashSet<String>) -> bool {
     }
     let path = created_year_dirs_path(vault);
     match kind_of(&path) {
-        Ok(Some(EntryKind::File)) | Ok(None) => {}
+        Ok(Some(EntryKind::File)) => {
+            if parse_created_year_dirs_file(&path).is_none()
+                && !keep_aside_broken_created_year_dirs(&path)
+            {
+                return false;
+            }
+        }
+        Ok(None) => {}
         _ => return false,
     }
     let mut sorted: Vec<String> = dirs
