@@ -3,6 +3,7 @@
 html:not(.film):not(.still) .in-film{display:none}
 html:is(.film,.still) .in-still{display:none}
 
+html.film{overscroll-behavior-y:none}
 html.film main{overflow-x:visible;overflow:visible}
 html.film body{background:var(--film-wall)}
 /* one picture behind the whole page */
