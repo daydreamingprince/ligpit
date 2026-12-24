@@ -4,6 +4,12 @@ use crate::db::Db;
 use crate::fsops::{self, EntryKind};
 use crate::ocr::queue::{OcrFileState, OcrProgressEvent, OcrQueue};
 use crate::ocr::OcrEngine;
+use crate::reminder_settings::ReminderPermission;
+use crate::reminder_timer::{
+    PermissionAsker, ReminderNotificationSystem, ReminderTimer, SystemTimerClock, TimerClock,
+    TimerEngine,
+};
+use crate::reminders::Notifier;
 use crate::settings;
 use crate::sync;
 use crate::vault::{self as vault_mod, VaultIssue, VaultLayout};
@@ -204,7 +210,8 @@ pub(crate) struct VaultSession {
     pub(crate) root: PathBuf,
     pub(crate) db: Arc<Db>,
     pub(crate) queue: Arc<OcrQueue>,
-    pub(crate) reminders: Mutex<crate::reminders::Reminders>,
+    pub(crate) reminders: Arc<Mutex<crate::reminders::Reminders>>,
+    reminder_timer: Mutex<Option<ReminderTimer>>,
     pub(crate) waiting_details: Arc<Mutex<HashMap<String, String>>>,
     pub(crate) choice_cache: Arc<crate::money::ChoiceCache>,
     pub(crate) money_reading_cache: Mutex<crate::commands::files::MoneyReadingCache>,
@@ -218,6 +225,14 @@ impl VaultSession {
     /// Stops the reading queue and progress thread without waiting for a long
     /// reading to return.
     pub(crate) fn stop_reading(&self) {
+        if let Some(timer) = self
+            .reminder_timer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            timer.stop();
+        }
         self.reminders
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -250,6 +265,17 @@ impl VaultSession {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
+    }
+
+    pub(crate) fn wake_reminder_timer(&self) {
+        if let Some(timer) = self
+            .reminder_timer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            timer.wake();
+        }
     }
 
     /// Stops background reading and closes the index connection.
@@ -347,6 +373,25 @@ pub struct AppState {
     import_gate: Mutex<()>,
     filed_at_clock: AtomicI64,
     maintenance: Mutex<()>,
+    pub(crate) reminder_system: Arc<ReminderNotificationSystem>,
+    pub(crate) reminder_clock: Arc<dyn TimerClock>,
+    pub(crate) reminder_settings_lock: Mutex<()>,
+}
+
+struct SilentNotifier;
+
+impl Notifier for SilentNotifier {
+    fn notify(&mut self, _notice: &crate::reminders::Notice) -> bool {
+        false
+    }
+}
+
+struct GrantedAsker;
+
+impl PermissionAsker for GrantedAsker {
+    fn request_permission(&self) -> ReminderPermission {
+        ReminderPermission::Granted
+    }
 }
 
 impl AppState {
@@ -407,11 +452,77 @@ impl AppState {
         state
     }
 
+    /// Creates a state with a supplied notification system and timer clock.
+    /// Tests use this so no real notice is ever shown and time is controlled.
+    pub fn new_with_reminder_runtime(
+        app_data_dir: impl Into<PathBuf>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        system: Arc<ReminderNotificationSystem>,
+        clock: Arc<dyn TimerClock>,
+    ) -> Self {
+        let state = Self::with_parts_and_runtime(
+            app_data_dir.into(),
+            engine,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            system,
+            clock,
+        );
+        state.initialize();
+        state
+    }
+
+    pub fn deferred_with_sinks_and_reminder_runtime(
+        app_data_dir: impl Into<PathBuf>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        sink: ProgressSink,
+        import_sink: ImportProgressSink,
+        reminder_system: Arc<ReminderNotificationSystem>,
+        reminder_clock: Arc<dyn TimerClock>,
+    ) -> Arc<Self> {
+        let state = Arc::new(Self::with_parts_and_runtime(
+            app_data_dir.into(),
+            engine,
+            sink,
+            import_sink,
+            reminder_system,
+            reminder_clock,
+        ));
+        let background = Arc::clone(&state);
+        let spawned = std::thread::Builder::new()
+            .name("ligpit-startup".to_string())
+            .spawn(move || background.initialize());
+        if spawned.is_err() {
+            state.initialize();
+        }
+        state
+    }
+
     fn with_parts(
         app_data_dir: PathBuf,
         engine: Arc<dyn OcrEngine + Send + Sync>,
         sink: ProgressSink,
         import_sink: ImportProgressSink,
+    ) -> Self {
+        let system =
+            ReminderNotificationSystem::new(Box::new(SilentNotifier), Box::new(GrantedAsker));
+        Self::with_parts_and_runtime(
+            app_data_dir,
+            engine,
+            sink,
+            import_sink,
+            system,
+            Arc::new(SystemTimerClock),
+        )
+    }
+
+    fn with_parts_and_runtime(
+        app_data_dir: PathBuf,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        sink: ProgressSink,
+        import_sink: ImportProgressSink,
+        reminder_system: Arc<ReminderNotificationSystem>,
+        reminder_clock: Arc<dyn TimerClock>,
     ) -> Self {
         Self {
             app_data_dir,
@@ -442,6 +553,9 @@ impl AppState {
             import_gate: Mutex::new(()),
             filed_at_clock: AtomicI64::new(0),
             maintenance: Mutex::new(()),
+            reminder_system,
+            reminder_clock,
+            reminder_settings_lock: Mutex::new(()),
         }
     }
 
@@ -689,11 +803,21 @@ impl AppState {
             Arc::clone(&waiting_details),
         );
         let reminder_papers: Arc<dyn crate::reminders::Papers> = db.clone();
-        let reminders = Mutex::new(crate::reminders::Reminders::with_papers_and_gates(
-            root.clone(),
-            reminder_papers,
-            Arc::clone(&self.gates),
+        let reminders = Arc::new(Mutex::new(
+            crate::reminders::Reminders::with_app_data_papers_and_gates(
+                root.clone(),
+                self.app_data_dir.clone(),
+                reminder_papers,
+                Arc::clone(&self.gates),
+            ),
         ));
+        let timer_engine = TimerEngine::new(
+            root.clone(),
+            self.app_data_dir.clone(),
+            Arc::clone(&reminders),
+            Arc::clone(&self.reminder_system),
+        );
+        let reminder_timer = ReminderTimer::spawn(timer_engine, Arc::clone(&self.reminder_clock));
         let sync_kind = sync::detect_synced_root(&root);
         let status = VaultStatus {
             state: VaultState::Ready,
@@ -709,6 +833,7 @@ impl AppState {
                 db,
                 queue,
                 reminders,
+                reminder_timer: Mutex::new(Some(reminder_timer)),
                 waiting_details,
                 choice_cache,
                 money_reading_cache: Mutex::new(crate::commands::files::MoneyReadingCache::new()),
@@ -928,6 +1053,7 @@ impl AppState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .forget_missing_searches();
+        session.wake_reminder_timer();
         session.queue.resume_queued().map_err(|error| match error {
             crate::ocr::queue::OcrQueueError::Db(crate::db::DbError::Closed) => {
                 CommandError::vault_changed()

@@ -22,6 +22,7 @@ fn new_fixture(prefix: &str) -> Fixture {
     let temp = temp_dir(prefix);
     let vault = temp.path().join("Vault");
     let app_data = temp.path().join("app-data");
+    fs::create_dir_all(&app_data).expect("app data should be created");
     vault::create_vault(&vault).expect("vault should be created");
     Fixture {
         _temp: temp,
@@ -101,7 +102,7 @@ impl Notifier for RecordingNotifier {
 #[test]
 fn coming_up_window_includes_day_30_and_excludes_day_31() {
     let fixture = new_fixture("ligpit-reminders-window");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let today = date(2027, 3, 1);
 
     let day_30 = add_paper(&fixture, "Bills/2027/day30.pdf", b"day 30 paper");
@@ -120,7 +121,7 @@ fn coming_up_window_includes_day_30_and_excludes_day_31() {
 #[test]
 fn coming_up_orders_overdue_first_then_due_date() {
     let fixture = new_fixture("ligpit-reminders-order");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let today = date(2026, 3, 14);
 
     let later = add_paper(&fixture, "Bills/2026/later.pdf", b"later paper");
@@ -160,7 +161,7 @@ fn coming_up_orders_overdue_first_then_due_date() {
 #[test]
 fn coming_up_handles_29_february_in_a_leap_year() {
     let fixture = new_fixture("ligpit-reminders-leap-window");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let today = date(2028, 2, 1);
 
     let leap_day = add_paper(&fixture, "IDs/2028/leap.pdf", b"leap day paper");
@@ -181,7 +182,7 @@ fn coming_up_handles_29_february_in_a_leap_year() {
 #[test]
 fn snooze_hides_until_date_then_reappears_and_undo_restores() {
     let fixture = new_fixture("ligpit-reminders-snooze");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let hash = add_paper(&fixture, "Warranties/2026/warranty.pdf", b"warranty paper");
 
     book.set_reminder(&hash, date(2026, 3, 14), Some("Keep the receipt"))
@@ -215,7 +216,7 @@ fn snooze_hides_until_date_then_reappears_and_undo_restores() {
 #[test]
 fn snooze_undo_restores_the_earlier_snooze_date() {
     let fixture = new_fixture("ligpit-reminders-resnooze");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let hash = add_paper(&fixture, "Bills/2026/resnooze.pdf", b"resnooze paper");
 
     book.set_reminder(&hash, date(2026, 3, 14), None)
@@ -239,7 +240,7 @@ fn snooze_undo_restores_the_earlier_snooze_date() {
 fn snooze_reminder_refuses_today_or_a_past_date() {
     let fixture = new_fixture("ligpit-reminders-snooze-past");
     let hash = add_paper(&fixture, "Bills/2026/snooze-past.pdf", b"snooze past paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 20), None)
         .expect("set reminder");
     let today = date(2026, 3, 14);
@@ -266,7 +267,7 @@ fn snooze_reminder_refuses_today_or_a_past_date() {
 #[test]
 fn snooze_ending_before_due_date_announces_once_with_future_date() {
     let fixture = new_fixture("ligpit-reminders-snooze-before-due");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let hash = add_paper(&fixture, "Bills/2026/year-end.pdf", b"year end bill paper");
     book.set_reminder(&hash, date(2026, 12, 30), Some("Pay before the year ends"))
         .expect("set reminder");
@@ -303,7 +304,7 @@ fn snooze_ending_before_due_date_announces_once_with_future_date() {
 #[test]
 fn done_hides_keeps_history_and_undo_restores() {
     let fixture = new_fixture("ligpit-reminders-done");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let hash = add_paper(&fixture, "Bills/2026/done.pdf", b"done paper");
 
     book.set_reminder(&hash, date(2026, 3, 14), Some("Paid"))
@@ -316,7 +317,7 @@ fn done_hides_keeps_history_and_undo_restores() {
     assert_eq!(meta.reminder_note.as_deref(), Some("Paid"));
     assert!(book.coming_up(date(2026, 3, 14)).expect("list").is_empty());
 
-    let mut fresh = Reminders::new(&fixture.vault);
+    let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     fresh.undo_done(&hash).expect("undo done after restart");
     let meta = metadata_of(&fixture, &hash);
     assert_eq!(meta.state, "pending");
@@ -332,7 +333,7 @@ fn done_hides_keeps_history_and_undo_restores() {
 #[test]
 fn undo_done_restores_a_snoozed_reminder_as_snoozed() {
     let fixture = new_fixture("ligpit-reminders-done-snoozed");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let hash = add_paper(
         &fixture,
         "Bills/2026/snoozed-done.pdf",
@@ -345,7 +346,7 @@ fn undo_done_restores_a_snoozed_reminder_as_snoozed() {
         .expect("snooze");
     book.done_reminder(&hash).expect("done");
 
-    let mut fresh = Reminders::new(&fixture.vault);
+    let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     fresh.undo_done(&hash).expect("undo done");
     let meta = metadata_of(&fixture, &hash);
     assert_eq!(meta.state, "snoozed");
@@ -355,7 +356,7 @@ fn undo_done_restores_a_snoozed_reminder_as_snoozed() {
 #[test]
 fn set_reminder_replaces_values_and_clears_old_snooze_and_undo() {
     let fixture = new_fixture("ligpit-reminders-set");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let hash = add_paper(&fixture, "IDs/2026/id.pdf", b"id paper");
 
     book.set_reminder(&hash, date(2026, 3, 14), Some("First"))
@@ -379,7 +380,7 @@ fn set_reminder_replaces_values_and_clears_old_snooze_and_undo() {
 #[test]
 fn reminders_live_in_metadata_and_survive_deleting_the_index() {
     let fixture = new_fixture("ligpit-reminders-index");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let hash = add_paper(
         &fixture,
         "Bills/2027/2027-03-14_power.pdf",
@@ -416,7 +417,7 @@ fn reminders_live_in_metadata_and_survive_deleting_the_index() {
     let _ = fs::remove_file(format!("{}-shm", index_path.display()));
     assert!(!index_path.exists());
 
-    let mut fresh = Reminders::new(&fixture.vault);
+    let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let rows = fresh.coming_up(date(2027, 3, 1)).expect("coming up");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].sha256, hash);
@@ -432,7 +433,7 @@ fn reminders_live_in_metadata_and_survive_deleting_the_index() {
 #[test]
 fn deleted_paper_disappears_and_is_never_announced() {
     let fixture = new_fixture("ligpit-reminders-deleted");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let rel = "Warranties/2026/removed.pdf";
     let hash = add_paper(&fixture, rel, b"deleted warranty paper");
     book.set_reminder(&hash, date(2026, 3, 14), Some("Check it"))
@@ -448,7 +449,7 @@ fn deleted_paper_disappears_and_is_never_announced() {
     assert_eq!(report, TickReport::default());
     assert!(notifier.notices.is_empty());
 
-    let mut fresh = Reminders::new(&fixture.vault);
+    let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let report = fresh
         .tick(local(0, 2026, 3, 14, 10, 0), &mut notifier)
         .expect("fresh tick");
@@ -465,7 +466,7 @@ fn renamed_paper_is_still_announced_when_the_index_has_the_new_path() {
     let old_rel = "Bills/2026/old-name.pdf";
     let new_rel = "Bills/2026/new-name.pdf";
     let hash = add_paper(&fixture, old_rel, b"renamed paper bytes");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), Some("Renamed reminder"))
         .expect("set reminder");
 
@@ -486,7 +487,8 @@ fn renamed_paper_is_still_announced_when_the_index_has_the_new_path() {
         "metadata keeps the old path until a scan or edit updates it"
     );
 
-    let mut indexed = Reminders::with_papers(&fixture.vault, Arc::new(db));
+    let mut indexed =
+        Reminders::with_app_data_and_papers(&fixture.vault, &fixture.app_data, Arc::new(db));
     let rows = indexed.coming_up(date(2026, 3, 14)).expect("coming up");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].sha256, hash);
@@ -510,7 +512,7 @@ fn renamed_paper_is_still_announced_when_the_index_has_the_new_path() {
 #[test]
 fn deleted_paper_with_reused_name_is_silent_when_the_index_says_another_paper() {
     let fixture = new_fixture("ligpit-reminders-reused-name");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let rel = "Bills/2026/reused-name.pdf";
     let old_hash = add_paper(&fixture, rel, b"deleted paper bytes");
     book.set_reminder(&old_hash, date(2026, 3, 14), Some("Deleted reminder"))
@@ -524,7 +526,8 @@ fn deleted_paper_with_reused_name_is_silent_when_the_index_says_another_paper() 
 
     let db = Db::open(&fixture.app_data).expect("open index");
     vault::rebuild_index(&fixture.vault, &db).expect("rebuild index");
-    let mut indexed = Reminders::with_papers(&fixture.vault, Arc::new(db));
+    let mut indexed =
+        Reminders::with_app_data_and_papers(&fixture.vault, &fixture.app_data, Arc::new(db));
 
     assert!(indexed
         .coming_up(date(2026, 3, 14))
@@ -544,7 +547,8 @@ fn deleted_paper_with_reused_name_is_silent_when_the_index_says_another_paper() 
 #[test]
 fn identical_bytes_share_one_reminder_and_one_notice() {
     let fixture = new_fixture("ligpit-reminders-identical");
-    let mut book = Reminders::new(&fixture.vault);
+    due_day_only(&fixture);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let bytes = b"same invented warranty bytes";
     let first = add_paper(&fixture, "Warranties/2026/copy-one.pdf", bytes);
     let second = add_paper(&fixture, "Important/2026/copy-two.pdf", bytes);
@@ -573,7 +577,7 @@ fn identical_bytes_share_one_reminder_and_one_notice() {
     assert_ne!(rows[0].path, chosen);
     assert_eq!(rows[0].sha256, first);
 
-    let mut fresh = Reminders::new(&fixture.vault);
+    let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let mut notifier = RecordingNotifier::default();
     assert_eq!(
         fresh
@@ -623,7 +627,7 @@ impl Notifier for ToggleNotifier {
 fn refused_notification_is_retried_once_allowed_and_not_repeated_after() {
     let fixture = new_fixture("ligpit-reminders-refused");
     let hash = add_paper(&fixture, "Bills/2026/refused.pdf", b"refused notice paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), Some("Pay today"))
         .expect("set reminder");
 
@@ -658,7 +662,7 @@ fn refused_notification_is_retried_once_allowed_and_not_repeated_after() {
     assert_eq!(notifier.attempts, 2);
     assert_eq!(notifier.notices.len(), 1);
 
-    let mut fresh = Reminders::new(&fixture.vault);
+    let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     assert_eq!(
         fresh
             .tick(local(0, 2026, 3, 14, 10, 0), &mut notifier)
@@ -672,8 +676,9 @@ fn refused_notification_is_retried_once_allowed_and_not_repeated_after() {
 #[test]
 fn notice_fires_once_at_09_00_local_and_catch_up_fires_once_on_start() {
     let fixture = new_fixture("ligpit-reminders-notice-time");
+    due_day_only(&fixture);
     let hash = add_paper(&fixture, "Bills/2026/rent-bill.pdf", b"rent bill paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), Some("Rent"))
         .expect("set reminder");
 
@@ -716,7 +721,7 @@ fn notice_fires_once_at_09_00_local_and_catch_up_fires_once_on_start() {
     );
     assert_eq!(notifier.notices.len(), 1);
 
-    let mut fresh = Reminders::new(&fixture.vault);
+    let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let mut fresh_notifier = RecordingNotifier::default();
     assert_eq!(
         fresh
@@ -727,8 +732,9 @@ fn notice_fires_once_at_09_00_local_and_catch_up_fires_once_on_start() {
     assert!(fresh_notifier.notices.is_empty());
 
     let caught = new_fixture("ligpit-reminders-notice-catchup");
+    due_day_only(&caught);
     let hash = add_paper(&caught, "Bills/2026/catch-up.pdf", b"catch up paper");
-    let mut catch_book = Reminders::new(&caught.vault);
+    let mut catch_book = Reminders::with_app_data(&caught.vault, &caught.app_data);
     catch_book
         .set_reminder(&hash, date(2026, 3, 14), Some("Rent"))
         .expect("set catch up reminder");
@@ -756,9 +762,10 @@ fn notice_fires_once_at_09_00_local_and_catch_up_fires_once_on_start() {
 #[test]
 fn two_papers_due_the_same_day_each_get_one_notice_while_running() {
     let fixture = new_fixture("ligpit-reminders-two-notices");
+    due_day_only(&fixture);
     let first = add_paper(&fixture, "Bills/2026/first.pdf", b"first same day paper");
     let second = add_paper(&fixture, "Bills/2026/second.pdf", b"second same day paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&first, date(2026, 3, 14), None)
         .expect("set first");
     book.set_reminder(&second, date(2026, 3, 14), None)
@@ -795,8 +802,9 @@ fn two_papers_due_the_same_day_each_get_one_notice_while_running() {
 #[test]
 fn catch_up_fires_when_started_before_nine_or_after_due_date() {
     let fixture = new_fixture("ligpit-reminders-catch-up");
+    due_day_only(&fixture);
     let hash = add_paper(&fixture, "IDs/2026/passport.pdf", b"passport paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
 
@@ -815,7 +823,7 @@ fn catch_up_fires_when_started_before_nine_or_after_due_date() {
         }
     );
 
-    let mut fresh = Reminders::new(&fixture.vault);
+    let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let mut repeated_notifier = RecordingNotifier::default();
     assert_eq!(
         fresh
@@ -854,8 +862,9 @@ fn catch_up_fires_when_started_before_nine_or_after_due_date() {
 #[test]
 fn local_midnight_uses_the_supplied_time_zone() {
     let fixture = new_fixture("ligpit-reminders-midnight");
+    due_day_only(&fixture);
     let hash = add_paper(&fixture, "Bills/2026/midnight.pdf", b"midnight paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
 
@@ -894,8 +903,9 @@ fn local_midnight_uses_the_supplied_time_zone() {
 fn clock_changes_keep_the_notice_at_09_00_local() {
     // US spring forward on 8 March 2026: UTC-05:00 becomes UTC-04:00 at 07:00 UTC.
     let fixture = new_fixture("ligpit-reminders-spring");
+    due_day_only(&fixture);
     let hash = add_paper(&fixture, "Bills/2026/spring.pdf", b"spring paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 8), None)
         .expect("set spring reminder");
     let mut notifier = RecordingNotifier::default();
@@ -922,8 +932,9 @@ fn clock_changes_keep_the_notice_at_09_00_local() {
 
     // US fall back on 1 November 2026: UTC-04:00 becomes UTC-05:00 at 06:00 UTC.
     let fall = new_fixture("ligpit-reminders-fall");
+    due_day_only(&fall);
     let hash = add_paper(&fall, "Bills/2026/fall.pdf", b"fall paper");
-    let mut book = Reminders::new(&fall.vault);
+    let mut book = Reminders::with_app_data(&fall.vault, &fall.app_data);
     book.set_reminder(&hash, date(2026, 11, 1), None)
         .expect("set fall reminder");
     let mut notifier = RecordingNotifier::default();
@@ -952,11 +963,12 @@ fn clock_changes_keep_the_notice_at_09_00_local() {
 #[test]
 fn laptop_waking_after_a_week_sends_one_summary_not_a_burst() {
     let fixture = new_fixture("ligpit-reminders-wake");
+    due_day_only(&fixture);
     let first = add_paper(&fixture, "Bills/2026/one.pdf", b"one paper");
     let second = add_paper(&fixture, "Bills/2026/two.pdf", b"two paper");
     let third = add_paper(&fixture, "Bills/2026/three.pdf", b"three paper");
     let fourth = add_paper(&fixture, "Bills/2026/four.pdf", b"four paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&first, date(2026, 3, 1), None)
         .expect("set first");
     book.set_reminder(&second, date(2026, 3, 3), None)
@@ -1010,7 +1022,7 @@ fn laptop_waking_after_a_week_sends_one_summary_not_a_burst() {
     assert_eq!(notifier.notices.len(), 1);
 
     // A restart on the same morning does not repeat what was already sent.
-    let mut fresh = Reminders::new(&fixture.vault);
+    let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let mut fresh_notifier = RecordingNotifier::default();
     assert_eq!(
         fresh
@@ -1022,11 +1034,12 @@ fn laptop_waking_after_a_week_sends_one_summary_not_a_burst() {
 
     // A fresh launch after a week sums up everything missed at once too.
     let second = new_fixture("ligpit-reminders-wake-fresh");
+    due_day_only(&second);
     let one = add_paper(&second, "Bills/2026/one.pdf", b"fresh one paper");
     let two = add_paper(&second, "Bills/2026/two.pdf", b"fresh two paper");
     let three = add_paper(&second, "Bills/2026/three.pdf", b"fresh three paper");
     let four = add_paper(&second, "Bills/2026/four.pdf", b"fresh four paper");
-    let mut fresh = Reminders::new(&second.vault);
+    let mut fresh = Reminders::with_app_data(&second.vault, &second.app_data);
     fresh
         .set_reminder(&one, date(2026, 3, 1), None)
         .expect("one");
@@ -1057,8 +1070,9 @@ fn laptop_waking_after_a_week_sends_one_summary_not_a_burst() {
 #[test]
 fn travel_across_time_zones_does_not_repeat_or_fire_early() {
     let fixture = new_fixture("ligpit-reminders-travel");
+    due_day_only(&fixture);
     let hash = add_paper(&fixture, "Warranties/2026/travel.pdf", b"travel paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
 
@@ -1093,12 +1107,13 @@ fn travel_across_time_zones_does_not_repeat_or_fire_early() {
     // Starting before 09:00 in Tokyo, then crossing to Los Angeles, must not
     // fire early and still fires once at local 09:00 on the due date.
     let before = new_fixture("ligpit-reminders-travel-before");
+    due_day_only(&before);
     let hash = add_paper(
         &before,
         "Warranties/2026/travel-two.pdf",
         b"travel two paper",
     );
-    let mut book = Reminders::new(&before.vault);
+    let mut book = Reminders::with_app_data(&before.vault, &before.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let mut notifier = RecordingNotifier::default();
@@ -1128,7 +1143,7 @@ fn travel_across_time_zones_does_not_repeat_or_fire_early() {
 fn a_wrong_clock_a_year_ahead_does_not_use_up_the_reminder() {
     let fixture = new_fixture("ligpit-reminders-wrong-clock");
     let hash = add_paper(&fixture, "Bills/2026/wrong-clock.pdf", b"wrong clock paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let mut notifier = RecordingNotifier::default();
@@ -1167,9 +1182,10 @@ fn a_wrong_clock_a_year_ahead_does_not_use_up_the_reminder() {
 #[test]
 fn clock_set_backwards_does_not_repeat_a_notice() {
     let fixture = new_fixture("ligpit-reminders-backwards");
+    due_day_only(&fixture);
     let first = add_paper(&fixture, "Bills/2026/back-one.pdf", b"back one paper");
     let second = add_paper(&fixture, "Bills/2026/back-two.pdf", b"back two paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&first, date(2026, 3, 14), None)
         .expect("set first");
     book.set_reminder(&second, date(2026, 3, 15), None)
@@ -1208,7 +1224,7 @@ fn clock_set_backwards_does_not_repeat_a_notice() {
 fn snoozed_reminder_is_not_announced_until_snooze_ends() {
     let fixture = new_fixture("ligpit-reminders-snooze-notice");
     let hash = add_paper(&fixture, "Bills/2026/snoozed.pdf", b"snoozed notice paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     book.snooze_reminder(&hash, date(2026, 3, 14), date(2026, 3, 16))
@@ -1255,7 +1271,7 @@ fn snoozed_reminder_is_not_announced_until_snooze_ends() {
     // Snoozing after the due notice was delivered sends one notice when it ends.
     let after = new_fixture("ligpit-reminders-snooze-after");
     let hash = add_paper(&after, "Bills/2026/after.pdf", b"after notice paper");
-    let mut book = Reminders::new(&after.vault);
+    let mut book = Reminders::with_app_data(&after.vault, &after.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let mut notifier = RecordingNotifier::default();
@@ -1280,7 +1296,7 @@ fn snoozed_reminder_is_not_announced_until_snooze_ends() {
         TickReport::default()
     );
     assert_eq!(
-        Reminders::new(&after.vault)
+        Reminders::with_app_data(&after.vault, &after.app_data)
             .tick(local(0, 2026, 3, 16, 10, 0), &mut notifier)
             .expect("restart after snooze notice"),
         TickReport::default()
@@ -1292,7 +1308,7 @@ fn snoozed_reminder_is_not_announced_until_snooze_ends() {
 fn undo_snooze_after_the_end_notice_does_not_repeat_the_due_notice() {
     let fixture = new_fixture("ligpit-reminders-undo-snooze-notice");
     let hash = add_paper(&fixture, "Bills/2026/undo-snooze.pdf", b"undo snooze paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     book.snooze_reminder(&hash, date(2026, 3, 14), date(2026, 3, 16))
@@ -1319,8 +1335,9 @@ fn undo_snooze_after_the_end_notice_does_not_repeat_the_due_notice() {
 #[test]
 fn leap_day_reminder_is_announced_on_29_february() {
     let fixture = new_fixture("ligpit-reminders-leap-notice");
+    due_day_only(&fixture);
     let hash = add_paper(&fixture, "IDs/2028/leap-id.pdf", b"leap id paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2028, 2, 29), None)
         .expect("set leap reminder");
 
@@ -1357,7 +1374,7 @@ fn leap_day_reminder_is_announced_on_29_february() {
 fn snooze_across_29_february_reappears_on_leap_day() {
     let fixture = new_fixture("ligpit-reminders-leap-snooze");
     let hash = add_paper(&fixture, "Bills/2028/feb.pdf", b"february bill paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2028, 2, 28), None)
         .expect("set reminder");
     book.snooze_reminder(&hash, date(2028, 2, 28), date(2028, 2, 29))
@@ -1371,7 +1388,7 @@ fn snooze_across_29_february_reappears_on_leap_day() {
 fn editing_a_note_does_not_announce_again_but_changing_the_date_does() {
     let fixture = new_fixture("ligpit-reminders-note-edit");
     let hash = add_paper(&fixture, "Bills/2026/note-edit.pdf", b"note edit paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), Some("First note"))
         .expect("set reminder");
     let mut notifier = RecordingNotifier::default();
@@ -1418,7 +1435,7 @@ fn editing_a_note_does_not_announce_again_but_changing_the_date_does() {
 fn changing_a_reminder_date_starts_a_new_notice_cycle() {
     let fixture = new_fixture("ligpit-reminders-same-date");
     let hash = add_paper(&fixture, "Bills/2026/moved.pdf", b"moved date paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let mut notifier = RecordingNotifier::default();
@@ -1467,7 +1484,7 @@ fn changing_a_reminder_date_starts_a_new_notice_cycle() {
 fn done_and_undo_allows_one_new_notice() {
     let fixture = new_fixture("ligpit-reminders-done-undo-notice");
     let hash = add_paper(&fixture, "Bills/2026/done-undo.pdf", b"done undo paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let mut notifier = RecordingNotifier::default();
@@ -1492,7 +1509,7 @@ fn done_and_undo_allows_one_new_notice() {
         TickReport::default()
     );
     assert_eq!(
-        Reminders::new(&fixture.vault)
+        Reminders::with_app_data(&fixture.vault, &fixture.app_data)
             .tick(local(0, 2026, 3, 14, 10, 0), &mut notifier)
             .expect("restart after undo done notice"),
         TickReport::default()
@@ -1504,7 +1521,7 @@ fn done_and_undo_allows_one_new_notice() {
 fn restarts_announce_an_overdue_paper_once_and_keep_older_records_unchanged() {
     let fixture = new_fixture("ligpit-reminders-restarts");
     let hash = add_paper(&fixture, "Bills/2026/overdue.pdf", b"overdue paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 13), Some("Overdue note"))
         .expect("set overdue reminder");
 
@@ -1547,7 +1564,7 @@ fn restarts_announce_an_overdue_paper_once_and_keep_older_records_unchanged() {
             "version"
         ]
     );
-    let ledger = fixture.vault.join(".ligpit").join("reminders-notices.json");
+    let ledger = fixture.app_data.join("reminders-notices.json");
     assert!(ledger.exists());
     let scan = vault::scan_vault(&fixture.vault).expect("normal scan ignores the notice ledger");
     assert!(scan.issues.is_empty(), "issues: {:?}", scan.issues);
@@ -1562,7 +1579,7 @@ fn restarts_announce_an_overdue_paper_once_and_keep_older_records_unchanged() {
     let _ = fs::remove_file(format!("{}-shm", index_path.display()));
 
     for start in 2..=5 {
-        let mut fresh = Reminders::new(&fixture.vault);
+        let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
         let mut fresh_notifier = RecordingNotifier::default();
         let report = fresh
             .tick(local(0, 2026, 3, 14, 10, 0), &mut fresh_notifier)
@@ -1570,7 +1587,7 @@ fn restarts_announce_an_overdue_paper_once_and_keep_older_records_unchanged() {
         assert_eq!(report, TickReport::default(), "start {start}");
         assert!(fresh_notifier.notices.is_empty(), "start {start}");
     }
-    let mut tomorrow = Reminders::new(&fixture.vault);
+    let mut tomorrow = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let mut tomorrow_notifier = RecordingNotifier::default();
     assert_eq!(
         tomorrow
@@ -1584,7 +1601,7 @@ fn restarts_announce_an_overdue_paper_once_and_keep_older_records_unchanged() {
 #[test]
 fn missing_paper_cannot_be_given_a_reminder() {
     let fixture = new_fixture("ligpit-reminders-missing");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let missing = "a".repeat(64);
     assert!(matches!(
         book.set_reminder(&missing, date(2026, 3, 14), None),
@@ -1604,7 +1621,7 @@ fn missing_paper_cannot_be_given_a_reminder() {
 fn overdue_date_from_an_earlier_year_shows_the_year() {
     let fixture = new_fixture("ligpit-reminders-old-year");
     let hash = add_paper(&fixture, "Bills/2025/old.pdf", b"old year paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2025, 1, 3), Some("Old year reminder"))
         .expect("set reminder");
     let mut notifier = RecordingNotifier::default();
@@ -1625,10 +1642,11 @@ fn overdue_date_from_an_earlier_year_shows_the_year() {
 #[test]
 fn notice_title_uses_safe_saved_store_and_item() {
     let fixture = new_fixture("ligpit-reminders-title");
+    due_day_only(&fixture);
     let both = add_paper(&fixture, "Bills/2026/water.pdf", b"water paper");
     let store_only = add_paper(&fixture, "Bills/2026/store.pdf", b"store only paper");
     let item_only = add_paper(&fixture, "Bills/2026/item.pdf", b"item only paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&both, date(2026, 3, 14), None)
         .expect("both");
     book.set_reminder(&store_only, date(2026, 3, 15), None)
@@ -1677,7 +1695,7 @@ fn damaged_deleted_and_unopenable_papers_do_not_stop_other_notices() {
     let fixture = new_fixture("ligpit-reminders-damaged");
     let good = add_paper(&fixture, "Bills/2026/good.pdf", b"good paper");
     let deleted = add_paper(&fixture, "Bills/2026/deleted.pdf", b"deleted paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&good, date(2026, 3, 14), None)
         .expect("set good");
     book.set_reminder(&deleted, date(2026, 3, 14), None)
@@ -1734,10 +1752,11 @@ fn damaged_deleted_and_unopenable_papers_do_not_stop_other_notices() {
 #[test]
 fn three_papers_due_the_same_day_give_one_summary_while_running() {
     let fixture = new_fixture("ligpit-reminders-three-summary");
+    due_day_only(&fixture);
     let first = add_paper(&fixture, "Bills/2026/one.pdf", b"summary one paper");
     let second = add_paper(&fixture, "Bills/2026/two.pdf", b"summary two paper");
     let third = add_paper(&fixture, "Bills/2026/three.pdf", b"summary three paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&first, date(2026, 3, 14), None)
         .expect("one");
     book.set_reminder(&second, date(2026, 3, 14), None)
@@ -1774,9 +1793,10 @@ fn three_papers_due_the_same_day_give_one_summary_while_running() {
 #[test]
 fn a_late_timer_is_not_a_long_break_but_a_long_break_summarizes() {
     let fixture = new_fixture("ligpit-reminders-late-timer");
+    due_day_only(&fixture);
     let first = add_paper(&fixture, "Bills/2026/first.pdf", b"late first paper");
     let second = add_paper(&fixture, "Bills/2026/second.pdf", b"late second paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&first, date(2026, 3, 14), None)
         .expect("first");
     book.set_reminder(&second, date(2026, 3, 14), None)
@@ -1806,9 +1826,10 @@ fn a_late_timer_is_not_a_long_break_but_a_long_break_summarizes() {
         .all(|notice| notice.items.len() == 1));
 
     let second_fixture = new_fixture("ligpit-reminders-long-break");
+    due_day_only(&second_fixture);
     let one = add_paper(&second_fixture, "Bills/2026/one.pdf", b"break one paper");
     let two = add_paper(&second_fixture, "Bills/2026/two.pdf", b"break two paper");
-    let mut broken = Reminders::new(&second_fixture.vault);
+    let mut broken = Reminders::with_app_data(&second_fixture.vault, &second_fixture.app_data);
     broken
         .set_reminder(&one, date(2026, 3, 14), None)
         .expect("one");
@@ -1841,7 +1862,7 @@ fn marks_of_deleted_papers_are_pruned_from_the_notice_ledger() {
     let fixture = new_fixture("ligpit-reminders-prune");
     let first = add_paper(&fixture, "Bills/2026/first.pdf", b"first prune paper");
     let second = add_paper(&fixture, "Bills/2026/second.pdf", b"second prune paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&first, date(2026, 3, 14), None)
         .expect("set first");
     book.set_reminder(&second, date(2026, 3, 14), None)
@@ -1851,10 +1872,10 @@ fn marks_of_deleted_papers_are_pruned_from_the_notice_ledger() {
         .expect("announce both");
     assert_eq!(notifier.notices.len(), 2);
 
-    let ledger_path = fixture.vault.join(".ligpit/reminders-notices.json");
+    let ledger_path = fixture.app_data.join("reminders-notices.json");
     let before: serde_json::Value =
         serde_json::from_slice(&fs::read(&ledger_path).expect("ledger read")).expect("ledger json");
-    assert_eq!(before["announced"].as_object().expect("announced").len(), 2);
+    assert_eq!(folder_announced(&before).len(), 2);
 
     fs::remove_file(fixture.vault.join("Bills/2026/first.pdf")).expect("delete first paper");
     assert_eq!(
@@ -1864,7 +1885,7 @@ fn marks_of_deleted_papers_are_pruned_from_the_notice_ledger() {
     );
     let after: serde_json::Value =
         serde_json::from_slice(&fs::read(&ledger_path).expect("ledger read")).expect("ledger json");
-    let announced = after["announced"].as_object().expect("announced");
+    let announced = folder_announced(&after);
     assert_eq!(announced.len(), 1);
     assert!(announced.contains_key(&second));
     assert!(!announced.contains_key(&first));
@@ -1878,7 +1899,7 @@ fn thirty_thousand_marks_do_not_repeat_the_summary() {
         "Bills/2026/large-ledger.pdf",
         b"large ledger paper",
     );
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), Some("Already announced"))
         .expect("set reminder");
 
@@ -1911,10 +1932,8 @@ fn thirty_thousand_marks_do_not_repeat_the_summary() {
         "fixture ledger must exceed the old 4 MiB cap, got {} bytes",
         bytes.len()
     );
-    write_file(
-        &fixture.vault.join(".ligpit/reminders-notices.json"),
-        &bytes,
-    );
+    fs::create_dir_all(&fixture.app_data).expect("app data");
+    write_file(&fixture.app_data.join("reminders-notices.json"), &bytes);
 
     let mut notifier = RecordingNotifier::default();
     let report = book
@@ -1924,10 +1943,10 @@ fn thirty_thousand_marks_do_not_repeat_the_summary() {
     assert!(notifier.notices.is_empty());
 
     let after: serde_json::Value = serde_json::from_slice(
-        &fs::read(fixture.vault.join(".ligpit/reminders-notices.json")).expect("ledger read"),
+        &fs::read(fixture.app_data.join("reminders-notices.json")).expect("ledger read"),
     )
     .expect("ledger json");
-    let announced = after["announced"].as_object().expect("announced");
+    let announced = folder_announced(&after);
     assert_eq!(announced.len(), 1);
     assert!(announced.contains_key(&hash));
 }
@@ -1957,7 +1976,8 @@ fn index_candidates_avoid_reading_unrelated_metadata() {
 
     let db = Db::open(&fixture.app_data).expect("open index");
     vault::rebuild_index(&fixture.vault, &db).expect("rebuild index");
-    let mut book = Reminders::with_papers(&fixture.vault, Arc::new(db));
+    let mut book =
+        Reminders::with_app_data_and_papers(&fixture.vault, &fixture.app_data, Arc::new(db));
 
     metadata::testing::reset_reads();
     let mut notifier = RecordingNotifier::default();
@@ -2065,7 +2085,7 @@ fn tick_with_5000_records_skips_bad_ones_without_opening_papers() {
         }
     }
 
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let mut notifier = RecordingNotifier::default();
     vault::testing::reset_hash_calls();
     vault::testing::reset_scan_calls();
@@ -2101,7 +2121,7 @@ fn tick_with_5000_records_skips_bad_ones_without_opening_papers() {
 fn reminders_are_saved_only_in_the_paper_record() {
     let fixture = new_fixture("ligpit-reminders-paths");
     let hash = add_paper(&fixture, "Bills/2026/path.pdf", b"path paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     book.snooze_reminder(&hash, date(2026, 3, 14), date(2026, 3, 20))
@@ -2121,8 +2141,22 @@ fn reminders_are_saved_only_in_the_paper_record() {
     );
 }
 
+fn folder_announced(value: &serde_json::Value) -> &serde_json::Map<String, serde_json::Value> {
+    let folders = value["folders"].as_object().expect("folders");
+    let folder = folders.values().next().expect("one folder");
+    folder["announced"].as_object().expect("announced")
+}
+
+fn due_day_only(fixture: &Fixture) {
+    fs::create_dir_all(&fixture.app_data).expect("app data");
+    write_file(
+        &fixture.app_data.join("reminder-settings.json"),
+        br#"{"version":1,"notices":true,"times":{"bills":[{"days":0}],"warranties":[{"days":0}],"ids":[{"days":0}],"passports":[{"days":0}],"medical":[{"days":0}],"important":[{"days":0}]}}"#,
+    );
+}
+
 fn notice_ledger_path(fixture: &Fixture) -> PathBuf {
-    fixture.vault.join(".ligpit").join("reminders-notices.json")
+    fixture.app_data.join("reminders-notices.json")
 }
 
 fn is_set_aside_name(name: &str) -> bool {
@@ -2141,12 +2175,11 @@ fn is_set_aside_name(name: &str) -> bool {
 }
 
 fn set_aside_names(fixture: &Fixture) -> Vec<String> {
-    let ligpit = fixture.vault.join(".ligpit");
-    common::entry_names(&ligpit)
+    common::entry_names(&fixture.app_data)
         .into_iter()
         .filter(|name| {
             is_set_aside_name(name)
-                && fs::symlink_metadata(ligpit.join(name))
+                && fs::symlink_metadata(fixture.app_data.join(name))
                     .map(|meta| meta.file_type().is_file())
                     .unwrap_or(false)
         })
@@ -2161,7 +2194,7 @@ fn damaged_ledger_is_set_aside_and_the_notice_is_not_repeated() {
         "Bills/2026/damaged-ledger.pdf",
         b"damaged ledger paper",
     );
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let ledger = notice_ledger_path(&fixture);
@@ -2183,7 +2216,7 @@ fn damaged_ledger_is_set_aside_and_the_notice_is_not_repeated() {
     let aside = set_aside_names(&fixture);
     assert_eq!(aside.len(), 1, "set-aside files: {aside:?}");
     assert_eq!(
-        fs::read(fixture.vault.join(".ligpit").join(&aside[0])).expect("read set-aside"),
+        fs::read(fixture.app_data.join(&aside[0])).expect("read set-aside"),
         damaged
     );
     assert!(ledger.is_file(), "a fresh ledger should be written");
@@ -2195,7 +2228,7 @@ fn damaged_ledger_is_set_aside_and_the_notice_is_not_repeated() {
     );
     assert_eq!(notifier.notices.len(), 1);
 
-    let mut fresh = Reminders::new(&fixture.vault);
+    let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let mut fresh_notifier = RecordingNotifier::default();
     assert_eq!(
         fresh
@@ -2214,7 +2247,7 @@ fn too_large_ledger_is_set_aside_and_the_notice_is_not_repeated() {
         "Bills/2026/large-ledger-file.pdf",
         b"large ledger file paper",
     );
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let ledger = notice_ledger_path(&fixture);
@@ -2236,7 +2269,7 @@ fn too_large_ledger_is_set_aside_and_the_notice_is_not_repeated() {
     );
     let aside = set_aside_names(&fixture);
     assert_eq!(aside.len(), 1, "set-aside files: {aside:?}");
-    let moved = fixture.vault.join(".ligpit").join(&aside[0]);
+    let moved = fixture.app_data.join(&aside[0]);
     assert_eq!(
         fs::symlink_metadata(&moved)
             .expect("set-aside metadata")
@@ -2262,13 +2295,13 @@ fn damaged_ledger_that_cannot_be_moved_aside_still_shows_notices_from_memory() {
         "Bills/2026/unmovable-ledger.pdf",
         b"unmovable ledger paper",
     );
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), Some("Keep this note"))
         .expect("set reminder");
     let ledger = notice_ledger_path(&fixture);
     let damaged = b"damaged ledger that cannot move".to_vec();
     fs::write(&ledger, &damaged).expect("write damaged ledger");
-    let ligpit = fixture.vault.join(".ligpit");
+    let ligpit = fixture.app_data.clone();
     let original = fs::metadata(&ligpit)
         .expect("ligpit metadata")
         .permissions();
@@ -2328,11 +2361,11 @@ fn ledger_that_cannot_be_saved_still_shows_notices_from_memory() {
         "Bills/2026/unsaveable-ledger.pdf",
         b"unsaveable ledger paper",
     );
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let ledger = notice_ledger_path(&fixture);
-    let ligpit = fixture.vault.join(".ligpit");
+    let ligpit = fixture.app_data.clone();
     let original = fs::metadata(&ligpit)
         .expect("ligpit metadata")
         .permissions();
@@ -2368,7 +2401,7 @@ fn ledger_that_cannot_be_saved_still_shows_notices_from_memory() {
         ledger.is_file(),
         "memory marks should be saved when possible"
     );
-    let mut fresh = Reminders::new(&fixture.vault);
+    let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let mut fresh_notifier = RecordingNotifier::default();
     assert_eq!(
         fresh
@@ -2385,6 +2418,7 @@ fn valid_ledger_that_cannot_be_saved_keeps_new_marks_in_memory_and_joins_later()
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = new_fixture("ligpit-reminders-readonly-valid-ledger");
+    due_day_only(&fixture);
     let first = add_paper(
         &fixture,
         "Bills/2026/readonly-first.pdf",
@@ -2395,7 +2429,7 @@ fn valid_ledger_that_cannot_be_saved_keeps_new_marks_in_memory_and_joins_later()
         "Bills/2026/readonly-second.pdf",
         b"readonly second paper",
     );
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&first, date(2026, 3, 14), None)
         .expect("set first");
     book.set_reminder(&second, date(2026, 3, 15), None)
@@ -2411,7 +2445,7 @@ fn valid_ledger_that_cannot_be_saved_keeps_new_marks_in_memory_and_joins_later()
     );
     let ledger = notice_ledger_path(&fixture);
     let saved = fs::read(&ledger).expect("saved ledger");
-    let ligpit = fixture.vault.join(".ligpit");
+    let ligpit = fixture.app_data.clone();
     let original = fs::metadata(&ligpit)
         .expect("ligpit metadata")
         .permissions();
@@ -2452,10 +2486,10 @@ fn valid_ledger_that_cannot_be_saved_keeps_new_marks_in_memory_and_joins_later()
     let joined: serde_json::Value =
         serde_json::from_slice(&fs::read(&ledger).expect("joined ledger read"))
             .expect("joined ledger json");
-    let announced = joined["announced"].as_object().expect("announced marks");
+    let announced = folder_announced(&joined);
     assert!(announced.contains_key(&first));
     assert!(announced.contains_key(&second));
-    let mut fresh = Reminders::new(&fixture.vault);
+    let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let mut fresh_notifier = RecordingNotifier::default();
     assert_eq!(
         fresh
@@ -2474,11 +2508,13 @@ fn newer_ledger_is_left_unchanged_and_session_marks_still_prevent_repeats() {
         "Bills/2026/newer-ledger.pdf",
         b"newer ledger paper",
     );
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let ledger = notice_ledger_path(&fixture);
-    let newer = br#"{"version": 2, "announced": [{"shape": "from a newer Ligpit"}]}"#.to_vec();
+    let newer =
+        br#"{"version": 3, "folders": {"new": {"notices_started": true, "announced": {}}}}"#
+            .to_vec();
     fs::write(&ledger, &newer).expect("write newer ledger");
 
     let mut notifier = RecordingNotifier::default();
@@ -2510,7 +2546,7 @@ fn folder_in_ledger_place_is_left_unchanged_and_snooze_still_works() {
         "Bills/2026/folder-ledger.pdf",
         b"folder ledger paper",
     );
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), Some("Folder note"))
         .expect("set reminder");
     let ledger = notice_ledger_path(&fixture);
@@ -2565,7 +2601,7 @@ fn link_in_ledger_place_is_not_followed_or_changed() {
         "Bills/2026/linked-ledger.pdf",
         b"linked ledger paper",
     );
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let ledger = notice_ledger_path(&fixture);
@@ -2614,7 +2650,7 @@ fn link_to_a_ledger_file_is_not_read_or_written_through() {
         "Bills/2026/linked-ledger-file.pdf",
         b"linked ledger file paper",
     );
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let ledger = notice_ledger_path(&fixture);
@@ -2661,9 +2697,10 @@ fn unreadable_ledger_uses_memory_and_later_joins_both_marks() {
     use std::os::unix::fs::PermissionsExt;
 
     let fixture = new_fixture("ligpit-reminders-unreadable-ledger");
+    due_day_only(&fixture);
     let first = add_paper(&fixture, "Bills/2026/first-mark.pdf", b"first mark paper");
     let second = add_paper(&fixture, "Bills/2026/second-mark.pdf", b"second mark paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&first, date(2026, 3, 14), None)
         .expect("set first");
     book.set_reminder(&second, date(2026, 3, 15), Some("Second note"))
@@ -2724,10 +2761,10 @@ fn unreadable_ledger_uses_memory_and_later_joins_both_marks() {
     let joined: serde_json::Value =
         serde_json::from_slice(&fs::read(&ledger).expect("joined ledger read"))
             .expect("joined ledger json");
-    let announced = joined["announced"].as_object().expect("announced marks");
+    let announced = folder_announced(&joined);
     assert!(announced.contains_key(&first));
     assert!(announced.contains_key(&second));
-    let mut fresh = Reminders::new(&fixture.vault);
+    let mut fresh = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     let mut fresh_notifier = RecordingNotifier::default();
     assert_eq!(
         fresh
@@ -2742,11 +2779,12 @@ fn unreadable_ledger_uses_memory_and_later_joins_both_marks() {
 fn repeated_ledger_damage_keeps_only_the_newest_three_set_aside_files() {
     let fixture = new_fixture("ligpit-reminders-set-aside-cap");
     let hash = add_paper(&fixture, "Bills/2026/set-aside.pdf", b"set aside paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let ledger = notice_ledger_path(&fixture);
-    let ligpit = fixture.vault.join(".ligpit");
+    let ligpit = fixture.app_data.clone();
+    fs::create_dir_all(&ligpit).expect("app data");
     let untouched = [
         (
             "reminders-notices.json.corrupt-manual",
@@ -2804,7 +2842,7 @@ fn repeated_ledger_damage_keeps_only_the_newest_three_set_aside_files() {
 fn clear_notice_mark_recovers_a_damaged_ledger_for_reminder_edits() {
     let fixture = new_fixture("ligpit-reminders-clear-mark-damaged");
     let hash = add_paper(&fixture, "Bills/2026/clear-mark.pdf", b"clear mark paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let ledger = notice_ledger_path(&fixture);
@@ -2815,8 +2853,7 @@ fn clear_notice_mark_recovers_a_damaged_ledger_for_reminder_edits() {
     let aside_after_set = set_aside_names(&fixture);
     assert_eq!(aside_after_set.len(), 1);
     assert_eq!(
-        fs::read(fixture.vault.join(".ligpit").join(&aside_after_set[0]))
-            .expect("first set-aside read"),
+        fs::read(fixture.app_data.join(&aside_after_set[0])).expect("first set-aside read"),
         first_damage
     );
 
@@ -2843,7 +2880,7 @@ fn clear_notice_mark_recovers_a_damaged_ledger_for_reminder_edits() {
     let aside_after_done = set_aside_names(&fixture);
     assert_eq!(aside_after_done.len(), 2);
     assert!(aside_after_done.iter().any(|name| {
-        fs::read(fixture.vault.join(".ligpit").join(name)).expect("set-aside read") == second_damage
+        fs::read(fixture.app_data.join(name)).expect("set-aside read") == second_damage
     }));
 
     book.undo_done(&hash)
@@ -2867,7 +2904,7 @@ fn snooze_and_undo_work_with_a_damaged_ledger() {
         "Bills/2026/snooze-damaged.pdf",
         b"snooze damaged paper",
     );
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), Some("Keep this note"))
         .expect("set reminder");
     let ledger = notice_ledger_path(&fixture);
@@ -2884,7 +2921,7 @@ fn snooze_and_undo_work_with_a_damaged_ledger() {
     let aside = set_aside_names(&fixture);
     assert_eq!(aside.len(), 1);
     assert_eq!(
-        fs::read(fixture.vault.join(".ligpit").join(&aside[0])).expect("set-aside read"),
+        fs::read(fixture.app_data.join(&aside[0])).expect("set-aside read"),
         damaged
     );
     book.undo_snooze(&hash)
@@ -2918,11 +2955,11 @@ fn snooze_and_undo_keep_working_with_a_newer_ledger() {
         "Bills/2026/snooze-newer.pdf",
         b"snooze newer paper",
     );
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), Some("Keep this note"))
         .expect("set reminder");
     let ledger = notice_ledger_path(&fixture);
-    let newer = br#"{"version": 2, "announced": []}"#.to_vec();
+    let newer = br#"{"version": 3, "folders": {}}"#.to_vec();
     fs::write(&ledger, &newer).expect("write newer ledger");
 
     let mut notifier = RecordingNotifier::default();
@@ -2974,7 +3011,7 @@ fn snooze_and_undo_keep_working_with_a_newer_ledger() {
 fn clock_moved_back_before_due_date_then_forward_announces_once() {
     let fixture = new_fixture("ligpit-reminders-clock-back-before-due");
     let hash = add_paper(&fixture, "Bills/2026/clock-back.pdf", b"clock back paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let mut notifier = RecordingNotifier::default();
@@ -3003,7 +3040,7 @@ fn clock_moved_back_before_due_date_then_forward_announces_once() {
 fn clock_moved_forward_past_due_then_corrected_announces_on_time() {
     let fixture = new_fixture("ligpit-reminders-clock-ahead-same-day");
     let hash = add_paper(&fixture, "Bills/2026/clock-ahead.pdf", b"clock ahead paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let mut notifier = RecordingNotifier::default();
@@ -3035,7 +3072,7 @@ fn clock_moved_forward_past_due_then_corrected_announces_on_time() {
 fn daylight_saving_change_does_not_skip_a_snooze_end_notice() {
     let fixture = new_fixture("ligpit-reminders-dst-snooze");
     let hash = add_paper(&fixture, "Bills/2026/dst-snooze.pdf", b"dst snooze paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 7), None)
         .expect("set reminder");
     book.snooze_reminder(&hash, date(2026, 3, 7), date(2026, 3, 8))
@@ -3060,8 +3097,9 @@ fn daylight_saving_change_does_not_skip_a_snooze_end_notice() {
 #[test]
 fn time_zone_change_on_a_trip_announces_after_local_nine() {
     let fixture = new_fixture("ligpit-reminders-trip-date-line");
+    due_day_only(&fixture);
     let hash = add_paper(&fixture, "Bills/2026/trip.pdf", b"trip paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let mut notifier = RecordingNotifier::default();
@@ -3092,8 +3130,9 @@ fn time_zone_change_on_a_trip_announces_after_local_nine() {
 #[test]
 fn sleeping_through_nine_on_the_due_date_announces_on_wake() {
     let fixture = new_fixture("ligpit-reminders-sleep-past-nine");
+    due_day_only(&fixture);
     let hash = add_paper(&fixture, "Bills/2026/sleep.pdf", b"sleep paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let mut notifier = RecordingNotifier::default();
@@ -3121,7 +3160,7 @@ fn opening_after_midnight_announces_a_reminder_due_yesterday() {
         "Bills/2026/after-midnight.pdf",
         b"after midnight paper",
     );
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     let mut notifier = RecordingNotifier::default();
@@ -3143,7 +3182,7 @@ fn opening_after_midnight_announces_a_reminder_due_yesterday() {
 fn snooze_end_on_29_february_is_announced() {
     let fixture = new_fixture("ligpit-reminders-leap-snooze-tick");
     let hash = add_paper(&fixture, "Bills/2028/leap-tick.pdf", b"leap tick paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2028, 2, 28), None)
         .expect("set reminder");
     book.snooze_reminder(&hash, date(2028, 2, 28), date(2028, 2, 29))
@@ -3169,7 +3208,7 @@ fn snooze_end_on_29_february_is_announced() {
 fn reminder_due_years_back_is_announced_with_the_year() {
     let fixture = new_fixture("ligpit-reminders-years-back");
     let hash = add_paper(&fixture, "Bills/2019/old.pdf", b"years back paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2019, 2, 28), Some("Very old"))
         .expect("set reminder");
     let mut notifier = RecordingNotifier::default();
@@ -3190,7 +3229,7 @@ fn paper_moved_between_drawers_is_announced_after_scan() {
     let old_rel = "Inbox/moved-paper.pdf";
     let new_rel = "Bills/2026/moved-paper.pdf";
     let hash = add_paper(&fixture, old_rel, b"moved between drawers paper");
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&hash, date(2026, 3, 14), None)
         .expect("set reminder");
     fs::create_dir_all(fixture.vault.join("Bills/2026")).expect("create Bills drawer");
@@ -3220,12 +3259,13 @@ fn two_copies_of_one_paper_give_one_notice_and_survive_removing_one() {
     let first = add_paper(&fixture, "Medical/2026/copy-a.pdf", bytes);
     let second = add_paper(&fixture, "Important/2026/copy-b.pdf", bytes);
     assert_eq!(first, second);
-    let mut book = Reminders::new(&fixture.vault);
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
     book.set_reminder(&first, date(2026, 3, 14), None)
         .expect("set reminder");
     let db = Db::open(&fixture.app_data).expect("open index");
     vault::rebuild_index(&fixture.vault, &db).expect("build index with two copies");
-    let mut indexed = Reminders::with_papers(&fixture.vault, Arc::new(db));
+    let mut indexed =
+        Reminders::with_app_data_and_papers(&fixture.vault, &fixture.app_data, Arc::new(db));
     let rows = indexed.coming_up(date(2026, 3, 14)).expect("coming up");
     assert_eq!(rows.len(), 1);
     let chosen = rows[0].path.clone();

@@ -50,6 +50,19 @@ export interface ReminderRow {
   note: string | null;
 }
 
+/** Names as in src-tauri/src/reminder_settings.rs. */
+export type PermissionState = 'granted' | 'denied' | 'prompt';
+export type ReminderKind = 'bills' | 'warranties' | 'ids' | 'passports' | 'medical' | 'important';
+/** How long before the date a notice is wanted. Zero days is the day itself. */
+export type Lead = { days: number } | { months: number };
+
+export interface ReminderSettings {
+  /** Off until the person turns notices on. */
+  notices: boolean;
+  permission: PermissionState;
+  times: Record<ReminderKind, Lead[]>;
+}
+
 export type DocKind = 'receipt' | 'warranty' | 'bill' | 'id' | 'medical' | 'letter' | 'unknown';
 
 export interface DescribedFile {

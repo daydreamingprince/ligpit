@@ -33,6 +33,8 @@ Command error codes:
 | `invalidPath` | The chosen Vault path is empty or not absolute. |
 | `settingsUnreadable` | The settings file could not be read. |
 | `settingsWriteFailed` | Settings could not be saved. |
+| `invalidTimes` | A reminder time or reminder kind was not supported. Nothing was changed. |
+| `settingsFailed` | Reminder settings could not be saved, or the file was damaged or saved by a newer Ligpit. The file was left alone and notices stayed as they were. |
 | `notFound` | No indexed file has that id. |
 | `outsideVault` | The resolved file is outside the Vault or a link to the outside. |
 | `fileMissing` | The indexed file is no longer on disk. |
@@ -1156,8 +1158,13 @@ Result: `ReminderRow[]` of overdue papers and papers due within 30 days of
 stays out until its snooze date. Papers are read from the index and only open
 reminders have their saved details opened; no money record, QR record or saved
 paper text is read. The old `reminders` table is not read. A paper whose
-indexed path is missing is matched by content when possible, so a rename
-outside Ligpit still appears at its new path.
+indexed path is missing is left out of the answer while one background search
+for all missing papers looks through the open folders once; the caller's
+thread never hashes papers. Files are compared by size with the size known
+from the index before anything is hashed. When the paper is found, its path is
+updated in saved details and the index under the usual gates, and it appears
+on the next call. A missing paper is not searched again until the folder
+changes or opens again.
 
 ### `list_reminders(today)`
 
@@ -1170,7 +1177,8 @@ Arguments:
 Result: `ReminderRow[]` of every open reminder, however far off, in the same
 order as `coming_up`. There is no 30-day limit. A snoozed reminder stays out
 until its snooze date. The same read rules apply: no money record, QR record
-or saved paper text is read.
+or saved paper text is read, and a missing paper is left out while the
+background search runs.
 
 ### `set_reminder(sha256, dueDate, note)`
 
@@ -1274,6 +1282,104 @@ Puts a snoozed reminder back to its earlier state, snooze date and notice mark
 from this Vault session. The undo state is dropped when another folder is
 opened or the app restarts. Takes the same gates and updates the index.
 Returns `nothingToUndo` when there is no snooze to undo.
+
+### `get_reminder_settings()`
+
+No arguments. Result: `ReminderSettings`:
+
+```json
+{
+  "notices": false,
+  "permission": "prompt",
+  "times": {
+    "bills": [{ "days": 3 }, { "days": 0 }],
+    "warranties": [{ "days": 30 }],
+    "ids": [{ "days": 90 }],
+    "passports": [{ "months": 6 }],
+    "medical": [{ "days": 7 }],
+    "important": [{ "days": 7 }]
+  }
+}
+```
+
+Settings live in `reminder-settings.json` in the app data folder, never in
+`settings.json`. Notices are `false` until the person turns them on. A missing
+file returns the defaults without creating the file. A damaged, too large or
+symlink file, or one saved by a newer Ligpit (`version` greater than 1), is
+left untouched and returns the defaults with notices off. `permission` is
+`granted`, `denied` or `prompt`; it starts as `prompt` for the run and changes
+only when `request_notification_permission` is called, never at app start.
+
+Times are per kind of paper. A lead is `{ "days": n }` or `{ "months": n }`;
+`0` days is the day itself. Bills default to 3 days before and on the day,
+Warranties 30 days before, IDs 90 days before, Passports 6 months before,
+Medical and Important 7 days before. Passports are told from other IDs by the
+paper's saved item text. Months are calendar months; a month without that day
+uses its last day. Each kind accepts up to 16 distinct leads; days up to 3650
+and months 1 to 120.
+
+### `set_reminder_notices(notices)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `notices` | boolean | Whether notices are shown on this computer. |
+
+Result: `ReminderSettings` after saving. Writes `reminder-settings.json`
+atomically and never changes `settings.json`. Returns `settingsFailed` and
+leaves the file untouched when it is damaged, too large, a link or from a
+newer Ligpit. Turning notices on for the first time marks papers whose notice
+time has already passed as announced without showing a notice; they still
+appear in Coming Up. This command does not ask for system permission.
+
+### `set_reminder_times(kind, before)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `kind` | string | `bills`, `warranties`, `ids`, `passports`, `medical` or `important`. |
+| `before` | `Lead[]` | Ordered list of leads for that kind. |
+
+Result: `ReminderSettings` after saving. Only that kind's list changes.
+Returns `invalidTimes` for an unknown kind, a repeated lead, more than 16
+leads, days over 3650 or months outside 1 to 120, with nothing changed.
+Returns `settingsFailed` for a damaged or newer file, leaving it untouched.
+
+### `request_notification_permission()`
+
+No arguments. Result: `granted`, `denied` or `prompt`. This is the only place
+that asks the system for permission; nothing asks at app start. On desktop
+macOS and Windows the notification plugin reports permission as always granted
+without prompting, so the answer is `granted`; a system that refuses shows
+`denied` and no notice is shown while it stays denied. The answer is kept for
+this run only.
+
+## Notices and the timer
+
+Each computer keeps notice marks in `reminders-notices.json` in its own app
+data folder, not in the synced Vault. The file is version 2 with a `folders`
+object keyed by a hex digest of the folder path; the folder path itself is
+never stored. Each folder entry has `notices_started` and an `announced` map
+from paper hash to a mark. A mark records the due date, which leads were
+announced (`days:3`, `months:6` and so on), an old-mark flag, the last snooze
+date announced and the date it was announced, so 3 days before and the day
+itself are separate notices and an old mark without a lead never causes a
+second notice for the same day. Damaged or too-large mark files are set aside
+as `reminders-notices.json.corrupt-<16 hex>-<8 hex>` and only the newest three
+are kept; a newer version, link, folder or unreadable file is left untouched
+and marks stay in memory for the run.
+
+While a folder is open one timer thread sleeps until the next local 09:00
+moment a lead or snooze can be due, and never more than an hour at a time so
+computer sleep and clock changes are noticed. With notices off, or permission
+denied, it waits without waking. It makes no per-second or per-minute polling
+and stops promptly when the folder closes or changes. After a long break it
+sends one summary notice instead of many. Notice text carries only each
+paper's title and due date, never an amount, QR text, note or path. Notices
+appear only while Ligpit is running; starting at login and running with the
+window closed are not part of this version.
 
 ## Events
 

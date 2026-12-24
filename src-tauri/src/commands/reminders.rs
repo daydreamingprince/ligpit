@@ -2,6 +2,10 @@
 
 use super::{AppState, CommandError, VaultSession, NOT_FOUND_MESSAGE};
 use crate::metadata::{self, MetadataError};
+use crate::reminder_settings::{
+    load_settings, validate_leads, write_settings, Lead, ReminderKind, ReminderPermission,
+    ReminderSettingsError, ReminderTimes,
+};
 use crate::reminders::{ReminderError, Reminders};
 use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -14,6 +18,16 @@ const NEWER_LIGPIT_MESSAGE: &str =
     "A newer Ligpit saved this paper's details. Update Ligpit to change it.";
 const DAMAGED_DETAILS_MESSAGE: &str =
     "This paper's saved details are damaged, so its reminder can't be changed.";
+
+/// Reminder settings returned to the screen. Permission is kept in memory
+/// for this run; it is asked for only by `request_notification_permission`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderSettings {
+    pub notices: bool,
+    pub permission: ReminderPermission,
+    pub times: ReminderTimes,
+}
 
 /// One open reminder as returned by `coming_up` and `list_reminders`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +113,20 @@ fn map_reminder_error(error: ReminderError) -> CommandError {
         ReminderError::NoticeStore(_) => CommandError::new(
             "metadataFailed",
             "This paper's saved details couldn't be saved.",
+        ),
+    }
+}
+
+fn map_settings_error(error: ReminderSettingsError) -> CommandError {
+    match error {
+        ReminderSettingsError::InvalidTimes(_) => {
+            CommandError::new("invalidTimes", "Choose a supported time before the date.")
+        }
+        ReminderSettingsError::Io
+        | ReminderSettingsError::Link
+        | ReminderSettingsError::NotWritable => CommandError::new(
+            "settingsFailed",
+            "Reminder settings couldn't be saved. They were left as they were.",
         ),
     }
 }
@@ -287,6 +315,77 @@ impl AppState {
         })
     }
 
+    pub fn get_reminder_settings(&self) -> Result<ReminderSettings, CommandError> {
+        let loaded = load_settings(&self.app_data_dir);
+        Ok(ReminderSettings {
+            notices: loaded.settings.notices,
+            permission: self.reminder_system.permission(),
+            times: loaded.settings.times,
+        })
+    }
+
+    pub fn set_reminder_notices(&self, notices: bool) -> Result<ReminderSettings, CommandError> {
+        let _lock = self
+            .reminder_settings_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let loaded = load_settings(&self.app_data_dir);
+        if !loaded.can_save() {
+            return Err(map_settings_error(ReminderSettingsError::NotWritable));
+        }
+        let mut data = loaded.settings;
+        let turning_on = notices && !data.notices;
+        data.notices = notices;
+        write_settings(&self.app_data_dir, &data).map_err(map_settings_error)?;
+        if let Some(session) = self.session_opt() {
+            if turning_on {
+                let now = self.reminder_clock.now();
+                let started = {
+                    let mut guard = lock_reminders(&session);
+                    guard.ensure_notices_started(now)
+                };
+                started.map_err(map_reminder_error)?;
+            }
+            session.wake_reminder_timer();
+        }
+        self.get_reminder_settings()
+    }
+
+    pub fn set_reminder_times(
+        &self,
+        kind: impl AsRef<str>,
+        before: Vec<Lead>,
+    ) -> Result<ReminderSettings, CommandError> {
+        let Some(kind) = ReminderKind::parse(kind.as_ref()) else {
+            return Err(CommandError::new("invalidTimes", "Choose a reminder type."));
+        };
+        validate_leads(kind, &before).map_err(map_settings_error)?;
+        let _lock = self
+            .reminder_settings_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let loaded = load_settings(&self.app_data_dir);
+        if !loaded.can_save() {
+            return Err(map_settings_error(ReminderSettingsError::NotWritable));
+        }
+        let mut data = loaded.settings;
+        *data.times.for_kind_mut(kind) = before;
+        data.times.validate().map_err(map_settings_error)?;
+        write_settings(&self.app_data_dir, &data).map_err(map_settings_error)?;
+        if let Some(session) = self.session_opt() {
+            session.wake_reminder_timer();
+        }
+        self.get_reminder_settings()
+    }
+
+    pub fn request_notification_permission(&self) -> Result<ReminderPermission, CommandError> {
+        let permission = self.reminder_system.request_permission();
+        if let Some(session) = self.session_opt() {
+            session.wake_reminder_timer();
+        }
+        Ok(permission)
+    }
+
     fn write_reminder(
         &self,
         sha256: &str,
@@ -306,7 +405,10 @@ impl AppState {
             .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
         let mut reminders = lock_reminders(&session);
         op(&mut reminders).map_err(map_reminder_error)?;
-        update_index(&session, sha256)
+        drop(reminders);
+        update_index(&session, sha256)?;
+        session.wake_reminder_timer();
+        Ok(())
     }
 }
 
@@ -403,6 +505,49 @@ pub async fn undo_snooze(
 ) -> Result<(), CommandError> {
     let state = shared(&state);
     tauri::async_runtime::spawn_blocking(move || state.undo_snooze(sha256))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn get_reminder_settings(
+    state: State<'_, Arc<AppState>>,
+) -> Result<ReminderSettings, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.get_reminder_settings())
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn set_reminder_notices(
+    state: State<'_, Arc<AppState>>,
+    notices: bool,
+) -> Result<ReminderSettings, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.set_reminder_notices(notices))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn set_reminder_times(
+    state: State<'_, Arc<AppState>>,
+    kind: String,
+    before: Vec<Lead>,
+) -> Result<ReminderSettings, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.set_reminder_times(kind, before))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn request_notification_permission(
+    state: State<'_, Arc<AppState>>,
+) -> Result<ReminderPermission, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.request_notification_permission())
         .await
         .map_err(|_| CommandError::internal())?
 }

@@ -16,6 +16,8 @@ pub mod ocr;
 pub mod paths;
 pub mod pdf;
 pub mod qr;
+pub mod reminder_settings;
+pub mod reminder_timer;
 pub mod reminders;
 pub mod rules;
 pub mod search;
@@ -24,8 +26,41 @@ pub mod single_instance;
 pub mod sync;
 pub mod vault;
 
+use crate::reminder_settings::ReminderPermission;
+use crate::reminder_timer::{PermissionAsker, ReminderNotificationSystem};
+use crate::reminders::{Notice, Notifier};
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
+use tauri_plugin_notification::{NotificationExt, PermissionState as PluginPermissionState};
+
+struct DesktopNotifications {
+    app: tauri::AppHandle,
+}
+
+impl Notifier for DesktopNotifications {
+    fn notify(&mut self, notice: &Notice) -> bool {
+        self.app
+            .notification()
+            .builder()
+            .title(&notice.title)
+            .body(&notice.body)
+            .show()
+            .is_ok()
+    }
+}
+
+impl PermissionAsker for DesktopNotifications {
+    fn request_permission(&self) -> ReminderPermission {
+        match self.app.notification().request_permission() {
+            Ok(PluginPermissionState::Granted) => ReminderPermission::Granted,
+            Ok(PluginPermissionState::Denied) => ReminderPermission::Denied,
+            Ok(PluginPermissionState::Prompt) | Ok(PluginPermissionState::PromptWithRationale) => {
+                ReminderPermission::Prompt
+            }
+            Err(_) => ReminderPermission::Denied,
+        }
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -62,11 +97,21 @@ pub fn run() {
             let import_sink: commands::ImportProgressSink = Arc::new(move |payload| {
                 let _ = handle.emit(commands::IMPORT_PROGRESS_EVENT, payload);
             });
-            let state = commands::AppState::deferred_with_sinks(
+            let reminder_system = ReminderNotificationSystem::new(
+                Box::new(DesktopNotifications {
+                    app: app.handle().clone(),
+                }),
+                Box::new(DesktopNotifications {
+                    app: app.handle().clone(),
+                }),
+            );
+            let state = commands::AppState::deferred_with_sinks_and_reminder_runtime(
                 app_data_dir,
                 ocr::default_engine(),
                 sink,
                 import_sink,
+                reminder_system,
+                Arc::new(reminder_timer::SystemTimerClock),
             );
             let _ = app.manage(state);
 
@@ -108,6 +153,10 @@ pub fn run() {
             commands::reminders::done_reminder,
             commands::reminders::undo_done,
             commands::reminders::undo_snooze,
+            commands::reminders::get_reminder_settings,
+            commands::reminders::set_reminder_notices,
+            commands::reminders::set_reminder_times,
+            commands::reminders::request_notification_permission,
             commands::links::open_link,
             commands::search::search,
         ])
