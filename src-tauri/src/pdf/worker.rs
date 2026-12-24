@@ -10,7 +10,8 @@
 
 use super::{
     direct_extract_pages, direct_extract_text, direct_open, direct_page_image_coverage,
-    direct_render_page, direct_render_page_fitted, PdfError, PdfOpen, PdfText,
+    direct_page_picture_rects, direct_render_page, direct_render_page_fitted,
+    direct_render_picture_rect, PdfError, PdfOpen, PdfPictureRect, PdfText, MAX_PICTURE_RECTS,
 };
 use crate::clock::{self, Clock, WaitError};
 use image::{DynamicImage, RgbaImage};
@@ -49,6 +50,8 @@ const KIND_EXTRACT_PAGES: u8 = 2;
 const KIND_COVERAGE: u8 = 3;
 const KIND_RENDER: u8 = 4;
 const KIND_RENDER_FIT: u8 = 5;
+const KIND_PICTURES: u8 = 6;
+const KIND_RENDER_RECT: u8 = 7;
 
 const CODE_OK: u8 = 0;
 const CODE_NEEDS_PASSWORD: u8 = 1;
@@ -281,6 +284,10 @@ fn push_u64(out: &mut Vec<u8>, value: u64) {
     out.extend_from_slice(&value.to_le_bytes());
 }
 
+fn push_f32(out: &mut Vec<u8>, value: f32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
 fn error_body(error: PdfError) -> Vec<u8> {
     match error {
         PdfError::NeedsPassword => vec![CODE_NEEDS_PASSWORD],
@@ -328,12 +335,10 @@ fn render_body(result: Result<DynamicImage, PdfError>) -> Vec<u8> {
 fn handle_request(cached: &mut Option<Vec<u8>>, request: Request) -> Vec<u8> {
     if request.kind == KIND_OPEN {
         *cached = Some(request.payload);
-    }
-    let Some(bytes) = cached.as_deref() else {
-        return vec![CODE_INVALID];
-    };
-    match request.kind {
-        KIND_OPEN => match direct_open(bytes) {
+        let Some(bytes) = cached.as_deref() else {
+            return vec![CODE_INVALID];
+        };
+        return match direct_open(bytes) {
             Ok(PdfOpen::Ok(info)) => {
                 let mut body = vec![CODE_OK];
                 push_u32(&mut body, u32::try_from(info.pages).unwrap_or(u32::MAX));
@@ -342,7 +347,12 @@ fn handle_request(cached: &mut Option<Vec<u8>>, request: Request) -> Vec<u8> {
             Ok(PdfOpen::NeedsPassword) => vec![CODE_NEEDS_PASSWORD],
             Ok(PdfOpen::Invalid) => vec![CODE_INVALID],
             Err(error) => error_body(error),
-        },
+        };
+    }
+    let Some(bytes) = cached.as_deref() else {
+        return vec![CODE_INVALID];
+    };
+    match request.kind {
         KIND_EXTRACT_TEXT => match direct_extract_text(bytes) {
             Ok(text) => {
                 let mut body = vec![CODE_OK];
@@ -392,6 +402,40 @@ fn handle_request(cached: &mut Option<Vec<u8>>, request: Request) -> Vec<u8> {
             request.arg1 as usize,
             request.arg2,
         )),
+        KIND_PICTURES => match direct_page_picture_rects(bytes, request.arg1 as usize) {
+            Ok(rects) => {
+                if rects.len() > MAX_PICTURE_RECTS {
+                    return vec![CODE_DOCUMENT_TOO_LARGE];
+                }
+                let mut body = vec![CODE_OK];
+                push_u32(&mut body, rects.len() as u32);
+                for rect in rects {
+                    push_f32(&mut body, rect.left);
+                    push_f32(&mut body, rect.top);
+                    push_f32(&mut body, rect.right);
+                    push_f32(&mut body, rect.bottom);
+                }
+                body
+            }
+            Err(error) => error_body(error),
+        },
+        KIND_RENDER_RECT => {
+            let Ok(raw): Result<[u8; 16], _> = request.payload.as_slice().try_into() else {
+                return vec![CODE_INVALID];
+            };
+            let rect = PdfPictureRect {
+                left: f32::from_le_bytes(raw[0..4].try_into().expect("left")),
+                top: f32::from_le_bytes(raw[4..8].try_into().expect("top")),
+                right: f32::from_le_bytes(raw[8..12].try_into().expect("right")),
+                bottom: f32::from_le_bytes(raw[12..16].try_into().expect("bottom")),
+            };
+            render_body(direct_render_picture_rect(
+                bytes,
+                request.arg1 as usize,
+                rect,
+                request.arg2,
+            ))
+        }
         _ => vec![CODE_INVALID],
     }
 }
@@ -1260,6 +1304,78 @@ impl PdfSession {
         self.render_request(KIND_RENDER_FIT, page, max_px)
     }
 
+    pub(crate) fn page_picture_rects(
+        &mut self,
+        page: usize,
+    ) -> Result<Vec<PdfPictureRect>, PdfError> {
+        let page_u32 =
+            u32::try_from(page).map_err(|_| PdfError::PageOutOfRange { page, pages: 0 })?;
+        let body = self.request(KIND_PICTURES, page_u32, 0, &[])?;
+        if body.first().copied() != Some(CODE_OK) {
+            return Err(self.response_error(&body));
+        }
+        let mut reader = BodyReader::new(&body, CODE_OK).ok_or(PdfError::Invalid)?;
+        let count = reader.u32().ok_or(PdfError::Invalid)? as usize;
+        if count > MAX_PICTURE_RECTS {
+            return Err(PdfError::DocumentTooLarge);
+        }
+        let mut rects = Vec::with_capacity(count);
+        for _ in 0..count {
+            let raw = reader.take(16).ok_or(PdfError::Invalid)?;
+            let left = f32::from_le_bytes(raw[0..4].try_into().expect("left"));
+            let top = f32::from_le_bytes(raw[4..8].try_into().expect("top"));
+            let right = f32::from_le_bytes(raw[8..12].try_into().expect("right"));
+            let bottom = f32::from_le_bytes(raw[12..16].try_into().expect("bottom"));
+            if !left.is_finite()
+                || !top.is_finite()
+                || !right.is_finite()
+                || !bottom.is_finite()
+                || right <= left
+                || bottom <= top
+            {
+                return Err(PdfError::Invalid);
+            }
+            rects.push(PdfPictureRect {
+                left,
+                top,
+                right,
+                bottom,
+            });
+        }
+        if !reader.finished() {
+            return Err(PdfError::Invalid);
+        }
+        Ok(rects)
+    }
+
+    pub(crate) fn render_picture_rect(
+        &mut self,
+        page: usize,
+        rect: PdfPictureRect,
+        dpi: u32,
+    ) -> Result<DynamicImage, PdfError> {
+        if dpi == 0 {
+            return Err(PdfError::InvalidDpi);
+        }
+        if !rect.left.is_finite()
+            || !rect.top.is_finite()
+            || !rect.right.is_finite()
+            || !rect.bottom.is_finite()
+            || rect.right <= rect.left
+            || rect.bottom <= rect.top
+        {
+            return Err(PdfError::Invalid);
+        }
+        let page_u32 =
+            u32::try_from(page).map_err(|_| PdfError::PageOutOfRange { page, pages: 0 })?;
+        let mut payload = Vec::with_capacity(16);
+        for value in [rect.left, rect.top, rect.right, rect.bottom] {
+            payload.extend_from_slice(&value.to_le_bytes());
+        }
+        let body = self.request(KIND_RENDER_RECT, page_u32, dpi, &payload)?;
+        self.parse_render_body(&body)
+    }
+
     fn render_request(
         &mut self,
         kind: u8,
@@ -1269,10 +1385,14 @@ impl PdfSession {
         let page_u32 =
             u32::try_from(page).map_err(|_| PdfError::PageOutOfRange { page, pages: 0 })?;
         let body = self.request(kind, page_u32, amount, &[])?;
+        self.parse_render_body(&body)
+    }
+
+    fn parse_render_body(&self, body: &[u8]) -> Result<DynamicImage, PdfError> {
         if body.first().copied() != Some(CODE_OK) {
-            return Err(self.response_error(&body));
+            return Err(self.response_error(body));
         }
-        let mut reader = BodyReader::new(&body, CODE_OK).ok_or(PdfError::Invalid)?;
+        let mut reader = BodyReader::new(body, CODE_OK).ok_or(PdfError::Invalid)?;
         let width = reader.u32().ok_or(PdfError::Invalid)?;
         let height = reader.u32().ok_or(PdfError::Invalid)?;
         let expected = (width as usize)

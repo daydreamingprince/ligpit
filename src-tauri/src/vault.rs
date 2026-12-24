@@ -828,7 +828,6 @@ struct RecordCache {
     stamps: HashMap<String, db::RecordStamp>,
     metadata: HashMap<String, Metadata>,
     ocr: HashMap<String, (OcrRecord, Option<i32>)>,
-    check_versions: HashMap<String, u32>,
 }
 
 impl RecordCache {
@@ -1386,6 +1385,7 @@ fn load_metadata_records(
     changed: &mut HashSet<String>,
 ) -> BTreeMap<String, Metadata> {
     let mut records = BTreeMap::new();
+    metadata::remove_legacy_code_check_cache(vault);
     let dir = metadata::metadata_dir(vault);
     match kind_of(&dir) {
         Ok(Some(EntryKind::Dir)) => {}
@@ -1648,11 +1648,15 @@ fn load_ocr_records(
             }
             let (mtime, size) = fingerprint?;
             if stamp.ocr_mtime_ns == Some(mtime) && stamp.ocr_size == Some(size) {
-                let version = *cache.check_versions.get(stem)?;
+                let version = match metadata::read_ocr_record_mark_fast(vault, stem).ok()? {
+                    metadata::OcrRecordMark::Missing => return None,
+                    metadata::OcrRecordMark::Unmarked => None,
+                    metadata::OcrRecordMark::Checked(version) => Some(version),
+                };
                 cache
                     .ocr
                     .get(stem)
-                    .map(|(record, rotation)| (record.clone(), *rotation, Some(version)))
+                    .map(|(record, rotation)| (record.clone(), *rotation, version))
             } else {
                 None
             }
@@ -2385,7 +2389,9 @@ fn scan_vault_inner(
                     .unwrap_or(0);
                 let turned = rotation.unwrap_or(0) != current_rotation;
                 let checked = metadata::code_check_is_current(*code_check);
-                let withhold = !checked && !record.text.is_empty();
+                let withhold = !checked
+                    && !record.text.is_empty()
+                    && crate::qr::mentions_secret_sign(&record.text);
                 file.ocr_state = if turned || withhold {
                     "queued".to_string()
                 } else {
@@ -2446,7 +2452,8 @@ fn scan_vault_inner(
                 let current_rotation = record.rotated_deg.unwrap_or(0);
                 let turned = rotation.unwrap_or(0) != current_rotation;
                 let checked = metadata::code_check_is_current(*code_check);
-                let withhold = !checked && !ocr.text.is_empty();
+                let withhold =
+                    !checked && !ocr.text.is_empty() && crate::qr::mentions_secret_sign(&ocr.text);
                 if turned || withhold {
                     requeued_ocr += 1;
                 }
@@ -2923,7 +2930,6 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
         stamps,
         metadata: cached_metadata,
         ocr: cached_ocr,
-        check_versions: metadata::read_code_check_cache(&root),
     };
     let (scan, stamp_updates) = scan_vault_inner(&root, Some(known), Some(&cache))?;
     let result: Result<(usize, usize), db::DbError> = (|| {

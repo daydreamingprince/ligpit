@@ -81,6 +81,9 @@ pub struct OcrProgressEvent {
 struct Job {
     path: PathBuf,
     rel_path: String,
+    /// Background check of a saved unmarked reading. Its usable text and row
+    /// state stay as they are while the check runs.
+    keep_state: bool,
 }
 
 #[derive(Clone)]
@@ -101,25 +104,29 @@ struct Reading {
 enum CodeCheckOutcome {
     NotChecked,
     Checked(Vec<DetectedCode>),
-    CouldNotCheck(Vec<DetectedCode>),
+    CouldNotCheck {
+        codes: Vec<DetectedCode>,
+        seen: bool,
+    },
 }
 
 impl CodeCheckOutcome {
     fn codes(&self) -> &[DetectedCode] {
         match self {
             Self::NotChecked => &[],
-            Self::Checked(codes) | Self::CouldNotCheck(codes) => codes,
+            Self::Checked(codes) | Self::CouldNotCheck { codes, .. } => codes,
         }
     }
 
     fn could_not_check(&self) -> bool {
-        matches!(self, Self::CouldNotCheck(_))
+        matches!(self, Self::CouldNotCheck { .. })
     }
 
     fn mark(&self) -> Option<u32> {
         match self {
             Self::Checked(_) => Some(metadata::OCR_CODE_CHECK_VERSION),
-            Self::NotChecked | Self::CouldNotCheck(_) => None,
+            Self::CouldNotCheck { seen: true, .. } => Some(metadata::OCR_CODE_CHECK_VERSION),
+            Self::NotChecked | Self::CouldNotCheck { seen: false, .. } => None,
         }
     }
 }
@@ -127,6 +134,7 @@ impl CodeCheckOutcome {
 struct CodeCheckAccumulator {
     found: Vec<DetectedCode>,
     failed: bool,
+    seen: bool,
 }
 
 impl CodeCheckAccumulator {
@@ -134,10 +142,12 @@ impl CodeCheckAccumulator {
         Self {
             found: Vec::new(),
             failed: false,
+            seen: false,
         }
     }
 
     fn observe(&mut self, image: &image::DynamicImage) {
+        self.seen = true;
         match check_picture_codes(image) {
             PictureCodeCheck::NoCodes => {}
             PictureCodeCheck::Codes(codes) => push_detected_codes(&mut self.found, codes),
@@ -147,7 +157,10 @@ impl CodeCheckAccumulator {
 
     fn finish(self, missed_pictures: bool) -> CodeCheckOutcome {
         if self.failed || missed_pictures {
-            CodeCheckOutcome::CouldNotCheck(self.found)
+            CodeCheckOutcome::CouldNotCheck {
+                codes: self.found,
+                seen: self.seen,
+            }
         } else {
             CodeCheckOutcome::Checked(self.found)
         }
@@ -347,6 +360,14 @@ fn saved_text_reading(vault: &Path, sha256: &str) -> Option<Reading> {
     })
 }
 
+fn saved_text_reading_current(vault: &Path, sha256: &str) -> Option<Reading> {
+    let reading = saved_text_reading(vault, sha256)?;
+    if reading.rotation.unwrap_or(0) != saved_rotation(vault, sha256) {
+        return None;
+    }
+    Some(reading)
+}
+
 struct State {
     queue: VecDeque<Job>,
     cancelled: bool,
@@ -362,6 +383,8 @@ struct State {
     rerun_after: HashSet<PathBuf>,
     /// Read again after the running job only if the file's bytes changed.
     recheck_after: HashSet<PathBuf>,
+    /// True while the background scanner is looking through saved readings.
+    unmarked_scan_active: bool,
 }
 
 impl State {
@@ -381,6 +404,7 @@ impl State {
             force_paths: HashSet::new(),
             rerun_after: HashSet::new(),
             recheck_after: HashSet::new(),
+            unmarked_scan_active: false,
         }
     }
 
@@ -516,7 +540,7 @@ fn schedule_jobs(inner: &Inner, jobs: Vec<Job>) {
         if state.cancelled {
             return;
         }
-        if state.active == 0 && state.queue.is_empty() {
+        if state.active == 0 && state.queue.is_empty() && jobs.iter().any(|job| !job.keep_state) {
             state.start_new_batch();
         }
         let mut added_paths = Vec::new();
@@ -526,6 +550,10 @@ fn schedule_jobs(inner: &Inner, jobs: Vec<Job>) {
                 if !state.queue.iter().any(|queued| queued.path == job.path) {
                     state.recheck_after.insert(job.path.clone());
                 }
+                continue;
+            }
+            if job.keep_state {
+                state.queue.push_back(job);
                 continue;
             }
             if !state.known.contains_key(&job.path) {
@@ -720,7 +748,10 @@ fn finish_reading(
             let rotation = saved_rotation(&inner.vault, sha256);
             match read_file_capped(&job.path) {
                 Ok(bytes) => check_codes_in_bytes(&bytes, rotation),
-                Err(_) => CodeCheckOutcome::CouldNotCheck(Vec::new()),
+                Err(_) => CodeCheckOutcome::CouldNotCheck {
+                    codes: Vec::new(),
+                    seen: false,
+                },
             }
         }
         other => other,
@@ -728,6 +759,12 @@ fn finish_reading(
     if check.could_not_check() {
         #[cfg(debug_assertions)]
         testing::record_could_not_check();
+    }
+    if matches!(check, CodeCheckOutcome::CouldNotCheck { seen: false, .. }) {
+        #[cfg(debug_assertions)]
+        let _ = &reading;
+        leave_saved_reading_unseen(inner, job, sha256, "this file could not be checked");
+        return false;
     }
     let code_check = check.mark();
     let mut reading = sanitize_reading(reading, &check);
@@ -740,6 +777,9 @@ fn finish_reading(
     let current_rotation = saved_rotation(&inner.vault, sha256);
     if reading.fresh && reading.rotation.unwrap_or(0) != current_rotation {
         drop(rotation_guard);
+        if job.keep_state {
+            return false;
+        }
         let _ = inner.with_db(|db| db.requeue_running_hash(sha256));
         emit(
             inner,
@@ -763,6 +803,9 @@ fn finish_reading(
     .is_err()
     {
         drop(rotation_guard);
+        if job.keep_state {
+            return false;
+        }
         let _ = inner.with_db(|db| db.complete_ocr_hash(sha256, "failed", None, ""));
         {
             let mut state = lock_state(inner);
@@ -795,6 +838,9 @@ fn finish_reading(
     {
         let mut state = lock_state(inner);
         state.force_paths.remove(&job.path);
+    }
+    if job.keep_state {
+        return false;
     }
     match result {
         Ok(0) => {
@@ -838,40 +884,81 @@ fn preserve_or_fail(inner: &Inner, job: &Job, sha256: &str, detail: String) {
     }
 }
 
+fn leave_saved_reading_unseen(inner: &Inner, job: &Job, sha256: &str, detail: &str) {
+    lock_state(inner).force_paths.remove(&job.path);
+    if job.keep_state {
+        return;
+    }
+    let signed = metadata::read_ocr_record_full(&inner.vault, sha256)
+        .ok()
+        .flatten()
+        .is_some_and(|(record, _, _)| qr::mentions_secret_sign(&record.text));
+    let _ = inner.with_db(|db| db.requeue_running_hash(sha256));
+    if signed {
+        let _ = inner.with_db(|db| db.complete_ocr_hash(sha256, "queued", None, ""));
+    }
+    emit(inner, &job.path, OcrFileState::Waiting, Some(detail));
+}
+
 fn fail_job_without_hash(inner: &Inner, job: &Job, error: OcrError) {
-    if inner.is_cancelled() {
+    if inner.is_cancelled() || job.keep_state {
         return;
     }
     if matches!(error, OcrError::Io) {
         lock_state(inner).force_paths.remove(&job.path);
-        emit(
-            inner,
-            &job.path,
-            OcrFileState::Waiting,
-            Some("this file could not be opened"),
-        );
+        if !job.keep_state {
+            emit(
+                inner,
+                &job.path,
+                OcrFileState::Waiting,
+                Some("this file could not be opened"),
+            );
+        }
         return;
     }
     match inner.with_db(|db| db.ocr_row_by_path(&job.rel_path)) {
-        Some(Ok(Some(row))) => preserve_or_fail(inner, job, &row.sha256, error.to_string()),
-        Some(Ok(None)) => emit(
-            inner,
-            &job.path,
-            OcrFileState::Failed,
-            Some(&error.to_string()),
-        ),
-        Some(Err(_)) => emit(
-            inner,
-            &job.path,
-            OcrFileState::Failed,
-            Some("index is not available"),
-        ),
+        Some(Ok(Some(row))) => {
+            if metadata::read_ocr_record_full(&inner.vault, &row.sha256)
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                leave_saved_reading_unseen(
+                    inner,
+                    job,
+                    &row.sha256,
+                    "this file could not be checked",
+                );
+            } else {
+                preserve_or_fail(inner, job, &row.sha256, error.to_string())
+            }
+        }
+        Some(Ok(None)) => {
+            if !job.keep_state {
+                emit(
+                    inner,
+                    &job.path,
+                    OcrFileState::Failed,
+                    Some(&error.to_string()),
+                );
+            }
+        }
+        Some(Err(_)) => {
+            if !job.keep_state {
+                emit(
+                    inner,
+                    &job.path,
+                    OcrFileState::Failed,
+                    Some("index is not available"),
+                );
+            }
+        }
         None => {}
     }
 }
 
 fn handle_job_panic(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) {
-    if inner.is_cancelled() {
+    if inner.is_cancelled() || job.keep_state {
         return;
     }
     let sha = observed_hash
@@ -946,7 +1033,10 @@ fn check_image_codes(image: &image::DynamicImage) -> CodeCheckOutcome {
     match check_picture_codes(image) {
         PictureCodeCheck::NoCodes => CodeCheckOutcome::Checked(Vec::new()),
         PictureCodeCheck::Codes(codes) => CodeCheckOutcome::Checked(codes),
-        PictureCodeCheck::CouldNotCheck(_) => CodeCheckOutcome::CouldNotCheck(Vec::new()),
+        PictureCodeCheck::CouldNotCheck(_) => CodeCheckOutcome::CouldNotCheck {
+            codes: Vec::new(),
+            seen: true,
+        },
     }
 }
 
@@ -964,7 +1054,11 @@ fn check_codes_in_pdf_for_saved(bytes: &[u8], degrees: i32) -> CodeCheckOutcome 
         |image| accumulator.observe(image),
     );
     if !checked || missed > 0 {
-        return CodeCheckOutcome::CouldNotCheck(accumulator.found);
+        let seen = checked && accumulator.seen;
+        return CodeCheckOutcome::CouldNotCheck {
+            codes: accumulator.found,
+            seen,
+        };
     }
     accumulator.finish(false)
 }
@@ -973,14 +1067,20 @@ fn check_codes_in_pdf_for_saved(bytes: &[u8], degrees: i32) -> CodeCheckOutcome 
 /// reading is reused or checked again without calling the text engine.
 fn check_codes_in_bytes(bytes: &[u8], degrees: i32) -> CodeCheckOutcome {
     if bytes.len() as u64 > ocr::MAX_INPUT_BYTES {
-        return CodeCheckOutcome::CouldNotCheck(Vec::new());
+        return CodeCheckOutcome::CouldNotCheck {
+            codes: Vec::new(),
+            seen: false,
+        };
     }
     let degrees = degrees.rem_euclid(360);
     if looks_like_pdf_bytes(bytes) {
         return check_codes_in_pdf_for_saved(bytes, degrees);
     }
     let Ok(image) = crate::decode::decode_bytes(bytes) else {
-        return CodeCheckOutcome::CouldNotCheck(Vec::new());
+        return CodeCheckOutcome::CouldNotCheck {
+            codes: Vec::new(),
+            seen: false,
+        };
     };
     let turned = ocr::rotate_image(image, degrees);
     check_image_codes(&turned)
@@ -1132,7 +1232,7 @@ fn remove_secret_occurrences(text: &str, secret: &str) -> String {
 }
 
 fn sanitize_reading(mut reading: Reading, check: &CodeCheckOutcome) -> Reading {
-    if check.could_not_check() && qr::mentions_secret_sign(&reading.text) {
+    if matches!(check, CodeCheckOutcome::CouldNotCheck { seen: true, .. }) {
         reading.state = OcrFileState::Done;
         reading.state_name = "done";
         reading.text.clear();
@@ -1189,12 +1289,14 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
             let mut state = lock_state(inner);
             state.force_paths.remove(&job.path);
         }
-        emit(
-            inner,
-            &job.path,
-            OcrFileState::Waiting,
-            Some("waiting for this file to download"),
-        );
+        if !job.keep_state {
+            emit(
+                inner,
+                &job.path,
+                OcrFileState::Waiting,
+                Some("waiting for this file to download"),
+            );
+        }
         return false;
     }
     let bytes = match read_file_capped(&job.path) {
@@ -1213,23 +1315,27 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     }
     let rotation = saved_rotation(&inner.vault, &sha256);
     let header = rotation_header(rotation);
-    match inner.with_db(|db| db.mark_ocr_running_hash(&sha256)) {
-        Some(Ok(_)) => {}
-        Some(Err(_)) => {
-            emit(
-                inner,
-                &job.path,
-                OcrFileState::Failed,
-                Some("index is not available"),
-            );
-            return false;
+    if !job.keep_state {
+        match inner.with_db(|db| db.mark_ocr_running_hash(&sha256)) {
+            Some(Ok(_)) => {}
+            Some(Err(_)) => {
+                emit(
+                    inner,
+                    &job.path,
+                    OcrFileState::Failed,
+                    Some("index is not available"),
+                );
+                return false;
+            }
+            None => return false,
         }
-        None => return false,
     }
     if inner.is_cancelled() {
         return false;
     }
-    emit(inner, &job.path, OcrFileState::Running, None);
+    if !job.keep_state {
+        emit(inner, &job.path, OcrFileState::Running, None);
+    }
 
     let sha_lock = inner.sha_lock(&sha256);
     let guard = sha_lock
@@ -1246,7 +1352,13 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     let cached = if force {
         None
     } else {
-        cached_reading_current(&inner.vault, &sha256)
+        cached_reading_current(&inner.vault, &sha256).or_else(|| {
+            if job.keep_state {
+                saved_text_reading_current(&inner.vault, &sha256)
+            } else {
+                None
+            }
+        })
     };
     let mut slept_during_reading = false;
     let mut code_check = CodeCheckOutcome::NotChecked;
@@ -1388,6 +1500,7 @@ fn retry_waiting_after_wake(inner: &Arc<Inner>) {
             state.queue.push_back(Job {
                 path: path.clone(),
                 rel_path,
+                keep_state: false,
             });
             requeued.push(path);
         }
@@ -1454,6 +1567,92 @@ fn spawn_wake_watcher(inner: &Arc<Inner>) {
         });
 }
 
+fn spawn_unmarked_scan(inner: &Arc<Inner>) {
+    {
+        let mut state = lock_state(inner);
+        if state.cancelled || state.unmarked_scan_active {
+            return;
+        }
+        state.unmarked_scan_active = true;
+    }
+    let scan_inner = Arc::clone(inner);
+    let spawned = std::thread::Builder::new()
+        .name("ligpit-ocr-unmarked".to_string())
+        .spawn(move || {
+            run_unmarked_scan(&scan_inner);
+            let mut state = lock_state(&scan_inner);
+            state.unmarked_scan_active = false;
+            drop(state);
+            scan_inner.changed.notify_all();
+        });
+    if spawned.is_err() {
+        let mut state = lock_state(inner);
+        state.unmarked_scan_active = false;
+        drop(state);
+        inner.changed.notify_all();
+    }
+}
+
+fn run_unmarked_scan(inner: &Arc<Inner>) {
+    loop {
+        let mut state = lock_state(inner);
+        if state.cancelled {
+            return;
+        }
+        if state.active == 0 && state.queue.is_empty() {
+            drop(state);
+            break;
+        }
+        state = match inner.changed.wait(state) {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+    }
+    let Some(rows) = inner.with_db(|db| db.files()) else {
+        return;
+    };
+    let Ok(rows) = rows else {
+        return;
+    };
+    let mut seen_hashes = HashSet::new();
+    let mut jobs = Vec::new();
+    for row in rows {
+        if !matches!(
+            row.ocr_state.as_str(),
+            "done" | "partial" | "no_text" | "needs_password" | "queued"
+        ) {
+            continue;
+        }
+        if !seen_hashes.insert(row.sha256.clone()) {
+            continue;
+        }
+        let mark = match metadata::read_ocr_record_mark(&inner.vault, &row.sha256) {
+            Ok(mark) => mark,
+            Err(_) => continue,
+        };
+        let needs_check = match mark {
+            metadata::OcrRecordMark::Unmarked => true,
+            metadata::OcrRecordMark::Checked(version) => {
+                !metadata::code_check_is_current(Some(version))
+            }
+            metadata::OcrRecordMark::Missing => false,
+        };
+        if !needs_check {
+            continue;
+        }
+        jobs.push(Job {
+            path: inner.vault.join(&row.vault_rel_path),
+            rel_path: row.vault_rel_path,
+            keep_state: true,
+        });
+    }
+    if jobs.is_empty() {
+        return;
+    }
+    jobs.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
+    schedule_jobs(inner, jobs);
+}
+
 fn worker_loop(inner: Arc<Inner>) {
     loop {
         let job = {
@@ -1508,7 +1707,7 @@ fn worker_loop(inner: Arc<Inner>) {
                     if is_done_state(old_state) {
                         state.completed = state.completed.saturating_sub(1);
                     }
-                } else {
+                } else if !job.keep_state {
                     state.order.push(job.path.clone());
                     state.known.insert(
                         job.path.clone(),
@@ -1523,6 +1722,7 @@ fn worker_loop(inner: Arc<Inner>) {
                 state.queue.push_back(Job {
                     path: job.path.clone(),
                     rel_path: job.rel_path.clone(),
+                    keep_state: job.keep_state,
                 });
             }
             drop(state);
@@ -1611,6 +1811,7 @@ impl OcrQueue {
                 Job {
                     path: resolved,
                     rel_path,
+                    keep_state: false,
                 }
             })
             .collect();
@@ -1631,45 +1832,16 @@ impl OcrQueue {
         let saved_ocr_hashes = existing_ocr_hashes(&self.inner.vault);
         let mut jobs = Vec::new();
         let mut resolved: Vec<(PathBuf, String, Reading)> = Vec::new();
+        let mut background_checks = 0usize;
         for row in rows {
             let path = self.inner.vault.join(&row.vault_rel_path);
             if saved_ocr_hashes.contains(&row.sha256) {
                 if let Some(original) = cached_reading_current(&self.inner.vault, &row.sha256) {
-                    let rotation = saved_rotation(&self.inner.vault, &row.sha256);
-                    let check = if metadata::code_check_is_current(original.code_check) {
-                        CodeCheckOutcome::Checked(Vec::new())
-                    } else if queue_is_cloud_placeholder(&path) {
-                        CodeCheckOutcome::CouldNotCheck(Vec::new())
-                    } else {
-                        match read_file_capped(&path) {
-                            Ok(bytes) => check_codes_in_bytes(&bytes, rotation),
-                            Err(_) => CodeCheckOutcome::CouldNotCheck(Vec::new()),
-                        }
-                    };
-                    if check.could_not_check() {
-                        #[cfg(debug_assertions)]
-                        testing::record_could_not_check();
+                    if !metadata::code_check_is_current(original.code_check) {
+                        background_checks += 1;
+                        continue;
                     }
-                    let code_check = check.mark();
-                    let mut reading = sanitize_reading(original.clone(), &check);
-                    reading.code_check = code_check;
-                    if reading.text != original.text
-                        || reading.state_name != original.state_name
-                        || reading.detail != original.detail
-                        || code_check != original.code_check
-                    {
-                        let _ = metadata::write_ocr_record_checked_with_rotation(
-                            &self.inner.vault,
-                            &row.sha256,
-                            &metadata::OcrRecord {
-                                engine: reading.engine.clone(),
-                                state: reading.state_name.to_string(),
-                                text: reading.text.clone(),
-                            },
-                            reading.rotation,
-                            code_check,
-                        );
-                    }
+                    let reading = original;
                     let search_text = if reading.state_name == "done" {
                         reading.text.as_str()
                     } else {
@@ -1695,6 +1867,7 @@ impl OcrQueue {
             jobs.push(Job {
                 path,
                 rel_path: row.vault_rel_path,
+                keep_state: false,
             });
         }
         let job_count = jobs.len();
@@ -1736,7 +1909,10 @@ impl OcrQueue {
                 broadcast(&self.inner, event);
             }
         }
-        Ok(job_count + resolved_count)
+        if !saved_ocr_hashes.is_empty() {
+            spawn_unmarked_scan(&self.inner);
+        }
+        Ok(job_count + resolved_count + background_checks)
     }
 
     /// Resets failed and partial rows to queued and schedules them again.
@@ -1751,6 +1927,7 @@ impl OcrQueue {
             .map(|rel_path| Job {
                 path: self.inner.vault.join(&rel_path),
                 rel_path,
+                keep_state: false,
             })
             .collect();
         schedule_jobs(&self.inner, jobs);
@@ -1776,6 +1953,7 @@ impl OcrQueue {
             vec![Job {
                 path: resolved,
                 rel_path,
+                keep_state: false,
             }],
         );
         Ok(was_retryable)
@@ -1814,6 +1992,7 @@ impl OcrQueue {
             vec![Job {
                 path: resolved,
                 rel_path,
+                keep_state: false,
             }],
         );
     }
@@ -1907,7 +2086,7 @@ impl OcrQueue {
         let deadline = Instant::now() + timeout;
         let mut state = lock_state(&self.inner);
         loop {
-            if state.active == 0 && state.queue.is_empty() {
+            if state.active == 0 && state.queue.is_empty() && !state.unmarked_scan_active {
                 return true;
             }
             let now = Instant::now();
@@ -1934,6 +2113,7 @@ impl OcrQueue {
             }
             state.cancelled = true;
             state.queue.clear();
+            state.unmarked_scan_active = false;
             let mut changed_paths = Vec::new();
             for path in state.order.clone() {
                 if let Some(entry) = state.known.get_mut(&path) {

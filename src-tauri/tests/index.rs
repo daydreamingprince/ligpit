@@ -227,6 +227,45 @@ fn rebuild_restores_rows_metadata_ocr_and_reminders_after_deleting_index() {
 }
 
 #[test]
+fn legacy_code_check_cache_is_ignored_and_removed() {
+    let fixture = fixture("ligpit-index-legacy-check-cache");
+    let rel = "Inbox/old-reading.png";
+    let document = fixture.vault.join(rel);
+    write_file(&document, b"synthetic old reading bytes");
+    let hash = hash_file(&document);
+    metadata::write_ocr_state(
+        &fixture.vault,
+        &hash,
+        "done",
+        Some("vision"),
+        "Wi-Fi password: OLDSTALEPASS 8842\nSafe old words",
+    )
+    .expect("unmarked old record");
+    let cache_path = fixture
+        .vault
+        .join(".ligpit")
+        .join("ocr")
+        .join(".code-checks");
+    write_file(&cache_path, format!("{hash} 1\n").as_bytes());
+
+    let db = open_db(&fixture);
+    let report = vault::rebuild_index(&fixture.vault, &db).expect("rebuild");
+    assert!(report.requeued_ocr >= 1, "{report:?}");
+    assert!(
+        !cache_path.exists(),
+        "the shared code-check cache file must be removed"
+    );
+    let rows = db.files().expect("files");
+    assert_eq!(rows[0].ocr_state, "queued");
+    assert!(
+        search::search(&db, "OLDSTALEPASS")
+            .expect("search")
+            .is_empty(),
+        "the old cache must not make an unmarked record trusted"
+    );
+}
+
+#[test]
 fn needs_password_and_no_text_states_survive_rebuild() {
     let fixture = fixture("ligpit-index-states");
     let locked = fixture.vault.join("Inbox").join("locked.pdf");

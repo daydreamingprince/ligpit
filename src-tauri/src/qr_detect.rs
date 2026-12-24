@@ -107,6 +107,8 @@ pub enum CodeCheck {
 /// Checks one page picture, trying once more on a smaller copy of the same
 /// page when the first check fails.
 pub fn check_codes(image: &DynamicImage) -> CodeCheck {
+    #[cfg(debug_assertions)]
+    testing::record_finder_run();
     match detect_codes(image) {
         Ok(codes) if codes.is_empty() => CodeCheck::NoCodes,
         Ok(codes) => CodeCheck::Codes(codes),
@@ -254,8 +256,6 @@ impl SampleSource<'_> {
 /// reading papers without codes stays fast. A match is only a hint: rqrr
 /// still decides what is really a code.
 fn may_contain_qr(image: &DynamicImage, started: Instant) -> bool {
-    #[cfg(debug_assertions)]
-    testing::record_finder_run();
     let (width, height) = image.dimensions();
     let (w, h) = (width as usize, height as usize);
     let fallback;
@@ -311,25 +311,92 @@ fn may_contain_qr(image: &DynamicImage, started: Instant) -> bool {
         1
     };
     let found = AtomicBool::new(false);
+    let candidates = std::sync::Mutex::new(Vec::<FinderCandidate>::new());
     if threads <= 1 {
         scan_qr_rows(
-            &source, w, h, threshold, step_x, step_y, sampled_w, sampled_h, 0, 1, &found, started,
+            &source,
+            w,
+            h,
+            threshold,
+            step_x,
+            step_y,
+            sampled_w,
+            sampled_h,
+            0,
+            1,
+            &found,
+            &candidates,
+            started,
         );
     } else {
         std::thread::scope(|scope| {
             for thread in 0..threads {
                 let source = &source;
                 let found = &found;
+                let candidates = &candidates;
                 scope.spawn(move || {
                     scan_qr_rows(
                         source, w, h, threshold, step_x, step_y, sampled_w, sampled_h, thread,
-                        threads, found, started,
+                        threads, found, candidates, started,
                     );
                 });
             }
         });
     }
     found.load(Ordering::Relaxed)
+}
+
+const MAX_FINDER_CANDIDATES: usize = 256;
+
+#[derive(Clone, Copy)]
+struct FinderCandidate {
+    x: f32,
+    y: f32,
+    center_px: f32,
+}
+
+fn finder_marks_fit(
+    first: &FinderCandidate,
+    second: &FinderCandidate,
+    third: &FinderCandidate,
+) -> bool {
+    let sizes = [first.center_px, second.center_px, third.center_px];
+    let smallest = sizes.iter().copied().fold(f32::INFINITY, f32::min);
+    let largest = sizes.iter().copied().fold(0.0_f32, f32::max);
+    if smallest <= 0.0 || largest / smallest > 2.2 {
+        return false;
+    }
+    let points = [(first.x, first.y), (second.x, second.y), (third.x, third.y)];
+    let average_size = (first.center_px + second.center_px + third.center_px) / 3.0;
+    let finder_width = average_size * (7.0 / 3.0);
+    for vertex in 0..3 {
+        let (vx, vy) = points[vertex];
+        let (ax, ay) = points[(vertex + 1) % 3];
+        let (bx, by) = points[(vertex + 2) % 3];
+        let ux = ax - vx;
+        let uy = ay - vy;
+        let wx = bx - vx;
+        let wy = by - vy;
+        let ul = (ux * ux + uy * uy).sqrt();
+        let wl = (wx * wx + wy * wy).sqrt();
+        if ul <= 0.0 || wl <= 0.0 {
+            continue;
+        }
+        let leg_ratio = ul.max(wl) / ul.min(wl);
+        if leg_ratio > 1.6 {
+            continue;
+        }
+        let cos = (ux * wx + uy * wy).abs() / (ul * wl);
+        if cos > 0.35 {
+            continue;
+        }
+        let leg = (ul + wl) / 2.0;
+        if leg < finder_width * 1.2 || leg > finder_width * 60.0 {
+            continue;
+        }
+        return true;
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -345,6 +412,7 @@ fn scan_qr_rows(
     first_row: usize,
     row_step: usize,
     found: &AtomicBool,
+    candidates: &std::sync::Mutex<Vec<FinderCandidate>>,
     started: Instant,
 ) {
     let mut runs: Vec<(u32, u32)> = Vec::with_capacity(64);
@@ -365,9 +433,20 @@ fn scan_qr_rows(
                 if runs.len() >= 5 {
                     let recent = &runs[runs.len() - 5..];
                     if let Some((center_x, center_px)) = finder_run_center(recent, step_x) {
-                        if vertical_finder_match(source, w, h, center_x, y, threshold, center_px) {
-                            found.store(true, Ordering::Relaxed);
-                            return;
+                        if let Some(center_y) =
+                            vertical_finder_match(source, w, h, center_x, y, threshold, center_px)
+                        {
+                            if record_finder_candidate(
+                                candidates,
+                                found,
+                                FinderCandidate {
+                                    x: center_x as f32,
+                                    y: center_y as f32,
+                                    center_px: center_px as f32,
+                                },
+                            ) {
+                                return;
+                            }
                         }
                     }
                 }
@@ -380,14 +459,58 @@ fn scan_qr_rows(
         if runs.len() >= 5 {
             let recent = &runs[runs.len() - 5..];
             if let Some((center_x, center_px)) = finder_run_center(recent, step_x) {
-                if vertical_finder_match(source, w, h, center_x, y, threshold, center_px) {
-                    found.store(true, Ordering::Relaxed);
-                    return;
+                if let Some(center_y) =
+                    vertical_finder_match(source, w, h, center_x, y, threshold, center_px)
+                {
+                    if record_finder_candidate(
+                        candidates,
+                        found,
+                        FinderCandidate {
+                            x: center_x as f32,
+                            y: center_y as f32,
+                            center_px: center_px as f32,
+                        },
+                    ) {
+                        return;
+                    }
                 }
             }
         }
         sy += row_step;
     }
+}
+
+fn record_finder_candidate(
+    candidates: &std::sync::Mutex<Vec<FinderCandidate>>,
+    found: &AtomicBool,
+    candidate: FinderCandidate,
+) -> bool {
+    let mut list = candidates
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    for existing in list.iter() {
+        let dx = (existing.x - candidate.x).abs();
+        let dy = (existing.y - candidate.y).abs();
+        let size = existing.center_px.max(candidate.center_px);
+        let ratio = existing.center_px.max(candidate.center_px)
+            / existing.center_px.min(candidate.center_px).max(1.0);
+        if dx <= size && dy <= size * (7.0 / 3.0) && ratio <= 1.5 {
+            return false;
+        }
+    }
+    for first in 0..list.len() {
+        for second in first + 1..list.len() {
+            if finder_marks_fit(&list[first], &list[second], &candidate) {
+                found.store(true, Ordering::Relaxed);
+                return true;
+            }
+        }
+    }
+    if list.len() >= MAX_FINDER_CANDIDATES {
+        list.remove(0);
+    }
+    list.push(candidate);
+    false
 }
 
 fn finder_run_center(runs: &[(u32, u32)], step_x: usize) -> Option<(usize, usize)> {
@@ -426,14 +549,15 @@ fn vertical_finder_match(
     y: usize,
     threshold: u8,
     expected_center_px: usize,
-) -> bool {
+) -> Option<usize> {
     if x >= w || y >= h {
-        return false;
+        return None;
     }
     let max_span = (expected_center_px.saturating_mul(4) + 8).min(h);
     let sample = |ys: usize| -> bool { source.luma(x, ys) < threshold };
     let center_color = sample(y);
     let mut center_len = 1u32;
+    let mut top = y;
     let mut yy = y;
     while yy > 0 && y - yy < max_span {
         yy -= 1;
@@ -442,12 +566,13 @@ fn vertical_finder_match(
             break;
         }
         center_len += 1;
+        top = yy;
     }
     let mut up = [0u32; 2];
     let mut cursor = yy as isize - 1;
     for slot in &mut up {
         if cursor < 0 {
-            return false;
+            return None;
         }
         let color = sample(cursor as usize);
         let mut length = 0u32;
@@ -457,7 +582,7 @@ fn vertical_finder_match(
             cursor -= 1;
         }
         if length == 0 {
-            return false;
+            return None;
         }
         *slot = length;
     }
@@ -474,7 +599,7 @@ fn vertical_finder_match(
     let mut cursor = yy + 1;
     for slot in &mut down {
         if cursor >= h {
-            return false;
+            return None;
         }
         let color = sample(cursor);
         let mut length = 0u32;
@@ -487,10 +612,11 @@ fn vertical_finder_match(
             length += 1;
         }
         if length == 0 {
-            return false;
+            return None;
         }
         *slot = length;
     }
+    let bottom = yy;
     let a = up[1] as f32;
     let b = up[0] as f32;
     let c = center_len as f32;
@@ -503,10 +629,14 @@ fn vertical_finder_match(
         || (d - outer_avg).abs() > tol
         || (e - outer_avg).abs() > tol
     {
-        return false;
+        return None;
     }
     let center_tol = outer_avg * 1.8 + 1.0;
-    (c - 3.0 * outer_avg).abs() <= center_tol
+    if (c - 3.0 * outer_avg).abs() <= center_tol {
+        Some((top + bottom) / 2)
+    } else {
+        None
+    }
 }
 
 fn working_luma(image: &DynamicImage) -> image::ImageBuffer<Luma<u8>, Vec<u8>> {
@@ -532,6 +662,8 @@ fn scan_luma(
     limit: usize,
     started: Instant,
 ) -> Result<Vec<DetectedCode>, DetectError> {
+    #[cfg(debug_assertions)]
+    testing::record_decoder_run();
     let mut prepared = rqrr::PreparedImage::prepare(luma);
     let grids = prepared.detect_grids();
     if started.elapsed() > MAX_DETECT_TIME {
@@ -642,6 +774,7 @@ pub mod testing {
     }
 
     static FINDER_RUNS: AtomicUsize = AtomicUsize::new(0);
+    static DECODER_RUNS: AtomicUsize = AtomicUsize::new(0);
 
     pub(crate) fn record_finder_run() {
         FINDER_RUNS.fetch_add(1, Ordering::SeqCst);
@@ -653,5 +786,147 @@ pub mod testing {
 
     pub fn reset_finder_runs() {
         FINDER_RUNS.store(0, Ordering::SeqCst);
+    }
+
+    pub(crate) fn record_decoder_run() {
+        DECODER_RUNS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn decoder_runs() -> usize {
+        DECODER_RUNS.load(Ordering::SeqCst)
+    }
+
+    pub fn reset_decoder_runs() {
+        DECODER_RUNS.store(0, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgb, RgbImage};
+    use qrcode::{types::Color, EcLevel, QrCode};
+
+    fn text_page(width: u32, height: u32) -> DynamicImage {
+        let mut page = RgbImage::from_pixel(width, height, Rgb([247, 245, 240]));
+        for line in 0..(height / 70) {
+            let y = 90 + line * 70;
+            if y + 18 >= height {
+                break;
+            }
+            let mut x = width / 14;
+            for word in 0..(4 + (line as usize % 6)) {
+                let len = width / 22 + ((word as u32 * 37 + line * 19) % (width / 12));
+                let end = (x as usize + len as usize).min(width as usize - width as usize / 14);
+                for yy in y..(y + 11).min(height) {
+                    for xx in x as usize..end {
+                        let value =
+                            30 + ((xx * 7 + yy as usize * 13 + line as usize * 31) % 25) as u8;
+                        page.put_pixel(xx as u32, yy, Rgb([value, value, value + 2]));
+                    }
+                }
+                x += len + width / 90;
+                if x >= width - width / 9 {
+                    break;
+                }
+            }
+        }
+        DynamicImage::ImageRgb8(page)
+    }
+
+    fn code_page(payload: &str) -> DynamicImage {
+        let code = QrCode::with_error_correction_level(payload.as_bytes(), EcLevel::Q)
+            .expect("QR encodes");
+        let modules = code.width() as u32;
+        let colors = code.to_colors();
+        let quiet = 4u32;
+        let module = 6u32;
+        let side = (modules + quiet * 2) * module;
+        let mut page = RgbImage::from_pixel(side + 80, side + 80, Rgb([250, 250, 250]));
+        for my in 0..modules + quiet * 2 {
+            for mx in 0..modules + quiet * 2 {
+                let dark = mx >= quiet
+                    && my >= quiet
+                    && mx < modules + quiet
+                    && my < modules + quiet
+                    && colors[((my - quiet) * modules + (mx - quiet)) as usize] == Color::Dark;
+                if dark {
+                    for dy in 0..module {
+                        for dx in 0..module {
+                            page.put_pixel(
+                                40 + mx * module + dx,
+                                40 + my * module + dy,
+                                Rgb([15, 15, 15]),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        DynamicImage::ImageRgb8(page)
+    }
+
+    fn draw_finder(page: &mut RgbImage, left: u32, top: u32, module: u32) {
+        let pattern = [
+            [1u8, 1, 1, 1, 1, 1, 1],
+            [1, 0, 0, 0, 0, 0, 1],
+            [1, 0, 1, 1, 1, 0, 1],
+            [1, 0, 1, 1, 1, 0, 1],
+            [1, 0, 1, 1, 1, 0, 1],
+            [1, 0, 0, 0, 0, 0, 1],
+            [1, 1, 1, 1, 1, 1, 1],
+        ];
+        for (row, cells) in pattern.iter().enumerate() {
+            for (col, dark) in cells.iter().enumerate() {
+                if *dark == 0 {
+                    continue;
+                }
+                for dy in 0..module {
+                    for dx in 0..module {
+                        page.put_pixel(
+                            left + col as u32 * module + dx,
+                            top + row as u32 * module + dy,
+                            Rgb([20, 20, 20]),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_finder_mark_on_a_text_page_is_rejected_before_the_decoder() {
+        let mut page = match text_page(1600, 1200) {
+            DynamicImage::ImageRgb8(page) => page,
+            _ => unreachable!(),
+        };
+        draw_finder(&mut page, 640, 480, 4);
+        let page = DynamicImage::ImageRgb8(page);
+        testing::reset_decoder_runs();
+        let codes = detect_codes(&page).expect("picture accepted");
+        assert!(codes.is_empty());
+        assert_eq!(
+            testing::decoder_runs(),
+            0,
+            "one finder mark is not enough to run the decoder"
+        );
+    }
+
+    #[test]
+    fn ordinary_text_page_is_rejected_before_the_decoder() {
+        let page = text_page(1600, 1200);
+        assert!(
+            !may_contain_qr(&page, Instant::now()),
+            "a dense text page has no three finder marks"
+        );
+    }
+
+    #[test]
+    fn a_real_code_passes_the_finder_mark_look() {
+        let page = code_page("SAMPLE CODE 8842");
+        assert!(may_contain_qr(&page, Instant::now()));
+        let codes = detect_codes(&page).expect("detect");
+        assert_eq!(codes.len(), 1);
+        assert_eq!(codes[0].payload.expose(), b"SAMPLE CODE 8842");
     }
 }

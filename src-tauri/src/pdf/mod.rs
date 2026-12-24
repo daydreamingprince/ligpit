@@ -59,6 +59,19 @@ pub mod in_process {
     ) -> Result<DynamicImage, PdfError> {
         super::direct_render_page_fitted(bytes, page, max_px)
     }
+
+    pub fn page_picture_rects(bytes: &[u8], page: usize) -> Result<Vec<PdfPictureRect>, PdfError> {
+        super::direct_page_picture_rects(bytes, page)
+    }
+
+    pub fn render_picture_rect(
+        bytes: &[u8],
+        page: usize,
+        rect: PdfPictureRect,
+        dpi: u32,
+    ) -> Result<DynamicImage, PdfError> {
+        super::direct_render_picture_rect(bytes, page, rect, dpi)
+    }
 }
 pub(crate) use worker::PdfSession;
 
@@ -90,6 +103,79 @@ pub enum PdfOpen {
 pub struct PdfText {
     pub pages: usize,
     pub text: String,
+}
+
+/// A picture rectangle on a rendered page, in page points with the origin at
+/// the top left after the page's own rotation is applied.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PdfPictureRect {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+/// Smallest side on paper, in points, that can hold a readable code.
+const MIN_CODE_PICTURE_SIDE_POINTS: f32 = 54.0;
+/// Pictures this close on paper are treated as touching and joined.
+const PICTURE_TOUCH_TOLERANCE_POINTS: f32 = 2.0;
+/// Extra paper margin around a picture rectangle so edges are not cut off.
+const PICTURE_RECT_MARGIN_POINTS: f32 = 2.0;
+/// Safety cap on picture rectangles handled for one page.
+pub(crate) const MAX_PICTURE_RECTS: usize = 1024;
+
+/// Joins touching or overlapping picture rectangles, then keeps only those
+/// big enough on paper to hold a readable code.
+pub(crate) fn prepare_picture_rects(mut rects: Vec<PdfPictureRect>) -> Vec<PdfPictureRect> {
+    rects.retain(|rect| {
+        rect.left.is_finite()
+            && rect.top.is_finite()
+            && rect.right.is_finite()
+            && rect.bottom.is_finite()
+            && rect.right > rect.left
+            && rect.bottom > rect.top
+    });
+    if rects.len() > MAX_PICTURE_RECTS {
+        rects.truncate(MAX_PICTURE_RECTS);
+    }
+    loop {
+        let mut merged = false;
+        'pairs: for first in 0..rects.len() {
+            for second in first + 1..rects.len() {
+                let a = rects[first];
+                let b = rects[second];
+                let touch_x = a.left <= b.right + PICTURE_TOUCH_TOLERANCE_POINTS
+                    && b.left <= a.right + PICTURE_TOUCH_TOLERANCE_POINTS;
+                let touch_y = a.top <= b.bottom + PICTURE_TOUCH_TOLERANCE_POINTS
+                    && b.top <= a.bottom + PICTURE_TOUCH_TOLERANCE_POINTS;
+                if touch_x && touch_y {
+                    let union = PdfPictureRect {
+                        left: a.left.min(b.left),
+                        top: a.top.min(b.top),
+                        right: a.right.max(b.right),
+                        bottom: a.bottom.max(b.bottom),
+                    };
+                    rects[first] = union;
+                    rects.remove(second);
+                    merged = true;
+                    break 'pairs;
+                }
+            }
+        }
+        if !merged {
+            break;
+        }
+    }
+    rects.retain(|rect| {
+        rect.right - rect.left >= MIN_CODE_PICTURE_SIDE_POINTS
+            && rect.bottom - rect.top >= MIN_CODE_PICTURE_SIDE_POINTS
+    });
+    rects.sort_by(|a, b| {
+        a.top
+            .total_cmp(&b.top)
+            .then_with(|| a.left.total_cmp(&b.left))
+    });
+    rects
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -432,6 +518,263 @@ pub(crate) fn direct_page_image_coverage(bytes: &[u8], page: usize) -> Result<f6
     Ok((image_area / page_area).clamp(0.0, 1.0))
 }
 
+fn page_display_and_unrotated_size(
+    pdf_page: &PdfPage<'_>,
+) -> Result<(f32, f32, f32, f32, PdfPageRenderRotation), PdfError> {
+    let display_width = pdf_page.width().value;
+    let display_height = pdf_page.height().value;
+    if !display_width.is_finite()
+        || !display_height.is_finite()
+        || display_width <= 0.0
+        || display_height <= 0.0
+    {
+        return Err(PdfError::Invalid);
+    }
+    let rotation = pdf_page.rotation().map_err(map_page_error)?;
+    let (unrotated_width, unrotated_height) = match rotation {
+        PdfPageRenderRotation::Degrees90 | PdfPageRenderRotation::Degrees270 => {
+            (display_height, display_width)
+        }
+        _ => (display_width, display_height),
+    };
+    Ok((
+        display_width,
+        display_height,
+        unrotated_width,
+        unrotated_height,
+        rotation,
+    ))
+}
+
+fn map_pdf_bounds_to_display(
+    bounds: PdfRect,
+    unrotated_width: f32,
+    unrotated_height: f32,
+    rotation: PdfPageRenderRotation,
+) -> Option<PdfPictureRect> {
+    let left = bounds.left().value;
+    let right = bounds.right().value;
+    let bottom = bounds.bottom().value;
+    let top = bounds.top().value;
+    if !left.is_finite()
+        || !right.is_finite()
+        || !bottom.is_finite()
+        || !top.is_finite()
+        || right <= left
+        || top <= bottom
+    {
+        return None;
+    }
+    let (display_left, display_top, display_right, display_bottom) = match rotation {
+        PdfPageRenderRotation::None => (
+            left,
+            unrotated_height - top,
+            right,
+            unrotated_height - bottom,
+        ),
+        PdfPageRenderRotation::Degrees180 => {
+            (unrotated_width - right, bottom, unrotated_width - left, top)
+        }
+        PdfPageRenderRotation::Degrees90 => (bottom, left, top, right),
+        PdfPageRenderRotation::Degrees270 => (
+            unrotated_height - top,
+            unrotated_width - right,
+            unrotated_height - bottom,
+            unrotated_width - left,
+        ),
+    };
+    Some(PdfPictureRect {
+        left: display_left,
+        top: display_top,
+        right: display_right,
+        bottom: display_bottom,
+    })
+}
+
+fn collect_picture_bounds<'a>(object: &PdfPageObject<'a>, depth: usize, out: &mut Vec<PdfRect>) {
+    if depth > 8 || out.len() >= MAX_PICTURE_RECTS {
+        return;
+    }
+    match object.object_type() {
+        PdfPageObjectType::Image => {
+            if let Ok(bounds) = object.bounds() {
+                out.push(bounds.to_rect());
+            }
+        }
+        PdfPageObjectType::XObjectForm => {
+            if let Some(form) = object.as_x_object_form_object() {
+                for child in form.iter() {
+                    collect_picture_bounds(&child, depth + 1, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Returns picture rectangles on a page that are big enough on paper to hold a
+/// readable code, after joining pictures that touch.
+pub(crate) fn direct_page_picture_rects(
+    bytes: &[u8],
+    page: usize,
+) -> Result<Vec<PdfPictureRect>, PdfError> {
+    let _guard = lock_operations();
+    let pdfium = ensure_pdfium()?;
+    let document = load_document(pdfium, bytes)?;
+    let page_count = document.pages().len();
+    if page_count < 0 {
+        return Err(PdfError::Invalid);
+    }
+    let pages = page_count as usize;
+    if page >= pages {
+        return Err(PdfError::PageOutOfRange { page, pages });
+    }
+    let page_index = i32::try_from(page).map_err(|_| PdfError::PageOutOfRange { page, pages })?;
+    let pdf_page = document.pages().get(page_index).map_err(map_page_error)?;
+    let (display_width, display_height, unrotated_width, unrotated_height, rotation) =
+        page_display_and_unrotated_size(&pdf_page)?;
+    let mut bounds = Vec::new();
+    for object in pdf_page.objects().iter() {
+        collect_picture_bounds(&object, 0, &mut bounds);
+    }
+    let mut rects = Vec::with_capacity(bounds.len());
+    for bound in bounds {
+        if let Some(rect) =
+            map_pdf_bounds_to_display(bound, unrotated_width, unrotated_height, rotation)
+        {
+            let clamped = PdfPictureRect {
+                left: rect.left.clamp(0.0, display_width),
+                top: rect.top.clamp(0.0, display_height),
+                right: rect.right.clamp(0.0, display_width),
+                bottom: rect.bottom.clamp(0.0, display_height),
+            };
+            if clamped.right > clamped.left && clamped.bottom > clamped.top {
+                rects.push(clamped);
+            }
+        }
+    }
+    Ok(prepare_picture_rects(rects))
+}
+
+/// Renders only one picture rectangle, at the requested resolution capped by
+/// the same page pixel limits as a full page render.
+pub(crate) fn direct_render_picture_rect(
+    bytes: &[u8],
+    page: usize,
+    rect: PdfPictureRect,
+    dpi: u32,
+) -> Result<DynamicImage, PdfError> {
+    if dpi == 0 {
+        return Err(PdfError::InvalidDpi);
+    }
+    if !rect.left.is_finite()
+        || !rect.top.is_finite()
+        || !rect.right.is_finite()
+        || !rect.bottom.is_finite()
+        || rect.right <= rect.left
+        || rect.bottom <= rect.top
+    {
+        return Err(PdfError::Invalid);
+    }
+    let _guard = lock_operations();
+    let pdfium = ensure_pdfium()?;
+    let document = load_document(pdfium, bytes)?;
+    let page_count = document.pages().len();
+    if page_count < 0 {
+        return Err(PdfError::Invalid);
+    }
+    let pages = page_count as usize;
+    if page >= pages {
+        return Err(PdfError::PageOutOfRange { page, pages });
+    }
+    let page_index = i32::try_from(page).map_err(|_| PdfError::PageOutOfRange { page, pages })?;
+    let pdf_page = document.pages().get(page_index).map_err(map_page_error)?;
+    let (display_width, display_height, _, _, _) = page_display_and_unrotated_size(&pdf_page)?;
+
+    let max_edge = f64::from(MAX_RENDER_EDGE_PX);
+    let scale = f64::from(dpi) / 72.0;
+    let raw_width = f64::from(display_width) * scale;
+    let raw_height = f64::from(display_height) * scale;
+    if !raw_width.is_finite() || !raw_height.is_finite() || raw_width <= 0.0 || raw_height <= 0.0 {
+        return Err(PdfError::Invalid);
+    }
+    let mut shrink = 1.0_f64;
+    if raw_width > max_edge {
+        shrink = shrink.min(max_edge / raw_width);
+    }
+    if raw_height > max_edge {
+        shrink = shrink.min(max_edge / raw_height);
+    }
+    let raw_pixels = raw_width * raw_height;
+    if raw_pixels.is_finite() && raw_pixels > 0.0 {
+        let max_pixels = MAX_RENDER_PIXELS as f64;
+        if raw_pixels * shrink * shrink > max_pixels {
+            shrink = shrink.min((max_pixels / raw_pixels).sqrt());
+        }
+    }
+    let full_width = (raw_width * shrink).floor().clamp(1.0, max_edge) as i32;
+    let full_height = (raw_height * shrink).floor().clamp(1.0, max_edge) as i32;
+    let scale_x = f64::from(full_width) / f64::from(display_width);
+    let scale_y = f64::from(full_height) / f64::from(display_height);
+
+    let left = (f64::from(rect.left) - f64::from(PICTURE_RECT_MARGIN_POINTS))
+        .max(0.0)
+        .min(f64::from(display_width));
+    let top = (f64::from(rect.top) - f64::from(PICTURE_RECT_MARGIN_POINTS))
+        .max(0.0)
+        .min(f64::from(display_height));
+    let right = (f64::from(rect.right) + f64::from(PICTURE_RECT_MARGIN_POINTS))
+        .max(0.0)
+        .min(f64::from(display_width));
+    let bottom = (f64::from(rect.bottom) + f64::from(PICTURE_RECT_MARGIN_POINTS))
+        .max(0.0)
+        .min(f64::from(display_height));
+    let x0 = (left * scale_x)
+        .floor()
+        .clamp(0.0, f64::from(full_width - 1)) as i32;
+    let y0 = (top * scale_y)
+        .floor()
+        .clamp(0.0, f64::from(full_height - 1)) as i32;
+    let x1 = (right * scale_x)
+        .ceil()
+        .clamp(f64::from(x0 + 1), f64::from(full_width)) as i32;
+    let y1 = (bottom * scale_y)
+        .ceil()
+        .clamp(f64::from(y0 + 1), f64::from(full_height)) as i32;
+    let width = (x1 - x0).max(1);
+    let height = (y1 - y0).max(1);
+    if u64::from(width as u32) * u64::from(height as u32) > MAX_RENDER_PIXELS {
+        return Err(PdfError::RenderFailed);
+    }
+    let mut bitmap =
+        PdfBitmap::empty(width, height, PdfBitmapFormat::default()).map_err(|error| {
+            if is_password_error(&error) {
+                PdfError::NeedsPassword
+            } else {
+                PdfError::RenderFailed
+            }
+        })?;
+    let config = PdfRenderConfig::new()
+        .set_fixed_size(full_width, full_height)
+        .set_origin(-x0, -y0);
+    pdf_page
+        .render_into_bitmap_with_config(&mut bitmap, &config)
+        .map_err(|error| {
+            if is_password_error(&error) {
+                PdfError::NeedsPassword
+            } else {
+                PdfError::RenderFailed
+            }
+        })?;
+    bitmap.as_image().map_err(|error| {
+        if is_password_error(&error) {
+            PdfError::NeedsPassword
+        } else {
+            PdfError::RenderFailed
+        }
+    })
+}
+
 /// Renders a zero-based page at the requested DPI, capped to the pixel limits.
 pub(crate) fn direct_render_page(
     bytes: &[u8],
@@ -718,6 +1061,56 @@ mod tests {
             !error.contains(&temp.path().to_string_lossy().to_string()),
             "error must not contain a local path: {error}"
         );
+    }
+
+    fn picture(left: f32, top: f32, right: f32, bottom: f32) -> PdfPictureRect {
+        PdfPictureRect {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn picture_rectangles_join_touching_pieces_and_skip_too_small_ones() {
+        let strips = vec![
+            picture(60.0, 300.0, 114.0, 540.0),
+            picture(114.0, 300.0, 170.0, 540.0),
+            picture(170.0, 300.0, 226.0, 540.0),
+            picture(226.0, 300.0, 282.0, 540.0),
+        ];
+        assert_eq!(
+            prepare_picture_rects(strips),
+            vec![picture(60.0, 300.0, 282.0, 540.0)]
+        );
+
+        let small_logo = vec![picture(40.0, 80.0, 104.0, 128.0)];
+        assert!(prepare_picture_rects(small_logo).is_empty());
+
+        let narrow_photo = vec![picture(40.0, 80.0, 300.0, 120.0)];
+        assert!(prepare_picture_rects(narrow_photo).is_empty());
+
+        let stacked = vec![
+            picture(10.0, 10.0, 200.0, 40.0),
+            picture(10.0, 41.0, 200.0, 90.0),
+        ];
+        assert_eq!(
+            prepare_picture_rects(stacked),
+            vec![picture(10.0, 10.0, 200.0, 90.0)]
+        );
+
+        let separate = vec![
+            picture(10.0, 10.0, 100.0, 100.0),
+            picture(120.0, 10.0, 210.0, 100.0),
+        ];
+        assert_eq!(prepare_picture_rects(separate.clone()), separate);
+
+        let invalid = vec![
+            picture(f32::NAN, 0.0, 100.0, 100.0),
+            picture(10.0, 10.0, 10.0, 100.0),
+        ];
+        assert!(prepare_picture_rects(invalid).is_empty());
     }
 
     #[cfg(debug_assertions)]

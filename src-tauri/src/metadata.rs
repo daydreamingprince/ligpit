@@ -10,7 +10,6 @@ use crate::paths::is_windows_reserved;
 use chrono::NaiveDate;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
@@ -1119,58 +1118,160 @@ fn validate_engine(engine: Option<&str>) -> Result<Option<String>, MetadataError
     }
 }
 
-/// Returns the remembered code-check versions for saved readings. This is a
-/// derived cache: entries hold only hashes and versions, never text or code
-/// contents, and a missing entry simply means the record is read directly.
-pub fn read_code_check_cache(vault: &Path) -> HashMap<String, u32> {
-    let mut versions = HashMap::new();
-    let dir = ocr_dir(vault);
-    if !matches!(kind_of(&dir), Ok(Some(EntryKind::Dir))) {
-        return versions;
+/// Removes the old shared code-check cache file. The mark now lives in each
+/// OCR record header, so this derived file is no longer written or read.
+pub fn remove_legacy_code_check_cache(vault: &Path) {
+    let path = ocr_dir(vault).join(".code-checks");
+    if matches!(kind_of(&path), Ok(Some(EntryKind::File))) {
+        let _ = fs::remove_file(path);
     }
-    let path = dir.join(".code-checks");
-    if !matches!(kind_of(&path), Ok(Some(EntryKind::File))) {
-        return versions;
-    }
-    if fs::metadata(&path)
-        .map(|meta| meta.len() > MAX_OCR_BYTES)
-        .unwrap_or(true)
-    {
-        return versions;
-    }
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return versions;
-    };
-    for line in raw.lines() {
-        let mut parts = line.split_whitespace();
-        let (Some(hash), Some(version), None) = (parts.next(), parts.next(), parts.next()) else {
-            continue;
-        };
-        if !is_valid_sha256(hash) {
-            continue;
-        }
-        if let Ok(version) = version.parse::<u32>() {
-            versions.insert(hash.to_string(), version);
-        }
-    }
-    versions
 }
 
-fn remember_code_check(vault: &Path, sha256: &str, version: u32) {
-    static CACHE_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
-    let lock = CACHE_LOCK.get_or_init(|| std::sync::Mutex::new(()));
-    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let path = ocr_dir(vault).join(".code-checks");
-    if matches!(
-        kind_of(&path),
-        Ok(Some(EntryKind::Link | EntryKind::Dir | EntryKind::Other))
-    ) {
-        return;
+const OCR_HEADER_READ_BYTES: usize = 512;
+
+/// The code-check state read from the first bytes of an OCR record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OcrRecordMark {
+    /// No record file is present.
+    Missing,
+    /// The record exists but has no code-check mark.
+    Unmarked,
+    /// The record header carries this code-check version.
+    Checked(u32),
+}
+
+/// Reads only the code-check mark from the first bytes of an OCR record.
+/// The rest of the record is never read here.
+pub fn read_ocr_record_mark(vault: &Path, sha256: &str) -> Result<OcrRecordMark, MetadataError> {
+    if !is_valid_sha256(sha256) {
+        return Err(MetadataError::InvalidHash);
     }
-    let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) else {
-        return;
+    if check_ligpit_subdir(vault, "ocr", false)?.is_none() {
+        return Ok(OcrRecordMark::Missing);
+    }
+    let path = ocr_path(vault, sha256);
+    match kind_of(&path)? {
+        None => return Ok(OcrRecordMark::Missing),
+        Some(EntryKind::File) => {}
+        Some(EntryKind::Link) => return Err(MetadataError::Link { path }),
+        Some(_) => return Err(MetadataError::NotFile { path }),
+    }
+    read_ocr_record_mark_file(&path)
+}
+
+/// Reads the mark from a record whose folder and file kind were already
+/// checked by the caller, avoiding repeated folder checks during a scan.
+pub(crate) fn read_ocr_record_mark_fast(
+    vault: &Path,
+    sha256: &str,
+) -> Result<OcrRecordMark, MetadataError> {
+    if !is_valid_sha256(sha256) {
+        return Err(MetadataError::InvalidHash);
+    }
+    read_ocr_record_mark_file(&ocr_path(vault, sha256))
+}
+
+fn read_ocr_record_mark_file(path: &Path) -> Result<OcrRecordMark, MetadataError> {
+    let mut file = File::open(path).map_err(|source| MetadataError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut buffer = [0u8; OCR_HEADER_READ_BYTES];
+    let mut len = 0usize;
+    while len < buffer.len() {
+        match file.read(&mut buffer[len..]) {
+            Ok(0) => break,
+            Ok(read) => len += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(source) => {
+                return Err(MetadataError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                })
+            }
+        }
+    }
+    let bytes = &buffer[..len];
+    let Some(blank) = bytes
+        .windows(2)
+        .position(|window| window == b"\n\n")
+        .or_else(|| bytes.windows(4).position(|window| window == b"\r\n\r\n"))
+    else {
+        if len == OCR_HEADER_READ_BYTES && bytes.starts_with(b"engine:") {
+            return Err(MetadataError::Corrupt {
+                path: path.to_path_buf(),
+                reason: "OCR header is too long".to_string(),
+            });
+        }
+        // A record without a header is a legacy plain-text record with no mark.
+        return Ok(OcrRecordMark::Unmarked);
     };
-    let _ = writeln!(file, "{sha256} {version}");
+    let header = std::str::from_utf8(&bytes[..blank]).map_err(|_| MetadataError::Corrupt {
+        path: path.to_path_buf(),
+        reason: "OCR header is not valid UTF-8".to_string(),
+    })?;
+    let mut lines = header
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line));
+    let Some(engine_line) = lines.next() else {
+        return Ok(OcrRecordMark::Unmarked);
+    };
+    if engine_line.strip_prefix("engine:").is_none() {
+        return Ok(OcrRecordMark::Unmarked);
+    }
+    let Some(state_line) = lines.next() else {
+        return Err(MetadataError::InvalidField {
+            field: "state",
+            reason: "header is missing a state line".to_string(),
+        });
+    };
+    let Some(value) = state_line.strip_prefix("state:") else {
+        return Err(MetadataError::InvalidField {
+            field: "state",
+            reason: "header is missing a state line".to_string(),
+        });
+    };
+    if !OCR_STATES.contains(&value.trim()) {
+        return Err(MetadataError::InvalidState {
+            state: value.trim().to_string(),
+        });
+    }
+    let mut next = lines.next();
+    if let Some(line) = next {
+        if let Some(value) = line.strip_prefix("rotation:") {
+            let parsed = value.trim().parse::<i32>().ok();
+            if !matches!(parsed, Some(0 | 90 | 180 | 270)) {
+                return Err(MetadataError::InvalidField {
+                    field: "rotation",
+                    reason: "expected 0, 90, 180 or 270".to_string(),
+                });
+            }
+            next = lines.next();
+        }
+    }
+    let Some(line) = next else {
+        return Ok(OcrRecordMark::Unmarked);
+    };
+    let Some(value) = line.strip_prefix("code-check:") else {
+        return Ok(OcrRecordMark::Unmarked);
+    };
+    let parsed = value.trim().parse::<u32>().ok();
+    let Some(parsed) = parsed else {
+        return Err(MetadataError::InvalidField {
+            field: "code-check",
+            reason: "expected a check version".to_string(),
+        });
+    };
+    Ok(OcrRecordMark::Checked(parsed))
+}
+
+/// Returns the code-check version from the record header, or `None` when no
+/// record is present or the record is unmarked.
+pub fn read_ocr_code_check(vault: &Path, sha256: &str) -> Result<Option<u32>, MetadataError> {
+    Ok(match read_ocr_record_mark(vault, sha256)? {
+        OcrRecordMark::Checked(version) => Some(version),
+        OcrRecordMark::Missing | OcrRecordMark::Unmarked => None,
+    })
 }
 
 pub fn write_ocr_record(
@@ -1267,7 +1368,6 @@ fn write_ocr_record_full(
         });
     }
     atomic_replace_file_locked(&path, out.as_bytes())?;
-    remember_code_check(vault, sha256, code_check.unwrap_or(0));
     Ok(())
 }
 
@@ -1328,7 +1428,18 @@ fn split_header_line(raw: &str) -> Option<(&str, &str)> {
 }
 
 pub fn read_ocr_record(vault: &Path, sha256: &str) -> Result<Option<OcrRecord>, MetadataError> {
-    Ok(read_ocr_record_with_rotation(vault, sha256)?.map(|(record, _)| record))
+    let Some((mut record, _rotation, code_check)) = read_ocr_record_full(vault, sha256)? else {
+        return Ok(None);
+    };
+    if !code_check_is_current(code_check)
+        && !record.text.is_empty()
+        && crate::qr::mentions_secret_sign(&record.text)
+    {
+        record.engine = None;
+        record.state = "queued".to_string();
+        record.text.clear();
+    }
+    Ok(Some(record))
 }
 
 pub fn read_ocr_record_with_rotation(

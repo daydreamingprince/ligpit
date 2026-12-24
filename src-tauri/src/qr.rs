@@ -1520,10 +1520,6 @@ fn push_wifi_password_field(key: &str, value: &str, out: &mut Vec<Secret>) {
     out.push(Secret::from_string(value.to_string()));
 }
 
-/// Returns the Wi-Fi passwords carried by a payload so saved page text can
-/// remove them. It is in-memory only and returns no secrets for other kinds.
-/// Malformed `WIFI:` payloads are scanned too, because a password printed
-/// beside a damaged code is still a secret.
 /// Whether printed text mentions a sign of a secret (case, space and
 /// linebreak insensitive). Used to look at PDF page pictures even when their
 /// own text would otherwise be trusted, and to withhold text when a page
@@ -1539,11 +1535,14 @@ pub fn mentions_secret_sign(text: &str) -> bool {
         "onetimecode",
         "setupkey",
         "secretkey",
-        "recovery",
+        "recoverycode",
+        "recoverykey",
+        "recoveryphrase",
         "backupcodes",
         "wi-fipassword",
         "wifipassword",
-        "password",
+        "password:",
+        "password=",
         "passphrase",
     ];
     let compact: String = text
@@ -1554,6 +1553,10 @@ pub fn mentions_secret_sign(text: &str) -> bool {
     SIGNS.iter().any(|sign| compact.contains(sign))
 }
 
+/// Returns the Wi-Fi passwords carried by a payload so saved page text can
+/// remove them. It is in-memory only and returns no secrets for other kinds.
+/// Malformed `WIFI:` payloads are scanned too, because a password printed
+/// beside a damaged code is still a secret.
 pub fn secrets_to_remove(payload: impl AsRef<[u8]>) -> Vec<Secret> {
     let bytes = payload.as_ref();
     if bytes.is_empty() || bytes.len() > MAX_PAYLOAD_BYTES {

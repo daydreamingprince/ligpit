@@ -2859,10 +2859,12 @@ fn secret_sign_matches_case_spaces_and_linebreaks() {
         "Setup\nKey: 1234",
         "SECRET KEY: 1234",
         "Account recovery codes",
+        "Recovery Code: 1234",
         "Backup Codes",
         "Wi-Fi password: x",
         "WiFi password: x",
         "Wi Fi\nPassword: x",
+        "Password: x",
         "Passphrase: x",
     ] {
         assert!(mentions_secret_sign(text), "expected a sign in {text:?}");
@@ -2872,6 +2874,9 @@ fn secret_sign_matches_case_spaces_and_linebreaks() {
         "Total paid 42.10 thanks for shopping",
         "Invoice 4242 thanks",
         "A safe ordinary bill with no sign",
+        "Diagnosis: recovery after surgery",
+        "Firmware recovery for factory faults.",
+        "Keep the registered mobile number updated for one-time passwords. Report a lost card at the nearest service center.",
     ] {
         assert!(!mentions_secret_sign(text), "unexpected sign in {text:?}");
     }
