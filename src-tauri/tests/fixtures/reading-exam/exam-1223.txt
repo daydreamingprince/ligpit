@@ -1,4 +1,4 @@
-E1 Receipts; date 14 Dec 2026; shop Aling Rosa Sari-Sari Store; item Bigas; no reminder
+E1 Receipts; date 14 Dec 2026; shop Aling Rosa Sari-Sari Store; item blank; no reminder
 ALING ROSA SARI-SARI STORE
 Brgy. Mapayapa, Sample City
 12/14/26  4:12PM
@@ -10,7 +10,7 @@ CASH             500.00
 SUKLI            159.00
 Salamat po! Balik kayo
 =====
-E2 Receipts; date 9 Dec 2026; shop Tindahan ni Mang Berto; item Softdrinks; no reminder
+E2 Receipts; date 9 Dec 2026; shop Tindahan ni Mang Berto; item blank; no reminder
 Tindahan ni Mang Berto
 resibo
 Dis. 9, 2026
@@ -19,7 +19,7 @@ Dis. 9, 2026
 Kabuuan             160.00
 bayad na - salamat
 =====
-E3 Receipts; date 11 Dec 2026; shop blank; item Load; no reminder
+E3 Receipts; date 11 Dec 2026; shop blank; item blank; no reminder
 11 Dec 2026 7:45 PM
 Load 100        100.00
 Kape 3in1 x4     40.00
@@ -75,7 +75,7 @@ O8 Dec 2O26
 23 Dec 2O26
 1,877.1O
 =====
-E9 Receipts; date 12 Dec 2026; shop Kusina ni Lola Ising; item Kare-kare; no reminder
+E9 Receipts; date 12 Dec 2026; shop Kusina ni Lola Ising; item blank; no reminder
 KUSINA NI LOLA ISING
 OFFICIAL RECEIPT
 OR No. 004512 (SAMPLE)
@@ -99,7 +99,7 @@ in payment for: Tarpaulin 4x6
 Date 16/12/2026
 By: ____
 =====
-E11 Receipts or Medical; date 10 Dec 2026; shop Barangay Health Plus Clinic; item Consultation; no reminder or 17 Dec 2026
+E11 Receipts or Medical; date 10 Dec 2026; shop Barangay Health Plus Clinic; item blank; no reminder or 17 Dec 2026
 Barangay Health Plus Clinic
 Official Receipt
 10 December 2026
@@ -200,7 +200,7 @@ For bill due: 18 Nov 2026
 Amount Paid: 1,990.00
 Thank you for your payment
 =====
-E22 Receipts; date 18 Dec 2026; shop Bayani Pharmacy; item Paracetamol; no reminder
+E22 Receipts; date 18 Dec 2026; shop Bayani Pharmacy; item blank; no reminder
 BAYANI PHARMACY
 18DEC2026 09:14
 PARACETAMOL 500MG 10   45.00
@@ -251,7 +251,7 @@ Paalala sa Bayarin
 Matrikula ika-4 na markahan   7,500.00
 Mangyaring magbayad bago o sa Enero 15, 2027
 =====
-E28 Receipts; date 21 Dec 2026; shop blank; item Isda or Fish; no reminder
+E28 Receipts; date 21 Dec 2026; shop blank; item blank; no reminder
 dec 21 2026
 isda 1kg - 220
 gulay - 85
@@ -259,7 +259,7 @@ baboy 1/2 - 190
 total 495
 bayad na
 =====
-E29 Receipts; date 15 Dec 2026; shop Copper Kettle Diner; item Pancakes; no reminder
+E29 Receipts; date 15 Dec 2026; shop Copper Kettle Diner; item blank; no reminder
 COPPER KETTLE DINER
 128 Sample Ave, Testville OH
 12/15/2026 8:41 AM
@@ -272,7 +272,7 @@ Tip                2.50
 Grand Total       15.64
 VISA ****0000
 =====
-E30 Receipts; date 6 Dec 2026; shop Pinecrest Hardware; item Drill; no reminder
+E30 Receipts; date 6 Dec 2026; shop Pinecrest Hardware; item blank; no reminder
 PINECREST HARDWARE  #042
 12/06/26
 CORDLESS DRILL    79.99
@@ -361,7 +361,7 @@ Tear off and replace shingles   8,400.00
 Estimated total                 8,400.00
 Good for 30 days. Sign to accept.
 =====
-E40 Receipts; date 5 Dec 2026; shop The Hedgehog Arms; item Fish and chips; no reminder
+E40 Receipts; date 5 Dec 2026; shop The Hedgehog Arms; item blank; no reminder
 The Hedgehog Arms
 Table 12   05/12/2026 19:22
 1 x Fish & Chips      14.50
@@ -385,7 +385,7 @@ for 8 Nov to 7 Dec
 You owe £96.42
 We'll collect it by Direct Debit on or after 29th December 2026
 =====
-E43 Receipts; date 19 Dec 2026; shop Marlow & Penn Books; item Atlas; no reminder
+E43 Receipts; date 19 Dec 2026; shop Marlow & Penn Books; item blank; no reminder
 Marlow & Penn Books
 VAT No. SAMPLE
 19.12.26
@@ -410,7 +410,7 @@ Product: Washing machine WM7
 Purchased 02/12/2026
 5 year parts and labour guarantee
 =====
-E46 Receipts; date 9 Dec 2026; shop Northern Pine Grocers; item Milk; no reminder
+E46 Receipts; date 9 Dec 2026; shop Northern Pine Grocers; item blank; no reminder
 NORTHERN PINE GROCERS
 Sample Rd, Testburg ON
 2026/12/09
@@ -435,7 +435,7 @@ TAMARACK PARKING
 PAID 8.00
 ticket SAMPLE
 =====
-E49 Receipts; date 17 Dec 2026; shop Wattle Lane Cafe; item Flat white; no reminder
+E49 Receipts; date 17 Dec 2026; shop Wattle Lane Cafe; item blank; no reminder
 Wattle Lane Cafe
 TAX INVOICE
 ABN SAMPLE 00 000 000 000
@@ -467,7 +467,7 @@ MEDICARE-STYLE HEALTH CARD  SAMPLE
 1 ALEX SAMPLE
 VALID TO 09/2029
 =====
-E53 Receipts; date 13 Dec 2026; shop Saffron Gate Sweets; item Kaju katli; no reminder
+E53 Receipts; date 13 Dec 2026; shop Saffron Gate Sweets; item blank; no reminder
 SAFFRON GATE SWEETS
 GSTIN SAMPLE
 Bill No 771   Dt 13-12-2026
@@ -495,7 +495,7 @@ Date of Purchase: 01/12/2026
 Warranty Period: 24 months
 Dealer stamp
 =====
-E56 Receipts; date 20 Dec 2026; shop Orchid Hawker Stall; item Chicken rice; no reminder
+E56 Receipts; date 20 Dec 2026; shop Orchid Hawker Stall; item blank; no reminder
 ORCHID HAWKER STALL
 20/12/2026 12:30
 CHICKEN RICE x2    9.00
@@ -642,7 +642,7 @@ Name: Sample Holder
 Issuing Date 12/10/2026
 Expiry Date 11/10/2028
 =====
-E74 Receipts; date 13 Dec 2026; shop Harbor Lane Grocery; item Apples; no reminder
+E74 Receipts; date 13 Dec 2026; shop Harbor Lane Grocery; item blank; no reminder
 HARBOR LANE GR0CERY
 l3/l2/2O26
 APPLES          l2O.OO
@@ -651,7 +651,7 @@ T0TAL           28O.OO
 CASH            3OO.OO
 CHANGE           2O.OO
 =====
-E75 Receipts; date 20 Dec 2026; shop Blue Heron Bistro; item Salmon; no reminder
+E75 Receipts; date 20 Dec 2026; shop Blue Heron Bistro; item blank; no reminder
 Blue Heron Bis
 tro
 12/2
@@ -801,7 +801,7 @@ Ship date 11 Dec 2026
 Ink cartridge  qty 4
 Backordered: 0
 =====
-E94 Receipts; date 21 Dec 2026; shop Golden Carp Restaurant; item Dumplings; no reminder
+E94 Receipts; date 21 Dec 2026; shop Golden Carp Restaurant; item blank; no reminder
 *** HOLIDAY SALE ENDS 01/15/2027 ***
 Golden Carp Restaurant
 Order 55   12/21/2026
@@ -917,7 +917,7 @@ Your account of 4 Oct 2026 is OVERDUE.
 Balance 1,320.00
 Pay within 14 days, no later than 24 Dec 2026
 =====
-E109 Receipts; date 23 Dec 2026; shop Ihaw-Ihaw sa Dalampasigan; item Liempo; no reminder
+E109 Receipts; date 23 Dec 2026; shop Ihaw-Ihaw sa Dalampasigan; item blank; no reminder
 Ihaw-Ihaw sa Dalampasigan
 23 Dis 2026
 Liempo 2 order     320.00
@@ -977,7 +977,7 @@ Total               8,500
 Paid
 Free service and warranty 3 months
 =====
-E116 Receipts; date 17 Dec 2026; shop Quill & Ember; item Candle; no reminder
+E116 Receipts; date 17 Dec 2026; shop Quill & Ember; item blank; no reminder
 17.12.2026
 Soy candle        18.00
 Gift wrap          2.00
@@ -1267,7 +1267,7 @@ egg 6.00
 Total 6.00
 Cash 10.00
 =====
-E149 Receipts; date 10 Feb 2026; shop Corner Mart; item Milk; no reminder
+E149 Receipts; date 10 Feb 2026; shop Corner Mart; item blank; no reminder
 CORNER MART
 OFFICIAL RECEIPT
 Date: 02/10/2026

@@ -4645,6 +4645,8 @@ fn line_is_payment_heading(line: &str) -> bool {
                     | "made"
                     | "total"
                     | "amount"
+                    | "bdo"
+                    | "bpi"
                     | "cash"
                     | "card"
                     | "debit"
@@ -7947,17 +7949,6 @@ fn first_priced_item_line(text: &str, context: &SummaryContext) -> Option<String
     None
 }
 
-fn first_simple_item_line(text: &str, context: &SummaryContext) -> Option<String> {
-    for (index, line) in text.lines().enumerate() {
-        match priced_line_outcome(line, context, index) {
-            PricedLineOutcome::NotItemLine => continue,
-            PricedLineOutcome::Product(name, _) => return Some(name),
-            PricedLineOutcome::Doubt => return None,
-        }
-    }
-    None
-}
-
 fn first_quantity_item_line(text: &str, context: &SummaryContext) -> Option<String> {
     for (index, line) in text.lines().enumerate() {
         match priced_line_outcome(line, context, index) {
@@ -8039,64 +8030,6 @@ fn item_fallback_header_reference(line: &str) -> bool {
             | "bay"
             | "slot"
     )
-}
-
-fn first_unpriced_quantity_item_line(text: &str, context: &SummaryContext) -> Option<String> {
-    if has_foreign_receipt_title(text) {
-        return None;
-    }
-    let lines: Vec<&str> = text.lines().collect();
-    let (start, end) = item_fallback_bounds(&lines);
-    for (offset, line) in lines[start..end].iter().enumerate() {
-        let line_index = start + offset;
-        let trimmed = line.trim();
-        if trimmed.len() < 3
-            || looks_like_address_line(trimmed)
-            || line_is_mostly_date(trimmed)
-            || is_document_title_line(trimmed)
-            || item_fallback_header_reference(trimmed)
-        {
-            continue;
-        }
-        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-        if tokens.len() < 2 {
-            continue;
-        }
-        let first = tokens[0].trim_matches(|ch: char| !ch.is_alphanumeric());
-        let leading_count =
-            !first.is_empty() && first.len() <= 2 && first.chars().all(|ch| ch.is_ascii_digit());
-        let has_x_quantity = tokens.iter().any(|token| {
-            let cleaned = token.trim_matches(|ch: char| !ch.is_alphanumeric());
-            is_attached_x_quantity(cleaned)
-        });
-        if !leading_count && !has_x_quantity {
-            continue;
-        }
-        let mut item_tokens = tokens;
-        strip_trailing_quantity_tokens(&mut item_tokens);
-        strip_leading_quantity_tokens(&mut item_tokens);
-        if let Some(first_token) = item_tokens.first() {
-            let cleaned = first_token.trim_matches(|ch: char| !ch.is_alphanumeric());
-            if !cleaned.is_empty()
-                && cleaned.len() <= 2
-                && cleaned.chars().all(|ch| ch.is_ascii_digit())
-            {
-                item_tokens.remove(0);
-            }
-        }
-        if item_tokens.is_empty() {
-            continue;
-        }
-        if let Some(name) = clean_item_value_ctx(
-            &item_tokens.join(" "),
-            MAX_ITEM_CHARS,
-            context,
-            Some(line_index),
-        ) {
-            return Some(name);
-        }
-    }
-    None
 }
 
 fn first_bare_priced_item_line(text: &str, context: &SummaryContext) -> Option<String> {
@@ -8304,6 +8237,1656 @@ fn item_from_price_block(text: &str) -> Option<String> {
         index = price_end;
     }
     None
+}
+
+fn receipt_thing_key(value: &str) -> String {
+    let tokens: Vec<String> = value
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(|token| token.to_ascii_lowercase())
+        .collect();
+    let start = tokens
+        .iter()
+        .position(|token| !token.chars().all(|ch| ch.is_ascii_digit()))
+        .unwrap_or(tokens.len());
+    tokens[start..].join(" ")
+}
+
+fn is_receipt_descriptor_code(token: &str) -> bool {
+    if token.is_empty() || token.len() > 16 {
+        return false;
+    }
+    token
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '/' | '.'))
+        && (token.chars().any(|ch| ch.is_ascii_digit()) || token.len() <= 4)
+}
+
+fn is_receipt_descriptor_value(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    if token.chars().all(|ch| ch.is_ascii_digit()) || is_size_grade_word(&lower) {
+        return true;
+    }
+    const COLOURS: &[&str] = &[
+        "amber",
+        "aqua",
+        "assorted",
+        "beige",
+        "black",
+        "blue",
+        "bright",
+        "bronze",
+        "brown",
+        "burgundy",
+        "charcoal",
+        "checked",
+        "clear",
+        "copper",
+        "coral",
+        "cream",
+        "crimson",
+        "cyan",
+        "dark",
+        "floral",
+        "forest",
+        "fuchsia",
+        "glossy",
+        "gold",
+        "gray",
+        "green",
+        "grey",
+        "indigo",
+        "ivory",
+        "khaki",
+        "lavender",
+        "light",
+        "lime",
+        "magenta",
+        "maroon",
+        "matte",
+        "metallic",
+        "mint",
+        "multicolor",
+        "multicolour",
+        "mustard",
+        "navy",
+        "olive",
+        "orange",
+        "pale",
+        "patterned",
+        "peach",
+        "plain",
+        "plum",
+        "purple",
+        "red",
+        "rose",
+        "rust",
+        "sand",
+        "scarlet",
+        "sea",
+        "silver",
+        "sky",
+        "solid",
+        "stone",
+        "striped",
+        "tan",
+        "teal",
+        "transparent",
+        "turquoise",
+        "violet",
+        "white",
+        "wine",
+        "yellow",
+    ];
+    COLOURS.contains(&lower.as_str())
+        || (token.chars().any(|ch| ch.is_ascii_digit())
+            && token.len() <= 12
+            && token
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '/')))
+}
+
+fn is_receipt_descriptor_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let tokens: Vec<&str> = trimmed
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect();
+    if tokens.len() < 2 {
+        return false;
+    }
+    let first = tokens[0].to_ascii_lowercase();
+    let separator = trimmed.contains(':') || trimmed.contains('=');
+    let rest = &tokens[1..];
+    match first.as_str() {
+        "size" | "colour" | "color" => {
+            if rest.is_empty() {
+                return false;
+            }
+            if separator && rest.len() <= 4 {
+                return true;
+            }
+            rest.iter().all(|token| is_receipt_descriptor_value(token))
+        }
+        "serial" | "sn" => {
+            let value = match rest.first() {
+                Some(next)
+                    if matches!(
+                        next.to_ascii_lowercase().as_str(),
+                        "no" | "number" | "num" | "nr" | "code"
+                    ) =>
+                {
+                    &rest[1..]
+                }
+                _ => rest,
+            };
+            !value.is_empty()
+                && (separator || value.iter().all(|token| is_receipt_descriptor_code(token)))
+        }
+        "barcode" => {
+            let value = match rest.first() {
+                Some(next) if next.eq_ignore_ascii_case("code") => &rest[1..],
+                _ => rest,
+            };
+            !value.is_empty()
+                && (separator || value.iter().all(|token| is_receipt_descriptor_code(token)))
+        }
+        "bar" => {
+            if rest
+                .first()
+                .is_some_and(|next| next.eq_ignore_ascii_case("code"))
+            {
+                let value = &rest[1..];
+                !value.is_empty()
+                    && (separator || value.iter().all(|token| is_receipt_descriptor_code(token)))
+            } else {
+                false
+            }
+        }
+        "ean" | "upc" | "sku" => {
+            !rest.is_empty()
+                && (separator || rest.iter().all(|token| is_receipt_descriptor_code(token)))
+        }
+        _ => false,
+    }
+}
+
+fn is_receipt_non_thing_name(name: &str) -> bool {
+    let key = receipt_thing_key(name);
+    if key.is_empty() {
+        return true;
+    }
+    let tokens: Vec<&str> = key.split(' ').collect();
+    const EXACT: &[&str] = &[
+        "admin fee",
+        "administration fee",
+        "bag",
+        "bag charge",
+        "bag fee",
+        "bags",
+        "bonus points",
+        "bottle deposit",
+        "bulk discount",
+        "baki",
+        "balance due at pickup",
+        "balance due on pickup",
+        "balance on collection",
+        "balance on delivery",
+        "balance on pickup",
+        "carrier bag",
+        "cash change",
+        "cash on delivery",
+        "cod",
+        "due on delivery",
+        "due on pickup",
+        "kembali",
+        "kembalian",
+        "pay on delivery",
+        "sukli",
+        "balance",
+        "balance due",
+        "balance payable",
+        "change",
+        "change due",
+        "city tax",
+        "credit issued",
+        "credit memo",
+        "credit note",
+        "deposit paid",
+        "deposit received",
+        "down payment",
+        "downpayment",
+        "e wallet",
+        "ewallet",
+        "gcash ewallet",
+        "gcash type ewallet",
+        "grand total",
+        "installment",
+        "instalment",
+        "maya wallet",
+        "net amount",
+        "net payable",
+        "net total",
+        "partial payment",
+        "part payment",
+        "payment",
+        "payment made",
+        "payment received",
+        "refund",
+        "refund amount",
+        "refund due",
+        "refund issued",
+        "refund tender",
+        "refund to card",
+        "refund total",
+        "refunded",
+        "refunds",
+        "remaining balance",
+        "return credit",
+        "returned credit",
+        "salamat",
+        "salamat po",
+        "store credit",
+        "store credit issued",
+        "sub total",
+        "subtotal",
+        "thank you",
+        "thank you come again",
+        "thanks",
+        "thankyou",
+        "total",
+        "total due",
+        "total payable",
+        "total refund",
+        "youre welcome",
+        "container deposit",
+        "convenience fee",
+        "corkage",
+        "corkage fee",
+        "courier fee",
+        "cover charge",
+        "delivery",
+        "delivery charge",
+        "delivery cost",
+        "delivery fee",
+        "deposit",
+        "deposit fee",
+        "deposits",
+        "discount",
+        "discounts",
+        "employee discount",
+        "express delivery",
+        "extended warranty",
+        "freight",
+        "gst",
+        "cgst",
+        "government tax",
+        "gratuities",
+        "gratuity",
+        "grocery bag",
+        "handling fee",
+        "igst",
+        "input tax",
+        "labor",
+        "labor charge",
+        "labour",
+        "labour charge",
+        "local delivery",
+        "local tax",
+        "loyalty discount",
+        "loyalty points",
+        "member discount",
+        "output tax",
+        "packaging fee",
+        "packing fee",
+        "paper bag",
+        "plastic bag",
+        "platform fee",
+        "point",
+        "points",
+        "points balance",
+        "points earned",
+        "points redeemed",
+        "postage",
+        "processing fee",
+        "promo discount",
+        "pwd discount",
+        "reward points",
+        "rewards points",
+        "round",
+        "round off",
+        "rounding",
+        "rounding adjustment",
+        "rounding off",
+        "sales tax",
+        "same day delivery",
+        "security deposit",
+        "senior discount",
+        "service",
+        "service charge",
+        "service fee",
+        "service labor",
+        "service labour",
+        "service tax",
+        "shipping",
+        "shipping charge",
+        "shipping cost",
+        "shipping fee",
+        "shopping bag",
+        "state tax",
+        "student discount",
+        "takeaway fee",
+        "takeout fee",
+        "tax",
+        "tax amount",
+        "taxes",
+        "tip",
+        "tips",
+        "vat",
+        "vat amount",
+        "warranty",
+        "warranty plan",
+        "warranty text",
+        "workmanship",
+    ];
+    if EXACT.contains(&key.as_str()) {
+        return true;
+    }
+    let alpha: Vec<&str> = tokens
+        .iter()
+        .copied()
+        .filter(|token| token.chars().any(|ch| ch.is_alphabetic()))
+        .collect();
+    if alpha.is_empty() {
+        return false;
+    }
+    const PAYMENT_WORDS: &[&str] = &[
+        "amex",
+        "amount",
+        "apple",
+        "approval",
+        "approved",
+        "at",
+        "aud",
+        "authorized",
+        "advance",
+        "balance",
+        "bank",
+        "bdo",
+        "bpi",
+        "by",
+        "cad",
+        "card",
+        "cardholder",
+        "cardholders",
+        "cards",
+        "cash",
+        "cashier",
+        "check",
+        "cheque",
+        "client",
+        "clients",
+        "company",
+        "companies",
+        "customer",
+        "customers",
+        "cimb",
+        "cny",
+        "cod",
+        "collect",
+        "collection",
+        "contactless",
+        "credit",
+        "debit",
+        "dbs",
+        "declined",
+        "delivery",
+        "direct",
+        "down",
+        "due",
+        "eftpos",
+        "employer",
+        "employers",
+        "eur",
+        "ewallet",
+        "family",
+        "final",
+        "for",
+        "friend",
+        "friends",
+        "from",
+        "full",
+        "gcash",
+        "gbp",
+        "google",
+        "grand",
+        "grabpay",
+        "guardian",
+        "guardians",
+        "guest",
+        "guests",
+        "hand",
+        "hkd",
+        "hsbc",
+        "idr",
+        "in",
+        "initial",
+        "inr",
+        "insurance",
+        "insured",
+        "insurer",
+        "insurers",
+        "interac",
+        "issued",
+        "jpy",
+        "lah",
+        "landbank",
+        "master",
+        "mastercard",
+        "maya",
+        "maybank",
+        "metrobank",
+        "money",
+        "mxn",
+        "myr",
+        "nab",
+        "net",
+        "now",
+        "nzd",
+        "ocbc",
+        "of",
+        "on",
+        "online",
+        "order",
+        "outstanding",
+        "p",
+        "paid",
+        "partner",
+        "partners",
+        "part",
+        "partial",
+        "party",
+        "patient",
+        "patients",
+        "pay",
+        "payable",
+        "payment",
+        "payments",
+        "paylah",
+        "paymaya",
+        "paynow",
+        "paypal",
+        "paywave",
+        "php",
+        "pickup",
+        "qr",
+        "qrph",
+        "r",
+        "rbc",
+        "received",
+        "refund",
+        "refunded",
+        "refunds",
+        "relative",
+        "remaining",
+        "samsung",
+        "scotiabank",
+        "sepa",
+        "settle",
+        "settled",
+        "settlement",
+        "sgd",
+        "shopeepay",
+        "spouse",
+        "standing",
+        "store",
+        "subtotal",
+        "tender",
+        "tendered",
+        "terminal",
+        "thb",
+        "third",
+        "through",
+        "transaction",
+        "to",
+        "total",
+        "type",
+        "uob",
+        "transfer",
+        "usd",
+        "using",
+        "via",
+        "visa",
+        "vnd",
+        "westpac",
+        "wire",
+        "with",
+        "zar",
+    ];
+    if alpha.iter().all(|token| PAYMENT_WORDS.contains(token))
+        && alpha.iter().any(|token| {
+            matches!(
+                *token,
+                "amex"
+                    | "apple"
+                    | "bank"
+                    | "card"
+                    | "cards"
+                    | "cash"
+                    | "cashier"
+                    | "check"
+                    | "cheque"
+                    | "contactless"
+                    | "credit"
+                    | "dbs"
+                    | "debit"
+                    | "direct"
+                    | "due"
+                    | "eftpos"
+                    | "gcash"
+                    | "google"
+                    | "grand"
+                    | "grabpay"
+                    | "hsbc"
+                    | "interac"
+                    | "master"
+                    | "mastercard"
+                    | "maya"
+                    | "maybank"
+                    | "metrobank"
+                    | "money"
+                    | "net"
+                    | "nab"
+                    | "ocbc"
+                    | "online"
+                    | "order"
+                    | "paid"
+                    | "pay"
+                    | "payment"
+                    | "payments"
+                    | "paylah"
+                    | "paymaya"
+                    | "paynow"
+                    | "paypal"
+                    | "paywave"
+                    | "qr"
+                    | "qrph"
+                    | "rbc"
+                    | "received"
+                    | "refund"
+                    | "refunded"
+                    | "refunds"
+                    | "samsung"
+                    | "scotiabank"
+                    | "sepa"
+                    | "settle"
+                    | "settled"
+                    | "settlement"
+                    | "shopeepay"
+                    | "standing"
+                    | "subtotal"
+                    | "tender"
+                    | "tendered"
+                    | "total"
+                    | "transfer"
+                    | "uob"
+                    | "visa"
+                    | "westpac"
+                    | "wire"
+            )
+        })
+    {
+        return true;
+    }
+    const DELIVERY_WORDS: &[&str] = &[
+        "amount",
+        "and",
+        "carriage",
+        "carriages",
+        "charge",
+        "charges",
+        "cost",
+        "costs",
+        "courier",
+        "day",
+        "deliveries",
+        "delivery",
+        "express",
+        "fee",
+        "fees",
+        "freight",
+        "free",
+        "handling",
+        "local",
+        "next",
+        "or",
+        "packaging",
+        "packing",
+        "postage",
+        "rush",
+        "same",
+        "service",
+        "ship",
+        "shipping",
+        "standard",
+        "total",
+    ];
+    if alpha.iter().any(|token| {
+        matches!(
+            *token,
+            "delivery"
+                | "deliveries"
+                | "shipping"
+                | "postage"
+                | "freight"
+                | "courier"
+                | "carriage"
+                | "carriages"
+        )
+    }) && alpha.iter().all(|token| DELIVERY_WORDS.contains(token))
+    {
+        return true;
+    }
+    const SERVICE_ACTION_WORDS: &[&str] = &[
+        "and",
+        "appliance",
+        "appliances",
+        "assemble",
+        "assembled",
+        "assembling",
+        "assembly",
+        "away",
+        "carriage",
+        "charge",
+        "charges",
+        "connection",
+        "cost",
+        "costs",
+        "delivery",
+        "dispose",
+        "disposal",
+        "fee",
+        "fees",
+        "for",
+        "free",
+        "haul",
+        "haulage",
+        "hauled",
+        "hauling",
+        "install",
+        "installation",
+        "installed",
+        "installing",
+        "labor",
+        "labour",
+        "of",
+        "old",
+        "or",
+        "package",
+        "packaging",
+        "pick",
+        "pickup",
+        "recycle",
+        "recycled",
+        "recycling",
+        "remove",
+        "removal",
+        "service",
+        "services",
+        "set",
+        "setup",
+        "standard",
+        "to",
+        "unpack",
+        "unpacking",
+        "up",
+    ];
+    if alpha.iter().any(|token| {
+        matches!(
+            *token,
+            "assemble"
+                | "assembled"
+                | "assembling"
+                | "assembly"
+                | "dispose"
+                | "disposal"
+                | "haul"
+                | "haulage"
+                | "hauled"
+                | "hauling"
+                | "install"
+                | "installation"
+                | "installed"
+                | "installing"
+                | "recycle"
+                | "recycled"
+                | "recycling"
+                | "remove"
+                | "removal"
+        )
+    }) && alpha
+        .iter()
+        .all(|token| SERVICE_ACTION_WORDS.contains(token))
+    {
+        return true;
+    }
+    const CHARGE_WORDS: &[&str] = &[
+        "activation",
+        "admin",
+        "administration",
+        "amount",
+        "bag",
+        "booking",
+        "charge",
+        "charges",
+        "city",
+        "cleaning",
+        "connection",
+        "convenience",
+        "cost",
+        "costs",
+        "cover",
+        "corkage",
+        "delivery",
+        "energy",
+        "environmental",
+        "facility",
+        "fee",
+        "fees",
+        "fuel",
+        "government",
+        "handling",
+        "installation",
+        "local",
+        "maintenance",
+        "management",
+        "municipal",
+        "packaging",
+        "packing",
+        "parking",
+        "platform",
+        "processing",
+        "regulatory",
+        "reservation",
+        "service",
+        "services",
+        "shipping",
+        "state",
+        "surcharge",
+        "surcharges",
+        "takeaway",
+        "takeout",
+        "transaction",
+        "utility",
+        "utilities",
+        "waste",
+    ];
+    if alpha.iter().any(|token| {
+        matches!(
+            *token,
+            "fee" | "fees" | "charge" | "charges" | "surcharge" | "surcharges" | "cost" | "costs"
+        )
+    }) && alpha.iter().all(|token| CHARGE_WORDS.contains(token))
+    {
+        return true;
+    }
+    const TOTAL_LABEL_WORDS: &[&str] = &[
+        "after",
+        "amount",
+        "balance",
+        "basket",
+        "before",
+        "bill",
+        "by",
+        "card",
+        "cart",
+        "cash",
+        "cashier",
+        "change",
+        "charge",
+        "charges",
+        "counter",
+        "credit",
+        "customer",
+        "debit",
+        "discount",
+        "due",
+        "excl",
+        "excluding",
+        "fee",
+        "fees",
+        "final",
+        "for",
+        "goods",
+        "grand",
+        "gross",
+        "gst",
+        "in",
+        "incl",
+        "include",
+        "included",
+        "including",
+        "invoice",
+        "item",
+        "items",
+        "less",
+        "line",
+        "lines",
+        "meter",
+        "net",
+        "nozzle",
+        "of",
+        "on",
+        "order",
+        "paid",
+        "payable",
+        "payment",
+        "points",
+        "pos",
+        "price",
+        "pump",
+        "receipt",
+        "register",
+        "round",
+        "rounding",
+        "sale",
+        "sales",
+        "savings",
+        "service",
+        "services",
+        "sub",
+        "subtotal",
+        "subtotals",
+        "tax",
+        "tender",
+        "tendered",
+        "till",
+        "to",
+        "total",
+        "totals",
+        "transaction",
+        "vat",
+        "visa",
+        "weight",
+    ];
+    if alpha.iter().any(|token| {
+        matches!(
+            *token,
+            "total" | "totals" | "subtotal" | "subtotals" | "net" | "gross"
+        )
+    }) && alpha.iter().all(|token| TOTAL_LABEL_WORDS.contains(token))
+    {
+        return true;
+    }
+    const TAX_WORDS: &[&str] = &[
+        "added",
+        "amount",
+        "business",
+        "cgst",
+        "city",
+        "consumption",
+        "corporate",
+        "due",
+        "estate",
+        "excise",
+        "export",
+        "federal",
+        "franchise",
+        "gov",
+        "government",
+        "gst",
+        "hst",
+        "igst",
+        "import",
+        "income",
+        "input",
+        "local",
+        "municipal",
+        "national",
+        "output",
+        "payable",
+        "ppn",
+        "professional",
+        "property",
+        "provincial",
+        "real",
+        "reduced",
+        "sales",
+        "service",
+        "sgst",
+        "standard",
+        "state",
+        "tax",
+        "taxes",
+        "total",
+        "value",
+        "vat",
+        "withholding",
+        "zero",
+        "rated",
+        "pst",
+        "qst",
+        "sst",
+        "btw",
+        "mwst",
+        "iva",
+        "tva",
+    ];
+    if alpha.iter().any(|token| {
+        matches!(
+            *token,
+            "tax" | "taxes" | "vat" | "gst" | "cgst" | "sgst" | "igst" | "ppn"
+        )
+    }) && alpha.iter().all(|token| TAX_WORDS.contains(token))
+    {
+        return true;
+    }
+    const POINTS_WORDS: &[&str] = &[
+        "account",
+        "available",
+        "balance",
+        "bonus",
+        "card",
+        "current",
+        "earn",
+        "earned",
+        "expire",
+        "expires",
+        "expiring",
+        "loyalty",
+        "member",
+        "members",
+        "month",
+        "point",
+        "points",
+        "redeem",
+        "redeemed",
+        "reward",
+        "rewards",
+        "this",
+        "total",
+        "until",
+        "valid",
+        "week",
+        "year",
+    ];
+    if alpha
+        .iter()
+        .any(|token| matches!(*token, "point" | "points"))
+        && alpha.iter().all(|token| POINTS_WORDS.contains(token))
+    {
+        return true;
+    }
+    const BAG_WORDS: &[&str] = &[
+        "bag",
+        "bags",
+        "biodegradable",
+        "carrier",
+        "charge",
+        "charges",
+        "checkout",
+        "cost",
+        "eco",
+        "extra",
+        "fee",
+        "fees",
+        "friendly",
+        "grocery",
+        "large",
+        "medium",
+        "paper",
+        "plastic",
+        "reusable",
+        "retail",
+        "shopping",
+        "small",
+        "takeaway",
+        "takeout",
+    ];
+    if alpha.iter().any(|token| matches!(*token, "bag" | "bags"))
+        && alpha.iter().all(|token| BAG_WORDS.contains(token))
+    {
+        return true;
+    }
+    const TIP_WORDS: &[&str] = &[
+        "amount",
+        "barista",
+        "bellhop",
+        "charge",
+        "courier",
+        "delivery",
+        "driver",
+        "extra",
+        "fee",
+        "gratuities",
+        "gratuity",
+        "housekeeping",
+        "optional",
+        "porter",
+        "rider",
+        "server",
+        "service",
+        "staff",
+        "tip",
+        "tips",
+        "valet",
+        "waiter",
+        "waitress",
+    ];
+    if alpha
+        .iter()
+        .any(|token| matches!(*token, "tip" | "tips" | "gratuity" | "gratuities"))
+        && alpha.iter().all(|token| TIP_WORDS.contains(token))
+    {
+        return true;
+    }
+    const DEPOSIT_WORDS: &[&str] = &[
+        "amount",
+        "bottle",
+        "can",
+        "charge",
+        "container",
+        "crate",
+        "damage",
+        "deposit",
+        "deposits",
+        "fee",
+        "keg",
+        "pallet",
+        "refundable",
+        "rental",
+        "returnable",
+        "security",
+    ];
+    if alpha
+        .iter()
+        .any(|token| matches!(*token, "deposit" | "deposits"))
+        && alpha.iter().all(|token| DEPOSIT_WORDS.contains(token))
+    {
+        return true;
+    }
+    const DISCOUNT_WORDS: &[&str] = &[
+        "amount",
+        "bulk",
+        "citizen",
+        "discount",
+        "discounts",
+        "employee",
+        "less",
+        "loyalty",
+        "member",
+        "minus",
+        "off",
+        "promo",
+        "promotional",
+        "pwd",
+        "rebate",
+        "sale",
+        "savings",
+        "sc",
+        "senior",
+        "staff",
+        "student",
+        "total",
+        "vip",
+    ];
+    if alpha
+        .iter()
+        .any(|token| matches!(*token, "discount" | "discounts" | "savings" | "rebate"))
+        && alpha.iter().all(|token| DISCOUNT_WORDS.contains(token))
+    {
+        return true;
+    }
+    const ROUNDING_WORDS: &[&str] = &[
+        "adjustment",
+        "amount",
+        "down",
+        "error",
+        "nearest",
+        "off",
+        "round",
+        "rounding",
+        "up",
+    ];
+    if alpha
+        .iter()
+        .any(|token| matches!(*token, "round" | "rounding"))
+        && alpha.iter().all(|token| ROUNDING_WORDS.contains(token))
+    {
+        return true;
+    }
+    const CHANGE_WORDS: &[&str] = &[
+        "amount", "balance", "cash", "change", "due", "given", "returned",
+    ];
+    if alpha.contains(&"change") && alpha.iter().all(|token| CHANGE_WORDS.contains(token)) {
+        return true;
+    }
+    const WARRANTY_WORDS: &[&str] = &[
+        "a",
+        "against",
+        "an",
+        "and",
+        "at",
+        "batteries",
+        "battery",
+        "board",
+        "by",
+        "card",
+        "certificate",
+        "chassis",
+        "component",
+        "components",
+        "compressor",
+        "compressors",
+        "cooling",
+        "corrosion",
+        "coverage",
+        "cover",
+        "covered",
+        "covering",
+        "covers",
+        "date",
+        "day",
+        "days",
+        "defect",
+        "defects",
+        "display",
+        "document",
+        "drivetrain",
+        "electrical",
+        "electronic",
+        "electronics",
+        "engine",
+        "engines",
+        "extended",
+        "for",
+        "frame",
+        "free",
+        "from",
+        "gearbox",
+        "guarantee",
+        "guaranteed",
+        "guarantees",
+        "heater",
+        "heating",
+        "if",
+        "include",
+        "included",
+        "includes",
+        "including",
+        "install",
+        "installation",
+        "inverter",
+        "labor",
+        "labors",
+        "labour",
+        "labours",
+        "leak",
+        "leaks",
+        "lifetime",
+        "limited",
+        "manufacture",
+        "manufacturer",
+        "manufacturers",
+        "material",
+        "materials",
+        "mechanical",
+        "mo",
+        "month",
+        "months",
+        "motherboard",
+        "mos",
+        "motor",
+        "motors",
+        "of",
+        "on",
+        "or",
+        "panel",
+        "parts",
+        "period",
+        "plan",
+        "policy",
+        "product",
+        "products",
+        "protection",
+        "pump",
+        "purchase",
+        "removed",
+        "repair",
+        "replacement",
+        "rust",
+        "screen",
+        "service",
+        "structural",
+        "text",
+        "the",
+        "to",
+        "transmission",
+        "valid",
+        "void",
+        "warrant",
+        "warranties",
+        "warranty",
+        "with",
+        "workmanship",
+        "year",
+        "years",
+        "yr",
+        "yrs",
+    ];
+    alpha.iter().any(|token| {
+        matches!(
+            *token,
+            "warranty" | "warranties" | "warrant" | "guarantee" | "guaranteed" | "guarantees"
+        )
+    }) && alpha
+        .iter()
+        .all(|token| WARRANTY_WORDS.contains(token) || token.chars().any(|ch| ch.is_ascii_digit()))
+        && !(alpha.len() == 2 && alpha[0] == "warranty" && alpha[1] == "card")
+}
+
+fn receipt_thing_allowed(name: &str) -> bool {
+    !is_receipt_non_thing_name(name) && !is_receipt_descriptor_name(name)
+}
+
+fn add_receipt_thing(seen: &mut Vec<String>, name: &str) -> bool {
+    if !receipt_thing_allowed(name) {
+        return false;
+    }
+    let key = receipt_thing_key(name);
+    if key.is_empty() {
+        return false;
+    }
+    if !seen.iter().any(|existing| existing == &key) {
+        seen.push(key);
+    }
+    seen.len() >= 2
+}
+
+fn receipt_price_block_names(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut names = Vec::new();
+    let mut index = 0usize;
+    while index < lines.len() {
+        if !price_only_line(lines[index]) {
+            index += 1;
+            continue;
+        }
+        let price_start = index;
+        let mut price_end = index;
+        while price_end < lines.len() && price_only_line(lines[price_end]) {
+            price_end += 1;
+        }
+        let price_count = price_end - price_start;
+        if price_count > 0 && price_count <= 20 {
+            let mut name_start = price_start;
+            while name_start > 0 && clean_price_block_name(lines[name_start - 1]).is_some() {
+                name_start -= 1;
+            }
+            let quantity_lines = lines[price_start..price_end]
+                .iter()
+                .filter(|line| {
+                    let trimmed = line.trim();
+                    !trimmed.is_empty()
+                        && trimmed.len() <= 3
+                        && trimmed.chars().all(|ch| ch.is_ascii_digit())
+                })
+                .count();
+            let name_count = price_start - name_start;
+            if name_count == price_count || name_count + quantity_lines == price_count {
+                for line in &lines[name_start..price_start] {
+                    if let Some(name) = clean_price_block_name(line) {
+                        names.push(name);
+                    }
+                }
+            } else if name_count == 0 && price_start >= 2 {
+                let quantity = lines[price_start - 1].trim();
+                if !quantity.is_empty()
+                    && quantity.len() <= 3
+                    && quantity.chars().all(|ch| ch.is_ascii_digit())
+                {
+                    if let Some(name) = clean_price_block_name(lines[price_start - 2]) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        index = price_end;
+    }
+    names
+}
+
+fn receipt_price_block_item_line(text: &str) -> Option<String> {
+    receipt_price_block_names(text)
+        .into_iter()
+        .find(|name| receipt_thing_allowed(name))
+}
+
+fn first_receipt_priced_item_line(text: &str, context: &SummaryContext) -> Option<String> {
+    for (index, line) in text.lines().enumerate() {
+        match priced_line_outcome(line, context, index) {
+            PricedLineOutcome::NotItemLine => continue,
+            PricedLineOutcome::Product(name, _) if !receipt_thing_allowed(&name) => continue,
+            PricedLineOutcome::Product(name, _) => return Some(name),
+            PricedLineOutcome::Doubt => return None,
+        }
+    }
+    None
+}
+
+fn first_receipt_quantity_item_line(text: &str, context: &SummaryContext) -> Option<String> {
+    for (index, line) in text.lines().enumerate() {
+        match priced_line_outcome(line, context, index) {
+            PricedLineOutcome::NotItemLine => continue,
+            PricedLineOutcome::Product(name, _) if !receipt_thing_allowed(&name) => continue,
+            PricedLineOutcome::Product(name, true) => return Some(name),
+            PricedLineOutcome::Product(_, false) | PricedLineOutcome::Doubt => return None,
+        }
+    }
+    None
+}
+
+fn first_receipt_unpriced_quantity_item_line(
+    text: &str,
+    context: &SummaryContext,
+) -> Option<String> {
+    if has_foreign_receipt_title(text) {
+        return None;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let (start, end) = item_fallback_bounds(&lines);
+    for (offset, line) in lines[start..end].iter().enumerate() {
+        let line_index = start + offset;
+        let trimmed = line.trim();
+        if trimmed.len() < 3
+            || looks_like_address_line(trimmed)
+            || line_is_mostly_date(trimmed)
+            || is_document_title_line(trimmed)
+            || item_fallback_header_reference(trimmed)
+        {
+            continue;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        if tokens.len() < 2 {
+            continue;
+        }
+        let first = tokens[0].trim_matches(|ch: char| !ch.is_alphanumeric());
+        let leading_count =
+            !first.is_empty() && first.len() <= 2 && first.chars().all(|ch| ch.is_ascii_digit());
+        let has_x_quantity = tokens.iter().any(|token| {
+            let cleaned = token.trim_matches(|ch: char| !ch.is_alphanumeric());
+            is_attached_x_quantity(cleaned)
+        });
+        if !leading_count && !has_x_quantity {
+            continue;
+        }
+        let mut item_tokens = tokens;
+        strip_trailing_quantity_tokens(&mut item_tokens);
+        strip_leading_quantity_tokens(&mut item_tokens);
+        if let Some(first_token) = item_tokens.first() {
+            let cleaned = first_token.trim_matches(|ch: char| !ch.is_alphanumeric());
+            if !cleaned.is_empty()
+                && cleaned.len() <= 2
+                && cleaned.chars().all(|ch| ch.is_ascii_digit())
+            {
+                item_tokens.remove(0);
+            }
+        }
+        if item_tokens.is_empty() {
+            continue;
+        }
+        if let Some(name) = clean_item_value_ctx(
+            &item_tokens.join(" "),
+            MAX_ITEM_CHARS,
+            context,
+            Some(line_index),
+        ) {
+            if receipt_thing_allowed(&name) {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+fn first_receipt_bare_priced_item_line(text: &str, context: &SummaryContext) -> Option<String> {
+    if has_foreign_receipt_title(text) {
+        return None;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let (start, end) = item_fallback_bounds(&lines);
+    for (offset, line) in lines[start..end].iter().enumerate() {
+        let line_index = start + offset;
+        let trimmed = line.trim();
+        if trimmed.len() < 4
+            || looks_like_address_line(trimmed)
+            || line_is_mostly_date(trimmed)
+            || is_document_title_line(trimmed)
+            || is_table_number_line(trimmed)
+            || FIELD_START_RE.is_match(trimmed)
+            || item_fallback_header_reference(trimmed)
+        {
+            continue;
+        }
+        let Some(last) = trimmed.split_whitespace().last() else {
+            continue;
+        };
+        if last.starts_with('#') {
+            continue;
+        }
+        let cleaned = last.trim_matches(|ch: char| !ch.is_alphanumeric());
+        if cleaned.len() < 3 || cleaned.len() > 7 || !cleaned.chars().all(|ch| ch.is_ascii_digit())
+        {
+            continue;
+        }
+        let Some(before) = trimmed.strip_suffix(last) else {
+            continue;
+        };
+        if before.contains('#')
+            || before.split_whitespace().any(|token| {
+                let cleaned = token.trim_matches(|ch: char| !ch.is_alphanumeric());
+                month_number(cleaned).is_some()
+            })
+            || !before.chars().any(|ch| ch.is_alphabetic())
+            || tokens_before_amount_are_summary_ctx(before, context, Some(line_index))
+        {
+            continue;
+        }
+        let mut tokens: Vec<&str> = before.split_whitespace().collect();
+        strip_trailing_currency_tokens(&mut tokens, before);
+        strip_trailing_quantity_tokens(&mut tokens);
+        strip_leading_quantity_tokens(&mut tokens);
+        while let Some(last) = tokens.last() {
+            let cleaned = last.trim_matches(|ch: char| !ch.is_alphanumeric());
+            let prefix_len: usize = cleaned
+                .chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .map(char::len_utf8)
+                .sum();
+            let unit = cleaned[prefix_len..].to_ascii_lowercase();
+            if prefix_len > 0 && is_quantity_unit_word(&unit) {
+                tokens.pop();
+            } else {
+                break;
+            }
+        }
+        if let Some(first_token) = tokens.first() {
+            let cleaned = first_token.trim_matches(|ch: char| !ch.is_alphanumeric());
+            if !cleaned.is_empty()
+                && cleaned.len() <= 2
+                && cleaned.chars().all(|ch| ch.is_ascii_digit())
+            {
+                tokens.remove(0);
+            }
+        }
+        if tokens.is_empty() {
+            continue;
+        }
+        if let Some(name) =
+            clean_item_value_ctx(&tokens.join(" "), MAX_ITEM_CHARS, context, Some(line_index))
+        {
+            if receipt_thing_allowed(&name) {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+fn receipt_lists_several_things(text: &str, context: &SummaryContext, primary: &str) -> bool {
+    let mut seen: Vec<String> = Vec::new();
+    let _ = add_receipt_thing(&mut seen, primary);
+    for (index, line) in text.lines().enumerate() {
+        if let PricedLineOutcome::Product(name, _) = priced_line_outcome(line, context, index) {
+            if add_receipt_thing(&mut seen, &name) {
+                return true;
+            }
+        }
+    }
+    for name in receipt_price_block_names(text) {
+        if add_receipt_thing(&mut seen, &name) {
+            return true;
+        }
+    }
+    if looks_like_ticket_document(text) || has_foreign_receipt_title(text) {
+        return false;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let (start, end) = item_fallback_bounds(&lines);
+    for (offset, line) in lines[start..end].iter().enumerate() {
+        let line_index = start + offset;
+        let trimmed = line.trim();
+        if trimmed.len() < 3
+            || looks_like_address_line(trimmed)
+            || line_is_mostly_date(trimmed)
+            || is_document_title_line(trimmed)
+            || item_fallback_header_reference(trimmed)
+        {
+            continue;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        if tokens.len() < 2 {
+            continue;
+        }
+        let first = tokens[0].trim_matches(|ch: char| !ch.is_alphanumeric());
+        let leading_count =
+            !first.is_empty() && first.len() <= 2 && first.chars().all(|ch| ch.is_ascii_digit());
+        let has_x_quantity = tokens.iter().any(|token| {
+            let cleaned = token.trim_matches(|ch: char| !ch.is_alphanumeric());
+            is_attached_x_quantity(cleaned)
+        });
+        if !leading_count && !has_x_quantity {
+            continue;
+        }
+        let mut item_tokens = tokens;
+        strip_trailing_quantity_tokens(&mut item_tokens);
+        strip_leading_quantity_tokens(&mut item_tokens);
+        if let Some(first_token) = item_tokens.first() {
+            let cleaned = first_token.trim_matches(|ch: char| !ch.is_alphanumeric());
+            if !cleaned.is_empty()
+                && cleaned.len() <= 2
+                && cleaned.chars().all(|ch| ch.is_ascii_digit())
+            {
+                item_tokens.remove(0);
+            }
+        }
+        if item_tokens.is_empty() {
+            continue;
+        }
+        if let Some(name) = clean_item_value_ctx(
+            &item_tokens.join(" "),
+            MAX_ITEM_CHARS,
+            context,
+            Some(line_index),
+        ) {
+            if add_receipt_thing(&mut seen, &name) {
+                return true;
+            }
+        }
+    }
+    for (offset, line) in lines[start..end].iter().enumerate() {
+        let line_index = start + offset;
+        let trimmed = line.trim();
+        if trimmed.len() < 4
+            || looks_like_address_line(trimmed)
+            || line_is_mostly_date(trimmed)
+            || is_document_title_line(trimmed)
+            || is_table_number_line(trimmed)
+            || FIELD_START_RE.is_match(trimmed)
+            || item_fallback_header_reference(trimmed)
+        {
+            continue;
+        }
+        let Some(last) = trimmed.split_whitespace().last() else {
+            continue;
+        };
+        if last.starts_with('#') {
+            continue;
+        }
+        let cleaned = last.trim_matches(|ch: char| !ch.is_alphanumeric());
+        if cleaned.len() < 3 || cleaned.len() > 7 || !cleaned.chars().all(|ch| ch.is_ascii_digit())
+        {
+            continue;
+        }
+        let Some(before) = trimmed.strip_suffix(last) else {
+            continue;
+        };
+        if before.contains('#')
+            || before.split_whitespace().any(|token| {
+                let cleaned = token.trim_matches(|ch: char| !ch.is_alphanumeric());
+                month_number(cleaned).is_some()
+            })
+            || !before.chars().any(|ch| ch.is_alphabetic())
+            || tokens_before_amount_are_summary_ctx(before, context, Some(line_index))
+        {
+            continue;
+        }
+        let mut tokens: Vec<&str> = before.split_whitespace().collect();
+        strip_trailing_currency_tokens(&mut tokens, before);
+        strip_trailing_quantity_tokens(&mut tokens);
+        strip_leading_quantity_tokens(&mut tokens);
+        while let Some(last) = tokens.last() {
+            let cleaned = last.trim_matches(|ch: char| !ch.is_alphanumeric());
+            let prefix_len: usize = cleaned
+                .chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .map(char::len_utf8)
+                .sum();
+            let unit = cleaned[prefix_len..].to_ascii_lowercase();
+            if prefix_len > 0 && is_quantity_unit_word(&unit) {
+                tokens.pop();
+            } else {
+                break;
+            }
+        }
+        if let Some(first_token) = tokens.first() {
+            let cleaned = first_token.trim_matches(|ch: char| !ch.is_alphanumeric());
+            if !cleaned.is_empty()
+                && cleaned.len() <= 2
+                && cleaned.chars().all(|ch| ch.is_ascii_digit())
+            {
+                tokens.remove(0);
+            }
+        }
+        if tokens.is_empty() {
+            continue;
+        }
+        if let Some(name) =
+            clean_item_value_ctx(&tokens.join(" "), MAX_ITEM_CHARS, context, Some(line_index))
+        {
+            if add_receipt_thing(&mut seen, &name) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn first_line_after_heading(text: &str, prefixes: &[&str]) -> Option<String> {
@@ -8939,26 +10522,35 @@ fn extract_item(text: &str, doc_kind: DocKind, summary_context: &SummaryContext)
             MAX_ITEM_CHARS,
         );
     }
+    if doc_kind == DocKind::Receipt && labeled.conflict {
+        return ExtractedField {
+            value: None,
+            conflict: false,
+        };
+    }
     if labeled.value.is_some() {
         return labeled;
     }
     let lower = text.to_ascii_lowercase();
     let purchase_title = looks_like_purchase_title(text);
     if doc_kind == DocKind::Receipt && purchase_title {
-        let item = if has_item_table_header(text) {
-            first_priced_item_line(text, summary_context).or_else(|| item_from_price_block(text))
-        } else {
-            first_simple_item_line(text, summary_context).or_else(|| item_from_price_block(text))
-        };
+        let item = first_receipt_priced_item_line(text, summary_context)
+            .or_else(|| receipt_price_block_item_line(text));
         let item = item.or_else(|| {
             if looks_like_ticket_document(text) {
                 None
             } else {
-                first_unpriced_quantity_item_line(text, summary_context)
-                    .or_else(|| first_bare_priced_item_line(text, summary_context))
+                first_receipt_unpriced_quantity_item_line(text, summary_context)
+                    .or_else(|| first_receipt_bare_priced_item_line(text, summary_context))
             }
         });
         if let Some(item) = item {
+            if receipt_lists_several_things(text, summary_context, &item) {
+                return ExtractedField {
+                    value: None,
+                    conflict: false,
+                };
+            }
             return ExtractedField {
                 value: Some(item),
                 conflict: false,
@@ -8969,16 +10561,28 @@ fn extract_item(text: &str, doc_kind: DocKind, summary_context: &SummaryContext)
         && !purchase_title
         && looks_like_till_receipt(text, summary_context)
     {
-        if let Some(item) = first_quantity_item_line(text, summary_context) {
+        if let Some(item) = first_receipt_quantity_item_line(text, summary_context) {
+            if receipt_lists_several_things(text, summary_context, &item) {
+                return ExtractedField {
+                    value: None,
+                    conflict: false,
+                };
+            }
             return ExtractedField {
                 value: Some(item),
                 conflict: false,
             };
         }
         if !looks_like_ticket_document(text) {
-            if let Some(item) = first_priced_item_line(text, summary_context)
-                .or_else(|| first_bare_priced_item_line(text, summary_context))
+            if let Some(item) = first_receipt_priced_item_line(text, summary_context)
+                .or_else(|| first_receipt_bare_priced_item_line(text, summary_context))
             {
+                if receipt_lists_several_things(text, summary_context, &item) {
+                    return ExtractedField {
+                        value: None,
+                        conflict: false,
+                    };
+                }
                 return ExtractedField {
                     value: Some(item),
                     conflict: false,
