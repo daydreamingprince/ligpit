@@ -9,6 +9,7 @@
 //! passes the local time with its UTC offset, and a `Notifier` implementation
 //! delivers the notices this module decides are due.
 
+use crate::commands::Gates;
 use crate::db::{Db, ReminderIndexRow};
 use crate::fsops;
 use crate::metadata::{self, Metadata, MetadataError};
@@ -16,11 +17,14 @@ use crate::paths;
 use crate::vault::{self, VaultError};
 use chrono::{DateTime, Datelike, Days, FixedOffset, NaiveDate, Timelike, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
@@ -93,6 +97,7 @@ pub trait Notifier {
 pub struct IndexReminder {
     pub sha256: String,
     pub path: String,
+    pub bytes: u64,
     pub due_date: String,
     pub state: String,
     pub snoozed_until: Option<String>,
@@ -103,6 +108,25 @@ pub trait Papers: Send + Sync {
     fn path_for(&self, sha256: &str) -> Option<String>;
     fn is_at(&self, rel_path: &str, sha256: &str) -> bool;
     fn open_reminders(&self) -> Option<Vec<IndexReminder>> {
+        None
+    }
+    fn size_for(&self, _sha256: &str) -> Option<u64> {
+        None
+    }
+    fn sizes_for(&self, sha256: &str) -> BTreeSet<u64> {
+        self.size_for(sha256).into_iter().collect()
+    }
+    fn relocate_path(
+        &self,
+        _sha256: &str,
+        _old_paths: &[String],
+        _new_path: &str,
+        _shelf: Option<&str>,
+        _year: Option<i32>,
+    ) -> bool {
+        false
+    }
+    fn db(&self) -> Option<&Db> {
         None
     }
 }
@@ -129,12 +153,14 @@ impl Papers for Db {
                     |ReminderIndexRow {
                          sha256,
                          vault_rel_path,
+                         bytes,
                          due_date,
                          state,
                          snoozed_until,
                      }| IndexReminder {
                         sha256,
                         path: vault_rel_path,
+                        bytes,
                         due_date,
                         state,
                         snoozed_until,
@@ -142,6 +168,39 @@ impl Papers for Db {
                 )
                 .collect()
         })
+    }
+
+    fn size_for(&self, sha256: &str) -> Option<u64> {
+        self.find_file_by_sha(sha256)
+            .ok()
+            .flatten()
+            .and_then(|row| u64::try_from(row.bytes).ok())
+    }
+
+    fn sizes_for(&self, sha256: &str) -> BTreeSet<u64> {
+        self.files_by_sha(sha256)
+            .map(|rows| {
+                rows.into_iter()
+                    .filter_map(|row| u64::try_from(row.bytes).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn relocate_path(
+        &self,
+        sha256: &str,
+        old_paths: &[String],
+        new_path: &str,
+        shelf: Option<&str>,
+        year: Option<i32>,
+    ) -> bool {
+        self.relocate_file_path(sha256, old_paths, new_path, shelf, year)
+            .unwrap_or(false)
+    }
+
+    fn db(&self) -> Option<&Db> {
+        Some(self)
     }
 }
 
@@ -156,6 +215,29 @@ impl<T: Papers + ?Sized> Papers for Arc<T> {
 
     fn open_reminders(&self) -> Option<Vec<IndexReminder>> {
         (**self).open_reminders()
+    }
+
+    fn size_for(&self, sha256: &str) -> Option<u64> {
+        (**self).size_for(sha256)
+    }
+
+    fn sizes_for(&self, sha256: &str) -> BTreeSet<u64> {
+        (**self).sizes_for(sha256)
+    }
+
+    fn relocate_path(
+        &self,
+        sha256: &str,
+        old_paths: &[String],
+        new_path: &str,
+        shelf: Option<&str>,
+        year: Option<i32>,
+    ) -> bool {
+        (**self).relocate_path(sha256, old_paths, new_path, shelf, year)
+    }
+
+    fn db(&self) -> Option<&Db> {
+        (**self).db()
     }
 }
 
@@ -441,7 +523,8 @@ struct LivePaper {
 
 pub struct Reminders {
     vault: PathBuf,
-    papers: Option<Box<dyn Papers>>,
+    papers: Option<Arc<dyn Papers>>,
+    search: Option<Arc<PathSearch>>,
     done_undo: HashMap<String, ReminderSnapshot>,
     snooze_undo: HashMap<String, SnoozeSnapshot>,
     notice_marks: BTreeMap<String, NoticeMark>,
@@ -454,6 +537,7 @@ impl Reminders {
         Self {
             vault: vault.into(),
             papers: None,
+            search: None,
             done_undo: HashMap::new(),
             snooze_undo: HashMap::new(),
             notice_marks: BTreeMap::new(),
@@ -463,14 +547,42 @@ impl Reminders {
     }
 
     pub fn with_papers(vault: impl Into<PathBuf>, papers: impl Papers + 'static) -> Self {
+        let gates = Arc::new(Gates::new());
+        Self::with_papers_and_gates(vault, Arc::new(papers), gates)
+    }
+
+    pub(crate) fn with_papers_and_gates(
+        vault: impl Into<PathBuf>,
+        papers: Arc<dyn Papers>,
+        gates: Arc<Gates>,
+    ) -> Self {
+        let vault = vault.into();
+        let search = Arc::new(PathSearch::new(vault.clone(), Arc::clone(&papers), gates));
         Self {
-            vault: vault.into(),
-            papers: Some(Box::new(papers)),
+            vault,
+            papers: Some(papers),
+            search: Some(search),
             done_undo: HashMap::new(),
             snooze_undo: HashMap::new(),
             notice_marks: BTreeMap::new(),
             cleared_notice_marks: BTreeSet::new(),
             last_tick_utc: None,
+        }
+    }
+
+    pub(crate) fn search_handle(&self) -> Option<Arc<PathSearch>> {
+        self.search.as_ref().map(Arc::clone)
+    }
+
+    pub(crate) fn stop_search(&self) {
+        if let Some(search) = &self.search {
+            search.stop();
+        }
+    }
+
+    pub fn forget_missing_searches(&self) {
+        if let Some(search) = &self.search {
+            search.forget_missing();
         }
     }
 
@@ -495,8 +607,13 @@ impl Reminders {
         today: NaiveDate,
         horizon: Option<NaiveDate>,
     ) -> Result<Vec<ReminderRow>, ReminderError> {
-        let loaded =
-            load_papers_for_coming_up(&self.vault, self.papers.as_deref(), today, horizon)?;
+        let loaded = load_papers_for_coming_up(
+            &self.vault,
+            self.papers.as_deref(),
+            self.search.as_ref(),
+            today,
+            horizon,
+        )?;
         let mut rows = Vec::new();
         for (sha256, paper) in loaded {
             let Some(metadata) = paper.metadata else {
@@ -562,14 +679,26 @@ impl Reminders {
         let mut record = existing;
         let mut live_path = None;
         if let Some(index) = self.papers.as_deref() {
-            live_path = index_paper_path(
-                &self.vault,
-                index,
-                sha256,
-                record
-                    .as_ref()
-                    .map(|current| current.last_known_rel_path.as_str()),
-            );
+            let metadata_path = record
+                .as_ref()
+                .map(|current| current.last_known_rel_path.as_str());
+            live_path = resolve_indexed_path(&self.vault, index, sha256, metadata_path, None);
+            if live_path.is_none() {
+                if let Some(search) = &self.search {
+                    if let Some(indexed_path) = index.path_for(sha256) {
+                        let mut old_paths = vec![indexed_path];
+                        if let Some(path) = metadata_path {
+                            if !old_paths.iter().any(|old| old == path) {
+                                old_paths.push(path.to_string());
+                            }
+                        }
+                        let sizes = index.sizes_for(sha256);
+                        if !sizes.is_empty() {
+                            live_path = search.locate_one(sha256, sizes, old_paths);
+                        }
+                    }
+                }
+            }
             if live_path.is_none() {
                 return Err(ReminderError::PaperNotFound);
             }
@@ -811,17 +940,19 @@ impl Reminders {
                         .iter()
                         .filter(|row| index_row_could_fire(row, today, time))
                         .collect();
-                    let loaded = load_index_papers(&self.vault, index, &candidates)?;
+                    let loaded =
+                        load_index_papers(&self.vault, index, self.search.as_ref(), &candidates)?;
                     (loaded, open_hashes)
                 }
                 None => {
-                    let loaded = load_reminder_papers(&self.vault, Some(index))?;
+                    let loaded =
+                        load_reminder_papers(&self.vault, Some(index), self.search.as_ref())?;
                     let open_hashes = loaded.keys().cloned().collect();
                     (loaded, open_hashes)
                 }
             },
             None => {
-                let loaded = load_reminder_papers(&self.vault, None)?;
+                let loaded = load_reminder_papers(&self.vault, None, None)?;
                 let open_hashes = loaded.keys().cloned().collect();
                 (loaded, open_hashes)
             }
@@ -1016,6 +1147,12 @@ impl Reminders {
     }
 }
 
+impl Drop for Reminders {
+    fn drop(&mut self) {
+        self.stop_search();
+    }
+}
+
 /// Lists reminders due within 30 days plus overdue ones, without keeping undo
 /// or notice state.
 pub fn coming_up(vault: &Path, today: NaiveDate) -> Result<Vec<ReminderRow>, ReminderError> {
@@ -1025,6 +1162,7 @@ pub fn coming_up(vault: &Path, today: NaiveDate) -> Result<Vec<ReminderRow>, Rem
 fn load_reminder_papers(
     vault: &Path,
     index: Option<&dyn Papers>,
+    search: Option<&Arc<PathSearch>>,
 ) -> Result<BTreeMap<String, LivePaper>, ReminderError> {
     let dir = metadata::metadata_dir(vault);
     let entries = match fs::read_dir(&dir) {
@@ -1051,6 +1189,7 @@ fn load_reminder_papers(
     }
     names.sort();
     let mut papers = BTreeMap::new();
+    let mut collector = SearchCollector::default();
     for sha256 in names {
         let record = match metadata::read_metadata(vault, &sha256) {
             Ok(Some(record)) => record,
@@ -1059,9 +1198,13 @@ fn load_reminder_papers(
         if !matches!(record.state.as_str(), "pending" | "snoozed") || record.due_date.is_none() {
             continue;
         }
-        let Some(rel_path) =
-            resolve_metadata_path(vault, index, &sha256, record.last_known_rel_path.as_str())
-        else {
+        let Some(rel_path) = resolve_metadata_path(
+            vault,
+            index,
+            &sha256,
+            record.last_known_rel_path.as_str(),
+            &mut collector,
+        ) else {
             continue;
         };
         let mut record = record;
@@ -1075,6 +1218,9 @@ fn load_reminder_papers(
                 metadata: Some(record),
             },
         );
+    }
+    if let Some(search) = search {
+        search.enqueue(collector.items);
     }
     Ok(papers)
 }
@@ -1097,23 +1243,41 @@ fn shelf_for_path(rel_path: &str) -> Option<String> {
         .map(|shelf| shelf.folder_name().to_string())
 }
 
+fn year_for_path(rel_path: &str) -> Option<i32> {
+    let mut parts = rel_path.split('/');
+    let first = parts.next()?;
+    let second = parts.next()?;
+    if shelf_for_path(&format!("{first}/{second}")).is_none() {
+        return None;
+    }
+    if second.len() == 4 && second.bytes().all(|byte| byte.is_ascii_digit()) {
+        second.parse().ok()
+    } else {
+        None
+    }
+}
+
 fn resolve_metadata_path(
     vault: &Path,
     index: Option<&dyn Papers>,
     sha256: &str,
     metadata_path: &str,
+    collector: &mut SearchCollector,
 ) -> Option<String> {
     match index {
-        Some(index) => index_paper_path(vault, index, sha256, Some(metadata_path)),
+        Some(index) => {
+            resolve_indexed_path(vault, index, sha256, Some(metadata_path), Some(collector))
+        }
         None => Some(metadata_path.to_string()).filter(|path| is_regular_file(&vault.join(path))),
     }
 }
 
-fn index_paper_path(
+fn resolve_indexed_path(
     vault: &Path,
     index: &dyn Papers,
     sha256: &str,
     metadata_path: Option<&str>,
+    collector: Option<&mut SearchCollector>,
 ) -> Option<String> {
     let indexed_path = index.path_for(sha256);
     if let Some(path) = indexed_path.as_deref() {
@@ -1126,72 +1290,444 @@ fn index_paper_path(
             return Some(path.to_string());
         }
     }
-    indexed_path.as_ref()?;
-    find_path_by_content(vault, sha256)
-}
-
-/// Finds one paper by its content hash when its indexed and remembered paths
-/// are missing, for example after a rename outside Ligpit. It hashes files in
-/// the drawers and Inbox only; it does not scan metadata, OCR, money or QR records.
-fn find_path_by_content(vault: &Path, sha256: &str) -> Option<String> {
-    let mut roots = vec![("Inbox".to_string(), vault.join("Inbox"))];
-    for shelf in paths::shelves() {
-        roots.push((
-            shelf.folder_name().to_string(),
-            paths::shelf_dir(vault, shelf),
-        ));
-    }
-    for (rel_prefix, dir) in roots {
-        if let Some(found) = find_content_below(&dir, &rel_prefix, sha256) {
-            return Some(found);
+    if let (Some(indexed_path), Some(collector)) = (indexed_path.as_deref(), collector) {
+        let sizes = index.sizes_for(sha256);
+        if !sizes.is_empty() {
+            let mut old_paths = vec![indexed_path.to_string()];
+            if let Some(path) = metadata_path {
+                if !old_paths
+                    .iter()
+                    .any(|old| metadata::same_rel_path(old, path))
+                {
+                    old_paths.push(path.to_string());
+                }
+            }
+            collector.add(sha256, sizes, old_paths);
         }
     }
     None
 }
 
-fn find_content_below(dir: &Path, rel_prefix: &str, sha256: &str) -> Option<String> {
-    let entries = fs::read_dir(dir).ok()?;
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if name.starts_with('.') {
-            continue;
-        }
-        let rel_path = format!("{rel_prefix}/{name}");
-        if !metadata::is_valid_rel_path(&rel_path) {
-            continue;
-        }
-        let path = entry.path();
-        match fsops::entry_kind_no_follow(&path) {
-            Ok(Some(fsops::EntryKind::Dir)) => {
-                if let Some(found) = find_content_below(&path, &rel_path, sha256) {
-                    return Some(found);
-                }
+#[derive(Clone)]
+struct SearchItem {
+    sizes: BTreeSet<u64>,
+    old_paths: Vec<String>,
+}
+
+#[derive(Default)]
+struct SearchCollector {
+    items: BTreeMap<String, SearchItem>,
+}
+
+impl SearchCollector {
+    fn add(&mut self, sha256: &str, sizes: BTreeSet<u64>, old_paths: Vec<String>) {
+        let item = self
+            .items
+            .entry(sha256.to_string())
+            .or_insert_with(|| SearchItem {
+                sizes: BTreeSet::new(),
+                old_paths: Vec::new(),
+            });
+        item.sizes.extend(sizes);
+        for path in old_paths {
+            if !item.old_paths.iter().any(|old| old == &path) {
+                item.old_paths.push(path);
             }
-            Ok(Some(fsops::EntryKind::File)) => {
-                if fsops::is_cloud_placeholder(&path).unwrap_or(false) {
+        }
+    }
+}
+
+struct SearchInner {
+    batch: BTreeMap<String, SearchItem>,
+    searching: BTreeSet<String>,
+    negative: BTreeSet<String>,
+}
+
+type FoundPaper = (String, String, Vec<String>);
+
+pub(crate) struct PathSearch {
+    vault: PathBuf,
+    papers: Arc<dyn Papers>,
+    gates: Arc<Gates>,
+    inner: Mutex<SearchInner>,
+    cv: Condvar,
+    cancel: AtomicBool,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl PathSearch {
+    fn new(vault: PathBuf, papers: Arc<dyn Papers>, gates: Arc<Gates>) -> Self {
+        Self {
+            vault,
+            papers,
+            gates,
+            inner: Mutex::new(SearchInner {
+                batch: BTreeMap::new(),
+                searching: BTreeSet::new(),
+                negative: BTreeSet::new(),
+            }),
+            cv: Condvar::new(),
+            cancel: AtomicBool::new(false),
+            worker: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn stop(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.cv.notify_all();
+        let handle = self
+            .worker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+
+    pub fn forget_missing(&self) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.negative.clear();
+    }
+
+    fn enqueue(self: &Arc<Self>, items: BTreeMap<String, SearchItem>) {
+        if items.is_empty() {
+            return;
+        }
+        if self.cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut added = false;
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            for (sha256, item) in items {
+                if inner.negative.contains(&sha256) || inner.searching.contains(&sha256) {
                     continue;
                 }
-                if fsops::sha256_file(&path)
-                    .ok()
-                    .is_some_and(|digest| digest == sha256)
-                {
-                    return Some(rel_path);
+                let entry = inner.batch.entry(sha256).or_insert_with(|| SearchItem {
+                    sizes: BTreeSet::new(),
+                    old_paths: Vec::new(),
+                });
+                entry.sizes.extend(item.sizes);
+                for path in item.old_paths {
+                    if !entry.old_paths.iter().any(|old| old == &path) {
+                        entry.old_paths.push(path);
+                    }
                 }
+                added = true;
             }
-            _ => {}
+        }
+        if added {
+            self.cv.notify_all();
+            self.ensure_worker();
         }
     }
-    None
+
+    fn ensure_worker(self: &Arc<Self>) {
+        let mut guard = self
+            .worker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_some() || self.cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        let shared = Arc::clone(self);
+        *guard = std::thread::Builder::new()
+            .name("ligpit-reminder-search".to_string())
+            .spawn(move || shared.worker_loop())
+            .ok();
+    }
+
+    fn worker_loop(self: Arc<Self>) {
+        loop {
+            let batch = {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                while inner.batch.is_empty() && !self.cancel.load(Ordering::SeqCst) {
+                    inner = self
+                        .cv
+                        .wait(inner)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+                if self.cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                let taken = std::mem::take(&mut inner.batch);
+                for sha256 in taken.keys() {
+                    inner.searching.insert(sha256.clone());
+                }
+                taken
+            };
+            #[cfg(debug_assertions)]
+            let active = testing::ActiveGuard::start_walk();
+            let mut remaining = batch;
+            let mut found = Vec::new();
+            let cancelled = self.walk_all(&mut remaining, &mut found);
+            if !cancelled {
+                for (sha256, path, old_paths) in found {
+                    if self.cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = self.apply_found(&sha256, &path, &old_paths);
+                }
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                for sha256 in inner.searching.iter().cloned().collect::<Vec<_>>() {
+                    inner.searching.remove(&sha256);
+                }
+                if !self.cancel.load(Ordering::SeqCst) {
+                    for sha256 in remaining.keys() {
+                        inner.negative.insert(sha256.clone());
+                    }
+                }
+            } else {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                inner.searching.clear();
+            }
+            #[cfg(debug_assertions)]
+            drop(active);
+        }
+    }
+
+    fn find_one(
+        self: &Arc<Self>,
+        sha256: &str,
+        sizes: BTreeSet<u64>,
+        old_paths: Vec<String>,
+    ) -> Option<String> {
+        if self.cancel.load(Ordering::SeqCst) || sizes.is_empty() {
+            return None;
+        }
+        {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if inner.negative.contains(sha256) {
+                return None;
+            }
+        }
+        let mut remaining = BTreeMap::new();
+        remaining.insert(sha256.to_string(), SearchItem { sizes, old_paths });
+        let mut found: Vec<FoundPaper> = Vec::new();
+        #[cfg(debug_assertions)]
+        let _active = testing::ActiveGuard::start_walk();
+        if self.walk_all(&mut remaining, &mut found) {
+            return None;
+        }
+        if let Some((_, path, _)) = found.into_iter().next() {
+            return Some(path);
+        }
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.negative.insert(sha256.to_string());
+        None
+    }
+
+    pub(crate) fn locate_one(
+        self: &Arc<Self>,
+        sha256: &str,
+        sizes: BTreeSet<u64>,
+        old_paths: Vec<String>,
+    ) -> Option<String> {
+        let found = self.find_one(sha256, sizes, old_paths.clone())?;
+        if self.apply_found(sha256, &found, &old_paths) {
+            Some(found)
+        } else {
+            None
+        }
+    }
+
+    fn apply_found(&self, sha256: &str, new_path: &str, old_paths: &[String]) -> bool {
+        if self.cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        let _gates = if let Some(db) = self.papers.db() {
+            match self.gates.acquire_sha_until(db, sha256, &self.cancel) {
+                Ok(Some(gates)) => Some(gates),
+                _ => return false,
+            }
+        } else {
+            None
+        };
+        if self.cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        match metadata::read_metadata(&self.vault, sha256) {
+            Ok(Some(mut record)) => {
+                if record.last_known_rel_path != new_path {
+                    record.last_known_rel_path = new_path.to_string();
+                    if metadata::write_metadata(&self.vault, &record).is_err() {
+                        return false;
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(_) => return false,
+        }
+        let shelf = shelf_for_path(new_path);
+        let year = year_for_path(new_path);
+        self.papers
+            .relocate_path(sha256, old_paths, new_path, shelf.as_deref(), year);
+        true
+    }
+
+    fn walk_all(
+        &self,
+        remaining: &mut BTreeMap<String, SearchItem>,
+        found: &mut Vec<FoundPaper>,
+    ) -> bool {
+        let mut roots = vec![("Inbox".to_string(), self.vault.join("Inbox"))];
+        for shelf in paths::shelves() {
+            roots.push((
+                shelf.folder_name().to_string(),
+                paths::shelf_dir(&self.vault, shelf),
+            ));
+        }
+        for (rel_prefix, dir) in roots {
+            if self.cancel.load(Ordering::SeqCst) {
+                return true;
+            }
+            if self.walk_dir(&dir, &rel_prefix, remaining, found) {
+                return true;
+            }
+            if remaining.is_empty() {
+                break;
+            }
+        }
+        false
+    }
+
+    fn walk_dir(
+        &self,
+        dir: &Path,
+        rel_prefix: &str,
+        remaining: &mut BTreeMap<String, SearchItem>,
+        found: &mut Vec<FoundPaper>,
+    ) -> bool {
+        if self.cancel.load(Ordering::SeqCst) {
+            return true;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return false;
+        };
+        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            if self.cancel.load(Ordering::SeqCst) {
+                return true;
+            }
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let rel_path = format!("{rel_prefix}/{name}");
+            if !metadata::is_valid_rel_path(&rel_path) {
+                continue;
+            }
+            let path = entry.path();
+            match fsops::entry_kind_no_follow(&path) {
+                Ok(Some(fsops::EntryKind::Dir)) => {
+                    if self.walk_dir(&path, &rel_path, remaining, found) {
+                        return true;
+                    }
+                }
+                Ok(Some(fsops::EntryKind::File)) => {
+                    if fsops::is_cloud_placeholder(&path).unwrap_or(false) {
+                        continue;
+                    }
+                    let Ok(meta) = fs::symlink_metadata(&path) else {
+                        continue;
+                    };
+                    if !meta.is_file() {
+                        continue;
+                    }
+                    let size = meta.len();
+                    if !remaining.values().any(|item| item.sizes.contains(&size)) {
+                        continue;
+                    }
+                    let digest = match hash_file_for_search(&path, &self.cancel) {
+                        Some(digest) => digest,
+                        None => {
+                            if self.cancel.load(Ordering::SeqCst) {
+                                return true;
+                            }
+                            continue;
+                        }
+                    };
+                    if let Some(item) = remaining.remove(&digest) {
+                        found.push((digest, rel_path, item.old_paths));
+                        if remaining.is_empty() {
+                            return false;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn hash_file_for_search(path: &Path, cancel: &AtomicBool) -> Option<String> {
+    #[cfg(debug_assertions)]
+    {
+        testing::record_hash_started();
+        testing::run_hash_hook(cancel);
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Some(hex_digest(hasher.finalize().as_slice()))
 }
 
 fn load_papers_for_coming_up(
     vault: &Path,
     index: Option<&dyn Papers>,
+    search: Option<&Arc<PathSearch>>,
     today: NaiveDate,
     horizon: Option<NaiveDate>,
 ) -> Result<BTreeMap<String, LivePaper>, ReminderError> {
@@ -1201,10 +1737,10 @@ fn load_papers_for_coming_up(
                 .iter()
                 .filter(|row| index_row_in_window(row, today, horizon))
                 .collect();
-            return load_index_papers(vault, index, &candidates);
+            return load_index_papers(vault, index, search, &candidates);
         }
     }
-    load_reminder_papers(vault, index)
+    load_reminder_papers(vault, index, search)
 }
 
 fn index_row_in_window(row: &IndexReminder, today: NaiveDate, horizon: Option<NaiveDate>) -> bool {
@@ -1260,9 +1796,11 @@ fn index_row_could_fire(row: &IndexReminder, today: NaiveDate, time: (u32, u32, 
 fn load_index_papers(
     vault: &Path,
     index: &dyn Papers,
+    search: Option<&Arc<PathSearch>>,
     rows: &[&IndexReminder],
 ) -> Result<BTreeMap<String, LivePaper>, ReminderError> {
     let mut papers = BTreeMap::new();
+    let mut collector = SearchCollector::default();
     for row in rows {
         if papers.contains_key(&row.sha256) {
             continue;
@@ -1274,9 +1812,13 @@ fn load_index_papers(
         if !matches!(record.state.as_str(), "pending" | "snoozed") || record.due_date.is_none() {
             continue;
         }
-        let Some(rel_path) =
-            resolve_index_row_path(vault, index, row, record.last_known_rel_path.as_str())
-        else {
+        let Some(rel_path) = resolve_index_row_path(
+            vault,
+            index,
+            row,
+            record.last_known_rel_path.as_str(),
+            &mut collector,
+        ) else {
             continue;
         };
         let mut record = record;
@@ -1291,6 +1833,9 @@ fn load_index_papers(
             },
         );
     }
+    if let Some(search) = search {
+        search.enqueue(collector.items);
+    }
     Ok(papers)
 }
 
@@ -1299,11 +1844,28 @@ fn resolve_index_row_path(
     index: &dyn Papers,
     row: &IndexReminder,
     metadata_path: &str,
+    collector: &mut SearchCollector,
 ) -> Option<String> {
     if index.is_at(&row.path, &row.sha256) && is_regular_file(&vault.join(&row.path)) {
         return Some(row.path.clone());
     }
-    resolve_metadata_path(vault, Some(index), &row.sha256, metadata_path)
+    if let Some(path) =
+        resolve_metadata_path(vault, Some(index), &row.sha256, metadata_path, collector)
+    {
+        return Some(path);
+    }
+    if !collector.items.contains_key(&row.sha256) {
+        let mut paths = vec![row.path.clone()];
+        if !paths
+            .iter()
+            .any(|old| metadata::same_rel_path(old, metadata_path))
+        {
+            paths.push(metadata_path.to_string());
+        }
+        let sizes = BTreeSet::from([row.bytes]);
+        collector.add(&row.sha256, sizes, paths);
+    }
+    None
 }
 
 fn load_live_papers(vault: &Path) -> Result<BTreeMap<String, LivePaper>, ReminderError> {
@@ -1454,5 +2016,142 @@ fn summary_notice(items: &[NoticeItem], today: NaiveDate) -> Notice {
         title: NOTICE_TITLE.to_string(),
         body,
         items: items.to_vec(),
+    }
+}
+
+#[cfg(debug_assertions)]
+pub mod testing {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    static SEARCH_WALKS: AtomicUsize = AtomicUsize::new(0);
+    static SEARCH_HASHES: AtomicUsize = AtomicUsize::new(0);
+    static ACTIVE_SEARCHES: AtomicUsize = AtomicUsize::new(0);
+
+    thread_local! {
+        static THREAD_HASHES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn reset_search_stats() {
+        SEARCH_WALKS.store(0, Ordering::SeqCst);
+        SEARCH_HASHES.store(0, Ordering::SeqCst);
+    }
+
+    pub fn search_walks() -> usize {
+        SEARCH_WALKS.load(Ordering::SeqCst)
+    }
+
+    pub fn search_hashes() -> usize {
+        SEARCH_HASHES.load(Ordering::SeqCst)
+    }
+
+    pub fn active_searches() -> usize {
+        ACTIVE_SEARCHES.load(Ordering::SeqCst)
+    }
+
+    pub fn reset_thread_hashes() {
+        THREAD_HASHES.with(|count| count.set(0));
+    }
+
+    pub fn thread_hashes() -> usize {
+        THREAD_HASHES.with(Cell::get)
+    }
+
+    pub(super) fn record_hash_started() {
+        SEARCH_HASHES.fetch_add(1, Ordering::SeqCst);
+        THREAD_HASHES.with(|count| count.set(count.get().saturating_add(1)));
+    }
+
+    pub(super) struct ActiveGuard;
+
+    impl ActiveGuard {
+        pub(super) fn start_walk() -> Self {
+            SEARCH_WALKS.fetch_add(1, Ordering::SeqCst);
+            ACTIVE_SEARCHES.fetch_add(1, Ordering::SeqCst);
+            Self
+        }
+    }
+
+    impl Drop for ActiveGuard {
+        fn drop(&mut self) {
+            ACTIVE_SEARCHES.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    pub struct HashPause {
+        started: Mutex<bool>,
+        started_cv: Condvar,
+        released: AtomicBool,
+    }
+
+    impl HashPause {
+        fn new() -> Self {
+            Self {
+                started: Mutex::new(false),
+                started_cv: Condvar::new(),
+                released: AtomicBool::new(false),
+            }
+        }
+
+        pub fn wait_started(&self, timeout: Duration) -> bool {
+            let started = Instant::now();
+            let mut state = self
+                .started
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            while !*state {
+                let elapsed = started.elapsed();
+                if elapsed >= timeout {
+                    return false;
+                }
+                let remaining = timeout.saturating_sub(elapsed);
+                let (next, _) = self
+                    .started_cv
+                    .wait_timeout(state, remaining)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state = next;
+            }
+            true
+        }
+
+        pub fn release(&self) {
+            self.released.store(true, Ordering::SeqCst);
+        }
+
+        fn wait(&self, cancel: &AtomicBool) {
+            {
+                let mut started = self
+                    .started
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *started = true;
+                self.started_cv.notify_all();
+            }
+            while !self.released.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    static NEXT_PAUSE: OnceLock<Mutex<Option<Arc<HashPause>>>> = OnceLock::new();
+
+    pub fn pause_next_hash() -> Arc<HashPause> {
+        let pause = Arc::new(HashPause::new());
+        let slot = NEXT_PAUSE.get_or_init(|| Mutex::new(None));
+        *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&pause));
+        pause
+    }
+
+    pub(super) fn run_hash_hook(cancel: &AtomicBool) {
+        let pause = NEXT_PAUSE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(pause) = pause {
+            pause.wait(cancel);
+        }
     }
 }

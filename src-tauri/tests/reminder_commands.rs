@@ -858,6 +858,25 @@ fn set_reminder_and_lists_find_a_paper_renamed_outside_ligpit_by_content() {
     vault::testing::reset_scan_calls();
     ligpit_lib::money::testing::reset_reads();
     let rows = fx.state.coming_up(&today).expect("coming up renamed");
+    assert!(
+        rows.is_empty(),
+        "a missing path is left out of the first answer"
+    );
+    let started = Instant::now();
+    let rows = loop {
+        let rows = fx
+            .state
+            .coming_up(&today)
+            .expect("coming up while search finds");
+        if !rows.is_empty() {
+            break rows;
+        }
+        assert!(
+            started.elapsed() < WAIT_TIMEOUT,
+            "background search should find the renamed paper"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].path, "Bills/2026/new-name.pdf");
     let listed = fx.state.list_reminders(&today).expect("list renamed");

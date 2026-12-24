@@ -218,6 +218,10 @@ impl VaultSession {
     /// Stops the reading queue and progress thread without waiting for a long
     /// reading to return.
     pub(crate) fn stop_reading(&self) {
+        self.reminders
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .stop_search();
         self.backfill_cancel.store(true, Ordering::SeqCst);
         if self.backfill_token != 0 {
             crate::money_backfill::unregister_worker(&self.root, self.backfill_token);
@@ -684,9 +688,11 @@ impl AppState {
             Arc::clone(&self.sink),
             Arc::clone(&waiting_details),
         );
-        let reminders = Mutex::new(crate::reminders::Reminders::with_papers(
+        let reminder_papers: Arc<dyn crate::reminders::Papers> = db.clone();
+        let reminders = Mutex::new(crate::reminders::Reminders::with_papers_and_gates(
             root.clone(),
-            Arc::clone(&db),
+            reminder_papers,
+            Arc::clone(&self.gates),
         ));
         let sync_kind = sync::detect_synced_root(&root);
         let status = VaultStatus {
@@ -917,6 +923,11 @@ impl AppState {
                 }
                 _ => CommandError::new("indexFailed", "The index couldn't be rebuilt."),
             })?;
+        session
+            .reminders
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .forget_missing_searches();
         session.queue.resume_queued().map_err(|error| match error {
             crate::ocr::queue::OcrQueueError::Db(crate::db::DbError::Closed) => {
                 CommandError::vault_changed()
@@ -1217,7 +1228,7 @@ impl Gates {
         })
     }
 
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             file: Mutex::new(HashSet::new()),
             file_cv: Condvar::new(),

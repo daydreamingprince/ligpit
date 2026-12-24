@@ -5,6 +5,8 @@ use crate::metadata::{self, MetadataError};
 use crate::reminders::{ReminderError, Reminders};
 use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs;
 use std::sync::Arc;
 use tauri::State;
 
@@ -138,6 +140,73 @@ fn update_index(session: &VaultSession, sha256: &str) -> Result<(), CommandError
     Ok(())
 }
 
+fn is_regular_file(path: &std::path::Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|meta| meta.file_type().is_file())
+        .unwrap_or(false)
+}
+
+/// Finds the live path for a write command. It never runs while the reminders
+/// lock is held, so a long hash does not block lists or other reminder commands.
+fn locate_paper_for_write(
+    session: &VaultSession,
+    sha256: &str,
+) -> Result<Option<String>, CommandError> {
+    let rows = session
+        .db
+        .files_by_sha(sha256)
+        .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let has_at = |rel_path: &str| {
+        session
+            .db
+            .ocr_row_by_path(rel_path)
+            .ok()
+            .flatten()
+            .is_some_and(|row| row.sha256 == sha256)
+            && is_regular_file(&session.root.join(rel_path))
+    };
+    for row in &rows {
+        if has_at(&row.vault_rel_path) {
+            return Ok(Some(row.vault_rel_path.clone()));
+        }
+    }
+    let record = metadata::read_metadata(&session.root, sha256).map_err(map_metadata_error)?;
+    let metadata_path = record
+        .as_ref()
+        .map(|record| record.last_known_rel_path.clone());
+    if let Some(path) = metadata_path.as_deref() {
+        if has_at(path) {
+            return Ok(Some(path.to_string()));
+        }
+    }
+    let search = {
+        let reminders = lock_reminders(session);
+        reminders.search_handle()
+    };
+    let Some(search) = search else {
+        return Ok(None);
+    };
+    let mut sizes = BTreeSet::new();
+    for row in &rows {
+        if let Ok(bytes) = u64::try_from(row.bytes) {
+            sizes.insert(bytes);
+        }
+    }
+    if sizes.is_empty() {
+        return Ok(None);
+    }
+    let mut old_paths: Vec<String> = rows.iter().map(|row| row.vault_rel_path.clone()).collect();
+    if let Some(path) = metadata_path {
+        if !old_paths.iter().any(|old| old == &path) {
+            old_paths.push(path);
+        }
+    }
+    Ok(search.locate_one(sha256, sizes, old_paths))
+}
+
 impl AppState {
     pub fn coming_up(&self, today: impl AsRef<str>) -> Result<Vec<ReminderRow>, CommandError> {
         let today = parse_date_arg(today.as_ref())?;
@@ -174,14 +243,16 @@ impl AppState {
                 ));
             }
         }
-        self.write_reminder(sha256, |reminders| {
+        self.write_reminder(sha256, true, true, |reminders| {
             reminders.set_reminder(sha256, due_date, note)
         })
     }
 
     pub fn remove_reminder(&self, sha256: impl AsRef<str>) -> Result<(), CommandError> {
         let sha256 = validate_sha(sha256.as_ref())?;
-        self.write_reminder(sha256, |reminders| reminders.remove_reminder(sha256))
+        self.write_reminder(sha256, false, false, |reminders| {
+            reminders.remove_reminder(sha256)
+        })
     }
 
     pub fn snooze_reminder(
@@ -192,32 +263,44 @@ impl AppState {
         let sha256 = validate_sha(sha256.as_ref())?;
         let until = parse_date_arg(until.as_ref())?;
         let today = Local::now().date_naive();
-        self.write_reminder(sha256, |reminders| {
+        self.write_reminder(sha256, true, false, |reminders| {
             reminders.snooze_reminder(sha256, today, until)
         })
     }
 
     pub fn done_reminder(&self, sha256: impl AsRef<str>) -> Result<(), CommandError> {
         let sha256 = validate_sha(sha256.as_ref())?;
-        self.write_reminder(sha256, |reminders| reminders.done_reminder(sha256))
+        self.write_reminder(sha256, true, false, |reminders| {
+            reminders.done_reminder(sha256)
+        })
     }
 
     pub fn undo_done(&self, sha256: impl AsRef<str>) -> Result<(), CommandError> {
         let sha256 = validate_sha(sha256.as_ref())?;
-        self.write_reminder(sha256, |reminders| reminders.undo_done(sha256))
+        self.write_reminder(sha256, true, false, |reminders| reminders.undo_done(sha256))
     }
 
     pub fn undo_snooze(&self, sha256: impl AsRef<str>) -> Result<(), CommandError> {
         let sha256 = validate_sha(sha256.as_ref())?;
-        self.write_reminder(sha256, |reminders| reminders.undo_snooze(sha256))
+        self.write_reminder(sha256, true, false, |reminders| {
+            reminders.undo_snooze(sha256)
+        })
     }
 
     fn write_reminder(
         &self,
         sha256: &str,
+        locate: bool,
+        require_found: bool,
         op: impl FnOnce(&mut Reminders) -> Result<(), ReminderError>,
     ) -> Result<(), CommandError> {
         let session = self.session()?;
+        if locate {
+            let found = locate_paper_for_write(&session, sha256)?;
+            if found.is_none() && require_found {
+                return Err(CommandError::new("notFound", NOT_FOUND_MESSAGE));
+            }
+        }
         let _gates = self
             .acquire_sha_gates(&session.db, sha256)
             .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
