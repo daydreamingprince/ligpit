@@ -466,6 +466,29 @@ describe('putting a picture back on the desk and real refusals', () => {
     }
   });
 
+  it('drops a kept focus wish when the person types while a slow read finishes', async () => {
+    const { core } = open();
+    const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: (...args: unknown[]) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    let release = () => {};
+    const gate = new Promise<void>((done) => (release = done));
+    internals.invoke = async (...args) => {
+      if (args[0] === 'qr_open') await gate;
+      return invoke(...args);
+    };
+    const input = await type('sample mai');
+    press('Enter');
+    const button = await screen.findByRole('button', { name: 'Show it anyway' });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(input, { key: 'l' });
+    fireEvent.change(input, { target: { value: 'sample mail' } });
+    await act(async () => release());
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    expect(core.called('qr_open').length).toBeGreaterThan(0);
+    expect(document.activeElement).toBe(input);
+    expect((input as HTMLInputElement).value).toBe('sample mail');
+  });
+
   it('focuses the edit field and the Change button when the frame runs before React redraws', async () => {
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
       callback(0);
