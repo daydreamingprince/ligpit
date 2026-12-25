@@ -1183,6 +1183,7 @@ pub fn ack_installed(app_data: &Path) -> Result<(), UpdateError> {
     .map_err(settings_error)
 }
 
+#[cfg(target_os = "macos")]
 fn writable_probe(dir: &Path) -> bool {
     for _ in 0..16 {
         let name = format!(

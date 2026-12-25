@@ -687,9 +687,11 @@ mod windows_entry {
     }
 
     pub(super) fn is_enabled() -> LoginItemResult<bool> {
-        match read_string(RUN_KEY, APP_VALUE).map_err(|_| LoginItemFailure::Refused)? {
-            None => return Ok(false),
-            Some(_) => {}
+        if read_string(RUN_KEY, APP_VALUE)
+            .map_err(|_| LoginItemFailure::Refused)?
+            .is_none()
+        {
+            return Ok(false);
         }
         match read_bytes(APPROVED_KEY, APP_VALUE).map_err(|_| LoginItemFailure::Refused)? {
             None => Ok(true),
