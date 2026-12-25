@@ -940,7 +940,11 @@ fn apply_money_edits_to_record(
     if !prepared.has_money() {
         return Ok(());
     }
+    let old_total_typed = record.total_is_typed();
+    let old_currency_typed = record.currency_is_typed();
     record.source = MoneySource::Typed;
+    record.total_typed = Some(old_total_typed || prepared.money_total.is_some());
+    record.currency_typed = Some(old_currency_typed || prepared.money_currency.is_some());
     let total_edited = prepared.money_total.is_some();
     if let Some(currency) = prepared.money_currency.as_deref() {
         if total_edited {
@@ -2329,7 +2333,27 @@ impl AppState {
         let auto_record_allowed = !matches!(suggestion.doc_kind, DocKind::Id | DocKind::Letter);
         let mut written_money: Option<MoneyRecord> = if money_unreadable {
             None
-        } else if let Some(record) = previous_money.clone() {
+        } else if let Some(mut record) = previous_money.clone() {
+            if reading_finished && auto_record_allowed && record.has_read_fields() {
+                if let Some(reading) = money_reading_from_text(
+                    &session,
+                    &row,
+                    suggestion.doc_kind,
+                    &ocr_text,
+                    Some(details.store.clone()),
+                ) {
+                    let (shop_currency, _) = crate::money_backfill::typed_currency_choices(
+                        &session.root,
+                        details.store.as_deref(),
+                    );
+                    money::apply_new_reading(
+                        &mut record,
+                        &reading,
+                        money_doc_kind(suggestion.doc_kind),
+                        shop_currency.as_deref(),
+                    );
+                }
+            }
             Some(record)
         } else if reading_finished && auto_record_allowed {
             let reading = money_reading_from_text(
@@ -3575,14 +3599,16 @@ impl AppState {
                         let mut actual = current.clone();
                         actual.last_known_rel_path.clear();
                         expected != actual
+                            && !money::automatic_reading_change_only(written, current)
                     }
                     None => false,
                 };
                 if !changed_apart {
                     let money_saved = if other_holder {
-                        let unchanged = current_money
-                            .as_ref()
-                            .is_none_or(|current| current == written);
+                        let unchanged = current_money.as_ref().is_none_or(|current| {
+                            current == written
+                                || money::automatic_reading_change_only(written, current)
+                        });
                         if unchanged {
                             match &record.previous_money {
                                 Some(previous) => money::restore(&session.root, previous).is_ok(),
@@ -3602,6 +3628,20 @@ impl AppState {
                         }
                     };
                     details_saved &= money_saved;
+                }
+            }
+        } else if !current_money_unreadable {
+            if let Some(current) = current_money.as_ref() {
+                if current.source != MoneySource::Typed {
+                    let restored = match &record.previous_money {
+                        Some(previous) => {
+                            let mut restored_money = previous.clone();
+                            restored_money.last_known_rel_path = restored_rel_path.clone();
+                            money::restore(&session.root, &restored_money).is_ok()
+                        }
+                        None => money::remove(&session.root, &record.sha256).is_ok(),
+                    };
+                    details_saved &= restored;
                 }
             }
         }

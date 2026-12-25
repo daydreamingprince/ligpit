@@ -79,6 +79,13 @@ pub struct MoneyRecord {
     pub money_direction: Option<MoneyDirection>,
     pub amount_needs_check: bool,
     pub source: MoneySource,
+    /// Whether the amount is fixed by hand. Missing means "yes" for an old
+    /// typed record and "no" for a read or backfill record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_typed: Option<bool>,
+    /// Whether the currency was chosen by hand. Missing is read the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency_typed: Option<bool>,
     /// Fields written by a newer Ligpit that this version does not know.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -103,6 +110,8 @@ impl MoneyRecord {
             money_direction: None,
             amount_needs_check: false,
             source,
+            total_typed: None,
+            currency_typed: None,
             extra: Default::default(),
         }
     }
@@ -171,8 +180,29 @@ impl MoneyRecord {
             money_direction: reading.money_direction.map(MoneyDirection::from),
             amount_needs_check,
             source,
+            total_typed: None,
+            currency_typed: None,
             extra: Default::default(),
         }
+    }
+
+    /// Whether the saved amount was typed or confirmed by a person. Old
+    /// typed records without the newer markers count as fixed.
+    pub(crate) fn total_is_typed(&self) -> bool {
+        self.total_typed
+            .unwrap_or(self.source == MoneySource::Typed)
+    }
+
+    /// Whether the saved currency was chosen by a person. Old typed records
+    /// without the newer markers count as fixed.
+    pub(crate) fn currency_is_typed(&self) -> bool {
+        self.currency_typed
+            .unwrap_or(self.source == MoneySource::Typed)
+    }
+
+    /// Whether a newer reading may replace the saved amount or currency.
+    pub(crate) fn has_read_fields(&self) -> bool {
+        !self.total_is_typed() || !self.currency_is_typed()
     }
 
     pub fn set_currency(&mut self, currency: Option<&str>) -> Result<(), MoneyError> {
@@ -437,6 +467,8 @@ fn validate_record_fields(record: &MoneyRecord, path: &Path) -> Result<(), Money
         "money_direction",
         "amount_needs_check",
         "source",
+        "total_typed",
+        "currency_typed",
     ];
     if record
         .extra
@@ -1315,6 +1347,22 @@ fn typed_answer_time(record: &MoneyRecord) -> Option<i64> {
         .and_then(serde_json::Value::as_i64)
 }
 
+/// Returns a valid record already loaded for this session, falling back to
+/// reading it when the list is absent, has no record, or could not read it.
+/// Backfill uses this only for its first cheap skip check and reads the record
+/// again under the paper's gates before writing.
+pub(crate) fn cached_record_or_read(
+    vault: &Path,
+    sha256: &str,
+) -> Result<Option<MoneyRecord>, MoneyError> {
+    if let Some(Some(record)) =
+        active_choice_cache(vault).and_then(|cache| cache.cached_record(sha256))
+    {
+        return Ok(Some(record));
+    }
+    read(vault, sha256)
+}
+
 /// The saved record for suggestions, taken from the list read once per
 /// session. A scan or folder change clears the list.
 pub(crate) fn suggestion_record(vault: &Path, sha256: &str) -> Option<MoneyRecord> {
@@ -1397,57 +1445,82 @@ pub(crate) fn remembered_shop_currency(vault: &Path, shop_key: &str) -> Option<S
     active_choice_cache(vault).and_then(|cache| cache.shop_currency_for_key(shop_key))
 }
 
-/// Fills an amount from a finished reading into a record that is waiting for
-/// it. A typed record keeps its chosen currency, place count and direction;
-/// only the amount (and any needed doubt mark) is filled in.
-pub(crate) fn fill_missing_amount(
+/// Whether `after` differs from `before` only in values a newer reading may
+/// replace. Used so Undo treats an automatic reading refresh as no later
+/// hand edit and restores what was there before filing.
+pub(crate) fn automatic_reading_change_only(before: &MoneyRecord, after: &MoneyRecord) -> bool {
+    if before.source != after.source || !before.has_read_fields() {
+        return false;
+    }
+    if before.total_is_typed() != after.total_is_typed()
+        || before.currency_is_typed() != after.currency_is_typed()
+    {
+        return false;
+    }
+    if before.total_is_typed() && before.total_minor != after.total_minor {
+        return false;
+    }
+    if before.currency_is_typed() && before.currency != after.currency {
+        return false;
+    }
+    before.version == after.version
+        && before.sha256 == after.sha256
+        && before.kind_type == after.kind_type
+        && before.extra == after.extra
+}
+
+/// Applies the newest finished reading to a record that is not wholly typed.
+/// Read amounts and currencies are replaced together with the doubt mark;
+/// typed values stay fixed, and a chosen paper or shop currency wins.
+pub(crate) fn apply_new_reading(
     record: &mut MoneyRecord,
     reading: &AmountReading,
     doc_kind: DocKind,
+    shop_currency: Option<&str>,
 ) -> bool {
-    if reading.total_minor.is_none() {
+    let total_fixed = record.total_is_typed();
+    let currency_fixed = record.currency_is_typed();
+    if total_fixed && currency_fixed {
         return false;
     }
-    let filled = MoneyRecord::from_reading(
+    let source = record.source;
+    let reading_source = if source == MoneySource::Typed {
+        MoneySource::Read
+    } else {
+        source
+    };
+    let mut fresh = MoneyRecord::from_reading_source(
         record.sha256.clone(),
         record.last_known_rel_path.clone(),
         doc_kind,
         reading,
+        reading_source,
     );
-    if record.source == MoneySource::Typed {
-        if record.total_minor.is_some() {
-            return false;
-        }
-        if let Some(currency) = record.currency.clone() {
-            let mut converted = filled;
-            if set_currency(&mut converted, Some(&currency)).is_err() {
-                return false;
-            }
-            let Some(total) = converted.total_minor else {
-                return false;
-            };
-            record.total_minor = Some(total);
-            record.amount_needs_check = record.amount_needs_check || converted.amount_needs_check;
-            return true;
-        }
-        record.total_minor = filled.total_minor;
-        record.places = filled.places;
-        record.amount_needs_check = record.amount_needs_check || filled.amount_needs_check;
-        return true;
-    }
-    if record.total_minor.is_some() {
+    fresh.source = source;
+    let keep_currency = currency_fixed
+        || shop_currency.is_some_and(|code| record.currency.as_deref() == Some(code));
+    if keep_currency && set_currency(&mut fresh, record.currency.as_deref()).is_err() {
         return false;
     }
-    let mut updated = filled;
-    updated.doc_kind = record.doc_kind;
-    if updated.money_direction.is_none() {
-        updated.money_direction = record.money_direction;
+    if total_fixed {
+        fresh.total_minor = record.total_minor.clone();
+        fresh.places = record.places;
+        fresh.amount_needs_check = record.amount_needs_check;
     }
-    if updated.extra.is_empty() {
-        updated.extra = record.extra.clone();
+    if source == MoneySource::Typed || fresh.money_direction.is_none() {
+        fresh.money_direction = record.money_direction;
     }
-    *record = updated;
-    true
+    fresh.kind_type = record.kind_type.clone();
+    fresh.extra = record.extra.clone();
+    fresh.total_typed = record.total_typed;
+    fresh.currency_typed = record.currency_typed;
+    fresh.source = source;
+    if fresh == *record {
+        false
+    } else {
+        *record = fresh;
+        true
+    }
 }
 
 fn windows_in_use(error: &io::Error) -> bool {
@@ -1603,6 +1676,18 @@ fn set_currency_impl(
     currency: Option<&str>,
     mark_source_typed: bool,
 ) -> Result<(), MoneyError> {
+    let mut working = record.clone();
+    set_currency_inner(&mut working, currency, mark_source_typed)?;
+    *record = working;
+    Ok(())
+}
+
+fn set_currency_inner(
+    record: &mut MoneyRecord,
+    currency: Option<&str>,
+    mark_source_typed: bool,
+) -> Result<(), MoneyError> {
+    let was_source_typed = record.source == MoneySource::Typed;
     let (new_currency, new_places) = match currency {
         None => (None, 2u8),
         Some(raw) => {
@@ -1621,6 +1706,9 @@ fn set_currency_impl(
     }
     if new_currency.is_none() {
         clear_typed_answer(record);
+        if was_source_typed {
+            record.currency_typed = Some(false);
+        }
     }
     if record.places > MAX_PLACES {
         return Err(MoneyError::InvalidField {
@@ -1629,6 +1717,12 @@ fn set_currency_impl(
         });
     }
     let mark_typed = mark_source_typed && new_currency.is_some();
+    if mark_typed {
+        if !was_source_typed && record.total_typed.is_none() {
+            record.total_typed = Some(false);
+        }
+        record.currency_typed = Some(true);
+    }
     let Some(total) = record.total_minor.as_deref() else {
         record.currency = new_currency;
         record.places = new_places;

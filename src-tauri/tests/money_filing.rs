@@ -31,16 +31,23 @@ fn test_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 struct TestEngine {
-    text: String,
+    text: Mutex<String>,
     fail: AtomicBool,
 }
 
 impl TestEngine {
     fn fixed(text: &str) -> Arc<Self> {
         Arc::new(Self {
-            text: text.to_string(),
+            text: Mutex::new(text.to_string()),
             fail: AtomicBool::new(false),
         })
+    }
+
+    fn set_text(&self, text: &str) {
+        *self
+            .text
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = text.to_string();
     }
 
     fn set_fail(&self, fail: bool) {
@@ -53,10 +60,15 @@ impl OcrEngine for TestEngine {
         if self.fail.load(Ordering::SeqCst) {
             return Err(OcrError::Engine);
         }
+        let text = self
+            .text
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         Ok(OcrOutput {
-            text: self.text.clone(),
+            text: text.clone(),
             lines: vec![OcrLine {
-                text: self.text.clone(),
+                text,
                 bbox: None,
                 confidence: Some(0.9),
             }],
@@ -67,7 +79,7 @@ impl OcrEngine for TestEngine {
 }
 
 struct GatedEngine {
-    text: String,
+    text: Mutex<String>,
     state: Mutex<GatedState>,
     changed: Condvar,
 }
@@ -80,13 +92,21 @@ struct GatedState {
 impl GatedEngine {
     fn new(text: &str) -> Arc<Self> {
         Arc::new(Self {
-            text: text.to_string(),
+            text: Mutex::new(text.to_string()),
             state: Mutex::new(GatedState {
                 started: 0,
                 released: false,
             }),
             changed: Condvar::new(),
         })
+    }
+
+    #[cfg(debug_assertions)]
+    fn set_text(&self, text: &str) {
+        *self
+            .text
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = text.to_string();
     }
 
     fn wait_started(&self, timeout: Duration) -> bool {
@@ -133,10 +153,15 @@ impl OcrEngine for GatedEngine {
                 .wait(state)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
+        let text = self
+            .text
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
         Ok(OcrOutput {
-            text: self.text.clone(),
+            text: text.clone(),
             lines: vec![OcrLine {
-                text: self.text.clone(),
+                text,
                 bbox: None,
                 confidence: Some(0.9),
             }],
@@ -962,7 +987,7 @@ fn money_set_currency_none_with_no_record_changes_nothing() {
 }
 
 #[test]
-fn backfill_fills_only_filed_papers_without_touching_typed_or_existing_records() {
+fn backfill_fills_only_filed_papers_and_keeps_typed_records() {
     let _serial = test_lock();
     let temp = temp_dir("ligpit-money-backfill");
     let (root, app_data, old_sha, inbox_sha, _) = seed_old_vault(&temp);
@@ -1014,18 +1039,48 @@ fn backfill_fills_only_filed_papers_without_touching_typed_or_existing_records()
         typed_bytes,
         "typed record is never replaced"
     );
-    let old_bytes = read_file(&money::record_path(&root, &old_sha));
     drop(state);
-    // Changing OCR text and opening again must not rewrite an existing record.
-    seed_ocr(&root, &old_sha, "TOTAL PHP 999.00");
-    let state = open_existing(&app_data, &root, TestEngine::fixed("TOTAL PHP 999.00"));
+    // A later saved reading replaces the read amount; unchanged reopening
+    // after that leaves the record alone.
+    std::thread::sleep(Duration::from_millis(30));
+    seed_ocr(
+        &root,
+        &old_sha,
+        "ACME HARDWARE\nTOTAL PHP 999.00\nThank you",
+    );
+    let state = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("ACME HARDWARE\nTOTAL PHP 999.00\nThank you"),
+    );
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&root, &old_sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| {
+                    record.total_minor.as_deref() == Some("99900")
+                        && record.currency.as_deref() == Some("PHP")
+                        && record.source == MoneySource::Backfill
+                })
+        }),
+        "a newer saved reading replaces the old backfill amount: {:?}",
+        money::read(&root, &old_sha)
+    );
+    drop(state);
+    let updated_bytes = read_file(&money::record_path(&root, &old_sha));
+    let state = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("ACME HARDWARE\nTOTAL PHP 999.00\nThank you"),
+    );
     assert!(wait_until(WAIT_TIMEOUT, || state.vault_status().state
         == VaultState::Ready));
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(
         read_file(&money::record_path(&root, &old_sha)),
-        old_bytes,
-        "backfill never runs twice"
+        updated_bytes,
+        "an unchanged record is not rewritten"
     );
     assert_eq!(
         read_file(&money::record_path(&root, &typed_sha)),
@@ -1830,6 +1885,7 @@ fn paused_fill_does_not_overwrite_a_typed_amount() {
         .expect("typed record before amount");
     typed.total_minor = Some("4321".to_string());
     typed.source = MoneySource::Typed;
+    typed.total_typed = Some(true);
     money::write(&fx.root, &typed).expect("type a different amount");
     pause.release();
     assert!(
@@ -3849,4 +3905,675 @@ fn undo_of_the_answer_filing_removes_the_shop_answer_only_when_no_other_has_it()
         }),
         "the answer from another paper remains after undo and reopening"
     );
+}
+
+#[test]
+fn reading_trust_new_reading_replaces_read_amount_and_check_mark() {
+    let _serial = test_lock();
+    let engine =
+        TestEngine::fixed("STORE\nSUBTOTAL\nVAT\nTOTAL\nCASH\n100.00\n10.00\n110.00\n110.00");
+    let fx = fixture_with(Arc::clone(&engine), "ligpit-q62-new-reading");
+    let (id, _rel, sha) = import_ready(&fx, "receipt.png", 101);
+    file_paper(&fx.state, id, shelf_only("Receipts"));
+    let old = money::read(&fx.root, &sha)
+        .expect("read")
+        .expect("old record");
+    assert_eq!(old.total_minor.as_deref(), Some("11000"));
+    assert!(
+        old.amount_needs_check,
+        "the old reading was marked to check"
+    );
+
+    engine.set_text("SHOP\nTOTAL PHP 125.00\nPAID");
+    fx.state.read_again(id).expect("read again");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&fx.root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| {
+                    record.total_minor.as_deref() == Some("12500")
+                        && record.currency.as_deref() == Some("PHP")
+                        && !record.amount_needs_check
+                        && record.source == MoneySource::Read
+                })
+        }),
+        "the newest reading replaces the amount, currency and check mark"
+    );
+}
+
+#[test]
+fn reading_trust_turned_paper_uses_new_reading() {
+    let _serial = test_lock();
+    let engine = TestEngine::fixed("SHOP\nTOTAL 45.00\nThank you");
+    let fx = fixture_with(Arc::clone(&engine), "ligpit-q62-turned");
+    let (id, _rel, sha) = import_ready(&fx, "receipt.png", 102);
+    file_paper(&fx.state, id, shelf_only("Receipts"));
+    assert_eq!(
+        money::read(&fx.root, &sha)
+            .expect("read")
+            .expect("old record")
+            .total_minor
+            .as_deref(),
+        Some("4500")
+    );
+
+    engine.set_text("SHOP\nTOTAL PHP 125.00\nThank you");
+    fx.state.rotate_file(id, true).expect("turn");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&fx.root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| {
+                    record.total_minor.as_deref() == Some("12500")
+                        && record.currency.as_deref() == Some("PHP")
+                })
+        }),
+        "turning the paper follows its new reading"
+    );
+}
+
+#[test]
+fn reading_trust_no_amount_removes_old_read_amount() {
+    let _serial = test_lock();
+    let engine = TestEngine::fixed("SHOP\nTOTAL PHP 45.00\nThank you");
+    let fx = fixture_with(Arc::clone(&engine), "ligpit-q62-no-amount");
+    let (id, _rel, sha) = import_ready(&fx, "receipt.png", 103);
+    file_paper(&fx.state, id, shelf_only("Receipts"));
+    assert_eq!(
+        money::read(&fx.root, &sha)
+            .expect("read")
+            .expect("old record")
+            .total_minor
+            .as_deref(),
+        Some("4500")
+    );
+
+    engine.set_text("SHOP\nThank you for visiting\nPlease come again");
+    fx.state.read_again(id).expect("read again");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&fx.root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| record.total_minor.is_none() && record.currency.is_none())
+        }),
+        "an amount the new words no longer support is removed: {:?}",
+        money::read(&fx.root, &sha)
+    );
+    let after = money::read(&fx.root, &sha)
+        .expect("read")
+        .expect("updated record");
+    assert_eq!(after.currency, None);
+    assert_eq!(after.source, MoneySource::Read);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn reading_trust_typed_amount_left_quiet() {
+    let _serial = test_lock();
+    let engine = TestEngine::fixed("SHOP\nTOTAL PHP 125.00\nThank you");
+    let fx = fixture_with(Arc::clone(&engine), "ligpit-q62-typed-quiet");
+    let (id, _rel, sha) = import_ready(&fx, "receipt.png", 104);
+    file_paper(
+        &fx.state,
+        id,
+        money_edits("Receipts", "777", Some("PHP"), Some("in")),
+    );
+    let before_bytes = read_file(&money::record_path(&fx.root, &sha));
+
+    engine.set_text("SHOP\nTOTAL PHP 980.00\nThank you");
+    ligpit_lib::money_backfill::testing::reset_fills_done();
+    fx.state.read_again(id).expect("read again");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            ligpit_lib::money_backfill::testing::fills_done() >= 1
+        }),
+        "the finished reading is handled"
+    );
+    assert_eq!(
+        read_file(&money::record_path(&fx.root, &sha)),
+        before_bytes,
+        "a typed amount and currency stay exactly as typed, without a check mark"
+    );
+}
+
+#[test]
+fn reading_trust_chosen_paper_currency_wins() {
+    let _serial = test_lock();
+    let engine = TestEngine::fixed("SHOP\nTOTAL 45.00\nThank you");
+    let fx = fixture_with(Arc::clone(&engine), "ligpit-q62-chosen-currency");
+    let (id, _rel, sha) = import_ready(&fx, "receipt.png", 105);
+    file_paper(&fx.state, id, shelf_only("Receipts"));
+    fx.state
+        .money_set_currency(id, Some("PHP"))
+        .expect("choose paper currency");
+    let chosen = money::read(&fx.root, &sha)
+        .expect("read")
+        .expect("chosen record");
+    assert_eq!(chosen.total_minor.as_deref(), Some("4500"));
+    assert_eq!(chosen.currency.as_deref(), Some("PHP"));
+    assert_eq!(chosen.source, MoneySource::Typed);
+
+    engine.set_text("SHOP\nTOTAL USD 60.00\nThank you");
+    fx.state.read_again(id).expect("read again");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&fx.root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| {
+                    record.total_minor.as_deref() == Some("6000")
+                        && record.currency.as_deref() == Some("PHP")
+                        && record.source == MoneySource::Typed
+                        && !record.amount_needs_check
+                })
+        }),
+        "the chosen currency stays while the read amount follows the newest reading"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn reading_trust_shop_currency_wins() {
+    let _serial = test_lock();
+    let engine = TestEngine::fixed("TOTAL 45.00\nThank you");
+    let temp = temp_dir("ligpit-q62-shop-currency");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let target_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/target.png",
+        106,
+        "TOTAL 45.00\nThank you",
+        "Pine Mart",
+    );
+    write_open_money_record(&root, &target_sha, "Receipts/2026/target.png", "4500");
+    seed_inbox_done(&root, "Inbox/answer.png", 107, "TOTAL 45.00\nThank you");
+    let state = open_existing(
+        &app_data,
+        &root,
+        Arc::clone(&engine) as Arc<dyn OcrEngine + Send + Sync>,
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(wait_until(Duration::from_secs(10), || {
+        money::testing::choice_cache_ready(&root)
+    }));
+    let answer_id = inbox_id_for(&state, "Inbox/answer.png");
+    file_paper(
+        &state,
+        answer_id,
+        typed_shop_edits("Pine Mart", "4500", "PHP"),
+    );
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&root, &target_sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| record.currency.as_deref() == Some("PHP"))
+        }),
+        "the shop answer fills the open paper"
+    );
+    let target_id = filed_id_for(&state, "Receipts", "Receipts/2026/target.png");
+    engine.set_text("TOTAL 60.00\nThank you");
+    state.read_again(target_id).expect("read again");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&root, &target_sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| {
+                    record.total_minor.as_deref() == Some("6000")
+                        && record.currency.as_deref() == Some("PHP")
+                })
+        }),
+        "the shop answer stays while the read amount follows the newest reading"
+    );
+}
+
+#[test]
+fn reading_trust_changed_saved_reading_applied_on_open() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-q62-open-sync");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let rel = "Receipts/2026/old.png";
+    write_file(&vault_path(&root, rel), &synthetic_png(110));
+    let sha = fsops::sha256_file(&vault_path(&root, rel)).expect("hash");
+    filed_metadata(&root, &sha, rel, "Acme Hardware");
+    seed_ocr(&root, &sha, "SHOP\nTOTAL PHP 120.00\nThank you");
+    let mut old = MoneyRecord::new(&sha, rel, MoneyDocKind::Receipt, MoneySource::Backfill);
+    old.total_minor = Some("12000".to_string());
+    old.currency = Some("PHP".to_string());
+    old.places = 2;
+    old.amount_needs_check = true;
+    money::write(&root, &old).expect("old backfill record");
+    let only_in_hardware = format!(
+        "SHOP\nTOTAL PHP 999.00\nThank you\nhardware ref {}",
+        "X".repeat(4)
+    );
+    std::thread::sleep(Duration::from_millis(30));
+    seed_ocr(&root, &sha, &only_in_hardware);
+
+    let state = open_existing(&app_data, &root, TestEngine::fixed(&only_in_hardware));
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| {
+                    record.total_minor.as_deref() == Some("99900")
+                        && record.currency.as_deref() == Some("PHP")
+                        && !record.amount_needs_check
+                        && record.source == MoneySource::Backfill
+                })
+        }),
+        "an existing backfill record follows a newer saved reading on open"
+    );
+    drop(state);
+    let unchanged_bytes = read_file(&money::record_path(&root, &sha));
+    let reopened = open_existing(&app_data, &root, TestEngine::fixed(&only_in_hardware));
+    assert!(reopened.vault_status().state == VaultState::Ready);
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(
+        read_file(&money::record_path(&root, &sha)),
+        unchanged_bytes,
+        "an unchanged folder leaves the record alone"
+    );
+    drop(reopened);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn reading_trust_interrupted_update_finishes_on_open() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-q62-interrupted-sync");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let rel = "Receipts/2026/old.png";
+    write_file(&vault_path(&root, rel), &synthetic_png(111));
+    let sha = fsops::sha256_file(&vault_path(&root, rel)).expect("hash");
+    filed_metadata(&root, &sha, rel, "Acme Hardware");
+    seed_ocr(&root, &sha, "SHOP\nTOTAL PHP 120.00\nThank you");
+    let mut old = MoneyRecord::new(&sha, rel, MoneyDocKind::Receipt, MoneySource::Read);
+    old.total_minor = Some("12000".to_string());
+    old.currency = Some("PHP".to_string());
+    old.places = 2;
+    money::write(&root, &old).expect("old read record");
+    let old_bytes = read_file(&money::record_path(&root, &sha));
+    std::thread::sleep(Duration::from_millis(30));
+    seed_ocr(&root, &sha, "SHOP\nTOTAL PHP 999.00\nThank you");
+
+    let pause = ligpit_lib::money_backfill::testing::pause_at_index(0);
+    let state = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("SHOP\nTOTAL PHP 999.00\nThank you"),
+    );
+    assert!(
+        pause.wait_reached(WAIT_TIMEOUT),
+        "the update pauses before writing"
+    );
+    drop(state);
+    pause.release();
+    assert_eq!(
+        read_file(&money::record_path(&root, &sha)),
+        old_bytes,
+        "closing while the update is paused leaves the old record"
+    );
+    ligpit_lib::money_backfill::testing::clear();
+
+    let reopened = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("SHOP\nTOTAL PHP 999.00\nThank you"),
+    );
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| {
+                    record.total_minor.as_deref() == Some("99900")
+                        && record.currency.as_deref() == Some("PHP")
+                        && record.source == MoneySource::Read
+                })
+        }),
+        "the next opening finishes the interrupted update"
+    );
+    drop(reopened);
+}
+
+#[test]
+fn reading_trust_reading_before_filing_and_undo_exact() {
+    let _serial = test_lock();
+    let engine = TestEngine::fixed("SHOP\nTOTAL PHP 125.00\nThank you");
+    let fx = fixture_with(Arc::clone(&engine), "ligpit-q62-before-filing");
+    let (id, rel, sha) = import_ready(&fx, "receipt.png", 112);
+    let mut old = MoneyRecord::new(&sha, &rel, MoneyDocKind::Receipt, MoneySource::Read);
+    old.total_minor = Some("12500".to_string());
+    old.currency = Some("PHP".to_string());
+    old.places = 2;
+    money::write(&fx.root, &old).expect("old inbox read record");
+
+    engine.set_text("SHOP\nTOTAL PHP 980.00\nThank you");
+    fx.state.read_again(id).expect("read again");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&fx.root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| {
+                    record.total_minor.as_deref() == Some("98000")
+                        && record.currency.as_deref() == Some("PHP")
+                })
+        }),
+        "a reading that ends before filing updates the waiting record"
+    );
+    let before_filing = read_file(&money::record_path(&fx.root, &sha));
+
+    file_paper(&fx.state, id, shelf_only("Receipts"));
+    let filed = money::read(&fx.root, &sha)
+        .expect("read")
+        .expect("filed record");
+    assert_eq!(filed.total_minor.as_deref(), Some("98000"));
+    fx.state.undo_filing(id).expect("undo");
+    assert_eq!(
+        read_file(&money::record_path(&fx.root, &sha)),
+        before_filing,
+        "undo restores the record exactly as it was before filing"
+    );
+    assert!(metadata::read_metadata(&fx.root, &sha)
+        .expect("read")
+        .is_none());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn reading_trust_reading_during_filing_updates_without_reopen() {
+    let _serial = test_lock();
+    let engine = GatedEngine::new("SHOP\nTOTAL PHP 125.00\nThank you");
+    let fx = fixture_with_any(
+        Arc::clone(&engine) as Arc<dyn OcrEngine + Send + Sync>,
+        "ligpit-q62-during-filing",
+    );
+    let (id, rel, sha) = import_no_wait(&fx, "receipt.png", 113);
+    assert!(engine.wait_started(WAIT_TIMEOUT), "reading started");
+    let mut old = MoneyRecord::new(&sha, &rel, MoneyDocKind::Receipt, MoneySource::Read);
+    old.total_minor = Some("12500".to_string());
+    old.currency = Some("PHP".to_string());
+    old.places = 2;
+    money::write(&fx.root, &old).expect("old inbox read record");
+    let state = Arc::clone(&fx.state);
+    let pause = ligpit_lib::commands::testing::pause_next_filing_after_reading("receipt.png");
+    let filer = std::thread::spawn(move || state.file_file(id, shelf_only("Receipts")));
+    assert!(
+        pause.wait_started(WAIT_TIMEOUT),
+        "filing paused after checking the reading"
+    );
+    engine.set_text("SHOP\nTOTAL PHP 980.00\nThank you");
+    ligpit_lib::money_backfill::testing::reset_fills_done();
+    engine.release();
+    assert!(
+        wait_until(WAIT_TIMEOUT, || {
+            metadata::read_ocr_record(&fx.root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| record.state == "done" && record.text.contains("980.00"))
+        }),
+        "the new reading finishes during filing"
+    );
+    pause.release();
+    let filed = filer.join().expect("join").expect("filing succeeds");
+    assert!(filed.file.path.starts_with("Receipts/2026/"));
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&fx.root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| {
+                    record.total_minor.as_deref() == Some("98000")
+                        && record.currency.as_deref() == Some("PHP")
+                })
+        }),
+        "the reading that finishes during filing replaces the old amount without reopening"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn reading_trust_reading_finished_while_closing_finishes_on_open() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-q62-close");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let rel = "Receipts/2026/target.png";
+    write_file(&vault_path(&root, rel), &synthetic_png(114));
+    let sha = fsops::sha256_file(&vault_path(&root, rel)).expect("hash");
+    filed_metadata(&root, &sha, rel, "Acme Hardware");
+    seed_ocr(&root, &sha, "SHOP\nTOTAL PHP 125.00\nThank you");
+    let mut old = MoneyRecord::new(&sha, rel, MoneyDocKind::Receipt, MoneySource::Read);
+    old.total_minor = Some("12500".to_string());
+    old.currency = Some("PHP".to_string());
+    old.places = 2;
+    money::write(&root, &old).expect("old read record");
+    let old_bytes = read_file(&money::record_path(&root, &sha));
+    let engine = TestEngine::fixed("SHOP\nTOTAL PHP 980.00\nThank you");
+    let state = open_existing(
+        &app_data,
+        &root,
+        Arc::clone(&engine) as Arc<dyn OcrEngine + Send + Sync>,
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let id = filed_id_for(&state, "Receipts", rel);
+    let pause = ligpit_lib::money_backfill::testing::pause_before_fill(&sha);
+    ligpit_lib::money_backfill::testing::reset_fills_done();
+    state.read_again(id).expect("read again");
+    assert!(
+        pause.wait_reached(WAIT_TIMEOUT),
+        "the fill pauses after the new reading finished"
+    );
+    let started = Instant::now();
+    drop(state);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "closing stops the paused worker quickly"
+    );
+    pause.release();
+    assert_eq!(
+        read_file(&money::record_path(&root, &sha)),
+        old_bytes,
+        "closing before the fill writes keeps the old record"
+    );
+    ligpit_lib::money_backfill::testing::clear();
+    let reopened = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("SHOP\nTOTAL PHP 980.00\nThank you"),
+    );
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| {
+                    record.total_minor.as_deref() == Some("98000")
+                        && record.currency.as_deref() == Some("PHP")
+                        && !record.amount_needs_check
+                })
+        }),
+        "the next opening finishes the reading that ended while closing"
+    );
+    drop(reopened);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn reading_trust_undo_after_reading_during_filing_removes_auto_record() {
+    let _serial = test_lock();
+    let engine = GatedEngine::new(RECEIPT_TEXT);
+    let fx = fixture_with_any(
+        Arc::clone(&engine) as Arc<dyn OcrEngine + Send + Sync>,
+        "ligpit-q62-undo-during-auto",
+    );
+    let (id, rel, sha) = import_no_wait(&fx, "receipt.png", 115);
+    assert!(engine.wait_started(WAIT_TIMEOUT), "reading started");
+    let state = Arc::clone(&fx.state);
+    let pause = ligpit_lib::commands::testing::pause_next_filing_after_reading("receipt.png");
+    let filer = std::thread::spawn(move || state.file_file(id, shelf_only("Receipts")));
+    assert!(
+        pause.wait_started(WAIT_TIMEOUT),
+        "filing paused after checking the reading"
+    );
+    engine.release();
+    assert!(
+        wait_until(WAIT_TIMEOUT, || {
+            metadata::read_ocr_record(&fx.root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| record.state == "done")
+        }),
+        "reading finishes during filing"
+    );
+    pause.release();
+    filer.join().expect("join").expect("filing succeeds");
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&fx.root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| record.total_minor.as_deref() == Some("125000"))
+        }),
+        "the auto read record is saved after the reading"
+    );
+    fx.state.undo_filing(id).expect("undo");
+    assert!(
+        money::read(&fx.root, &sha).expect("read").is_none(),
+        "undo removes the automatic read record created during filing"
+    );
+    assert!(metadata::read_metadata(&fx.root, &sha)
+        .expect("read")
+        .is_none());
+    let inbox = fx.state.list_inbox().expect("inbox");
+    assert!(inbox.iter().any(|row| row.path == rel));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn reading_trust_undo_after_reading_during_filing_restores_previous_read_record() {
+    let _serial = test_lock();
+    let engine = GatedEngine::new("SHOP\nTOTAL PHP 125.00\nThank you");
+    let fx = fixture_with_any(
+        Arc::clone(&engine) as Arc<dyn OcrEngine + Send + Sync>,
+        "ligpit-q62-undo-during-old",
+    );
+    let (id, rel, sha) = import_no_wait(&fx, "receipt.png", 116);
+    assert!(engine.wait_started(WAIT_TIMEOUT), "reading started");
+    let mut old = MoneyRecord::new(&sha, &rel, MoneyDocKind::Receipt, MoneySource::Read);
+    old.total_minor = Some("12500".to_string());
+    old.currency = Some("PHP".to_string());
+    old.places = 2;
+    money::write(&fx.root, &old).expect("old inbox read record");
+    let old_bytes = read_file(&money::record_path(&fx.root, &sha));
+    let state = Arc::clone(&fx.state);
+    let pause = ligpit_lib::commands::testing::pause_next_filing_after_reading("receipt.png");
+    let filer = std::thread::spawn(move || state.file_file(id, shelf_only("Receipts")));
+    assert!(
+        pause.wait_started(WAIT_TIMEOUT),
+        "filing paused after checking the reading"
+    );
+    engine.set_text("SHOP\nTOTAL PHP 980.00\nThank you");
+    engine.release();
+    assert!(
+        wait_until(WAIT_TIMEOUT, || {
+            metadata::read_ocr_record(&fx.root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| record.state == "done" && record.text.contains("980.00"))
+        }),
+        "the newer reading finishes during filing"
+    );
+    pause.release();
+    filer.join().expect("join").expect("filing succeeds");
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&fx.root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| record.total_minor.as_deref() == Some("98000"))
+        }),
+        "the newer reading replaces the old amount"
+    );
+    fx.state.undo_filing(id).expect("undo");
+    assert_eq!(
+        read_file(&money::record_path(&fx.root, &sha)),
+        old_bytes,
+        "undo restores the previous read record exactly"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[ignore = "manual timing for opening an unchanged 3,000 paper folder"]
+#[test]
+fn measure_opening_unchanged_3000_filed_paper_folder() {
+    let temp = temp_dir("ligpit-q62-measure-3000");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let mut sample_sha = String::new();
+    for index in 0..3000u32 {
+        let rel = format!("Receipts/2026/paper-{index:04}.png");
+        write_file(&vault_path(&root, &rel), &unique_synthetic_png(index));
+        let sha = fsops::sha256_file(&vault_path(&root, &rel)).expect("hash");
+        seed_ocr(&root, &sha, "SHOP\nTOTAL PHP 45.00\nThank you");
+        filed_metadata(&root, &sha, &rel, "Pine Mart");
+        let mut record = MoneyRecord::new(&sha, &rel, MoneyDocKind::Receipt, MoneySource::Read);
+        record.total_minor = Some("4500".to_string());
+        record.currency = Some("PHP".to_string());
+        record.places = 2;
+        money::write(&root, &record).expect("read money record");
+        if index == 0 {
+            sample_sha = sha;
+        }
+    }
+    let sample_bytes = read_file(&money::record_path(&root, &sample_sha));
+    for run in 1..=3 {
+        let before_waits = ligpit_lib::money_backfill::testing::worker_waits();
+        let started = Instant::now();
+        let state = AppState::new(&app_data, TestEngine::fixed("TOTAL PHP 45.00"));
+        state.vault_use_existing(&root).expect("open vault");
+        let open = started.elapsed();
+        let idle_started = Instant::now();
+        assert!(
+            wait_until(Duration::from_secs(60), || {
+                ligpit_lib::money_backfill::testing::worker_waits() > before_waits
+            }),
+            "the money worker finishes its backfill pass"
+        );
+        let idle = idle_started.elapsed();
+        println!(
+            "3000-paper open run {run}: open_ms={:.1} worker_idle_ms={:.1} total_ms={:.1}",
+            open.as_secs_f64() * 1000.0,
+            idle.as_secs_f64() * 1000.0,
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        drop(state);
+        assert_eq!(
+            read_file(&money::record_path(&root, &sample_sha)),
+            sample_bytes,
+            "an unchanged paper record is not rewritten"
+        );
+    }
 }

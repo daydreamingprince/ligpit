@@ -804,7 +804,15 @@ fn finish_reading(
         );
         return true;
     }
-    if metadata::write_ocr_record_checked_with_rotation(
+    let old_reading = metadata::read_ocr_record(&inner.vault, sha256)
+        .ok()
+        .flatten();
+    let old_time = old_reading
+        .as_ref()
+        .filter(|old| old.text == reading.text && old.state == reading.state_name)
+        .and_then(|_| std::fs::metadata(metadata::ocr_path(&inner.vault, sha256)).ok())
+        .and_then(|meta| meta.modified().ok());
+    let write_result = metadata::write_ocr_record_checked_with_rotation(
         &inner.vault,
         sha256,
         &metadata::OcrRecord {
@@ -814,9 +822,18 @@ fn finish_reading(
         },
         reading.rotation,
         code_check,
-    )
-    .is_err()
-    {
+    );
+    if write_result.is_ok() {
+        if let Some(modified) = old_time {
+            if let Ok(file) = std::fs::OpenOptions::new()
+                .write(true)
+                .open(metadata::ocr_path(&inner.vault, sha256))
+            {
+                let _ = file.set_modified(modified);
+            }
+        }
+    }
+    if write_result.is_err() {
         drop(rotation_guard);
         if job.keep_state {
             return false;
