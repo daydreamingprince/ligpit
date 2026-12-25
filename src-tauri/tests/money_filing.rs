@@ -987,6 +987,201 @@ fn money_set_currency_none_with_no_record_changes_nothing() {
 }
 
 #[test]
+fn shared_sign_asks_once_then_remembers_the_shops_currency_for_dollars_and_yen() {
+    let _serial = test_lock();
+    let engine = TestEngine::fixed("SUSHI HOUSE\nTOTAL ¥ 980\nThank you");
+    let fx = fixture_with(Arc::clone(&engine), "ligpit-q67-shared-sell");
+    let (yen_id, _rel, yen_sha) = import_ready(&fx, "yen-1.png", 31);
+    let first_yen = fx
+        .state
+        .suggest_file_with_edits(yen_id, &shop_only_edits("SUSHI HOUSE"))
+        .expect("yen suggestion");
+    let money = first_yen.money.expect("yen money");
+    assert_eq!(money.total_minor.as_deref(), Some("98000"));
+    assert_eq!(money.currency, None, "a bare yen sign alone never guesses");
+    assert!(!money.currency_is_guess);
+    file_paper(
+        &fx.state,
+        yen_id,
+        typed_shop_edits("SUSHI HOUSE", "980", "JPY"),
+    );
+    let saved_yen = money::read(&fx.root, &yen_sha)
+        .expect("read")
+        .expect("saved yen record");
+    assert_eq!(saved_yen.currency.as_deref(), Some("JPY"));
+    assert_eq!(saved_yen.total_minor.as_deref(), Some("980"));
+    assert_eq!(saved_yen.places, 0);
+
+    engine.set_text("SUSHI HOUSE\nTOTAL ¥ 1200\nThank you");
+    let (same_yen_id, _rel, _sha) = import_ready(&fx, "yen-2.png", 32);
+    let same_yen = fx
+        .state
+        .suggest_file_with_edits(same_yen_id, &shop_only_edits("SUSHI HOUSE"))
+        .expect("same yen shop suggestion");
+    let money = same_yen.money.expect("same yen money");
+    assert_eq!(money.total_minor.as_deref(), Some("1200"));
+    assert_eq!(money.currency.as_deref(), Some("JPY"));
+    assert!(
+        !money.currency_is_guess,
+        "the second yen paper from the same shop arrives without asking"
+    );
+
+    engine.set_text("OTHER SHOP\nTOTAL ¥ 500\nThank you");
+    let (other_yen_id, _rel, _sha) = import_ready(&fx, "yen-other.png", 33);
+    let other_yen = fx
+        .state
+        .suggest_file_with_edits(other_yen_id, &shop_only_edits("OTHER SHOP"))
+        .expect("other yen suggestion");
+    let money = other_yen.money.expect("other yen money");
+    assert_eq!(money.total_minor.as_deref(), Some("500"));
+    assert_eq!(money.currency.as_deref(), Some("JPY"));
+    assert!(money.currency_is_guess, "another yen shop still asks");
+
+    engine.set_text("PINE MART\nTOTAL $12.50\nThank you");
+    let (dollar_id, _rel, dollar_sha) = import_ready(&fx, "dollar-1.png", 34);
+    let first = fx
+        .state
+        .suggest_file_with_edits(dollar_id, &shop_only_edits("PINE MART"))
+        .expect("dollar suggestion");
+    let money = first.money.expect("dollar money");
+    assert_eq!(money.total_minor.as_deref(), Some("1250"));
+    assert_eq!(money.currency, None, "a bare dollar alone never guesses");
+    assert!(!money.currency_is_guess);
+    file_paper(
+        &fx.state,
+        dollar_id,
+        typed_shop_edits("PINE MART", "1250", "USD"),
+    );
+    let saved = money::read(&fx.root, &dollar_sha)
+        .expect("read")
+        .expect("saved dollar record");
+    assert_eq!(saved.currency.as_deref(), Some("USD"));
+    assert_eq!(saved.total_minor.as_deref(), Some("1250"));
+    assert_eq!(saved.places, 2);
+
+    engine.set_text("PINE MART\nTOTAL $7.00\nThank you");
+    let (same_id, _rel, _sha) = import_ready(&fx, "dollar-2.png", 35);
+    let same = fx
+        .state
+        .suggest_file_with_edits(same_id, &shop_only_edits("PINE MART"))
+        .expect("same shop suggestion");
+    let money = same.money.expect("same shop money");
+    assert_eq!(money.total_minor.as_deref(), Some("700"));
+    assert_eq!(money.currency.as_deref(), Some("USD"));
+    assert!(
+        !money.currency_is_guess,
+        "the second paper from the same shop arrives without asking"
+    );
+
+    engine.set_text("CEDAR CAFE\nTOTAL $9.00\nThank you");
+    let (other_id, _rel, _sha) = import_ready(&fx, "dollar-other.png", 36);
+    let other = fx
+        .state
+        .suggest_file_with_edits(other_id, &shop_only_edits("CEDAR CAFE"))
+        .expect("other shop suggestion");
+    let money = other.money.expect("other shop money");
+    assert_eq!(money.total_minor.as_deref(), Some("900"));
+    assert_eq!(money.currency.as_deref(), Some("USD"));
+    assert!(
+        money.currency_is_guess,
+        "another shop still asks even with a usual dollar currency"
+    );
+}
+
+#[test]
+fn unknown_currency_hundredths_cover_filing_currency_choice_rereading_and_backfill() {
+    let _serial = test_lock();
+    let engine = TestEngine::fixed("SAKURA MART\nTOTAL ¥ 980\nCash ¥ 1,000");
+    let fx = fixture_with(Arc::clone(&engine), "ligpit-q67-hundredths");
+    let (id, _rel, sha) = import_ready(&fx, "receipt.png", 37);
+    let suggested = fx.state.suggest_file(id).expect("suggestion");
+    let money = suggested.money.expect("money");
+    assert_eq!(money.total_minor.as_deref(), Some("98000"));
+    assert_eq!(money.currency, None);
+    file_paper(&fx.state, id, shelf_only("Receipts"));
+    let saved = money::read(&fx.root, &sha)
+        .expect("read")
+        .expect("saved record");
+    assert_eq!(saved.total_minor.as_deref(), Some("98000"));
+    assert_eq!(saved.places, 2);
+    assert_eq!(saved.currency, None);
+    assert!(!saved.amount_needs_check);
+    assert_eq!(saved.source, MoneySource::Read);
+
+    fx.state.money_set_currency(id, Some("JPY")).expect("yen");
+    let chosen = money::read(&fx.root, &sha)
+        .expect("read")
+        .expect("chosen record");
+    assert_eq!(chosen.total_minor.as_deref(), Some("980"));
+    assert_eq!(chosen.places, 0);
+    assert_eq!(chosen.currency.as_deref(), Some("JPY"));
+    assert!(!chosen.amount_needs_check);
+    assert_eq!(chosen.source, MoneySource::Typed);
+
+    engine.set_text("SAKURA MART\nTOTAL ¥ 1,500\nCash ¥ 2,000");
+    fx.state.read_again(id).expect("read again");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            money::read(&fx.root, &sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| {
+                    record.total_minor.as_deref() == Some("1500")
+                        && record.places == 0
+                        && record.currency.as_deref() == Some("JPY")
+                        && record.source == MoneySource::Typed
+                        && !record.amount_needs_check
+                })
+        }),
+        "re-reading keeps hundredths then scales to the chosen yen: {:?}",
+        money::read(&fx.root, &sha)
+    );
+
+    let temp = temp_dir("ligpit-q67-backfill-hundredths");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let old_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/old.png",
+        221,
+        "SAKURA MART\nTOTAL ¥ 980\nCash ¥ 1,000",
+        "Sakura Mart",
+    );
+    let state = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("SAKURA MART\nTOTAL ¥ 980"),
+    );
+    assert!(
+        wait_until(WAIT_TIMEOUT, || money::read(&root, &old_sha)
+            .ok()
+            .flatten()
+            .is_some()),
+        "backfill finishes the old paper"
+    );
+    let backfilled = money::read(&root, &old_sha)
+        .expect("read")
+        .expect("backfill record");
+    assert_eq!(backfilled.source, MoneySource::Backfill);
+    assert_eq!(backfilled.total_minor.as_deref(), Some("98000"));
+    assert_eq!(backfilled.places, 2);
+    assert_eq!(backfilled.currency, None);
+    assert!(backfilled.amount_needs_check);
+    let old_id = filed_id_for(&state, "Receipts", "Receipts/2026/old.png");
+    state
+        .money_set_currency(old_id, Some("JPY"))
+        .expect("old yen");
+    let old_chosen = money::read(&root, &old_sha)
+        .expect("read")
+        .expect("old chosen record");
+    assert_eq!(old_chosen.total_minor.as_deref(), Some("980"));
+    assert_eq!(old_chosen.places, 0);
+    assert_eq!(old_chosen.currency.as_deref(), Some("JPY"));
+}
+
+#[test]
 fn backfill_fills_only_filed_papers_and_keeps_typed_records() {
     let _serial = test_lock();
     let temp = temp_dir("ligpit-money-backfill");

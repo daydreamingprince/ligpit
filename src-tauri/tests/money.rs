@@ -772,8 +772,8 @@ fn reading_to_record_never_stores_a_guessed_currency_and_keeps_check_marks() {
         &guessed_yen,
     );
     assert_eq!(record.currency, None);
-    assert_eq!(record.places, 0);
-    assert_eq!(record.total_minor.as_deref(), Some("1500"));
+    assert_eq!(record.places, 2, "unknown currency is kept in hundredths");
+    assert_eq!(record.total_minor.as_deref(), Some("150000"));
     assert_eq!(record.money_direction, Some(MoneyDirection::In));
     assert!(record.amount_needs_check, "doubtful marks are kept");
 
@@ -2450,6 +2450,78 @@ fn papers_and_metadata_are_byte_identical_after_all_store_operations() {
         after, before,
         "papers and metadata records are byte-for-byte identical"
     );
+}
+
+#[test]
+fn unknown_currency_records_are_hundredths_with_checked_conversion_and_exact_yen() {
+    let guessed_kwd = reading(
+        Some(12345),
+        Some("KWD"),
+        Some(CoreDirection::Out),
+        false,
+        true,
+    );
+    let lossy = MoneyRecord::from_reading(
+        invented_sha(71),
+        "Receipts/2026/lossy.png",
+        DocKind::Receipt,
+        &guessed_kwd,
+    );
+    assert_eq!(lossy.currency, None);
+    assert_eq!(lossy.places, 2);
+    assert_eq!(lossy.total_minor.as_deref(), Some("1234"));
+    assert!(lossy.amount_needs_check, "dropped third decimal is marked");
+
+    let huge = reading(
+        Some(i64::MAX),
+        Some("JPY"),
+        Some(CoreDirection::Out),
+        false,
+        true,
+    );
+    let too_large = MoneyRecord::from_reading(
+        invented_sha(72),
+        "Receipts/2026/huge.png",
+        DocKind::Receipt,
+        &huge,
+    );
+    assert_eq!(too_large.currency, None);
+    assert_eq!(too_large.places, 2);
+    assert_eq!(
+        too_large.total_minor, None,
+        "too large never keeps a wrong number"
+    );
+    assert!(too_large.amount_needs_check);
+
+    let backfill = MoneyRecord::from_backfill(
+        invented_sha(73),
+        "Receipts/2026/backfill.png",
+        DocKind::Receipt,
+        &reading(
+            Some(1500),
+            Some("JPY"),
+            Some(CoreDirection::In),
+            false,
+            true,
+        ),
+    );
+    assert_eq!(backfill.places, 2);
+    assert_eq!(backfill.total_minor.as_deref(), Some("150000"));
+    assert_eq!(backfill.currency, None);
+
+    let mut unknown = MoneyRecord::from_reading(
+        invented_sha(74),
+        "Receipts/2026/yen.png",
+        DocKind::Receipt,
+        &reading(Some(98000), None, Some(CoreDirection::Out), false, false),
+    );
+    assert_eq!(unknown.places, 2);
+    assert_eq!(unknown.total_minor.as_deref(), Some("98000"));
+    set_currency(&mut unknown, Some("JPY")).expect("yen");
+    assert_eq!(unknown.total_minor.as_deref(), Some("980"));
+    assert_eq!(unknown.places, 0);
+    assert_eq!(unknown.currency.as_deref(), Some("JPY"));
+    assert!(!unknown.amount_needs_check);
 }
 
 #[test]

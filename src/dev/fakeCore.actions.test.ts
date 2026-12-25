@@ -648,6 +648,51 @@ const steps: { rust: string; run: () => Promise<void> }[] = [
     },
   },
   {
+    rust: 'src-tauri/tests/money_filing.rs::shared_sign_asks_once_then_remembers_the_shops_currency_for_dollars_and_yen',
+    run: async () => {
+      const yen = fake(1, 'receipt', { date: '2026-03-14', store: 'Sushi House' });
+      yen.suggestion.money = { totalMinor: '98000', currency: null, moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
+      const yenSame = fake(2, 'receipt', { date: '2026-03-14', store: 'Sushi House', item: 'Tea' });
+      yenSame.suggestion.money = { totalMinor: '120000', currency: null, moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
+      const yenOther = fake(3, 'receipt', { date: '2026-03-14', store: 'Other Shop', item: 'Rice' });
+      yenOther.suggestion.money = { totalMinor: '50000', currency: null, moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
+      installFakeCore({ inbox: [yen, yenSame, yenOther] });
+      expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '98000', currency: null, currencyIsGuess: false });
+      await fileFile(1, { shelf: 'Receipts', date: '2026-03-14', store: 'Sushi House', totalMinor: '980', currency: 'JPY', moneyDirection: 'out' });
+      expect((await suggestFile(2)).money).toMatchObject({ totalMinor: '1200', currency: 'JPY', currencyIsGuess: false });
+      expect((await suggestFile(3)).money).toMatchObject({ totalMinor: '500', currency: 'JPY', currencyIsGuess: true });
+
+      const dollar = fake(1, 'receipt', { date: '2026-03-14', store: 'Pine Mart' });
+      dollar.suggestion.money = { totalMinor: '1250', currency: null, moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
+      const dollarSame = fake(2, 'receipt', { date: '2026-03-14', store: 'Pine Mart', item: 'Soap' });
+      dollarSame.suggestion.money = { totalMinor: '700', currency: null, moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
+      const dollarOther = fake(3, 'receipt', { date: '2026-03-14', store: 'Cedar Cafe', item: 'Coffee' });
+      dollarOther.suggestion.money = { totalMinor: '900', currency: null, moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
+      installFakeCore({ inbox: [dollar, dollarSame, dollarOther] });
+      expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '1250', currency: null, currencyIsGuess: false });
+      await fileFile(1, { shelf: 'Receipts', date: '2026-03-14', store: 'Pine Mart', totalMinor: '1250', currency: 'USD', moneyDirection: 'out' });
+      expect((await suggestFile(2)).money).toMatchObject({ totalMinor: '700', currency: 'USD', currencyIsGuess: false });
+      expect((await suggestFile(3)).money).toMatchObject({ totalMinor: '900', currency: 'USD', currencyIsGuess: true });
+    },
+  },
+  {
+    rust: 'src-tauri/tests/money.rs::unknown_currency_records_are_hundredths_with_checked_conversion_and_exact_yen',
+    run: async () => {
+      const paper = fake(1, 'receipt', { date: '2026-03-14', store: 'Sakura Mart' });
+      paper.suggestion.money = { totalMinor: '98000', currency: null, moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
+      const guessed = fake(2, 'receipt', { date: '2026-03-14', store: 'Gulf Shop', item: 'Stamps' });
+      guessed.suggestion.money = { totalMinor: '12345', currency: 'KWD', moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: true };
+      installFakeCore({ inbox: [paper, guessed] });
+      expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '98000', currency: null, amountNeedsCheck: false });
+      await fileFile(1, { shelf: 'Receipts' });
+      expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '98000', currency: null, amountNeedsCheck: false });
+      await moneySetCurrency(1, 'JPY');
+      expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '980', currency: 'JPY', amountNeedsCheck: false });
+      await fileFile(2, { shelf: 'Receipts' });
+      expect((await suggestFile(2)).money).toMatchObject({ totalMinor: '1234', currency: 'KWD', currencyIsGuess: true, amountNeedsCheck: true });
+    },
+  },
+  {
     rust: 'src-tauri/tests/reminder_commands.rs::coming_up_and_list_reminders_return_rows_and_refuse_bad_dates',
     run: async () => {
       const items = [

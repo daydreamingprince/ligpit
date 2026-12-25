@@ -518,27 +518,49 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     totalMinor: null, places: 2, currency: null, direction: null, amountNeedsCheck: false,
     source: 'read', totalTyped: null, currencyTyped: null, docKind: moneyDocKindFor(kind), typedAt: null,
   });
+  const canonicalTotal = (raw: string): string | null => {
+    if (!/^(0|-?[1-9][0-9]*)$/.test(raw)) return null;
+    const value = BigInt(raw);
+    if (value > MAX_I64 || value < MIN_I64) return null;
+    return value.toString();
+  };
+  const rescaleTotal = (
+    totalMinor: string | null,
+    fromPlaces: number,
+    toPlaces: number,
+  ): { totalMinor: string | null; changed: boolean } => {
+    if (totalMinor === null || fromPlaces === toPlaces) return { totalMinor, changed: false };
+    const canonical = canonicalTotal(totalMinor);
+    if (canonical === null) return { totalMinor: null, changed: true };
+    const value = BigInt(canonical);
+    if (toPlaces > fromPlaces) {
+      const scaled = value * 10n ** BigInt(toPlaces - fromPlaces);
+      if (scaled > MAX_I64 || scaled < MIN_I64) return { totalMinor: null, changed: true };
+      return { totalMinor: scaled.toString(), changed: false };
+    }
+    const divisor = 10n ** BigInt(fromPlaces - toPlaces);
+    const quotient = value / divisor;
+    const lossy = value % divisor !== 0n;
+    return { totalMinor: quotient.toString(), changed: lossy };
+  };
   const recordFromReading = (reading: AmountReading, kind: DocKind): FakeMoneyRecord => {
     const trimmed = reading.currency?.trim().toUpperCase() ?? null;
     const known = trimmed && isCurrency(trimmed) ? trimmed : null;
+    const readingPlaces = known ? placesOf(known) : 2;
+    const places = reading.currencyIsGuess || !known ? 2 : readingPlaces;
+    const rescaled = rescaleTotal(reading.totalMinor, readingPlaces, places);
     return {
-      totalMinor: reading.totalMinor,
-      places: known ? placesOf(known) : 2,
+      totalMinor: rescaled.totalMinor,
+      places,
       currency: reading.currencyIsGuess ? null : known,
       direction: reading.moneyDirection,
-      amountNeedsCheck: reading.amountNeedsCheck,
+      amountNeedsCheck: reading.amountNeedsCheck || rescaled.changed,
       source: 'read',
       totalTyped: null,
       currencyTyped: null,
       docKind: moneyDocKindFor(kind),
       typedAt: null,
     };
-  };
-  const canonicalTotal = (raw: string): string | null => {
-    if (!/^(0|-?[1-9][0-9]*)$/.test(raw)) return null;
-    const value = BigInt(raw);
-    if (value > MAX_I64 || value < MIN_I64) return null;
-    return value.toString();
   };
   const prepareMoneyEdits = (edits: FileEdits): { money: PreparedMoney } | MoneyEditError => {
     let total: string | null | undefined;
@@ -740,13 +762,29 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     }
     return null;
   };
+  const readingWithCurrency = (
+    reading: AmountReading,
+    currency: string,
+    isGuess: boolean,
+  ): AmountReading => {
+    const current = reading.currency?.trim().toUpperCase() ?? null;
+    const fromPlaces = current && isCurrency(current) ? placesOf(current) : 2;
+    const rescaled = rescaleTotal(reading.totalMinor, fromPlaces, placesOf(currency));
+    return {
+      ...reading,
+      totalMinor: rescaled.totalMinor,
+      currency,
+      currencyIsGuess: isGuess,
+      amountNeedsCheck: reading.amountNeedsCheck || rescaled.changed,
+    };
+  };
   const readingWithChoices = (reading: AmountReading | null, kind: DocKind, store: string | null): AmountReading | null => {
     if (!reading) return null;
     if (kind === 'id' || kind === 'letter') return null;
     const { shop, usual } = typedChoices(store);
     if (reading.currency !== null && !reading.currencyIsGuess) return { ...reading };
-    if (shop) return { ...reading, currency: shop, currencyIsGuess: false };
-    if (usual && reading.currency === null) return { ...reading, currency: usual, currencyIsGuess: true };
+    if (shop) return readingWithCurrency(reading, shop, false);
+    if (usual && reading.currency === null) return readingWithCurrency(reading, usual, true);
     return { ...reading };
   };
   const viewFromReading = (reading: AmountReading): AmountReading => ({

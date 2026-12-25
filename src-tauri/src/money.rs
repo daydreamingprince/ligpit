@@ -91,6 +91,36 @@ pub struct MoneyRecord {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+/// Rescales an amount between decimal scales with checked arithmetic. A
+/// downward change that drops digits or an upward overflow returns the value
+/// only when exact and safe; the caller marks anything lossy for checking.
+fn rescaled_total(total: i64, from_places: u8, to_places: u8) -> (Option<String>, bool) {
+    if from_places >= to_places {
+        let mut divisor = 1i64;
+        for _ in 0..from_places.saturating_sub(to_places) {
+            let Some(next) = divisor.checked_mul(10) else {
+                return (None, true);
+            };
+            divisor = next;
+        }
+        let value = total / divisor;
+        let lossy = total % divisor != 0;
+        (Some(value.to_string()), lossy)
+    } else {
+        let mut factor = 1i64;
+        for _ in 0..to_places.saturating_sub(from_places) {
+            let Some(next) = factor.checked_mul(10) else {
+                return (None, true);
+            };
+            factor = next;
+        }
+        match total.checked_mul(factor) {
+            Some(value) => (Some(value.to_string()), false),
+            None => (None, true),
+        }
+    }
+}
+
 impl MoneyRecord {
     pub fn new(
         sha256: impl Into<String>,
@@ -116,8 +146,9 @@ impl MoneyRecord {
         }
     }
 
-    /// Builds a read record from an amount reading. A guessed currency is
-    /// dropped, while its scale and every doubt mark are kept.
+    /// Builds a read record from an amount reading. A guessed or missing
+    /// currency is stored in hundredths, and loss or overflow from another
+    /// scale adds a check mark.
     pub fn from_reading(
         sha256: impl Into<String>,
         last_known_rel_path: impl Into<String>,
@@ -160,21 +191,34 @@ impl MoneyRecord {
             let trimmed = raw.trim();
             amounts::decimal_places(trimmed).map(|places| (trimmed.to_ascii_uppercase(), places))
         });
-        let places = known_currency.as_ref().map_or(2, |(_, places)| *places);
+        let reading_places = known_currency.as_ref().map_or(2, |(_, places)| *places);
         let currency = if reading.currency_is_guess {
             None
         } else {
-            known_currency.map(|(code, _)| code)
+            known_currency.as_ref().map(|(code, _)| code.clone())
         };
-        let amount_needs_check =
-            reading.amount_needs_check || (source == MoneySource::Backfill && currency.is_none());
+        let places = if reading.currency_is_guess || known_currency.is_none() {
+            2
+        } else {
+            reading_places
+        };
+        let (total_minor, scale_changed) = match reading.total_minor {
+            Some(value) if places != reading_places => {
+                rescaled_total(value, reading_places, places)
+            }
+            Some(value) => (Some(value.to_string()), false),
+            None => (None, false),
+        };
+        let amount_needs_check = reading.amount_needs_check
+            || scale_changed
+            || (source == MoneySource::Backfill && currency.is_none());
         Self {
             version: MONEY_RECORD_VERSION,
             sha256: sha256.into(),
             last_known_rel_path: last_known_rel_path.into(),
             doc_kind,
             kind_type: None,
-            total_minor: reading.total_minor.map(|value| value.to_string()),
+            total_minor,
             places,
             currency,
             money_direction: reading.money_direction.map(MoneyDirection::from),

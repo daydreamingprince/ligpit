@@ -291,6 +291,7 @@ enum SepStyle {
     Unknown,
     DotDecimal,
     CommaDecimal,
+    ScriptGrouping,
 }
 
 /// Parses a single amount string into whole minor units for `currency`.
@@ -443,7 +444,7 @@ fn parse_with_style(
                             let digits = grouped_integer_digits(normalized)?;
                             (digits, String::new(), false)
                         }
-                        SepStyle::DotDecimal if separator == ',' => {
+                        SepStyle::DotDecimal | SepStyle::ScriptGrouping if separator == ',' => {
                             let digits = grouped_integer_digits(normalized)?;
                             (digits, String::new(), false)
                         }
@@ -2042,14 +2043,6 @@ fn resolve_near_markers(
         }
         return None;
     }
-    if has_yen {
-        return Some(CurrencyChoice {
-            currency: None,
-            is_guess: false,
-            needs_check: true,
-            reason: "ambiguous_symbol_yen",
-        });
-    }
     None
 }
 
@@ -2242,6 +2235,8 @@ impl LabelKind {
     fn priority_for(self, kind: DocumentKind) -> u8 {
         if self == LabelKind::NetPay && kind != DocumentKind::Payslip {
             90
+        } else if kind == DocumentKind::Receipt && self == LabelKind::Received {
+            97
         } else {
             self.priority()
         }
@@ -2602,6 +2597,7 @@ const LABEL_PHRASES: &[(&[&str], LabelKind)] = &[
     (&["お支払い額"], LabelKind::AmountDue),
     (&["total", "to", "pay"], LabelKind::AmountDue),
     (&["amount", "to", "pay"], LabelKind::AmountDue),
+    (&["pay", "this", "amount"], LabelKind::AmountDue),
     (&["合計"], LabelKind::Total),
     (&["お会計"], LabelKind::Total),
     (&["total"], LabelKind::Total),
@@ -3186,6 +3182,12 @@ fn find_spans(tokens: &[String]) -> Vec<Span> {
             if (*phrase == ["purchase"] || *phrase == ["purchases"] || *phrase == ["deposit"])
                 && start > 0
                 && filtered[start - 1].1 == "total"
+            {
+                continue;
+            }
+            if *phrase == ["deposit"]
+                && start + 1 < filtered.len()
+                && filtered[start + 1].1 == "received"
             {
                 continue;
             }
@@ -3951,16 +3953,6 @@ fn amount_has_credit_marker(info: &LineInfo, token_index: usize) -> bool {
     false
 }
 
-fn has_unresolved_symbol_guard(text: &str, words: &[String]) -> bool {
-    if text
-        .chars()
-        .any(|ch| matches!(ch, '¥' | '£' | '$' | '₩' | '₨'))
-    {
-        return true;
-    }
-    words.iter().any(|word| word == "rs")
-}
-
 fn has_japanese_or_korean_script(text: &str) -> bool {
     text.chars().any(|ch| {
         matches!(
@@ -3970,12 +3962,23 @@ fn has_japanese_or_korean_script(text: &str) -> bool {
     })
 }
 
-fn infer_unknown_exponent(text: &str) -> u8 {
-    if has_japanese_or_korean_script(text) {
-        0
-    } else {
-        2
+fn has_unresolved_symbol_guard(text: &str, words: &[String]) -> bool {
+    let mut families = 0u8;
+    for ch in text.chars() {
+        let family = match ch {
+            '$' => 1,
+            '£' => 2,
+            '¥' | '￥' => 4,
+            '₩' => 8,
+            '₨' => 16,
+            _ => 0,
+        };
+        families |= family;
     }
+    if words.iter().any(|word| word == "rs") {
+        families |= 16;
+    }
+    families.count_ones() > 1
 }
 
 fn line_has_word(tokens: &[String], words: &[&str]) -> bool {
@@ -4245,10 +4248,12 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
         };
         (exponent, code)
     } else {
-        let exponent = infer_unknown_exponent(text);
-        (exponent, if exponent == 0 { "JPY" } else { "USD" })
+        (2, "USD")
     };
-    let style = detect_style(&infos, exponent);
+    let mut style = detect_style(&infos, exponent);
+    if style == SepStyle::Unknown && has_japanese_or_korean_script(text) {
+        style = SepStyle::ScriptGrouping;
+    }
     let cash_delta = cash_change_delta(&infos, parse_code, exponent, style);
 
     if !labeled.is_empty() {
@@ -4300,7 +4305,9 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                         amount.minor_units = reconstructed;
                         amount.needs_check = true;
                     }
-                    if !candidate.raw.had_sep && !matches!(style, SepStyle::Unknown) {
+                    if !candidate.raw.had_sep
+                        && !matches!(style, SepStyle::Unknown | SepStyle::ScriptGrouping)
+                    {
                         let corroborated = infos.iter().enumerate().any(|(line_index, info)| {
                             info.amounts.iter().any(|token| {
                                 token.raw.had_sep

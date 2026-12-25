@@ -56,29 +56,9 @@ pub(crate) fn read_money_from_text(
         currency: None,
         choices: *choices,
     };
-    let mut reading = amounts::read_total(text, kind, &context);
+    let reading = amounts::read_total(text, kind, &context);
     if matches!(doc_kind, RuleDocKind::Unknown) && reading.reason == "unlabeled_amount" {
         return None;
-    }
-    if reading.total_minor.is_none() && reading.currency.is_none() {
-        let fallback = amounts::read_total(
-            text,
-            kind,
-            &ReadContext {
-                currency: Some("USD"),
-                choices: *choices,
-            },
-        );
-        if fallback.total_minor.is_some() {
-            reading.total_minor = fallback.total_minor;
-            reading.currency = None;
-            reading.currency_is_guess = false;
-            reading.amount_needs_check = true;
-            if reading.money_direction.is_none() {
-                reading.money_direction = fallback.money_direction;
-            }
-            reading.reason = "currency_unknown";
-        }
     }
     Some(reading)
 }

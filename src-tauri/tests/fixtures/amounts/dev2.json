@@ -1791,12 +1791,12 @@
     "text": "GADGET STALL\nUSB cable set $129.00\nNO REFUND",
     "choices": {},
     "expected": {
-      "amount_minor": null,
+      "amount_minor": 12900,
       "currency": null,
       "direction": "out",
       "needs_check": true,
       "currency_is_guess": false,
-      "why": "shared dollar sign with no country, tax or address clue asks for currency and leaves the amount marked empty"
+      "why": "a shared dollar sign with no clue asks for currency and shows the amount; the amount is marked for checking because no total label is beside it"
     }
   }
 ]

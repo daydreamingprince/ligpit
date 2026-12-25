@@ -258,11 +258,11 @@
     "text": "BAHAY APPLIANCE FINANCING\nInstalment Notice  4 of 12\nLoan principal        25,000.00\nPaid to date           6,249.99\nOutstanding balance   18,750.01\nAMOUNT DUE THIS MONTH  P2,083.33\nDue 15 Dec 2026",
     "expected": {
       "amount_minor": 208333,
-      "currency": null,
+      "currency": "PHP",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (2083.33; PHP; money out; bill) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (2083.33; PHP; money out; bill) | owner settled: a P before the amount means Philippine pesos"
     }
   },
   {
@@ -1209,12 +1209,12 @@
     "kind": "receipt",
     "text": "サンプル文具店  東京都\nノート           ¥1,500\n万年筆インク      ¥1,480\nレジ袋等         ¥298\n合計             ¥3,278\n(内消費税10%     ¥298)\nお預り           ¥5,000\nお釣り           ¥1,722",
     "expected": {
-      "amount_minor": 3278,
+      "amount_minor": 327800,
       "currency": null,
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (3278; JPY; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (3278; JPY; money out; receipt) | corrected key: governing rule: ask for currency (currency ask); amount kept in hundredths while the currency is unknown"
     }
   },
   {
@@ -1223,12 +1223,12 @@
     "kind": "receipt",
     "text": "コンビニみほん 大阪府\nお弁当      598\nお茶        482\n合計      1,080\n内税(8%)     80\nポイント残高 2,345P",
     "expected": {
-      "amount_minor": 1080,
+      "amount_minor": 108000,
       "currency": null,
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (1080; JPY; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (1080; JPY; money out; receipt) | corrected key: governing rule: ask for currency (currency ask); amount kept in hundredths while the currency is unknown"
     }
   },
   {
@@ -1279,12 +1279,12 @@
     "kind": "receipt",
     "text": "예시마트  부산\n사업자번호 000-00-00000\n운동화        ₩39,900\n결제금액      ₩39,900\n포인트 적립 399점",
     "expected": {
-      "amount_minor": 39900,
+      "amount_minor": 3990000,
       "currency": null,
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (39900; KRW; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (39900; KRW; money out; receipt) | corrected key: governing rule: ask for currency (currency ask); amount kept in hundredths while the currency is unknown"
     }
   },
   {

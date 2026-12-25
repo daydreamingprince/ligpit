@@ -338,12 +338,12 @@
     "text": "THAMES WORKS LTD\nGross Pay £2,600.00\nTax £350.00\nNet Pay £2,150.00",
     "choices": {},
     "expected": {
-      "amount_minor": null,
+      "amount_minor": 215000,
       "currency": null,
       "direction": "in",
-      "needs_check": true,
+      "needs_check": false,
       "currency_is_guess": false,
-      "why": "Shared pound sign has no country, tax or address clue, so ask."
+      "why": "a shared pound sign alone asks for currency; the net pay amount is kept in hundredths and read like a paper with no sign"
     }
   },
   {
@@ -595,12 +595,12 @@
     "text": "Bank App\nYou received £60.00\nFrom: Thames Works Ltd\nStatus: Completed",
     "choices": {},
     "expected": {
-      "amount_minor": null,
+      "amount_minor": 6000,
       "currency": null,
       "direction": "in",
-      "needs_check": true,
+      "needs_check": false,
       "currency_is_guess": false,
-      "why": "Shared pound sign has no country, tax or address clue, so ask."
+      "why": "a shared pound sign alone asks for currency; the received amount is kept in hundredths and read like a paper with no sign"
     }
   },
   {

@@ -882,6 +882,131 @@ fn resolve_currency_handles_dollar_clues_and_guesses() {
 }
 
 #[test]
+fn shared_sign_alone_returns_amount_in_hundredths_and_asks_currency() {
+    let ctx = ReadContext::default();
+    for (signed, plain) in [
+        ("TOTAL $12.50", "TOTAL 12.50"),
+        ("TOTAL £86.75", "TOTAL 86.75"),
+        ("TOTAL ¥ 980", "TOTAL 980"),
+        ("TOTAL ₩39,900.00", "TOTAL 39,900.00"),
+        ("TOTAL Rs. 480", "TOTAL 480"),
+        ("TOTAL ₨ 480", "TOTAL 480"),
+    ] {
+        let signed_text = format!("SAMPLE SHOP\n{signed}");
+        let plain_text = format!("SAMPLE SHOP\n{plain}");
+        let got = read_total(&signed_text, DocumentKind::Receipt, &ctx);
+        let unsigned = read_total(&plain_text, DocumentKind::Receipt, &ctx);
+        assert_eq!(got.total_minor, unsigned.total_minor, "amount for {signed}");
+        assert!(
+            got.total_minor.is_some(),
+            "amount should be read for {signed}"
+        );
+        assert_eq!(got.currency, None, "sign alone never guesses for {signed}");
+        assert_eq!(
+            got.amount_needs_check, unsigned.amount_needs_check,
+            "check {signed}"
+        );
+        assert_eq!(
+            got.money_direction, unsigned.money_direction,
+            "direction {signed}"
+        );
+        assert_eq!(got.reason, unsigned.reason, "reason {signed}");
+    }
+    let dollars = read_total("SAMPLE SHOP\nTOTAL $12.50", DocumentKind::Receipt, &ctx);
+    assert_eq!(dollars.total_minor, Some(1250));
+    let yen = read_total("SAMPLE SHOP\nTOTAL ¥ 980", DocumentKind::Receipt, &ctx);
+    assert_eq!(yen.total_minor, Some(98000));
+    let won = read_total("SAMPLE SHOP\nTOTAL ₩39,900.00", DocumentKind::Receipt, &ctx);
+    assert_eq!(won.total_minor, Some(3990000));
+}
+
+#[test]
+fn two_shared_signs_or_an_instalment_contract_still_stays_empty() {
+    let ctx = ReadContext::default();
+    let two_signs = read_total(
+        "SAMPLE SHOP\nTOTAL $12.50\nTOTAL £86.75",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(two_signs.total_minor, None);
+    assert_eq!(two_signs.currency, None);
+    assert!(two_signs.amount_needs_check);
+    assert_eq!(two_signs.reason, "currency_unknown");
+
+    let plan = read_total(
+        "SAMPLE SHOP\nInstalment plan\nContract price $1,200.00\nInstalments 12",
+        DocumentKind::Bill,
+        &ctx,
+    );
+    assert_eq!(plan.total_minor, None);
+    assert_eq!(plan.currency, None);
+    assert!(plan.amount_needs_check);
+    assert_eq!(plan.reason, "instalment_contract");
+
+    let no_amount = read_total(
+        "SAMPLE SHOP\nTOTAL $\nThank you",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(no_amount.total_minor, None);
+    assert_eq!(no_amount.currency, None);
+    assert_eq!(no_amount.reason, "no_amount");
+}
+
+#[test]
+fn unknown_currency_stays_in_hundredths_for_japanese_and_korean_papers() {
+    let ctx = ReadContext::default();
+    let japanese = read_total(
+        "みほん店\nお茶 482\n合計 1,080\n内税 80",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(japanese.total_minor, Some(108000));
+    assert_eq!(japanese.currency, None);
+    let yen = read_total(
+        "文具\nノート ¥1,500\n合計 ¥3,278",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(yen.total_minor, Some(327800));
+    assert_eq!(yen.currency, None);
+    let korean = read_total(
+        "예시마트\n운동화 ₩39,900\n결제금액 ₩39,900",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(korean.total_minor, Some(3990000));
+    assert_eq!(korean.currency, None);
+    let three_decimals = read_total(
+        "SAKURA MART\nTOTAL ¥ 12.345\nCash ¥ 20.000",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(
+        three_decimals.total_minor, None,
+        "three decimals cannot be kept in hundredths without a currency"
+    );
+    assert_eq!(three_decimals.currency, None);
+    assert!(three_decimals.amount_needs_check);
+    let dinars = read_total(
+        "KUWAIT SAMPLE SHOP\nTOTAL KWD 12.750\nCash KWD 20.000",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(dinars.total_minor, Some(12750));
+    assert_eq!(dinars.currency.as_deref(), Some("KWD"));
+    assert!(!dinars.amount_needs_check);
+    let too_large = read_total(
+        "SAKURA MART\nTOTAL ¥ 999999999999999999999999",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(too_large.total_minor, None);
+    assert_eq!(too_large.currency, None);
+    assert!(too_large.amount_needs_check);
+}
+
+#[test]
 fn read_total_returns_internal_reason_codes() {
     let none = ReadContext::default();
     let cases = [
@@ -960,11 +1085,11 @@ fn read_total_returns_internal_reason_codes() {
         (
             "SAMPAGUITA CORNER STORE\nTOTAL ¥ 980",
             DocumentKind::Receipt,
-            None,
+            Some(98000),
             None,
             Some(MoneyDirection::Out),
-            true,
-            "currency_unknown",
+            false,
+            "total_label",
         ),
         (
             "WARRANTY CARD\nProduct: Lamp\nValid for 12 months",
@@ -1494,8 +1619,9 @@ fn shared_rupee_word_uses_country_shop_or_usual() {
         DocumentKind::Receipt,
         &ReadContext::default(),
     );
-    assert_eq!(read.total_minor, None);
-    assert!(read.amount_needs_check);
+    assert_eq!(read.total_minor, Some(48000));
+    assert_eq!(read.currency, None);
+    assert!(!read.amount_needs_check);
 }
 
 #[test]
@@ -1843,9 +1969,9 @@ fn a12_dollar_sign_never_guesses_a_non_dollar_usual_currency() {
             choices,
         },
     );
-    assert_eq!(read.total_minor, None);
+    assert_eq!(read.total_minor, Some(4500));
     assert_eq!(read.currency, None);
-    assert!(read.amount_needs_check);
+    assert!(!read.amount_needs_check);
 }
 
 #[test]
@@ -2357,7 +2483,7 @@ fn japanese_bare_total_stays_unmarked_while_currency_asks() {
         DocumentKind::Receipt,
         &ReadContext::default(),
     );
-    assert_eq!(bare.total_minor, Some(1080));
+    assert_eq!(bare.total_minor, Some(108000));
     assert_eq!(bare.currency, None);
     assert!(!bare.amount_needs_check);
 
@@ -2366,9 +2492,9 @@ fn japanese_bare_total_stays_unmarked_while_currency_asks() {
         DocumentKind::Receipt,
         &ReadContext::default(),
     );
-    assert_eq!(yen.total_minor, None);
+    assert_eq!(yen.total_minor, Some(327800));
     assert_eq!(yen.currency, None);
-    assert!(yen.amount_needs_check);
+    assert!(!yen.amount_needs_check);
 }
 
 #[test]
@@ -2723,8 +2849,8 @@ fn money_exam_fixture_keeps_corrected_answers() {
         .map(|paper| (paper.id.as_str(), paper))
         .collect();
     for id in [
-        "M3", "M5", "M10", "M11", "M12", "M14", "M15", "M16", "M19", "M29", "M33", "M34", "M80",
-        "M87", "M88", "M92", "M101", "M102",
+        "M3", "M5", "M10", "M11", "M12", "M14", "M15", "M16", "M29", "M33", "M34", "M80", "M87",
+        "M88", "M92", "M101", "M102",
     ] {
         assert_eq!(
             by_id[id].expected.currency, None,
@@ -2747,7 +2873,8 @@ fn money_exam_fixture_keeps_corrected_answers() {
             "{id} is a marked place-name guess"
         );
     }
-    assert_eq!(by_id["M19"].expected.currency, None);
+    assert_eq!(by_id["M19"].expected.currency.as_deref(), Some("PHP"));
+    assert!(!by_id["M19"].expected.currency_is_guess);
     assert_eq!(by_id["M35"].expected.currency.as_deref(), Some("PHP"));
     assert_eq!(by_id["M67"].expected.currency.as_deref(), Some("EUR"));
     assert_eq!(by_id["M77"].expected.currency.as_deref(), Some("EUR"));

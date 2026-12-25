@@ -598,12 +598,12 @@
     "text": "SAKURA MART\nTOTAL ¥ 980\nCash ¥ 1,000",
     "choices": {},
     "expected": {
-      "amount_minor": null,
+      "amount_minor": 98000,
       "currency": null,
       "direction": "out",
-      "needs_check": true,
+      "needs_check": false,
       "currency_is_guess": false,
-      "why": "¥ without Japan or China clue is ambiguous, left empty and marked"
+      "why": "a shared yen sign alone asks for currency; the amount is kept in hundredths and read like a paper with no sign"
     }
   },
   {
@@ -691,12 +691,12 @@
     "text": "NORTHLIGHT ENERGY\nTotal Amount Due £86.75\nPayment Due Date: 2026-04-05",
     "choices": {},
     "expected": {
-      "amount_minor": null,
+      "amount_minor": 8675,
       "currency": null,
       "direction": "out",
-      "needs_check": true,
+      "needs_check": false,
       "currency_is_guess": false,
-      "why": "Shared pound sign has no country, tax or address clue, so ask."
+      "why": "a shared pound sign alone asks for currency; the amount is kept in hundredths and read like a paper with no sign"
     }
   },
   {
@@ -1212,12 +1212,12 @@
     "text": "Bank App\nYou sent £45.00\nTo: THAMES CORNER SHOP\nStatus: Completed",
     "choices": {},
     "expected": {
-      "amount_minor": null,
+      "amount_minor": 4500,
       "currency": null,
       "direction": "out",
-      "needs_check": true,
+      "needs_check": false,
       "currency_is_guess": false,
-      "why": "Shared pound sign has no country, tax or address clue, so ask."
+      "why": "a shared pound sign alone asks for currency; the amount is kept in hundredths and read like a paper with no sign"
     }
   },
   {
@@ -1990,12 +1990,12 @@
     "text": "SUNRISE KIOSK\nTOTAL $8.00",
     "choices": {},
     "expected": {
-      "amount_minor": null,
+      "amount_minor": 800,
       "currency": null,
       "direction": "out",
-      "needs_check": true,
+      "needs_check": false,
       "currency_is_guess": false,
-      "why": "No country clue and no saved currency; a bare dollar asks instead of guessing."
+      "why": "a bare dollar sign with no clue asks for currency; the amount is kept in hundredths and read like a paper with no sign"
     }
   },
   {
@@ -2399,12 +2399,12 @@
     "text": "CORNER STATIONERS\nReceipt\nTotal Rs 480",
     "choices": {},
     "expected": {
-      "amount_minor": null,
+      "amount_minor": 48000,
       "currency": null,
       "direction": "out",
-      "needs_check": true,
+      "needs_check": false,
       "currency_is_guess": false,
-      "why": "Shared Rs with no country or saved currency clue asks instead of deciding INR."
+      "why": "a bare Rs word with no clue asks for currency; the amount is kept in hundredths and read like a paper with no sign"
     }
   },
   {
