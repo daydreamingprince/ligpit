@@ -936,3 +936,324 @@ fn ordinary_photo_without_marks_does_not_take_the_full_look() {
         "ordinary photos without marks must not take a full-size look"
     );
 }
+
+fn rotate_nearest(image: &RgbImage, degrees: f32) -> RgbImage {
+    let radians = degrees.to_radians();
+    let (sin, cos) = radians.sin_cos();
+    let width = image.width() as f32;
+    let height = image.height() as f32;
+    let cx = width / 2.0;
+    let cy = height / 2.0;
+    let mut out = RgbImage::from_pixel(image.width(), image.height(), Rgb([250, 250, 250]));
+    for y in 0..image.height() {
+        for x in 0..image.width() {
+            let dx = x as f32 + 0.5 - cx;
+            let dy = y as f32 + 0.5 - cy;
+            let sx = (dx * cos + dy * sin + cx).floor() as i32;
+            let sy = (-dx * sin + dy * cos + cy).floor() as i32;
+            if sx >= 0 && sy >= 0 && sx < image.width() as i32 && sy < image.height() as i32 {
+                out.put_pixel(x, y, *image.get_pixel(sx as u32, sy as u32));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn unknown_codes_with_short_names_or_payment_words_file_and_short_papers_stay_in_inbox() {
+    let link = "https://example.test/invented-counter-pay";
+    let codes: Vec<(u32, &str, String, &str)> = vec![
+        (300, "Pay here", "INVENTED:WALLET:1001".to_string(), "Other"),
+        (301, "Pay dito", "INVENTED:WALLET:1002".to_string(), "Other"),
+        (
+            302,
+            "Magbayad dito",
+            "INVENTED:WALLET:1003".to_string(),
+            "Other",
+        ),
+        (
+            303,
+            "Bayad dito",
+            "INVENTED:WALLET:1004".to_string(),
+            "Other",
+        ),
+        (
+            304,
+            "Send money",
+            "INVENTED:WALLET:1005".to_string(),
+            "Other",
+        ),
+        (
+            305,
+            "Bank transfer",
+            "INVENTED:WALLET:1006".to_string(),
+            "Other",
+        ),
+        (
+            306,
+            "Wallet top up",
+            "INVENTED:WALLET:1007".to_string(),
+            "Other",
+        ),
+        (
+            307,
+            "Receive payment",
+            "INVENTED:WALLET:1008".to_string(),
+            "Other",
+        ),
+        (
+            308,
+            "Merchant QR",
+            "INVENTED:WALLET:1009".to_string(),
+            "Other",
+        ),
+        (
+            309,
+            "Tumanggap ng bayad",
+            "INVENTED:WALLET:1010".to_string(),
+            "Other",
+        ),
+        (310, "Ate Joy", "INVENTED:WALLET:1011".to_string(), "Other"),
+        (311, "Mang Ben", "INVENTED:WALLET:1012".to_string(), "Other"),
+        (
+            312,
+            "Aling Nena Store",
+            "INVENTED:WALLET:1013".to_string(),
+            "Other",
+        ),
+        (
+            313,
+            "Sari-sari Store",
+            "INVENTED:WALLET:1014".to_string(),
+            "Other",
+        ),
+        (314, "Scan to pay", link.to_string(), "Link"),
+        (
+            331,
+            "Mang Ben\nStore",
+            "INVENTED:WALLET:1015".to_string(),
+            "Other",
+        ),
+    ];
+    let papers: Vec<(u32, &str, String, &str)> = vec![
+        (
+            315,
+            "Claim stub",
+            "INVENTED:WALLET:1101".to_string(),
+            "Other",
+        ),
+        (
+            316,
+            "Claim stub 12",
+            "INVENTED:WALLET:1102".to_string(),
+            "Other",
+        ),
+        (
+            317,
+            "Parking ticket",
+            "INVENTED:WALLET:1103".to_string(),
+            "Other",
+        ),
+        (
+            318,
+            "Parking 30",
+            "INVENTED:WALLET:1104".to_string(),
+            "Other",
+        ),
+        (
+            319,
+            "Admit one",
+            "INVENTED:WALLET:1105".to_string(),
+            "Other",
+        ),
+        (320, "ID card", "INVENTED:WALLET:1106".to_string(), "Other"),
+        (
+            321,
+            "Warranty card",
+            "INVENTED:WALLET:1107".to_string(),
+            "Other",
+        ),
+        (
+            322,
+            "Repair slip",
+            "INVENTED:WALLET:1108".to_string(),
+            "Other",
+        ),
+        (
+            323,
+            "Queue slip",
+            "INVENTED:WALLET:1109".to_string(),
+            "Other",
+        ),
+        (
+            324,
+            "Pickup stub",
+            "INVENTED:WALLET:1110".to_string(),
+            "Other",
+        ),
+        (
+            325,
+            "Name label",
+            "INVENTED:WALLET:1111".to_string(),
+            "Other",
+        ),
+        (
+            326,
+            "Locker 15",
+            "INVENTED:WALLET:1112".to_string(),
+            "Other",
+        ),
+        (
+            327,
+            "Bayad slip",
+            "INVENTED:WALLET:1113".to_string(),
+            "Other",
+        ),
+        (328, "Receipt", "INVENTED:WALLET:1114".to_string(), "Other"),
+        (
+            329,
+            "Hello there",
+            "INVENTED:WALLET:1115".to_string(),
+            "Other",
+        ),
+        (
+            330,
+            "Claim stub",
+            "https://example.test/invented-paper-stub".to_string(),
+            "Link",
+        ),
+        (
+            332,
+            "Call 0917 555 0100",
+            "https://example.test/invented-phone-sign".to_string(),
+            "Link",
+        ),
+        (
+            333,
+            "Order 1234567",
+            "INVENTED:WALLET:1116".to_string(),
+            "Other",
+        ),
+    ];
+    let mut items: Vec<(u32, &str)> = Vec::new();
+    for (width, text, _, _) in &codes {
+        items.push((*width, *text));
+    }
+    for (width, text, _, _) in &papers {
+        items.push((*width, *text));
+    }
+    let engine = WidthTextEngine::new(&items);
+    let (temp, state, _root) = setup(engine);
+    let mut failures: Vec<String> = Vec::new();
+    for (width, text, payload, kind) in &codes {
+        let result = import_one(
+            &state,
+            &temp,
+            &format!("code-{width}.png"),
+            &paper_with_code(*width, payload),
+        );
+        let got = result.in_qr_codes;
+        let nl = text.lines().count();
+        let lens: Vec<usize> = text.lines().map(|line| line.chars().count()).collect();
+        eprintln!(
+            "TABLE code width={width} expected=true got={got} lines={nl} lens={lens:?} text={text:?} path={:?}",
+            result.path
+        );
+        if !got
+            || !result
+                .path
+                .as_deref()
+                .is_some_and(|path| path.starts_with(&format!("QR Codes/{kind}/")))
+        {
+            failures.push(format!("code {width} {text:?} -> {result:?}"));
+        }
+    }
+    for (width, text, payload, _kind) in &papers {
+        let result = import_one(
+            &state,
+            &temp,
+            &format!("paper-{width}.png"),
+            &paper_with_code(*width, payload),
+        );
+        let got = result.in_qr_codes;
+        let nl = text.lines().count();
+        let lens: Vec<usize> = text.lines().map(|line| line.chars().count()).collect();
+        eprintln!(
+            "TABLE paper width={width} expected=false got={got} lines={nl} lens={lens:?} text={text:?} path={:?}",
+            result.path
+        );
+        if got
+            || !result
+                .path
+                .as_deref()
+                .is_some_and(|path| path.starts_with("Inbox/"))
+        {
+            failures.push(format!("paper {width} {text:?} -> {result:?}"));
+        }
+    }
+    assert!(
+        state.wait_until_ocr_idle(WAIT_TIMEOUT),
+        "all readings finish"
+    );
+    assert!(failures.is_empty(), "misclassified examples: {failures:#?}");
+}
+
+#[test]
+fn valid_payment_counter_sign_large_jpeg_and_tilted_card_go_to_payment_folder() {
+    let payment = payment_payload("INVENTED-PAYMENT-ACCT-6501", "Ate Joy");
+    let words = "Pay here\nScan to pay";
+    let engine = WidthTextEngine::new(&[(1400, words)]);
+    let (temp, state, root) = setup(engine);
+    let large = large_card_image(1400, 1000, 300, &payment);
+    let large_source = temp.path().join("source").join("counter-large.jpg");
+    write_file(&large_source, &jpeg_bytes(&large, 70));
+    let results = state
+        .import_paths(vec![large_source.to_string_lossy().into_owned()])
+        .expect("import large payment sign");
+    assert_eq!(results.len(), 1);
+    let large_result = &results[0];
+    eprintln!(
+        "PAYMENT large in_qr={} path={:?} status={:?}",
+        large_result.in_qr_codes, large_result.path, large_result.status
+    );
+    assert!(
+        large_result.in_qr_codes,
+        "large counter sign payment code should file: {large_result:?}"
+    );
+    assert!(
+        large_result
+            .path
+            .as_deref()
+            .is_some_and(|path| path.starts_with("QR Codes/Payment/")),
+        "large counter sign path: {:?}",
+        large_result.path
+    );
+    let tilted = rotate_nearest(&large_card_image(1400, 1000, 300, &payment), 8.0);
+    let tilted_source = temp.path().join("source").join("counter-tilted.png");
+    write_file(&tilted_source, &png_bytes(&tilted));
+    let results = state
+        .import_paths(vec![tilted_source.to_string_lossy().into_owned()])
+        .expect("import tilted payment card");
+    assert_eq!(results.len(), 1);
+    let tilted_result = &results[0];
+    eprintln!(
+        "PAYMENT tilted in_qr={} path={:?} status={:?}",
+        tilted_result.in_qr_codes, tilted_result.path, tilted_result.status
+    );
+    assert!(
+        tilted_result.in_qr_codes,
+        "tilted payment card should file: {tilted_result:?}"
+    );
+    assert!(
+        tilted_result
+            .path
+            .as_deref()
+            .is_some_and(|path| path.starts_with("QR Codes/Payment/")),
+        "tilted payment card path: {:?}",
+        tilted_result.path
+    );
+    assert!(root
+        .join(large_result.path.as_deref().unwrap_or("missing"))
+        .is_file());
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+}

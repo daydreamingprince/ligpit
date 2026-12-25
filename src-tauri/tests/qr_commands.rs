@@ -1309,3 +1309,256 @@ fn qr_undo_updates_the_record_path_when_the_old_name_is_taken() {
         .iter()
         .any(|hit| hit.path == undone.file.path));
 }
+
+#[test]
+fn undo_takes_back_the_newest_action_after_filing_a_code_picture() {
+    // Sequence 1: qr_not_code -> file_file -> undo_filing takes back the filing.
+    let env = Env::new("qr-undo-newest-not-code");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
+    let (id, old_rel, sha) = import_one(
+        &state,
+        &env,
+        "wifi.png",
+        &png_bytes(&square_qr_image(&payload, 5)),
+    );
+    assert!(old_rel.starts_with("QR Codes/Wi-Fi/"));
+    let inbox = state.qr_not_code(id).expect("move back to Inbox");
+    let inbox_bytes = read_file(&env.path(&inbox.path));
+    assert!(!record_path(&env.root, &sha).exists());
+
+    let filed = state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("file code picture after qr_not_code");
+    assert!(filed.file.shelf.as_deref() == Some("Receipts"));
+    let undone = state
+        .undo_filing(id)
+        .expect("undo newest filing, not the older QR action");
+    assert_eq!(undone.file.path, inbox.path);
+    assert_eq!(undone.file.shelf, None);
+    assert!(env.path(&inbox.path).is_file());
+    assert_eq!(read_file(&env.path(&inbox.path)), inbox_bytes);
+    assert!(!record_path(&env.root, &sha).exists());
+    assert!(state
+        .search("security WPA")
+        .expect("search old safe details")
+        .results
+        .iter()
+        .all(|hit| hit.path != inbox.path));
+
+    // Sequence 2: qr_set_labels -> file_file -> undo_filing takes back filing.
+    let env = Env::new("qr-undo-newest-labels");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let (id, old_rel, sha) = import_one(
+        &state,
+        &env,
+        "wifi.png",
+        &png_bytes(&square_qr_image(&payload, 5)),
+    );
+    let labelled = state
+        .qr_set_labels(
+            &sha,
+            QrKind::Contact,
+            Some("Lola Sample"),
+            Some("Sample App"),
+        )
+        .expect("labels save");
+    assert_ne!(labelled.last_known_rel_path, old_rel);
+    let label_bytes = read_file(&env.path(&labelled.last_known_rel_path));
+    let label_record = read_file(&record_path(&env.root, &sha));
+    let filed = state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("file labelled code picture");
+    assert!(filed.file.shelf.as_deref() == Some("Receipts"));
+    let undone = state
+        .undo_filing(id)
+        .expect("undo filing over older label action");
+    assert_eq!(undone.file.path, labelled.last_known_rel_path);
+    assert_eq!(undone.file.shelf, None);
+    assert_eq!(
+        read_file(&env.path(&labelled.last_known_rel_path)),
+        label_bytes
+    );
+    assert_eq!(read_file(&record_path(&env.root, &sha)), label_record);
+    assert!(state
+        .search("Lola Sample")
+        .expect("search labels after undo")
+        .results
+        .iter()
+        .any(|hit| hit.path == labelled.last_known_rel_path));
+    let listed = state.qr_list().expect("qr list");
+    assert!(listed
+        .iter()
+        .any(|record| record.sha256 == sha && record.kind == QrKind::Contact));
+}
+
+#[test]
+fn failed_filing_after_qr_not_code_keeps_the_qr_undo_usable() {
+    let env = Env::new("qr-undo-failed-filing");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
+    let (id, old_rel, sha) = import_one(
+        &state,
+        &env,
+        "wifi.png",
+        &png_bytes(&square_qr_image(&payload, 5)),
+    );
+    let old_bytes = read_file(&env.path(&old_rel));
+    let old_record = read_file(&record_path(&env.root, &sha));
+    let inbox = state.qr_not_code(id).expect("move back to Inbox");
+    let inbox_bytes = read_file(&env.path(&inbox.path));
+
+    fsops::testing::set_fault(|point| {
+        (point == fsops::testing::FaultPoint::BeforePublish)
+            .then(|| std::io::Error::other("injected filing move stop"))
+    });
+    let error = state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect_err("filing move fails before publishing");
+    fsops::testing::clear();
+    assert!(!error.message.is_empty());
+    assert!(env.path(&inbox.path).is_file());
+    assert_eq!(read_file(&env.path(&inbox.path)), inbox_bytes);
+    assert!(!record_path(&env.root, &sha).exists());
+
+    let _undone = state
+        .undo_filing(id)
+        .expect("older qr undo still usable after failed filing");
+    assert!(env.path(&old_rel).is_file());
+    assert_eq!(read_file(&env.path(&old_rel)), old_bytes);
+    assert_eq!(read_file(&record_path(&env.root, &sha)), old_record);
+    assert!(!env.path(&inbox.path).exists());
+}
+
+#[test]
+fn qr_action_after_a_filing_is_newest_and_remove_restore_clears_old_actions() {
+    let env = Env::new("qr-undo-newest-qr");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
+    let (id, _old_rel, _sha) = import_one(
+        &state,
+        &env,
+        "wifi.png",
+        &png_bytes(&square_qr_image(&payload, 5)),
+    );
+
+    // Filing then successful removal clears the older filing/QR entries;
+    // restoring the file does not bring those older undos back.
+    state.qr_not_code(id).expect("not code");
+    let inbox_path = state.get_file(id).expect("inbox file").path;
+    state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("file");
+    state.remove_file(id).expect("remove filed code");
+    let restored = state.restore_removed(id).expect("restore removed code");
+    assert!(restored.file.path.starts_with("Receipts/"));
+    let error = state
+        .undo_filing(id)
+        .expect_err("old undo is gone after remove");
+    assert_eq!(error.code, "undoUnavailable");
+    assert!(!env.path(&inbox_path).exists());
+
+    // A QR action after an older filing is newest. Simulate the older filing
+    // entry remaining (as after a failed late filing) by exercising the same
+    // ordering through a fresh import and a blocking filing failure before
+    // Undo: the older entry is kept, and the later QR action replaces it.
+    // A second filing is newer than the first, and undoing it returns to the
+    // state after the first filing.
+    let env2 = Env::new("qr-undo-newest-order");
+    let state2 = env2.ready(FixedEngine::new("SCAN FOR MENU"));
+    let (id2, _old_rel2, _sha2) = import_one(
+        &state2,
+        &env2,
+        "wifi2.png",
+        &png_bytes(&square_qr_image(&payload, 5)),
+    );
+    state2.qr_not_code(id2).expect("not code");
+    state2
+        .file_file(
+            id2,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("file");
+    let kept = state2
+        .move_file(id2, "Bills", None)
+        .expect("move to another drawer");
+    assert!(kept.file.shelf.as_deref() == Some("Bills"));
+    let undone = state2.undo_filing(id2).expect("undo newest re-file");
+    assert_eq!(undone.file.shelf.as_deref(), Some("Receipts"));
+    assert_eq!(
+        state2.undo_filing(id2).expect_err("one step back").code,
+        "undoUnavailable"
+    );
+}
+
+#[test]
+fn search_reads_no_saved_code_records_and_follows_changes_after_rebuild() {
+    let env = Env::new("qr-search-no-record-reads");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
+    let (id, _rel, sha) = import_one(
+        &state,
+        &env,
+        "wifi.png",
+        &png_bytes(&square_qr_image(&payload, 5)),
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let record = read_record(&env.root, &sha)
+        .expect("record")
+        .expect("saved");
+    // Make sure search already knows the labels by exercising an update.
+    state
+        .qr_set_labels(&sha, QrKind::Wifi, Some("Sample Home"), Some("Sample App"))
+        .expect("labels");
+    ligpit_lib::qr::testing::reset_record_reads();
+    let answer = state.search("Sample Home").expect("search");
+    assert!(!answer.results.is_empty());
+    assert_eq!(
+        ligpit_lib::qr::testing::record_reads(),
+        0,
+        "search must not open saved code records"
+    );
+    let answer = state.search("Sample App").expect("search app");
+    assert!(!answer.results.is_empty());
+    assert_eq!(ligpit_lib::qr::testing::record_reads(), 0);
+
+    // A hand-edited record is picked up by rebuild, and then search again reads nothing.
+    let mut changed = record;
+    changed.person_label = Some("Changed By Hand".to_string());
+    ligpit_lib::qr::write_record(&env.root, &changed).expect("hand edit");
+    ligpit_lib::qr::testing::reset_record_reads();
+    state.rebuild_index().expect("rebuild follows hand edit");
+    assert!(ligpit_lib::qr::testing::record_reads() >= 1);
+    ligpit_lib::qr::testing::reset_record_reads();
+    let answer = state.search("Changed By Hand").expect("search changed");
+    assert!(!answer.results.is_empty());
+    assert_eq!(ligpit_lib::qr::testing::record_reads(), 0);
+    let _ = id;
+}

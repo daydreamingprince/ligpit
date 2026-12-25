@@ -413,6 +413,10 @@ impl AppState {
             .shelf
             .as_deref()
             .and_then(|shelf| self.last_filed_title(shelf));
+        // Removal is now the newest undoable action for this picture: older
+        // per-picture undo entries must go, even when the picture was a QR code.
+        self.clear_filing_undo(id);
+        self.clear_older_undo_for_action(id);
         let record = RemovalRecord {
             row: row.clone(),
             vault_root: session.root.clone(),
@@ -568,6 +572,7 @@ impl AppState {
         }
         if !super::take_fail_next_index_update() {
             let _ = session.db.restore_removed_row(&restored_row, &ocr_text);
+            let _ = crate::search::refresh_qr_search_row(&session.root, &session.db, id);
         }
         if let Some(shelf) = restored_row.shelf.as_deref() {
             if let Some(year) = restored_row.year {
@@ -583,6 +588,7 @@ impl AppState {
                 .enqueue(vec![join_rel(&session.root, &restored_rel_path)]);
         }
         self.forget_removed(id);
+        self.clear_older_undo_for_action(id);
 
         let fresh = match session.db.file_by_id(id) {
             Ok(Some(row)) => row,

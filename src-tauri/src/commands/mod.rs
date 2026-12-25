@@ -358,6 +358,7 @@ pub(crate) struct ImportUndoEntry {
 pub(crate) struct QrUndoRecord {
     pub vault_root: PathBuf,
     pub id: i64,
+    pub sequence: u64,
     pub previous_row: crate::db::FileRow,
     pub current_row: crate::db::FileRow,
     pub previous_record: Option<Vec<u8>>,
@@ -847,6 +848,9 @@ impl AppState {
             inner.removed.clear();
             inner.copied_in.clear();
         }
+        // Refresh QR search words once on open from saved records; search
+        // itself never opens record files.
+        let _ = crate::search::refresh_qr_search(&root, &db);
         let choice_cache = crate::money::ChoiceCache::empty(&root);
         crate::money::register_choice_cache(&root, &choice_cache);
         let backfill_cancel = Arc::new(AtomicBool::new(false));
@@ -1402,7 +1406,23 @@ impl AppState {
             .remove(&id);
     }
 
-    pub(crate) fn record_qr_undo(&self, entry: QrUndoRecord) {
+    pub(crate) fn clear_filing_undo(&self, id: i64) {
+        if let Some(old) = self.undo_record(id) {
+            self.finish_undo_record(id, &old.shelf, &old.filed_filename);
+        }
+    }
+
+    /// Drops older per-picture undo entries once a newer action really
+    /// succeeded. Older entries stay usable when the newer action fails.
+    pub(crate) fn clear_older_undo_for_action(&self, id: i64) {
+        self.forget_qr_undo(id);
+        self.forget_removed(id);
+        self.forget_import_undo(id);
+    }
+
+    pub(crate) fn record_qr_undo(&self, mut entry: QrUndoRecord) {
+        self.clear_filing_undo(entry.id);
+        self.clear_older_undo_for_action(entry.id);
         let mut inner = self
             .inner
             .lock()
@@ -1412,6 +1432,9 @@ impl AppState {
             .as_ref()
             .is_some_and(|session| session.root == entry.vault_root)
         {
+            let sequence = inner.next_filing_seq;
+            inner.next_filing_seq = inner.next_filing_seq.saturating_add(1);
+            entry.sequence = sequence;
             inner.qr_undo.insert(entry.id, entry);
         }
     }

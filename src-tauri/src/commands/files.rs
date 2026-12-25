@@ -1949,6 +1949,7 @@ impl AppState {
                     result.path = Some(rel_path.clone());
                     result.sha256 = Some(sha.clone());
                     result.bytes = Some(bytes);
+                    let _ = crate::search::refresh_qr_search_row(&session.root, &session.db, id);
                     if ocr_state == "queued"
                         && matches!(
                             fsops::entry_kind_no_follow(&metadata::ocr_dir(&session.root)),
@@ -3013,6 +3014,7 @@ impl AppState {
                 crate::money_backfill::notify_reading_finished(&session.root, &row.sha256);
             }
         }
+        self.clear_older_undo_for_action(id);
         Ok(FileResult {
             file: view,
             from: row.vault_rel_path,
@@ -3431,6 +3433,7 @@ impl AppState {
                 "This file moved, but Ligpit couldn't save all its details. It will repair this when it next starts.",
             ));
         }
+        self.clear_older_undo_for_action(id);
         Ok(FileResult {
             file: view,
             from: original_rel_path,
@@ -3662,15 +3665,21 @@ impl AppState {
     pub fn undo_filing(&self, id: i64) -> Result<UndoResult, CommandError> {
         let _gate = self.acquire_file_gate(id);
         let session = self.session()?;
-        if let Some(record) = self.qr_undo_record(id) {
+        let qr_record = self.qr_undo_record(id);
+        let filing_record = self.undo_record(id);
+        let use_qr = match (&qr_record, &filing_record) {
+            (Some(qr), Some(filing)) => qr.sequence > filing.sequence,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if use_qr {
+            let record = qr_record.expect("checked above");
             if record.vault_root != session.root {
                 return Err(CommandError::undo_unavailable());
             }
             return super::qr::undo_qr_action(self, &session, id, &record);
         }
-        let record = self
-            .undo_record(id)
-            .ok_or_else(CommandError::undo_unavailable)?;
+        let record = filing_record.ok_or_else(CommandError::undo_unavailable)?;
         if record.vault_root != session.root {
             return Err(CommandError::undo_unavailable());
         }
@@ -4006,6 +4015,9 @@ impl AppState {
 
         let index_ok = !super::take_fail_next_index_update()
             && matches!(session.db.update_filed_row(id, &restored_row), Ok(true));
+        if index_ok {
+            let _ = crate::search::refresh_qr_search_row(&session.root, &session.db, id);
+        }
         let listed = shared_ok && index_ok;
         if matches!(row.ocr_state.as_str(), "queued" | "running") {
             enqueue_after_move(&session, &row.vault_rel_path, &restored_row.vault_rel_path);
@@ -4348,6 +4360,8 @@ impl AppState {
                 let _ = session.db.remove_file_row(id);
             }
             cleanup_dirs.extend(entry.created_dirs);
+            self.clear_filing_undo(id);
+            self.clear_older_undo_for_action(id);
             removed.push(id);
             self.forget_import_undo(id);
         }

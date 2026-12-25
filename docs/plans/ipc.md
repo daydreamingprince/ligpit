@@ -751,6 +751,10 @@ agree afterwards.
 Undo works for any filing, move or rename from the current Vault session in
 the order chosen, not only the last one, and it is one step back per paper: a
 move followed by a rename undoes the rename first and then has no further step.
+Undo always takes back the newest action on a picture: a later successful
+filing, move, rename, removal or import Undo clears an older QR Undo for that
+picture, and a failed later action leaves the older Undo usable. A QR action
+after a filing is the newest.
 The history is kept in memory only for the current Vault session. After the
 app quits and starts again, or after switching the Vault, the history is gone:
 `undo_filing` returns `undoUnavailable` with `Couldn't undo. The file has since
@@ -1090,8 +1094,11 @@ the index itself. An index failure returns `searchFailed`, never an empty list.
 `matchedIn` is `name`, `text` or `nameAndText`. QR code pictures are also
 found by their saved labels, kind and masked safe details (for example
 `Sample Home`, `Wi-Fi` or `security: WPA`); passwords, keys and full payloads
-are never searchable. No index schema version change is needed, and rebuilds
-keep the same search words.
+are never searchable. No index schema version change is needed. Search itself
+never opens saved QR records: the search words are updated when a QR picture is
+imported, changed by a QR command or Undo, restored, rebuilt, or when the Vault
+is opened. A record edited by hand outside Ligpit is picked up at the next
+Vault opening or rebuild.
 
 ### `get_preview_text(id)`
 
@@ -1250,7 +1257,12 @@ and a damaged record are left out or left alone. `QR Codes` is part of the
 folder scan with no shelf, so its rows are absent from Inbox, all six drawer
 lists and counts and recent filings, while rebuild and start-up repair give the
 same codes back. The index schema stays version 3 and old folders open
-unchanged without creating `QR Codes` or `.ligpit/qr`.
+unchanged without creating `QR Codes` or `.ligpit/qr`. A picture with an unknown
+or plain-link code is filed when its words have no paper sign and either carry
+a card or payment cue (including pay, bank, wallet, merchant and Filipino
+payment words) or are only a very short name (at most two lines of 24
+characters, no digits); money, date, phone, long-number and paper-word signs
+always keep it in Inbox.
 
 ### `qr_open(sha256)`
 

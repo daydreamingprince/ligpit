@@ -256,9 +256,33 @@ fn sanitize_fts_text(text: &str) -> String {
         .collect()
 }
 
+/// Refreshes the search words for one index row. Only QR pictures open their
+/// saved record; other rows use their file name without reading any record.
+pub fn refresh_qr_search_row(root: &std::path::Path, db: &Db, id: i64) -> Result<(), DbError> {
+    let Some(row) = db.file_by_id(id)? else {
+        return Ok(());
+    };
+    let extra = if crate::qr::is_qr_rel_path(&row.vault_rel_path) {
+        match crate::qr::read_record(root, &row.sha256) {
+            Ok(Some(record)) => Some(qr_record_search_text(&record)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let base = basename(&row.vault_rel_path);
+    let name = match extra {
+        Some(extra) if !extra.is_empty() => format!("{base} {extra}"),
+        _ => base.to_string(),
+    };
+    db.set_search_name_if_changed(row.id, &name)?;
+    Ok(())
+}
+
 /// Refreshes the searchable words of filed QR pictures from their saved
 /// records: labels, kind and masked safe details. Never includes secrets.
 /// Damaged or newer records are skipped, leaving the picture findable by name.
+/// Run this once when opening or rebuilding a Vault, never during search.
 pub fn refresh_qr_search(root: &std::path::Path, db: &Db) -> Result<(), DbError> {
     let rows = db.files()?;
     if !rows

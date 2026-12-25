@@ -1387,7 +1387,17 @@ impl Db {
             String::new()
         };
         for (row_id, rel_path) in &rows {
-            let name = crate::search::index_text(basename(rel_path));
+            // Keep the current searchable name (QR labels/kind are added by
+            // the QR update paths); only the OCR text changed here.
+            let existing_name: Option<String> = tx
+                .query_row(
+                    "SELECT name FROM files_fts WHERE rowid = ?1",
+                    params![row_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let name =
+                existing_name.unwrap_or_else(|| crate::search::index_text(basename(rel_path)));
             tx.execute("DELETE FROM files_fts WHERE rowid = ?1", params![row_id])?;
             tx.execute(
                 "INSERT INTO files_fts (rowid, file_id, name, ocr_text) VALUES (?1, ?1, ?2, ?3)",
@@ -1426,7 +1436,14 @@ impl Db {
              WHERE sha256 = ?1 AND vault_rel_path = ?2",
             params![sha256, rel_path, state, engine],
         )?;
-        let name = crate::search::index_text(basename(rel_path));
+        let existing_name: Option<String> = tx
+            .query_row(
+                "SELECT name FROM files_fts WHERE rowid = ?1",
+                params![row_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let name = existing_name.unwrap_or_else(|| crate::search::index_text(basename(rel_path)));
         let ocr_text = if matches!(state, "done" | "partial") {
             crate::search::index_text(text)
         } else {

@@ -133,7 +133,6 @@ impl AppState {
         offset: usize,
     ) -> Result<SearchAnswer, CommandError> {
         let session = self.session()?;
-        let _ = search::refresh_qr_search(&session.root, &session.db);
         let answer = search::search_page(
             &session.db,
             SearchQuery::new(query.as_ref())

@@ -688,10 +688,11 @@ impl AppState {
         if moved {
             enqueue_after_move(&session, &old_rel, &current_rel);
         }
-        let _ = crate::search::refresh_qr_search(&session.root, &session.db);
+        let _ = crate::search::refresh_qr_search_row(&session.root, &session.db, row.id);
         self.record_qr_undo(QrUndoRecord {
             vault_root: session.root.clone(),
             id: row.id,
+            sequence: 0,
             previous_row: row,
             current_row: updated_row,
             previous_record: Some(previous_record),
@@ -802,10 +803,11 @@ impl AppState {
             return Err(error);
         }
         enqueue_after_move(&session, &row.vault_rel_path, &new_rel);
-        let _ = crate::search::refresh_qr_search(&session.root, &session.db);
+        let _ = crate::search::refresh_qr_search_row(&session.root, &session.db, id);
         self.record_qr_undo(QrUndoRecord {
             vault_root: session.root.clone(),
             id,
+            sequence: 0,
             previous_row: row.clone(),
             current_row: updated_row.clone(),
             previous_record,
@@ -873,10 +875,11 @@ impl AppState {
             return Err(error);
         }
         enqueue_after_move(&session, &row.vault_rel_path, &new_rel);
-        let _ = crate::search::refresh_qr_search(&session.root, &session.db);
+        let _ = crate::search::refresh_qr_search_row(&session.root, &session.db, id);
         self.record_qr_undo(QrUndoRecord {
             vault_root: session.root.clone(),
             id,
+            sequence: 0,
             previous_row: row.clone(),
             current_row: updated_row.clone(),
             previous_record,
@@ -1013,8 +1016,9 @@ pub(crate) fn undo_qr_action(
     }
     cleanup_created_dirs(&session.root, &record.created_dirs);
     enqueue_after_move(session, &current_rel, &restored_rel);
-    let _ = crate::search::refresh_qr_search(&session.root, &session.db);
+    let _ = crate::search::refresh_qr_search_row(&session.root, &session.db, id);
     state.forget_qr_undo(id);
+    state.clear_older_undo_for_action(id);
     let restored_name = if restored_filename == restore_name {
         "original"
     } else {

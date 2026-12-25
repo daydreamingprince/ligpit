@@ -2981,9 +2981,34 @@ pub fn write_record(vault: &Path, record: &QrRecord) -> Result<(), QrStoreError>
     })
 }
 
+#[cfg(debug_assertions)]
+static RECORD_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn note_record_read() {
+    #[cfg(debug_assertions)]
+    RECORD_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Test helpers for counting saved-record reads. Compiled out of release.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod testing {
+    use super::RECORD_READS;
+    use std::sync::atomic::Ordering;
+
+    pub fn reset_record_reads() {
+        RECORD_READS.store(0, Ordering::SeqCst);
+    }
+
+    pub fn record_reads() -> usize {
+        RECORD_READS.load(Ordering::SeqCst)
+    }
+}
+
 /// Reads a safe QR record strictly. Returns `None` when the file is absent;
 /// damaged files, newer versions and links are errors, never silently used.
 pub fn read_record(vault: &Path, sha256: &str) -> Result<Option<QrRecord>, QrStoreError> {
+    note_record_read();
     if !metadata::is_valid_sha256(sha256) {
         return Err(QrStoreError::InvalidHash);
     }
@@ -3359,6 +3384,10 @@ static PAPER_SIGN_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"\bbill\b",
         r"\bbilling\b",
         r"\bsingil\b",
+        r"\b(?:claim|stub|parking|admit|queue|pickup|pick-up|repair|voucher|coupon|label|identification|slip|ticket)\b",
+        r"\bid\s+card\b",
+        r"\bhello\b",
+        r"\bhi\s+there\b",
         r"\baccount\s*(?:no\.?|number|num|#)",
         r"\bacct\.?\s*(?:no\.?|number|num|#)",
         r"\bnumero\s+ng\s+account\b",
@@ -3402,6 +3431,11 @@ static PAPER_SIGN_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 static LINK_CARD_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(?:scan|menu|website|site|visit|open|page|details|learn|more|follow|join|download|app|book|table|view|gallery|tap|info|shop|online|event|map|connect|link|code|contact|save|call|email|order|directions|location|review|rate|whatsapp|instagram|facebook|tiktok|youtube|browse|explore|discover|start|chat|help|support)\b")
         .expect("link card words pattern compiles")
+});
+
+static PAYMENT_CARD_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:pay|paying|payment|transfer|receive|receiving|send\s+money|bank|banking|wallet|merchant|counter|checkout|cashier|bayad|magbayad|bayaran|ipadala|padala|tanggap|tumanggap|bangko|pitaka)\b")
+        .expect("payment card words pattern compiles")
 });
 
 static MONEY_DATE_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
@@ -3496,6 +3530,13 @@ fn has_paper_sign(kind: QrKind, text: &str) -> bool {
     if checked.trim().is_empty() {
         return false;
     }
+    // Phone and hidden-account numbers are allowed on payment, contact and
+    // Wi-Fi code cards only; everywhere else a phone number is a paper sign.
+    if !matches!(kind, QrKind::Payment | QrKind::Contact | QrKind::Wifi)
+        && PHONE_NUMBER_PATTERN.is_match(&checked)
+    {
+        return true;
+    }
     if PAPER_SIGN_PATTERNS
         .iter()
         .any(|pattern| pattern.is_match(&checked))
@@ -3527,6 +3568,34 @@ fn has_paper_sign(kind: QrKind, text: &str) -> bool {
 /// outside the code means Inbox for every kind. Other/plain text and plain
 /// links get the whole link care: short lines, no receipt-like numbers and a
 /// code-card cue word when there are words.
+/// A very short name with no digits: at most two trimmed lines, each at most
+/// 24 characters, and no colon label prefix. Measured on invented counter
+/// signs and short papers: shop/person names fit while paper labels are caught
+/// by paper-word signs, dates, amounts, phone numbers or digits first.
+const SHORT_NAME_MAX_LINES: usize = 2;
+const SHORT_NAME_MAX_LINE_CHARS: usize = 24;
+
+fn is_short_name_only(text: &str) -> bool {
+    if text.chars().any(|ch| ch.is_numeric()) {
+        return false;
+    }
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() || lines.len() > SHORT_NAME_MAX_LINES {
+        return false;
+    }
+    lines.iter().all(|line| {
+        let count = line.chars().count();
+        count > 0
+            && count <= SHORT_NAME_MAX_LINE_CHARS
+            && !line.contains(':')
+            && line.chars().any(|ch| ch.is_alphabetic())
+    })
+}
+
 pub(crate) fn words_allow_code(kind: QrKind, text: &str) -> bool {
     if has_paper_sign(kind, text) {
         return false;
@@ -3534,11 +3603,13 @@ pub(crate) fn words_allow_code(kind: QrKind, text: &str) -> bool {
     if matches!(kind, QrKind::Link | QrKind::Other) && text.chars().any(|ch| ch.is_alphanumeric()) {
         let normalized = normalized_words(text);
         let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
+        let card_cue =
+            LINK_CARD_WORDS.is_match(&normalized) || PAYMENT_CARD_WORDS.is_match(&normalized);
         if lines > 3
             || LINK_PAPER_DATA_PATTERNS
                 .iter()
                 .any(|pattern| pattern.is_match(&normalized))
-            || !LINK_CARD_WORDS.is_match(&normalized)
+            || (!card_cue && !is_short_name_only(text))
         {
             return false;
         }
