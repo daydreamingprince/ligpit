@@ -2992,14 +2992,44 @@ pub fn write_record(vault: &Path, record: &QrRecord) -> Result<(), QrStoreError>
 /// other field (including labels a person typed) as it is. Missing, damaged
 /// and newer records are left alone. Returns true only when the file changed.
 pub(crate) fn set_record_contains_sign_in_code(vault: &Path, sha256: &str, contains: bool) -> bool {
-    let Ok(Some(mut record)) = read_record(vault, sha256) else {
-        return false;
-    };
-    if record.contains_sign_in_code == Some(contains) {
-        return false;
+    let path = record_path(vault, sha256);
+    for _ in 0..16 {
+        let Ok(before) = std::fs::read(&path) else {
+            return false;
+        };
+        let Ok(Some(mut record)) = read_record(vault, sha256) else {
+            // Missing, damaged or newer records are left alone.
+            return false;
+        };
+        if record.contains_sign_in_code == Some(contains) {
+            return false;
+        }
+        // If the file changed while it was being read, read it again.
+        if std::fs::read(&path).ok().as_deref() != Some(before.as_slice()) {
+            continue;
+        }
+        record.contains_sign_in_code = Some(contains);
+        let Ok(mut bytes) = serde_json::to_vec_pretty(&record) else {
+            return false;
+        };
+        bytes.push(b'\n');
+        if bytes.len() as u64 > MAX_QR_RECORD_BYTES {
+            return false;
+        }
+        #[cfg(debug_assertions)]
+        if let Some(pause) = testing::take_sign_in_save_pause(sha256) {
+            pause.enter();
+        }
+        // Just before replacing the file, the metadata writer checks that the
+        // record on disk is still byte for byte what was read. If not, read
+        // it again; a newer or damaged record will then be left alone.
+        match metadata::atomic_replace_file_if_unchanged(&path, &before, &bytes) {
+            Ok(true) => return true,
+            Ok(false) => continue,
+            Err(_) => return false,
+        }
     }
-    record.contains_sign_in_code = Some(contains);
-    write_record(vault, &record).is_ok()
+    false
 }
 
 /// True when two saved record byte strings hold the same record apart from
@@ -3028,6 +3058,8 @@ fn note_record_read() {
 #[doc(hidden)]
 pub mod testing {
     use super::RECORD_READS;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
 
     pub fn reset_record_reads() {
         RECORD_READS.with(|reads| reads.set(0));
@@ -3035,6 +3067,78 @@ pub mod testing {
 
     pub fn record_reads() -> usize {
         RECORD_READS.with(|reads| reads.get())
+    }
+
+    /// A test-controlled pause placed between reading a saved record and
+    /// replacing it, to force a change on disk in that gap.
+    pub struct SavePause {
+        started: Mutex<bool>,
+        released: Mutex<bool>,
+        started_cv: Condvar,
+        released_cv: Condvar,
+    }
+
+    impl SavePause {
+        fn new() -> Self {
+            Self {
+                started: Mutex::new(false),
+                released: Mutex::new(false),
+                started_cv: Condvar::new(),
+                released_cv: Condvar::new(),
+            }
+        }
+
+        pub(crate) fn enter(&self) {
+            *self.started.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.started_cv.notify_all();
+            let mut released = self.released.lock().unwrap_or_else(|p| p.into_inner());
+            while !*released {
+                released = self
+                    .released_cv
+                    .wait(released)
+                    .unwrap_or_else(|p| p.into_inner());
+            }
+        }
+
+        pub fn wait_started(&self, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut started = self.started.lock().unwrap_or_else(|p| p.into_inner());
+            while !*started {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let (next, _) = self
+                    .started_cv
+                    .wait_timeout(started, deadline - now)
+                    .unwrap_or_else(|p| p.into_inner());
+                started = next;
+            }
+            true
+        }
+
+        pub fn release(&self) {
+            *self.released.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.released_cv.notify_all();
+        }
+    }
+
+    static SIGN_IN_SAVE_PAUSE: Mutex<Option<(Arc<SavePause>, String)>> = Mutex::new(None);
+
+    pub fn pause_next_sign_in_save(sha256: &str) -> Arc<SavePause> {
+        let pause = Arc::new(SavePause::new());
+        *SIGN_IN_SAVE_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some((Arc::clone(&pause), sha256.to_string()));
+        pause
+    }
+
+    pub(crate) fn take_sign_in_save_pause(sha256: &str) -> Option<Arc<SavePause>> {
+        let mut slot = SIGN_IN_SAVE_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
+        if slot.as_ref().is_some_and(|(_, wanted)| wanted == sha256) {
+            slot.take().map(|(pause, _)| pause)
+        } else {
+            None
+        }
     }
 }
 
@@ -3781,4 +3885,72 @@ pub(crate) fn restore_trashed_bytes(
         path: path.clone(),
         source,
     })
+}
+
+#[cfg(all(test, debug_assertions))]
+mod sign_in_save_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn saved_record(vault: &Path, sha: &str) -> QrRecord {
+        std::fs::create_dir_all(vault.join(".ligpit").join("qr")).expect("qr folder");
+        let mut record = record_for_qr_picture(vault, "QR Codes/Other/QR.png", sha);
+        record.person_label = Some("Before".to_string());
+        record.contains_sign_in_code = None;
+        write_record(vault, &record).expect("write record");
+        record
+    }
+
+    #[test]
+    fn a_record_changed_while_a_sign_in_mark_is_saved_is_read_again_and_kept() {
+        let temp = tempfile::tempdir().expect("temp");
+        let vault = temp.path().join("Vault");
+        let sha = "b".repeat(64);
+        saved_record(&vault, &sha);
+        let pause = testing::pause_next_sign_in_save(&sha);
+        let thread_vault = vault.clone();
+        let thread_sha = sha.clone();
+        let saver = std::thread::spawn(move || {
+            set_record_contains_sign_in_code(&thread_vault, &thread_sha, false)
+        });
+        assert!(pause.wait_started(Duration::from_secs(5)));
+        let mut changed = read_record(&vault, &sha).expect("read").expect("record");
+        changed.person_label = Some("Typed Later".to_string());
+        write_record(&vault, &changed).expect("change record");
+        pause.release();
+        let saved = saver.join().expect("join");
+        let after = read_record(&vault, &sha)
+            .expect("read after")
+            .expect("record after");
+        assert_eq!(after.person_label.as_deref(), Some("Typed Later"));
+        assert_eq!(after.contains_sign_in_code, Some(false));
+        assert!(saved, "the mark should be saved after reading again");
+    }
+
+    #[test]
+    fn a_damaged_or_newer_record_is_left_alone_when_the_mark_save_races() {
+        for newer in [true, false] {
+            let temp = tempfile::tempdir().expect("temp");
+            let vault = temp.path().join("Vault");
+            let sha = "c".repeat(64);
+            saved_record(&vault, &sha);
+            let pause = testing::pause_next_sign_in_save(&sha);
+            let thread_vault = vault.clone();
+            let thread_sha = sha.clone();
+            let saver = std::thread::spawn(move || {
+                set_record_contains_sign_in_code(&thread_vault, &thread_sha, false)
+            });
+            assert!(pause.wait_started(Duration::from_secs(5)));
+            let path = record_path(&vault, &sha);
+            let bytes = if newer {
+                b"{\"version\":99,\"sha256\":\"blocked\"}".to_vec()
+            } else {
+                b"{not json".to_vec()
+            };
+            std::fs::write(&path, &bytes).expect("replace record");
+            pause.release();
+            assert!(!saver.join().expect("join"));
+            assert_eq!(std::fs::read(&path).expect("read raw"), bytes);
+        }
+    }
 }
