@@ -5457,3 +5457,35 @@ fn measure_opening_unchanged_3000_filed_paper_folder() {
         );
     }
 }
+
+#[test]
+fn undo_filing_after_a_later_money_change_moves_the_money_record_path_back_too() {
+    let _serial = test_lock();
+    let fx = fixture_with(TestEngine::fixed(RECEIPT_TEXT), "ligpit-money-undo-path");
+    let (id, rel, sha) = import_ready(&fx, "receipt.png", 81);
+    let filed = file_paper(
+        &fx.state,
+        id,
+        money_edits("Receipts", "700", Some("PHP"), Some("out")),
+    );
+    let filed_path = filed.file.path.clone();
+    assert_ne!(filed_path, rel);
+    fx.state
+        .money_set_currency(id, Some("JPY"))
+        .expect("change currency after filing");
+    let changed = money::read(&fx.root, &sha)
+        .expect("read changed money")
+        .expect("changed money record");
+    assert_eq!(changed.last_known_rel_path, filed_path);
+    let undone = fx.state.undo_filing(id).expect("undo filing after money change");
+    assert_eq!(undone.file.path, rel);
+    let kept = money::read(&fx.root, &sha)
+        .expect("read kept money")
+        .expect("kept money record");
+    assert_eq!(kept.currency.as_deref(), Some("JPY"));
+    assert_eq!(kept.total_minor, changed.total_minor);
+    assert_eq!(
+        kept.last_known_rel_path, rel,
+        "a money record kept after Undo must point at the file's restored path"
+    );
+}

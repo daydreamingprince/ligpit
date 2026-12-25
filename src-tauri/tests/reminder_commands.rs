@@ -1443,3 +1443,29 @@ fn timing_five_thousand_papers_and_five_hundred_reminders() {
         "list_reminders took {list_max:?}"
     );
 }
+
+#[test]
+fn undo_filing_after_a_reminder_change_moves_the_saved_metadata_path_back_too() {
+    let _serial = test_lock();
+    let fx = new_fixture("ligpit-reminder-undo-path");
+    let (id, rel, sha) = import_ready(&fx, "kept.png", 31);
+    let filed = file_everything(&fx.state, id, "Bills", "kept.png");
+    let filed_path = filed.file.path.clone();
+    assert_ne!(filed_path, rel);
+    let due = future_day(5);
+    fx.state
+        .set_reminder(sha.clone(), &due, Some("Changed after filing"))
+        .expect("set reminder after filing");
+    assert_eq!(metadata_of(&fx.root, &sha).last_known_rel_path, filed_path);
+    let undone = fx.state.undo_filing(id).expect("undo filing after reminder change");
+    assert_eq!(undone.file.path, rel);
+    let saved = metadata_of(&fx.root, &sha);
+    assert_eq!(saved.due_date.as_deref(), Some(due.as_str()));
+    assert_eq!(saved.reminder_note.as_deref(), Some("Changed after filing"));
+    assert_eq!(
+        saved.last_known_rel_path, rel,
+        "metadata kept after Undo must point at the file's restored path"
+    );
+    let row = shelf_row_in_inbox(&fx.state, &sha);
+    assert_eq!(row.path, rel);
+}
