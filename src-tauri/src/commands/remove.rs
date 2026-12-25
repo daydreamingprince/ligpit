@@ -584,7 +584,25 @@ impl AppState {
             }
         }
 
-        if let Some(money_bytes) = record.removed_money.as_deref() {
+        let (borrowed_money, borrowed_qr) =
+            self.borrow_removed_record_bytes(&session.root, &record.row.sha256, id);
+        let borrowed_money = if record.removed_money.is_none() {
+            borrowed_money
+        } else {
+            None
+        };
+        let borrowed_qr = if record.removed_qr.is_none() {
+            borrowed_qr
+        } else {
+            None
+        };
+        let restored_borrowed_money = borrowed_money.is_some();
+        let restored_borrowed_qr = borrowed_qr.is_some();
+        let removed_money = record
+            .removed_money
+            .as_deref()
+            .or(borrowed_money.as_deref());
+        if let Some(money_bytes) = removed_money {
             let restore_shop = metadata::read_metadata(&session.root, &record.row.sha256)
                 .ok()
                 .flatten()
@@ -614,7 +632,8 @@ impl AppState {
                 }
             }
         }
-        if let Some(qr_bytes) = record.removed_qr.as_deref() {
+        let removed_qr = record.removed_qr.as_deref().or(borrowed_qr.as_deref());
+        if let Some(qr_bytes) = removed_qr {
             crate::qr::restore_trashed_bytes(&session.root, &record.row.sha256, qr_bytes)
                 .map_err(|_| restore_failed_error())?;
             if let Ok(Some(mut kept)) = crate::qr::read_record(&session.root, &record.row.sha256) {
@@ -624,6 +643,9 @@ impl AppState {
                         .map_err(|_| restore_failed_error())?;
                 }
             }
+        }
+        if restored_borrowed_money || restored_borrowed_qr {
+            self.clear_borrowed_removed_record_bytes(&session.root, &record.row.sha256, id);
         }
         if !super::take_fail_next_index_update() {
             let _ = session.db.restore_removed_row(&restored_row, &ocr_text);

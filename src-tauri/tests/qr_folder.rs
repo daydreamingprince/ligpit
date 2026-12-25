@@ -2121,3 +2121,70 @@ fn restoring_a_removed_qr_picture_with_a_taken_name_updates_the_record_path_and_
         "search finds the restored QR picture at its new path"
     );
 }
+
+
+#[test]
+fn restoring_a_qr_copy_after_both_identical_copies_were_removed_keeps_its_record() {
+    let env = Env::new("qr-folder-remove-both-restore-qr-first");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (_, qr_rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let record_file = record_path(&env.root, &sha);
+    let record_before = read_file(&record_file);
+
+    let extra = env.root.join("Inbox").join("Extra copy.png");
+    write_file(&extra, &bytes);
+    state.rebuild_index().expect("rebuild with extra copy");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let rows = state.qr_list().expect("qr list before removal");
+    assert!(rows.iter().any(|record| record.sha256 == sha));
+    let qr_id = state
+        .get_file(
+            state
+                .search("Sample Home")
+                .expect("search")
+                .results
+                .into_iter()
+                .find(|result| result.path == qr_rel)
+                .expect("QR row")
+                .id,
+        )
+        .expect("QR file")
+        .id;
+    let extra_id = state
+        .list_inbox()
+        .expect("inbox")
+        .into_iter()
+        .find(|view| view.sha256 == sha)
+        .expect("extra copy")
+        .id;
+
+    state.remove_file(qr_id).expect("remove QR copy");
+    assert_eq!(read_file(&record_file), record_before);
+    state.remove_file(extra_id).expect("remove last copy");
+    assert!(!record_file.exists());
+
+    state.restore_removed(qr_id).expect("restore QR copy first");
+    assert_eq!(
+        read_file(&record_file),
+        record_before,
+        "restoring the QR copy brings its saved record back even if the other copy was removed last"
+    );
+    assert!(
+        state
+            .qr_list()
+            .expect("qr list after restore")
+            .iter()
+            .any(|record| record.sha256 == sha),
+        "the restored QR picture is listed in QR Codes again"
+    );
+    assert!(env.path(&qr_rel).is_file());
+    let _ = extra_id;
+}

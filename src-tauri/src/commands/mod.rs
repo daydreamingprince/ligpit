@@ -1450,6 +1450,54 @@ impl AppState {
             .remove(&id);
     }
 
+    /// Identical copies share one money or QR record. When the last copy was
+    /// removed its record bytes were saved on that copy; restoring an earlier
+    /// copy first can still bring the shared record back from it.
+    pub(crate) fn borrow_removed_record_bytes(
+        &self,
+        vault_root: &Path,
+        sha256: &str,
+        except_id: i64,
+    ) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut money = None;
+        let mut qr = None;
+        for (id, record) in &inner.removed {
+            if *id == except_id || record.vault_root != vault_root || record.row.sha256 != sha256 {
+                continue;
+            }
+            if money.is_none() {
+                money = record.removed_money.clone();
+            }
+            if qr.is_none() {
+                qr = record.removed_qr.clone();
+            }
+        }
+        (money, qr)
+    }
+
+    pub(crate) fn clear_borrowed_removed_record_bytes(
+        &self,
+        vault_root: &Path,
+        sha256: &str,
+        except_id: i64,
+    ) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (id, record) in &mut inner.removed {
+            if *id == except_id || record.vault_root != vault_root || record.row.sha256 != sha256 {
+                continue;
+            }
+            record.removed_money = None;
+            record.removed_qr = None;
+        }
+    }
+
     pub(crate) fn mark_copied_in(&self, sha256: &str) {
         self.inner
             .lock()
