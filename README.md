@@ -110,7 +110,7 @@ Outside code is not accepted yet; [CONTRIBUTING.md](CONTRIBUTING.md) explains wh
 
 ## The name
 
-Ligpit (say "leeg-PEET") is a Tagalog word for clearing things away and putting them back where they belong. It is what you do with the table after a meal, and what this app does with your papers.
+Ligpit (say "League Peat") is a Tagalog word for clearing things away and putting them back where they belong. It is what you do with the table after a meal, and what this app does with your papers.
 
 ## Who makes this
 
