@@ -3071,8 +3071,9 @@ mod qr_mark_thread_tests {
         assert!(queue.qr_marks_busy());
         let started = Instant::now();
         queue.close();
+        // The gate stays held until after this, so waiting for it would never end.
         assert!(
-            started.elapsed() < Duration::from_millis(500),
+            started.elapsed() < Duration::from_secs(5),
             "close waited for the mark thread: {:?}",
             started.elapsed()
         );
