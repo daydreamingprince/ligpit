@@ -15,13 +15,15 @@
 
 <img src="docs/images/desk.gif" alt="Ligpit in use. Three files are dropped on an empty desk and read. The warranty card is described in one sentence, hedge trimmer is changed to hedge cutter, and the paper is filed: it is stamped and drops into the Warranties drawer. Then a search for warranty finds it." width="820">
 
-*Ligpit as it is in the source today. Every paper, shop and number in these pictures is made up.*
+*Every paper, shop and number in these pictures is made up.*
 
 </div>
 
-Ligpit will be a free, offline desktop app for macOS and Windows that files your receipts, bills, warranties, IDs and PDFs into ordinary folders you own, with no account.
+Ligpit is a free, offline desktop app for macOS and Windows that files your receipts, bills, warranties, IDs and PDFs into ordinary folders you own, with no account.
 
-**There is nothing to download yet.** Ligpit is in early development and has no release.
+**Download version 0.1.0:** [Mac](https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/Ligpit_0.1.0_aarch64.dmg) · [Windows](https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/Ligpit_0.1.0_x64-setup.exe) · [SHA256SUMS.txt](https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/SHA256SUMS.txt)
+
+Read [how to install it](docs/install.md) first. It is an early preview, and the builds are unsigned, so your computer warns you the first time you open it. The Mac version needs an Apple Silicon Mac with macOS 13 or later. I have not tried the Windows version by hand yet.
 
 ## See it
 
@@ -45,23 +47,27 @@ Ligpit will be a free, offline desktop app for macOS and Windows that files your
 | Part | Today |
 | --- | --- |
 | Design | Approved. You can [try the preview](#see-the-design). |
-| App | Importing, text reading, naming, filing, undo and search work when built from source. [See what's new](CHANGELOG.md). |
+| App | Importing, text reading, naming, filing, undo and search work. [See what's new](CHANGELOG.md). |
 | macOS and Windows | Automated checks build and test the app on both. It has not been tried by hand on Windows. |
+| Release | 0.1.0, an early preview. |
 
-## Planned
-
-Filing and search already work in the source; much of the rest of this list is still to be built.
+## What works
 
 - Drop in a photo, scan or PDF. Ligpit suggests a name, a date and one of six drawers: Receipts, Warranties, Bills, IDs, Medical and Important. You check it and press Enter.
 - Search by file name, by the words on the page or by a date. A misspelled word finds the closest word in your papers.
+- Undo a filing, a move or a rename.
+
+For search, Ligpit keeps the text it reads, with your notes and dates, in a hidden `.ligpit` folder inside your folder, and a search index in its own app folder. If your folder syncs to a cloud service, the `.ligpit` folder syncs too.
+
+## Planned
+
+These are not in version 0.1.0.
+
 - Reminders for things that expire or need paying.
 - Send a photo from your phone over your home Wi-Fi.
 - Shrink, merge, clean up, visually sign and black out PDFs.
-- Undo a filing, a move or a rename.
 - Find and sort QR codes of every kind (payment, Wi-Fi, link, contact, ticket or pass, event, sign-in code and other), read offline, with the original ready to scan.
 - Read amounts and currency from receipts, bills and payslips, and see spending by month, shop and drawer on a Money page.
-
-For search, Ligpit keeps the text it reads, with your notes and dates, in a hidden `.ligpit` folder inside your folder, and a search index in its own app folder. If your folder syncs to a cloud service, the `.ligpit` folder syncs too.
 
 The details are in the [UI spec](docs/design/v1-ui-spec.md), the [architecture](docs/plans/v1-architecture.md) and the [task list](docs/plans/v1-tasks.md).
 
@@ -98,13 +104,13 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 - Try the design preview and say where it confused you.
 - Suggest an idea or report a problem in an issue.
-- Offer to test on your computer once there is something to test.
+- Test it on your computer, especially on Windows, and say what happened.
 
 Outside code is not accepted yet; [CONTRIBUTING.md](CONTRIBUTING.md) explains why and what is welcome. Please never attach a real document to an issue. For security problems, follow [SECURITY.md](SECURITY.md). Everyone here is expected to follow the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## The name
 
-Ligpit (say "leeg-PEET") is a Tagalog word for clearing things away and putting them back where they belong. It is what you do with the table after a meal, and what this app is meant to do with your papers.
+Ligpit (say "leeg-PEET") is a Tagalog word for clearing things away and putting them back where they belong. It is what you do with the table after a meal, and what this app does with your papers.
 
 ## Who makes this
 

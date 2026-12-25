@@ -1,14 +1,14 @@
 # Security policy
 
-Ligpit has no releases yet. This policy describes what will be supported and what to report once builds exist.
+This policy says which versions get security fixes and what to report.
 
 ## Supported versions
 
-Once releases begin, only the latest release receives security fixes, including during the 0.x preview period. Older releases are not supported.
+Only the latest release receives security fixes, including during the 0.x preview period. Older releases are not supported.
 
 | Version | Supported |
 | --- | --- |
-| Latest release | Yes, once releases begin |
+| Latest release | Yes |
 | Older releases | No |
 
 ## Reporting a vulnerability

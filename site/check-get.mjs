@@ -42,9 +42,9 @@ async function open({ release, ...options } = {}) {
 const shown = page => page.evaluate(() => ['mac', 'windows'].filter(id => document.getElementById(id).getClientRects().length));
 const visibleText = page => page.evaluate(() => document.body.innerText.replace(/\s+/g, ' '));
 
-test('one switch, set to not out yet', () => {
+test('one switch, set to out', () => {
   assert.equal([...html.matchAll(/data-release="/g)].length, 1);
-  assert.match(html, /<html[^>]* data-release="soon"/);
+  assert.match(html, /<html[^>]* data-release="out"/);
 });
 
 test('a page turned to "out" has its sizes filled in', () => {
@@ -106,7 +106,7 @@ test('shows your own system first, the other one click away', async () => {
 
 test('not out: no download link. Out: both downloads from the official page', async () => {
   const downloads = page => page.evaluate(() => [...document.querySelectorAll('a[href*="/releases/download/"]')].filter(a => a.getClientRects().length).map(a => a.href));
-  const soon = await open({ javaScriptEnabled: false });
+  const soon = await open({ javaScriptEnabled: false, release: 'soon' });
   assert.deepEqual(await downloads(soon.page), []);
   assert.match(await visibleText(soon.page), /nothing to download yet/i);
   assert.doesNotMatch(await visibleText(soon.page), /SIZE NOT FILLED/);

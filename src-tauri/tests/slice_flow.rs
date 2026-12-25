@@ -3501,7 +3501,15 @@ fn import_mid_drop_after_the_vault_folder_was_renamed_creates_nothing() {
     assert!(wait_until(Duration::from_secs(60), || {
         state.list_inbox().expect("inbox").len() == 1
     }));
-    std::fs::rename(&vault_root, &renamed_root).expect("rename folder");
+    // Windows refuses to rename a folder while a file in it is open, and the
+    // first paper is read in the background; a virus scan may hold it as well.
+    assert!(state.wait_until_ocr_idle(Duration::from_secs(60)));
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            std::fs::rename(&vault_root, &renamed_root).is_ok()
+        }),
+        "rename folder"
+    );
     pause.release();
     let imported = worker
         .join()

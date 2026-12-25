@@ -14,8 +14,8 @@ body:
     id: app-version
     attributes:
       label: App version
-      description: The version you use, or "no release yet" if you have not run a build.
-      placeholder: "0.2.0"
+      description: The version you use, or "built from source".
+      placeholder: "0.1.0"
     validations:
       required: true
   - type: dropdown

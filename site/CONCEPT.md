@@ -58,7 +58,7 @@ Keeping it fast: one WebGL canvas for the whole page; only the stop in view is a
 
 1. **The mess.** "Put your papers away." Four made-up papers above six drawers. Enter, click or tap: stamp, drop, drawer. Undo works. It finishes with "All four, put away."
 2. **Check what it read.** A receipt whose date could be read two ways. Change the item or the store, swap the date, pick a drawer: the file name follows, and the place each word was read from lights up on the paper.
-3. **Ordinary folders.** A column of drawers that is also the planned folder tree: Ligpit Vault, Inbox, six shelves, a folder per year. One drawer open at a time. The receipt from section 2 moves with the drawer chosen there.
+3. **Ordinary folders.** A column of drawers that is also the real folder tree: Ligpit Vault, Inbox, six shelves, a folder per year. One drawer open at a time. The receipt from section 2 moves with the drawer chosen there.
 4. **Search by name or words.** A search over the words drawn on the made-up papers, with a marker on the page itself. Then the calendar page: mark a reminder done, or undo it.
 5. **Ligpit does not upload your papers.** A still section. Says where the read text is kept, and that it syncs if the folder does.
 6. **What is built so far.** The README table on one straight sheet, with GitHub and the museum.
@@ -97,8 +97,8 @@ The drawers sit right under the paper, in two rows of three, so the drop is seen
 
 **One switch.** The `<html>` tag of `public/get/index.html` carries `data-release`:
 
-- `soon` (now): no download button, and the page says there is nothing to download yet.
-- `out`: 0.1.0 is published, with a button for each system.
+- `soon` (before a release): no download button, and the page says there is nothing to download yet.
+- `out` (now): 0.1.0 is published, with a button for each system.
 
 To flip it when the release is published:
 
