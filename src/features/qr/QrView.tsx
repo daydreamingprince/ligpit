@@ -70,35 +70,37 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
   // A delayed focus waits for the next draw, so the new row or screen is
   // already in the page before its element is looked for. Still never takes
   // the keyboard from Search, Preview, About or another layer.
-  const [wantedFocus, setWantedFocus] = useState<{ id: number; selectors?: string[]; run?: () => void } | null>(null);
+  const wantedFocus = useRef<{ id: number; selectors?: string[]; run?: () => void } | null>(null);
   const focusSeq = useRef(0);
+  const [, setFocusSeq] = useState(0);
   const focusAfterDraw = useCallback((target: string[] | (() => void)) => {
     const id = ++focusSeq.current;
-    setWantedFocus(typeof target === 'function' ? { id, run: target } : { id, selectors: target });
+    wantedFocus.current = typeof target === 'function' ? { id, run: target } : { id, selectors: target };
+    setFocusSeq(id);
   }, []);
   useEffect(() => {
-    if (!wantedFocus) return;
+    const wanted = wantedFocus.current;
+    if (!wanted) return;
     if (!focusFree()) {
-      setWantedFocus(null);
+      wantedFocus.current = null;
       return;
     }
-    if (wantedFocus.run) {
-      const run = wantedFocus.run;
-      setWantedFocus(null);
-      run();
+    if (wanted.run) {
+      wantedFocus.current = null;
+      wanted.run();
       return;
     }
-    for (const selector of wantedFocus.selectors ?? []) {
+    for (const selector of wanted.selectors ?? []) {
       const element = root.current?.querySelector<HTMLElement>(selector);
       if (!element) continue;
       // A button still disabled while a read finishes keeps the wish until it
-      // can take the keyboard on a later draw.
+      // can take the keyboard on a later draw, unless the person acts first.
       if (element.matches(':disabled')) return;
-      setWantedFocus(null);
+      wantedFocus.current = null;
       element.focus();
       return;
     }
-    setWantedFocus(null);
+    wantedFocus.current = null;
   });
 
   useEffect(() => {
@@ -398,9 +400,35 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
     }
   };
   useEffect(() => {
-    const listen = (event: KeyboardEvent) => keys.current(event);
+    const dropWish = () => {
+      wantedFocus.current = null;
+    };
+    const listen = (event: KeyboardEvent) => {
+      dropWish();
+      keys.current(event);
+    };
+    const dropOnFocus = (event: FocusEvent) => {
+      // A dialog closing can leave focus on the body; that is not the person
+      // moving the keyboard.
+      if (event.target === document.body || event.target === document.documentElement) return;
+      dropWish();
+    };
     window.addEventListener('keydown', listen, true);
-    return () => window.removeEventListener('keydown', listen, true);
+    window.addEventListener('pointerdown', dropWish, true);
+    window.addEventListener('mousedown', dropWish, true);
+    window.addEventListener('click', dropWish, true);
+    window.addEventListener('touchstart', dropWish, true);
+    window.addEventListener('input', dropWish, true);
+    document.addEventListener('focusin', dropOnFocus, true);
+    return () => {
+      window.removeEventListener('keydown', listen, true);
+      window.removeEventListener('pointerdown', dropWish, true);
+      window.removeEventListener('mousedown', dropWish, true);
+      window.removeEventListener('click', dropWish, true);
+      window.removeEventListener('touchstart', dropWish, true);
+      window.removeEventListener('input', dropWish, true);
+      document.removeEventListener('focusin', dropOnFocus, true);
+    };
   }, []);
 
   const opened = chosen ? state.opened[chosen.sha256] : undefined;
