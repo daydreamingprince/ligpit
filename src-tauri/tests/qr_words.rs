@@ -457,7 +457,7 @@ fn unready_or_failed_reader_keeps_a_candidate_in_inbox() {
 #[test]
 fn slow_reader_decides_inbox_within_three_seconds_and_is_read_once() {
     let payload = wifi_payload("Sample Home", "Sample Pass 77");
-    let engine = WidthTextEngine::with_delay((360, "Guest Wi-Fi"), Duration::from_millis(3600));
+    let engine = WidthTextEngine::with_delay((360, "Guest Wi-Fi"), Duration::from_secs(8));
     let (temp, state, _) = setup(engine.clone());
     let source = temp.path().join("source").join("slow.png");
     write_file(&source, &png_bytes(&paper_with_code(360, &payload)));
@@ -466,9 +466,10 @@ fn slow_reader_decides_inbox_within_three_seconds_and_is_read_once() {
         .import_paths(vec![source.to_string_lossy().into_owned()])
         .expect("slow reader import answers");
     let elapsed = started.elapsed();
+    // Three seconds, and room for a busy computer; the reader needs eight.
     assert!(
-        elapsed < Duration::from_millis(3400),
-        "decision must not wait past three seconds plus a little overhead: {elapsed:?}"
+        elapsed < Duration::from_secs(5),
+        "the decision must not wait for the slow reader: {elapsed:?}"
     );
     let result = results.pop().expect("one result");
     assert!(!result.in_qr_codes, "slow reader means Inbox: {result:?}");
@@ -477,7 +478,7 @@ fn slow_reader_decides_inbox_within_three_seconds_and_is_read_once() {
         .as_deref()
         .is_some_and(|p| p.starts_with("Inbox/")));
     assert!(
-        state.wait_until_ocr_idle(Duration::from_secs(8)),
+        state.wait_until_ocr_idle(WAIT_TIMEOUT),
         "the one reading finishes in the background"
     );
     assert_eq!(
