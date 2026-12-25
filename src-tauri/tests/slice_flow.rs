@@ -3533,3 +3533,25 @@ fn import_mid_drop_after_the_vault_folder_was_renamed_creates_nothing() {
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0].path, "Inbox/drop-0.png");
 }
+
+#[test]
+fn set_mute_keeps_the_chosen_vault_path_when_settings_break_mid_run() {
+    let temp = temp_dir("ligpit-slice-broken-mute-running");
+    let app_data = temp.path().join("app-data");
+    let root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine("LOREM IPSUM 4711"));
+    choose_vault(&state, &root);
+    assert_eq!(state.vault_status().state, VaultState::Ready);
+    write_file(&settings::settings_path(&app_data), b"{broken settings");
+
+    let view = state.set_mute(true).expect("set mute repairs broken settings");
+    assert!(view.mute);
+    let fresh = settings::read_settings(&app_data).expect("fresh settings read");
+    assert_eq!(
+        fresh.vault_path.as_deref(),
+        Some(root.as_path()),
+        "repairing settings mid-run must not forget the open Vault"
+    );
+    let reopened = AppState::new(&app_data, engine("LOREM IPSUM 4711"));
+    assert_eq!(reopened.vault_status().state, VaultState::Ready);
+}

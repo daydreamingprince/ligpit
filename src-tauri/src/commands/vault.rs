@@ -551,7 +551,21 @@ impl AppState {
     pub fn set_mute(&self, mute: bool) -> Result<SettingsView, CommandError> {
         self.wait_initialized();
         let _maintenance = self.lock_lifecycle();
+        let known_vault = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner
+                .session
+                .as_ref()
+                .map(|session| session.root.clone())
+                .or_else(|| inner.status.vault.as_deref().map(PathBuf::from))
+        };
         let (current, _) = settings::update_settings_or_repair(&self.app_data_dir, |current| {
+            if current.vault_path.is_none() {
+                current.vault_path = known_vault;
+            }
             current.mute = mute;
         })
         .map_err(|_| {
