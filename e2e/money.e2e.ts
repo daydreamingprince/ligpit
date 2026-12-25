@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { auditPage } from './audit';
+import { layoutIssues } from './layout';
 
 test('Money opens from the top bar, brings a paper out and goes back to the desk', async ({ page }) => {
   await page.goto('/dev.html?scene=money');
@@ -28,10 +29,13 @@ test('the three places share one header, one way back and the same keys', async 
     await expect(page.getByRole('group', { name: 'Drawers' })).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(entry).toBeFocused();
-    // By its key from the desk: Escape comes back to the desk.
+    // By its key: Escape comes back to the desk. On the desk with waiting papers R is
+    // the basket's key (main's newer look), so the hidden Money key is tried from QR codes.
     await page.locator('.win').focus();
+    if (name === 'Money') await page.keyboard.press('q');
     await page.keyboard.press(key);
     await expect(entry).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('group', { name: 'Drawers' })).toBeVisible();
     await expect(page.locator('.win')).toBeFocused();
@@ -43,6 +47,7 @@ test('Search opens over a place and Escape comes back to it', async ({ page }) =
   await expect(page.locator('.qr-sheet')).toBeVisible();
   await page.keyboard.press('ControlOrMeta+k');
   await expect(page.getByRole('dialog', { name: 'Search' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Search names and words' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog', { name: 'Search' })).toHaveCount(0);
   await expect(page.getByRole('heading', { level: 1, name: 'QR codes' })).toBeVisible();
@@ -82,4 +87,29 @@ test('the Money page and the amount sentence have names and readable contrast', 
       expect(await auditPage(page), `${scene} ${theme}`).toEqual([]);
     }
   }
+});
+
+test('the amount sentence holds at 200% text in the smallest window', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  for (const scene of ['amount-known', 'amount-unknown', 'amount-doubt']) {
+    await page.goto(`/dev.html?scene=${scene}`);
+    await expect(page.locator('.sentence')).toBeVisible();
+    await page.evaluate(() => (document.documentElement.style.fontSize = '200%'));
+    await expect(page.locator('.sentence')).toBeVisible();
+    expect(await layoutIssues(page), scene).toEqual([]);
+  }
+});
+
+test('the currency question works by keyboard alone', async ({ page }) => {
+  await page.goto('/dev.html?scene=amount-unknown');
+  const ask = page.getByRole('button', { name: 'Which currency? Choose' });
+  await expect(ask).toBeVisible();
+  await ask.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog', { name: 'Currency and direction' })).toBeVisible();
+  // The menu opens on the current direction; three steps take it to the first currency, PHP.
+  for (let i = 0; i < 3; i += 1) await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('textbox', { name: /^Amount/ })).toHaveText('₱1,240.00');
+  await expect(page.locator('.sentence')).toContainText('for ₱1,240.00.');
 });

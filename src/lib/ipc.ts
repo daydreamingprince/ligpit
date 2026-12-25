@@ -131,14 +131,15 @@ export interface SuggestionView {
 
 export interface FileEdits {
   shelf?: Shelf;
-  date?: string;
-  store?: string;
-  item?: string;
-  filename?: string;
-  dueDate?: string;
-  totalMinor?: string;
-  currency?: string;
-  moneyDirection?: MoneyDirection;
+  date?: string | null;
+  store?: string | null;
+  item?: string | null;
+  filename?: string | null;
+  dueDate?: string | null;
+  reminderNote?: string | null;
+  totalMinor?: string | null;
+  currency?: string | null;
+  moneyDirection?: MoneyDirection | null;
 }
 
 export interface ImportProgress {

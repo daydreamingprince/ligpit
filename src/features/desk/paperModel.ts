@@ -40,7 +40,8 @@ export interface PaperMoney {
 
 function moneyOf(known: SuggestionView | null, edits: Edits): PaperMoney | null {
   const read = known?.money;
-  if (!read) return null;
+  // A reading with no amount says nothing; the sentence stays exactly as it was before amounts.
+  if (!read || (read.totalMinor === null && edits.amount === undefined)) return null;
   const sure = read.currencyIsGuess ? null : read.currency;
   const currency = edits.currency ?? sure;
   const readAs = read.totalMinor === null ? '' : toDecimal(BigInt(read.totalMinor), placesOf(read.currency));
@@ -262,7 +263,9 @@ export function editsForEngine(paper: Paper, edits: Edits): FileEdits {
   if (paper.money) {
     if (edits.amount !== undefined || edits.currency !== undefined) {
       out.totalMinor = paper.money.amount ? toMinor(paper.money.amount, placesOf(paper.money.currency)).minor.toString() : '';
-      if (paper.money.currency) out.currency = paper.money.currency;
+      // Only a currency the person chose or confirmed is sent; a clear sign or a guess is
+      // carried by the core's own reading, and editing the amount alone remembers no shop.
+      if (edits.currency !== undefined && paper.money.currency) out.currency = paper.money.currency;
     }
     if (edits.direction !== undefined) out.moneyDirection = edits.direction;
   }

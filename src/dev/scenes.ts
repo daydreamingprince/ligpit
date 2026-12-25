@@ -17,6 +17,8 @@ const SHELVES: Scenario['shelves'] = [
 export interface Scene {
   title: string;
   scenario: Scenario;
+  /** A hidden screen opened only for the development page; the app has no way in. */
+  place?: 'money' | 'codes';
   /** Events to send once the window is listening. */
   after?: (core: FakeCore) => Promise<unknown> | void;
   /** Replaces the bundled changelog on the What's new screen. */
@@ -47,12 +49,11 @@ const openWhatsNew = async () => {
 const news = (title: string, whatsNew?: Scene['whatsNew']): Scene => ({ title, scenario: desk('warranty'), after: openWhatsNew, whatsNew });
 
 // The Money page and the amount in the filing sentence.
-const openMoney = () => document.querySelector<HTMLButtonElement>('[data-place="money"]')?.click();
 const moneyPage = (title: string, money = moneyDemo(), after?: () => void): Scene => ({
   title,
   scenario: { ...desk('warranty'), money },
+  place: 'money',
   after: async () => {
-    openMoney();
     if (!after) return;
     await new Promise((done) => setTimeout(done, 400));
     after();
@@ -163,6 +164,5 @@ export const SCENES: Record<string, Scene> = {
 };
 
 // QR codes (version 0.2).
-const openCodes = () => document.querySelector<HTMLButtonElement>('.codes-entry')?.click();
-SCENES.qr = { title: 'QR codes', scenario: { ...desk('warranty'), qr: sampleCodes() }, after: openCodes };
-SCENES['qr-empty'] = { title: 'QR codes, none yet', scenario: desk('warranty'), after: openCodes };
+SCENES.qr = { title: 'QR codes', scenario: { ...desk('warranty'), qr: sampleCodes() }, place: 'codes' };
+SCENES['qr-empty'] = { title: 'QR codes, none yet', scenario: desk('warranty'), place: 'codes' };

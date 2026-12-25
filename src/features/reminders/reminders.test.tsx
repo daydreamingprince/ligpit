@@ -191,7 +191,7 @@ describe('the reminder on a filed paper', () => {
     const core = installFakeCore({ shelves: DRAWERS });
     render(<ReminderEditor file={{ ...paper, shelf: 'Bills' }} />);
     fireEvent.click(screen.getByRole('button', { name: 'Add a reminder' }));
-    write('Date to remember', '4 Jan 2027');
+    write('Date to remember, add a date', '4 Jan 2027');
     expect(await screen.findByText('Reminder set for 4 Jan 2027.')).toBeTruthy();
     write('Note', 'Pay at the counter');
     expect(await screen.findByText('Note saved.')).toBeTruthy();

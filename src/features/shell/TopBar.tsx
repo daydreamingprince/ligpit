@@ -19,10 +19,12 @@ interface Props {
   place?: Place | null;
   /** Goes to a place, or back to the desk from the one already open. */
   onPlace?: (place: Place) => void;
+  /** Which places to show; the development page shows the hidden ones too. */
+  places?: readonly (typeof PLACES)[number][];
   mac?: boolean;
 }
 
-export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, place, onPlace, mac = isMac() }: Props) {
+export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, place, onPlace, places = PLACES, mac = isMac() }: Props) {
   return (
     <header className="top">
       {bare ? <span className="word">Ligpit</span> : <AboutName onOpenLink={onOpenLink} />}
@@ -40,7 +42,7 @@ export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, p
           <span className="grow" />
           {onPlace && (
             <nav className="places" aria-label="Places">
-              {PLACES.map(({ id, label, key, icon }) => (
+              {places.map(({ id, label, key, icon }) => (
                 <button
                   key={id}
                   type="button"

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { fake, type FakePaper } from '../../dev/papers';
 import type { AmountReading } from '../../lib/ipc';
-import { buildPaper, editsForEngine, type Edits } from '../desk/paperModel';
+import { buildPaper, editsForEngine, plainSentence, type Edits } from '../desk/paperModel';
 import { Sentence } from '../desk/Sentence';
 
 afterEach(cleanup);
@@ -35,6 +35,47 @@ const type = (value: string) => {
 };
 const sent = (paper: FakePaper) => editsForEngine(buildPaper(paper.view, paper.suggestion, edits, false), edits);
 
+it('says nothing about money for a paper with no amount, exactly as in 0.1.0', () => {
+  const paper = receipt({ totalMinor: null, currency: null, moneyDirection: 'out', amountNeedsCheck: true, currencyIsGuess: false });
+  const plain = fake(1, 'receipt');
+  const sentenceOf = (one: FakePaper) => {
+    const built = buildPaper(one.view, one.suggestion, {}, false);
+    return { keys: built.keys, title: built.title, filename: built.filename, sentence: plainSentence(built) };
+  };
+  expect(sentenceOf(paper)).toEqual(sentenceOf(plain));
+  render(<Harness paper={paper} />);
+  expect(sentence()).not.toMatch(/amount|which currency/i);
+  expect(screen.queryByRole('textbox', { name: /^Amount/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Which currency/ })).toBeNull();
+  expect(sent(paper)).toEqual({ shelf: 'Receipts' });
+  expect(screen.getByRole('button', { name: /File it/ }).getAttribute('aria-disabled')).toBe('false');
+});
+
+it('keeps every digit of a very large total in the sentence', () => {
+  const paper = receipt({ totalMinor: '9223372036854775807', currency: 'PHP' });
+  render(<Harness paper={paper} />);
+  expect(amount().textContent).toBe('₱92,233,720,368,547,758.07');
+  expect(sentence()).toContain('₱92,233,720,368,547,758.07.');
+  expect(sent(paper)).toEqual({ shelf: 'Receipts' });
+});
+
+it('lets an emptied amount be filled in again or left empty', () => {
+  const paper = receipt();
+  render(<Harness paper={paper} />);
+  type('');
+  expect(amount().textContent).toBe('');
+  expect(sentence()).toContain('for .');
+  expect(sent(paper)).toMatchObject({ totalMinor: '' });
+  expect(sent(paper).currency).toBeUndefined();
+  type('12.50');
+  expect(amount().textContent).toBe('₱12.50');
+  expect(sent(paper)).toMatchObject({ totalMinor: '1250' });
+  expect(sent(paper).currency).toBeUndefined();
+  type('');
+  expect(sent(paper)).toMatchObject({ totalMinor: '' });
+  expect(sent(paper).currency).toBeUndefined();
+});
+
 it('says the amount in the sentence, and sends nothing the person did not change', () => {
   const paper = receipt();
   render(<Harness paper={paper} />);
@@ -47,7 +88,20 @@ it('takes a typed amount as whole smallest units', () => {
   render(<Harness paper={paper} />);
   type('1,300.5');
   expect(amount().textContent).toBe('₱1,300.50');
-  expect(sent(paper)).toMatchObject({ totalMinor: '130050', currency: 'PHP' });
+  expect(sent(paper)).toMatchObject({ totalMinor: '130050' });
+  expect(sent(paper).currency).toBeUndefined();
+});
+
+it('sends no currency when only the amount is typed, so a shop is not remembered by accident', () => {
+  const clear = receipt();
+  render(<Harness paper={clear} />);
+  type('12.50');
+  expect(sent(clear)).toEqual({ shelf: 'Receipts', totalMinor: '1250' });
+  cleanup();
+  const guessed = receipt({ currency: 'USD', currencyIsGuess: true, totalMinor: '124000' });
+  render(<Harness paper={guessed} />);
+  type('12.50');
+  expect(sent(guessed)).toEqual({ shelf: 'Receipts', totalMinor: '1250' });
 });
 
 it('puts the old amount back when the typed one cannot be read', () => {

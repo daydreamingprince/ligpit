@@ -24,7 +24,7 @@ import { isMac } from './features/shell/platform';
 import { ShelfView } from './features/look/ShelfView';
 import { MoneyPage } from './features/money/MoneyPage';
 import { QrView } from './features/qr/QrView';
-import { PLACE_KEYS, type Place } from './features/shell/places';
+import { PLACE_KEYS, isPlaceEnabled, placesFor, type Place } from './features/shell/places';
 import { Preview } from './features/look/Preview';
 import { Search, type Recent } from './features/look/Search';
 import { ComingUp } from './features/reminders/ComingUp';
@@ -153,7 +153,14 @@ function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id
   );
 }
 
-export default function App() {
+interface AppProps {
+  /** Development page only: shows every place and opens a hidden screen for its scenes and browser visits. */
+  dev?: boolean;
+  devPlace?: Place;
+}
+
+export default function App({ dev = false, devPlace }: AppProps = {}) {
+  const places = useMemo(() => placesFor(dev), [dev]);
   const [searching, setSearching] = useState(false);
   const [recent, setRecent] = useState<Recent[]>([]);
   const lastQuery = useRef('');
@@ -185,7 +192,7 @@ export default function App() {
 
   const reminders = useMemo(createRemindersStore, []);
   // Coming Up, Money and QR codes each take the desk's place, below the same top bar.
-  const [place, setPlace] = useState<Place | null>(null);
+  const [place, setPlace] = useState<Place | null>(dev ? devPlace ?? null : null);
   const placeOpener = useRef<HTMLElement | null>(null);
   const leave = useCallback(() => {
     const from = placeOpener.current;
@@ -199,6 +206,7 @@ export default function App() {
     });
   }, []);
   const go = useCallback((next: Place) => {
+    if (!isPlaceEnabled(next, dev)) return;
     if (place === next) return leave();
     if (!place) placeOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setPreview(null);
@@ -208,7 +216,7 @@ export default function App() {
     // A filing slip offers Undo, which would reach a desk that is out of sight.
     if (store.getState().slip?.undo) store.hideSlip();
     setPlace(next);
-  }, [place, leave, store]);
+  }, [place, leave, store, dev]);
   useEffect(() => {
     if (!desk) return;
     void reminders.load();
@@ -331,7 +339,7 @@ export default function App() {
         return;
       }
       // The place keys work from the desk and from every place; a layer on top keeps them.
-      const to = PLACE_KEYS[key];
+      const to = PLACE_KEYS[key] ?? places.find((option) => option.key.toLowerCase() === key)?.id;
       if (to) {
         event.preventDefault();
         if (!event.repeat && !document.querySelector('[role="dialog"]')) go(to);
@@ -432,6 +440,7 @@ export default function App() {
         onSearch={search}
         onAddFiles={() => void choose()}
         place={place}
+        places={places}
         onPlace={go}
         onOpenLink={openAboutLink}
       />

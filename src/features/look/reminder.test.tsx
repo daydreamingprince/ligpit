@@ -13,7 +13,7 @@ it('sets a reminder on a filed paper, says its date once, and Cmd+Z takes it bac
   render(<App />);
   fireEvent.click(await screen.findByRole('button', { name: /Open Receipts/ }));
   fireEvent.click(await screen.findByRole('button', { name: 'Add a reminder' }));
-  const date = screen.getByRole('textbox', { name: 'Date to remember' });
+  const date = screen.getByRole('textbox', { name: /^Date to remember/ });
   date.textContent = '4 Mar 2027';
   fireEvent.input(date);
   fireEvent.blur(date);

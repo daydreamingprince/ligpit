@@ -2,9 +2,10 @@
 import { emit } from '@tauri-apps/api/event';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import {
-  SHELVES, type FileEdits, type FileView, type ImportedFile, type OcrProgress, type OcrState, type Shelf, type ShelfSummary, type SuggestionView, type VaultInspect, type VaultStatus,
+  SHELVES, type AmountReading, type DocKind, type FileEdits, type FileView, type ImportedFile, type MoneyDirection, type OcrProgress, type OcrState, type Shelf, type ShelfSummary, type SuggestionView, type VaultInspect, type VaultStatus,
 } from '../lib/ipc';
 import { buildPaper } from '../features/desk/paperModel';
+import { isCurrency, placesOf } from '../features/money/money';
 import { moneyDemo, type MoneyDemo } from './moneyDemo';
 import { fake, type FakePaper } from './papers';
 import { fakeReminders, type FakeReminders } from '../features/reminders/fake';
@@ -389,8 +390,8 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     const end = Math.min(text.length, at.index! + at[0].length + 60);
     return marked(text.slice(start, end), terms, prefix);
   };
-  const editOptional = (edit: string | undefined, fallback: string | null | undefined) =>
-    edit === undefined ? fallback ?? null : edit.trim() || null;
+  const editOptional = (edit: string | null | undefined, fallback: string | null | undefined) =>
+    edit === undefined || edit === null ? fallback ?? null : edit.trim() || null;
   const already = (shelf: string): FileView[] => {
     const at = (SHELVES as readonly string[]).indexOf(shelf);
     const filedNow = [...moved.values()].filter((m) => m.shelf === shelf).length;
@@ -483,10 +484,332 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       }, 0);
     }, 0);
   };
+  // Money records and typed currency answers, following the real core's rules.
+  type FakeMoneyRecord = {
+    totalMinor: string | null;
+    places: number;
+    currency: string | null;
+    direction: MoneyDirection | null;
+    amountNeedsCheck: boolean;
+    source: 'read' | 'backfill' | 'typed';
+    totalTyped: boolean | null;
+    currencyTyped: boolean | null;
+    docKind: 'receipt' | 'bill' | 'other';
+    typedAt: number | null;
+  };
+  type PreparedMoney = {
+    total?: string | null;
+    currency?: string;
+    direction?: MoneyDirection;
+    hasMoney: boolean;
+  };
+  type MoneyEditError = { error: { code: string; message: string } };
+  const moneyRecords = new Map<string, FakeMoneyRecord>();
+  const filedMoneyUndo = new Map<number, { before?: FakeMoneyRecord; after?: FakeMoneyRecord }>();
+  let typedClock = 0;
+  const MAX_I64 = 9223372036854775807n;
+  const MIN_I64 = -9223372036854775808n;
+  const moneyDocKindFor = (kind: DocKind): FakeMoneyRecord['docKind'] =>
+    kind === 'receipt' || kind === 'warranty' || kind === 'medical'
+      ? 'receipt'
+      : kind === 'bill' ? 'bill' : 'other';
+  const cloneRecord = (record: FakeMoneyRecord): FakeMoneyRecord => ({ ...record });
+  const newMoneyRecord = (kind: DocKind): FakeMoneyRecord => ({
+    totalMinor: null, places: 2, currency: null, direction: null, amountNeedsCheck: false,
+    source: 'read', totalTyped: null, currencyTyped: null, docKind: moneyDocKindFor(kind), typedAt: null,
+  });
+  const recordFromReading = (reading: AmountReading, kind: DocKind): FakeMoneyRecord => {
+    const trimmed = reading.currency?.trim().toUpperCase() ?? null;
+    const known = trimmed && isCurrency(trimmed) ? trimmed : null;
+    return {
+      totalMinor: reading.totalMinor,
+      places: known ? placesOf(known) : 2,
+      currency: reading.currencyIsGuess ? null : known,
+      direction: reading.moneyDirection,
+      amountNeedsCheck: reading.amountNeedsCheck,
+      source: 'read',
+      totalTyped: null,
+      currencyTyped: null,
+      docKind: moneyDocKindFor(kind),
+      typedAt: null,
+    };
+  };
+  const canonicalTotal = (raw: string): string | null => {
+    if (!/^(0|-?[1-9][0-9]*)$/.test(raw)) return null;
+    const value = BigInt(raw);
+    if (value > MAX_I64 || value < MIN_I64) return null;
+    return value.toString();
+  };
+  const prepareMoneyEdits = (edits: FileEdits): { money: PreparedMoney } | MoneyEditError => {
+    let total: string | null | undefined;
+    let currency: string | undefined;
+    let direction: MoneyDirection | undefined;
+    if (edits.totalMinor !== undefined && edits.totalMinor !== null) {
+      if (typeof edits.totalMinor !== 'string') {
+        return { error: { code: 'invalidAmount', message: "That amount isn't valid." } };
+      }
+      if (edits.totalMinor === '') {
+        total = null;
+      } else {
+        const canonical = canonicalTotal(edits.totalMinor);
+        if (canonical === null) return { error: { code: 'invalidAmount', message: "That amount isn't valid." } };
+        total = canonical;
+      }
+    }
+    if (edits.currency !== undefined && edits.currency !== null) {
+      if (typeof edits.currency !== 'string' || edits.currency.length !== 3 || !/^[A-Za-z]{3}$/.test(edits.currency)) {
+        return { error: { code: 'invalidAmount', message: "That currency isn't valid." } };
+      }
+      const code = edits.currency.toUpperCase();
+      if (!isCurrency(code)) return { error: { code: 'invalidAmount', message: "That currency isn't valid." } };
+      currency = code;
+    }
+    if (edits.moneyDirection !== undefined && edits.moneyDirection !== null) {
+      if (edits.moneyDirection === 'out' || edits.moneyDirection === 'in') {
+        direction = edits.moneyDirection;
+      } else if (edits.moneyDirection === 'notPayment' || (edits.moneyDirection as string) === 'not_payment') {
+        direction = 'notPayment';
+      } else {
+        return { error: { code: 'invalidAmount', message: "That money direction isn't valid." } };
+      }
+    }
+    return {
+      money: {
+        total,
+        currency,
+        direction,
+        hasMoney: total !== undefined || currency !== undefined || direction !== undefined,
+      },
+    };
+  };
+  const setCurrencyOnRecord = (record: FakeMoneyRecord, raw: string | null, markTyped: boolean): MoneyEditError | null => {
+    let nextCurrency: string | null = null;
+    let nextPlaces = 2;
+    if (raw !== null) {
+      if (raw.length !== 3 || !/^[A-Za-z]{3}$/.test(raw)) {
+        return { error: { code: 'invalidAmount', message: "That currency isn't valid." } };
+      }
+      const code = raw.toUpperCase();
+      if (!isCurrency(code)) return { error: { code: 'invalidAmount', message: "That currency isn't valid." } };
+      nextCurrency = code;
+      nextPlaces = placesOf(code);
+      if (nextPlaces > 4) return { error: { code: 'invalidAmount', message: "That currency isn't valid." } };
+    }
+    if (record.places > 4) return { error: { code: 'invalidAmount', message: "That amount isn't valid." } };
+    const wasTyped = record.source === 'typed';
+    if (nextCurrency === null) {
+      record.typedAt = null;
+      if (wasTyped) record.currencyTyped = false;
+    }
+    const mark = markTyped && nextCurrency !== null;
+    if (mark) {
+      if (!wasTyped && record.totalTyped === null) record.totalTyped = false;
+      record.currencyTyped = true;
+    }
+    const setTyped = () => {
+      if (mark) record.source = 'typed';
+    };
+    if (record.totalMinor === null) {
+      record.currency = nextCurrency;
+      record.places = nextPlaces;
+      setTyped();
+      return null;
+    }
+    const total = canonicalTotal(record.totalMinor);
+    if (total === null) return { error: { code: 'invalidAmount', message: "That amount isn't valid." } };
+    const value = BigInt(total);
+    const oldPlaces = record.places;
+    if (nextPlaces > oldPlaces) {
+      const factor = 10n ** BigInt(nextPlaces - oldPlaces);
+      const scaled = value * factor;
+      if (scaled > MAX_I64 || scaled < MIN_I64) {
+        return { error: { code: 'invalidAmount', message: "That amount isn't valid." } };
+      }
+      record.totalMinor = scaled.toString();
+      record.places = nextPlaces;
+      record.currency = nextCurrency;
+      setTyped();
+      return null;
+    }
+    if (nextPlaces < oldPlaces) {
+      const divisor = 10n ** BigInt(oldPlaces - nextPlaces);
+      if (value % divisor !== 0n) {
+        record.currency = nextCurrency;
+        record.amountNeedsCheck = true;
+        setTyped();
+        return null;
+      }
+      record.totalMinor = (value / divisor).toString();
+      record.places = nextPlaces;
+      record.currency = nextCurrency;
+      setTyped();
+      return null;
+    }
+    record.places = nextPlaces;
+    record.currency = nextCurrency;
+    setTyped();
+    return null;
+  };
+  const applyMoneyEdits = (record: FakeMoneyRecord, prepared: PreparedMoney): MoneyEditError | null => {
+    if (!prepared.hasMoney) return null;
+    const wasTyped = record.source === 'typed';
+    const oldTotalTyped = record.totalTyped ?? wasTyped;
+    const oldCurrencyTyped = record.currencyTyped ?? wasTyped;
+    record.source = 'typed';
+    record.totalTyped = oldTotalTyped || prepared.total !== undefined;
+    record.currencyTyped = oldCurrencyTyped || prepared.currency !== undefined;
+    const totalEdited = prepared.total !== undefined;
+    if (prepared.currency !== undefined) {
+      if (totalEdited) {
+        record.currency = prepared.currency;
+        record.places = placesOf(prepared.currency);
+      } else {
+        const error = setCurrencyOnRecord(record, prepared.currency, true);
+        if (error) return error;
+      }
+    }
+    if (prepared.total !== undefined) {
+      if (prepared.total === null) {
+        record.totalMinor = null;
+        record.amountNeedsCheck = false;
+      } else {
+        record.totalMinor = prepared.total;
+        record.amountNeedsCheck = false;
+        if (prepared.currency === undefined) {
+          record.places = record.currency ? placesOf(record.currency) : 2;
+        }
+      }
+    }
+    if (prepared.direction !== undefined) record.direction = prepared.direction;
+    return null;
+  };
+  const SHOP_KINDS = new Set([
+    'pharmacy', 'pharmacies', 'drugstore', 'drugstores', 'chemist', 'chemists', 'apothecary', 'botica', 'farmacia',
+    'bakery', 'bakeries', 'bakeshop', 'patisserie', 'cafe', 'cafes', 'cafeteria', 'coffee', 'coffeeshop',
+    'clinic', 'clinics', 'hospital', 'hardware', 'hardwarestore', 'optical', 'optician', 'optics', 'store', 'shop',
+  ]);
+  const shopKey = (raw: string | null | undefined): string | null => {
+    if (!raw) return null;
+    let text = raw.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+    while (text.endsWith(')')) {
+      const open = text.lastIndexOf('(');
+      if (open < 0) break;
+      text = text.slice(0, open).trim();
+    }
+    const branch = text.match(/^(.*?)\s+-\s+(.+)$/)
+      ?? text.match(/^(.*?)\s+-(.+)$/)
+      ?? text.match(/^(.*?)-\s+(.+)$/);
+    if (branch) {
+      const tailWords = branch[2]!.trim().split(/\s+/).map((word) => word.replace(/[^a-z]/g, ''));
+      if (!tailWords.some((word) => SHOP_KINDS.has(word))) text = branch[1]!;
+    }
+    const words = text.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).filter(Boolean);
+    while (words.length > 1 && ['inc', 'corp', 'store'].includes(words[words.length - 1]!)) words.pop();
+    return words.join(' ') || null;
+  };
+  const storeForSha = (sha: string): string | null => {
+    for (const entry of moved.values()) {
+      if (entry.current.sha256 === sha) return entry.current.store ?? entry.store ?? null;
+    }
+    for (const paper of papers.values()) {
+      if (paper.view.sha256 === sha) return paper.suggestion.store ?? paper.view.store ?? null;
+    }
+    for (const paper of drawn.values()) {
+      if (paper.view.sha256 === sha) return paper.suggestion.store ?? paper.view.store ?? null;
+    }
+    return null;
+  };
+  const typedChoices = (store: string | null) => {
+    const wanted = shopKey(store);
+    let shop: { currency: string; at: number } | null = null;
+    let usual: { currency: string; at: number } | null = null;
+    for (const [sha, record] of moneyRecords) {
+      if (record.source !== 'typed' || record.currency === null || record.typedAt === null || record.currencyTyped === false) continue;
+      const answer = { currency: record.currency, at: record.typedAt };
+      if (!usual || answer.at > usual.at) usual = answer;
+      if (wanted && shopKey(storeForSha(sha)) === wanted && (!shop || answer.at > shop.at)) shop = answer;
+    }
+    return { shop: shop?.currency ?? null, usual: usual?.currency ?? null };
+  };
+  const readingForSha = (sha: string): AmountReading | null => {
+    for (const paper of papers.values()) {
+      if (paper.view.sha256 === sha && paper.suggestion.money) return paper.suggestion.money;
+    }
+    for (const paper of drawn.values()) {
+      if (paper.view.sha256 === sha && paper.suggestion.money) return paper.suggestion.money;
+    }
+    return null;
+  };
+  const readingWithChoices = (reading: AmountReading | null, kind: DocKind, store: string | null): AmountReading | null => {
+    if (!reading) return null;
+    if (kind === 'id' || kind === 'letter') return null;
+    const { shop, usual } = typedChoices(store);
+    if (reading.currency !== null && !reading.currencyIsGuess) return { ...reading };
+    if (shop) return { ...reading, currency: shop, currencyIsGuess: false };
+    if (usual && reading.currency === null) return { ...reading, currency: usual, currencyIsGuess: true };
+    return { ...reading };
+  };
+  const viewFromReading = (reading: AmountReading): AmountReading => ({
+    totalMinor: reading.totalMinor,
+    currency: reading.currency,
+    moneyDirection: reading.moneyDirection,
+    amountNeedsCheck: reading.amountNeedsCheck,
+    currencyIsGuess: reading.currencyIsGuess,
+  });
+  const viewFromRecord = (record: FakeMoneyRecord, reading: AmountReading | null): AmountReading => {
+    const guess = record.currency === null && record.source !== 'typed' && reading?.currencyIsGuess
+      ? reading.currency
+      : null;
+    return {
+      totalMinor: record.totalMinor,
+      currency: record.currency ?? guess,
+      moneyDirection: record.direction,
+      amountNeedsCheck: record.amountNeedsCheck,
+      currencyIsGuess: guess !== null,
+    };
+  };
+  const moneyPreview = (
+    sha: string,
+    kind: DocKind,
+    prepared: PreparedMoney | null,
+    store: string | null,
+  ): { view: AmountReading | null; record?: FakeMoneyRecord } | MoneyEditError => {
+    const existing = moneyRecords.get(sha);
+    const reading = readingWithChoices(readingForSha(sha), kind, store);
+    if (prepared?.hasMoney) {
+      const record = existing
+        ? cloneRecord(existing)
+        : reading ? recordFromReading(reading, kind) : newMoneyRecord(kind);
+      const error = applyMoneyEdits(record, prepared);
+      if (error) return error;
+      return { view: viewFromRecord(record, reading), record };
+    }
+    if (existing) {
+      if (existing.docKind === 'other' && existing.totalMinor === null) return { view: null, record: existing };
+      return { view: viewFromRecord(existing, reading), record: existing };
+    }
+    if (!reading) return { view: null };
+    if (kind === 'unknown' && reading.totalMinor === null && !reading.currencyIsGuess) return { view: null };
+    return { view: viewFromReading(reading) };
+  };
   const describeOne = (id: number, edits?: FileEdits): SuggestionView | { error: { code: string; message: string } } => {
     if (binned.has(id)) return { error: { code: 'notFound', message: FAILURE_MESSAGES.notFound! } };
     const paper = paperFor(id);
     if (!paper) return { error: { code: 'notFound', message: FAILURE_MESSAGES.notFound! } };
+    let prepared: PreparedMoney | null = null;
+    if (edits !== undefined) {
+      const chosenDate = typeof edits.date === 'string' ? edits.date.trim() : '';
+      if (chosenDate && !isValidDate(chosenDate)) {
+        return { error: { code: 'invalidDate', message: 'Enter a date as YYYY-MM-DD.' } };
+      }
+      const dueDate = typeof edits.dueDate === 'string' ? edits.dueDate.trim() : '';
+      if (dueDate && !isValidDate(dueDate)) {
+        return { error: { code: 'invalidDate', message: 'Enter a date as YYYY-MM-DD.' } };
+      }
+      const money = prepareMoneyEdits(edits);
+      if ('error' in money) return money;
+      prepared = money.money;
+    }
     const live = moved.get(id)?.current;
     if (live) {
       paper.suggestion = {
@@ -501,23 +824,30 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     const date = edits?.date ?? paper.suggestion.date;
     const year = Number(date.slice(0, 4));
     const shelf = (edits?.shelf ?? paper.suggestion.shelf ?? null) as Shelf | null;
+    const editDate = edits?.date ?? undefined;
+    const editStore = edits?.store ?? undefined;
+    const editItem = edits?.item ?? undefined;
     const reworded = edits !== undefined
-      && (edits.date !== undefined || edits.store !== undefined || edits.item !== undefined);
+      && (editDate !== undefined || editStore !== undefined || editItem !== undefined);
     const base = edits?.filename
       ? normalizeRequestedFilename(edits.filename, ext)
       : reworded
-        ? buildPaper(paper.view, paper.suggestion, { date: edits!.date, store: edits!.store, item: edits!.item }, true).filename
+        ? buildPaper(paper.view, paper.suggestion, { date: editDate, store: editStore, item: editItem }, true).filename
         : paper.suggestion.filename;
     const filename = shelf ? uniqueName(shelf, year, base, id) : base;
     shown.set(id, { base, filename, shelf, year });
+    const store = edits?.store !== undefined ? editOptional(edits.store, paper.suggestion.store) : paper.suggestion.store;
+    const money = moneyPreview(paper.view.sha256, paper.suggestion.docKind, prepared, store);
+    if ('error' in money) return money;
     return {
       ...paper.suggestion,
       date,
-      store: edits?.store !== undefined ? editOptional(edits.store, paper.suggestion.store) : paper.suggestion.store,
+      store,
       item: edits?.item !== undefined ? editOptional(edits.item, paper.suggestion.item) : paper.suggestion.item,
       shelf,
       filename,
       baseFilename: base,
+      money: money.view,
     };
   };
   const core: FakeCore = {
@@ -587,8 +917,12 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     return null;
   };
 
+  const reminderFiles = (shelf: Shelf): FileView[] => [
+    ...already(shelf),
+    ...[...moved.values()].filter((entry) => entry.shelf === shelf).map((entry) => entry.current),
+  ];
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
-    ...fakeReminders(scenario.reminders, already),
+    ...fakeReminders(scenario.reminders, reminderFiles),
     vault_status: () => status,
     vault_inspect: (a): VaultInspect => ({
       path: a.path as string, exists: false, writable: true, hasFiles: false, isVault: false,
@@ -613,7 +947,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     shelf_summary: () => shelves.map((s) => ({ ...s })),
     suggest_file: (a) => {
       const described = describeOne(a.id as number, a.edits as FileEdits | undefined);
-      if ('error' in described) return failure(described.error.code);
+      if ('error' in described) return failure(described.error.code, described.error.message);
       return described;
     },
     describe_files: (a) => {
@@ -641,8 +975,24 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       if (!shelfInput) return failure('shelfRequired');
       const shelf = canonicalShelf(shelfInput);
       if (!shelf) return failure('invalidShelf');
-      const chosenDate = edits.date?.trim();
+      const chosenDate = typeof edits.date === 'string' ? edits.date.trim() : '';
       if (chosenDate && !isValidDate(chosenDate)) return failure('invalidDate');
+      const dueInput = edits.dueDate === undefined || edits.dueDate === null
+        ? undefined
+        : String(edits.dueDate).trim();
+      if (dueInput !== undefined && dueInput !== '' && !isValidDate(dueInput)) return failure('invalidDate');
+      const noteInput = edits.reminderNote === undefined || edits.reminderNote === null
+        ? undefined
+        : String(edits.reminderNote);
+      if (noteInput !== undefined) {
+        const trimmed = noteInput.trim();
+        if (trimmed.includes('\0') || new TextEncoder().encode(trimmed).length > 8 * 1024) {
+          return failure('invalidNote', 'That note is too long or has an unsupported character.');
+        }
+      }
+      const preparedResult = prepareMoneyEdits(edits);
+      if ('error' in preparedResult) return failure(preparedResult.error.code, preparedResult.error.message);
+      const preparedMoney = preparedResult.money;
       if (paper.gone) {
         inbox = inbox.filter((file) => file.id !== id);
         papers.delete(id);
@@ -652,9 +1002,11 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const date = chosenDate || paper.suggestion.date;
       const year = Number(date.slice(0, 4));
       // Like the real core, changed words make a new name: the one shown under "Saved as".
-      const reworded = edits.date !== undefined || edits.store !== undefined || edits.item !== undefined;
-      const { date: typedDate, store: typedStore, item: typedItem } = edits;
-      const typedName = edits.filename?.trim();
+      const typedDate = typeof edits.date === 'string' ? edits.date : undefined;
+      const typedStore = edits.store === null ? undefined : edits.store;
+      const typedItem = edits.item === null ? undefined : edits.item;
+      const reworded = typedDate !== undefined || typedStore !== undefined || typedItem !== undefined;
+      const typedName = typeof edits.filename === 'string' ? edits.filename.trim() : '';
       const base = typedName
         ? normalizeRequestedFilename(typedName, paper.view.ext)
         : reworded
@@ -690,14 +1042,39 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       } else {
         filename = uniqueName(shelf, year, base, id);
       }
-      const store = editOptional(edits.store, paper.suggestion.store);
-      const item = editOptional(edits.item, paper.suggestion.item);
-      const dueDate = edits.dueDate === undefined
-        ? paper.suggestion.reminder?.date ?? null
-        : edits.dueDate.trim() || null;
-      const state = dueDate !== null && paper.view.state === 'none' ? 'pending' : paper.view.state;
+      const store = editOptional(typedStore, paper.suggestion.store);
+      const item = editOptional(typedItem, paper.suggestion.item);
+      const suggestionDue = paper.suggestion.reminder?.isPast ? null : paper.suggestion.reminder?.date ?? null;
+      const dueDate = dueInput === undefined ? suggestionDue : dueInput || null;
+      const state = dueDate !== null && paper.view.state === 'none'
+        ? 'pending'
+        : dueDate === null && paper.view.state === 'pending' ? 'none' : paper.view.state;
+      const reminderNote = noteInput === undefined ? paper.view.reminderNote ?? null : noteInput.trim() || null;
+      const sha = paper.view.sha256;
+      const docKind = paper.suggestion.docKind;
+      const autoRecordAllowed = docKind !== 'id' && docKind !== 'letter';
+      const readingFinished = paper.view.ocrState !== 'queued' && paper.view.ocrState !== 'running';
+      const previousMoney = moneyRecords.get(sha);
+      const beforeMoney = previousMoney ? cloneRecord(previousMoney) : undefined;
+      let writtenMoney = previousMoney ? cloneRecord(previousMoney) : undefined;
+      const reading = readingWithChoices(readingForSha(sha), docKind, store);
+      if (!writtenMoney && readingFinished && autoRecordAllowed) {
+        writtenMoney = reading ? recordFromReading(reading, docKind) : newMoneyRecord(docKind);
+      }
+      if (preparedMoney.hasMoney) {
+        if (!writtenMoney) writtenMoney = newMoneyRecord(docKind);
+        const error = applyMoneyEdits(writtenMoney, preparedMoney);
+        if (error) return failure(error.error.code, error.error.message);
+      }
+      if (preparedMoney.currency !== undefined && writtenMoney
+        && writtenMoney.source === 'typed' && writtenMoney.currency !== null) {
+        writtenMoney.typedAt = ++typedClock;
+      }
+      const afterMoney = writtenMoney ? cloneRecord(writtenMoney) : undefined;
+      if (writtenMoney) moneyRecords.set(sha, writtenMoney);
+      filedMoneyUndo.set(id, { before: beforeMoney, after: afterMoney });
       const current: FileView = {
-        ...paper.view, shelf, year, date, store, item, dueDate, state, filename,
+        ...paper.view, shelf, year, date, store, item, dueDate, state, reminderNote, filename,
         path: `${shelf}/${year}/${filename}`,
       };
       core.filed.push({ id, edits });
@@ -774,6 +1151,11 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       entry.current = {
         ...entry.current, shelf, year, date, filename, path: `${shelf}/${year}/${filename}`,
       };
+      const currentMoney = moneyRecords.get(entry.current.sha256);
+      filedMoneyUndo.set(id, {
+        before: currentMoney ? cloneRecord(currentMoney) : undefined,
+        after: currentMoney ? cloneRecord(currentMoney) : undefined,
+      });
       filedUndo.set(id, snapshot);
       exhaustedUndo.delete(id);
       return { file: entry.current, from };
@@ -800,6 +1182,11 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       entry.current = {
         ...entry.current, filename, path: `${entry.shelf}/${entry.year}/${filename}`,
       };
+      const currentMoney = moneyRecords.get(entry.current.sha256);
+      filedMoneyUndo.set(id, {
+        before: currentMoney ? cloneRecord(currentMoney) : undefined,
+        after: currentMoney ? cloneRecord(currentMoney) : undefined,
+      });
       filedUndo.set(id, snapshot);
       exhaustedUndo.delete(id);
       return { file: entry.current, from };
@@ -865,6 +1252,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       moved.delete(id);
       // Removing a paper ends any filing Undo it had.
       filedUndo.delete(id);
+      filedMoneyUndo.delete(id);
       exhaustedUndo.delete(id);
       return { file: view };
     },
@@ -926,6 +1314,19 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       if (binned.has(id)) return failure('undoUnavailable');
       if (paperFor(id)?.gone) return failure('undoUnavailable');
       const currentNow = moved.get(id)?.current;
+      const shaBefore = currentNow?.sha256
+        ?? papers.get(id)?.view.sha256
+        ?? findDrawn(id)?.view.sha256;
+      const restoreMoney = () => {
+        const saved = filedMoneyUndo.get(id);
+        filedMoneyUndo.delete(id);
+        if (!saved || !shaBefore) return;
+        const currentMoney = moneyRecords.get(shaBefore);
+        if (currentMoney && saved.after && JSON.stringify(currentMoney) === JSON.stringify(saved.after)) {
+          if (saved.before) moneyRecords.set(shaBefore, cloneRecord(saved.before));
+          else moneyRecords.delete(shaBefore);
+        }
+      };
       const snapshot = filedUndo.get(id);
       if (snapshot) {
         filedUndo.delete(id);
@@ -953,6 +1354,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         }
         moved.set(id, restored);
         exhaustedUndo.add(id);
+        restoreMoney();
         return { file: restored.current, restoredName };
       }
       if (exhaustedUndo.has(id)) return failure('undoUnavailable');
@@ -980,6 +1382,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         if (view.ocrState === 'queued') scheduleReading(id);
       }
       inbox = [...inbox, view].sort((x, y) => x.id - y.id);
+      restoreMoney();
       return { file: view, restoredName: scenario.nameTaken ? 'changed' : 'original' };
     },
     recent_filings: (a) => {
@@ -1328,10 +1731,43 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   Object.assign(handlers, {
     money_list: () => structuredClone(amounts),
     money_set_currency: (a: Record<string, unknown>) => {
-      const paper = amounts.papers.find((p) => p.id === a.id);
-      if (!paper) return failure('notFound');
-      if (!unasked.has(paper.id)) unasked.set(paper.id, paper.currency);
-      paper.currency = (a.currency as string | null) ?? unasked.get(paper.id)!;
+      const demoPaper = amounts.papers.find((p) => p.id === a.id);
+      if (demoPaper) {
+        if (!unasked.has(demoPaper.id)) unasked.set(demoPaper.id, demoPaper.currency);
+        demoPaper.currency = (a.currency as string | null) ?? unasked.get(demoPaper.id)!;
+        return null;
+      }
+      const id = a.id as number;
+      const raw = a.currency === undefined || a.currency === null
+        ? null
+        : String(a.currency);
+      if (raw !== null && (raw.length !== 3 || !/^[A-Za-z]{3}$/.test(raw) || !isCurrency(raw.toUpperCase()))) {
+        return failure('invalidAmount', "That currency isn't valid.");
+      }
+      const wanted = raw === null ? null : raw.toUpperCase();
+      if (binned.has(id)) return failure('notFound');
+      const view = moved.get(id)?.current ?? findDrawn(id)?.view ?? papers.get(id)?.view;
+      if (!view) return failure('notFound');
+      const sha = view.sha256;
+      const existing = moneyRecords.get(sha);
+      const filed = moved.has(id) || !!findDrawn(id) || view.shelf !== null;
+      if (!existing && !filed && view.shelf === null) {
+        return failure('notFiled', 'File this paper first, then change its amount.');
+      }
+      if (!existing && wanted === null) return null;
+      const sourcePaper = paperFor(id);
+      const kind = sourcePaper?.suggestion.docKind ?? 'receipt';
+      const store = view.store ?? sourcePaper?.suggestion.store ?? null;
+      let record = existing ? cloneRecord(existing) : (() => {
+        const reading = readingWithChoices(readingForSha(sha), kind, store);
+        return reading ? recordFromReading(reading, kind) : newMoneyRecord(kind);
+      })();
+      const error = setCurrencyOnRecord(record, wanted, true);
+      if (error) return failure(error.error.code, error.error.message);
+      if (wanted !== null && record.source === 'typed' && record.currency !== null) {
+        record.typedAt = ++typedClock;
+      }
+      if (!existing || JSON.stringify(record) !== JSON.stringify(existing)) moneyRecords.set(sha, record);
       return null;
     },
     money_decide_double: (a: Record<string, unknown>) => {

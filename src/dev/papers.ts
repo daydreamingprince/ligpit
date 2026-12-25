@@ -50,6 +50,13 @@ export const SAMPLES: Record<string, Sample> = {
   long: { art: 'warranty', kind: 'warranty', item: 'cordless hedge trimmer and carrying case', store: 'Harbourside Home and Garden Supply', date: '2026-03-04', shelf: 'Warranties', remind: '2028-03-04' },
 };
 
+/** A made-up SHA-256-shaped number: 64 lowercase hex digits, never a real file's hash. */
+export const fakeSha = (name: string) => {
+  let out = '';
+  for (const ch of name) out += ch.charCodeAt(0).toString(16).padStart(2, '0');
+  return out.slice(0, 64).padEnd(64, '0');
+};
+
 export function fake(id: number, key: string, overrides: Partial<Sample> = {}): FakePaper {
   const s: Sample = { ...SAMPLES[key]!, ...overrides };
   const ext = s.ext ?? 'pdf';
@@ -60,9 +67,10 @@ export function fake(id: number, key: string, overrides: Partial<Sample> = {}): 
     ? `${s.date}_${s.name}.${ext}`
     : fileNameFor(s.date, s.store ?? '', s.item ?? '', s.kind, ext);
   const view: FileView = {
-    id, path: `Inbox/${original}`, filename: original, sha256: `${s.art}-${id}`, bytes: 40_000 + id, ext,
+    id, path: `Inbox/${original}`, filename: original, bytes: 40_000 + id, ext,
     shelf: null, year: null, date: null, store: null, item: null, dueDate: null, reminderNote: null, state: 'none',
     snoozedUntil: null, ocrState: ocr, ocrEngine: null, ocrDetail: s.detail ?? null, rotatedDeg: 0,
+    sha256: fakeSha(`${s.art}-${id}`),
   };
   const suggestion: SuggestionView = {
     date: s.date, dateNeedsCheck: !!s.altDate, store: s.store ?? null, item: s.item ?? null, shelf: s.shelf ?? null, filename,

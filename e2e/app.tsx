@@ -54,7 +54,7 @@ window.ligpitDev = core;
 void startTextSize().then(() => {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <App />
+      <App dev devPlace={setup.place} />
     </StrictMode>,
   );
 });

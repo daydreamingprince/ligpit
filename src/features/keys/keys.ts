@@ -1,5 +1,6 @@
 // The keys card, as data. Each group names the handler it was read from, and keys.test.ts
 // compares the two, so a key cannot be listed without working, or work without being listed.
+import { PLACES as SHELL_PLACES } from '../shell/places';
 
 /** The code that handles the keys, named after where it lives. */
 export type Handler = 'app' | 'card' | 'word' | 'menu' | 'grid' | 'drawer' | 'search' | 'preview' | 'layer' | 'size' | 'remove';
@@ -19,6 +20,7 @@ export interface Group {
 }
 
 const row = (words: string, ...codes: string[]): Row => ({ words, codes });
+const placeRows = SHELL_PLACES.map((place) => row(place.label, place.key.toLowerCase()));
 
 export const GROUPS = {
   paper: {
@@ -35,7 +37,7 @@ export const GROUPS = {
     rows: [
       row('Search', 'Mod+k'), row('Add files', 'Mod+o'), row('Undo the last change', 'Mod+z'),
       row('Sound on or off', 'm'), row('Close what is open, or go back', 'Escape'),
-      row('Coming Up', 'u'), row('Money', 'r'), row('QR codes', 'q'),
+      ...placeRows,
     ],
   },
   otherDrawer: { title: 'Drawers', from: 'app', rows: [row('Open another drawer', '1-6')] },
