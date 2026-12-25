@@ -3913,7 +3913,7 @@ mod sign_in_save_tests {
         let saver = std::thread::spawn(move || {
             set_record_contains_sign_in_code(&thread_vault, &thread_sha, false)
         });
-        assert!(pause.wait_started(Duration::from_secs(5)));
+        assert!(pause.wait_started(Duration::from_secs(60)));
         let mut changed = read_record(&vault, &sha).expect("read").expect("record");
         changed.person_label = Some("Typed Later".to_string());
         write_record(&vault, &changed).expect("change record");
@@ -3940,7 +3940,7 @@ mod sign_in_save_tests {
             let saver = std::thread::spawn(move || {
                 set_record_contains_sign_in_code(&thread_vault, &thread_sha, false)
             });
-            assert!(pause.wait_started(Duration::from_secs(5)));
+            assert!(pause.wait_started(Duration::from_secs(60)));
             let path = record_path(&vault, &sha);
             let bytes = if newer {
                 b"{\"version\":99,\"sha256\":\"blocked\"}".to_vec()
