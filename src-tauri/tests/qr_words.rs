@@ -4,7 +4,9 @@
 
 mod common;
 
-use common::{make_dir_link, read_file, sorted_tree, temp_dir, write_file, WAIT_TIMEOUT};
+use common::{
+    make_dir_link, read_file, remove_dir_link, sorted_tree, temp_dir, write_file, WAIT_TIMEOUT,
+};
 use image::{DynamicImage, Rgb, RgbImage};
 use ligpit_lib::commands::{AppState, VaultState};
 use ligpit_lib::intake::ImportStatus;
@@ -865,7 +867,7 @@ fn candidate_reading_is_discarded_when_copy_fails() {
         .expect("first import answers");
     assert_eq!(first[0].status, ImportStatus::NotAdded, "{first:?}");
     assert_eq!(engine.calls(), 1, "first candidate was read once");
-    std::fs::remove_file(root.join("QR Codes")).expect("remove link");
+    remove_dir_link(&root.join("QR Codes"));
     let second = state
         .import_paths(vec![raw])
         .expect("second import answers");

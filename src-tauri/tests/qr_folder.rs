@@ -4,7 +4,8 @@
 mod common;
 
 use common::{
-    entry_names, make_dir_link, read_file, sorted_tree, temp_dir, write_file, WAIT_TIMEOUT,
+    entry_names, make_dir_link, read_file, remove_dir_link, sorted_tree, temp_dir, write_file,
+    WAIT_TIMEOUT,
 };
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, Rgb, RgbImage};
@@ -934,7 +935,7 @@ fn links_in_place_of_qr_folders_are_refused() {
         assert_eq!(read_file(&source), source_bytes);
         assert!(entry_names(&env.root.join("Inbox")).is_empty());
         assert!(state.qr_list().expect("qr list").is_empty());
-        fs::remove_file(&qr_root).expect("remove root link");
+        remove_dir_link(&qr_root);
     }
 
     // A link in place of a kind folder.
@@ -1206,6 +1207,8 @@ fn old_folder_opens_unchanged_without_qr_folders_or_schema_bump() {
     assert!(!qr_dir(&env.root).exists());
     let before = tree_snapshot(&env.root);
 
+    // Close the first state before reopening, as the app does when it starts again.
+    drop(state);
     // Reopen the same old folder with a fresh state; nothing moves or appears.
     let reopened = env.open(FixedEngine::new("OLD PAPER WORDS 4321"));
     reopened
@@ -1422,6 +1425,7 @@ fn crash_after_qr_copy_before_record_is_repaired_on_next_open() {
     assert!(reopened.list_inbox().expect("inbox").is_empty());
 
     // A second opening still finds exactly one copy and one row.
+    drop(reopened);
     let again = env.open(FixedEngine::new("SCAN FOR MENU"));
     again.vault_use_existing(&env.root).expect("vault reopens");
     assert!(again.wait_until_ocr_idle(WAIT_TIMEOUT));
