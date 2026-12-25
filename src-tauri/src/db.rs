@@ -44,6 +44,10 @@ CREATE TABLE IF NOT EXISTS record_stamps (
   metadata_rel_path TEXT, metadata_has_rotation INTEGER NOT NULL DEFAULT 0,
   ocr_mtime_ns INTEGER, ocr_size INTEGER, ocr_valid INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS file_id_highwater (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  last_id INTEGER NOT NULL
+);
 "#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1021,6 +1025,11 @@ impl Db {
         let Some(sha256) = sha256 else {
             return Ok(false);
         };
+        ensure_file_id_highwater(&tx)?;
+        tx.execute(
+            "UPDATE file_id_highwater SET last_id = MAX(last_id, ?1) WHERE id = 1",
+            params![id],
+        )?;
         tx.execute("DELETE FROM files_fts WHERE rowid = ?1", [id])?;
         let changed = tx.execute("DELETE FROM files WHERE id = ?1", [id])?;
         let other: i64 = tx.query_row(
@@ -1059,6 +1068,11 @@ impl Db {
             tx.execute("DELETE FROM files_fts WHERE rowid = ?1", [id])?;
             tx.execute("DELETE FROM files WHERE id = ?1", [id])?;
         }
+        ensure_file_id_highwater(&tx)?;
+        tx.execute(
+            "UPDATE file_id_highwater SET last_id = MAX(last_id, ?1) WHERE id = 1",
+            params![row.id],
+        )?;
         tx.execute(
             "INSERT INTO files (
                 id, vault_rel_path, sha256, bytes, mtime_ms, ext, shelf, year,
@@ -1581,17 +1595,54 @@ pub mod testing {
     }
 }
 
+pub(crate) fn ensure_file_id_highwater(
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<(), rusqlite::Error> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS file_id_highwater (
+           id INTEGER PRIMARY KEY CHECK (id = 1),
+           last_id INTEGER NOT NULL
+         );",
+    )?;
+    let max_files: i64 = tx.query_row("SELECT COALESCE(MAX(id), 0) FROM files", [], |row| {
+        row.get(0)
+    })?;
+    tx.execute(
+        "INSERT INTO file_id_highwater (id, last_id) VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET last_id = MAX(last_id, excluded.last_id)",
+        params![max_files],
+    )?;
+    Ok(())
+}
+
+fn allocate_file_id(tx: &rusqlite::Transaction<'_>) -> Result<i64, rusqlite::Error> {
+    ensure_file_id_highwater(tx)?;
+    let stored: i64 = tx.query_row(
+        "SELECT last_id FROM file_id_highwater WHERE id = 1",
+        [],
+        |row| row.get(0),
+    )?;
+    let id = stored.saturating_add(1).max(1);
+    tx.execute(
+        "UPDATE file_id_highwater SET last_id = ?1 WHERE id = 1",
+        params![id],
+    )?;
+    Ok(id)
+}
+
 fn insert_file_row_in(
     tx: &rusqlite::Transaction<'_>,
     row: &FileRow,
 ) -> Result<i64, rusqlite::Error> {
+    let id = allocate_file_id(tx)?;
     tx.execute(
         "INSERT INTO files (
-            vault_rel_path, sha256, bytes, mtime_ms, ext, shelf, year,
+            id, vault_rel_path, sha256, bytes, mtime_ms, ext, shelf, year,
             date_text, store_text, item_text, due_date, reminder_note,
             state, snoozed_until, ocr_state, ocr_engine, rotated_deg, filed_at_us
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
+            id,
             row.vault_rel_path,
             row.sha256,
             row.bytes,
@@ -1612,7 +1663,6 @@ fn insert_file_row_in(
             row.filed_at_us,
         ],
     )?;
-    let id = tx.last_insert_rowid();
     let name = crate::search::index_text(basename(&row.vault_rel_path));
     tx.execute(
         "INSERT INTO files_fts (rowid, file_id, name, ocr_text) VALUES (?1, ?1, ?2, ?3)",

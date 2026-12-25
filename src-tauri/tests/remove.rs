@@ -1762,3 +1762,30 @@ fn restoring_one_identical_copy_first_brings_back_the_money_record_removed_with_
         "restoring the second copy after the first does not overwrite the shared record"
     );
 }
+
+#[test]
+fn importing_a_new_paper_after_removal_does_not_take_the_removed_id_or_get_replaced_by_restore() {
+    let (env, state) = fixture(mock_engine("FIRST TOKEN 9501"), "ligpit-remove-id-reuse");
+    let (first_id, first_rel, first_sha) =
+        import_ready(&state, env.temp.path(), "first.png", 61);
+    state.remove_file(first_id).expect("remove first");
+    let (second_id, second_rel, second_sha) =
+        import_ready(&state, env.temp.path(), "second.png", 62);
+    assert_ne!(
+        second_id, first_id,
+        "a new paper must not reuse the id of a removed paper"
+    );
+    assert_ne!(second_sha, first_sha);
+
+    let restored = state.restore_removed(first_id).expect("restore first");
+    assert_eq!(restored.file.id, first_id);
+    assert_eq!(restored.file.path, first_rel);
+    let second = state
+        .get_file(second_id)
+        .expect("second paper must still be indexed after restoring first");
+    assert_eq!(second.path, second_rel);
+    assert_eq!(second.sha256, second_sha);
+    assert_eq!(state.list_inbox().expect("inbox").len(), 2);
+    assert!(env.vault_file(&first_rel).is_file());
+    assert!(env.vault_file(&second_rel).is_file());
+}

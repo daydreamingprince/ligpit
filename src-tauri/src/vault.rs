@@ -2873,6 +2873,7 @@ pub fn rebuild_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, V
         // File ids belong to one index build; every rebuild assigns fresh ids.
         // Nothing outside the current index should rely on an old id.
         let tx = conn.unchecked_transaction()?;
+        db::ensure_file_id_highwater(&tx)?;
         tx.execute("DELETE FROM files", [])?;
         tx.execute("DELETE FROM reminders", [])?;
         tx.execute("DELETE FROM files_fts", [])?;
@@ -3276,6 +3277,7 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
             conn.query_row("SELECT COUNT(*) FROM reminders", [], |row| row.get(0))?
         } else {
             let tx = conn.unchecked_transaction()?;
+            db::ensure_file_id_highwater(&tx)?;
             for row in &removed {
                 tx.execute("DELETE FROM files_fts WHERE rowid = ?1", [row.id])?;
                 tx.execute("DELETE FROM files WHERE id = ?1", [row.id])?;
