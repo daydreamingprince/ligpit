@@ -8,7 +8,6 @@ use crate::settings;
 use crate::sync::{self, SyncKind};
 use crate::vault::{self as vault_mod, VaultIssue};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -341,10 +340,7 @@ impl AppState {
                 message: None,
                 recovery: Vec::new(),
             };
-            inner.last_filed = HashMap::new();
-            inner.undo_records = HashMap::new();
-            inner.next_filing_seq = 1;
-            inner.session_created_year_dirs.clear();
+            inner.clear_vault_history();
         }
     }
 
@@ -518,9 +514,7 @@ impl AppState {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             inner.session = Some(Arc::new(session));
             inner.status = status;
-            inner.last_filed = HashMap::new();
-            inner.undo_records = HashMap::new();
-            inner.next_filing_seq = 1;
+            inner.clear_vault_history();
             inner.session_created_year_dirs = session_created_year_dirs;
         }
         remove_index_files(&backup_path);

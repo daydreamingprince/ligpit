@@ -2188,3 +2188,39 @@ fn restoring_a_qr_copy_after_both_identical_copies_were_removed_keeps_its_record
     assert!(env.path(&qr_rel).is_file());
     let _ = extra_id;
 }
+
+#[test]
+fn switching_the_vault_forgets_an_older_qr_rename_undo() {
+    let env = Env::new("qr-folder-switch-clears-undo");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-7743"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, old_rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let labelled = state
+        .qr_set_labels(&sha, QrKind::Contact, Some("Lola Sample"), None)
+        .expect("change QR name");
+    assert_ne!(labelled.last_known_rel_path, old_rel);
+    assert!(env.path(&labelled.last_known_rel_path).is_file());
+
+    state.vault_choose(&env.root).expect("choose the vault again");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let error = state
+        .undo_filing(id)
+        .expect_err("undo history must be gone after switching the vault");
+    assert_eq!(error.code, "undoUnavailable");
+    assert!(
+        env.path(&labelled.last_known_rel_path).is_file(),
+        "the renamed picture stays at its new path"
+    );
+    let record = read_record(&env.root, &sha)
+        .expect("record reads")
+        .expect("record remains");
+    assert_eq!(record.kind, QrKind::Contact);
+    assert_eq!(record.last_known_rel_path, labelled.last_known_rel_path);
+}

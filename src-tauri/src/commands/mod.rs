@@ -405,6 +405,25 @@ pub(crate) struct Inner {
     qr_undo: HashMap<i64, QrUndoRecord>,
 }
 
+impl Inner {
+    /// Clears everything remembered for one Vault session: undo steps,
+    /// shown names, removed records, copied marks and filed hints. Switching
+    /// the Vault, even back to the same folder, starts a fresh history.
+    fn clear_vault_history(&mut self) {
+        self.last_filed.clear();
+        self.undo_records.clear();
+        self.money_set_undo.clear();
+        self.next_filing_seq = 1;
+        self.session_created_year_dirs.clear();
+        self.shown_names.clear();
+        self.own_filenames.clear();
+        self.removed.clear();
+        self.copied_in.clear();
+        self.import_undo.clear();
+        self.qr_undo.clear();
+    }
+}
+
 enum InitPhase {
     Pending,
     Running,
