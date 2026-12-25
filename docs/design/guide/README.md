@@ -1,6 +1,6 @@
 # Ligpit design guide
 
-Ligpit (Tagalog, "leeg-PEET": clearing clutter and putting things back where they belong) is a free macOS and Windows desktop app. A user drops in a messy receipt, bill, warranty, ID or PDF; Ligpit OCRs it offline, renames it, files it into plain folders the user owns, makes it searchable, and reminds them before expiry.
+Ligpit (Tagalog, "League Peat": clearing clutter and putting things back where they belong) is a free macOS and Windows desktop app. A user drops in a messy receipt, bill, warranty, ID or PDF; Ligpit OCRs it offline, renames it, files it into plain folders the user owns, makes it searchable, and reminds them before expiry.
 
 ## How to use this guide
 

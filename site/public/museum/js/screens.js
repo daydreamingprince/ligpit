@@ -94,7 +94,7 @@ const Screens=(()=>{
   <section class="set"><h3>Your folder</h3><div class="setrow"><span class="mono path">Documents/Ligpit Vault</span><button type="button" class="secondary" data-act="vault">Open Vault Folder</button></div><p class="muted">A hidden .ligpit folder here holds readable text from your files, plus notes and dates. It syncs if this folder syncs.</p></section>`,
   foot:`<button type="button" class="tb" data-act="about">About Ligpit</button><span class="grow"></span><button type="button" class="primary" data-act="close">Done</button>`})}
  function about(){closeAll();dialog({name:'about',title:'About Ligpit',size:'mid',body:`
-  <p class="big-word">Ligpit <span class="mono">leeg-PEET</span></p>
+  <p class="big-word">Ligpit <span class="mono">League Peat</span></p>
   <p>Ligpit is a Tagalog word for clearing things away and putting them back where they belong. It is what you do with the table after a meal, and what this app does with your papers.</p>
   <div class="voice"><button type="button" class="secondary" disabled>Hear it said</button><span class="muted">A one-second recording will go here.</span></div>
   <p>Free and open source, under GPL-3.0-or-later. Works offline.</p><p class="mono muted">Version 1.0.0</p>
