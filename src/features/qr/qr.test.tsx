@@ -565,3 +565,174 @@ describe('putting a picture back on the desk and real refusals', () => {
     expect(core.called('qr_image').filter((args) => args.sha256 === poster.record.sha256)).toEqual([]);
   });
 });
+
+describe('closing a QR layer keeps the keyboard in the screen', () => {
+  it('keeps the search field when the full-screen focus effect arrives late during Escape', async () => {
+    open();
+    const input = await type('corner');
+    press('Enter');
+    await screen.findByRole('dialog', { name: 'Corner Store Sample · Sample Pay' });
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    const lateFocus = () => {
+      document.querySelector<HTMLElement>('.qr-full')?.focus();
+    };
+    window.addEventListener('keydown', lateFocus, true);
+    press('Escape');
+    window.removeEventListener('keydown', lateFocus, true);
+    expect(screen.queryByRole('dialog', { name: 'Corner Store Sample · Sample Pay' })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it('returns to the clicked Show button when the click did not focus it', async () => {
+    open();
+    await type('corner');
+    const button = await screen.findByRole('button', { name: 'Show the code' });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(button);
+    await screen.findByRole('dialog', { name: 'Corner Store Sample · Sample Pay' });
+    press('Escape');
+    await waitFor(() => expect(document.activeElement).toBe(button));
+  });
+
+  it('returns to the Show button from the full-screen Close button without focusing it', async () => {
+    open();
+    await type('corner');
+    const button = await screen.findByRole('button', { name: 'Show the code' });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.click(button);
+    await screen.findByRole('dialog', { name: 'Corner Store Sample · Sample Pay' });
+    fireEvent.click(screen.getByRole('button', { name: /Close/ }));
+    await waitFor(() => expect(document.activeElement).toBe(button));
+  });
+
+  it('returns to a double-clicked row after closing the full screen', async () => {
+    open();
+    await type('corner');
+    const row = await screen.findByRole('button', { name: /Corner Store Sample/ });
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.doubleClick(row);
+    await screen.findByRole('dialog', { name: 'Corner Store Sample · Sample Pay' });
+    press('Escape');
+    await waitFor(() => expect(document.activeElement).toBe(row));
+  });
+
+  it('returns to where a code choice came from, and from a chosen card to the chosen row', async () => {
+    open();
+    const input = await type('tita');
+    press('Enter');
+    await screen.findByRole('dialog', { name: '2 codes are named Tita Sample. Which one?' });
+    press('Escape');
+    expect(screen.queryByRole('dialog', { name: '2 codes are named Tita Sample. Which one?' })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(input));
+
+    press('Enter');
+    await screen.findByRole('dialog', { name: '2 codes are named Tita Sample. Which one?' });
+    press('1');
+    await screen.findByRole('dialog', { name: /^Tita Sample · / });
+    press('Escape');
+    const row = document.querySelector<HTMLElement>('.qr-row[aria-current="true"]');
+    expect(row).not.toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(row));
+  });
+
+  it('returns to the search field from the choice Back button even without focus on it', async () => {
+    open();
+    const input = await type('tita');
+    press('Enter');
+    await screen.findByRole('dialog', { name: '2 codes are named Tita Sample. Which one?' });
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it('returns to the Change button from Escape, Cancel and Save in the edit form', async () => {
+    open();
+    await type('school');
+    const change = () => screen.getByRole('button', { name: 'Change the name or kind' });
+    for (const how of ['Escape', 'Cancel', 'Save'] as const) {
+      fireEvent.click(change());
+      const input = await screen.findByLabelText('Name');
+      await waitFor(() => expect(document.activeElement).toBe(input));
+      if (how === 'Escape') press('Escape');
+      else if (how === 'Cancel') fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      else await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+      await waitFor(() => expect(document.activeElement).toBe(change()));
+    }
+  });
+
+  it('puts the keyboard on the chosen row when a row click closes the edit form', async () => {
+    open();
+    const school = await screen.findByRole('button', { name: /Sample School/ });
+    fireEvent.click(school);
+    fireEvent.click(await screen.findByRole('button', { name: 'Change the name or kind' }));
+    const name = await screen.findByLabelText('Name');
+    await waitFor(() => expect(document.activeElement).toBe(name));
+    const corner = screen.getByRole('button', { name: /Corner Store Sample/ });
+    fireEvent.click(corner);
+    await waitFor(() => expect(document.activeElement).toBe(corner));
+  });
+
+  it('returns to the chosen row when the edit form came from a held drop', async () => {
+    const codes = sampleDrop();
+    const undo = vi.fn(async () => {});
+    offerDrop({ sha256s: codes.map((code) => code.record.sha256), undo });
+    open(codes);
+    await screen.findByRole('dialog', { name: /sorted/ });
+    fireEvent.click(await screen.findByRole('button', { name: 'Name it: Payment code ··9051' }));
+    const input = await screen.findByRole('textbox', { name: 'Name' });
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    const row = document.querySelector<HTMLElement>('.qr-row[aria-current="true"]');
+    expect(row).not.toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(row));
+  });
+
+  it('closes a drop that came before the screen onto the chosen row with Escape, Done and Undo', async () => {
+    const codes = sampleDrop();
+    const undo = vi.fn(async () => {});
+    const offer = () => offerDrop({ sha256s: codes.map((code) => code.record.sha256), undo });
+    offer();
+    open(codes);
+    await screen.findByRole('dialog', { name: /sorted/ });
+    press('Escape');
+    let row = document.querySelector<HTMLElement>('.qr-row[aria-current="true"]');
+    expect(row).not.toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(row));
+
+    offer();
+    await screen.findByRole('dialog', { name: /sorted/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    row = document.querySelector<HTMLElement>('.qr-row[aria-current="true"]');
+    await waitFor(() => expect(document.activeElement).toBe(row));
+
+    offer();
+    await screen.findByRole('dialog', { name: /sorted/ });
+    fireEvent.click(screen.getByRole('button', { name: /Undo all/ }));
+    await waitFor(() => expect(undo).toHaveBeenCalledTimes(1));
+    row = document.querySelector<HTMLElement>('.qr-row[aria-current="true"]');
+    await waitFor(() => expect(document.activeElement).toBe(row));
+  });
+
+  it('closes a drop that came while searching onto the search field', async () => {
+    open();
+    const input = await type('corner');
+    const undo = vi.fn(async () => {});
+    offerDrop({ sha256s: [SAMPLE_QR.store.record.sha256], undo });
+    await screen.findByRole('dialog', { name: /sorted/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it('puts the keyboard on Add files when the last row is removed', async () => {
+    open([SAMPLE_QR.store]);
+    const notCode = await screen.findByRole('button', { name: 'This is not a code' });
+    await waitFor(() => expect((notCode as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(notCode);
+    const add = await screen.findByRole('button', { name: 'Add files' });
+    await waitFor(() => expect(document.activeElement).toBe(add));
+  });
+});

@@ -1,4 +1,4 @@
-import { useCallback, Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { onOcrProgress, qrOpenLink, undoFiling } from '../../lib/ipc';
 import { qrErrorMessage } from './errors';
 import { Icon } from '../shell/Icon';
@@ -45,6 +45,9 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const opener = useRef<HTMLElement | null>(null);
+  const editOrigin = useRef<HTMLElement | null>(null);
+  const editFromChange = useRef(false);
+  const dropOrigin = useRef<HTMLElement | null>(null);
   const initialApplied = useRef(false);
 
   const found = find(state.records, query);
@@ -67,30 +70,66 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
     return here.contains(active);
   }, []);
 
+  const captureFocus = useCallback((element: Element | null | undefined): HTMLElement | null => {
+    if (!(element instanceof HTMLElement) || !element.isConnected) return null;
+    if (element === document.body || element === document.documentElement) return null;
+    return element;
+  }, []);
+  const usableFocus = useCallback((element: Element | null | undefined): HTMLElement | null => {
+    const captured = captureFocus(element);
+    if (!captured) return null;
+    if (captured.matches(':disabled') || captured.closest('[inert]')) return null;
+    return captured;
+  }, [captureFocus]);
+  const focusElement = useCallback((element: HTMLElement | null | undefined) => {
+    const usable = usableFocus(element);
+    if (!usable) return false;
+    usable.focus();
+    return document.activeElement === usable;
+  }, [usableFocus]);
+  const focusBack = useCallback((preferred?: HTMLElement | null) => {
+    const chosenRow = root.current?.querySelector<HTMLElement>('.qr-row[aria-current="true"]') ?? null;
+    const candidates = [
+      preferred,
+      chosenRow,
+      field.current,
+      root.current?.querySelector<HTMLElement>('.qr-whole .primary') ?? null,
+      root.current,
+    ];
+    for (const candidate of candidates) {
+      if (focusElement(candidate)) return true;
+    }
+    return false;
+  }, [focusElement]);
+
   // A delayed focus waits for the next draw, so the new row or screen is
   // already in the page before its element is looked for. Still never takes
   // the keyboard from Search, Preview, About or another layer.
-  const wantedFocus = useRef<{ id: number; selectors?: string[]; run?: () => void } | null>(null);
+  type FocusWish = { id: number; selectors?: string[]; run?: () => void };
+  const [focusWish, setFocusWish] = useState<FocusWish | null>(null);
+  const wantedFocus = useRef<FocusWish | null>(null);
   const focusSeq = useRef(0);
-  const [, setFocusSeq] = useState(0);
   const focusAfterDraw = useCallback((target: string[] | (() => void)) => {
     const id = ++focusSeq.current;
-    wantedFocus.current = typeof target === 'function' ? { id, run: target } : { id, selectors: target };
-    setFocusSeq(id);
+    const wish: FocusWish = typeof target === 'function' ? { id, run: target } : { id, selectors: target };
+    wantedFocus.current = wish;
+    setFocusWish(wish);
   }, []);
   useEffect(() => {
-    const wanted = wantedFocus.current;
-    if (!wanted) return;
+    // A wish belongs to the render that queued it. A passive effect still
+    // pending from an earlier screen must not consume it before the layer has
+    // actually closed.
+    if (!focusWish || wantedFocus.current?.id !== focusWish.id) return;
     if (!focusFree()) {
       wantedFocus.current = null;
       return;
     }
-    if (wanted.run) {
+    if (focusWish.run) {
       wantedFocus.current = null;
-      wanted.run();
+      focusWish.run();
       return;
     }
-    for (const selector of wanted.selectors ?? []) {
+    for (const selector of focusWish.selectors ?? []) {
       const element = root.current?.querySelector<HTMLElement>(selector);
       if (!element) continue;
       // A button still disabled while a read finishes keeps the wish until it
@@ -135,6 +174,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
   // Not at once: the Q that opened the view is still on its way and would be typed into the field.
   useEffect(() => {
     const soon = setTimeout(() => {
+      if (wantedFocus.current) return;
       const active = document.activeElement;
       if (!focusFree()) return;
       if (active instanceof HTMLElement && active !== field.current && active !== root.current && root.current?.contains(active)) return;
@@ -155,6 +195,15 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
   }, [initialSha, state.status, state.records]);
 
   const drop = useSyncExternalStore(subscribeDrop, pendingDrop);
+  const dropWasOpen = useRef(false);
+  useLayoutEffect(() => {
+    if (drop && !dropWasOpen.current) {
+      dropOrigin.current = captureFocus(document.activeElement);
+      dropWasOpen.current = true;
+    } else if (!drop && dropWasOpen.current) {
+      dropWasOpen.current = false;
+    }
+  }, [drop, captureFocus]);
   const [undone, setUndone] = useState<string | null>(null);
   useEffect(() => {
     if (!drop) return;
@@ -167,7 +216,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
     clearDrop();
     focusAfterDraw(() => {
       if (then) then();
-      else field.current?.focus();
+      else focusBack(dropOrigin.current);
     });
   };
 
@@ -210,14 +259,16 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
       const restored = store.getState().records.find((record) => record.sha256 === last.sha256) ?? null;
       if (restored) select(restored);
       told('Taken back.');
-      focusAfterDraw(['.qr-row[aria-current="true"]', '.qr-say .primary', '.qr-whole .primary']);
+      focusAfterDraw(() => {
+        focusBack(null);
+      });
     } catch (error) {
       answers.current.push(last);
       told(qrErrorMessage(error, last.kind === 'not-code' ? 'Ligpit couldn’t put this picture back. Nothing was changed.' : 'Ligpit couldn’t take that back. Nothing was changed.'), true);
     }
   };
 
-  const show = (record: QrRecord, allowSealed = false) => {
+  const show = (record: QrRecord, allowSealed = false, from?: HTMLElement | null) => {
     const sealed = holdsSignIn(record, state.opened[record.sha256]);
     if (sealed !== false && !allowSealed) {
       chosenNow.current = record.sha256;
@@ -226,8 +277,9 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
       focusAfterDraw(['.qr-say .primary']);
       return;
     }
-    const active = document.activeElement;
-    if (!full && !choice) opener.current = active instanceof HTMLElement ? active : null;
+    if (!full) {
+      opener.current = choice ? null : (captureFocus(from) ?? captureFocus(document.activeElement));
+    }
     const same = chosen?.sha256 === record.sha256;
     chosenNow.current = record.sha256;
     setChosen(record.sha256);
@@ -240,7 +292,15 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
     setFull(null);
     setChoice(null);
     focusAfterDraw(() => {
-      (opener.current?.isConnected ? opener.current : field.current)?.focus();
+      focusBack(opener.current);
+    });
+  };
+  const leaveEdit = () => {
+    setEditing(null);
+    focusAfterDraw(() => {
+      const origin = usableFocus(editOrigin.current)
+        ?? (editFromChange.current ? root.current?.querySelector<HTMLElement>('.qr-change') ?? null : null);
+      focusBack(origin);
     });
   };
 
@@ -252,7 +312,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
     if (knownSealed === true) return focusAfterDraw(['.qr-say .primary']);
     const set = alike(found, record);
     if (knownSealed === false && set.length > 1) {
-      opener.current = document.activeElement as HTMLElement;
+      opener.current = usableFocus(document.activeElement);
       return setChoice(set);
     }
     const opened = await store.open(record.sha256);
@@ -261,7 +321,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
     if (opened === 'failed' || !opened.codes.length) return focusAfterDraw(['.qr-say button']);
     if (holdsSignIn(record, opened) !== false) return focusAfterDraw(['.qr-say .primary']);
     if (set.length > 1) {
-      opener.current = document.activeElement as HTMLElement;
+      opener.current = usableFocus(document.activeElement);
       return setChoice(set);
     }
     if (opened.codes.length > 1) return focusAfterDraw(['.qr-which button']);
@@ -292,7 +352,9 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
         setChosen(null);
       }
       told('Moved to Inbox. It is no longer in QR codes.', true);
-      focusAfterDraw(['.qr-row[aria-current="true"]', '.qr-whole .primary']);
+      focusAfterDraw(() => {
+        focusBack(null);
+      });
     } catch (error) {
       told(qrErrorMessage(error, 'Ligpit couldn’t move this picture to Inbox. Nothing was changed.'));
     } finally {
@@ -326,8 +388,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
       if (drop) endDrop();
       else if (full || choice) leave();
       else if (editing) {
-        setEditing(null);
-        focusAfterDraw(['.qr-change']);
+        leaveEdit();
       } else if (query) {
         setQuery('');
         field.current?.focus();
@@ -408,9 +469,12 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
       keys.current(event);
     };
     const dropOnFocus = (event: FocusEvent) => {
-      // A dialog closing can leave focus on the body; that is not the person
-      // moving the keyboard.
-      if (event.target === document.body || event.target === document.documentElement) return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      // A dialog closing, or its own mount effect focusing it, can move focus
+      // to the body or to a layer; that is not the person moving the keyboard.
+      if (target === document.body || target === document.documentElement || target === root.current) return;
+      if (target.closest('[aria-modal="true"], .qr-full, .qr-pick, .qr-drop')) return;
       dropWish();
     };
     window.addEventListener('keydown', listen, true);
@@ -525,8 +589,14 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
                         className={`qr-slip qr-row k-${record.kind}`}
                         aria-current={record === chosen}
                         tabIndex={record === chosen ? 0 : -1}
-                        onClick={() => select(record)}
-                        onDoubleClick={() => show(record)}
+                        onClick={(event) => {
+                          const wasEditing = editing;
+                          select(record);
+                          focusAfterDraw(() => {
+                            focusBack(wasEditing ? editOrigin.current : event.currentTarget);
+                          });
+                        }}
+                        onDoubleClick={(event) => show(record, false, event.currentTarget)}
                       >
                         <span className="qr-row-words">
                           <strong title={rowTitle(record)}>
@@ -610,10 +680,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
                       store={store}
                       record={chosen}
                       onChanged={changed}
-                      onDone={() => {
-                        setEditing(null);
-                        focusAfterDraw(['.qr-change']);
-                      }}
+                      onDone={() => leaveEdit()}
                     />
                   ) : (
                     <Words
@@ -632,8 +699,10 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
                         select(record);
                         focusAfterDraw(['.qr-say .primary']);
                       }}
-                      onShow={() => show(chosen, true)}
-                      onEdit={() => {
+                      onShow={(button) => show(chosen, true, button)}
+                      onEdit={(button) => {
+                        editOrigin.current = captureFocus(button) ?? captureFocus(document.activeElement);
+                        editFromChange.current = true;
                         setEditing(chosen.sha256);
                         focusAfterDraw(['.qr-edit input']);
                       }}
@@ -664,6 +733,8 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
           onDone={() => endDrop()}
           onName={(record) =>
             endDrop(() => {
+              editOrigin.current = null;
+              editFromChange.current = false;
               setQuery('');
               select(record);
               setEditing(record.sha256);
@@ -729,8 +800,8 @@ interface WordsProps {
   sealed: boolean;
   twins: QrRecord[];
   onSee: (record: QrRecord) => void;
-  onShow: () => void;
-  onEdit: () => void;
+  onShow: (button?: HTMLElement) => void;
+  onEdit: (button?: HTMLElement) => void;
   onNotCode: () => void;
   canNotCode: boolean;
   moving: boolean;
@@ -770,7 +841,7 @@ function Words({
   };
   const again = () => void store.open(record.sha256);
   const change = (
-    <button type="button" className="tb qr-change" onClick={onEdit}>
+    <button type="button" className="tb qr-change" onClick={(event) => onEdit(event.currentTarget)}>
       Change the name or kind
     </button>
   );
@@ -799,10 +870,10 @@ function Words({
         <p className="sentence">Ligpit could not read the code in this picture.</p>
         <p>Your file is unchanged. Add a sharper, straight screenshot of the code, or name this one yourself.</p>
         <div className="qr-acts">
-          <button type="button" className="secondary qr-change" onClick={onEdit}>
+          <button type="button" className="secondary qr-change" onClick={(event) => onEdit(event.currentTarget)}>
             Name it myself
           </button>
-          <button type="button" className="secondary" onClick={onShow}>
+          <button type="button" className="secondary" onClick={(event) => onShow(event.currentTarget)}>
             Show the picture
           </button>
           {notCodeButton}
@@ -897,7 +968,7 @@ function Words({
       )}
 
       <div className="qr-acts">
-        <button type="button" className="primary large" disabled={!opened} onClick={onShow}>
+        <button type="button" className="primary large" disabled={!opened} onClick={(event) => onShow(event.currentTarget)}>
           {sealed || shown.kind === 'sign_in_code' ? 'Show it anyway' : 'Show the code'}
         </button>
         {change}
