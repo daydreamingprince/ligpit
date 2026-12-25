@@ -13,3 +13,5 @@ with receipts, bills, invoices, payment screenshots, payslips, refunds,
 quotations and papers with no amount. Each paper stores its OCR text, the
 currency choices passed in, and the written expected total, currency,
 direction and check/guess flags.
+
+Money exam keys were corrected by the coordinator after the q62 audit: a shared sign with an address or country proof is sure, a place name with no sign is a marked guess, and bare-P M19 stays an open question.

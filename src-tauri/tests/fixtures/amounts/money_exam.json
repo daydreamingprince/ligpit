@@ -440,11 +440,11 @@
     "text": "SINEHAN SAMPLE CINEMA\n2 tickets @390.00\nTOTAL 780.00\nSeat H7 H8   Screen 3\nBooking 2026120988\nBrgy. San Isidro",
     "expected": {
       "amount_minor": 78000,
-      "currency": null,
+      "currency": "PHP",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
-      "why": "original answer key (780.00; PHP; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "currency_is_guess": true,
+      "why": "original answer key (780.00; PHP; money out; receipt) | coordinator decision: place name without a sign is a marked guess"
     }
   },
   {
@@ -496,11 +496,11 @@
     "text": "MAPLE STREET MARKET\nAustin, TX 78700   (512) 555-0142\n2 @ 12.95 Coffee beans   25.90\nOlive oil                14.00\nSUBTOTAL                 39.90\nTAX 8.25%                 3.29\nTOTAL                   $43.19\nVISA ****1111",
     "expected": {
       "amount_minor": 4319,
-      "currency": null,
+      "currency": "USD",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (43.19; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (43.19; USD; money out; receipt) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -510,11 +510,11 @@
     "text": "THE COPPER SPOON DINER\nPortland, OR\nFood            44.20\nTax              3.92\nAmount          48.12\nTip:        [handwritten] 10.28\nTotal:      [handwritten] 58.40\nx  J. Sample\nCUSTOMER COPY",
     "expected": {
       "amount_minor": 5840,
-      "currency": null,
+      "currency": "USD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
-      "why": "original answer key (58.40; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "currency_is_guess": true,
+      "why": "original answer key (58.40; USD; money out; receipt) | coordinator decision: place name without a sign is a marked guess"
     }
   },
   {
@@ -524,11 +524,11 @@
     "text": "BLUE HARBOR CAFE  Seattle, WA\nSubtotal        28.90\nTax              2.76\nTOTAL          $31.66\nSuggested tip (not included):\n18% = 5.20   20% = 5.78   22% = 6.36\nThank you!",
     "expected": {
       "amount_minor": 3166,
-      "currency": null,
+      "currency": "USD",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (31.66; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (31.66; USD; money out; receipt) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -538,11 +538,11 @@
     "text": "CLIP JOINT BARBERS  Denver, CO\nCut & shave      62.00\nTip              ______\nTotal            ______\nAMOUNT          $62.00\ntip 13 paid cash - total 75.00 (handwritten)",
     "expected": {
       "amount_minor": 7500,
-      "currency": null,
+      "currency": "USD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
-      "why": "original answer key (75.00; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "currency_is_guess": true,
+      "why": "original answer key (75.00; USD; money out; receipt) | coordinator decision: place name without a sign is a marked guess"
     }
   },
   {
@@ -552,11 +552,11 @@
     "text": "PINEWOOD OUTFITTERS  Boise, ID\nJacket               79.79\nTax                   6.58\nTOTAL                86.37\nSTORE CREDIT        -50.00\nDEBIT TENDER         36.37\nRemaining store credit 0.00",
     "expected": {
       "amount_minor": 8637,
-      "currency": null,
+      "currency": "USD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
-      "why": "original answer key (86.37; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "currency_is_guess": true,
+      "why": "original answer key (86.37; USD; money out; receipt) | coordinator decision: place name without a sign is a marked guess"
     }
   },
   {
@@ -580,11 +580,11 @@
     "text": "HOMESTEAD SUPPLY  Tulsa, OK\n*** RETURN ***\nGarden hose        -29.98\nTax                 -2.47\nTOTAL              -32.45\nREFUND TO MASTERCARD ****2222",
     "expected": {
       "amount_minor": 3245,
-      "currency": null,
+      "currency": "USD",
       "direction": "in",
       "needs_check": false,
-      "currency_is_guess": false,
-      "why": "original answer key (32.45; USD; money in; refund) | corrected key: governing rule: ask for currency (currency ask)"
+      "currency_is_guess": true,
+      "why": "original answer key (32.45; USD; money in; refund) | coordinator decision: place name without a sign is a marked guess"
     }
   },
   {
@@ -594,11 +594,11 @@
     "text": "CEDAR FLATS APARTMENTS\nResident Statement - Dec 2026, Madison, WI\nRent                  1,200.00\nWater/sewer              84.00\nTOTAL DUE            $1,284.00\nDue 12/05/2026. Late fee $50 after 12/08.",
     "expected": {
       "amount_minor": 128400,
-      "currency": null,
+      "currency": "USD",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (1284.00; USD; money out; bill) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (1284.00; USD; money out; bill) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -608,11 +608,11 @@
     "text": "SUMMIT SAMPLE CARD  Statement\nWilmington, DE\nPrevious balance      $1,980.00\nPayments              -1,980.00\nNew charges            2,316.48\nNEW BALANCE           $2,316.48\nMINIMUM PAYMENT DUE      $46.00\nCredit limit           $8,000\nRewards points          12,450",
     "expected": {
       "amount_minor": 231648,
-      "currency": null,
+      "currency": "USD",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (2316.48; USD; money out; statement) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (2316.48; USD; money out; statement) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -650,11 +650,11 @@
     "text": "RIDGELINE ROOFING  Omaha, NE\nESTIMATE #SAMPLE-88\nMaterials          9,200.00\nLabor              2,647.50\nESTIMATE TOTAL   $11,847.50\nThis is not a bill.",
     "expected": {
       "amount_minor": 1184750,
-      "currency": null,
+      "currency": "USD",
       "direction": "not_payment",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (11847.50; USD; no money moved; quotation) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (11847.50; USD; no money moved; quotation) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -664,11 +664,11 @@
     "text": "PAGE TURNER BOOKS  Ann Arbor, MI\nBefore discount      19.80\nMember 10% off       -1.98\nYou pay             $17.82\nYou saved $1.98\nRewards #4417 000 992",
     "expected": {
       "amount_minor": 1782,
-      "currency": null,
+      "currency": "USD",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (17.82; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (17.82; USD; money out; receipt) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -678,11 +678,11 @@
     "text": "QUICKFILL FUEL  Fargo, ND\nPUMP 04\nGALLONS 18.175\nPRICE/GAL $3.549\nFUEL TOTAL $ 64.50\nCARD ************3333\nAUTH 071224",
     "expected": {
       "amount_minor": 6450,
-      "currency": null,
+      "currency": "USD",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (64.50; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (64.50; USD; money out; receipt) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -692,11 +692,11 @@
     "text": "FARM STAND  Ithaca, NY\n3@3.25 cider     9.75\nTOTAL 975\nCASH 10.00\nCHANGE 0.25",
     "expected": {
       "amount_minor": 975,
-      "currency": null,
+      "currency": "USD",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
-      "why": "original answer key (9.75; USD; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "currency_is_guess": true,
+      "why": "original answer key (9.75; USD; money out; receipt) | coordinator decision: place name without a sign is a marked guess"
     }
   },
   {
@@ -706,11 +706,11 @@
     "text": "RIVERBEND FOOD PANTRY\nToledo, OH   EIN 00-0000000\nThank you for your gift of forty dollars ($40.00)\nreceived 12/10/2026. No goods or services\nwere provided in exchange.",
     "expected": {
       "amount_minor": 4000,
-      "currency": null,
+      "currency": "USD",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (40.00; USD; money out; donation) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (40.00; USD; money out; donation) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -720,11 +720,11 @@
     "text": "NORTHFIELD LOGISTICS  Earnings Statement\nGross Pay            2,400.00\nFederal Tax            288.00\nSocial Security        148.80\nMedicare                34.80\nState Tax               82.25\nNET PAY             $1,846.15\nYTD Gross           57,600.00\nMemphis, TN",
     "expected": {
       "amount_minor": 184615,
-      "currency": null,
+      "currency": "USD",
       "direction": "in",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (1846.15; USD; money in; payslip) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (1846.15; USD; money in; payslip) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -734,11 +734,11 @@
     "text": "SUNNY SCOOPS  Tampa, FL\nSundae             25.00\nFree birthday     -25.00\nTOTAL             $0.00\nThank you",
     "expected": {
       "amount_minor": 0,
-      "currency": null,
+      "currency": "USD",
       "direction": "not_payment",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (0.00; USD; no money moved; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (0.00; USD; no money moved; receipt) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -776,11 +776,11 @@
     "text": "THE ALMOND OVEN  Leeds LS1\nCake order         27.60\nNet 23.00  VAT 20% 4.60\nTOTAL             £27.60\nCONTACTLESS **** 5555",
     "expected": {
       "amount_minor": 2760,
-      "currency": null,
+      "currency": "GBP",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (27.60; GBP; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (27.60; GBP; money out; receipt) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -818,11 +818,11 @@
     "text": "SAMPLE BOROUGH CARD SERVICES  (UK)\nStatement date 1 December 2026\nStatement balance       £1,284.00\nMinimum payment            £35.00\nPaying only the minimum costs more.\nYour Direct Debit of the minimum will be\ncollected on 21 Dec.",
     "expected": {
       "amount_minor": 128400,
-      "currency": null,
+      "currency": "GBP",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (1284.00; GBP; money out; statement) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (1284.00; GBP; money out; statement) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -1042,11 +1042,11 @@
     "text": "SUPER VOORBEELD  Utrecht\nMelk              2,49\nKaas              4,96\nTOTAAL            7,45\nPINNEN            7,45\nBonuskaart 2620 0000 1111",
     "expected": {
       "amount_minor": 745,
-      "currency": null,
+      "currency": "EUR",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
-      "why": "original answer key (7.45; EUR; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "currency_is_guess": true,
+      "why": "original answer key (7.45; EUR; money out; receipt) | coordinator decision: place name without a sign is a marked guess"
     }
   },
   {
@@ -1154,11 +1154,11 @@
     "text": "EXEMPEL BOKHANDEL  Göteborg\nNetto         279,20\nMoms 25%       69,80\nATT BETALA    349,00 kr\nKortköp       349,00",
     "expected": {
       "amount_minor": 34900,
-      "currency": null,
+      "currency": "SEK",
       "direction": "out",
       "needs_check": false,
-      "currency_is_guess": false,
-      "why": "original answer key (349.00; SEK; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "currency_is_guess": true,
+      "why": "original answer key (349.00; SEK; money out; receipt) | coordinator decision: place name without a sign is a marked guess"
     }
   },
   {
@@ -1168,11 +1168,11 @@
     "text": "EKSEMPEL CYKLER  Aarhus\nCVR 00000000\nCykelservice      1.249,00\nHeraf moms 25%      249,80\nI ALT kr.         1.249,00\nDankort",
     "expected": {
       "amount_minor": 124900,
-      "currency": null,
+      "currency": "DKK",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (1249.00; DKK; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (1249.00; DKK; money out; receipt) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -1336,11 +1336,11 @@
     "text": "UDAHARAN SWEETS, Jaipur\nKaju katli       500.00\nCGST 9%           45.00\nSGST 9%           45.00\nTotal Rs.        590.00\nUPI paid",
     "expected": {
       "amount_minor": 59000,
-      "currency": null,
+      "currency": "INR",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (590.00; INR; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (590.00; INR; money out; receipt) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -1364,11 +1364,11 @@
     "text": "NAMUNA VIDYALAYA, Delhi\nFEE RECEIPT\nReceived Rupees One Lakh Fifty Thousand only\nRs. 1,50,000/-\nMode: NEFT",
     "expected": {
       "amount_minor": 15000000,
-      "currency": null,
+      "currency": "INR",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (150000.00; INR; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (150000.00; INR; money out; receipt) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -1462,11 +1462,11 @@
     "text": "範例茶樓 SAMPLE TEA HOUSE\nKowloon, Hong Kong\nFood            $353.00\n10% service      $35.00\nTotal 總計      $388.00\nOctopus",
     "expected": {
       "amount_minor": 38800,
-      "currency": null,
+      "currency": "HKD",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (388.00; HKD; money out; receipt) | corrected key: governing rule: shared $ with a city asks for currency (currency ask)"
+      "why": "original answer key (388.00; HKD; money out; receipt) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {
@@ -1560,11 +1560,11 @@
     "text": "TAQUERÍA LA MUESTRA, Guadalajara, Jal. México\nConsumo        $200.00\nPropina         $30.00 (a mano)\nTOTAL          $230.00",
     "expected": {
       "amount_minor": 23000,
-      "currency": null,
+      "currency": "MXN",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "original answer key (230.00; MXN; money out; receipt) | corrected key: governing rule: ask for currency (currency ask)"
+      "why": "original answer key (230.00; MXN; money out; receipt) | coordinator decision: shared sign with address or country proof is sure"
     }
   },
   {

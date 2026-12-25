@@ -2723,15 +2723,31 @@ fn money_exam_fixture_keeps_corrected_answers() {
         .map(|paper| (paper.id.as_str(), paper))
         .collect();
     for id in [
-        "M5", "M10", "M11", "M12", "M14", "M15", "M16", "M29", "M34", "M3", "M19", "M33", "M32",
-        "M37", "M40", "M50", "M75", "M80", "M88", "M102", "M36", "M38", "M56", "M59", "M83", "M87",
-        "M92", "M96", "M98", "M101", "M105", "M112",
+        "M3", "M5", "M10", "M11", "M12", "M14", "M15", "M16", "M19", "M29", "M33", "M34", "M80",
+        "M87", "M88", "M92", "M101", "M102",
     ] {
         assert_eq!(
             by_id[id].expected.currency, None,
             "{id} should ask for the currency and not guess it"
         );
     }
+    for id in ["M36", "M38", "M43", "M96", "M105", "M112"] {
+        assert!(
+            by_id[id].expected.currency.is_some(),
+            "{id} has a shared sign with paper proof and is sure"
+        );
+        assert!(
+            !by_id[id].expected.currency_is_guess,
+            "{id} is sure, not a guess"
+        );
+    }
+    for id in ["M32", "M37", "M39", "M40", "M42", "M50", "M75", "M83"] {
+        assert!(
+            by_id[id].expected.currency.is_some() && by_id[id].expected.currency_is_guess,
+            "{id} is a marked place-name guess"
+        );
+    }
+    assert_eq!(by_id["M19"].expected.currency, None);
     assert_eq!(by_id["M35"].expected.currency.as_deref(), Some("PHP"));
     assert_eq!(by_id["M67"].expected.currency.as_deref(), Some("EUR"));
     assert_eq!(by_id["M77"].expected.currency.as_deref(), Some("EUR"));
