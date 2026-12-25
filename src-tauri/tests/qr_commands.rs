@@ -11,6 +11,7 @@ use ligpit_lib::commands::{AppState, FileEdits, VaultState};
 use ligpit_lib::db;
 use ligpit_lib::fsops;
 use ligpit_lib::intake::ImportStatus;
+use ligpit_lib::metadata;
 use ligpit_lib::ocr::{OcrEngine, OcrLine, OcrOutput};
 use ligpit_lib::qr::{read_record, record_path, QrKind, QrRecord, QrStoreError};
 use ligpit_lib::trash::{Trash, TrashError};
@@ -290,6 +291,7 @@ fn qr_open_reads_picture_codes_boxes_links_and_keeps_secrets_out_of_debug_and_di
     assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
 
     let opened: QrOpened = state.qr_open(&sha).expect("open reads picture");
+    assert_eq!(opened.id, id);
     assert_eq!(opened.codes.len(), 3, "{opened:?}");
     let payment_found = opened
         .codes
@@ -998,6 +1000,7 @@ fn qr_keep_and_not_code_move_with_undo_rebuild_and_refuse_filed_papers() {
             },
         )
         .expect("file paper");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let before = state.get_file(paper_id).expect("paper");
     let error = state.qr_keep(paper_id).expect_err("filed paper refused");
     assert!(!error.message.is_empty());
@@ -1561,4 +1564,171 @@ fn search_reads_no_saved_code_records_and_follows_changes_after_rebuild() {
     assert!(!answer.results.is_empty());
     assert_eq!(ligpit_lib::qr::testing::record_reads(), 0);
     let _ = id;
+}
+
+#[test]
+fn qr_records_say_when_any_sign_in_code_is_present_and_older_records_still_open() {
+    let env = Env::new("qr-commands-signin-flag");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let account = "INVENTEDACCOUNT-FLAG-7788";
+    let wifi_secret = "INVENTED-FLAG-WIFI-SECRET-9911";
+    let otp_secret = "INVENTEDOTPFLAGSECRET4422";
+    let payment = payment_payload(account, "Ate Joy");
+    let wifi = wifi_payload("Sample Home", wifi_secret);
+    let otp =
+        format!("otpauth://totp/InventedIssuer:demo?secret={otp_secret}&issuer=InventedIssuer");
+    let mut page = RgbImage::from_pixel(1100, 420, Rgb([250, 250, 250]));
+    draw_qr(&mut page, &payment, 4, 30, 70);
+    draw_qr(&mut page, &wifi, 4, 380, 70);
+    draw_qr(&mut page, &otp, 4, 730, 70);
+    let (id, _rel, sha) = import_one(&state, &env, "mixed-signin.png", &png_bytes(&page));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+
+    let listed = state.qr_list().expect("qr list");
+    let record = listed
+        .iter()
+        .find(|record| record.sha256 == sha)
+        .expect("mixed picture record");
+    assert_eq!(record.contains_sign_in_code, Some(true));
+    let record_json = serde_json::to_string(record).expect("record JSON");
+    assert!(record_json.contains("\"contains_sign_in_code\":true"));
+    for secret in [account, wifi_secret, otp_secret] {
+        assert!(!record_json.contains(secret), "record leaked {secret}");
+    }
+    let opened = state.qr_open(&sha).expect("picture opens");
+    assert_eq!(opened.id, id);
+    assert!(opened
+        .codes
+        .iter()
+        .any(|code| code.kind == QrKind::SignInCode));
+    let opened_json = serde_json::to_string(&opened).expect("opened JSON");
+    for secret in [account, wifi_secret, otp_secret] {
+        assert!(!opened_json.contains(secret), "opened leaked {secret}");
+    }
+
+    // An older record without the new field still opens and reads as "not known".
+    let record_file = record_path(&env.root, &sha);
+    let mut older_json: serde_json::Value =
+        serde_json::from_slice(&read_file(&record_file)).expect("record value");
+    older_json
+        .as_object_mut()
+        .expect("record object")
+        .remove("contains_sign_in_code");
+    fs::write(
+        &record_file,
+        serde_json::to_vec(&older_json).expect("older JSON"),
+    )
+    .expect("write older record");
+    let older = read_record(&env.root, &sha)
+        .expect("older record opens")
+        .expect("older record present");
+    assert_eq!(older.contains_sign_in_code, None);
+    let listed_older = state.qr_list().expect("qr list with older record");
+    assert_eq!(
+        listed_older
+            .iter()
+            .find(|record| record.sha256 == sha)
+            .expect("older record listed")
+            .contains_sign_in_code,
+        None
+    );
+    assert!(state.qr_open(&sha).is_ok());
+
+    // Saving labels on an older record fills the field from the picture again.
+    state
+        .qr_set_labels(&sha, QrKind::Other, Some("Older Picture"), None)
+        .expect("save older picture labels");
+    let updated = read_record(&env.root, &sha)
+        .expect("updated record reads")
+        .expect("updated record present");
+    assert_eq!(updated.contains_sign_in_code, Some(true));
+
+    // A picture with no sign-in code says false.
+    let plain_env = Env::new("qr-commands-signin-flag-plain");
+    let plain_state = plain_env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let (_plain_id, _plain_rel, plain_sha) = import_one(
+        &plain_state,
+        &plain_env,
+        "wifi-only.png",
+        &png_bytes(&square_qr_image(&wifi, 5)),
+    );
+    assert!(plain_state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let plain_record = plain_state
+        .qr_list()
+        .expect("plain qr list")
+        .into_iter()
+        .find(|record| record.sha256 == plain_sha)
+        .expect("plain record");
+    assert_eq!(plain_record.contains_sign_in_code, Some(false));
+    let plain_json = serde_json::to_string(&plain_record).expect("plain record JSON");
+    assert!(plain_json.contains("\"contains_sign_in_code\":false"));
+}
+
+#[test]
+fn desk_suggestion_says_which_waiting_pictures_have_a_readable_code_without_reading_the_picture_again(
+) {
+    let env = Env::new("qr-commands-has-code");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let coded_source = env.src("coded.png");
+    write_file(
+        &coded_source,
+        &png_bytes(&square_qr_image(
+            &payment_payload("INVENTEDACCOUNT-HASCODE-7788", "Ate Joy"),
+            5,
+        )),
+    );
+    let plain_source = env.src("plain.png");
+    write_file(
+        &plain_source,
+        &png_bytes(&RgbImage::from_pixel(120, 160, Rgb([240, 240, 240]))),
+    );
+    let pdf_source = env.src("locked.pdf");
+    write_file(&pdf_source, include_bytes!("fixtures/locked.pdf"));
+    let results = state
+        .import_paths(vec![
+            coded_source.to_string_lossy().into_owned(),
+            plain_source.to_string_lossy().into_owned(),
+            pdf_source.to_string_lossy().into_owned(),
+        ])
+        .expect("import answers");
+    assert_eq!(results.len(), 3);
+    let coded_id = results[0].id.expect("coded id");
+    let coded_sha = results[0].sha256.clone().expect("coded sha");
+    let plain_id = results[1].id.expect("plain id");
+    let plain_sha = results[1].sha256.clone().expect("plain sha");
+    let pdf_id = results[2].id.expect("pdf id");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+
+    assert_eq!(
+        metadata::read_ocr_has_code(&env.root, &coded_sha).expect("coded header"),
+        Some(true)
+    );
+    assert_eq!(
+        metadata::read_ocr_has_code(&env.root, &plain_sha).expect("plain header"),
+        Some(false)
+    );
+    ligpit_lib::qr_detect::testing::reset_finder_runs();
+    let coded = state.suggest_file(coded_id).expect("coded suggestion");
+    assert!(coded.has_qr_code);
+    assert_eq!(
+        serde_json::to_value(&coded).expect("suggestion JSON")["hasQrCode"],
+        serde_json::Value::Bool(true)
+    );
+    let coded_edits = state
+        .suggest_file_with_edits(coded_id, &FileEdits::default())
+        .expect("coded edited suggestion");
+    assert!(coded_edits.has_qr_code);
+    let plain = state.suggest_file(plain_id).expect("plain suggestion");
+    assert!(!plain.has_qr_code);
+    assert_eq!(
+        serde_json::to_value(&plain).expect("plain suggestion JSON")["hasQrCode"],
+        serde_json::Value::Bool(false)
+    );
+    let pdf = state.suggest_file(pdf_id).expect("pdf suggestion");
+    assert!(!pdf.has_qr_code, "a PDF never offers to go to QR codes");
+    assert_eq!(
+        ligpit_lib::qr_detect::testing::finder_runs(),
+        0,
+        "the desk suggestion must use the saved code check, not read the picture again"
+    );
 }

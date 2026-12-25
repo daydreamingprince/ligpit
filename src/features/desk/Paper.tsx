@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FileView } from '../../lib/ipc';
 import { RemoveButton } from '../remove/RemoveButton';
+import { QrKeepButton } from './QrKeepButton';
 import { Condition, TroubleStep, troubleOf } from '../intake/Condition';
 import { RubberStamp } from '../intake/RubberStamp';
 import { NOTES } from './messages';
@@ -25,6 +26,8 @@ interface Props {
   queued?: number;
   /** A paper is being read again, at the person's request. */
   onChanged?: (file: FileView) => void;
+  /** Puts a waiting picture with a readable code into QR Codes. */
+  onKeepQr?: () => void;
 }
 
 /** After this long, one more line says the page is slow. */
@@ -64,7 +67,7 @@ function slowLine(queued: number, pdf: boolean) {
   return queued === 1 ? NOTES[`${key}.one`] : NOTES[`${key}.more` as 'slowRead.more' | 'slowReadPdf.more'].replace('{n}', String(queued));
 }
 
-export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued = 0, onChanged }: Props) {
+export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued = 0, onChanged, onKeepQr }: Props) {
   const stage = useRef<HTMLDivElement>(null);
   const { width, height } = useSize(stage, 500, 500);
   const pages = pageCount && pageCount > 1 ? pageCount : 0;
@@ -93,6 +96,12 @@ export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued 
     trouble && <Condition trouble={trouble} ext={paper.file.ext} />
   );
 
+  const canKeepQr = !!onKeepQr
+    && !paper.file.shelf
+    && paper.file.path.startsWith('Inbox/')
+    && paper.file.ext.toLowerCase() !== 'pdf'
+    && paper.suggestion?.hasQrCode === true;
+
   const picture = (
     <PageCanvas file={paper.file} maxPx={DESK_PX} width={Math.max(40, width - 28)} height={Math.max(40, height - 22 - words * (30 + (gone ? 44 : 0) + (pages ? 26 : 0) + (reading ? 28 : 0) + (later ? 24 : 0) + (trouble ? 42 : 0)))} first onMissing={(code) => setGoneId(isGone(code) ? paper.id : null)} />
   );
@@ -116,7 +125,14 @@ export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued 
         {gone && <figcaption className="gone">{NOTES.fileGone}</figcaption>}
         {trouble && !gone && <TroubleStep key={paper.id} trouble={trouble} id={paper.id} ext={paper.file.ext} onChanged={onChanged} />}
         {pages > 0 && !reading && <figcaption className="mono">Page 1 of {pages}</figcaption>}
-        <RemoveButton id={paper.id} title={paper.title} />
+        {canKeepQr ? (
+          <div className="sheet-acts">
+            <RemoveButton id={paper.id} title={paper.title} />
+            <QrKeepButton onKeep={onKeepQr!} />
+          </div>
+        ) : (
+          <RemoveButton id={paper.id} title={paper.title} />
+        )}
       </figure>
     </div>
   );

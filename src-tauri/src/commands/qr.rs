@@ -76,6 +76,7 @@ pub struct QrFound {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct QrOpened {
+    pub id: i64,
     pub codes: Vec<QrFound>,
 }
 
@@ -234,10 +235,9 @@ fn found_code(code: &DetectedCode) -> QrFound {
     }
 }
 
-fn code_secrets_from_picture(picture: &image::DynamicImage) -> Vec<Secret> {
-    let codes = detect_codes(picture).unwrap_or_default();
+fn code_secrets_from_codes(codes: &[DetectedCode]) -> Vec<Secret> {
     let mut secrets = Vec::new();
-    for code in &codes {
+    for code in codes {
         secrets.extend(qr::code_secrets(code.payload.expose()));
     }
     secrets
@@ -502,6 +502,7 @@ impl AppState {
         let picture = load_oriented_picture(&path, row.rotated_deg)?;
         let codes = detect_codes(&picture).unwrap_or_default();
         Ok(QrOpened {
+            id: row.id,
             codes: codes.iter().map(found_code).collect(),
         })
     }
@@ -625,7 +626,8 @@ impl AppState {
             )
         })?;
         let picture = load_oriented_picture(&path, row.rotated_deg)?;
-        let secrets = code_secrets_from_picture(&picture);
+        let picture_codes = detect_codes(&picture).unwrap_or_default();
+        let secrets = code_secrets_from_codes(&picture_codes);
         let labels = [person_label.as_deref(), app_label.as_deref()];
         if labels
             .iter()
@@ -648,6 +650,9 @@ impl AppState {
         new_record.kind = kind;
         new_record.person_label = person_label;
         new_record.app_label = app_label;
+        if new_record.contains_sign_in_code.is_none() {
+            new_record.contains_sign_in_code = Some(qr::codes_contain_sign_in(&picture_codes));
+        }
         let same_fields = new_record.kind == record.kind
             && new_record.person_label == record.person_label
             && new_record.app_label == record.app_label;
@@ -762,7 +767,11 @@ impl AppState {
                     filename
                 );
                 match understanding {
-                    Some(understanding) => understanding.record(&row.sha256, placeholder_rel),
+                    Some(understanding) => {
+                        let mut record = understanding.record(&row.sha256, placeholder_rel);
+                        record.contains_sign_in_code = Some(qr::codes_contain_sign_in(&codes));
+                        record
+                    }
                     None => QrRecord {
                         version: qr::QR_RECORD_VERSION,
                         sha256: row.sha256.clone(),
@@ -772,6 +781,7 @@ impl AppState {
                         app_label: None,
                         masked_details: Vec::new(),
                         marks: Marks::default(),
+                        contains_sign_in_code: Some(false),
                     },
                 }
             }

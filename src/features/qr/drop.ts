@@ -1,10 +1,19 @@
 // How intake hands a sorted pile to the QR view: call offerDrop, then open the view.
+import type { ImportUndoResult } from '../../lib/ipc';
 
 export interface QrDrop {
   /** The codes this one drop added, already filed by the core. */
   sha256s: string[];
+  /** The import ids of every imported file in the drop, for undo_import. */
+  ids?: number[];
+  /** Papers in the same drop that went to Inbox. */
+  papers?: number;
+  /** Files left out of the same drop. */
+  notAdded?: number;
+  /** Files already in the Vault from the same drop. */
+  duplicates?: number;
   /** Takes back the whole drop. */
-  undo: () => Promise<void>;
+  undo: () => Promise<ImportUndoResult | void>;
 }
 
 let pending: QrDrop | null = null;

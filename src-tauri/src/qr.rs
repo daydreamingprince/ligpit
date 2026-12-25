@@ -442,6 +442,7 @@ impl Understanding {
             app_label: self.app_label.clone(),
             masked_details: self.masked_details.clone(),
             marks: self.marks.clone(),
+            contains_sign_in_code: Some(self.kind == QrKind::SignInCode),
         }
     }
 }
@@ -2716,6 +2717,11 @@ pub struct QrRecord {
     pub app_label: Option<String>,
     pub masked_details: Vec<String>,
     pub marks: Marks,
+    /// True when any code on the picture is a sign-in code. Missing on older
+    /// records means "not known" and the screen keeps the picture covered
+    /// until it has been read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contains_sign_in_code: Option<bool>,
 }
 
 #[derive(Debug, Error)]
@@ -3109,6 +3115,13 @@ pub(crate) struct QrCandidate {
     pub(crate) understanding: Understanding,
     pub(crate) image: Arc<image::DynamicImage>,
     pub(crate) codes: Vec<crate::qr_detect::DetectedCode>,
+}
+
+/// True when any code on the picture is a sign-in code.
+pub(crate) fn codes_contain_sign_in(codes: &[crate::qr_detect::DetectedCode]) -> bool {
+    codes
+        .iter()
+        .any(|code| understand(code.payload.expose()).kind == QrKind::SignInCode)
 }
 
 /// Understands the picture's codes together. One code keeps its kind; several
@@ -3632,7 +3645,9 @@ pub(crate) fn record_for_qr_picture(vault: &Path, rel_path: &str, sha256: &str) 
         if let Ok(image) = crate::decode::decode_bytes(&bytes) {
             if let Ok(codes) = crate::qr_detect::detect_codes(&image) {
                 if let Some(understanding) = understanding_for_codes(&codes) {
-                    return understanding.record(sha256, rel_path);
+                    let mut record = understanding.record(sha256, rel_path);
+                    record.contains_sign_in_code = Some(codes_contain_sign_in(&codes));
+                    return record;
                 }
             }
         }
@@ -3646,6 +3661,7 @@ pub(crate) fn record_for_qr_picture(vault: &Path, rel_path: &str, sha256: &str) 
         app_label: None,
         masked_details: Vec::new(),
         marks: Marks::default(),
+        contains_sign_in_code: Some(false),
     }
 }
 

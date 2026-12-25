@@ -5,6 +5,7 @@ import { documentDir, join } from '@tauri-apps/api/path';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import type { QrKind, QrOpened, QrRecord } from '../features/qr/types';
+export type { QrKind, QrOpened, QrRecord, QrBox, LinkFlags, LinkPreview, QrFound, Marks, FixedAmount } from '../features/qr/types';
 
 export type Shelf = 'Receipts' | 'Warranties' | 'Bills' | 'IDs' | 'Medical' | 'Important';
 export const SHELVES: readonly Shelf[] = ['Receipts', 'Warranties', 'Bills', 'IDs', 'Medical', 'Important'];
@@ -127,6 +128,8 @@ export interface SuggestionView {
   altDate: string | null;
   /** What the paper says about money, from its saved record first, else its saved text. */
   money?: AmountReading | null;
+  /** True when the core's own code check found a readable code on this picture. */
+  hasQrCode?: boolean;
 }
 
 export interface FileEdits {
@@ -346,64 +349,6 @@ export const showInFolder = (id: number) => invoke<void>('show_in_folder', { id 
 export const undoFiling = (id: number) => invoke<UndoResult>('undo_filing', { id });
 export const undoImport = (ids: number[]) => invoke<ImportUndoResult>('undo_import', { ids });
 
-// Same names and shapes as src-tauri/src/qr.rs. No field here ever holds a secret.
-export type QrKind = 'payment' | 'wifi' | 'link' | 'contact' | 'ticket_or_pass' | 'event' | 'sign_in_code' | 'other';
-
-export interface FixedAmount {
-  amount: string;
-  currency: string | null;
-}
-
-export interface Marks {
-  fixed_amount: FixedAmount | null;
-  looks_single_use: boolean;
-  expiry: string | null;
-}
-
-export interface QrRecord {
-  version: number;
-  sha256: string;
-  last_known_rel_path: string;
-  kind: QrKind;
-  person_label: string | null;
-  app_label: string | null;
-  masked_details: string[];
-  marks: Marks;
-}
-
-export interface QrBox {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface LinkFlags {
-  not_https: boolean;
-  lookalike_letters: boolean;
-  user_info_before_host: boolean;
-}
-
-export interface LinkPreview {
-  address: string;
-  host: string;
-  flags: LinkFlags;
-}
-
-export interface QrFound {
-  box: QrBox;
-  kind: QrKind;
-  person_label: string | null;
-  app_label: string | null;
-  masked_details: string[];
-  marks: Marks;
-  link: LinkPreview | null;
-}
-
-export interface QrOpened {
-  codes: QrFound[];
-}
-
 export const qrList = () => invoke<QrRecord[]>('qr_list');
 export const qrOpen = (sha256: string) => invoke<QrOpened>('qr_open', { sha256 });
 export const qrImage = (sha256: string, maxPx: number) =>
@@ -497,11 +442,3 @@ export const moneyList = () => invoke<MoneyData>('money_list');
 export const moneySetCurrency = (id: number, currency: string | null) => invoke<void>('money_set_currency', { id, currency });
 export const moneyDecideDouble = (ids: number[], decision: PossibleDouble['decision']) =>
   invoke<void>('money_decide_double', { ids, decision });
-// QR codes (version 0.2).
-export const qrList = () => invoke<QrRecord[]>('qr_list');
-export const qrOpen = (sha256: string) => invoke<QrOpened>('qr_open', { sha256 });
-export const qrImage = (sha256: string, maxPx: number) => invoke<ArrayBuffer>('qr_image', { sha256, maxPx });
-/** The core reads the address from the picture again; the window never sends one. */
-export const qrOpenLink = (sha256: string, code: number) => invoke<void>('qr_open_link', { sha256, code });
-export const qrSetLabels = (sha256: string, kind: QrKind, personLabel: string | null, appLabel: string | null) =>
-  invoke<QrRecord>('qr_set_labels', { sha256, kind, personLabel, appLabel });

@@ -2,7 +2,7 @@ import { withoutSecrets } from './model';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { clearMocks } from '@tauri-apps/api/mocks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SAMPLE_POSTER, SAMPLE_QR, sampleCodes, sampleDrop, sampleNames, type FakeQr } from '../../dev/fakeQr';
+import { SAMPLE_POSTER, SAMPLE_QR, fakeQr, sampleCodes, sampleDrop, sampleNames, type FakeQr } from '../../dev/fakeQr';
 import { installFakeCore } from '../../dev/fakeCore';
 import { clearDrop, offerDrop } from './drop';
 import { addressParts, alike, find, fullName, markWords, plainDetails, sentence, visible } from './model';
@@ -107,7 +107,7 @@ describe('the QR view', () => {
   });
 
   it('never draws the whole of a picture that also holds a sign-in code', async () => {
-    const poster = { record: SAMPLE_POSTER.record, codes: [SAMPLE_POSTER.codes[0]!, SAMPLE_QR.login.codes[0]!] };
+    const poster = { record: { ...SAMPLE_POSTER.record, contains_sign_in_code: true }, codes: [SAMPLE_POSTER.codes[0]!, SAMPLE_QR.login.codes[0]!] };
     const { core } = open([poster]);
     await waitFor(() => expect(screen.getAllByText('Sealed')).toHaveLength(2));
     // Only this paper's pictures: a late read from the test before is not what is looked for.
@@ -148,28 +148,125 @@ describe('the QR view', () => {
     await screen.findByRole('dialog', { name: 'Sample Mail' });
   });
 
-  it('shows only labels and masked details, even if a record carries more', async () => {
-    const secret = 'made-up-password-123';
+  it('shows only labels and masked details, and never shows a Wi-Fi password, sign-in secret or full account number', async () => {
+    const wifiSecret = 'made-up-wifi-password-123';
+    const signinSecret = 'made-up-otp-secret-456';
+    const account = 'made-up-account-789012';
     const wifi = structuredClone(SAMPLE_QR.wifi);
-    Object.assign(wifi.record, { password: secret, payload: `WIFI:P:${secret};;` });
-    Object.assign(wifi.codes[0]!, { secret });
-    open([wifi]);
+    const login = structuredClone(SAMPLE_QR.login);
+    const payment = structuredClone(SAMPLE_QR.titaPay);
+    Object.assign(wifi.record, { password: wifiSecret, payload: `WIFI:P:${wifiSecret};;` });
+    Object.assign(wifi.codes[0]!, { secret: wifiSecret });
+    Object.assign(login.record, { secret: signinSecret, payload: `otpauth://totp/Sample?secret=${signinSecret}` });
+    Object.assign(login.codes[0]!, { secret: signinSecret });
+    Object.assign(payment.record, { account, payload: `000201...${account}` });
+    Object.assign(payment.codes[0]!, { account });
+    open([wifi, login, payment]);
     await type('home');
     await screen.findByText(/Ligpit does not write it down/);
-    expect(document.body.innerHTML).not.toContain(secret);
-    expect(find([wifi.record], secret)).toEqual([]);
+    for (const secret of [wifiSecret, signinSecret, account]) {
+      expect(document.body.textContent).not.toContain(secret);
+      expect(document.body.innerHTML).not.toContain(secret);
+      expect(find([wifi.record, login.record, payment.record], secret)).toEqual([]);
+    }
+    await type('sample mail');
+    await screen.findByText(/login codes for this account/);
+    for (const secret of [wifiSecret, signinSecret, account]) {
+      expect(document.body.textContent).not.toContain(secret);
+      expect(document.body.innerHTML).not.toContain(secret);
+    }
+    await type('tita pay');
+    await waitFor(() => expect(document.querySelector('.qr-say .sentence')?.textContent).toContain('Tita Sample’s payment code for Sample Pay'));
+    for (const secret of [wifiSecret, signinSecret, account]) {
+      expect(document.body.textContent).not.toContain(secret);
+      expect(document.body.innerHTML).not.toContain(secret);
+    }
     expect(JSON.stringify(sampleCodes())).not.toMatch(/password|secret=|WIFI:|otpauth/i);
   });
 
-  it('shows a link in full and opens it only when asked, without sending the address', async () => {
+  it('shows only the site and warnings until the full address is asked for, and opens only when asked', async () => {
     const { core } = open();
     await type('school');
-    await screen.findByText(/The address:/);
+    await screen.findByText(/It goes to/);
+    expect(document.querySelector('.qr-url')).toBeNull();
+    expect(document.body.textContent).not.toContain('section=sample-b');
+    expect(document.body.textContent).not.toContain('enroll/2027');
+    fireEvent.click(screen.getByRole('button', { name: 'Show the full address' }));
     expect(document.querySelector('.qr-url')!.textContent).toBe('https://forms.school.example/enroll/2027?section=•••&ref=•••');
     expect(core.called('qr_open_link')).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Open this link' }));
     await screen.findByText('Opened in your browser.');
     expect(core.called('qr_open_link')).toEqual([{ sha256: 'school', code: 0 }]);
+  });
+
+  it('keeps all three link warnings visible before the full address is shown', async () => {
+    open();
+    await type('parcel');
+    await screen.findByText(/It goes to/);
+    const text = document.querySelector('.qr-say')!.textContent ?? '';
+    expect(text).toContain('The words before the @ are not the site');
+    expect(text).toContain('This address is not encrypted');
+    expect(document.querySelector('.qr-url')).toBeNull();
+    expect(text).not.toContain('courier.example@');
+  });
+
+  it('covers a multi-code picture with any sign-in code in the list and stage before the picture is read', async () => {
+    const poster = structuredClone(SAMPLE_POSTER);
+    poster.codes = [poster.codes[0]!, SAMPLE_QR.login.codes[0]!];
+    poster.record.contains_sign_in_code = true;
+    const { core } = open([poster]);
+    // The record itself already says a sign-in code is on this picture.
+    await waitFor(() => expect(screen.getAllByText('Sealed').length).toBeGreaterThan(0));
+    const row = (await screen.findAllByRole('button', { name: /Sample Canteen/ })).find((el) => el.classList.contains('qr-row'))!;
+    expect(within(row).getByText('Sealed')).toBeTruthy();
+    expect(core.called('qr_image').filter((args) => args.sha256 === poster.record.sha256)).toEqual([]);
+    row.focus();
+    press('Enter');
+    await waitFor(() => expect(screen.getAllByText('Sealed').length).toBe(2));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    // The warning and its button appear before anything is shown.
+    expect(screen.getByText(/Anyone who scans this/)).toBeTruthy();
+    const show = screen.getByRole('button', { name: 'Show it anyway' });
+    await waitFor(() => expect((show as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(show);
+    await screen.findByRole('dialog', { name: 'Sample Canteen · Sample Pay' });
+  });
+
+  it('covers an older multi-code record with no flag until its picture has been read', async () => {
+    const poster = structuredClone(SAMPLE_POSTER);
+    poster.codes = [poster.codes[0]!, SAMPLE_QR.login.codes[0]!];
+    delete poster.record.contains_sign_in_code;
+    const core = installFakeCore({ qr: [poster] });
+    const invoke = (window as unknown as { __TAURI_INTERNALS__: { invoke: (...args: unknown[]) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke;
+    let release = () => {};
+    const gate = new Promise<void>((done) => (release = done));
+    (window as unknown as { __TAURI_INTERNALS__: { invoke: (...args: unknown[]) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke = async (...args) => {
+      if (args[0] === 'qr_open') await gate;
+      return invoke(...args);
+    };
+    render(<QrView onClose={() => {}} onAddFiles={() => {}} />);
+    const row = (await screen.findAllByRole('button', { name: /Sample Canteen/ })).find((el) => el.classList.contains('qr-row'))!;
+    // Not known yet: still covered, and no picture fetched.
+    expect(within(row).getByText('Sealed')).toBeTruthy();
+    expect(core.called('qr_image')).toEqual([]);
+    await act(async () => release());
+    await waitFor(() => expect(within(row).getByText('Sealed')).toBeTruthy());
+    expect(core.called('qr_image')).toEqual([]);
+  });
+
+  it('never shows a nameless sign-in code openly or under an unknown kind', async () => {
+    const login = fakeQr('nameless-login', 'sign_in_code', null, null, ['type: totp']);
+    const { core } = open([login]);
+    const row = await screen.findByRole('button', { name: /Login code/i });
+    expect(row.textContent).not.toMatch(/Unknown/);
+    expect(within(row).getByText('Sealed')).toBeTruthy();
+    await waitFor(() => expect(core.called('qr_image')).toEqual([]));
+    row.focus();
+    press('Enter');
+    const show = await screen.findByRole('button', { name: 'Show it anyway' });
+    await waitFor(() => expect((show as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(core.called('qr_image')).toEqual([]);
   });
 
   it('lets one of several codes on a paper be picked', async () => {
@@ -213,6 +310,8 @@ describe('plain words', () => {
     expect(plainDetails(SAMPLE_QR.store.record)).toEqual(['Port Ellery', 'Account number ends in 3105']);
     expect(plainDetails({ ...SAMPLE_QR.wifi.record, masked_details: ['security: nopass', 'brand new: thing'] })).toEqual(['No password needed']);
     expect(markWords(SAMPLE_QR.event.record)).toEqual(['Until 9 Jan 2027']);
+    // The core gives summary, location and expiry only; no invented start.
+    expect(plainDetails({ ...SAMPLE_QR.event.record, masked_details: ['starts: 2027-01-09', 'location: Sample Hall'] })).toEqual(['At Sample Hall']);
   });
 });
 
@@ -289,8 +388,8 @@ describe('changing the name or kind', () => {
     await act(async () => void fireEvent.keyDown(document.activeElement!, { key: 'z', metaKey: true }));
     expect(await screen.findByText('Taken back.')).toBeTruthy();
     const saves = core.calls.filter((call) => call.cmd === 'qr_set_labels');
-    expect(saves).toHaveLength(2);
-    expect((saves[1]!.args as { personLabel: unknown }).personLabel).toBe('Sample School');
+    expect(saves).toHaveLength(1);
+    expect(core.called('undo_filing')).toHaveLength(1);
   });
 });
 
@@ -299,4 +398,69 @@ it('never writes out what may be a password or a key in an address', () => {
     'https://ana:•••@pay.example/r/•••?token=•••&•••#key=•••',
   );
   expect(withoutSecrets('https://shop.example/menu')).toBe('https://shop.example/menu');
+});
+
+describe('putting a picture back on the desk and real refusals', () => {
+  it('moves a picture to Inbox with This is not a code, focuses the next row, and Undo puts it back', async () => {
+    const { core } = open();
+    await type('school');
+    const button = await screen.findByRole('button', { name: 'This is not a code' });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(core.called('qr_not_code')).toHaveLength(1));
+    const id = core.called('qr_not_code')[0]!.id;
+    expect(typeof id).toBe('number');
+    expect(screen.queryByRole('button', { name: /Sample School/ })).toBeNull();
+    expect(await screen.findByText('Moved to Inbox. It is no longer in QR codes.')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    await waitFor(() => expect(document.activeElement).toHaveClass('qr-row'));
+
+    fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+    await waitFor(() => expect(core.called('undo_filing')).toEqual([{ id }]));
+    expect(await screen.findByRole('button', { name: /Sample School/ })).toBeTruthy();
+    expect(await screen.findByText('Taken back.')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toHaveClass('qr-row'));
+  });
+
+  it('shows a refused label in plain words and leaves the name alone', async () => {
+    installFakeCore({ qr: sampleCodes(), failures: { qr_set_labels: { code: 'invalidLabel', message: 'A name can’t include something secret from this code.' } } });
+    render(<QrView onClose={() => {}} onAddFiles={() => {}} />);
+    await type('school');
+    fireEvent.click(await screen.findByRole('button', { name: 'Change the name or kind' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Teacher Sample' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/secret/i);
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('Teacher Sample');
+    expect(screen.queryByRole('button', { name: /Teacher Sample/ })).toBeNull();
+  });
+
+  it('shows a refused link opening in plain words and sends no address', async () => {
+    const { core } = open();
+    await type('school');
+    fireEvent.click(await screen.findByRole('button', { name: 'Show the full address' }));
+    core.fail('qr_open_link', 'openFailed');
+    fireEvent.click(screen.getByRole('button', { name: 'Open this link' }));
+    expect(await screen.findByText('Couldn’t open your browser. You can copy the address.')).toBeTruthy();
+  });
+
+  it('shows a plain list refusal and lets the person try again', async () => {
+    installFakeCore({ qr: sampleCodes(), failures: { qr_list: 'indexFailed' } });
+    render(<QrView onClose={() => {}} onAddFiles={() => {}} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/list of your papers|read your codes/i);
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
+  it('keeps a held multi-code picture sealed in the sorted drop slip before it is read', async () => {
+    const poster = structuredClone(SAMPLE_POSTER);
+    poster.record.kind = 'other';
+    poster.record.contains_sign_in_code = true;
+    poster.codes = [poster.codes[0]!, SAMPLE_QR.login.codes[0]!];
+    const core = installFakeCore({ qr: [poster] });
+    const undo = vi.fn(async () => {});
+    offerDrop({ sha256s: [poster.record.sha256], undo });
+    render(<QrView onClose={() => {}} onAddFiles={() => {}} />);
+    const sorted = await screen.findByRole('dialog', { name: /1 screenshot sorted/ });
+    expect(within(sorted).getAllByText('Sealed').length).toBeGreaterThan(0);
+    expect(core.called('qr_image').filter((args) => args.sha256 === poster.record.sha256)).toEqual([]);
+  });
 });

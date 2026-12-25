@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { clearMocks } from '@tauri-apps/api/mocks';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { installFakeCore, type Scenario } from './dev/fakeCore';
 import { fake } from './dev/papers';
+import { sampleCodes } from './dev/fakeQr';
 
 afterEach(() => {
   cleanup();
@@ -240,19 +241,22 @@ describe('arriving in a place', () => {
     await act(async () => fireEvent.click(head.firstElementChild!));
   });
 
-  it('shows no button, key or other way into Money or QR codes in 0.2', async () => {
+  it('shows no button, key or other way into Money in 0.2, while QR codes are on with Q', async () => {
     await open({ inbox: two() });
-    for (const name of ['Money', 'QR codes']) {
-      expect(screen.queryByRole('button', { name })).toBeNull();
-    }
+    expect(screen.queryByRole('button', { name: 'Money' })).toBeNull();
+    const codes = screen.getByRole('button', { name: 'QR codes' });
+    expect(codes).toBeVisible();
     await press('r');
-    await press('q');
-    expect(document.querySelector('.money, .qr')).toBeNull();
-    expect(document.querySelectorAll('a[href*="money"], a[href*="qr"]')).toHaveLength(0);
+    expect(document.querySelector('.money')).toBeNull();
+    expect(document.querySelectorAll('a[href*="money"]')).toHaveLength(0);
     await press('?');
     const keys = await screen.findByRole('dialog', { name: 'Keys on the desk' });
     expect(keys).not.toHaveTextContent('Money');
-    expect(keys).not.toHaveTextContent('QR codes');
+    expect(keys).toHaveTextContent('QR codes');
+    await press('Escape');
+    await press('q');
+    expect(await screen.findByRole('heading', { level: 1, name: 'QR codes' })).toBeVisible();
+    expect(document.querySelector('.qr')).not.toBeNull();
   });
 });
 
@@ -336,5 +340,145 @@ describe('what a new person trips over', () => {
     await act(async () => void fireEvent.change(screen.getByRole('combobox'), { target: { value: 'records' } }));
     const first = await within(screen.getByRole('listbox', { name: 'Results' })).findAllByRole('option');
     expect(first[0]).toHaveTextContent(onDesk);
+  });
+});
+
+describe('QR codes does not take the keyboard from what opened over it', () => {
+  const holdNextTimer = () => {
+    const original = globalThis.setTimeout;
+    let held: (() => void) | null = null;
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+      if ((timeout === undefined || timeout === 0) && typeof handler === 'function') {
+        held = () => handler(...args);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return original(handler, timeout, ...args);
+    }) as typeof setTimeout);
+    return { release: () => held, restore: () => spy.mockRestore() };
+  };
+
+  it('does not steal focus from Search opened before the QR field timer runs', async () => {
+    installFakeCore({ inbox: two(), qr: sampleCodes() });
+    render(<App />);
+    await screen.findByRole('group', { name: 'Drawers' });
+    const timer = holdNextTimer();
+    await press('q');
+    timer.restore();
+    await press('k', { metaKey: true });
+    const search = screen.getByRole('combobox', { name: 'Search names and words' });
+    expect(search).toHaveFocus();
+    const release = timer.release();
+    await act(async () => { release?.(); await Promise.resolve(); });
+    expect(search).toHaveFocus();
+  });
+
+  it('does not steal focus from About opened before the QR field timer runs', async () => {
+    installFakeCore({ inbox: two(), qr: sampleCodes() });
+    render(<App />);
+    await screen.findByRole('group', { name: 'Drawers' });
+    const timer = holdNextTimer();
+    await press('q');
+    timer.restore();
+    fireEvent.click(screen.getByRole('button', { name: 'About Ligpit' }));
+    const about = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('.about');
+      if (!found) throw new Error('about not open');
+      return found;
+    });
+    await act(async () => { about.focus(); });
+    expect(about.contains(document.activeElement)).toBe(true);
+    const release = timer.release();
+    await act(async () => { release?.(); await Promise.resolve(); });
+    expect(about.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toHaveClass('qr-find');
+  });
+
+  it('does not steal focus from the preview opened over the QR screen', async () => {
+    installFakeCore({ inbox: two(), qr: sampleCodes() });
+    render(<App />);
+    await screen.findByRole('group', { name: 'Drawers' });
+    const timer = holdNextTimer();
+    await press('q');
+    timer.restore();
+    await press('k', { metaKey: true });
+    const search = screen.getByRole('combobox', { name: 'Search names and words' });
+    await act(async () => {
+      fireEvent.change(search, { target: { value: 'IMG_4801' } });
+    });
+    const searchLayer = screen.getByRole('dialog', { name: 'Search' });
+    const option = (await within(searchLayer).findAllByRole('option'))[0]!;
+    fireEvent.click(option);
+    const preview = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('.preview');
+      if (!found) throw new Error('preview not open');
+      return found;
+    });
+    expect(preview.contains(document.activeElement)).toBe(true);
+    const release = timer.release();
+    await act(async () => { release?.(); await Promise.resolve(); });
+    expect(preview.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toHaveClass('qr-find');
+  });
+});
+
+describe('search and drops for QR codes', () => {
+  it('opens a found code picture in QR codes, not in a preview', async () => {
+    installFakeCore({ qr: sampleCodes() });
+    render(<App />);
+    await screen.findByRole('group', { name: 'Drawers' });
+    await press('k', { metaKey: true });
+    const search = screen.getByRole('combobox', { name: 'Search names and words' });
+    await act(async () => {
+      fireEvent.change(search, { target: { value: 'school' } });
+    });
+    const layer = screen.getByRole('dialog', { name: 'Search' });
+    const option = (await within(layer).findAllByRole('option'))[0]!;
+    await act(async () => fireEvent.click(option));
+    expect(await screen.findByRole('heading', { level: 1, name: 'QR codes' })).toBeVisible();
+    expect(document.querySelector('.preview')).toBeNull();
+    await waitFor(() => expect(document.querySelector('.qr-say')?.textContent).toContain('This is a link from Sample School.'));
+    await waitFor(() => expect(document.querySelector('.qr-row[aria-current="true"]')?.textContent).toContain('Sample School'));
+  });
+
+  it('sorts a mixed drop into QR Codes and says both counts truthfully, with undo_import and Undo', async () => {
+    const codes = sampleCodes().slice(0, 2);
+    const paper = fake(7, 'receipt');
+    const dropped = [
+      ...codes.map((code, index) => ({
+        sourceName: `code-${index}.png`,
+        status: 'imported' as const,
+        path: code.record.last_known_rel_path,
+        duplicateOf: null,
+        id: 910001 + index,
+        sha256: code.record.sha256,
+        bytes: 1024,
+        code: null,
+        message: null,
+        inQrCodes: true,
+      })),
+      {
+        sourceName: 'receipt.jpg',
+        status: 'imported' as const,
+        path: paper.view.path,
+        duplicateOf: null,
+        id: paper.view.id,
+        sha256: paper.view.sha256,
+        bytes: 1024,
+        code: null,
+        message: null,
+        inQrCodes: false,
+      },
+    ];
+    const core = installFakeCore({ inbox: [paper], qr: codes, dropped });
+    render(<App />);
+    await screen.findByRole('group', { name: 'Drawers' });
+    await act(() => core.drag('drop', ['/made-up/a.png', '/made-up/b.png', '/made-up/receipt.jpg']));
+    const sorted = await screen.findByRole('dialog', { name: /2 screenshots sorted, 1 paper added to your desk/ });
+    expect(sorted).toBeVisible();
+    expect(screen.getByRole('button', { name: /Undo all 3/ })).toBeTruthy();
+    expect(core.called('qr_keep')).toEqual([]);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /Undo all 3/ })));
+    await waitFor(() => expect(core.called('undo_import')).toEqual([{ ids: [910001, 910002, 7] }]));
+    expect((await screen.findAllByText('Undone. 2 screenshots and 1 paper were taken back.')).length).toBeGreaterThan(0);
   });
 });

@@ -2,10 +2,10 @@
 export type Place = 'coming' | 'money' | 'codes';
 
 /**
- * The only switch for a place that is shown in the app. Money belongs to 0.4 and QR codes wait
- * for their real commands; turn one on here when its commands are ready.
+ * The only switch for a place that is shown in the app. Money belongs to 0.4;
+ * QR codes are on with their real commands.
  */
-export const ENABLED_PLACES: readonly Place[] = ['coming'];
+export const ENABLED_PLACES: readonly Place[] = ['coming', 'codes'];
 
 export const ALL_PLACES = [
   { id: 'coming', label: 'Coming Up', key: 'U', icon: 'calendar' },

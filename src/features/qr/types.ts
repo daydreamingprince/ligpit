@@ -34,6 +34,8 @@ export interface QrRecord {
   app_label: string | null;
   masked_details: string[];
   marks: Marks;
+  /** True when any code on the picture is a sign-in code; missing on older records means not known. */
+  contains_sign_in_code?: boolean | null;
 }
 
 /** Where a code sits on the page, as fractions of the page's width and height. */
@@ -57,5 +59,7 @@ export interface QrFound {
 
 /** An empty list means no code on the page could be read. */
 export interface QrOpened {
+  /** Index id of the picture, used by qr_not_code and undo_filing. */
+  id: number;
   codes: QrFound[];
 }

@@ -28,6 +28,8 @@ export interface Sample {
   doubts?: string[];
   altDate?: string;
   name?: string;
+  /** The core's code check found a readable code on this picture. */
+  hasQrCode?: boolean;
 }
 
 export const SAMPLES: Record<string, Sample> = {
@@ -76,6 +78,7 @@ export function fake(id: number, key: string, overrides: Partial<Sample> = {}): 
     date: s.date, dateNeedsCheck: !!s.altDate, store: s.store ?? null, item: s.item ?? null, shelf: s.shelf ?? null, filename,
     reminder: s.remind ? { date: s.remind, kind: s.kind === 'warranty' || s.kind === 'bill' || s.kind === 'id' ? s.kind : 'other', source: 'explicitDate', isPast: false } : null,
     docKind: s.kind, doubtfulFields: [...(s.doubts ?? []), ...(s.shelf ? [] : ['shelf'])], altDate: s.altDate ?? null,
+    ...(s.hasQrCode ? { hasQrCode: true } : {}),
   };
   return { art: s.art, view, suggestion };
 }

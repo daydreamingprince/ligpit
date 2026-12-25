@@ -2,7 +2,7 @@
 // always sees what the first one did, however fast it follows.
 import { useSyncExternalStore } from 'react';
 import {
-  describeFiles, errorCode, fileFile, getPageCount, getSettings, importPaths, listInbox, setMute, shelfSummary,
+  describeFiles, errorCode, fileFile, getPageCount, getSettings, importPaths, listInbox, qrKeep, setMute, shelfSummary, undoImport,
   suggestFile, undoFiling, vaultStatus, vaultUseExisting, SHELVES,
   type DescribedFile, type FileEdits, type FileView, type ImportedFile, type ImportProgress, type OcrProgress,
   type Shelf, type ShelfSummary, type SuggestionView, type SyncKind, type UndoResult,
@@ -10,6 +10,8 @@ import {
 import { safeName, titleFromFilename } from './format';
 import { NOTES } from './messages';
 import { movedButNotChecked, refusal } from '../look/refusals';
+import { qrErrorMessage } from '../qr/errors';
+import { offerDrop } from '../qr/drop';
 import { buildPaper, editsForEngine, plainSentence, stateOf, type Edits, type Paper } from './paperModel';
 import { forgetPages } from './pageImages';
 import { playSound } from './sounds';
@@ -715,7 +717,6 @@ export class DeskStore {
       if (this.state.adding) {
         this.set({ adding: { done: this.importDone, total: this.importTotal } });
       }
-      const added = results.filter((r) => r.status === 'imported').length;
       const said = noticeFor(results)?.lines ?? [];
       // One result comes back for each path, in order.
       results.forEach((r, i) => this.from.set(r, job.paths[i] ?? r.sourceName));
@@ -728,8 +729,34 @@ export class DeskStore {
       const nowIn = new Set(results.filter((r) => r.status === 'imported').map(from));
       this.leftOut = [...this.leftOut.filter((r) => !again.has(key(r)) && !nowIn.has(from(r))), ...unread];
       this.set({ notice: noticeFor(this.leftOut) });
+      // Code pictures went straight to QR Codes; the real import reply says which.
+      type ImportedWithHash = ImportedFile & { sha256?: string | null };
+      const importedResults = results.filter((r) => r.status === 'imported' && r.id !== null) as ImportedWithHash[];
+      const qrResults = importedResults.filter((r) => r.inQrCodes && r.sha256);
+      const paperCount = importedResults.length - qrResults.length;
+      const notAddedCount = results.filter((r) => r.status === 'notAdded').length;
+      const duplicateCount = results.filter((r) => r.status === 'duplicate' || r.status === 'alreadyInVault').length;
+      if (qrResults.length) {
+        const ids = importedResults.map((r) => r.id!);
+        offerDrop({
+          sha256s: qrResults.map((r) => r.sha256!),
+          ids,
+          papers: paperCount,
+          notAdded: notAddedCount,
+          duplicates: duplicateCount,
+          undo: async () => undoImport(ids),
+        });
+      }
       await this.reload();
-      const count = added === 1 ? 'Added 1 paper to your desk' : added ? `Added ${added} papers to your desk` : '';
+      const paperText = paperCount ? `${paperCount} ${paperCount === 1 ? 'paper' : 'papers'} to your desk` : '';
+      const qrText = qrResults.length ? `${qrResults.length} ${qrResults.length === 1 ? 'code' : 'codes'} to QR codes` : '';
+      const count = paperText && qrText
+        ? `Added ${paperText} and ${qrText}`
+        : paperText
+          ? `Added ${paperText}`
+          : qrText
+            ? `Added ${qrText}`
+            : '';
       const words = [count && said.length ? `${count}.` : count, ...said].filter(Boolean).join(' ');
       if (words) this.announce(words);
     } catch (error) {
@@ -1080,6 +1107,83 @@ export class DeskStore {
     const files = this.state.files.filter((f) => f.id !== id);
     const currentId = this.state.currentId === id ? (files[index] ?? files.at(-1))?.id ?? null : this.state.currentId;
     this.set({ files, currentId, view: files.length ? this.state.view : 'desk' });
+  }
+
+  /** Puts a waiting picture with a readable code into QR Codes, with Undo. */
+  async keepAsQr(id: number): Promise<boolean> {
+    if (this.state.phase !== 'desk') return false;
+    const generation = this.generation;
+    try {
+      await qrKeep(id);
+      if (generation !== this.generation) return false;
+      for (const filing of this.state.filed) {
+        if (filing.file.id === id) filing.moved = true;
+      }
+      if (this.change?.id === id) this.change = null;
+      this.other = null;
+      this.back = null;
+      this.markToken += 1;
+      this.gone.add(id);
+      this.returning.delete(id);
+      const files = this.state.files.filter((file) => file.id !== id);
+      const index = this.state.files.findIndex((file) => file.id === id);
+      const currentId = this.state.currentId === id
+        ? (files[index] ?? files.at(-1))?.id ?? null
+        : this.state.currentId;
+      this.set({
+        files,
+        currentId,
+        filed: [...this.state.filed],
+        mark: null,
+        menuOpen: false,
+        nudge: false,
+        view: files.length ? this.state.view : 'desk',
+      });
+      const undoKeep = async () => {
+        try {
+          const { file: restored } = await undoFiling(id);
+          if (generation !== this.generation) return;
+          this.gone.delete(id);
+          await this.reload();
+          this.select(restored.id);
+          this.touch(id);
+          this.refreshWaiting();
+          this.say(NOTES.putBack, restored.shelf ?? undefined);
+        } catch (error) {
+          this.back = () => undoKeep();
+          const code = errorCode(error);
+          if (code === 'vaultChanged' || code === 'vaultMissing' || code === 'noVault') this.fail(error);
+          else {
+            this.warn(
+              code === 'undoUnavailable'
+                ? NOTES.undoRefused
+                : qrErrorMessage(error, 'Ligpit couldn’t put this picture back. Nothing was changed.'),
+              undefined,
+              20_000,
+            );
+          }
+        }
+      };
+      this.back = () => undoKeep();
+      const message = 'Moved to QR codes.';
+      this.set({ slip: { id: ++this.counter, message, ms: 8000, undo: true }, mark: null });
+      this.announce(message);
+      this.touch(id);
+      this.gather();
+      this.countPages();
+      await this.reload();
+      this.refreshWaiting();
+      return true;
+    } catch (error) {
+      const code = errorCode(error);
+      if (code === 'vaultChanged' || code === 'vaultMissing' || code === 'noVault') {
+        this.fail(error);
+        return false;
+      }
+      this.warn(qrErrorMessage(error, 'Ligpit couldn’t put this picture in QR codes. Nothing was changed.'), undefined, 12_000);
+      if (code === 'fileMissing' || code === 'notFound') void this.reload();
+      return false;
+    }
   }
 
   /* ----- removing ----- */

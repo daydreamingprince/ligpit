@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { isMac, shortcut } from '../shell/platform';
 import { CodePicture } from './CodePicture';
-import { KIND_NAME, KINDS, rowTitle, shortTail } from './model';
-import type { QrStore } from './qrStore';
+import { holdsSignIn, KIND_NAME, KINDS, rowTitle, shortTail } from './model';
+import { qrErrorMessage } from './errors';
+import { useQr, type QrStore } from './qrStore';
 import type { QrRecord } from './types';
 
 interface Props {
   store: QrStore;
   records: QrRecord[];
+  papers?: number;
+  notAdded?: number;
+  duplicates?: number;
+  undoTotal?: number;
   onDone: () => void;
   onName: (record: QrRecord) => void;
   onUndo: () => Promise<void>;
@@ -19,11 +24,12 @@ interface Held {
 }
 
 /** Where each screenshot of one drop went. Each is counted once, so the counts add up. */
-export function DropSorted({ store, records, onDone, onName, onUndo }: Props) {
+export function DropSorted({ store, records, papers = 0, notAdded = 0, duplicates = 0, undoTotal, onDone, onName, onUndo }: Props) {
+  const state = useQr(store);
   const root = useRef<HTMLDivElement>(null);
   const done = useRef<HTMLButtonElement>(null);
   const [unread, setUnread] = useState<Set<string> | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | false>(false);
   const busy = useRef(false);
 
   useEffect(() => {
@@ -56,16 +62,18 @@ export function DropSorted({ store, records, onDone, onName, onUndo }: Props) {
     if (busy.current) return;
     busy.current = true;
     setFailed(false);
-    onUndo().catch(() => {
+    onUndo().catch((error: unknown) => {
       busy.current = false;
-      setFailed(true);
+      setFailed(qrErrorMessage(error, 'Ligpit couldn’t take all of them back. Nothing was deleted. Try Undo again.'));
     });
   };
 
   return (
     <div className="qr-drop" role="dialog" aria-modal="true" aria-labelledby="qr-drop-name" tabIndex={-1} ref={root}>
       <h1 id="qr-drop-name" role="status">
-        {unread ? `${total} ${total === 1 ? 'screenshot' : 'screenshots'} sorted${held.length ? `, ${held.length} held out` : ''}` : 'Sorting…'}
+        {unread
+          ? `${total} ${total === 1 ? 'screenshot' : 'screenshots'} sorted${held.length ? `, ${held.length} held out` : ''}${papers ? `, ${papers} ${papers === 1 ? 'paper' : 'papers'} added to your desk` : ''}${notAdded ? `, ${notAdded} not added` : ''}${duplicates ? `, ${duplicates} already in your folder` : ''}`
+          : 'Sorting…'}
       </h1>
       {unread && (
         <>
@@ -92,11 +100,13 @@ export function DropSorted({ store, records, onDone, onName, onUndo }: Props) {
                   const title = [rowTitle(record), record.person_label ? null : shortTail(record)].filter(Boolean).join(' ');
                   return (
                   <li key={record.sha256}>
-                    {record.kind === 'sign_in_code' ? (
-                      <span className="qr-seal">Sealed</span>
-                    ) : (
-                      <CodePicture store={store} sha256={record.sha256} maxPx={120} lazy />
-                    )}
+                    <CodePicture
+                      store={store}
+                      sha256={record.sha256}
+                      maxPx={120}
+                      lazy
+                      sealed={holdsSignIn(record, state.opened[record.sha256])}
+                    />
                     <span>
                       <strong dir="auto">{title}</strong>
                       {why}
@@ -119,7 +129,7 @@ export function DropSorted({ store, records, onDone, onName, onUndo }: Props) {
       )}
       {failed && (
         <p className="qr-note" role="alert">
-          Ligpit couldn’t take all of them back. Nothing was deleted. Try Undo again.
+          {failed}
         </p>
       )}
       <div className="qr-acts">
@@ -127,7 +137,7 @@ export function DropSorted({ store, records, onDone, onName, onUndo }: Props) {
           Done
         </button>
         <button type="button" className="secondary qr-undo" onClick={undo}>
-          Undo all {total} <kbd>{shortcut('Z', isMac())}</kbd>
+          Undo all {undoTotal ?? total} <kbd>{shortcut('Z', isMac())}</kbd>
         </button>
       </div>
     </div>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
 import { createDeskStore, useDesk, type DeskStore } from './features/desk/deskStore';
 import { Drawers } from './features/desk/Drawers';
 import { EmptyDesk } from './features/desk/EmptyDesk';
@@ -31,7 +31,8 @@ import { ComingUp } from './features/reminders/ComingUp';
 import { DeskCalendar } from './features/reminders/DeskCalendar';
 import { createRemindersStore } from './features/reminders/store';
 import { capitalize, titleFromFilename } from './features/desk/format';
-import { onFileDrop, onImportProgress, onOcrProgress, openLink, pickFiles, recentFilings, SHELVES, type AboutLink, type FileView, type Shelf } from './lib/ipc';
+import { getFile, onFileDrop, onImportProgress, onOcrProgress, openLink, pickFiles, recentFilings, SHELVES, type AboutLink, type FileView, type Shelf } from './lib/ipc';
+import { pendingDrop, subscribeDrop } from './features/qr/drop';
 
 const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select, [contenteditable]'));
@@ -128,7 +129,25 @@ function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id
       {(height) => (
         <>
           <Pile papers={papers} currentId={state.currentId} reading={reading} height={height} onSelect={store.select} onSeeAll={store.showGrid} />
-          <Paper paper={current} next={next} pageCount={state.pages[current.id]} onLookCloser={onPreview} preparing={preparing} queued={state.progress?.queued ?? 0} onChanged={store.turned} />
+          <Paper
+            paper={current}
+            next={next}
+            pageCount={state.pages[current.id]}
+            onLookCloser={onPreview}
+            preparing={preparing}
+            queued={state.progress?.queued ?? 0}
+            onChanged={store.turned}
+            onKeepQr={() => {
+              void store.keepAsQr(current.id).then((kept) => {
+                if (!kept) return;
+                requestAnimationFrame(() => {
+                  const nextKeep = document.querySelector<HTMLElement>('.stage .qr-keep-ask');
+                  if (nextKeep) nextKeep.focus();
+                  else focusDesk();
+                });
+              });
+            }}
+          />
           <Sentence
             paper={current}
             edits={state.edits[current.id] ?? {}}
@@ -193,6 +212,7 @@ export default function App({ dev = false, devPlace }: AppProps = {}) {
   const reminders = useMemo(createRemindersStore, []);
   // Coming Up, Money and QR codes each take the desk's place, below the same top bar.
   const [place, setPlace] = useState<Place | null>(dev ? devPlace ?? null : null);
+  const [qrInitial, setQrInitial] = useState<{ sha: string; seq: number } | null>(null);
   const placeOpener = useRef<HTMLElement | null>(null);
   const leave = useCallback(() => {
     const from = placeOpener.current;
@@ -212,6 +232,7 @@ export default function App({ dev = false, devPlace }: AppProps = {}) {
     setPreview(null);
     setSearching(false);
     setOpened(null);
+    setQrInitial(null);
     store.openMenu(false);
     // A filing slip offers Undo, which would reach a desk that is out of sight.
     if (store.getState().slip?.undo) store.hideSlip();
@@ -224,6 +245,26 @@ export default function App({ dev = false, devPlace }: AppProps = {}) {
     window.addEventListener('focus', again);
     return () => window.removeEventListener('focus', again);
   }, [reminders, desk, state.vaultPath, state.filed, state.touched]);
+
+  const pendingQr = useSyncExternalStore(subscribeDrop, pendingDrop);
+  const hadQrDrop = useRef(false);
+  useEffect(() => {
+    if (pendingQr) {
+      hadQrDrop.current = true;
+      if (desk && place !== 'codes') {
+        setPreview(null);
+        setSearching(false);
+        setOpened(null);
+        store.openMenu(false);
+        if (store.getState().slip?.undo) store.hideSlip();
+        setQrInitial(null);
+        setPlace('codes');
+      }
+    } else if (hadQrDrop.current) {
+      hadQrDrop.current = false;
+      if (desk) void store.reload();
+    }
+  }, [pendingQr, desk, place, store]);
 
   useEffect(() => {
     if (!searching) return;
@@ -518,6 +559,8 @@ export default function App({ dev = false, devPlace }: AppProps = {}) {
         {desk && place === 'coming' && <ComingUp store={reminders} onBack={leave} onLook={look} />}
         {desk && place === 'codes' && (
           <QrView
+            key={qrInitial?.seq ?? 0}
+            initialSha={qrInitial?.sha}
             onClose={leave}
             onAddFiles={() => {
               leave();
@@ -553,7 +596,27 @@ export default function App({ dev = false, devPlace }: AppProps = {}) {
           last={lastQuery.current}
           onQuery={(query) => (lastQuery.current = query)}
           indexing={!!state.progress && state.progress.running + state.progress.queued > 0}
-          onOpen={(id) => setPreview({ id, query: lastQuery.current })}
+          onOpen={(id, result) => {
+            if (result?.path.startsWith('QR Codes/')) {
+              void getFile(id)
+                .then((file) => {
+                  if (!file.path.startsWith('QR Codes/')) {
+                    setPreview({ id, query: lastQuery.current });
+                    return;
+                  }
+                  setSearching(false);
+                  setPreview(null);
+                  setOpened(null);
+                  store.openMenu(false);
+                  if (store.getState().slip?.undo) store.hideSlip();
+                  setQrInitial({ sha: file.sha256, seq: Date.now() });
+                  setPlace('codes');
+                })
+                .catch(() => setPreview({ id, query: lastQuery.current }));
+            } else {
+              setPreview({ id, query: lastQuery.current });
+            }
+          }}
           onClose={() => setSearching(false)}
         />
       )}

@@ -211,6 +211,9 @@ pub struct SuggestionView {
     pub doubtful_fields: Vec<String>,
     pub alt_date: Option<String>,
     pub money: Option<MoneyView>,
+    /// True when the core's own code check found a readable code on this picture.
+    #[serde(default)]
+    pub has_qr_code: bool,
 }
 
 /// One answer from describing a list of papers. A paper that fails has an error
@@ -720,10 +723,22 @@ fn shown_name_for(
     }
 }
 
+fn row_has_qr_code(root: &Path, row: &FileRow) -> bool {
+    let ext = row.ext.to_ascii_lowercase();
+    if !crate::intake::is_image_extension(&ext) || ext == "pdf" {
+        return false;
+    }
+    metadata::read_ocr_has_code(root, &row.sha256)
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
 fn suggestion_view(
     suggestion: Suggestion,
     base_filename: &str,
     money: Option<MoneyView>,
+    has_qr_code: bool,
 ) -> SuggestionView {
     SuggestionView {
         date: format_date(suggestion.date),
@@ -755,6 +770,7 @@ fn suggestion_view(
         doubtful_fields: suggestion.doubtful_fields,
         alt_date: suggestion.alt_date.map(format_date),
         money,
+        has_qr_code,
     }
 }
 
@@ -1843,7 +1859,11 @@ impl AppState {
                 );
                 match crate::qr::read_record(&session.root, &sha) {
                     Ok(None) => {
-                        let record = understanding.record(&sha, &rel_path);
+                        let mut record = understanding.record(&sha, &rel_path);
+                        record.contains_sign_in_code =
+                            Some(candidate.as_ref().is_some_and(|found| {
+                                crate::qr::codes_contain_sign_in(&found.codes)
+                            }));
                         if crate::qr::write_record(&session.root, &record).is_err() {
                             let _ = fs::remove_file(&published.path);
                             for dir in created_dirs.iter().rev() {
@@ -2099,7 +2119,12 @@ impl AppState {
             &shown,
             shelf.map(|shelf| shelf.folder_name().to_string()),
         );
-        Ok(suggestion_view(suggestion, &base_filename, money))
+        Ok(suggestion_view(
+            suggestion,
+            &base_filename,
+            money,
+            row_has_qr_code(&session.root, &row),
+        ))
     }
 
     pub fn suggest_file_with_edits(
@@ -2190,7 +2215,12 @@ impl AppState {
             &shown,
             chosen_shelf.map(|shelf| shelf.folder_name().to_string()),
         );
-        Ok(suggestion_view(suggestion, &base_filename, money))
+        Ok(suggestion_view(
+            suggestion,
+            &base_filename,
+            money,
+            row_has_qr_code(&session.root, &row),
+        ))
     }
 
     fn ingest_changed_inbox_file(

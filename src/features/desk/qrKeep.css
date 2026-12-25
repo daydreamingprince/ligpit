@@ -1,0 +1,3 @@
+/* The quiet link beside Remove…, in the same row under the paper. */
+.sheet-acts { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px; margin-top: -6px; }
+.sheet-acts > .remove-ask { margin-top: 0; }

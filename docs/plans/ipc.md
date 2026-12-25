@@ -205,20 +205,27 @@ arrive at once.
     "fixed_amount": null,
     "looks_single_use": false,
     "expiry": null
-  }
+  },
+  "contains_sign_in_code": false
 }
 ```
 
 No field holds a secret, password, key, account number or full payload.
 `kind` is one of `payment`, `wifi`, `link`, `contact`, `ticket_or_pass`,
-`event`, `sign_in_code`, `other`. The record files live under
-`Vault/.ligpit/qr/` and are read strictly; damaged or newer records are left
-alone.
+`event`, `sign_in_code`, `other`. `contains_sign_in_code` is true when any code
+on the picture is a sign-in code, even if the picture's kind is another kind
+(for several codes of different kinds it is `other`). It is saved by the new
+import, hand filing and `qr_set_labels`, and omitted when not known; older
+records without the field still open and read as not known, so the screen
+keeps the picture covered until it has been read or the person chooses "Show it
+anyway". The record files live under `Vault/.ligpit/qr/` and are read strictly;
+damaged or newer records are left alone.
 
 ### `QrOpened`, `QrFound`, `QrBox`, `LinkPreview`
 
 ```json
 {
+  "id": 12,
   "codes": [
     {
       "box": { "x": 0.05, "y": 0.1, "width": 0.4, "height": 0.6 },
@@ -237,11 +244,16 @@ alone.
 }
 ```
 
-`box` is fractions of the turned page width and height. `link` is null unless
-the code holds a web address; its full address is returned for the screen to
-show and is never saved or logged. No text or command reply contains a Wi-Fi
-password, one-time secret, full account number or raw payload. An empty
-`codes` list means no code on the picture could be read.
+`id` is the index id of the picture, used by `qr_not_code` and
+`undo_filing`. `box` is fractions of the turned page width and height. `link`
+is null unless the code holds a web address; its full address is returned for
+the screen to show and is never saved or logged. No text or command reply
+contains a Wi-Fi password, one-time secret, full account number or raw payload;
+the list record, search words and suggestion fields carry only safe labels,
+kind, masked details and marks. An empty `codes` list means no code on the
+picture could be read. The window shows a sign-in code's picture only after
+"Show it anyway"; when any sign-in code is on the picture, the whole picture
+is covered in the list, stage and sorted drop slip until then.
 
 ### `FileEdits`
 
@@ -465,7 +477,8 @@ plain `ocrDetail`. Normally OCR starts in the background and is not awaited;
 for a QR candidate the import waits at most 3 seconds for its shared reading
 so the queue does not read it again. A taken QR name is numbered, never
 overwritten; a link in place of `QR Codes` or a kind folder is refused as a
-link; a record saved by a newer Ligpit stays untouched.
+link; a record saved by a newer Ligpit stays untouched. The record says whether
+any code on the picture is a sign-in code.
 
 ```json
 [
@@ -584,6 +597,7 @@ No network, no model, no default shelf.
   "docKind": "receipt",
   "doubtfulFields": [],
   "altDate": null,
+  "hasQrCode": false,
   "money": {
     "totalMinor": "125000",
     "currency": "PHP",
@@ -620,6 +634,13 @@ time; a typed record from before that marker existed is not remembered as an
 answer (this branch was never released). That list is read once in the
 background after opening and kept current as records change, and each open
 folder has its own list.
+`hasQrCode` is true only for a waiting picture (not a PDF) whose saved OCR
+record says its page code check found at least one readable code. It is read
+from the `has-code: yes|no` line in the OCR record header, which the queue
+writes beside `code-check:` from its existing check; `suggest_file` and
+`suggest_file_with_edits` never open the picture again for it, and missing
+older headers mean false. It carries no code or secret and lets the desk offer
+"Put it in QR codes" without slowing down.
 `doubtfulFields` names fields to check (for example `date`,
 `shelf`, `store`, `item`). When an ambiguous numeric date has two readings,
 `dateNeedsCheck` is true and `altDate` holds the other reading (also listed as
@@ -1317,8 +1338,9 @@ nothing is changed. The picture is moved to `QR Codes/<Kind>/` with the safe
 label filename using the normal no-overwrite move (a taken name gets ` (2)` and
 so on), the record is saved, and the index row and search words are updated. A
 damaged or newer record, or a missing picture, is refused with nothing moved.
-On a failure at the move, record write or index update, earlier steps are rolled
-back. Undo returns the previous name, folder, record, kind,
+If an older record lacks `contains_sign_in_code`, the save fills it from the
+picture's codes. On a failure at the move, record write or index update, earlier
+steps are rolled back. Undo returns the previous name, folder, record, kind,
 search words and row fields; a taken old name gets the usual safe number and
 the restored record points at the new path.
 
@@ -1330,8 +1352,9 @@ Result: `FileView` of the picture now filed under `QR Codes/<Kind>/`. Only an
 Inbox picture can be kept; filed papers, non-pictures and already-filed codes
 are refused with `notInInbox`, `notPicture` or `alreadyKept` and nothing is
 touched. The picture keeps its safe filename, gets its kind/labels from the
-picture when no valid record exists, and gets a valid saved record (a damaged
-or newer record refuses the call). The index row and search words are updated.
+picture when no valid record exists, including `contains_sign_in_code`, and
+gets a valid saved record (a damaged or newer record refuses the call). The
+index row and search words are updated.
 Undo moves it back to Inbox and restores or removes the record and row fields.
 A hand choice is not undone by rebuilding the index.
 

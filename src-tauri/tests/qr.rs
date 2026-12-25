@@ -1102,6 +1102,7 @@ fn record_roundtrip_uses_vault_qr_path_and_safe_replace() {
         keys,
         [
             "app_label",
+            "contains_sign_in_code",
             "kind",
             "last_known_rel_path",
             "masked_details",
@@ -1808,6 +1809,7 @@ fn public_result_types_are_plain_and_constructible() {
         app_label: None,
         masked_details: vec!["country: PH".to_string()],
         marks,
+        contains_sign_in_code: Some(false),
     };
     assert_eq!(record.kind.as_str(), "payment");
 }

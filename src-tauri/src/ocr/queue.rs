@@ -129,6 +129,14 @@ impl CodeCheckOutcome {
             Self::NotChecked | Self::CouldNotCheck { seen: false, .. } => None,
         }
     }
+
+    fn has_code(&self) -> Option<bool> {
+        match self {
+            Self::Checked(codes) => Some(!codes.is_empty()),
+            Self::CouldNotCheck { codes, .. } => Some(!codes.is_empty()),
+            Self::NotChecked => None,
+        }
+    }
 }
 
 struct CodeCheckAccumulator {
@@ -789,6 +797,7 @@ fn record_header_len(
     state: &str,
     rotation: Option<i32>,
     code_check: Option<u32>,
+    has_code: Option<bool>,
 ) -> usize {
     let engine = match engine.map(str::trim) {
         Some(trimmed) if !trimmed.is_empty() && trimmed != "none" => trimmed,
@@ -801,10 +810,17 @@ fn record_header_len(
     if let Some(version) = code_check {
         len += "code-check: ".len() + version.to_string().len() + 1;
     }
+    if has_code.is_some() {
+        len += "has-code: ".len() + "yes".len() + 1;
+    }
     len + 1
 }
 
-fn fit_reading_for_save(reading: &Reading, code_check: Option<u32>) -> Reading {
+fn fit_reading_for_save(
+    reading: &Reading,
+    code_check: Option<u32>,
+    has_code: Option<bool>,
+) -> Reading {
     let limit = metadata::MAX_OCR_BYTES as usize;
     let mut saved = reading.clone();
     let header = record_header_len(
@@ -812,6 +828,7 @@ fn fit_reading_for_save(reading: &Reading, code_check: Option<u32>) -> Reading {
         saved.state_name,
         saved.rotation,
         code_check,
+        has_code,
     );
     if saved.text.len() + header <= limit {
         return saved;
@@ -826,6 +843,7 @@ fn fit_reading_for_save(reading: &Reading, code_check: Option<u32>) -> Reading {
         saved.state_name,
         saved.rotation,
         code_check,
+        has_code,
     );
     let max_text = limit.saturating_sub(header);
     if saved.text.len() > max_text {
@@ -860,6 +878,15 @@ fn finish_reading(
         },
         _ => reading.clone(),
     };
+    let check_skipped = matches!(check, CodeCheckOutcome::NotChecked)
+        && metadata::code_check_is_current(reading.code_check);
+    let existing_has_code = if check_skipped {
+        metadata::read_ocr_has_code(&inner.vault, sha256)
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     let check = match check {
         CodeCheckOutcome::NotChecked if metadata::code_check_is_current(reading.code_check) => {
             CodeCheckOutcome::Checked(Vec::new())
@@ -887,9 +914,14 @@ fn finish_reading(
         return false;
     }
     let code_check = check.mark();
+    let has_code = if check_skipped {
+        existing_has_code
+    } else {
+        check.has_code()
+    };
     let mut reading = sanitize_reading(reading, &check);
     reading.code_check = code_check;
-    let reading = fit_reading_for_save(&reading, code_check);
+    let reading = fit_reading_for_save(&reading, code_check, has_code);
     if inner.is_cancelled() {
         return false;
     }
@@ -921,7 +953,7 @@ fn finish_reading(
         .filter(|old| old.text == reading.text && old.state == reading.state_name)
         .and_then(|_| std::fs::metadata(metadata::ocr_path(&inner.vault, sha256)).ok())
         .and_then(|meta| meta.modified().ok());
-    let write_result = metadata::write_ocr_record_checked_with_rotation(
+    let write_result = metadata::write_ocr_record_checked_with_qr(
         &inner.vault,
         sha256,
         &metadata::OcrRecord {
@@ -931,6 +963,7 @@ fn finish_reading(
         },
         reading.rotation,
         code_check,
+        has_code,
     );
     if write_result.is_ok() {
         if let Some(modified) = old_time {

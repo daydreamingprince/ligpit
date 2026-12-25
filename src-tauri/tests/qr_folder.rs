@@ -724,9 +724,21 @@ fn secrets_never_reach_saved_files_after_drop_rebuild_remove_and_undo() {
         assert_tree_has_no_bytes(&env.root, secret);
         assert_tree_has_no_bytes(&env.app_data, secret);
     }
-    let list_debug = format!("{:?}", state.qr_list().expect("qr list"));
+    let listed = state.qr_list().expect("qr list");
+    let list_debug = format!("{listed:?}");
+    let list_json = serde_json::to_string(&listed).expect("qr list JSON");
     for secret in [wifi_secret, otp_secret, account] {
         assert!(!list_debug.contains(secret), "qr list leaked {secret}");
+        assert!(!list_json.contains(secret), "qr list JSON leaked {secret}");
+    }
+    for result in &results {
+        let opened = state
+            .qr_open(result.sha256.as_deref().expect("sha"))
+            .expect("open code");
+        let open_json = serde_json::to_string(&opened).expect("opened JSON");
+        for secret in [wifi_secret, otp_secret, account] {
+            assert!(!open_json.contains(secret), "qr open JSON leaked {secret}");
+        }
     }
 
     // Rebuild from the folder.
@@ -1143,6 +1155,7 @@ fn qr_list_returns_only_records_whose_picture_is_present_with_safe_fields() {
         keys,
         vec![
             "app_label",
+            "contains_sign_in_code",
             "kind",
             "last_known_rel_path",
             "marks",

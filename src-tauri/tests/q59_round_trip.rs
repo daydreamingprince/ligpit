@@ -63,6 +63,7 @@ fn qr_record(sha256: &str, rel_path: &str) -> QrRecord {
             looks_single_use: false,
             expiry: None,
         },
+        contains_sign_in_code: Some(false),
     }
 }
 

@@ -5,7 +5,7 @@ import { formatMoney, formatNumber } from '../features/money/money';
 import { moneyDemo } from './moneyDemo';
 import { fake, many } from './papers';
 import { reminderScenes } from '../features/reminders/scenes';
-import { sampleCodes } from './fakeQr';
+import { manyCodes, SAMPLE_POSTER, SAMPLE_QR, sampleCodes, sampleDrop } from './fakeQr';
 import { longVersion, threeVersions } from './whatsNewSamples';
 
 const SHELVES: Scenario['shelves'] = [
@@ -164,5 +164,54 @@ export const SCENES: Record<string, Scene> = {
 };
 
 // QR codes (version 0.2).
+const sealedPoster = structuredClone(SAMPLE_POSTER);
+sealedPoster.codes = [sealedPoster.codes[0]!, SAMPLE_QR.login.codes[0]!];
+sealedPoster.record.contains_sign_in_code = true;
 SCENES.qr = { title: 'QR codes', scenario: { ...desk('warranty'), qr: sampleCodes() }, place: 'codes' };
 SCENES['qr-empty'] = { title: 'QR codes, none yet', scenario: desk('warranty'), place: 'codes' };
+SCENES['qr-many'] = { title: 'QR codes, 1,000 pictures', scenario: { ...desk('warranty'), qr: manyCodes(1000) }, place: 'codes' };
+SCENES['qr-sealed'] = {
+  title: 'QR codes, a picture holding a login code',
+  scenario: { ...desk('warranty'), qr: [sealedPoster, SAMPLE_QR.namelessLogin] },
+  place: 'codes',
+};
+SCENES['qr-link'] = { title: 'QR codes, a link and a real code to scan', scenario: { ...desk('warranty'), qr: sampleCodes() }, place: 'codes' };
+{
+  const dropCodes = sampleDrop().slice(0, 3);
+  const droppedPaper = fake(7, 'receipt');
+  const dropped = [
+    ...dropCodes.map((code, index) => ({
+      sourceName: `sample-${index + 1}.png`,
+      status: 'imported' as const,
+      path: code.record.last_known_rel_path,
+      duplicateOf: null,
+      id: 910001 + index,
+      sha256: code.record.sha256,
+      bytes: 1024,
+      code: null,
+      message: null,
+      inQrCodes: true,
+    })),
+    {
+      sourceName: 'receipt.jpg',
+      status: 'imported' as const,
+      path: droppedPaper.view.path,
+      duplicateOf: null,
+      id: droppedPaper.view.id,
+      sha256: droppedPaper.view.sha256,
+      bytes: 1024,
+      code: null,
+      message: null,
+      inQrCodes: false,
+    },
+  ];
+  SCENES['qr-dropped'] = {
+    title: 'QR codes, a mixed drop of pictures and a paper',
+    scenario: { ...desk('warranty'), inbox: [droppedPaper], qr: dropCodes, dropped: dropped as unknown as ImportedFile[] },
+    after: (core) => core.drag('drop', ['/made-up/sample-1.png', '/made-up/sample-2.png', '/made-up/sample-3.png', '/made-up/receipt.jpg']),
+  };
+}
+SCENES['desk-has-code'] = {
+  title: 'The desk, a waiting picture with a readable code',
+  scenario: { ...desk('warranty'), inbox: [fake(1, 'receipt', { hasQrCode: true }), fake(2, 'bill')] },
+};

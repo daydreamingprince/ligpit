@@ -64,6 +64,7 @@ fn search_with_1000_code_pictures() {
                 app_label: None,
                 masked_details: vec!["security: WPA".to_string()],
                 marks: Marks::default(),
+                contains_sign_in_code: Some(false),
             },
         )
         .expect("record");
