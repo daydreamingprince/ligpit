@@ -52,6 +52,14 @@ Command error codes:
 | `moneyFailed` | A typed money change could not be read or saved, or the paper's money record is damaged. Nothing was changed. Damaged records never block filing, moving or Undo when no typed money change is involved, and are left untouched. |
 | `moveFailed` | A move failed and nothing was lost. For `file_file` the file is still in Inbox; for a filed paper the message names a read-only folder or says nothing was changed. |
 | `notFiled` | `move_file` or `rename_file` was called on a paper still in Inbox. |
+| `notPaper` | A paper action or `file_file` was called on a picture filed under QR Codes. Use QR commands instead. |
+| `invalidLabel` | A QR label was too long, had hidden characters, or held something secret from that code. Nothing was changed. |
+| `notPicture` | `qr_keep` was called on a file that is not a picture. |
+| `notInInbox` | `qr_keep` was called on a paper that is filed or not in Inbox. Nothing was changed. |
+| `notInQrCodes` | `qr_not_code` was called on a picture that is not in QR Codes. Nothing was changed. |
+| `alreadyKept` | `qr_keep` was called on a picture already in QR Codes. Nothing was changed. |
+| `recordUnreadable` | The QR saved record is damaged or was saved by a newer Ligpit. It was left alone and nothing was changed. |
+| `recordFailed` | The QR saved record could not be saved or removed. Any picture move was undone and nothing was changed. |
 | `invalidName` | `rename_file` was called with an empty name. |
 | `fileChanged` | The file's bytes no longer match what Ligpit filed, so nothing was moved. |
 | `fileInUse` | Windows refused the move because another program has the file open. |
@@ -206,6 +214,34 @@ No field holds a secret, password, key, account number or full payload.
 `event`, `sign_in_code`, `other`. The record files live under
 `Vault/.ligpit/qr/` and are read strictly; damaged or newer records are left
 alone.
+
+### `QrOpened`, `QrFound`, `QrBox`, `LinkPreview`
+
+```json
+{
+  "codes": [
+    {
+      "box": { "x": 0.05, "y": 0.1, "width": 0.4, "height": 0.6 },
+      "kind": "link",
+      "person_label": "Sample Shop",
+      "app_label": null,
+      "masked_details": ["host: example.test"],
+      "marks": { "fixed_amount": null, "looks_single_use": false, "expiry": null },
+      "link": {
+        "address": "https://example.test/invented",
+        "host": "example.test",
+        "flags": { "not_https": false, "lookalike_letters": false, "user_info_before_host": false }
+      }
+    }
+  ]
+}
+```
+
+`box` is fractions of the turned page width and height. `link` is null unless
+the code holds a web address; its full address is returned for the screen to
+show and is never saved or logged. No text or command reply contains a Wi-Fi
+password, one-time secret, full account number or raw payload. An empty
+`codes` list means no code on the picture could be read.
 
 ### `FileEdits`
 
@@ -741,7 +777,10 @@ again, and a background fill job for that answer stops at its next check;
 papers already filled stay as they are. If the move back succeeds but the
 index update fails, it returns
 `indexFailed`; the file and metadata are already restored and the next start
-shows the file correctly.
+shows the file correctly. Undo also reverses `qr_set_labels`, `qr_keep` and
+`qr_not_code` for a code picture: the previous path, kind, labels, saved record
+and search words return, with the usual safe numbering when the old name is
+taken. A QR record changed after the command is kept and Undo is refused.
 
 ### `undo_import(ids)`
 
@@ -887,6 +926,8 @@ starting again puts the index and saved path right. A move or rename is
 undoable for the current Vault session with `undo_filing(id)` and is one step
 back; after a restart undo is unavailable and the paper stays where it is.
 
+A picture filed under `QR Codes` cannot be moved here; the command returns `notPaper` with a plain message and nothing is changed.
+
 ### `rename_file(id, name)`
 
 Arguments:
@@ -924,6 +965,8 @@ system refuses that single capital-only step, Ligpit returns `moveFailed` with
 name.` and leaves the old name in place instead of using a hidden temporary
 name. It is undoable for the current Vault session with `undo_filing(id)`;
 after a restart that history is gone.
+
+A picture filed under `QR Codes` cannot be renamed here; the command returns `notPaper` with a plain message telling the person to use QR codes, and nothing is changed.
 
 ### `rotate_file(id, clockwise)`
 
@@ -1044,7 +1087,11 @@ the index itself. An index failure returns `searchFailed`, never an empty list.
 ]
 ```
 
-`matchedIn` is `name`, `text` or `nameAndText`.
+`matchedIn` is `name`, `text` or `nameAndText`. QR code pictures are also
+found by their saved labels, kind and masked safe details (for example
+`Sample Home`, `Wi-Fi` or `security: WPA`); passwords, keys and full payloads
+are never searchable. No index schema version change is needed, and rebuilds
+keep the same search words.
 
 ### `get_preview_text(id)`
 
@@ -1204,6 +1251,79 @@ folder scan with no shelf, so its rows are absent from Inbox, all six drawer
 lists and counts and recent filings, while rebuild and start-up repair give the
 same codes back. The index schema stays version 3 and old folders open
 unchanged without creating `QR Codes` or `.ligpit/qr`.
+
+### `qr_open(sha256)`
+
+Arguments: `sha256` (the code picture's content hash).
+
+Result: `QrOpened`. The picture is read again every time from disk with the
+current turn; saved labels and kind do not replace what the code holds. Every
+code on the page returns its box, kind, labels, masked details, marks and link
+preview. The picture's saved record is not changed and damaged or newer records
+do not prevent reading the picture. A missing picture returns `notFound`.
+
+### `qr_image(sha256, maxPx)`
+
+Arguments: `sha256` and `maxPx`, with the same limits as `get_page_image`
+(`1` to `3500`, clamped to the largest page edge; zero returns `invalidSize`).
+
+Result: PNG bytes of the turned code picture, scaled to fit `maxPx`. Returns
+`notFound` when the picture is missing and `unreadable` when it cannot be
+decoded.
+
+### `qr_open_link(sha256, code)`
+
+Arguments: `sha256` and the zero-based `code` index in the `qr_open` list.
+
+Result: nothing. The picture is read again and the code at `code` must hold an
+`http://` or `https://` address; any other scheme, missing picture, out-of-range
+code or unreadable picture returns `invalidLink` or the matching missing error
+without opening anything. Opening only happens because the person pressed the
+control; if the system opener fails it returns `openFailed` with the existing
+message. The window never sends the address itself.
+
+### `qr_set_labels(sha256, kind, personLabel, appLabel)`
+
+Arguments: `sha256`, `kind` (one of the `QrKind` values) and optional labels.
+
+Result: the saved `QrRecord`. Labels are trimmed and limited to 80 characters
+with no hidden or control characters; a label containing a secret of that code
+(Wi-Fi password, one-time secret, account number) returns `invalidLabel` and
+nothing is changed. The picture is moved to `QR Codes/<Kind>/` with the safe
+label filename using the normal no-overwrite move (a taken name gets ` (2)` and
+so on), the record is saved, and the index row and search words are updated. A
+damaged or newer record, or a missing picture, is refused with nothing moved.
+On a failure at the move, record write or index update, earlier steps are rolled
+back. Undo returns the previous name, folder, record, kind,
+search words and row fields; a taken old name gets the usual safe number and
+the restored record points at the new path.
+
+### `qr_keep(id)`
+
+Arguments: `id` (an Inbox picture row).
+
+Result: `FileView` of the picture now filed under `QR Codes/<Kind>/`. Only an
+Inbox picture can be kept; filed papers, non-pictures and already-filed codes
+are refused with `notInInbox`, `notPicture` or `alreadyKept` and nothing is
+touched. The picture keeps its safe filename, gets its kind/labels from the
+picture when no valid record exists, and gets a valid saved record (a damaged
+or newer record refuses the call). The index row and search words are updated.
+Undo moves it back to Inbox and restores or removes the record and row fields.
+A hand choice is not undone by rebuilding the index.
+
+### `qr_not_code(id)`
+
+Arguments: `id` (a picture filed under `QR Codes`).
+
+Result: `FileView` of the picture now back in Inbox. The picture is moved with
+the normal no-overwrite move, its valid saved record is removed when no other
+indexed copy of the same bytes exists (otherwise the record stays), and its
+index row and search words are updated. A filed paper or a picture not in
+`QR Codes` is refused with `notInQrCodes` and nothing is touched. A damaged or
+newer record is left byte for byte; the picture still returns to Inbox and
+nothing about the record is overwritten. Undo moves the picture back and
+restores the record and row fields. A hand choice is not undone by rebuilding
+the index.
 
 ### `get_settings()`
 

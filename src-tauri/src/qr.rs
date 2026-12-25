@@ -1616,6 +1616,120 @@ pub fn secrets_to_remove(payload: impl AsRef<[u8]>) -> Vec<Secret> {
     out
 }
 
+fn push_secret_value(out: &mut Vec<Secret>, value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    if out.iter().any(|secret| secret.expose() == value) {
+        return;
+    }
+    out.push(Secret::new(value));
+}
+
+fn collect_payment_secret_values(bytes: &[u8], out: &mut Vec<Secret>, depth: usize) {
+    if depth > 4 {
+        return;
+    }
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let Some((id_bytes, value, after)) = next_tlv(rest) else {
+            return;
+        };
+        let Some(id) = two_digit_id(id_bytes) else {
+            return;
+        };
+        let first_value_id = if depth == 0 { 2 } else { 1 };
+        if (first_value_id..=25).contains(&id) {
+            if let Ok(text) = std::str::from_utf8(value) {
+                if text.len() >= 4 && !text.chars().any(is_forbidden_char) {
+                    push_secret_value(out, text);
+                }
+            }
+        } else if (26..=51).contains(&id) {
+            collect_payment_secret_values(value, out, depth + 1);
+        }
+        rest = after;
+    }
+}
+
+/// Every sensitive value carried by a payload, for refusing labels that hold
+/// a secret of that code. In-memory only; callers never save or log these.
+pub(crate) fn code_secrets(payload: impl AsRef<[u8]>) -> Vec<Secret> {
+    let bytes = payload.as_ref();
+    let mut out = secrets_to_remove(bytes);
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return out;
+    };
+    let text = text.trim();
+    if text.starts_with("0002") {
+        collect_payment_secret_values(text.as_bytes(), &mut out, 0);
+    }
+    if starts_with_ci(text, "otpauth://") || starts_with_ci(text, "otpauth-migration://") {
+        if text.len() <= 512 {
+            push_secret_value(&mut out, text);
+        }
+        if let Some((_, query)) = text.split_once('?') {
+            for pair in query.split('&') {
+                let Some((key, raw_value)) = pair.split_once('=') else {
+                    continue;
+                };
+                if matches!(key.to_ascii_lowercase().as_str(), "secret" | "data") {
+                    push_secret_value(&mut out, raw_value);
+                    if let Some(decoded) = percent_decode(raw_value) {
+                        push_secret_value(&mut out, &decoded);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a short label contains any secret, ignoring case and spacing.
+pub(crate) fn text_contains_secret(text: &str, secrets: &[Secret]) -> bool {
+    fn compact(value: &str) -> String {
+        value
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .flat_map(|ch| ch.to_lowercase())
+            .collect()
+    }
+    if text.is_empty() || secrets.is_empty() {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    let compact_text = compact(text);
+    secrets.iter().any(|secret| {
+        let value = secret.expose();
+        if value.is_empty() {
+            return false;
+        }
+        let value_lower = value.to_lowercase();
+        let value_compact = compact(value);
+        (!value_lower.is_empty() && lower.contains(&value_lower))
+            || (!value_compact.is_empty() && compact_text.contains(&value_compact))
+    })
+}
+
+/// Cleans a label typed by a person, refusing control and hidden characters
+/// and the same length limits as saved records.
+pub(crate) fn normalize_manual_label(value: Option<&str>) -> Result<Option<String>, ()> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_LABEL_CHARS
+        || trimmed.len() > MAX_RECORD_LABEL_BYTES
+        || trimmed.chars().any(is_forbidden_char)
+    {
+        return Err(());
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
 fn parse_wifi(text: &str) -> Option<Understanding> {
     let rest = strip_prefix_ci(text, "WIFI:")?;
     let mut state = WifiState::default();
@@ -2974,7 +3088,9 @@ pub(crate) struct QrCandidate {
 
 /// Understands the picture's codes together. One code keeps its kind; several
 /// codes of the same kind keep that kind, while mixed kinds become `Other`.
-fn understanding_for_codes(codes: &[crate::qr_detect::DetectedCode]) -> Option<Understanding> {
+pub(crate) fn understanding_for_codes(
+    codes: &[crate::qr_detect::DetectedCode],
+) -> Option<Understanding> {
     let first = codes.first()?;
     let mut understanding = understand(first.payload.expose());
     let first_kind = understanding.kind;

@@ -349,7 +349,54 @@ export interface QrRecord {
   marks: Marks;
 }
 
+export interface QrBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface LinkFlags {
+  not_https: boolean;
+  lookalike_letters: boolean;
+  user_info_before_host: boolean;
+}
+
+export interface LinkPreview {
+  address: string;
+  host: string;
+  flags: LinkFlags;
+}
+
+export interface QrFound {
+  box: QrBox;
+  kind: QrKind;
+  person_label: string | null;
+  app_label: string | null;
+  masked_details: string[];
+  marks: Marks;
+  link: LinkPreview | null;
+}
+
+export interface QrOpened {
+  codes: QrFound[];
+}
+
 export const qrList = () => invoke<QrRecord[]>('qr_list');
+export const qrOpen = (sha256: string) => invoke<QrOpened>('qr_open', { sha256 });
+export const qrImage = (sha256: string, maxPx: number) =>
+  invoke<ArrayBuffer>('qr_image', { sha256, maxPx });
+/** The core reads the address from the picture again; the window never sends one. */
+export const qrOpenLink = (sha256: string, code: number) =>
+  invoke<void>('qr_open_link', { sha256, code });
+export const qrSetLabels = (
+  sha256: string,
+  kind: QrKind,
+  personLabel: string | null,
+  appLabel: string | null,
+) => invoke<QrRecord>('qr_set_labels', { sha256, kind, personLabel, appLabel });
+export const qrKeep = (id: number) => invoke<FileView>('qr_keep', { id });
+export const qrNotCode = (id: number) => invoke<FileView>('qr_not_code', { id });
 export const search = (query: string, options: SearchOptions = {}) =>
   invoke<SearchAnswer>('search', { query, ...options });
 export const recentFilings = (limit: number) => invoke<FileView[]>('recent_filings', { limit });

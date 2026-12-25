@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 pub mod files;
 pub mod links;
+pub mod qr;
 pub mod reminders;
 pub mod remove;
 pub mod search;
@@ -34,6 +35,7 @@ pub use files::{
     FileEdits, FileResult, FileView, ImportUndoResult, PageImage, PreviewText, ReminderView,
     ShelfSummary, SuggestionView, UndoResult,
 };
+pub use qr::{QrBox, QrFound, QrLinkFlags, QrLinkPreview, QrOpened};
 pub use reminders::ReminderRow;
 pub use remove::{RemovalCheck, RemoveResult};
 pub use search::SearchResult;
@@ -353,6 +355,18 @@ pub(crate) struct ImportUndoEntry {
 }
 
 #[derive(Clone)]
+pub(crate) struct QrUndoRecord {
+    pub vault_root: PathBuf,
+    pub id: i64,
+    pub previous_row: crate::db::FileRow,
+    pub current_row: crate::db::FileRow,
+    pub previous_record: Option<Vec<u8>>,
+    pub written_record: Option<Vec<u8>>,
+    pub record_touched: bool,
+    pub created_dirs: Vec<String>,
+}
+
+#[derive(Clone)]
 pub(crate) struct ShownName {
     pub(crate) base: String,
     pub(crate) shown: String,
@@ -371,6 +385,7 @@ pub(crate) struct Inner {
     removed: HashMap<i64, remove::RemovalRecord>,
     copied_in: HashSet<String>,
     import_undo: HashMap<i64, ImportUndoEntry>,
+    qr_undo: HashMap<i64, QrUndoRecord>,
 }
 
 enum InitPhase {
@@ -605,6 +620,7 @@ impl AppState {
                 removed: HashMap::new(),
                 copied_in: HashSet::new(),
                 import_undo: HashMap::new(),
+                qr_undo: HashMap::new(),
             }),
             init: Mutex::new(InitPhase::Pending),
             init_cv: Condvar::new(),
@@ -718,6 +734,7 @@ impl AppState {
                     removed: HashMap::new(),
                     copied_in: HashSet::new(),
                     import_undo: HashMap::new(),
+                    qr_undo: HashMap::new(),
                 };
             }
             Err(error) => {
@@ -1122,6 +1139,7 @@ impl AppState {
                 }
                 _ => CommandError::new("indexFailed", "The index couldn't be rebuilt."),
             })?;
+        let _ = crate::search::refresh_qr_search(&session.root, &session.db);
         session
             .reminders
             .lock()
@@ -1381,6 +1399,37 @@ impl AppState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .import_undo
+            .remove(&id);
+    }
+
+    pub(crate) fn record_qr_undo(&self, entry: QrUndoRecord) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner
+            .session
+            .as_ref()
+            .is_some_and(|session| session.root == entry.vault_root)
+        {
+            inner.qr_undo.insert(entry.id, entry);
+        }
+    }
+
+    pub(crate) fn qr_undo_record(&self, id: i64) -> Option<QrUndoRecord> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .qr_undo
+            .get(&id)
+            .cloned()
+    }
+
+    pub(crate) fn forget_qr_undo(&self, id: i64) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .qr_undo
             .remove(&id);
     }
 
@@ -1822,6 +1871,7 @@ pub mod testing {
         static FAIL_NEXT_IMPORT_INDEX_INSERT: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_SETTINGS_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_LIVE_INDEX_MOVE: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT_QR_RECORD_WRITE: Cell<bool> = const { Cell::new(false) };
         static FILED_AT_CLOCK_OFFSET_US: Cell<i64> = const { Cell::new(0) };
     }
 
@@ -2121,6 +2171,11 @@ pub mod testing {
         FAIL_NEXT_LIVE_INDEX_MOVE.with(|flag| flag.set(true));
     }
 
+    /// Makes the next QR record write or removal on this thread fail.
+    pub fn fail_next_qr_record_write() {
+        FAIL_NEXT_QR_RECORD_WRITE.with(|flag| flag.set(true));
+    }
+
     pub(crate) fn take_fail_next_index_update() -> bool {
         FAIL_NEXT_INDEX_UPDATE.with(|flag| {
             let value = flag.get();
@@ -2176,6 +2231,14 @@ pub mod testing {
             value
         })
     }
+
+    pub(crate) fn take_fail_next_qr_record_write() -> bool {
+        FAIL_NEXT_QR_RECORD_WRITE.with(|flag| {
+            let value = flag.get();
+            flag.set(false);
+            value
+        })
+    }
 }
 
 #[cfg(not(debug_assertions))]
@@ -2213,10 +2276,15 @@ pub(crate) fn take_fail_next_live_index_move() -> bool {
     false
 }
 
+#[cfg(not(debug_assertions))]
+pub(crate) fn take_fail_next_qr_record_write() -> bool {
+    false
+}
+
 #[cfg(debug_assertions)]
 pub(crate) use testing::{
     take_fail_next_import_index_insert, take_fail_next_index_update,
     take_fail_next_live_index_move, take_fail_next_money_write,
     take_fail_next_post_move_metadata_write, take_fail_next_post_move_money_write,
-    take_fail_next_settings_write,
+    take_fail_next_qr_record_write, take_fail_next_settings_write,
 };

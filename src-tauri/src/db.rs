@@ -753,6 +753,43 @@ impl Db {
         Ok(true)
     }
 
+    /// Replaces only the searchable name of one row, keeping OCR text.
+    /// Used for QR labels and safe details; no schema change.
+    pub fn set_search_name_if_changed(&self, id: i64, name: &str) -> Result<bool, DbError> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        let exists: Option<i64> = tx
+            .query_row("SELECT 1 FROM files WHERE id = ?1", [id], |row| row.get(0))
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        let current: Option<String> = tx
+            .query_row("SELECT name FROM files_fts WHERE rowid = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let indexed = crate::search::index_text(name);
+        if current.as_deref() == Some(indexed.as_str()) {
+            return Ok(false);
+        }
+        let existing_ocr: Option<String> = tx
+            .query_row(
+                "SELECT ocr_text FROM files_fts WHERE rowid = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        tx.execute("DELETE FROM files_fts WHERE rowid = ?1", [id])?;
+        tx.execute(
+            "INSERT INTO files_fts (rowid, file_id, name, ocr_text) VALUES (?1, ?1, ?2, ?3)",
+            params![id, indexed, existing_ocr.unwrap_or_default()],
+        )?;
+        tx.commit()?;
+        self.bump_index_generation();
+        Ok(true)
+    }
+
     /// Stores new content for an Inbox row after the file changed outside
     /// Ligpit, keeping the saved fields and clearing the old search text.
     #[allow(clippy::too_many_arguments)]

@@ -256,6 +256,62 @@ fn sanitize_fts_text(text: &str) -> String {
         .collect()
 }
 
+/// Refreshes the searchable words of filed QR pictures from their saved
+/// records: labels, kind and masked safe details. Never includes secrets.
+/// Damaged or newer records are skipped, leaving the picture findable by name.
+pub fn refresh_qr_search(root: &std::path::Path, db: &Db) -> Result<(), DbError> {
+    let rows = db.files()?;
+    if !rows
+        .iter()
+        .any(|row| crate::qr::is_qr_rel_path(&row.vault_rel_path))
+    {
+        return Ok(());
+    }
+    let mut record_text: HashMap<String, Option<String>> = HashMap::new();
+    for row in rows {
+        if !crate::qr::is_qr_rel_path(&row.vault_rel_path) {
+            continue;
+        }
+        let text = record_text
+            .entry(row.sha256.clone())
+            .or_insert_with(|| match crate::qr::read_record(root, &row.sha256) {
+                Ok(Some(record)) => Some(qr_record_search_text(&record)),
+                _ => None,
+            })
+            .clone();
+        let base = basename(&row.vault_rel_path);
+        let name = match text {
+            Some(extra) if !extra.is_empty() => format!("{base} {extra}"),
+            _ => base.to_string(),
+        };
+        db.set_search_name_if_changed(row.id, &name)?;
+    }
+    Ok(())
+}
+
+fn qr_record_search_text(record: &crate::qr::QrRecord) -> String {
+    let mut parts = Vec::new();
+    if let Some(label) = &record.person_label {
+        parts.push(label.clone());
+    }
+    if let Some(label) = &record.app_label {
+        parts.push(label.clone());
+    }
+    parts.push(record.kind.display_name().to_string());
+    parts.push(record.kind.as_str().to_string());
+    parts.extend(record.masked_details.iter().cloned());
+    if let Some(amount) = &record.marks.fixed_amount {
+        parts.push(amount.amount.clone());
+        if let Some(currency) = &amount.currency {
+            parts.push(currency.clone());
+        }
+    }
+    if let Some(expiry) = &record.marks.expiry {
+        parts.push(expiry.clone());
+    }
+    parts.join(" ")
+}
+
 fn basename(rel_path: &str) -> &str {
     rel_path.rsplit('/').next().unwrap_or(rel_path)
 }

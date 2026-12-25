@@ -275,7 +275,7 @@ fn original_matches_copy(source: &Path, copy: &Path, expected_sha: &str) -> bool
         .unwrap_or(false)
 }
 
-fn rel_path_to_abs(root: &Path, rel_path: &str) -> PathBuf {
+pub(crate) fn rel_path_to_abs(root: &Path, rel_path: &str) -> PathBuf {
     rel_path
         .split('/')
         .fold(root.to_path_buf(), |path, part| path.join(part))
@@ -283,7 +283,7 @@ fn rel_path_to_abs(root: &Path, rel_path: &str) -> PathBuf {
 
 /// Makes sure every folder below the Vault is a real folder, creating missing
 /// ones, and refuses a link or junction at any step.
-fn ensure_real_folders(root: &Path, rel_path: &str) -> Result<(), fsops::FsError> {
+pub(crate) fn ensure_real_folders(root: &Path, rel_path: &str) -> Result<(), fsops::FsError> {
     let mut current = root.to_path_buf();
     for part in rel_path.split('/').filter(|part| !part.is_empty()) {
         current.push(part);
@@ -294,7 +294,7 @@ fn ensure_real_folders(root: &Path, rel_path: &str) -> Result<(), fsops::FsError
 
 /// Tries to keep a name exactly as the person made it, falling back to the
 /// safe numbered name only when the exact name is refused or already taken.
-fn move_trying_exact_name(
+pub(crate) fn move_trying_exact_name(
     source: &Path,
     dest_dir: &Path,
     name: &str,
@@ -421,7 +421,10 @@ fn ensure_row_path_inside_vault(session: &VaultSession, row: &FileRow) -> Result
     }
 }
 
-fn existing_vault_file(session: &VaultSession, rel_path: &str) -> Result<PathBuf, CommandError> {
+pub(crate) fn existing_vault_file(
+    session: &VaultSession,
+    rel_path: &str,
+) -> Result<PathBuf, CommandError> {
     if !metadata::is_valid_rel_path(rel_path) {
         return Err(CommandError::outside_vault());
     }
@@ -1271,7 +1274,7 @@ fn normalize_requested_filename(raw: &str, original_ext: &str) -> String {
     }
 }
 
-fn apply_rotation(mut image: DynamicImage, rotated_deg: i32) -> DynamicImage {
+pub(crate) fn apply_rotation(mut image: DynamicImage, rotated_deg: i32) -> DynamicImage {
     match rotated_deg.rem_euclid(360) {
         90 => image = image.rotate90(),
         180 => image = image.rotate180(),
@@ -1281,7 +1284,7 @@ fn apply_rotation(mut image: DynamicImage, rotated_deg: i32) -> DynamicImage {
     image
 }
 
-fn capped_image(image: DynamicImage, max_px: u32) -> DynamicImage {
+pub(crate) fn capped_image(image: DynamicImage, max_px: u32) -> DynamicImage {
     let width = image.width();
     let height = image.height();
     let longest = width.max(height);
@@ -1293,7 +1296,7 @@ fn capped_image(image: DynamicImage, max_px: u32) -> DynamicImage {
     image.resize_exact(width_new, height_new, FilterType::CatmullRom)
 }
 
-fn encode_png(image: &DynamicImage) -> Result<Vec<u8>, CommandError> {
+pub(crate) fn encode_png(image: &DynamicImage) -> Result<Vec<u8>, CommandError> {
     let mut bytes = Vec::new();
     let mut cursor = Cursor::new(&mut bytes);
     image
@@ -1304,6 +1307,10 @@ fn encode_png(image: &DynamicImage) -> Result<Vec<u8>, CommandError> {
 
 fn is_image_ext(ext: &str) -> bool {
     crate::intake::is_image_extension(ext)
+}
+
+pub(crate) fn is_image_ext_for_qr(ext: &str) -> bool {
+    is_image_ext(ext)
 }
 
 fn filed_shelf_kind(row: &FileRow) -> Option<ShelfKind> {
@@ -1363,7 +1370,7 @@ fn map_money_read_error(error: money::MoneyError) -> CommandError {
     map_money_read_error_ref(&error)
 }
 
-fn map_move_error(error: &fsops::FsError) -> CommandError {
+pub(crate) fn map_move_error(error: &fsops::FsError) -> CommandError {
     if matches!(error, fsops::FsError::CaseRenameUnsupported { .. }) {
         CommandError::new(
             "moveFailed",
@@ -1387,7 +1394,7 @@ fn map_move_error(error: &fsops::FsError) -> CommandError {
     }
 }
 
-fn enqueue_after_move(session: &VaultSession, old_rel_path: &str, new_rel_path: &str) {
+pub(crate) fn enqueue_after_move(session: &VaultSession, old_rel_path: &str, new_rel_path: &str) {
     let old_path = session.root.join(old_rel_path);
     let new_path = session.root.join(new_rel_path);
     if session.queue.take_force(&old_path) {
@@ -3058,6 +3065,12 @@ impl AppState {
             .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
         let row = resolve_row(&session, id)?;
         ensure_row_path_inside_vault(&session, &row)?;
+        if crate::qr::is_qr_rel_path(&row.vault_rel_path) {
+            return Err(CommandError::new(
+                "notPaper",
+                "This is a QR code picture. Use QR codes to change its name or kind.",
+            ));
+        }
         let current_shelf = filed_shelf_kind(&row).ok_or_else(|| {
             CommandError::new("notFiled", "File this paper first, then move or rename it.")
         })?;
@@ -3649,6 +3662,12 @@ impl AppState {
     pub fn undo_filing(&self, id: i64) -> Result<UndoResult, CommandError> {
         let _gate = self.acquire_file_gate(id);
         let session = self.session()?;
+        if let Some(record) = self.qr_undo_record(id) {
+            if record.vault_root != session.root {
+                return Err(CommandError::undo_unavailable());
+            }
+            return super::qr::undo_qr_action(self, &session, id, &record);
+        }
         let record = self
             .undo_record(id)
             .ok_or_else(CommandError::undo_unavailable)?;

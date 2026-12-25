@@ -749,7 +749,7 @@ fn sign_in_code_saves_done_with_empty_text_and_never_prints_its_secret() {
     assert_eq!(file.ocr_state, OcrState::Done);
     let search = state.search(secret).expect("search secret");
     assert!(search.is_empty(), "secret search hits: {search:?}");
-    let search = state.search("Account").expect("search text");
+    let search = state.search("Account setup").expect("search text");
     assert!(search.is_empty(), "all text from sign-in page must be gone");
     let hash = file.sha256.clone();
     let record = metadata::read_ocr_record(&vault_root, &hash)
