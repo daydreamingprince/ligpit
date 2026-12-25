@@ -332,7 +332,11 @@ fn path_is_release_download(path: &str) -> bool {
 }
 
 fn redirect_allowed(url: &Url, allow_local: bool) -> bool {
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+    if url.scheme() != "https"
+        || url.port().is_some_and(|port| port != 443)
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return false;
     }
     let Some(host) = url.host_str() else {
@@ -359,6 +363,7 @@ fn validate_download_url(url: &Url, allow_local: bool) -> Result<(), UpdateError
         return Ok(());
     }
     if url.scheme() != "https"
+        || url.port().is_some_and(|port| port != 443)
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
@@ -421,7 +426,7 @@ fn is_newer_version(candidate: &str, current: &str) -> bool {
         semver::Version::parse(current),
     ) {
         (Ok(candidate), Ok(current)) => candidate > current,
-        _ => candidate > current,
+        _ => false,
     }
 }
 
@@ -438,6 +443,7 @@ fn manifest_client(
 ) -> Result<reqwest::Client, UpdateError> {
     install_rustls_provider();
     reqwest::Client::builder()
+        .no_proxy()
         .redirect(redirect_policy(allow_local))
         .user_agent(CLIENT_NAME)
         .connect_timeout(policy.connect_timeout)
@@ -452,6 +458,7 @@ fn download_client(
 ) -> Result<reqwest::Client, UpdateError> {
     install_rustls_provider();
     reqwest::Client::builder()
+        .no_proxy()
         .redirect(redirect_policy(allow_local))
         .user_agent(CLIENT_NAME)
         .connect_timeout(policy.connect_timeout)
@@ -527,7 +534,8 @@ fn update_builder<R: Runtime>(
         .updater_builder()
         .pubkey(opts.pubkey.to_string())
         .endpoints(vec![endpoint])
-        .map_err(|_| UpdateError::Unavailable)?;
+        .map_err(|_| UpdateError::Unavailable)?
+        .no_proxy();
     if let Some(path) = opts.executable_path {
         builder = builder.executable_path(path);
     }
@@ -1035,7 +1043,13 @@ pub fn load_cached_meta(app_data: &Path, policy: &UpdatePolicy) -> Option<Cached
         remove_cached(app_data);
         return None;
     }
-    let meta: PendingMeta = serde_json::from_slice(&meta_bytes).ok()?;
+    let meta: PendingMeta = match serde_json::from_slice(&meta_bytes) {
+        Ok(meta) => meta,
+        Err(_) => {
+            remove_cached(app_data);
+            return None;
+        }
+    };
     let pkg_meta = fs::metadata(&pkg_path).ok()?;
     if !pkg_meta.is_file() || pkg_meta.len() == 0 || pkg_meta.len() > policy.max_update_bytes {
         remove_cached(app_data);
@@ -1527,4 +1541,97 @@ pub fn install_prepared<R: Runtime>(
 
 pub fn open_download_page_with<E>(open: impl FnOnce(&str) -> Result<(), E>) -> Result<(), E> {
     open(DOWNLOAD_PAGE)
+}
+
+#[cfg(test)]
+mod q83_policy_tests {
+    use super::*;
+
+    fn parsed(value: &str) -> Url {
+        Url::parse(value).expect("invented test address")
+    }
+
+    #[test]
+    fn redirects_may_only_go_to_https_this_repo_standard_port_and_no_user_name() {
+        let allowed = [
+            "https://github.com/daydreamingprince/ligpit/releases/download/v1/Ligpit.tar.gz",
+            "https://github.com/daydreamingprince/ligpit/releases/latest",
+            "https://objects.githubusercontent.com/signed-path?token=invented",
+            "https://release-assets.githubusercontent.com/path",
+            "https://github-releases.githubusercontent.com/path",
+        ];
+        for address in allowed {
+            assert!(
+                redirect_allowed(&parsed(address), false),
+                "should allow {address}"
+            );
+        }
+        let refused = [
+            "http://github.com/daydreamingprince/ligpit/releases/download/v1/pkg",
+            "https://github.com:444/daydreamingprince/ligpit/releases/download/v1/pkg",
+            "https://objects.githubusercontent.com:8443/path",
+            "https://example.invalid/daydreamingprince/ligpit/releases/download/v1/pkg",
+            "https://someone@github.com/daydreamingprince/ligpit/releases/download/v1/pkg",
+            "https://someone:pass@github.com/daydreamingprince/ligpit/releases/download/v1/pkg",
+            "https://github.com/daydreamingprince/other/releases/download/v1/pkg",
+            "https://github.com/",
+            "https://127.0.0.1:444/latest.json",
+        ];
+        for address in refused {
+            assert!(
+                !redirect_allowed(&parsed(address), false),
+                "should refuse {address}"
+            );
+        }
+        // The manual local trial never follows redirects at all.
+        assert!(!redirect_allowed(
+            &parsed("http://127.0.0.1:444/latest.json"),
+            true
+        ));
+        assert!(!redirect_allowed(
+            &parsed("https://github.com/daydreamingprince/ligpit/releases/latest"),
+            true
+        ));
+    }
+
+    #[test]
+    fn download_page_is_only_the_fixed_repository_releases_page() {
+        let mut opened = Vec::new();
+        open_download_page_with(|url| {
+            opened.push(url.to_string());
+            Ok::<(), ()>(())
+        })
+        .expect("fixed address opens");
+        assert_eq!(opened, vec![DOWNLOAD_PAGE]);
+        assert_eq!(
+            DOWNLOAD_PAGE,
+            "https://github.com/daydreamingprince/ligpit/releases/latest"
+        );
+    }
+
+    #[test]
+    fn download_addresses_refuse_other_ports_and_user_names_but_allow_the_standard_port() {
+        assert!(validate_download_url(
+            &parsed("https://github.com/daydreamingprince/ligpit/releases/download/v1/pkg"),
+            false
+        )
+        .is_ok());
+        assert!(validate_download_url(
+            &parsed("https://github.com:443/daydreamingprince/ligpit/releases/download/v1/pkg"),
+            false
+        )
+        .is_ok());
+        for address in [
+            "https://github.com:444/daydreamingprince/ligpit/releases/download/v1/pkg",
+            "https://github.com:8443/daydreamingprince/ligpit/releases/download/v1/pkg",
+            "http://github.com/daydreamingprince/ligpit/releases/download/v1/pkg",
+            "https://someone@github.com/daydreamingprince/ligpit/releases/download/v1/pkg",
+            "https://example.invalid/daydreamingprince/ligpit/releases/download/v1/pkg",
+        ] {
+            assert!(
+                validate_download_url(&parsed(address), false).is_err(),
+                "should refuse {address}"
+            );
+        }
+    }
 }
