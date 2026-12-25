@@ -1,8 +1,7 @@
 # Installing Ligpit
 
 Ligpit is a free desktop app that puts your receipts, bills, IDs and PDFs into
-ordinary folders you choose. It works offline, has no account, and does not
-send your papers anywhere. Version 0.1.0 is an early preview.
+ordinary folders you choose. It works offline and has no account. Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it. Version 0.1.0 is an early preview.
 
 Ligpit does not have a paid signing certificate yet. That means macOS and
 Windows show a warning the first time you open it. This page tells you what
@@ -24,7 +23,7 @@ another site.
 - **Windows WebView2:** Ligpit uses Microsoft Edge WebView2, which comes with
   Windows 11 and is often already present on updated Windows 10. If it is
   missing, the installer downloads it from Microsoft, so that one time it needs
-  the internet. Ligpit itself never goes online.
+  the internet. Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it.
 - **Reading on Windows:** Ligpit reads photos and scans with Windows' own text
   recognition, which needs a language that supports it to be installed. iPhone
   HEIC photos also need **HEIF Image Extensions** and **HEVC Video Extensions**

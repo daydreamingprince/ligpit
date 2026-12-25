@@ -25,6 +25,12 @@ function failureWords(why: Failure, version: string, windows: boolean) {
       return { title: 'The file did not pass its check', line: 'Ligpit threw it away.', act: 'Download again' };
     case 'diskFull':
       return { title: 'The disk is full', line: 'Free some space first.', act: 'Try again' };
+    case 'storage':
+      return { title: 'Ligpit couldn’t save the update', line: 'Check its folder and try again.', act: 'Try again' };
+    case 'installFailed':
+      return { title: 'Ligpit couldn’t install the update', line: 'Ligpit is still working with your papers.', act: 'Try again' };
+    case 'noUpdate':
+      return { title: 'There is no update to get', line: 'You have the newest version.', act: 'Look again' };
     case 'cannotReplace':
       return {
         title: 'Ligpit can’t replace itself here',
@@ -40,7 +46,7 @@ function spoken(phase: UpdatePhase, windows: boolean): string {
     case 'idle':
       return '';
     case 'ask':
-      return 'Check for new versions? Once a day, Ligpit asks GitHub if there is a newer one. Your papers never leave this computer.';
+      return 'Check for new versions? Once a day, Ligpit asks GitHub if there is a newer one. It sends nothing about your papers.';
     case 'available':
       return phase.aside ? 'Update put aside.' : `Ligpit ${phase.version} is ready.`;
     case 'downloading':
@@ -130,7 +136,7 @@ export function UpdateSlip({ source, onSeeNews, soundOn = () => false, windows =
       <div className="upd-paper">
         <div className="upd-words">
           <h2>Check for new versions?</h2>
-          <p>Once a day, Ligpit asks GitHub if there is a newer one. Your papers never leave this computer.</p>
+          <p>Once a day, Ligpit asks GitHub if there is a newer one. It sends nothing about your papers.</p>
         </div>
         <div className="upd-acts">
           <button type="button" className="secondary" onClick={() => source.send({ type: 'answer', yes: true })}>Yes, check</button>

@@ -1,5 +1,6 @@
 import type { AboutLink } from '../../lib/ipc';
 import { AboutName } from '../about/AboutName';
+import type { UpdateSource } from '../update/state';
 import { KeysButton } from '../keys/KeysButton';
 import { Icon } from './Icon';
 import { isMac, shortcut } from './platform';
@@ -15,6 +16,8 @@ interface Props {
   onSearch: () => void;
   onAddFiles: () => void;
   onOpenLink?: (link: AboutLink) => void | Promise<void>;
+  /** The real update source, when the app has one. */
+  updates?: UpdateSource;
   /** Where the person is; nothing means the desk. */
   place?: Place | null;
   /** Goes to a place, or back to the desk from the one already open. */
@@ -24,10 +27,10 @@ interface Props {
   mac?: boolean;
 }
 
-export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, place, onPlace, places = PLACES, mac = isMac() }: Props) {
+export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, updates, place, onPlace, places = PLACES, mac = isMac() }: Props) {
   return (
     <header className="top">
-      {bare ? <span className="word">Ligpit</span> : <AboutName onOpenLink={onOpenLink} />}
+      {bare ? <span className="word">Ligpit</span> : <AboutName onOpenLink={onOpenLink} updates={updates} />}
       {bare ? (
         <>
           <span className="grow" />

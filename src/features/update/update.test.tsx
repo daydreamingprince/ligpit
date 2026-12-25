@@ -37,4 +37,20 @@ describe('updates', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ligpit 0.3 is ready. Show it.' }));
     expect(screen.getByRole('button', { name: 'Update' })).toBeInTheDocument();
   });
+
+  it('says where a save or install failed, and never calls a folder error a bad check', () => {
+    const storage = pretendSource({ phase: { kind: 'failed', version: '0.3', why: 'storage', aside: false } });
+    const first = render(<UpdateSlip source={storage} onSeeNews={() => {}} windows={false} />);
+    expect(screen.getByRole('heading', { name: 'Ligpit couldn’t save the update' })).toBeInTheDocument();
+    expect(screen.queryByText(/did not pass its check/i)).toBeNull();
+    expect(screen.queryByText(/disk is full/i)).toBeNull();
+    first.unmount();
+
+    const install = pretendSource({ phase: { kind: 'failed', version: '0.3', why: 'installFailed', aside: false } });
+    render(<UpdateSlip source={install} onSeeNews={() => {}} windows={false} />);
+    expect(screen.getByRole('heading', { name: 'Ligpit couldn’t install the update' })).toBeInTheDocument();
+    expect(screen.getByText('Ligpit is still working with your papers. Nothing on your computer has changed.')).toBeInTheDocument();
+    expect(screen.queryByText(/did not pass its check/i)).toBeNull();
+  });
+
 });

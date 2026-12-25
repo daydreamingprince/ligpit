@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AboutLink } from '../../lib/ipc';
+import type { UpdateSource } from '../update/state';
 import { AboutScreen } from './AboutScreen';
 
 /** The name in the top bar. It opens the About screen. */
-export function AboutName({ onOpenLink = () => {} }: { onOpenLink?: (link: AboutLink) => void | Promise<void> }) {
+export function AboutName({ onOpenLink = () => {}, updates }: { onOpenLink?: (link: AboutLink) => void | Promise<void>; updates?: UpdateSource }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -14,7 +15,7 @@ export function AboutName({ onOpenLink = () => {} }: { onOpenLink?: (link: About
       }}>
         Ligpit
       </button>
-      {open && createPortal(<AboutScreen onClose={() => setOpen(false)} onOpenLink={onOpenLink} />, document.body)}
+      {open && createPortal(<AboutScreen onClose={() => setOpen(false)} onOpenLink={onOpenLink} updates={updates} />, document.body)}
     </>
   );
 }

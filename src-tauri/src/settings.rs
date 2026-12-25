@@ -6,9 +6,20 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use thiserror::Error;
 
 pub const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
+
+/// One lock for every read-change-write of `settings.json` in this process.
+/// It is never held over a network wait.
+static SETTINGS_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+fn lock_settings() -> std::sync::MutexGuard<'static, ()> {
+    SETTINGS_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Settings {
@@ -18,9 +29,36 @@ pub struct Settings {
     pub mute: bool,
     #[serde(default)]
     pub text_size: TextSize,
+    /// The update switch. Off until the person says yes.
+    #[serde(default)]
+    pub updates_checking: bool,
+    /// The one question was shown, so it is never asked again.
+    #[serde(default)]
+    pub updates_asked: bool,
+    /// When the last answer came, as an RFC 3339 date and time.
+    #[serde(default)]
+    pub updates_last_checked: Option<String>,
+    /// The local day a look was last tried, so looks happen at most once a day.
+    #[serde(default)]
+    pub updates_last_attempt_day: Option<String>,
+    /// The local day Ligpit was first opened; the question waits for a later day.
+    #[serde(default)]
+    pub updates_first_opened_day: Option<String>,
+    /// Install the downloaded file when Ligpit next opens.
+    #[serde(default)]
+    pub updates_next_open: bool,
+    /// Written just before an install; shown once after the new version opens.
+    #[serde(default)]
+    pub updates_installed: Option<InstalledUpdate>,
     /// Fields written by a newer Ligpit that this version does not know.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledUpdate {
+    pub version: String,
+    pub date: String,
 }
 
 /// The size of the words on screen, in percent. Always one of the steps the window offers:
@@ -139,6 +177,45 @@ pub fn read_settings(app_data_dir: &Path) -> Result<Settings, SettingsError> {
 }
 
 pub fn write_settings(app_data_dir: &Path, settings: &Settings) -> Result<(), SettingsError> {
+    let _guard = lock_settings();
+    write_settings_unlocked(app_data_dir, settings)
+}
+
+/// Reads the settings, lets `change` edit them, and writes them while one
+/// shared lock is held, so two changes can never write over each other.
+/// Returns the saved settings and whatever `change` returned.
+pub fn update_settings<R>(
+    app_data_dir: &Path,
+    change: impl FnOnce(&mut Settings) -> R,
+) -> Result<(Settings, R), SettingsError> {
+    let _guard = lock_settings();
+    let mut settings = read_settings(app_data_dir)?;
+    let changed = change(&mut settings);
+    write_settings_unlocked(app_data_dir, &settings)?;
+    Ok((settings, changed))
+}
+
+/// Like [`update_settings`], but a corrupt or oversized file is set aside
+/// first, the same way startup repairs it.
+pub fn update_settings_or_repair<R>(
+    app_data_dir: &Path,
+    change: impl FnOnce(&mut Settings) -> R,
+) -> Result<(Settings, R), SettingsError> {
+    let _guard = lock_settings();
+    let mut settings = match read_settings(app_data_dir) {
+        Ok(settings) => settings,
+        Err(SettingsError::Corrupt { .. }) | Err(SettingsError::TooLarge { .. }) => {
+            keep_aside_broken_settings(app_data_dir)?;
+            Settings::default()
+        }
+        Err(error) => return Err(error),
+    };
+    let changed = change(&mut settings);
+    write_settings_unlocked(app_data_dir, &settings)?;
+    Ok((settings, changed))
+}
+
+fn write_settings_unlocked(app_data_dir: &Path, settings: &Settings) -> Result<(), SettingsError> {
     match kind_of(app_data_dir)? {
         Some(EntryKind::Dir) => {}
         Some(EntryKind::Link) => {
@@ -226,15 +303,13 @@ pub fn keep_aside_broken_settings(app_data_dir: &Path) -> Result<Option<PathBuf>
 }
 
 pub fn set_mute(app_data_dir: &Path, mute: bool) -> Result<Settings, SettingsError> {
-    let mut settings = read_settings(app_data_dir)?;
-    settings.mute = mute;
-    write_settings(app_data_dir, &settings)?;
+    let (settings, ()) = update_settings(app_data_dir, |settings| settings.mute = mute)?;
     Ok(settings)
 }
 
 pub fn set_text_size(app_data_dir: &Path, percent: u64) -> Result<Settings, SettingsError> {
-    let mut settings = read_settings(app_data_dir)?;
-    settings.text_size = TextSize::new(percent);
-    write_settings(app_data_dir, &settings)?;
+    let (settings, ()) = update_settings(app_data_dir, |settings| {
+        settings.text_size = TextSize::new(percent)
+    })?;
     Ok(settings)
 }

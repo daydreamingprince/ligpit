@@ -26,6 +26,7 @@ pub mod settings;
 pub mod single_instance;
 pub mod sync;
 pub mod trash;
+pub mod updates;
 pub mod vault;
 
 use crate::reminder_settings::ReminderPermission;
@@ -75,6 +76,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             #[cfg(desktop)]
             app.handle().plugin(tauri_plugin_autostart::init(
@@ -116,6 +118,7 @@ pub fn run() {
                 Arc::new(reminder_timer::SystemTimerClock),
             );
             let _ = app.manage(state);
+            let _ = app.manage(commands::updates::UpdateRuntime::default());
 
             Ok(())
         })
@@ -172,15 +175,34 @@ pub fn run() {
             commands::reminders::request_notification_permission,
             commands::links::open_link,
             commands::search::search,
+            commands::updates::update_state,
+            commands::updates::update_answer,
+            commands::updates::update_set_checking,
+            commands::updates::update_mark_asked,
+            commands::updates::update_check_daily,
+            commands::updates::update_check_now,
+            commands::updates::update_download,
+            commands::updates::update_stop,
+            commands::updates::update_choose_next_open,
+            commands::updates::update_clear_next_open,
+            commands::updates::update_install,
+            commands::updates::update_install_next_open,
+            commands::updates::update_ack_installed,
+            commands::updates::update_open_download_page,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Ligpit");
     app.run(|app, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(state) = app.try_state::<Arc<commands::AppState>>() {
+                state.close_for_exit();
+            }
+        }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {
             single_instance::show_main_window(app);
         }
         #[cfg(not(target_os = "macos"))]
-        let _ = (app, event);
+        let _ = (app, &event);
     });
 }

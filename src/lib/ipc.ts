@@ -273,6 +273,68 @@ export interface PreviewText {
   detail: string | null;
 }
 
+export interface UpdateRelease {
+  version: string;
+  date: string;
+  notes: string;
+}
+
+export interface UpdateInstalled {
+  version: string;
+  date: string;
+}
+
+export interface UpdateSnapshot {
+  checking: boolean;
+  asked: boolean;
+  lastChecked: string | null;
+  lastAttemptDay: string | null;
+  firstOpenedDay: string | null;
+  installed: UpdateInstalled | null;
+  cached: UpdateRelease | null;
+  nextOpen: boolean;
+  currentVersion: string;
+  platform: string;
+  available: boolean;
+  canReplace: boolean;
+}
+
+export interface UpdateCheckReply {
+  attempted: boolean;
+  /** skipped, found, newest, failed or unavailable. */
+  result: string;
+  release: UpdateRelease | null;
+  at: string | null;
+}
+
+export interface UpdateProgress {
+  received: number;
+  total: number | null;
+}
+
+export interface UpdateNextOpenReply {
+  status: string;
+  release: UpdateRelease | null;
+}
+
+/** Update commands never take an address, version or file path from the page. */
+export const updateState = () => invoke<UpdateSnapshot>('update_state');
+export const updateAnswer = (yes: boolean) => invoke<void>('update_answer', { yes });
+export const updateSetChecking = (on: boolean) => invoke<void>('update_set_checking', { on });
+export const updateMarkAsked = () => invoke<void>('update_mark_asked');
+export const updateCheckDaily = () => invoke<UpdateCheckReply>('update_check_daily');
+export const updateCheckNow = () => invoke<UpdateCheckReply>('update_check_now');
+export const updateDownload = () => invoke<UpdateRelease>('update_download');
+export const updateStop = () => invoke<void>('update_stop');
+export const updateChooseNextOpen = () => invoke<void>('update_choose_next_open');
+export const updateClearNextOpen = () => invoke<void>('update_clear_next_open');
+export const updateInstall = () => invoke<void>('update_install');
+export const updateInstallNextOpen = () => invoke<UpdateNextOpenReply>('update_install_next_open');
+export const updateAckInstalled = () => invoke<void>('update_ack_installed');
+export const updateOpenDownloadPage = () => invoke<void>('update_open_download_page');
+export const onUpdateProgress = (handler: (progress: UpdateProgress) => void) =>
+  listen<UpdateProgress>('update-progress', (event) => handler(event.payload));
+
 export interface SettingsView {
   vaultPath: string | null;
   mute: boolean;

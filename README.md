@@ -19,7 +19,7 @@
 
 </div>
 
-Ligpit is a free, offline desktop app for macOS and Windows that files your receipts, bills, warranties, IDs and PDFs into ordinary folders you own, with no account.
+Ligpit is a free desktop app for macOS and Windows that files your receipts, bills, warranties, IDs and PDFs into ordinary folders you own, with no account. Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it.
 
 **Download version 0.1.0:** [Mac](https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/Ligpit_0.1.0_aarch64.dmg) · [Windows](https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/Ligpit_0.1.0_x64-setup.exe) · [SHA256SUMS.txt](https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/SHA256SUMS.txt)
 

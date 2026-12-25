@@ -30,3 +30,10 @@ test('CI checks the What\'s new page is current', () => {
   assert.match(versionJob, /node site\/changelog\.mjs --check/);
   assert.match(versionJob, /fetch-depth: 0/);
 });
+
+
+test('the Get page does not say Ligpit never goes online and says the update truth plainly', () => {
+  const get = readFileSync(join(site, 'get', 'index.html'), 'utf8');
+  assert.doesNotMatch(get, /Ligpit itself never goes online/i);
+  assert.ok(get.includes('Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it.'));
+});

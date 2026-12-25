@@ -39,6 +39,8 @@ jobs:
           else
             node scripts/check-version.mjs
           fi
+      - name: Require the real update public key
+        run: node scripts/check-update-key.mjs
       - name: Require the release tag to be on main
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
         run: |
@@ -93,11 +95,19 @@ jobs:
           fi
       - name: Install npm dependencies
         run: npm ci
-      - name: Build macOS dmg
+      - name: Build macOS dmg and update files
         env:
           # CI=true would make Tauri skip the Finder step that sets the window's picture and icon places.
           TAURI_BUNDLER_DMG_IGNORE_CI: "true"
-        run: npm run tauri build -- --bundles dmg -- --locked
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || [ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]; then
+            echo "Release stopped: set the TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD secrets to sign update files." >&2
+            exit 1
+          fi
+          npm run tauri build -- --bundles app,dmg --config src-tauri/tauri.release.conf.json -- --locked
       - name: Check the dmg contents and the copied app
         run: |
           set -euo pipefail
@@ -135,11 +145,36 @@ jobs:
           ditto "$MOUNT/Ligpit.app" "$COPY/Ligpit.app"
           hdiutil detach "$MOUNT" >/dev/null
           scripts/check-macos-app.sh "$COPY/Ligpit.app"
-      - name: Upload macOS dmg
+      - name: Check the replaced app in the macOS updater archive
+        run: |
+          set -euo pipefail
+          UPDATER="$(find src-tauri/target/release/bundle/macos -maxdepth 1 -type f -name '*.app.tar.gz' -print -quit)"
+          if [ -z "$UPDATER" ]; then
+            echo "No macOS updater archive was built." >&2
+            exit 1
+          fi
+          if [ ! -f "$UPDATER.sig" ]; then
+            echo "The macOS updater archive has no signature." >&2
+            exit 1
+          fi
+          WORK="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ligpit-updater-app.XXXXXX")"
+          cleanup() { rm -rf "$WORK"; }
+          trap cleanup EXIT HUP INT TERM
+          tar -xzf "$UPDATER" -C "$WORK"
+          APP="$(find "$WORK" -maxdepth 2 -type d -name 'Ligpit.app' -print -quit)"
+          if [ -z "$APP" ]; then
+            echo "The macOS updater archive has no Ligpit.app." >&2
+            exit 1
+          fi
+          scripts/check-macos-app.sh "$APP"
+      - name: Upload macOS dmg and update files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ligpit-macos-dmg
-          path: src-tauri/target/release/bundle/dmg/*.dmg
+          path: |
+            src-tauri/target/release/bundle/dmg/*.dmg
+            src-tauri/target/release/bundle/macos/*.app.tar.gz
+            src-tauri/target/release/bundle/macos/*.sig
           if-no-files-found: error
           retention-days: 7
 
@@ -160,10 +195,19 @@ jobs:
           toolchain: 1.94.0
       - name: Install npm dependencies
         run: npm ci
-      - name: Build Windows NSIS installer
+      - name: Build Windows NSIS installer and update files
         # bash, because PowerShell can swallow the second "--".
         shell: bash
-        run: npm run tauri build -- --bundles nsis -- --locked
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || [ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]; then
+            echo "Release stopped: set the TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD secrets to sign update files." >&2
+            exit 1
+          fi
+          npm run tauri build -- --bundles nsis --config src-tauri/tauri.release.conf.json -- --locked
       - name: Install the NSIS package and run the packaged PDF check
         shell: pwsh
         run: |
@@ -249,11 +293,14 @@ jobs:
           $relative = [IO.Path]::GetRelativePath($installDir, $exe.FullName)
           $noLibraryExe = Join-Path $noLibraryDir $relative
           Invoke-PdfCheck -Exe $noLibraryExe -ExpectFailure -ExpectedError 'was not found inside the app bundle'
-      - name: Upload Windows installer
+      - name: Upload Windows installer and update files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ligpit-windows-installer
-          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          path: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/nsis/*.nsis.zip
+            src-tauri/target/release/bundle/nsis/*.sig
           if-no-files-found: error
           retention-days: 7
 
@@ -281,6 +328,17 @@ jobs:
         with:
           name: ligpit-windows-installer
           path: release-assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ligpit-release-notes
+          path: release-notes
+      - name: Write and verify latest.json before checksums
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          node scripts/latest-json.mjs --assets release-assets --tag "$RELEASE_TAG" --notes release-notes/release-notes.md --date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --out release-assets/latest.json
+          node scripts/latest-json.mjs --assets release-assets --verify --out release-assets/latest.json
       - name: Write and verify checksums
         run: |
           set -euo pipefail
@@ -301,6 +359,10 @@ jobs:
           path: |
             release-assets/*.dmg
             release-assets/*-setup.exe
+            release-assets/*.app.tar.gz
+            release-assets/*.nsis.zip
+            release-assets/*.sig
+            release-assets/latest.json
             release-assets/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
@@ -325,6 +387,11 @@ jobs:
         with:
           name: ligpit-release-notes
           path: release-notes
+      - name: Verify the complete release before creating the draft
+        run: |
+          set -euo pipefail
+          node scripts/latest-json.mjs --assets release-assets --verify --out release-assets/latest.json
+          node scripts/sha256sums.mjs --verify release-assets
       - name: Create draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

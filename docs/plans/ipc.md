@@ -70,7 +70,18 @@ Command error codes:
 | `indexFailed` | The index could not be read, rebuilt or updated. |
 | `undoUnavailable` | No active filing, move or rename matches the id, or the file has since moved, been renamed or changed, so it stays where it is. Also returned after the app restarts or the Vault switches, because undo history is kept only for the current Vault session. |
 | `invalidLink` | `open_link` was called with a name other than `support` or `source`. |
-| `openFailed` | The system could not open the default browser. |
+| `openFailed` | The system could not open the default browser, or Ligpit could not start itself again after an update. |
+| `unavailable` | Updates are unavailable because the built-in public key is unset, or the update command cannot run in this copy. The page never passes a key, address, version or file. |
+| `offline` | There was no internet, or the fixed update server could not be reached or stopped sending. |
+| `stopped` | The download was stopped by the person, or another download is already running. |
+| `badFile` | The update list, notes or package was broken, too large, from a wrong address, not newer, or did not pass the signature check. Any saved file was thrown away. |
+| `diskFull` | The disk reported that it is full while saving the update in the app's own folder. |
+| `storage` | Ligpit could not read or save the update in its own folder for a reason other than a full disk. Nothing else was changed. |
+| `busy` | A download is already under way; only one download runs at a time. |
+| `installFailed` | The installer could not start or put the update in place. The "Updated to" marker was undone, the saved file was kept, and the same Vault reopened. |
+| `cannotReplace` | On macOS Ligpit is not in Applications, is on a disk image or a translocated copy, or its folder is not writable, so it must not download or replace itself. |
+| `papersBusy` | A paper is being read, queued to be read now, imported, moved or saved. Waiting cloud or unavailable-reader files do not count. |
+| `noUpdate` | There is no verified update ready to use. Pressing Download again looks again first. |
 | `readFailed` | A file's text could not be read. |
 | `invalidSize` | `maxPx` was zero. |
 | `needsPassword` | The PDF needs its password before it can be shown. |
@@ -1722,6 +1733,205 @@ paper's title and due date, never an amount, QR text, note or path. Notices
 appear only while Ligpit is running; starting at login and running with the
 window closed are not part of this version.
 
+## Updates
+
+In-app updates use the updater plugin only inside the Rust core. The window
+has no updater plugin permission, no new capability and no CSP change: it calls
+the narrow commands below and never passes an address, version, file path or
+signature. The app keeps its update settings in its own `settings.json`, never
+in the Vault: `updates_checking` (off until the person says yes, and missing,
+damaged or unreadable settings mean off), `updates_asked`,
+`updates_last_checked`, `updates_last_attempt_day`,
+`updates_first_opened_day`, `updates_next_open` and
+`updates_installed: { version, date }`. All read-change-write updates of
+those settings happen under one shared lock and never across a network wait, so
+turning checking off or choosing another Vault folder during a look is kept.
+A saved day later than today is written back as today, so looks resume
+tomorrow.
+
+The only update address in a released app is
+`https://github.com/daydreamingprince/ligpit/releases/latest/download/latest.json`.
+Requests carry only the plain `User-Agent: Ligpit` and `Accept: application/json`;
+there are no cookies, identifiers, telemetry or paper data. The list is read
+with a fixed size cap (256 KiB) and a 20 second limit; a redirect to http or
+another site is refused. Downloads come only from
+`https://github.com/daydreamingprince/ligpit/releases/download/...` on
+`github.com` plus GitHub's own release-asset redirects, with a 300 MiB size
+cap. A download has a 30 second silence limit (not a whole-file time limit) and
+Stop acts within a second even when no bytes arrive. Only one download runs at
+a time, and a stopped download never saves its file. Progress is our own
+`update-progress` event with byte counts only.
+
+The public key is in one place, `plugins.updater.pubkey` in
+`src-tauri/tauri.conf.json`. It is the placeholder
+`LIGPIT_UPDATE_PUBLIC_KEY_NOT_SET` until the owner sets the real key; while it
+is unset or empty, updates are unavailable and automatic looks never ask.
+Every package must pass the built-in signature check and be strictly newer
+than the running version; a wrong, incomplete or tampered file is thrown away
+and nothing is changed. The verified file and its small metadata are kept in
+the app's own folder (`updates/pending.pkg` and `updates/pending.json`), not in
+the Vault, and the signature is checked again before install. A kept file for
+the same or an older version than the running Ligpit (for example after a
+manual update) is dropped silently at the next opening and never offered.
+Release notes from `latest.json` are plain text tokens only, never parsed as
+links, markup or script, and are limited to 20,000 bytes.
+
+### `update_state()`
+
+No arguments. Result: `UpdateSnapshot`:
+
+```json
+{
+  "checking": false,
+  "asked": false,
+  "lastChecked": null,
+  "lastAttemptDay": null,
+  "firstOpenedDay": "2026-12-25",
+  "installed": null,
+  "cached": null,
+  "nextOpen": false,
+  "currentVersion": "0.1.0",
+  "platform": "macos",
+  "available": true,
+  "canReplace": true
+}
+```
+
+`checking` is true only when the saved switch is on and the built-in key is
+configured. `installed` is the one-time "Updated to" marker for the running
+version; a marker for another version is cleared. `cached` is the verified
+kept update `{ version, date, notes }`, and `nextOpen` is true only while a
+newer kept file is waiting for the next opening. On first call it saves
+`firstOpenedDay` as today; saved days in the future are corrected to today and
+a stale or older kept file is removed silently. `canReplace` reports the
+macOS Applications/disk-image/translocation/writable-folder check before any
+download.
+
+### `update_answer(yes)`
+
+Argument `yes: boolean`. Saves `updates_asked = true` and the switch; a `yes`
+also makes the daily look eligible. Returns `unavailable` while the key is
+unset or settings cannot be saved.
+
+### `update_set_checking(on)`
+
+Argument `on: boolean`. Changes the saved switch (marking the question asked).
+Turning it off while a daily look is running prevents that look from bringing
+out a slip; a failed daily look stays quiet on the desk. Returns `unavailable`
+while the key is unset.
+
+### `update_mark_asked()`
+
+No arguments. Saves that the one question was shown, so it is never asked
+again. Returns `unavailable` while the key is unset.
+
+### `update_check_daily()`
+
+No arguments. Result: `UpdateCheckReply`:
+
+```json
+{ "attempted": true, "result": "found", "release": { "version": "0.2.0", "date": "2026-12-25", "notes": "..." }, "at": "2026-12-25T09:00:00+08:00" }
+```
+
+The lowest gate before any automatic request: it does nothing when the saved
+switch is off, settings are missing/damaged/unreadable, the key is unset, a
+look already tried today, or a saved day is in the future (that day is written
+as today and the next try waits for tomorrow). `result` is `skipped`, `found`,
+`newest`, `failed` or `unavailable`. A look turned off while it was out
+returns `skipped` and saves no new answer; a failed daily look is silent on the
+desk and only About says so. It never asks the question and never saves a
+package.
+
+### `update_check_now()`
+
+No arguments. Same reply shape. An explicit look is allowed while the switch
+is off but not while the key is unset; its answer still comes back to About.
+It still uses the one fixed address and the same manifest limits.
+
+### `update_download()`
+
+No arguments. Uses the release the core already found from the fixed manifest;
+the page cannot supply an address, version or file. If there is no release in
+memory (for example after the kept file was thrown away), it looks again first
+with the same explicit check and then downloads. It refuses with
+`cannotReplace` before any request when macOS cannot replace this copy. It
+returns `ReleaseView` `{ version, date, notes }` after the package passes the
+built-in signature and version checks and is saved atomically in the app's own
+folder. Only one download may run; a second returns `busy`. `Stop` cancels it
+within a second even with no bytes arriving; a stopped or failed download
+never saves and clears only its own cancel switch. Errors are `unavailable`,
+`cannotReplace`, `busy`, `offline`, `stopped`, `badFile`, `diskFull`,
+`storage` or `noUpdate`; a full disk is reported only for a real full-disk
+error, and a save error is not reported as a bad file check.
+
+### `update_stop()`
+
+No arguments. Sets the cancel switch for the one running download; returns
+`{}`. It never clears a newer download's switch.
+
+### `update_choose_next_open()`
+
+No arguments. Requires a verified, newer kept file; saves
+`updates_next_open = true`. Returns `noUpdate` when no kept file exists and
+`unavailable` while the key is unset.
+
+### `update_clear_next_open()`
+
+No arguments. Saves `updates_next_open = false`. Returns `{}`.
+
+### `update_install()`
+
+No arguments. First refuses with `papersBusy` while a paper is being read or
+queued to be read now, imported, moved or saved (waiting cloud or
+reader-unavailable files are not busy). It checks the kept file's signature
+and signed version again, writes the `updates_installed` marker (and clears
+`updates_next_open`), closes the Vault and reading queue exactly as Quit does,
+removes the kept file and runs the platform installer. On Windows this starts
+the passive per-user NSIS installer and closes Ligpit once it starts; on macOS
+the bundle is swapped and Ligpit starts itself again. On failure the marker is
+undone, the kept file is restored, the same Vault session is reopened so the
+desk keeps working, and `installFailed` (or `openFailed` if only the restart
+failed) is returned with a plain sentence for the slip. On success the app
+exits; the new version shows "Updated to X" once.
+
+### `update_install_next_open()`
+
+No arguments. Result: `NextOpenReply`:
+
+```json
+{ "status": "notSet", "release": null }
+```
+
+`status` is `notSet` (no next-open choice, or a kept file same/older than the
+running version was dropped silently), `discarded` (the kept file was
+incomplete or changed and was thrown away), `papersBusy` (retry when the desk
+is quiet), `cannotReplace` (keep the file but cannot replace here) or
+`installing`. When it installs, it does the same check, marker, close, swap
+and rollback as `update_install`.
+
+### `update_ack_installed()`
+
+No arguments. Clears the one-time `updates_installed` marker after the stamp
+was shown; returns `{}`.
+
+### `update_open_download_page()`
+
+No arguments. Opens the fixed download page
+`https://github.com/daydreamingprince/ligpit/releases/latest`; the page cannot
+pass a URL. Returns `openFailed` if the browser could not be opened.
+
+### Local trial builds only
+
+A released build never honours a local update address or key. Only a build
+compiled with the Cargo feature `update-trial` accepts the loopback-only
+variables `LIGPIT_UPDATE_TRIAL_ENDPOINT` and `LIGPIT_UPDATE_TRIAL_PUBLIC_KEY`,
+and only a copy with the trial identifier `app.ligpit.desktop.trial` is used
+by `scripts/try-update.sh`. Tests prove the feature-off build ignores those
+variables and still uses the fixed https address. The trial script builds
+nothing, serves the newer app from 127.0.0.1 to a temporary copy of the older
+app with its own HOME, app data and Vault, and never touches
+`/Applications/Ligpit.app`, the owner's settings or the real Ligpit folder.
+
 ## Events
 
 ### `ocr-progress`
@@ -1754,6 +1964,18 @@ at most about ten times a second plus one final update after the last change,
 so the last state is always delivered. Event queue entries are relative paths;
 no absolute path or document text is included. The tiny first-photo warm-up
 never appears in these events and has no command.
+
+### `update-progress`
+
+Our own download event with byte counts only; it carries no version, URL,
+path or document data. `total` is null when the server does not give a size.
+
+```json
+{ "received": 12345, "total": 1048576 }
+```
+
+`received` grows as verified bytes arrive; a stopped or failed download stops
+sending it. The event is emitted by the Rust core, not by the updater plugin.
 
 ## Startup notes for the window
 

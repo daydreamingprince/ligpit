@@ -1,7 +1,7 @@
 // The update slip's states. A real source holds an UpdateState, passes every action and
 // every piece of news from the updater through `next`, and does the work they ask for.
 
-export type Failure = 'offline' | 'stopped' | 'badFile' | 'diskFull' | 'cannotReplace';
+export type Failure = 'offline' | 'stopped' | 'badFile' | 'diskFull' | 'storage' | 'installFailed' | 'noUpdate' | 'cannotReplace';
 
 export type UpdatePhase =
   /** Nothing on the desk. */

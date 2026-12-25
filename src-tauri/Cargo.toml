@@ -6,6 +6,10 @@ license = "GPL-3.0-or-later"
 edition = "2021"
 rust-version = "1.94"
 
+[features]
+# Only for the local two-app trial in scripts/try-update.sh. Never enabled in a release.
+update-trial = []
+
 # Dependencies are pinned here for the upcoming milestones.
 [lints.cargo]
 unused_dependencies = "allow"
@@ -22,6 +26,10 @@ tauri = { version = "=2.13.1", features = [] }
 tauri-plugin-dialog = "=2.9.0"
 tauri-plugin-opener = "=2.7.3"
 tauri-plugin-notification = "=2.8.1"
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["rustls-tls", "zip"] }
+reqwest = { version = "=0.13.5", default-features = false }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring"] }
+semver = "=1.0.28"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 rusqlite = { version = "=0.44.0", features = ["bundled"] }
@@ -39,6 +47,7 @@ rqrr = "=0.11.0"
 
 [dev-dependencies]
 tempfile = "=3.27.0"
+tauri = { version = "=2.13.1", features = ["test"] }
 qrcode = { version = "=0.15.0", default-features = false, features = ["std"] }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]

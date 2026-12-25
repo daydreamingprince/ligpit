@@ -36,7 +36,7 @@ export function AboutUpdates({ source }: { source: UpdateSource }) {
       </button>
       <p className="fine" id="upd-about-how">
         {checking
-          ? 'Once a day, Ligpit asks GitHub if there is a newer one. Your papers never leave this computer.'
+          ? 'Once a day, Ligpit asks GitHub if there is a newer one. It sends nothing about your papers.'
           : 'Off. Ligpit asks GitHub only when you press Check now.'}
       </p>
       <div className="upd-about-foot">

@@ -30,7 +30,7 @@ function openNews() {
   newsSource.load = async () =>
     parseChangelog('# Samples\n\n## [0.3.0] - 2027-04-18\n\n### Added\n\n- Sample: a seventh drawer for letters.\n\n### Fixed\n\n- Sample: dates written as `03/04/27` are marked for checking.\n').versions;
   const root = createRoot(host());
-  root.render(createElement(WhatsNew, { onBack: () => root.unmount() }));
+  root.render(createElement(WhatsNew, { onBack: () => root.unmount(), backLabel: 'Desk' }));
 }
 
 /** Where App.tsx would have it: inside the ledge. */
