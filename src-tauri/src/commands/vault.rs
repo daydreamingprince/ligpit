@@ -378,9 +378,27 @@ impl AppState {
             crate::leftovers::cleanup_vault_work_files(&layout.root);
             let _ = vault_mod::prepare_created_year_dirs(&layout.root);
         }
-        let previous_settings = self.read_settings_for_update()?;
+        let mut previous_settings = self.read_settings_for_update()?;
+        if previous_settings.vault_path.is_none() {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let known_vault = inner
+                .session
+                .as_ref()
+                .map(|session| session.root.clone())
+                .or_else(|| inner.status.vault.as_deref().map(PathBuf::from));
+            previous_settings.vault_path = known_vault;
+        }
+        let restore_vault_path = previous_settings.vault_path.clone();
         if super::take_fail_next_settings_write()
-            || settings::update_settings_or_repair(&self.app_data_dir, |_| {}).is_err()
+            || settings::update_settings_or_repair(&self.app_data_dir, |current| {
+                if current.vault_path.is_none() {
+                    current.vault_path = restore_vault_path;
+                }
+            })
+            .is_err()
         {
             return Err(CommandError::new(
                 "settingsWriteFailed",

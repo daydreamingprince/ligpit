@@ -3555,3 +3555,35 @@ fn set_mute_keeps_the_chosen_vault_path_when_settings_break_mid_run() {
     let reopened = AppState::new(&app_data, engine("LOREM IPSUM 4711"));
     assert_eq!(reopened.vault_status().state, VaultState::Ready);
 }
+
+#[test]
+fn failed_switch_with_broken_settings_keeps_the_open_vault_working() {
+    let temp = temp_dir("ligpit-slice-failed-switch-broken-settings");
+    let app_data = temp.path().join("app-data");
+    let vault_a = temp.path().join("A");
+    let vault_b = temp.path().join("B");
+    let state = AppState::new(&app_data, engine("LOREM IPSUM 4711"));
+    choose_vault(&state, &vault_a);
+    write_file(
+        &vault_a.join("Inbox").join("kept.png"),
+        &synthetic_png(45),
+    );
+    state.rebuild_index().expect("index A");
+    assert_eq!(state.list_inbox().expect("A inbox").len(), 1);
+    write_file(&settings::settings_path(&app_data), b"{broken settings");
+    commands_testing::fail_next_live_index_move();
+    let error = state
+        .vault_choose(&vault_b)
+        .expect_err("switch should fail moving the live index");
+    assert_eq!(error.code, "indexFailed");
+    let status = state.vault_status();
+    assert_eq!(status.state, VaultState::Ready, "{status:?}");
+    assert_eq!(PathBuf::from(status.vault.expect("vault")), vault_a);
+    assert_eq!(state.list_inbox().expect("still A inbox").len(), 1);
+    let fresh = settings::read_settings(&app_data).expect("fresh settings readable");
+    assert_eq!(
+        fresh.vault_path.as_deref(),
+        Some(vault_a.as_path()),
+        "the previous vault path must be restored after a failed switch"
+    );
+}
