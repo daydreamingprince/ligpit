@@ -893,6 +893,11 @@ const steps: { rust: string; run: () => Promise<void> }[] = [
         code: 'notInApplications',
         message: 'Ligpit must be in Applications first.',
       });
+      core.fail('login_start_set', 'loginStartNeedsApproval');
+      expect(await refusal(setLoginStart(true))).toEqual({
+        code: 'loginStartNeedsApproval',
+        message: 'Ligpit is turned off in System Settings. Turn it on under General → Login Items.',
+      });
       seed.loginStart = true;
       core.fail('login_start_set', null);
       expect(await setLoginStart(false)).toEqual({ enabled: false });

@@ -115,6 +115,7 @@ export const FAILURE_MESSAGES: Record<string, string> = {
   settingsWriteFailed: "Settings couldn't be saved. Try again.",
   openFailed: "Couldn't open that link.",
   loginStartRefused: "Your computer didn't allow that change.",
+  loginStartNeedsApproval: 'Ligpit is turned off in System Settings. Turn it on under General → Login Items.',
   notInApplications: 'Ligpit must be in Applications first.',
   loginStartUnavailable: "Ligpit couldn't read that setting.",
 };

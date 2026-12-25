@@ -59,6 +59,21 @@ test('an app outside Applications says to move it there first', async ({ page })
   await expect(login).toHaveAttribute('aria-checked', 'false');
 });
 
+test('a login file turned off in System Settings says where to allow it', async ({ page }) => {
+  await openApp(page, {
+    shelves: SHELF_COUNTS,
+    reminders: {},
+    failures: { login_start_set: 'loginStartNeedsApproval' },
+  });
+  await openTimes(page);
+  const login = page.getByRole('switch', { name: 'Start when I log in' });
+  await login.click();
+  await expect(
+    page.getByText('Ligpit is turned off in System Settings. Turn it on under General → Login Items.'),
+  ).toBeVisible();
+  await expect(login).toHaveAttribute('aria-checked', 'false');
+});
+
 for (const theme of ['light', 'dark'] as const) {
   test(`the login switch holds at 200% text in the smallest window in ${theme}`, async ({ page }) => {
     await page.setViewportSize({ width: 800, height: 600 });

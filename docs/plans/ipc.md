@@ -1786,12 +1786,21 @@ Enabling adds one entry for the current user only, with no administrator
 rights, and starts Ligpit with `--ligpit-hidden`. Disabling removes that entry
 fully. If the computer refuses, the command fails with `code: "loginStartRefused"`
 and message `"Your computer didn't allow that change."`; the switch then calls
-`login_start_get` again and shows the real state. On a Mac the app must be in
-`/Applications` to register: an app opened from a disk image or a translocated
-folder fails with `code: "notInApplications"` and message `"Ligpit must be in
-Applications first."` No install, update or first run adds the entry without a
-press of this switch; on a normal open with the switch already on, a missing or
-stale entry (app moved, replaced, or missing `--ligpit-hidden`) is repaired.
+`login_start_get` again and shows the real state. On a Mac the login state is
+read from the system's status for the Launch Agent file: when the file is
+there, only status 2 (`RequiresApproval`, turned off in System Settings) means
+off; statuses 0, 1, 3, any unknown status and an unreadable status mean on.
+When the file is not there, it is off. If the file is there with status 2 and
+the person turns the switch on, the command does not rewrite the file; it
+fails with `code: "loginStartNeedsApproval"` and message `"Ligpit is turned
+off in System Settings. Turn it on under General → Login Items."` so the
+person knows where to allow it. On a Mac the app must be in `/Applications` to
+register: an app opened from a disk image or a translocated folder fails with
+`code: "notInApplications"` and message `"Ligpit must be in Applications
+first."` No install, update or first run adds the entry without a press of
+this switch; on a normal open with the switch already on, a missing or stale
+entry (app moved, replaced, or missing `--ligpit-hidden`) is repaired, and a
+file turned off in System Settings is left alone.
 
 ### `window_visibility_get()`
 

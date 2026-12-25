@@ -4,10 +4,10 @@
 mod common;
 
 use ligpit_lib::login_start::{
-    entry_is_stale, legacy_status_is_enabled, mac_bundle_is_in_applications,
-    plist_program_arguments, run_command_is_stale, show_hide_hint_once, visible_start_args,
-    LoginItemFailure, LoginItemResult, LoginItemSystem, LoginStart, StartMode, WindowVisibility,
-    HIDDEN_START_ARG, HIDE_HINT_SENTENCE, HIDE_HINT_TITLE,
+    entry_is_stale, legacy_agent_enabled, legacy_enable_failure, legacy_status_is_enabled,
+    mac_bundle_is_in_applications, plist_program_arguments, run_command_is_stale,
+    show_hide_hint_once, visible_start_args, LoginItemFailure, LoginItemResult, LoginItemSystem,
+    LoginStart, StartMode, WindowVisibility, HIDDEN_START_ARG, HIDE_HINT_SENTENCE, HIDE_HINT_TITLE,
 };
 use ligpit_lib::reminder_settings::ReminderPermission;
 use ligpit_lib::reminders::Notice;
@@ -356,14 +356,18 @@ fn restart_arguments_drop_the_hidden_flag_and_keep_the_others_in_order() {
 }
 
 #[test]
-fn mac_login_item_status_reports_on_only_when_the_system_says_enabled() {
+fn mac_login_item_status_is_off_only_when_system_settings_turns_it_off_or_the_file_is_missing() {
     assert!(legacy_status_is_enabled(1));
-    for status in [0, 2, 3] {
+    for status in [0, 3, 4, 99, -1] {
         assert!(
-            !legacy_status_is_enabled(status),
-            "status {status} must show the switch off"
+            legacy_status_is_enabled(status),
+            "status {status} must show the switch on while the plist is there"
         );
     }
+    assert!(
+        !legacy_status_is_enabled(2),
+        "RequiresApproval means the person turned it off in System Settings"
+    );
     #[cfg(target_os = "macos")]
     {
         let temp = common::temp_dir("ligpit-mac-login-status-missing");
@@ -374,6 +378,63 @@ fn mac_login_item_status_reports_on_only_when_the_system_says_enabled() {
             "a missing plist is off without touching a real login item"
         );
     }
+}
+
+#[test]
+fn mac_login_item_file_that_exists_is_on_unless_system_settings_turned_it_off() {
+    assert!(!legacy_agent_enabled(false, || Some(1)));
+    assert!(!legacy_agent_enabled(false, || None));
+    assert!(legacy_agent_enabled(true, || Some(0)));
+    assert!(legacy_agent_enabled(true, || Some(1)));
+    assert!(legacy_agent_enabled(true, || Some(3)));
+    assert!(legacy_agent_enabled(true, || Some(4)));
+    assert!(!legacy_agent_enabled(true, || Some(2)));
+    assert!(
+        legacy_agent_enabled(true, || None),
+        "a status that cannot be read means on while the file is there"
+    );
+}
+
+#[test]
+fn mac_enable_reports_requires_approval_without_rewriting_a_file_switched_off_in_settings() {
+    assert_eq!(legacy_enable_failure(false, Some(2)), None);
+    for status in [Some(0), Some(1), Some(3), Some(4), None] {
+        assert_eq!(legacy_enable_failure(true, status), None);
+    }
+    assert_eq!(
+        legacy_enable_failure(true, Some(2)),
+        Some(LoginItemFailure::NeedsApproval)
+    );
+
+    let (fake, _state, log) = FakeLogin::new(FakeState {
+        fail_enable: Some(LoginItemFailure::NeedsApproval),
+        ..FakeState::default()
+    });
+    let login = LoginStart::new(Box::new(fake));
+    assert_eq!(
+        login.set_enabled(true),
+        Err(LoginItemFailure::NeedsApproval)
+    );
+    assert_eq!(calls(&log), ["enable"]);
+}
+
+#[test]
+fn repair_does_not_rewrite_a_login_file_switched_off_in_system_settings() {
+    let (fake, state, log) = FakeLogin::new(FakeState {
+        enabled: false,
+        stale: true,
+        ..FakeState::default()
+    });
+    let login = LoginStart::new(Box::new(fake));
+    assert!(!login.repair_on_normal_open().expect("off stays off"));
+    assert_eq!(calls(&log), ["is_enabled"]);
+    assert!(
+        state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .stale,
+        "an entry switched off in System Settings must be left alone"
+    );
 }
 
 #[test]

@@ -33,6 +33,7 @@ export interface RemindersState {
 
 export const CHANGE_FAILED = 'That couldn’t be saved. Your files are unchanged. Try again.';
 export const LOGIN_START_REFUSED = "Your computer didn't allow that change.";
+export const LOGIN_START_NEEDS_APPROVAL = 'Ligpit is turned off in System Settings. Turn it on under General → Login Items.';
 export const LOGIN_START_NOT_IN_APPLICATIONS = 'Ligpit must be in Applications first.';
 export const LOGIN_START_UNREADABLE = "Ligpit couldn't read that setting.";
 
@@ -99,7 +100,12 @@ export class RemindersStore {
     } catch (error) {
       const code = (error as { code?: string } | null)?.code;
       this.set({
-        loginError: code === 'notInApplications' ? LOGIN_START_NOT_IN_APPLICATIONS : LOGIN_START_REFUSED,
+        loginError:
+          code === 'notInApplications'
+            ? LOGIN_START_NOT_IN_APPLICATIONS
+            : code === 'loginStartNeedsApproval'
+              ? LOGIN_START_NEEDS_APPROVAL
+              : LOGIN_START_REFUSED,
       });
       const actual = await getLoginStart().catch(() => null);
       this.set({ login: actual });

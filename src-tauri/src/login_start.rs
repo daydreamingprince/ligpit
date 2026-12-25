@@ -18,6 +18,9 @@ pub const HIDDEN_START_ARG: &str = "--ligpit-hidden";
 pub const WINDOW_VISIBILITY_EVENT: &str = "window-visibility";
 /// The one refusal the switch can show to a person.
 pub const LOGIN_START_REFUSED_MESSAGE: &str = "Your computer didn't allow that change.";
+/// A Mac login file switched off in System Settings can only be allowed there.
+pub const LOGIN_START_NEEDS_APPROVAL_MESSAGE: &str =
+    "Ligpit is turned off in System Settings. Turn it on under General → Login Items.";
 /// A Mac app opened from a disk image or a translocated folder must be moved first.
 pub const NOT_IN_APPLICATIONS_MESSAGE: &str = "Ligpit must be in Applications first.";
 /// Shown when the system's login setting could not be read.
@@ -34,6 +37,7 @@ pub const HIDE_HINT_MARKER_FILE: &str = "login-start-hint";
 pub enum LoginItemFailure {
     NotInApplications,
     Refused,
+    NeedsApproval,
 }
 
 pub type LoginItemResult<T> = Result<T, LoginItemFailure>;
@@ -148,11 +152,41 @@ where
         .collect()
 }
 
-/// Maps the macOS 13+ `SMAppServiceStatus` answer to the switch.
-/// `SMAppServiceStatusEnabled` is 1; `NotRegistered` (0), `RequiresApproval`
-/// (2, turned off in System Settings) and `NotFound` (3) all mean off.
+/// Maps the macOS 13+ `SMAppServiceStatus` answer to the switch while the
+/// plist file exists. Only `RequiresApproval` (2, turned off in System
+/// Settings) means off; `NotRegistered` (0), `Enabled` (1), `NotFound` (3)
+/// and any unknown number mean on.
 pub fn legacy_status_is_enabled(status: isize) -> bool {
-    status == 1
+    status != 2
+}
+
+/// Whether an existing macOS login file is enabled, reading its system status
+/// lazily. A missing file is off; a status that cannot be read means on while
+/// the file exists, because only System Settings turning it off says otherwise.
+pub fn legacy_agent_enabled(
+    plist_exists: bool,
+    read_status: impl FnOnce() -> Option<isize>,
+) -> bool {
+    if !plist_exists {
+        return false;
+    }
+    match read_status() {
+        Some(status) => legacy_status_is_enabled(status),
+        None => true,
+    }
+}
+
+/// Why a Mac enable must stop without writing the file again: only System
+/// Settings can allow a login file turned off there.
+pub fn legacy_enable_failure(
+    plist_exists: bool,
+    status: Option<isize>,
+) -> Option<LoginItemFailure> {
+    if plist_exists && status == Some(2) {
+        Some(LoginItemFailure::NeedsApproval)
+    } else {
+        None
+    }
 }
 
 // Links the framework that holds SMAppService; the status call is read-only
@@ -161,18 +195,26 @@ pub fn legacy_status_is_enabled(status: isize) -> bool {
 #[link(name = "ServiceManagement", kind = "framework")]
 extern "C" {}
 
-/// Reads the real macOS login-item state for the legacy LaunchAgent plist.
-/// `statusForLegacyURL` is read-only and needs no extra permission.
+/// Reads the macOS login-item status for the legacy LaunchAgent plist, or
+/// `None` when the system cannot answer. Read-only; needs no extra permission.
 #[cfg(target_os = "macos")]
-pub fn mac_legacy_agent_enabled(plist: &Path) -> LoginItemResult<bool> {
+fn mac_legacy_agent_status(plist: &Path) -> Option<isize> {
     use objc2::msg_send;
     use objc2::runtime::AnyClass;
     use objc2_foundation::{NSString, NSURL};
-    let text = plist.to_str().ok_or(LoginItemFailure::Refused)?;
-    let class = AnyClass::get(c"SMAppService").ok_or(LoginItemFailure::Refused)?;
+    let text = plist.to_str()?;
+    let class = AnyClass::get(c"SMAppService")?;
     let url = NSURL::fileURLWithPath(&NSString::from_str(text));
-    let status: isize = unsafe { msg_send![class, statusForLegacyURL: &*url] };
-    Ok(legacy_status_is_enabled(status))
+    Some(unsafe { msg_send![class, statusForLegacyURL: &*url] })
+}
+
+/// Reads the real macOS login-item state for the legacy LaunchAgent plist.
+/// A missing file is off; while it exists only a status of 2 is off.
+#[cfg(target_os = "macos")]
+pub fn mac_legacy_agent_enabled(plist: &Path) -> LoginItemResult<bool> {
+    Ok(legacy_agent_enabled(plist.is_file(), || {
+        mac_legacy_agent_status(plist)
+    }))
 }
 
 /// Live visibility of the main window, shared with the window and the tray.
@@ -360,11 +402,26 @@ impl LoginItemSystem for MacLoginItem {
         if !mac_bundle_is_in_applications(&executable) {
             return Err(LoginItemFailure::NotInApplications);
         }
+        let plist = self.plist_path()?;
+        let current = || {
+            if plist.is_file() {
+                mac_legacy_agent_status(&plist)
+            } else {
+                None
+            }
+        };
+        if let Some(failure) = legacy_enable_failure(plist.is_file(), current()) {
+            return Err(failure);
+        }
         use tauri_plugin_autostart::ManagerExt;
         self.app
             .autolaunch()
             .enable()
-            .map_err(|_| LoginItemFailure::Refused)
+            .map_err(|_| LoginItemFailure::Refused)?;
+        if let Some(failure) = legacy_enable_failure(plist.is_file(), current()) {
+            return Err(failure);
+        }
+        Ok(())
     }
 
     fn disable(&self) -> LoginItemResult<()> {

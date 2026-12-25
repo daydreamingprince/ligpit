@@ -5,8 +5,8 @@
 
 use super::CommandError;
 use crate::login_start::{
-    LoginItemFailure, LoginStart, WindowVisibility, LOGIN_START_REFUSED_MESSAGE,
-    LOGIN_START_UNAVAILABLE_MESSAGE, NOT_IN_APPLICATIONS_MESSAGE,
+    LoginItemFailure, LoginStart, WindowVisibility, LOGIN_START_NEEDS_APPROVAL_MESSAGE,
+    LOGIN_START_REFUSED_MESSAGE, LOGIN_START_UNAVAILABLE_MESSAGE, NOT_IN_APPLICATIONS_MESSAGE,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -26,6 +26,10 @@ fn map_set_failure(failure: LoginItemFailure) -> CommandError {
         LoginItemFailure::Refused => {
             CommandError::new("loginStartRefused", LOGIN_START_REFUSED_MESSAGE)
         }
+        LoginItemFailure::NeedsApproval => CommandError::new(
+            "loginStartNeedsApproval",
+            LOGIN_START_NEEDS_APPROVAL_MESSAGE,
+        ),
     }
 }
 
@@ -63,4 +67,19 @@ pub fn login_start_set(
 #[tauri::command]
 pub fn window_visibility_get(state: State<'_, WindowVisibility>) -> bool {
     state.is_shown()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approval_refusal_says_where_to_go() {
+        let error = map_set_failure(LoginItemFailure::NeedsApproval);
+        assert_eq!(error.code, "loginStartNeedsApproval");
+        assert_eq!(
+            error.message,
+            "Ligpit is turned off in System Settings. Turn it on under General → Login Items."
+        );
+    }
 }

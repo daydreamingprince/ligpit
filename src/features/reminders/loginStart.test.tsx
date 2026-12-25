@@ -7,6 +7,7 @@ import { fake } from '../../dev/papers';
 import type { FakeReminders } from './fake';
 
 const REFUSED = "Your computer didn't allow that change.";
+const APPROVAL = 'Ligpit is turned off in System Settings. Turn it on under General → Login Items.';
 const HIDDEN_LINE = 'Ligpit starts hidden, so notices can reach you.';
 
 function start(scenario: Scenario = {}): FakeCore {
@@ -91,6 +92,16 @@ describe('start when I log in', () => {
     await screen.findByText(HIDDEN_LINE);
     fireEvent.click(loginSwitch());
     expect(await screen.findByText('Ligpit must be in Applications first.')).toBeTruthy();
+    expect(loginSwitch()).toHaveAttribute('aria-checked', 'false');
+    expect(core.called('login_start_get')).toHaveLength(2);
+  });
+
+  it('says where to allow it in System Settings when it was turned off there', async () => {
+    const core = start({ reminders: {}, failures: { login_start_set: 'loginStartNeedsApproval' } });
+    await openSheet();
+    await screen.findByText(HIDDEN_LINE);
+    fireEvent.click(loginSwitch());
+    expect(await screen.findByText(APPROVAL)).toBeTruthy();
     expect(loginSwitch()).toHaveAttribute('aria-checked', 'false');
     expect(core.called('login_start_get')).toHaveLength(2);
   });
