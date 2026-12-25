@@ -1514,7 +1514,7 @@ fn sanitize_reading(mut reading: Reading, check: &CodeCheckOutcome) -> Reading {
             qr::QrKind::Wifi => has_wifi = true,
             _ => {}
         }
-        secrets.extend(qr::secrets_to_remove(payload));
+        secrets.extend(qr::code_secrets(payload));
     }
     if sign_in {
         reading.state = OcrFileState::Done;

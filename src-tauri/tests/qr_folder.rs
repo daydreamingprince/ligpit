@@ -2280,3 +2280,35 @@ fn a_read_only_qr_record_folder_leaves_a_removed_picture_in_the_trash_until_it_c
         .any(|record| record.sha256 == sha));
     assert!(env.trash.items().is_empty());
 }
+
+#[test]
+fn a_payment_account_read_by_ocr_is_not_saved_anywhere() {
+    let env = Env::new("qr-folder-payment-ocr-secret");
+    let account = "INVENTEDACCOUNT-OCR-7745";
+    let width = 307u32;
+    let text = format!("Scan to pay\nAccount {account}\nThank you");
+    let engine = WidthEngine::new(&[(width, text.as_str())]);
+    let state = env.ready(engine);
+    let source = env.src("pay.png");
+    write_source(
+        &source,
+        &png_bytes(&qr_on_page(
+            &payment_payload(account, "Ate Joy"),
+            width,
+            360,
+            4,
+        )),
+    );
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert_eq!(rel, "QR Codes/Payment/Ate-Joy_QR.png");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+
+    assert_tree_has_no_bytes(&env.root, account);
+    assert_tree_has_no_bytes(&env.app_data, account);
+    let opened = state.qr_open(&sha).expect("open code");
+    let open_json = serde_json::to_string(&opened).expect("opened JSON");
+    assert!(!open_json.contains(account), "qr open leaked the account");
+    let view = state.get_file(id).expect("row");
+    assert_eq!(view.sha256, sha);
+}
