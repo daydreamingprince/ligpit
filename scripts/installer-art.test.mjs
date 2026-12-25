@@ -22,6 +22,22 @@ test('the Windows setup keeps its per-user install and WebView setting', () => {
   assert.deepEqual(bundle.windows.webviewInstallMode, { type: 'embedBootstrapper' });
 });
 
+test('the uninstall hook removes the login entry only on a real removal, not on update', () => {
+  const hooks = readFileSync(tauri('installer/nsis-hooks.nsh'), 'utf8');
+  const lines = hooks.split(/\r?\n/).map((line) => line.trim());
+  assert.ok(hooks.includes('NSIS_HOOK_POSTUNINSTALL'), 'hook is a post-uninstall macro');
+  const start = lines.findIndex((line) => line === '${If} $UpdateMode <> 1');
+  assert.ok(start >= 0, 'the removal must be skipped when the uninstaller runs with /UPDATE');
+  const end = lines.findIndex((line, index) => index > start && line === '${EndIf}');
+  assert.ok(end > start, 'the update guard must close with ${EndIf}');
+  assert.doesNotMatch(lines.slice(0, start).join('\n'), /DeleteRegValue/i, 'nothing is deleted before the guard');
+  const inside = lines.slice(start + 1, end);
+  const deletes = inside.filter((line) => line.startsWith('DeleteRegValue '));
+  assert.equal(deletes.length, 2, 'both login registry values are inside the guard');
+  assert.ok(deletes.every((line) => line.includes('HKCU') && line.includes('Ligpit')), 'both values are Ligpit per-user entries');
+  assert.doesNotMatch(lines.slice(end + 1).join('\n'), /DeleteRegValue/i, 'nothing is deleted after the guard');
+});
+
 test('the Windows pictures are 24-bit uncompressed BMP in the sizes NSIS asks for', () => {
   for (const [path, width, height] of [[nsis.headerImage, 150, 57], [nsis.sidebarImage, 164, 314]]) {
     const file = readFileSync(tauri(path));

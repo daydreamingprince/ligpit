@@ -18,7 +18,7 @@ test('the login switch sits under notices, reads live, and works by keyboard', a
   const boxes = await Promise.all([notices.boundingBox(), login.boundingBox()]);
   expect(boxes[1]!.y).toBeGreaterThan(boxes[0]!.y);
   await expect(login).toHaveAttribute('aria-checked', 'false');
-  await expect(page.getByText('Ligpit starts hidden and stays offline, so notices can reach you.')).toBeVisible();
+  await expect(page.getByText('Ligpit starts hidden, so notices can reach you.')).toBeVisible();
   expect((await devCalls(page, 'login_start_get')).length).toBeGreaterThan(0);
 
   await login.focus();
@@ -67,7 +67,7 @@ for (const theme of ['light', 'dark'] as const) {
     await openTimes(page);
     const login = page.getByRole('switch', { name: 'Start when I log in' });
     await expect(login).toBeVisible();
-    await expect(page.getByText('Ligpit starts hidden and stays offline, so notices can reach you.')).toBeVisible();
+    await expect(page.getByText('Ligpit starts hidden, so notices can reach you.')).toBeVisible();
     const fits = await page.locator('.times').evaluate((panel) => {
       const box = panel.getBoundingClientRect();
       const controls = [...panel.querySelectorAll<HTMLElement>('button[role="switch"], label, select, p')];

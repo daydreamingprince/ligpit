@@ -179,23 +179,34 @@ for (const [width, height] of [[1200, 780], [960, 640]] as const) {
   }
 }
 
-for (const [width, height] of [[1200, 780], [960, 640]] as const) {
+for (const [width, height] of [[1200, 780], [1024, 700], [960, 640]] as const) {
   for (const zoom of [100, 200]) {
     test(`the longest reminder time fits its box at ${width} wide with ${zoom}% text`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       await page.goto('/dev.html?scene=due-times');
       await expect(page.getByRole('heading', { name: 'When to tell you' })).toBeVisible();
       await page.evaluate((size) => { document.documentElement.style.fontSize = `${size}%`; }, zoom);
+      await page.evaluate(() => document.fonts.ready);
       const fits = await page.locator('#lead-bills').evaluate((el) => {
         const select = el as HTMLSelectElement;
         const style = getComputedStyle(select);
         const canvas = document.createElement('canvas').getContext('2d')!;
         canvas.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
         const text = canvas.measureText(select.selectedOptions[0]!.textContent!).width;
-        const room = select.getBoundingClientRect().width - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
+        // A native select keeps its dropdown arrow inside the box. Chromium
+        // does not count that arrow in the CSS padding, so the visible text
+        // area is smaller than width minus padding; leave 20px for the arrow
+        // and 4px of air beside it.
+        const border = Number.parseFloat(style.borderLeftWidth) + Number.parseFloat(style.borderRightWidth);
+        const arrow = 20;
+        const room = select.getBoundingClientRect().width
+          - border
+          - Number.parseFloat(style.paddingLeft)
+          - Number.parseFloat(style.paddingRight)
+          - arrow;
         return { text, room };
       });
-      expect(fits.room).toBeGreaterThanOrEqual(fits.text);
+      expect(fits.room, 'the words must fit beside the dropdown arrow').toBeGreaterThanOrEqual(fits.text + 4);
     });
   }
 }

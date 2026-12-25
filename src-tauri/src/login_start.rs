@@ -6,7 +6,7 @@
 
 use crate::reminder_settings::ReminderPermission;
 use crate::reminders::Notice;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
@@ -133,6 +133,46 @@ impl StartMode {
     pub fn shows_window(self) -> bool {
         matches!(self, Self::Window)
     }
+}
+
+/// Returns these arguments in order without `--ligpit-hidden`, so a restarted
+/// process shows its window even when the old one started hidden.
+pub fn visible_start_args<I, S>(args: I) -> Vec<OsString>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    args.into_iter()
+        .filter(|arg| arg.as_ref() != OsStr::new(HIDDEN_START_ARG))
+        .map(|arg| arg.as_ref().to_os_string())
+        .collect()
+}
+
+/// Maps the macOS 13+ `SMAppServiceStatus` answer to the switch.
+/// `SMAppServiceStatusEnabled` is 1; `NotRegistered` (0), `RequiresApproval`
+/// (2, turned off in System Settings) and `NotFound` (3) all mean off.
+pub fn legacy_status_is_enabled(status: isize) -> bool {
+    status == 1
+}
+
+// Links the framework that holds SMAppService; the status call is read-only
+// and needs no extra permission.
+#[cfg(target_os = "macos")]
+#[link(name = "ServiceManagement", kind = "framework")]
+extern "C" {}
+
+/// Reads the real macOS login-item state for the legacy LaunchAgent plist.
+/// `statusForLegacyURL` is read-only and needs no extra permission.
+#[cfg(target_os = "macos")]
+pub fn mac_legacy_agent_enabled(plist: &Path) -> LoginItemResult<bool> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyClass;
+    use objc2_foundation::{NSString, NSURL};
+    let text = plist.to_str().ok_or(LoginItemFailure::Refused)?;
+    let class = AnyClass::get(c"SMAppService").ok_or(LoginItemFailure::Refused)?;
+    let url = NSURL::fileURLWithPath(&NSString::from_str(text));
+    let status: isize = unsafe { msg_send![class, statusForLegacyURL: &*url] };
+    Ok(legacy_status_is_enabled(status))
 }
 
 /// Live visibility of the main window, shared with the window and the tray.
@@ -308,11 +348,11 @@ struct MacLoginItem {
 #[cfg(target_os = "macos")]
 impl LoginItemSystem for MacLoginItem {
     fn is_enabled(&self) -> LoginItemResult<bool> {
-        use tauri_plugin_autostart::ManagerExt;
-        self.app
-            .autolaunch()
-            .is_enabled()
-            .map_err(|_| LoginItemFailure::Refused)
+        let plist = self.plist_path()?;
+        if !plist.is_file() {
+            return Ok(false);
+        }
+        mac_legacy_agent_enabled(&plist)
     }
 
     fn enable(&self) -> LoginItemResult<()> {
@@ -336,19 +376,10 @@ impl LoginItemSystem for MacLoginItem {
     }
 
     fn needs_repair(&self) -> LoginItemResult<bool> {
-        if !self.system_enabled()? {
+        if !self.is_enabled()? {
             return Ok(false);
         }
-        use tauri::Manager;
-        let home = self
-            .app
-            .path()
-            .home_dir()
-            .map_err(|_| LoginItemFailure::Refused)?;
-        let plist = home
-            .join("Library")
-            .join("LaunchAgents")
-            .join("Ligpit.plist");
+        let plist = self.plist_path()?;
         let contents = std::fs::read_to_string(plist).unwrap_or_default();
         let args = plist_program_arguments(&contents);
         Ok(entry_is_stale(&args, HIDDEN_START_ARG, |path| {
@@ -359,12 +390,17 @@ impl LoginItemSystem for MacLoginItem {
 
 #[cfg(target_os = "macos")]
 impl MacLoginItem {
-    fn system_enabled(&self) -> LoginItemResult<bool> {
-        use tauri_plugin_autostart::ManagerExt;
-        self.app
-            .autolaunch()
-            .is_enabled()
-            .map_err(|_| LoginItemFailure::Refused)
+    fn plist_path(&self) -> LoginItemResult<std::path::PathBuf> {
+        use tauri::Manager;
+        let home = self
+            .app
+            .path()
+            .home_dir()
+            .map_err(|_| LoginItemFailure::Refused)?;
+        Ok(home
+            .join("Library")
+            .join("LaunchAgents")
+            .join("Ligpit.plist"))
     }
 }
 

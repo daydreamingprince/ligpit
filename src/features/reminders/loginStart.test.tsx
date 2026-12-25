@@ -7,7 +7,7 @@ import { fake } from '../../dev/papers';
 import type { FakeReminders } from './fake';
 
 const REFUSED = "Your computer didn't allow that change.";
-const HIDDEN_LINE = 'Ligpit starts hidden and stays offline, so notices can reach you.';
+const HIDDEN_LINE = 'Ligpit starts hidden, so notices can reach you.';
 
 function start(scenario: Scenario = {}): FakeCore {
   const core = installFakeCore({ inbox: [fake(1, 'warranty')], ...scenario });

@@ -4,9 +4,10 @@
 mod common;
 
 use ligpit_lib::login_start::{
-    entry_is_stale, mac_bundle_is_in_applications, plist_program_arguments, run_command_is_stale,
-    show_hide_hint_once, LoginItemFailure, LoginItemResult, LoginItemSystem, LoginStart, StartMode,
-    WindowVisibility, HIDDEN_START_ARG, HIDE_HINT_SENTENCE, HIDE_HINT_TITLE,
+    entry_is_stale, legacy_status_is_enabled, mac_bundle_is_in_applications,
+    plist_program_arguments, run_command_is_stale, show_hide_hint_once, visible_start_args,
+    LoginItemFailure, LoginItemResult, LoginItemSystem, LoginStart, StartMode, WindowVisibility,
+    HIDDEN_START_ARG, HIDE_HINT_SENTENCE, HIDE_HINT_TITLE,
 };
 use ligpit_lib::reminder_settings::ReminderPermission;
 use ligpit_lib::reminders::Notice;
@@ -324,6 +325,58 @@ fn hidden_start_is_selected_by_the_start_argument_and_visibility_starts_hidden()
 }
 
 #[test]
+fn restart_arguments_drop_the_hidden_flag_and_keep_the_others_in_order() {
+    use std::ffi::OsString;
+    assert_eq!(
+        visible_start_args([HIDDEN_START_ARG]),
+        Vec::<OsString>::new()
+    );
+    assert_eq!(
+        visible_start_args(Vec::<String>::new()),
+        Vec::<OsString>::new()
+    );
+    let kept = visible_start_args(["--flag", HIDDEN_START_ARG, "value", "--other"]);
+    assert_eq!(
+        kept,
+        vec![
+            OsString::from("--flag"),
+            OsString::from("value"),
+            OsString::from("--other")
+        ]
+    );
+    assert_eq!(
+        visible_start_args(["--ligpit-hidden-extra"]),
+        vec![OsString::from("--ligpit-hidden-extra")]
+    );
+    assert_eq!(StartMode::from_args(&kept), StartMode::Window);
+    assert_eq!(
+        StartMode::from_args(visible_start_args(["--flag", HIDDEN_START_ARG])),
+        StartMode::Window
+    );
+}
+
+#[test]
+fn mac_login_item_status_reports_on_only_when_the_system_says_enabled() {
+    assert!(legacy_status_is_enabled(1));
+    for status in [0, 2, 3] {
+        assert!(
+            !legacy_status_is_enabled(status),
+            "status {status} must show the switch off"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let temp = common::temp_dir("ligpit-mac-login-status-missing");
+        let missing = temp.path().join("missing.plist");
+        assert_eq!(
+            ligpit_lib::login_start::mac_legacy_agent_enabled(&missing),
+            Ok(false),
+            "a missing plist is off without touching a real login item"
+        );
+    }
+}
+
+#[test]
 fn first_hide_hint_is_shown_once_only_when_notices_are_allowed() {
     let temp = common::temp_dir("ligpit-login-hint");
     let marker = temp.path().join("login-start-hint");
@@ -477,6 +530,10 @@ fn installer_and_docs_remove_the_entry_and_explain_turning_it_off() {
     assert!(hooks.contains("DeleteRegValue HKCU"));
     assert!(hooks.contains(r"Software\Microsoft\Windows\CurrentVersion\Run"));
     assert!(hooks.contains("Ligpit"));
+    assert!(
+        hooks.contains("${If} $UpdateMode <> 1") && hooks.contains("${EndIf}"),
+        "updates run the old uninstaller too, so removing the entry must wait for a real removal"
+    );
     assert!(
         !hooks.contains("WriteRegStr") && !hooks.contains("NSIS_HOOK_POSTINSTALL"),
         "the installer must never add the login entry by itself"

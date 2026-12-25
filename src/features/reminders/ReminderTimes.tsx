@@ -38,7 +38,7 @@ export const DENIED =
   'Desktop notifications are off for Ligpit. Reminders still show here. You can turn them on in your system settings.';
 
 /** When to be told, for each kind of paper, on a sheet beside the list. */
-export const HIDDEN_START_LINE = 'Ligpit starts hidden and stays offline, so notices can reach you.';
+export const HIDDEN_START_LINE = 'Ligpit starts hidden, so notices can reach you.';
 
 export function ReminderTimes({ store, onClose }: { store: RemindersStore; onClose: () => void }) {
   const { settings, asking, login, loginBusy, loginError } = useReminders(store);
