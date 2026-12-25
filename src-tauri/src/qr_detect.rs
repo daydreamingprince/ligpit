@@ -115,7 +115,7 @@ struct DetectOutcome {
 /// page when the first check fails.
 pub fn check_codes(image: &DynamicImage) -> CodeCheck {
     #[cfg(debug_assertions)]
-    testing::record_finder_run();
+    testing::record_finder_run(image.width(), image.height());
     match detect_codes_impl(image, None, false, WIDE_FINDER_LIMITS) {
         Ok(outcome) if !outcome.codes.is_empty() => CodeCheck::Codes(outcome.codes),
         Ok(outcome) if !outcome.marks_seen => CodeCheck::NoCodes,
@@ -992,8 +992,25 @@ pub mod testing {
         static FULL_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
-    pub(crate) fn record_finder_run() {
+    static FINDER_RUNS_BY_SIZE: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+
+    pub(crate) fn record_finder_run(width: u32, height: u32) {
         FINDER_RUNS.fetch_add(1, Ordering::SeqCst);
+        FINDER_RUNS_BY_SIZE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((width, height));
+    }
+
+    /// Runs for pictures of this size, on any thread. A test with its own
+    /// picture size is not disturbed by tests running beside it.
+    pub fn finder_runs_for(width: u32, height: u32) -> usize {
+        FINDER_RUNS_BY_SIZE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .filter(|size| **size == (width, height))
+            .count()
     }
 
     pub fn finder_runs() -> usize {

@@ -1676,15 +1676,17 @@ fn desk_suggestion_says_which_waiting_pictures_have_a_readable_code_without_read
     let coded_source = env.src("coded.png");
     write_file(
         &coded_source,
-        &png_bytes(&square_qr_image(
+        &png_bytes(&qr_on_page(
             &payment_payload("INVENTEDACCOUNT-HASCODE-7788", "Ate Joy"),
+            613,
+            617,
             5,
         )),
     );
     let plain_source = env.src("plain.png");
     write_file(
         &plain_source,
-        &png_bytes(&RgbImage::from_pixel(120, 160, Rgb([240, 240, 240]))),
+        &png_bytes(&RgbImage::from_pixel(131, 167, Rgb([240, 240, 240]))),
     );
     let pdf_source = env.src("locked.pdf");
     write_file(&pdf_source, include_bytes!("fixtures/locked.pdf"));
@@ -1711,7 +1713,16 @@ fn desk_suggestion_says_which_waiting_pictures_have_a_readable_code_without_read
         metadata::read_ocr_has_code(&env.root, &plain_sha).expect("plain header"),
         Some(false)
     );
-    ligpit_lib::qr_detect::testing::reset_finder_runs();
+    // Sizes no other test here uses, so tests side by side do not count.
+    let looks = || {
+        [(613, 617), (131, 167)]
+            .map(|(width, height)| ligpit_lib::qr_detect::testing::finder_runs_for(width, height))
+    };
+    let looks_while_reading = looks();
+    assert!(
+        looks_while_reading.iter().all(|count| *count >= 1),
+        "reading looks at both pictures: {looks_while_reading:?}"
+    );
     let coded = state.suggest_file(coded_id).expect("coded suggestion");
     assert!(coded.has_qr_code);
     assert_eq!(
@@ -1731,8 +1742,8 @@ fn desk_suggestion_says_which_waiting_pictures_have_a_readable_code_without_read
     let pdf = state.suggest_file(pdf_id).expect("pdf suggestion");
     assert!(!pdf.has_qr_code, "a PDF never offers to go to QR codes");
     assert_eq!(
-        ligpit_lib::qr_detect::testing::finder_runs(),
-        0,
+        looks(),
+        looks_while_reading,
         "the desk suggestion must use the saved code check, not read the picture again"
     );
 }
