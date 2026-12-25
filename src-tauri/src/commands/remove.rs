@@ -393,8 +393,13 @@ impl AppState {
             let _storage = self.lock_storage();
             self.trash.trash(&path)
         };
-        let trashed_path = match trashed_path {
-            Ok(trashed) => trashed,
+        let (trashed_path, file_gone_for_good) = match trashed_path {
+            Ok(trashed) => (trashed, false),
+            Err(TrashError::Failed) if cfg!(windows) && fs::symlink_metadata(&path).is_err() => {
+                // Windows can delete for good when it gives no new bin item.
+                // The file is gone, so this is not a refusal with the file unchanged.
+                (None, true)
+            }
             Err(error) => {
                 if was_reading {
                     session.queue.enqueue(vec![path.clone()]);
@@ -437,7 +442,9 @@ impl AppState {
             removed_money,
             removed_qr,
         };
-        self.store_removed(record);
+        if !file_gone_for_good {
+            self.store_removed(record);
+        }
 
         // Once the file is in the Trash, a failed index update is not an
         // error: the next start repairs the index from the folder.
@@ -466,6 +473,9 @@ impl AppState {
         }
         drop(_content_gate);
         drop(gate);
+        if file_gone_for_good {
+            return Err(CommandError::file_missing());
+        }
         Ok(RemoveResult { file: view })
     }
 

@@ -14,6 +14,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
+use windows::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD,
+    REG_OPEN_CREATE_OPTIONS, RRF_RT_REG_DWORD,
+};
 
 struct QuietEngine;
 
@@ -241,8 +249,305 @@ fn assert_code(error: CommandError, code: &str) {
     assert_eq!(error.code, code, "{error:?}");
 }
 
+static BIN_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn bin_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    BIN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn settings_tests_enabled() -> bool {
+    if std::env::var("LIGPIT_BIN_SETTINGS_TEST").as_deref() == Ok("1") {
+        return true;
+    }
+    eprintln!(
+        "WINDOWS SKIP: set LIGPIT_BIN_SETTINGS_TEST=1 to change bin settings for these tests"
+    );
+    false
+}
+
+const POLICY_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+const POLICY_VALUE: &str = "NoRecycleFiles";
+
+fn test_wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn test_drive_root(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('/', "\\");
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    assert!(
+        text.len() >= 2 && text.as_bytes()[1] == b':',
+        "temp path should start with a drive letter: {text}"
+    );
+    format!("{}:\\", &text[..1])
+}
+
+fn volume_registry_key(path: &Path) -> String {
+    let root = test_drive_root(path);
+    let root_wide = test_wide(&root);
+    let mut volume = [0u16; 128];
+    unsafe {
+        GetVolumeNameForVolumeMountPointW(PCWSTR(root_wide.as_ptr()), &mut volume)
+            .expect("volume name for temp drive")
+    };
+    let end = volume
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(volume.len());
+    let text = String::from_utf16_lossy(&volume[..end]);
+    let guid = text
+        .strip_prefix(r"\\?\Volume")
+        .expect("volume path prefix")
+        .trim_end_matches('\\');
+    format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{guid}")
+}
+
+fn reg_key_exists(key: &str) -> Result<bool, String> {
+    let key_wide = test_wide(key);
+    let mut handle = HKEY::default();
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key_wide.as_ptr()),
+            Some(0),
+            KEY_QUERY_VALUE,
+            &mut handle,
+        )
+    };
+    if status == ERROR_SUCCESS {
+        unsafe {
+            let _ = RegCloseKey(handle);
+        }
+        return Ok(true);
+    }
+    if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
+        return Ok(false);
+    }
+    Err(format!("RegOpenKeyExW({key}) failed with {status:?}"))
+}
+
+fn read_reg_dword(key: &str, value: &str) -> Result<Option<u32>, String> {
+    let key_wide = test_wide(key);
+    let value_wide = test_wide(value);
+    let mut data = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key_wide.as_ptr()),
+            PCWSTR(value_wide.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut data as *mut u32 as *mut std::ffi::c_void),
+            Some(&mut size),
+        )
+    };
+    if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
+        return Ok(None);
+    }
+    if status == ERROR_SUCCESS && size == std::mem::size_of::<u32>() as u32 {
+        return Ok(Some(data));
+    }
+    Err(format!(
+        "RegGetValueW({key}\\{value}) failed with {status:?}"
+    ))
+}
+
+fn create_reg_key_path(key: &str) -> Result<HKEY, String> {
+    let parts: Vec<&str> = key.split('\\').filter(|part| !part.is_empty()).collect();
+    let mut current = HKEY_CURRENT_USER;
+    let mut owned = false;
+    for (index, part) in parts.iter().enumerate() {
+        let name_wide = test_wide(part);
+        let mut next = HKEY::default();
+        let status = unsafe {
+            RegCreateKeyExW(
+                current,
+                PCWSTR(name_wide.as_ptr()),
+                Some(0),
+                PCWSTR::null(),
+                REG_OPEN_CREATE_OPTIONS(0),
+                KEY_QUERY_VALUE | KEY_SET_VALUE,
+                None,
+                &mut next,
+                None,
+            )
+        };
+        if owned {
+            unsafe {
+                let _ = RegCloseKey(current);
+            }
+        }
+        if status != ERROR_SUCCESS {
+            return Err(format!(
+                "RegCreateKeyExW({key}, part {index} = {part}) failed with {status:?}"
+            ));
+        }
+        current = next;
+        owned = true;
+    }
+    if owned {
+        Ok(current)
+    } else {
+        Err(format!("empty registry key path: {key}"))
+    }
+}
+
+fn write_reg_dword(key: &str, value: &str, data: Option<u32>) -> Result<(), String> {
+    let key_wide = test_wide(key);
+    let value_wide = test_wide(value);
+    let mut handle = HKEY::default();
+    let mut status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key_wide.as_ptr()),
+            Some(0),
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            &mut handle,
+        )
+    };
+    if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
+        if data.is_none() {
+            return Ok(());
+        }
+        handle = create_reg_key_path(key)?;
+        status = ERROR_SUCCESS;
+    }
+    if status != ERROR_SUCCESS {
+        return Err(format!("open key for write ({key}) failed with {status:?}"));
+    }
+    let result = match data {
+        Some(value) => {
+            let bytes = value.to_ne_bytes();
+            let status = unsafe {
+                RegSetValueExW(
+                    handle,
+                    PCWSTR(value_wide.as_ptr()),
+                    Some(0),
+                    REG_DWORD,
+                    Some(&bytes[..]),
+                )
+            };
+            if status == ERROR_SUCCESS {
+                Ok(())
+            } else {
+                Err(format!(
+                    "RegSetValueExW({key}\\{value}) failed with {status:?}"
+                ))
+            }
+        }
+        None => {
+            let status = unsafe { RegDeleteValueW(handle, PCWSTR(value_wide.as_ptr())) };
+            if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
+                Ok(())
+            } else {
+                Err(format!(
+                    "RegDeleteValueW({key}\\{value}) failed with {status:?}"
+                ))
+            }
+        }
+    };
+    unsafe {
+        let _ = RegCloseKey(handle);
+    }
+    result
+}
+
+fn delete_reg_key_if_created(key: &str) {
+    let key_wide = test_wide(key);
+    unsafe {
+        let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(key_wide.as_ptr()));
+    }
+}
+
+struct BinSettingsGuard {
+    volume_key: String,
+    volume_key_existed: bool,
+    old_nuke: Option<u32>,
+    old_max: Option<u32>,
+    policy_key_existed: bool,
+    old_policy: Option<u32>,
+    policy_touched: bool,
+}
+
+impl BinSettingsGuard {
+    fn new(path: &Path) -> Self {
+        let volume_key = volume_registry_key(path);
+        let volume_key_existed = reg_key_exists(&volume_key).expect("check volume key");
+        let old_nuke = read_reg_dword(&volume_key, "NukeOnDelete").expect("read NukeOnDelete");
+        let old_max = read_reg_dword(&volume_key, "MaxCapacity").expect("read MaxCapacity");
+        let policy_key_existed = reg_key_exists(POLICY_KEY).expect("check policy key");
+        let old_policy = read_reg_dword(POLICY_KEY, POLICY_VALUE).expect("read NoRecycleFiles");
+        Self {
+            volume_key,
+            volume_key_existed,
+            old_nuke,
+            old_max,
+            policy_key_existed,
+            old_policy,
+            policy_touched: false,
+        }
+    }
+
+    fn set_nuke(&mut self, value: Option<u32>) {
+        write_reg_dword(&self.volume_key, "NukeOnDelete", value).expect("set NukeOnDelete");
+    }
+
+    fn set_max(&mut self, value: Option<u32>) {
+        write_reg_dword(&self.volume_key, "MaxCapacity", value).expect("set MaxCapacity");
+    }
+
+    fn set_policy(&mut self, value: Option<u32>) {
+        self.policy_touched = true;
+        write_reg_dword(POLICY_KEY, POLICY_VALUE, value).expect("set NoRecycleFiles");
+    }
+}
+
+impl Drop for BinSettingsGuard {
+    fn drop(&mut self) {
+        if let Err(error) = write_reg_dword(&self.volume_key, "NukeOnDelete", self.old_nuke) {
+            eprintln!("WINDOWS CLEANUP: could not restore NukeOnDelete: {error}");
+        }
+        if let Err(error) = write_reg_dword(&self.volume_key, "MaxCapacity", self.old_max) {
+            eprintln!("WINDOWS CLEANUP: could not restore MaxCapacity: {error}");
+        }
+        if !self.volume_key_existed {
+            delete_reg_key_if_created(&self.volume_key);
+        }
+        if self.policy_touched {
+            if let Err(error) = write_reg_dword(POLICY_KEY, POLICY_VALUE, self.old_policy) {
+                eprintln!("WINDOWS CLEANUP: could not restore NoRecycleFiles: {error}");
+            }
+            if !self.policy_key_existed {
+                delete_reg_key_if_created(POLICY_KEY);
+            }
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+struct SkipBinSettingsCheckGuard;
+
+#[cfg(debug_assertions)]
+impl SkipBinSettingsCheckGuard {
+    fn new() -> Self {
+        ligpit_lib::trash::testing::skip_bin_settings_check(true);
+        Self
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for SkipBinSettingsCheckGuard {
+    fn drop(&mut self) {
+        ligpit_lib::trash::testing::skip_bin_settings_check(false);
+    }
+}
+
 #[test]
 fn recycle_bin_remove_restore_keeps_bytes_and_removes_its_metadata_partner() {
+    let _lock = bin_test_lock();
     let (temp, root, state, recorded) = app_fixture("ligpit-q81-recycle-remove");
     let (id, rel, sha) = import_png(&state, temp.path(), "invented-receipt.png", 41);
     let original = root.join(&rel);
@@ -326,6 +631,7 @@ fn recycle_bin_remove_restore_keeps_bytes_and_removes_its_metadata_partner() {
 
 #[test]
 fn removed_paper_stays_gone_after_restart_and_its_kept_records_remain() {
+    let _lock = bin_test_lock();
     let (temp, root, state, recorded) = app_fixture("ligpit-q81-recycle-restart");
     let (id, _rel, sha) = import_png(&state, temp.path(), "invented-filed.png", 42);
     let filed = state
@@ -406,6 +712,7 @@ fn removed_paper_stays_gone_after_restart_and_its_kept_records_remain() {
 
 #[test]
 fn two_files_with_the_same_name_keep_their_own_bytes_and_partners() {
+    let _lock = bin_test_lock();
     let (temp, root, state, recorded) = app_fixture("ligpit-q81-recycle-same-name");
     let (first_id, _, _) = import_png(&state, temp.path(), "same.png", 43);
     let (second_id, _, _) = import_png(&state, temp.path(), "same.png", 44);
@@ -499,6 +806,7 @@ fn two_files_with_the_same_name_keep_their_own_bytes_and_partners() {
 
 #[test]
 fn read_only_file_is_recycled_and_restored_with_its_bytes() {
+    let _lock = bin_test_lock();
     let (temp, root, state, recorded) = app_fixture("ligpit-q81-recycle-readonly");
     let (id, rel, sha) = import_png(&state, temp.path(), "invented-read-only.png", 45);
     let original = root.join(&rel);
@@ -547,6 +855,7 @@ fn read_only_file_is_recycled_and_restored_with_its_bytes() {
 
 #[test]
 fn held_open_file_returns_in_use_and_stays_unchanged() {
+    let _lock = bin_test_lock();
     let temp = tempfile::tempdir().expect("temp folder");
     let file = temp.path().join("invented-held.txt");
     let bytes = b"invented bytes held open by another program";
@@ -572,6 +881,7 @@ fn held_open_file_returns_in_use_and_stays_unchanged() {
 
 #[test]
 fn long_path_file_is_recycled_and_restored() {
+    let _lock = bin_test_lock();
     let temp = tempfile::tempdir().expect("temp folder");
     let mut folder = temp.path().to_path_buf();
     for _ in 0..6 {
@@ -618,6 +928,7 @@ fn long_path_file_is_recycled_and_restored() {
 
 #[test]
 fn name_in_another_script_is_recycled_and_restored() {
+    let _lock = bin_test_lock();
     let temp = tempfile::tempdir().expect("temp folder");
     let name = "invented-收据-δοκιμή-квитанция-évidence.txt";
     let file = temp.path().join(name);
@@ -647,6 +958,7 @@ fn name_in_another_script_is_recycled_and_restored() {
 
 #[test]
 fn extended_path_prefix_is_recycled_and_restored() {
+    let _lock = bin_test_lock();
     let temp = tempfile::tempdir().expect("temp folder");
     let file = temp.path().join("invented-extended-path.txt");
     let bytes = b"invented extended prefix bytes";
@@ -674,6 +986,7 @@ fn extended_path_prefix_is_recycled_and_restored() {
 
 #[test]
 fn subst_and_unc_paths_are_refused_and_stay_in_place() {
+    let _lock = bin_test_lock();
     let temp = tempfile::tempdir().expect("temp folder");
     let local = temp.path().join("invented-stay-put.txt");
     let bytes = b"invented file that must stay";
@@ -728,4 +1041,239 @@ fn subst_and_unc_paths_are_refused_and_stay_in_place() {
         fs::read(&local).expect("local file still there after subst removed"),
         bytes
     );
+}
+
+#[test]
+fn bin_switched_off_by_nuke_on_delete_refuses_and_leaves_bytes() {
+    let _lock = bin_test_lock();
+    if !settings_tests_enabled() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp folder");
+    let file = temp.path().join("invented-nuke-on-delete.txt");
+    let bytes = b"invented bytes for nuke on delete";
+    fs::write(&file, bytes).expect("write test file");
+    let mut settings = BinSettingsGuard::new(&file);
+    settings.set_nuke(Some(1));
+    let trash = system_trash();
+    let can = trash.can_trash(&file);
+    let result = trash.trash(&file);
+    let survives = file.exists();
+    eprintln!(
+        "WINDOWS ANSWER NukeOnDelete=1: can_trash={can} result={result:?} survives={survives}"
+    );
+    assert!(!can, "bin switched off must not offer removal");
+    assert!(
+        matches!(result, Err(TrashError::Unavailable)),
+        "bin switched off must answer Unavailable: {result:?}"
+    );
+    assert!(survives, "switched-off bin must leave the file in place");
+    assert_eq!(fs::read(&file).expect("file bytes unchanged"), bytes);
+}
+
+#[test]
+fn paper_larger_than_max_capacity_refuses_and_leaves_bytes() {
+    let _lock = bin_test_lock();
+    if !settings_tests_enabled() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp folder");
+    let file = temp.path().join("invented-too-large.bin");
+    let bytes = vec![0x5a; 2 * 1024 * 1024];
+    fs::write(&file, &bytes).expect("write 2 MB test file");
+    let mut settings = BinSettingsGuard::new(&file);
+    settings.set_nuke(Some(0));
+    settings.set_max(Some(1));
+    let trash = system_trash();
+    let can = trash.can_trash(&file);
+    let result = trash.trash(&file);
+    let survives = file.exists();
+    eprintln!(
+        "WINDOWS ANSWER MaxCapacity=1 file_bytes={}: can_trash={can} result={result:?} survives={survives}",
+        bytes.len()
+    );
+    assert!(
+        !can,
+        "paper larger than the whole bin must not offer removal"
+    );
+    assert!(
+        matches!(result, Err(TrashError::Unavailable)),
+        "paper larger than the whole bin must answer Unavailable: {result:?}"
+    );
+    assert!(survives, "paper larger than the bin must stay in place");
+    assert_eq!(fs::read(&file).expect("file bytes unchanged"), bytes);
+}
+
+#[cfg(debug_assertions)]
+fn print_second_guard_answer(
+    label: &str,
+    result: &Result<Option<PathBuf>, TrashError>,
+    survives: bool,
+) {
+    let answer = ligpit_lib::trash::testing::last_bin_answer();
+    let flags =
+        |value: Option<u32>| value.map_or_else(|| "none".to_string(), |raw| format!("0x{raw:08x}"));
+    eprintln!(
+        "WINDOWS ANSWER second guard {label}: pre_flags={} post_flags={} pre_seen={} refused={} post_seen={} hr_delete={:?} new_item={:?} result={result:?} survives={survives}",
+        flags(answer.as_ref().and_then(|item| item.pre_flags)),
+        flags(answer.as_ref().and_then(|item| item.post_flags)),
+        answer.as_ref().is_some_and(|item| item.pre_seen),
+        answer.as_ref().is_some_and(|item| item.refused),
+        answer.as_ref().is_some_and(|item| item.post_seen),
+        answer.as_ref().and_then(|item| item.hr_delete),
+        answer.as_ref().and_then(|item| item.new_item.as_deref()),
+    );
+    if !survives {
+        eprintln!(
+            "WINDOWS ANSWER second guard {label}: the PreDeleteItem guard alone did not save the file; the bin settings check is the only protection"
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn second_guard_alone_reports_whether_pre_delete_flags_save_a_bin_switched_off_file() {
+    let _lock = bin_test_lock();
+    if !settings_tests_enabled() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp folder");
+    let file = temp.path().join("invented-second-guard-nuke.txt");
+    let bytes = b"invented bytes for second guard nuke test";
+    fs::write(&file, bytes).expect("write test file");
+    let mut settings = BinSettingsGuard::new(&file);
+    settings.set_nuke(Some(1));
+    let _skip = SkipBinSettingsCheckGuard::new();
+    let trash = system_trash();
+    let result = trash.trash(&file);
+    let survives = file.exists();
+    print_second_guard_answer("NukeOnDelete=1", &result, survives);
+    if survives {
+        assert_eq!(fs::read(&file).expect("file bytes"), bytes);
+        assert!(
+            result.is_err(),
+            "a file left in place should not be reported as removed: {result:?}"
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn second_guard_alone_reports_whether_pre_delete_flags_save_a_paper_larger_than_the_bin() {
+    let _lock = bin_test_lock();
+    if !settings_tests_enabled() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp folder");
+    let file = temp.path().join("invented-second-guard-large.bin");
+    let bytes = vec![0x3c; 2 * 1024 * 1024];
+    fs::write(&file, &bytes).expect("write 2 MB test file");
+    let mut settings = BinSettingsGuard::new(&file);
+    settings.set_nuke(Some(0));
+    settings.set_max(Some(1));
+    let _skip = SkipBinSettingsCheckGuard::new();
+    let trash = system_trash();
+    let result = trash.trash(&file);
+    let survives = file.exists();
+    print_second_guard_answer("MaxCapacity=1 2MB file", &result, survives);
+    if survives {
+        assert_eq!(fs::read(&file).expect("file bytes"), bytes);
+        assert!(
+            result.is_err(),
+            "a file left in place should not be reported as removed: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn no_recycle_files_policy_for_current_user_refuses_and_leaves_bytes() {
+    let _lock = bin_test_lock();
+    if !settings_tests_enabled() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp folder");
+    let file = temp.path().join("invented-policy.txt");
+    let bytes = b"invented bytes for policy test";
+    fs::write(&file, bytes).expect("write test file");
+    let mut settings = BinSettingsGuard::new(&file);
+    settings.set_nuke(Some(0));
+    settings.set_policy(Some(1));
+    let trash = system_trash();
+    let can = trash.can_trash(&file);
+    let result = trash.trash(&file);
+    let survives = file.exists();
+    eprintln!(
+        "WINDOWS ANSWER NoRecycleFiles=1: can_trash={can} result={result:?} survives={survives}"
+    );
+    assert!(!can, "NoRecycleFiles policy must not offer removal");
+    assert!(
+        matches!(result, Err(TrashError::Unavailable)),
+        "NoRecycleFiles policy must answer Unavailable: {result:?}"
+    );
+    assert!(
+        survives,
+        "NoRecycleFiles policy must leave the file in place"
+    );
+    assert_eq!(fs::read(&file).expect("file bytes unchanged"), bytes);
+}
+
+#[test]
+fn full_bin_makes_room_and_recycles_newest_paper_with_bytes() {
+    let _lock = bin_test_lock();
+    if !settings_tests_enabled() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp folder");
+    let trash = system_trash();
+    let first = temp.path().join("invented-full-bin-0.bin");
+    fs::write(&first, vec![0u8; 1024 * 1024]).expect("write first 1 MB file");
+    let mut settings = BinSettingsGuard::new(&first);
+    settings.set_nuke(Some(0));
+    settings.set_max(Some(3));
+    let mut guards = Vec::new();
+    let mut binned_paths = Vec::new();
+    let mut newest_bytes = Vec::new();
+    for index in 0..4u8 {
+        let path = temp.path().join(format!("invented-full-bin-{index}.bin"));
+        let bytes = vec![index.wrapping_add(1); 1024 * 1024];
+        fs::write(&path, &bytes).expect("write 1 MB file");
+        let can = trash.can_trash(&path);
+        let result = trash.trash(&path);
+        eprintln!(
+            "WINDOWS ANSWER full bin file {index} (1 MB): can_trash={can} result={result:?} original_exists={}",
+            path.exists()
+        );
+        assert!(can, "full bin must still offer removal for file {index}");
+        let binned = match result {
+            Ok(Some(path)) => path,
+            other => panic!("full bin should recycle newest paper {index}: {other:?}"),
+        };
+        assert_eq!(fs::read(&binned).expect("newest bytes in bin"), bytes);
+        let mut guard = RestoreGuard::new(path.clone());
+        guard.remember(binned.clone());
+        guards.push(guard);
+        binned_paths.push(binned);
+        if index == 3 {
+            newest_bytes = bytes;
+        }
+    }
+    let newest = &binned_paths[3];
+    assert!(
+        fs::symlink_metadata(newest).is_ok(),
+        "newest paper should be in the Recycle Bin"
+    );
+    assert_eq!(fs::read(newest).expect("newest paper bytes"), newest_bytes);
+    assert!(
+        fs::symlink_metadata(partner_path(newest)).is_ok(),
+        "newest paper should have its $I partner"
+    );
+    let surviving = binned_paths
+        .iter()
+        .filter(|path| fs::symlink_metadata(path).is_ok())
+        .count();
+    eprintln!(
+        "WINDOWS ANSWER full bin: newest={} surviving_own={surviving} of 4",
+        newest.display()
+    );
+    drop(guards);
 }

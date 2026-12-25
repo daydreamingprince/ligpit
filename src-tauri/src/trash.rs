@@ -22,6 +22,50 @@ pub trait Trash: Send + Sync {
     fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError>;
 }
 
+/// Test-only hooks. Compiled out of shipped release builds.
+#[cfg(all(debug_assertions, windows))]
+pub mod testing {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct BinAnswer {
+        pub pre_flags: Option<u32>,
+        pub post_flags: Option<u32>,
+        pub pre_seen: bool,
+        pub refused: bool,
+        pub post_seen: bool,
+        pub hr_delete: Option<i32>,
+        pub new_item: Option<PathBuf>,
+    }
+
+    static SKIP_BIN_SETTINGS_CHECK: AtomicBool = AtomicBool::new(false);
+    static LAST_BIN_ANSWER: Mutex<Option<BinAnswer>> = Mutex::new(None);
+
+    /// Skip the drive/bin settings preflight in the next `trash`/`can_trash` call.
+    pub fn skip_bin_settings_check(skip: bool) {
+        SKIP_BIN_SETTINGS_CHECK.store(skip, Ordering::SeqCst);
+    }
+
+    pub(crate) fn skipping_bin_settings_check() -> bool {
+        SKIP_BIN_SETTINGS_CHECK.load(Ordering::SeqCst)
+    }
+
+    pub fn last_bin_answer() -> Option<BinAnswer> {
+        LAST_BIN_ANSWER
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn record_bin_answer(answer: BinAnswer) {
+        *LAST_BIN_ANSWER
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(answer);
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     use super::{Trash, TrashError};
@@ -135,9 +179,9 @@ mod platform {
     use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
     use windows::Win32::UI::Shell::{
         FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
-        IShellItem, SHCreateItemFromParsingName, SHQueryRecycleBinW, FOFX_RECYCLEONDELETE,
-        FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHQUERYRBINFO,
-        SIGDN_FILESYSPATH, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+        IShellItem, SHCreateItemFromParsingName, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO,
+        FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SIGDN_FILESYSPATH,
+        TSF_DELETE_RECYCLE_IF_POSSIBLE,
     };
 
     const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
@@ -259,12 +303,33 @@ mod platform {
     }
 
     fn policy_disables_bin() -> bool {
-        const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
-        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-            match reg_dword(root, EXPLORER, "NoRecycleFiles") {
-                Ok(Some(value)) if value != 0 => return true,
-                Ok(_) => {}
-                Err(()) => return true,
+        const KEYS: [&str; 2] = [
+            r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+            r"Software\Policies\Microsoft\Windows\Explorer",
+        ];
+        for key in KEYS {
+            for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+                match reg_dword(root, key, "NoRecycleFiles") {
+                    Ok(Some(value)) if value != 0 => return true,
+                    Ok(_) => {}
+                    Err(()) => return true,
+                }
+            }
+        }
+        false
+    }
+
+    fn global_settings_block_bin(volume_key: &str) -> bool {
+        const BITBUCKET: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket";
+        let volume_parent = format!(r"{BITBUCKET}\Volume");
+        let keys = [BITBUCKET, volume_parent.as_str(), volume_key];
+        for key in keys {
+            for value in ["UseGlobalSettings", "NukeOnDelete"] {
+                match reg_dword(HKEY_CURRENT_USER, key, value) {
+                    Ok(Some(setting)) if setting != 0 => return true,
+                    Ok(_) => {}
+                    Err(()) => return true,
+                }
             }
         }
         false
@@ -331,11 +396,18 @@ mod platform {
     fn ensure_bin_available(path: &Path, file_size: u64) -> Result<(), TrashError> {
         let (root, _) = local_drive_parts(path).ok_or(TrashError::Unavailable)?;
         let guid = bin_is_fixed_and_recycles(path).ok_or(TrashError::Unavailable)?;
+        #[cfg(debug_assertions)]
+        if super::testing::skipping_bin_settings_check() {
+            return Ok(());
+        }
         if policy_disables_bin() {
             return Err(TrashError::Unavailable);
         }
         let volume_key =
             format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{guid}");
+        if global_settings_block_bin(&volume_key) {
+            return Err(TrashError::Unavailable);
+        }
         let nuke = reg_dword(HKEY_CURRENT_USER, &volume_key, "NukeOnDelete")
             .map_err(|_| TrashError::Unavailable)?
             .unwrap_or(0);
@@ -366,25 +438,18 @@ mod platform {
         if max_bytes == 0 || file_size > max_bytes {
             return Err(TrashError::Unavailable);
         }
-        let mut info = SHQUERYRBINFO {
-            cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
-            i64Size: 0,
-            i64NumItems: 0,
-        };
-        unsafe { SHQueryRecycleBinW(PCWSTR(root_wide.as_ptr()), &mut info) }
-            .map_err(|_| TrashError::Unavailable)?;
-        let used = info.i64Size.max(0) as u64;
-        if used.saturating_add(file_size) > max_bytes {
-            return Err(TrashError::Unavailable);
-        }
         Ok(())
     }
 
     #[derive(Default)]
     struct SinkState {
         pre_seen: bool,
+        #[cfg(debug_assertions)]
+        pre_flags: Option<u32>,
         refused: bool,
         post_seen: bool,
+        #[cfg(debug_assertions)]
+        post_flags: Option<u32>,
         hr_delete: Option<i32>,
         new_item: Option<PathBuf>,
     }
@@ -478,6 +543,10 @@ mod platform {
             let recyclable = dwflags & RECYCLE_FLAGS != 0;
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             state.pre_seen = true;
+            #[cfg(debug_assertions)]
+            {
+                state.pre_flags = Some(dwflags);
+            }
             if !recyclable {
                 state.refused = true;
                 return Err(Error::from_hresult(E_FAIL));
@@ -497,6 +566,10 @@ mod platform {
             };
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             state.post_seen = true;
+            #[cfg(debug_assertions)]
+            {
+                state.post_flags = Some(_dwflags);
+            }
             state.hr_delete = Some(hrdelete.0);
             state.new_item = new_item;
             Ok(())
@@ -615,11 +688,26 @@ mod platform {
         })();
         let state_snapshot = state.lock().unwrap_or_else(|p| p.into_inner());
         let pre_seen = state_snapshot.pre_seen;
+        #[cfg(debug_assertions)]
+        let pre_flags = state_snapshot.pre_flags;
         let post_seen = state_snapshot.post_seen;
+        #[cfg(debug_assertions)]
+        let post_flags = state_snapshot.post_flags;
         let refused = state_snapshot.refused;
-        let hr_delete = state_snapshot.hr_delete.map(HRESULT);
+        let hr_delete_raw = state_snapshot.hr_delete;
+        let hr_delete = hr_delete_raw.map(HRESULT);
         let new_item = state_snapshot.new_item.clone();
         drop(state_snapshot);
+        #[cfg(debug_assertions)]
+        super::testing::record_bin_answer(super::testing::BinAnswer {
+            pre_flags,
+            post_flags,
+            pre_seen,
+            refused,
+            post_seen,
+            hr_delete: hr_delete_raw,
+            new_item: new_item.clone(),
+        });
         if refused {
             return Err(TrashError::Unavailable);
         }
@@ -655,14 +743,16 @@ mod platform {
         if file_metadata(path).is_some() {
             return Err(TrashError::Failed);
         }
-        if let Some(new_path) = new_item {
-            if !matches!(fs::symlink_metadata(&new_path), Ok(meta) if meta.file_type().is_file()) {
-                return Err(TrashError::Failed);
-            }
-            Ok(Some(new_path))
-        } else {
-            Ok(None)
+        let Some(new_path) = new_item else {
+            // Windows returns no new item when the delete was permanent, not
+            // when the file went to the Recycle Bin. Never report that as a
+            // successful recycle with no known place.
+            return Err(TrashError::Failed);
+        };
+        if !matches!(fs::symlink_metadata(&new_path), Ok(meta) if meta.file_type().is_file()) {
+            return Err(TrashError::Failed);
         }
+        Ok(Some(new_path))
     }
 
     fn trash_in_thread(path: &Path) -> Result<Option<PathBuf>, TrashError> {
