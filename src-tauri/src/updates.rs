@@ -717,7 +717,13 @@ pub async fn run_check_raw<R: Runtime>(
             });
             (check_reply("newest", None, Some(now_iso.to_string())), None)
         }
-        Err(_) => (check_reply("failed", None, None), None),
+        Err(error) => {
+            #[cfg(feature = "update-trial")]
+            eprintln!("update trial: look failed: {error}");
+            #[cfg(not(feature = "update-trial"))]
+            let _ = &error;
+            (check_reply("failed", None, None), None)
+        }
     }
 }
 

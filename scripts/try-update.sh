@@ -10,14 +10,15 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'USAGE'
-usage: scripts/try-update.sh <older.app> <newer.app> <throwaway-private-key> [password]
+usage: scripts/try-update.sh [--checking-on] <older.app> <newer.app> <throwaway-private-key> [password]
 
+  --checking-on         start with checking for new versions switched on
   older.app, newer.app  trial-built Ligpit.app bundles (identifier app.ligpit.desktop.trial)
   throwaway-private-key  tauri signer private key (its .pub file must sit beside it)
   password               key password, or set TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 
-The app runs from a temporary folder under its own HOME. Close Ligpit when the
-trial is over; the temporary folder and local server are removed on exit.
+The app runs from a temporary folder under its own HOME and TMPDIR. Close Ligpit
+when the trial is over; the temporary folder and local server are removed on exit.
 USAGE
 }
 
@@ -26,25 +27,41 @@ die() {
   exit 1
 }
 
-case "${1:-}" in
-  -h|--help)
-    usage
-    exit 0
-    ;;
-esac
+CHECKING_ON=0
+POSITIONAL=()
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --checking-on)
+      CHECKING_ON=1
+      ;;
+    --)
+      ;;
+    -* )
+      usage
+      die "unknown option: $arg"
+      ;;
+    *)
+      POSITIONAL+=("$arg")
+      ;;
+  esac
+done
 
 if [ "$(uname -s)" != "Darwin" ]; then
   die "this trial runs on macOS only"
 fi
-if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
+if [ "${#POSITIONAL[@]}" -lt 3 ] || [ "${#POSITIONAL[@]}" -gt 4 ]; then
   usage
   exit 2
 fi
 
-OLD_APP=$1
-NEW_APP=$2
-KEY_FILE=$3
-PASSWORD=${4:-${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}}
+OLD_APP=${POSITIONAL[0]}
+NEW_APP=${POSITIONAL[1]}
+KEY_FILE=${POSITIONAL[2]}
+PASSWORD=${POSITIONAL[3]:-${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}}
 if [ -z "$PASSWORD" ]; then
   die "give the throwaway key password as the 4th argument or in TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
 fi
@@ -109,15 +126,21 @@ node -e '
 ' -- "$OLD_VERSION" "$NEW_VERSION" || die "the newer app version ($NEW_VERSION) must be newer than the older app version ($OLD_VERSION)"
 
 umask 077
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/ligpit-try-update.XXXXXX")"
+WORK="$(mktemp -d /tmp/ligpit-try-update.XXXXXX)"
+WORK="$(cd "$WORK" && pwd -P)"
 case "$WORK" in
   /|""|"$HOME") die "refusing unsafe temporary folder '$WORK'" ;;
 esac
 TRIAL_HOME="$WORK/home"
+TRIAL_TMP="$WORK/tmp"
 TRIAL_VAULT="$WORK/Vault"
 TRIAL_APP="$WORK/trial/Ligpit.app"
 NEW_DIR="$WORK/new"
 WWW="$WORK/www"
+SOCKET_PATH="$TRIAL_TMP/ligpit-$(id -u)-si.sock"
+if [ "$(printf '%s' "$SOCKET_PATH" | wc -c | tr -d ' ')" -gt 103 ]; then
+  die "the trial's temporary folder gives a window socket path longer than 103 bytes: $SOCKET_PATH"
+fi
 APP_DATA="$TRIAL_HOME/Library/Application Support/app.ligpit.desktop.trial"
 SETTINGS="$APP_DATA/settings.json"
 server_pid=""
@@ -146,7 +169,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-mkdir -p "$TRIAL_HOME" "$TRIAL_VAULT" "$APP_DATA" "$WWW" "$NEW_DIR" "$(dirname "$TRIAL_APP")"
+mkdir -p "$TRIAL_HOME" "$TRIAL_TMP" "$TRIAL_VAULT" "$APP_DATA" "$WWW" "$NEW_DIR" "$(dirname "$TRIAL_APP")"
 ditto "$OLD_APP" "$TRIAL_APP"
 xattr -cr "$TRIAL_APP" >/dev/null 2>&1 || true
 
@@ -240,9 +263,9 @@ node -e '
 
 node -e '
   const fs = require("fs");
-  const [out, vault] = process.argv.slice(1);
-  fs.writeFileSync(out, JSON.stringify({ vault_path: vault, updates_asked: true, updates_checking: false }, null, 2) + "\n");
-' -- "$SETTINGS" "$TRIAL_VAULT"
+  const [out, vault, checking] = process.argv.slice(1);
+  fs.writeFileSync(out, JSON.stringify({ vault_path: vault, updates_asked: true, updates_checking: checking === "1" }, null, 2) + "\n");
+' -- "$SETTINGS" "$TRIAL_VAULT" "$CHECKING_ON"
 [ -s "$SETTINGS" ] || die "trial settings were not written"
 
 app_exe="$TRIAL_APP/Contents/MacOS/$(plist_value "$TRIAL_APP" CFBundleExecutable)"
@@ -250,8 +273,12 @@ app_exe="$TRIAL_APP/Contents/MacOS/$(plist_value "$TRIAL_APP" CFBundleExecutable
 
 printf 'try-update: newer Ligpit %s is served at %s\n' "$NEW_VERSION" "$ENDPOINT"
 printf 'try-update: older Ligpit %s is running as a temporary trial copy with HOME=%s\n' "$OLD_VERSION" "$TRIAL_HOME"
-printf 'try-update: in Ligpit open About and press Check now, download, then restart. Close Ligpit when done.\n'
-( cd "$WORK" && exec env HOME="$TRIAL_HOME" LIGPIT_UPDATE_TRIAL_ENDPOINT="$ENDPOINT" LIGPIT_UPDATE_TRIAL_PUBLIC_KEY="$PUB_KEY" "$app_exe" ) &
+if [ "$CHECKING_ON" = 1 ]; then
+  printf 'try-update: checking for new versions is on; the slip should come by itself.\n'
+else
+  printf 'try-update: in Ligpit open About and press Check now, download, then restart. Close Ligpit when done.\n'
+fi
+( cd "$WORK" && exec env HOME="$TRIAL_HOME" TMPDIR="$TRIAL_TMP" LIGPIT_UPDATE_TRIAL_ENDPOINT="$ENDPOINT" LIGPIT_UPDATE_TRIAL_PUBLIC_KEY="$PUB_KEY" "$app_exe" ) &
 app_pid=$!
 
 while :; do

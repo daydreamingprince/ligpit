@@ -1151,3 +1151,46 @@ fn local_trial_address_and_key_only_work_in_a_trial_build() {
         None => std::env::remove_var("LIGPIT_UPDATE_TRIAL_PUBLIC_KEY"),
     }
 }
+
+#[cfg(feature = "update-trial")]
+#[test]
+fn trial_look_failure_child() {
+    if std::env::var_os("LIGPIT_TRIAL_LOOK_CHILD").is_none() {
+        return;
+    }
+    let server = TestServer::new(|_| Reply::ok("{not json"));
+    let temp = temp_dir("updates-trial-log-child");
+    let app_data = temp.path().join("app-data");
+    let exe = temp.path().join("app-bundle");
+    let endpoint = server.url("/latest.json");
+    let app = app_with_updater("dummy", &endpoint);
+    let policy = UpdatePolicy::default();
+    let opts = options("dummy", &endpoint, &policy, &exe);
+    let reply = tauri::async_runtime::block_on(updates::run_check(
+        app.handle(),
+        &app_data,
+        CheckReason::Now,
+        Some("dummy"),
+        "2026-12-25",
+        "2026-12-25T09:00:00+08:00",
+        &opts,
+    ));
+    assert_eq!(reply.result, "failed");
+}
+
+#[cfg(feature = "update-trial")]
+#[test]
+fn trial_build_prints_why_a_look_failed() {
+    let exe = std::env::current_exe().expect("test binary");
+    let output = Command::new(exe)
+        .args(["--exact", "trial_look_failure_child", "--nocapture"])
+        .env("LIGPIT_TRIAL_LOOK_CHILD", "1")
+        .output()
+        .expect("run child test");
+    assert!(output.status.success(), "child failed: {output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("update trial: look failed") && stderr.contains("not valid JSON"),
+        "missing trial look reason in stderr: {stderr}"
+    );
+}

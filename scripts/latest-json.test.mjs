@@ -31,8 +31,8 @@ function withRelease(run, options = {}) {
     const version = options.version ?? '0.2.0';
     writeFileSync(join(dir, 'Ligpit_0.2.0_aarch64.app.tar.gz'), 'mac package');
     writeFileSync(join(dir, 'Ligpit_0.2.0_aarch64.app.tar.gz.sig'), fakeSignature(options.macVersion ?? version));
-    writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.nsis.zip'), 'windows package');
-    writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.nsis.zip.sig'), fakeSignature(options.winVersion ?? version));
+    writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.exe'), 'windows package');
+    writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.exe.sig'), fakeSignature(options.winVersion ?? version));
     return run(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -52,7 +52,7 @@ test('builds one latest.json with version, date, notes, addresses and signatures
     );
     assert.equal(
       manifest.platforms['windows-x86_64'].url,
-      'https://github.com/daydreamingprince/ligpit/releases/download/v0.2.0/Ligpit_0.2.0_x64-setup.nsis.zip',
+      'https://github.com/daydreamingprince/ligpit/releases/download/v0.2.0/Ligpit_0.2.0_x64-setup.exe',
     );
     assert.equal(manifest.platforms['darwin-aarch64'].signature, fakeSignature());
     assert.equal(verifyLatestJson(manifest, dir, { version: '0.2.0' }), true);
@@ -87,14 +87,15 @@ test('verify refuses a wrong address, wrong signature, wrong version or missing 
   });
 });
 
-test('finds a raw Windows setup exe when there is no nsis zip', () => {
+test('uses the signed Windows setup exe and does not use a legacy nsis zip', () => {
   withRelease((dir) => {
-    rmSync(join(dir, 'Ligpit_0.2.0_x64-setup.nsis.zip'));
-    rmSync(join(dir, 'Ligpit_0.2.0_x64-setup.nsis.zip.sig'));
-    writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.exe'), 'windows exe');
-    writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.exe.sig'), fakeSignature());
+    writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.nsis.zip'), 'legacy zip');
+    writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.nsis.zip.sig'), fakeSignature());
     const artifacts = findUpdateArtifacts(dir);
     assert.equal(artifacts.windows.file, 'Ligpit_0.2.0_x64-setup.exe');
+    rmSync(join(dir, 'Ligpit_0.2.0_x64-setup.exe'));
+    rmSync(join(dir, 'Ligpit_0.2.0_x64-setup.exe.sig'));
+    assert.throws(() => findUpdateArtifacts(dir), /Windows updater file|setup\.exe/);
   });
 });
 
@@ -106,8 +107,8 @@ test('CLI writes and verifies latest.json and the signing CLI names its version'
     writeFileSync(notesFile, notes);
     writeFileSync(join(dir, 'Ligpit_0.2.0_aarch64.app.tar.gz'), 'mac package');
     writeFileSync(join(dir, 'Ligpit_0.2.0_aarch64.app.tar.gz.sig'), fakeSignature());
-    writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.nsis.zip'), 'windows package');
-    writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.nsis.zip.sig'), fakeSignature());
+    writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.exe'), 'windows package');
+    writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.exe.sig'), fakeSignature());
     const script = join(repoRoot, 'scripts', 'latest-json.mjs');
     const write = spawnSync(process.execPath, [script, '--assets', dir, '--tag', 'v0.2.0', '--notes', notesFile, '--date', '2026-12-25T12:00:00Z', '--out', out], { encoding: 'utf8' });
     assert.equal(write.status, 0, write.stderr);
@@ -165,7 +166,8 @@ test('release workflow keeps signing secrets only in the signing steps and verif
   assert.match(workflow, /--bundles app,dmg --config src-tauri\/tauri\.release\.conf\.json/);
   assert.match(workflow, /--bundles nsis --config src-tauri\/tauri\.release\.conf\.json/);
   assert.match(workflow, /\.app\.tar\.gz/);
-  assert.match(workflow, /\.nsis\.zip/);
+  assert.doesNotMatch(workflow, /\.nsis\.zip/);
+  assert.match(workflow, /\*-setup\.exe/);
   const prepare = workflow.slice(workflow.indexOf('  prepare:'), workflow.indexOf('  publish:'));
   const writeAt = prepare.indexOf('node scripts/latest-json.mjs --assets release-assets --tag');
   const verifyAt = prepare.indexOf('node scripts/latest-json.mjs --assets release-assets --verify');

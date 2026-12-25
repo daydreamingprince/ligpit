@@ -299,7 +299,6 @@ jobs:
           name: ligpit-windows-installer
           path: |
             src-tauri/target/release/bundle/nsis/*-setup.exe
-            src-tauri/target/release/bundle/nsis/*.nsis.zip
             src-tauri/target/release/bundle/nsis/*.sig
           if-no-files-found: error
           retention-days: 7
@@ -360,7 +359,6 @@ jobs:
             release-assets/*.dmg
             release-assets/*-setup.exe
             release-assets/*.app.tar.gz
-            release-assets/*.nsis.zip
             release-assets/*.sig
             release-assets/latest.json
             release-assets/SHA256SUMS.txt

@@ -54,6 +54,9 @@ set -eu
 out="$TRY_UPDATE_TEST_LOG"
 {
   echo "HOME=$HOME"
+  echo "TMPDIR=$TMPDIR"
+  echo "APP_PATH=$0"
+  echo "APP_REAL=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
   echo "ENDPOINT=$LIGPIT_UPDATE_TRIAL_ENDPOINT"
   echo "PUBKEY=$LIGPIT_UPDATE_TRIAL_PUBLIC_KEY"
 } > "$out/env.txt"
@@ -103,8 +106,13 @@ get(process.env.LIGPIT_UPDATE_TRIAL_ENDPOINT, (code, body) => {
         return [line.slice(0, at), line.slice(at + 1)];
       }));
       assert.notEqual(env.HOME, homedir());
-      assert.ok(env.HOME.startsWith(tmpdir()) || env.HOME.startsWith('/var/folders/'));
+      assert.ok(env.HOME.startsWith('/private/tmp/') || env.HOME.startsWith('/tmp/') || env.HOME.startsWith(tmpdir()) || env.HOME.startsWith('/var/folders/'));
       assert.equal(existsSync(env.HOME), false);
+      assert.equal(env.TMPDIR, `${dirname(env.HOME)}/tmp`);
+      assert.match(env.APP_PATH, /\/trial\/Ligpit\.app\/Contents\/MacOS\/ligpit$/);
+      assert.equal(env.APP_PATH, env.APP_REAL);
+      assert.ok(Buffer.byteLength(join(env.TMPDIR, `ligpit-${process.getuid()}-si.sock`)) <= 103);
+      assert.notEqual(env.TMPDIR, process.env.TMPDIR);
       assert.match(env.ENDPOINT, /^http:\/\/127\.0\.0\.1:\d+\/latest\.json$/);
       assert.equal(env.PUBKEY, publicKey);
 
@@ -134,3 +142,45 @@ get(process.env.LIGPIT_UPDATE_TRIAL_ENDPOINT, (code, body) => {
     rmSync(work, { recursive: true, force: true });
   }
 });
+
+test('try-update keeps insecure http and checking-on in the trial copy only', { skip: process.platform !== 'darwin' }, () => {
+  const trial = JSON.parse(readFileSync(join(repoRoot, 'src-tauri', 'tauri.trial.conf.json'), 'utf8'));
+  assert.equal(trial.plugins.updater.dangerousInsecureTransportProtocol, true);
+  for (const file of ['src-tauri/tauri.conf.json', 'src-tauri/tauri.release.conf.json', '.github/workflows/release.yml']) {
+    const text = readFileSync(join(repoRoot, file), 'utf8');
+    assert.doesNotMatch(text, /dangerousInsecureTransportProtocol|dangerous-insecure-transport-protocol|dangerous_insecure_transport_protocol/i, file);
+  }
+
+  const work = mkdtempSync(join(tmpdir(), 'ligpit-try-checking-'));
+  const workOld = mkdtempSync(join(tmpdir(), 'ligpit-try-checking-old-'));
+  const workNew = mkdtempSync(join(tmpdir(), 'ligpit-try-checking-new-'));
+  try {
+    const log = join(work, 'log');
+    mkdirSync(log);
+    const fakeOld = `#!/bin/sh
+# LIGPIT_UPDATE_TRIAL_BUILD is only a marker for this test app.
+set -eu
+cp "$HOME/Library/Application Support/app.ligpit.desktop.trial/settings.json" "$TRY_UPDATE_TEST_LOG/settings.json"
+`;
+    const oldApp = fakeApp(workOld, '0.1.0', fakeOld);
+    const newApp = fakeApp(workNew, '0.2.0', '#!/bin/sh\n# LIGPIT_UPDATE_TRIAL_BUILD\nexit 0\n');
+    const key = join(work, 'throwaway.key');
+    const signer = join(repoRoot, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
+    const generated = spawnSync(process.execPath, [signer, 'signer', 'generate', '--write-keys', key, '--password', 'invented-trial-pass', '--force', '--ci'], { encoding: 'utf8' });
+    assert.equal(generated.status, 0, generated.stderr);
+    const run = spawnSync('bash', [script, '--checking-on', oldApp, newApp, key, 'invented-trial-pass'], {
+      encoding: 'utf8',
+      timeout: 30000,
+      env: { ...process.env, TRY_UPDATE_TEST_LOG: log },
+    });
+    assert.equal(run.status, 0, `stdout:\n${run.stdout}\nstderr:\n${run.stderr}`);
+    const settings = JSON.parse(readFileSync(join(log, 'settings.json'), 'utf8'));
+    assert.equal(settings.updates_checking, true);
+    assert.equal(settings.updates_asked, true);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+    rmSync(workOld, { recursive: true, force: true });
+    rmSync(workNew, { recursive: true, force: true });
+  }
+});
+

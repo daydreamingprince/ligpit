@@ -68,13 +68,12 @@ export function findUpdateArtifacts(assetsDir) {
     throw new LatestJsonError(`cannot read release folder ${assetsDir}`);
   }
   const mac = entries.filter((name) => name.endsWith('.app.tar.gz'));
-  const winZip = entries.filter((name) => name.endsWith('.nsis.zip'));
-  const win = winZip.length > 0 ? winZip : entries.filter((name) => /-setup\.exe$/.test(name));
+  const win = entries.filter((name) => /-setup\.exe$/.test(name));
   if (mac.length !== 1) {
     throw new LatestJsonError(`expected one macOS .app.tar.gz update file, found ${mac.length}`);
   }
   if (win.length !== 1) {
-    throw new LatestJsonError(`expected one Windows updater file (.nsis.zip or -setup.exe), found ${win.length}`);
+    throw new LatestJsonError(`expected one Windows updater file (-setup.exe), found ${win.length}`);
   }
   const artifact = (name, target) => {
     safeFileName(name);
