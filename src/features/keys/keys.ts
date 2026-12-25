@@ -4,7 +4,7 @@
 /** The code that handles the keys, named after where it lives. */
 export type Handler = 'app' | 'card' | 'word' | 'menu' | 'grid' | 'drawer' | 'search' | 'preview' | 'layer' | 'size' | 'remove';
 
-export type Place = 'desk' | 'empty' | 'grid' | 'drawer' | 'search' | 'preview';
+export type Place = 'desk' | 'empty' | 'grid' | 'drawer' | 'search' | 'preview' | 'coming' | 'money' | 'qr';
 
 export interface Row {
   words: string;
@@ -35,6 +35,7 @@ export const GROUPS = {
     rows: [
       row('Search', 'Mod+k'), row('Add files', 'Mod+o'), row('Undo the last change', 'Mod+z'),
       row('Sound on or off', 'm'), row('Close what is open, or go back', 'Escape'),
+      row('Coming Up', 'u'), row('Money', 'r'), row('QR codes', 'q'),
     ],
   },
   otherDrawer: { title: 'Drawers', from: 'app', rows: [row('Open another drawer', '1-6')] },
@@ -97,6 +98,9 @@ export const PLACES: Record<Place, { title: string; groups: Name[] }> = {
   drawer: { title: 'Keys in a drawer', groups: ['drawer', 'remove', 'otherDrawer', 'anywhere', 'word', 'menu', 'size', 'card'] },
   search: { title: 'Keys in search', groups: ['search', 'layer', 'size', 'card'] },
   preview: { title: 'Keys in the large view', groups: ['preview', 'remove', 'layer', 'size', 'card'] },
+  coming: { title: 'Keys in Coming Up', groups: ['anywhere', 'size', 'card'] },
+  money: { title: 'Keys in Money', groups: ['anywhere', 'size', 'card'] },
+  qr: { title: 'Keys in QR codes', groups: ['anywhere', 'size', 'card'] },
 };
 
 /** Which place the person is in, from what is on screen. */
@@ -107,6 +111,7 @@ export function placeNow(): Place | null {
   if (document.querySelector('.scrim .search')) return 'search';
   if (document.querySelector('.shelfview')) return 'drawer';
   if (document.querySelector('.allview')) return 'grid';
+  for (const place of ['coming', 'money', 'qr'] as const) if (document.querySelector(`.${place}`)) return place;
   return document.querySelector('.desk') ? 'desk' : 'empty';
 }
 

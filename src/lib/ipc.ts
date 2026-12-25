@@ -4,6 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { documentDir, join } from '@tauri-apps/api/path';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
+import type { QrKind, QrOpened, QrRecord } from '../features/qr/types';
 
 export type Shelf = 'Receipts' | 'Warranties' | 'Bills' | 'IDs' | 'Medical' | 'Important';
 export const SHELVES: readonly Shelf[] = ['Receipts', 'Warranties', 'Bills', 'IDs', 'Medical', 'Important'];
@@ -62,6 +63,26 @@ export interface ReminderSettings {
   permission: PermissionState;
   times: Record<ReminderKind, Lead[]>;
 }
+
+/** Overdue papers and those due within 30 days, overdue first. */
+export const comingUp = (today: string) => invoke<ReminderRow[]>('coming_up', { today });
+/** Every open reminder, however far off, in the same order. */
+export const listReminders = (today: string) => invoke<ReminderRow[]>('list_reminders', { today });
+export const setReminder = (sha256: string, dueDate: string, note: string | null) =>
+  invoke<void>('set_reminder', { sha256, dueDate, note });
+export const removeReminder = (sha256: string) => invoke<void>('remove_reminder', { sha256 });
+export const snoozeReminder = (sha256: string, until: string) =>
+  invoke<void>('snooze_reminder', { sha256, until });
+export const doneReminder = (sha256: string) => invoke<void>('done_reminder', { sha256 });
+export const undoDone = (sha256: string) => invoke<void>('undo_done', { sha256 });
+export const undoSnooze = (sha256: string) => invoke<void>('undo_snooze', { sha256 });
+export const getReminderSettings = () => invoke<ReminderSettings>('get_reminder_settings');
+export const setReminderNotices = (notices: boolean) =>
+  invoke<ReminderSettings>('set_reminder_notices', { notices });
+export const setReminderTimes = (kind: ReminderKind, before: Lead[]) =>
+  invoke<ReminderSettings>('set_reminder_times', { kind, before });
+export const requestNotificationPermission = () =>
+  invoke<PermissionState>('request_notification_permission');
 
 export type DocKind = 'receipt' | 'warranty' | 'bill' | 'id' | 'medical' | 'letter' | 'unknown';
 
@@ -353,3 +374,50 @@ export async function pickFiles(): Promise<string[]> {
   if (!chosen) return [];
   return Array.isArray(chosen) ? chosen : [chosen];
 }
+
+/* ----- money (version 0.2 and later) ----- */
+
+/** One filed paper that carries an amount. */
+export interface MoneyPaper {
+  id: number;
+  date: string | null;
+  store: string | null;
+  item: string | null;
+  /** The heading it prints under, such as Groceries. */
+  type: string | null;
+  docKind: DocKind;
+  totalMinor: string;
+  currency: string | null;
+  moneyDirection: MoneyDirection;
+  amountNeedsCheck: boolean;
+}
+
+/** Papers that may be one payment, such as a bill, its payment and its receipt. */
+export interface PossibleDouble {
+  ids: number[];
+  /** The paper that stands for the group once the person says it is one payment. */
+  countId: number;
+  /** What they share, in words: "Same shop, amount and reference HP-4471." */
+  reason: string;
+  decision: 'same' | 'different' | null;
+}
+
+export interface MoneyData {
+  /** The computer's date, so the page opens on this month. */
+  today: string;
+  papers: MoneyPaper[];
+  doubles: PossibleDouble[];
+}
+
+export const moneyList = () => invoke<MoneyData>('money_list');
+export const moneySetCurrency = (id: number, currency: string | null) => invoke<void>('money_set_currency', { id, currency });
+export const moneyDecideDouble = (ids: number[], decision: PossibleDouble['decision']) =>
+  invoke<void>('money_decide_double', { ids, decision });
+// QR codes (version 0.2).
+export const qrList = () => invoke<QrRecord[]>('qr_list');
+export const qrOpen = (sha256: string) => invoke<QrOpened>('qr_open', { sha256 });
+export const qrImage = (sha256: string, maxPx: number) => invoke<ArrayBuffer>('qr_image', { sha256, maxPx });
+/** The core reads the address from the picture again; the window never sends one. */
+export const qrOpenLink = (sha256: string, code: number) => invoke<void>('qr_open_link', { sha256, code });
+export const qrSetLabels = (sha256: string, kind: QrKind, personLabel: string | null, appLabel: string | null) =>
+  invoke<QrRecord>('qr_set_labels', { sha256, kind, personLabel, appLabel });

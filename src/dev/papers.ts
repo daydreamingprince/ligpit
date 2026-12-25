@@ -10,6 +10,8 @@ export interface FakePaper {
   art: Art;
   view: FileView;
   suggestion: SuggestionView;
+  /** The total to print on the made-up page, so it agrees with the amount read from it. */
+  total?: string;
 }
 
 export interface Sample {

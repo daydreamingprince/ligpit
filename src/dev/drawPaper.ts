@@ -63,13 +63,13 @@ const DRAW: Record<Art, (c: Ctx, p: FakePaper) => void> = {
     text(c, 150, 54, (p.suggestion.store ?? 'Fennel & Rye').toUpperCase().slice(0, 20), 21, { align: 'center', weight: 600 });
     text(c, 150, 76, 'MARKET · 8 ORCHARD ROW', 12, { align: 'center', mono: true });
     rule(c, 22, 94, 278, '#9B9283');
-    [['Sourdough loaf', '6.50'], ['Eggs, dozen', '5.20'], ['Oat milk x2', '7.40'], ['Tomatoes 0.8kg', '4.96'], ['Olive oil 500ml', '11.90'], ['Coffee beans', '14.00'], ['Lemons x4', '2.80'], ['Dish soap', '3.45'], ['Dark chocolate', '4.10']].forEach(([a, b], i) => {
+    [['Sourdough loaf', '6.50'], ['Eggs, dozen', '5.20'], ['Oat milk x2', '7.40'], ['Tomatoes 0.8kg', '4.96'], ['Olive oil 500ml', '11.90'], ['Coffee beans', '14.00'], ['Lemons x4', '2.80'], ['Dish soap', '3.45'], ['Dark chocolate', '4.10']].slice(0, p.total === undefined ? 9 : 0).concat(p.total === undefined ? [] : [[p.suggestion.item ?? 'items', p.total.replace(/^[^\d−-]+/, '')]]).forEach(([a, b], i) => {
       text(c, 22, 120 + i * 21, a!, 13, { mono: true });
       text(c, 278, 120 + i * 21, b!, 13, { mono: true, align: 'right' });
     });
     rule(c, 22, 312, 278, '#9B9283');
     text(c, 22, 344, 'TOTAL', 20, { mono: true, weight: 500 });
-    text(c, 278, 344, '$60.31', 20, { mono: true, weight: 500, align: 'right' });
+    text(c, 278, 344, p.total ?? '$60.31', p.total && p.total.length > 14 ? 14 : 20, { mono: true, weight: 500, align: 'right' });
     rule(c, 22, 372, 278, '#9B9283');
     text(c, 150, 456, '18/12/2026  17:42  TILL 3', 12, { align: 'center', mono: true });
     for (let x = 56, i = 0; x < 242; i += 1) {
@@ -90,14 +90,14 @@ const DRAW: Record<Art, (c: Ctx, p: FakePaper) => void> = {
     c.fillStyle = '#EAF1F2';
     c.fillRect(30, 160, 380, 82);
     text(c, 46, 184, 'Amount due', 12, { fill: '#4A5C62' });
-    text(c, 46, 224, '$48.20', 36, { mono: true, weight: 500 });
+    text(c, 46, 224, p.total ?? '$48.20', p.total && p.total.length > 12 ? 20 : 36, { mono: true, weight: 500 });
     text(c, 394, 218, '29 Dec 2026', 20, { mono: true, align: 'right' });
     [52, 61, 70, 66, 49, 44].forEach((v, i) => {
       c.fillStyle = i === 5 ? '#23526A' : '#B7CBD1';
       c.fillRect(38 + i * 63, 356 - v, 34, v);
     });
     rule(c, 30, 388, 410);
-    [['Water, 1,320 L', '21.45'], ['Wastewater', '18.35'], ['Service charge', '8.40']].forEach(([a, b], i) => {
+    (p.total === undefined ? [['Water, 1,320 L', '21.45'], ['Wastewater', '18.35'], ['Service charge', '8.40']] : [['This period', p.total.replace(/^[^\d−-]+/, '')]]).forEach(([a, b], i) => {
       text(c, 30, 414 + i * 24, a!);
       text(c, 410, 414 + i * 24, b!, 13, { align: 'right', mono: true });
     });

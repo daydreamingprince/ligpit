@@ -1,7 +1,11 @@
 import type { ChangelogEntry } from '../lib/changelog';
 import type { ImportedFile } from '../lib/ipc';
 import type { FakeCore, Scenario } from './fakeCore';
+import { formatMoney, formatNumber } from '../features/money/money';
+import { moneyDemo } from './moneyDemo';
 import { fake, many } from './papers';
+import { reminderScenes } from '../features/reminders/scenes';
+import { sampleCodes } from './fakeQr';
 import { longVersion, threeVersions } from './whatsNewSamples';
 
 const SHELVES: Scenario['shelves'] = [
@@ -42,7 +46,45 @@ const openWhatsNew = async () => {
 };
 const news = (title: string, whatsNew?: Scene['whatsNew']): Scene => ({ title, scenario: desk('warranty'), after: openWhatsNew, whatsNew });
 
+// The Money page and the amount in the filing sentence.
+const openMoney = () => document.querySelector<HTMLButtonElement>('[data-place="money"]')?.click();
+const moneyPage = (title: string, money = moneyDemo(), after?: () => void): Scene => ({
+  title,
+  scenario: { ...desk('warranty'), money },
+  after: async () => {
+    openMoney();
+    if (!after) return;
+    await new Promise((done) => setTimeout(done, 400));
+    after();
+  },
+});
+const amount = (title: string, key: string, money: NonNullable<ReturnType<typeof fake>['suggestion']['money']>): Scene => {
+  const paper = fake(1, key);
+  paper.suggestion.money = money;
+  const minor = BigInt(money.totalMinor ?? '0');
+  paper.total = money.currency ? formatMoney(minor, money.currency) : formatNumber(minor, null);
+  return { title, scenario: { shelves: SHELVES, inbox: [paper] } };
+};
+const read = { totalMinor: '124000', currency: 'PHP', moneyDirection: 'out' as const, amountNeedsCheck: false, currencyIsGuess: false };
+const keyOn = (key: string) => () => void window.dispatchEvent(new KeyboardEvent('keydown', { key }));
+
 export const SCENES: Record<string, Scene> = {
+  money: moneyPage('Money, this month'),
+  'money-empty': moneyPage('Money, nothing filed yet', moneyDemo([])),
+  'money-first': moneyPage('Money, the first month', moneyDemo([['2026-12-18', 'Fennel & Rye', 'Groceries', '64250'], ['2026-12-21', 'Kopi Alon', 'Eating out', '28500']])),
+  'money-large': moneyPage('Money, very large amounts and no cents', moneyDemo([
+    ['2026-12-04', 'Northlight Shipyard and Marine Supply Company', 'Equipment and heavy repairs', '922337203685477580'],
+    ['2026-12-09', 'Lantern Books', 'Home', '12800', { currency: 'JPY' }],
+    ['2026-12-11', 'Quay Hardware', 'Home', '-4500', { currency: 'JPY' }],
+  ])),
+  'money-year': moneyPage('Money, the year', moneyDemo(), keyOn('y')),
+  'money-paper': moneyPage('Money, a paper brought out', moneyDemo(), () =>
+    document.querySelector<HTMLElement>('[data-line="PHP/Eating out/Kopi Alon"]')?.click()),
+  'amount-known': amount('A receipt with its amount', 'receipt', read),
+  'amount-unknown': amount('A receipt with no clear currency', 'receipt', { ...read, currency: null }),
+  'amount-doubt': amount('An amount that was hard to read', 'bill', { ...read, totalMinor: '59050', amountNeedsCheck: true }),
+
+  ...reminderScenes(desk('warranty')),
   'first-run': { title: 'First run', scenario: { status: { state: 'noVault', vault: null } } },
   'first-run-sync': { title: 'First run, synced folder', scenario: { status: { state: 'noVault', vault: null }, syncKind: 'GoogleDrive' } },
   'first-run-blocked': { title: 'First run, folder cannot be written', scenario: { status: { state: 'noVault', vault: null }, folders: { '/made-up/Documents/Ligpit Vault': { writable: false } } } },
@@ -119,3 +161,8 @@ export const SCENES: Record<string, Scene> = {
   turned: { title: 'A page just turned', scenario: desk('warranty'), after: async (core) => (await import('../features/look/drawerScenes')).turned(core) },
   'reading-again': { title: 'Reading again', scenario: desk('warranty'), after: async (core) => (await import('../features/look/drawerScenes')).again(core) },
 };
+
+// QR codes (version 0.2).
+const openCodes = () => document.querySelector<HTMLButtonElement>('.codes-entry')?.click();
+SCENES.qr = { title: 'QR codes', scenario: { ...desk('warranty'), qr: sampleCodes() }, after: openCodes };
+SCENES['qr-empty'] = { title: 'QR codes, none yet', scenario: desk('warranty'), after: openCodes };

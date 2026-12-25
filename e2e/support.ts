@@ -24,6 +24,8 @@ export interface Setup {
   folders?: Scenario['folders'];
   nameTaken?: boolean;
   recent?: Scenario['recent'];
+  /** Puts the pretend codes in the QR view. */
+  codes?: boolean;
   stores?: Scenario['stores'];
   documents?: Scenario['documents'];
   importDelayMs?: Scenario['importDelayMs'];
