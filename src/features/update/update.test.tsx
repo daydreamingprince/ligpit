@@ -1,0 +1,40 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { pretendSource } from './pretend';
+import { next, START } from './state';
+import { UpdateSlip } from './UpdateSlip';
+
+afterEach(cleanup);
+
+describe('updates', () => {
+  it('asks once, never on the first run or during a filing, and stays off unless told yes', () => {
+    expect(next(START, { type: 'ask', firstRun: true, filing: false })).toBe(START);
+    expect(next(START, { type: 'ask', firstRun: false, filing: true })).toBe(START);
+    const asked = next(START, { type: 'ask', firstRun: false, filing: false });
+    expect(asked.checking).toBe(false);
+    const no = next(asked, { type: 'answer', yes: false });
+    expect(no.checking).toBe(false);
+    expect(next(no, { type: 'ask', firstRun: false, filing: false })).toBe(no);
+  });
+
+  it('goes back to ready after Stop, and keeps a restart waiting while papers are busy', () => {
+    const source = pretendSource({ phase: { kind: 'available', version: '0.3', aside: false } });
+    source.send({ type: 'download' });
+    source.send({ type: 'stop' });
+    expect(source.getState().phase).toEqual({ kind: 'available', version: '0.3', aside: false });
+    source.send({ type: 'download' });
+    source.tell({ type: 'downloaded' });
+    source.tell({ type: 'papers', busy: true });
+    source.send({ type: 'restart' });
+    expect(source.getState()).toMatchObject({ papersBusy: true, phase: { kind: 'ready', choice: 'restart' } });
+  });
+
+  it('puts the slip aside on Escape and brings it back, saying each change', async () => {
+    const source = pretendSource({ phase: { kind: 'available', version: '0.3', aside: false } });
+    render(<UpdateSlip source={source} onSeeNews={() => {}} windows={false} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Ligpit 0.3 is ready.');
+    await act(async () => void fireEvent.keyDown(screen.getByRole('button', { name: 'Update' }), { key: 'Escape' }));
+    expect(screen.getByRole('status')).toHaveTextContent('Update put aside.');
+    fireEvent.click(screen.getByRole('button', { name: 'Ligpit 0.3 is ready. Show it.' }));
+    expect(screen.getByRole('button', { name: 'Update' })).toBeInTheDocument();
+  });
+});

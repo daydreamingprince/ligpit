@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { version } from '../../../package.json';
 import { WhatsNew } from '../whatsnew/WhatsNew';
 import { AboutIcon } from './AboutIcon';
+import { AboutUpdates } from '../update/AboutUpdates';
+import type { UpdateSource } from '../update/state';
 import type { AboutLink } from '../../lib/ipc';
 import { MESSAGE, SOURCE, SPONSOR } from './message';
 import './about.css';
@@ -11,9 +13,11 @@ interface Props {
   onClose: () => void;
   /** Each address is also on screen to copy when the browser cannot be opened. */
   onOpenLink: (link: AboutLink) => void | Promise<void>;
+  /** Only the development page has one so far. */
+  updates?: UpdateSource;
 }
 
-export function AboutScreen({ onClose, onOpenLink }: Props) {
+export function AboutScreen({ onClose, onOpenLink, updates }: Props) {
   const screen = useRef<HTMLDivElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const newsButton = useRef<HTMLButtonElement>(null);
@@ -99,6 +103,7 @@ export function AboutScreen({ onClose, onOpenLink }: Props) {
             {failed && (
               <p className="fine" role="alert">Couldn't open your browser. You can copy the address.</p>
             )}
+            {updates && <AboutUpdates source={updates} />}
           </section>
         </div>
       </div>
