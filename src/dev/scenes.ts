@@ -5,6 +5,7 @@ import { formatMoney, formatNumber } from '../features/money/money';
 import { moneyDemo } from './moneyDemo';
 import { fake, many } from './papers';
 import { reminderScenes } from '../features/reminders/scenes';
+import { updateScenes } from '../features/update/scenes';
 import { sampleCodes } from './fakeQr';
 import { longVersion, threeVersions } from './whatsNewSamples';
 
@@ -166,3 +167,6 @@ export const SCENES: Record<string, Scene> = {
 // QR codes (version 0.2).
 SCENES.qr = { title: 'QR codes', scenario: { ...desk('warranty'), qr: sampleCodes() }, place: 'codes' };
 SCENES['qr-empty'] = { title: 'QR codes, none yet', scenario: desk('warranty'), place: 'codes' };
+
+// Updates inside the app (version 0.2), drawn only here so far.
+Object.assign(SCENES, updateScenes(desk('warranty')));
