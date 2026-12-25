@@ -3544,7 +3544,9 @@ fn set_mute_keeps_the_chosen_vault_path_when_settings_break_mid_run() {
     assert_eq!(state.vault_status().state, VaultState::Ready);
     write_file(&settings::settings_path(&app_data), b"{broken settings");
 
-    let view = state.set_mute(true).expect("set mute repairs broken settings");
+    let view = state
+        .set_mute(true)
+        .expect("set mute repairs broken settings");
     assert!(view.mute);
     let fresh = settings::read_settings(&app_data).expect("fresh settings read");
     assert_eq!(
@@ -3564,10 +3566,7 @@ fn failed_switch_with_broken_settings_keeps_the_open_vault_working() {
     let vault_b = temp.path().join("B");
     let state = AppState::new(&app_data, engine("LOREM IPSUM 4711"));
     choose_vault(&state, &vault_a);
-    write_file(
-        &vault_a.join("Inbox").join("kept.png"),
-        &synthetic_png(45),
-    );
+    write_file(&vault_a.join("Inbox").join("kept.png"), &synthetic_png(45));
     state.rebuild_index().expect("index A");
     assert_eq!(state.list_inbox().expect("A inbox").len(), 1);
     write_file(&settings::settings_path(&app_data), b"{broken settings");

@@ -2122,7 +2122,6 @@ fn restoring_a_removed_qr_picture_with_a_taken_name_updates_the_record_path_and_
     );
 }
 
-
 #[test]
 fn restoring_a_qr_copy_after_both_identical_copies_were_removed_keeps_its_record() {
     let env = Env::new("qr-folder-remove-both-restore-qr-first");
@@ -2208,7 +2207,9 @@ fn switching_the_vault_forgets_an_older_qr_rename_undo() {
     assert_ne!(labelled.last_known_rel_path, old_rel);
     assert!(env.path(&labelled.last_known_rel_path).is_file());
 
-    state.vault_choose(&env.root).expect("choose the vault again");
+    state
+        .vault_choose(&env.root)
+        .expect("choose the vault again");
     assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let error = state
         .undo_filing(id)
@@ -2458,7 +2459,10 @@ fn trash_and_restore_while_reading_keeps_amount_reminder_and_qr_record() {
         .expect("record reads")
         .expect("record kept");
     assert_eq!(qr_after.last_known_rel_path, filed_path);
-    let today = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+    let today = chrono::Local::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string();
     assert!(state
         .coming_up(&today)
         .expect("coming up")

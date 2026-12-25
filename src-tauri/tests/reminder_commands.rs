@@ -1457,7 +1457,10 @@ fn undo_filing_after_a_reminder_change_moves_the_saved_metadata_path_back_too() 
         .set_reminder(sha.clone(), &due, Some("Changed after filing"))
         .expect("set reminder after filing");
     assert_eq!(metadata_of(&fx.root, &sha).last_known_rel_path, filed_path);
-    let undone = fx.state.undo_filing(id).expect("undo filing after reminder change");
+    let undone = fx
+        .state
+        .undo_filing(id)
+        .expect("undo filing after reminder change");
     assert_eq!(undone.file.path, rel);
     let saved = metadata_of(&fx.root, &sha);
     assert_eq!(saved.due_date.as_deref(), Some(due.as_str()));

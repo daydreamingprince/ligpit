@@ -5477,7 +5477,10 @@ fn undo_filing_after_a_later_money_change_moves_the_money_record_path_back_too()
         .expect("read changed money")
         .expect("changed money record");
     assert_eq!(changed.last_known_rel_path, filed_path);
-    let undone = fx.state.undo_filing(id).expect("undo filing after money change");
+    let undone = fx
+        .state
+        .undo_filing(id)
+        .expect("undo filing after money change");
     assert_eq!(undone.file.path, rel);
     let kept = money::read(&fx.root, &sha)
         .expect("read kept money")
@@ -5507,10 +5510,16 @@ fn undo_filing_keeps_a_later_typed_amount_and_moves_its_record_back_to_inbox() {
         .state
         .money_set(id, Some("1250"), Some("USD"), None)
         .expect("type an amount after filing");
-    assert_eq!(filed.money.expect("money").total_minor.as_deref(), Some("1250"));
+    assert_eq!(
+        filed.money.expect("money").total_minor.as_deref(),
+        Some("1250")
+    );
     let filed_path = fx.state.get_file(id).expect("filed row").path;
     assert_eq!(
-        money::read(&fx.root, &sha).unwrap().unwrap().last_known_rel_path,
+        money::read(&fx.root, &sha)
+            .unwrap()
+            .unwrap()
+            .last_known_rel_path,
         filed_path
     );
     let undone = fx.state.undo_filing(id).expect("undo filing");
@@ -5530,15 +5539,15 @@ fn undo_filing_keeps_a_later_typed_amount_and_moves_its_record_back_to_inbox() {
 #[test]
 fn vault_switch_during_a_paused_filing_reports_vault_changed_and_keeps_the_old_inbox_file() {
     let _serial = test_lock();
-    let fx = fixture_with(TestEngine::fixed(RECEIPT_TEXT), "ligpit-money-switch-paused-filing");
+    let fx = fixture_with(
+        TestEngine::fixed(RECEIPT_TEXT),
+        "ligpit-money-switch-paused-filing",
+    );
     let (id, rel, sha) = import_ready(&fx, "receipt.png", 83);
     let pause = ligpit_lib::commands::testing::pause_next_filing_after_reading("receipt.png");
     let worker_state = Arc::clone(&fx.state);
     let worker = std::thread::spawn(move || {
-        worker_state.file_file(
-            id,
-            money_edits("Receipts", "700", Some("PHP"), Some("out")),
-        )
+        worker_state.file_file(id, money_edits("Receipts", "700", Some("PHP"), Some("out")))
     });
     assert!(pause.wait_started(WAIT_TIMEOUT), "filing should pause");
     let other_root = fx.temp.path().join("OtherVault");

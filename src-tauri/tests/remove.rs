@@ -1690,7 +1690,10 @@ fn restoring_a_taken_name_moves_the_kept_money_record_path_too() {
     let filed = money_file_paper(&state, id, "4500", "PHP", "Pine Mart");
     let original_path = filed.file.path.clone();
     state.remove_file(id).expect("remove");
-    write_file(&env.vault_file(&original_path), b"another paper now lives here");
+    write_file(
+        &env.vault_file(&original_path),
+        b"another paper now lives here",
+    );
     let restored = state.restore_removed(id).expect("restore with taken name");
     assert_eq!(restored.restored_name, "changed");
     assert_ne!(restored.file.path, original_path);
@@ -1766,8 +1769,7 @@ fn restoring_one_identical_copy_first_brings_back_the_money_record_removed_with_
 #[test]
 fn importing_a_new_paper_after_removal_does_not_take_the_removed_id_or_get_replaced_by_restore() {
     let (env, state) = fixture(mock_engine("FIRST TOKEN 9501"), "ligpit-remove-id-reuse");
-    let (first_id, first_rel, first_sha) =
-        import_ready(&state, env.temp.path(), "first.png", 61);
+    let (first_id, first_rel, first_sha) = import_ready(&state, env.temp.path(), "first.png", 61);
     state.remove_file(first_id).expect("remove first");
     let (second_id, second_rel, second_sha) =
         import_ready(&state, env.temp.path(), "second.png", 62);
