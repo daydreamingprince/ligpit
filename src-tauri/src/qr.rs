@@ -1628,7 +1628,111 @@ fn push_secret_value(out: &mut Vec<Secret>, value: &str) {
     out.push(Secret::new(value));
 }
 
-fn collect_payment_secret_values(bytes: &[u8], out: &mut Vec<Secret>, depth: usize) {
+fn is_hyphen_like(ch: char) -> bool {
+    matches!(
+        ch,
+        '-' | '\u{2010}'
+            | '\u{2011}'
+            | '\u{2012}'
+            | '\u{2013}'
+            | '\u{2014}'
+            | '\u{2015}'
+            | '\u{2212}'
+    )
+}
+
+fn is_date_or_time_like(value: &str) -> bool {
+    let parts: Vec<&str> = value
+        .split(|ch: char| is_hyphen_like(ch) || matches!(ch, '/' | '.'))
+        .collect();
+    if parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()))
+    {
+        let lens: Vec<usize> = parts.iter().map(|part| part.len()).collect();
+        if (lens[0] == 4 && lens[1] <= 2 && lens[2] <= 2)
+            || (lens[2] == 4 && lens[0] <= 2 && lens[1] <= 2)
+        {
+            return true;
+        }
+    }
+    if value.is_ascii()
+        && matches!(value.len(), 8 | 12 | 14)
+        && value.chars().all(|ch| ch.is_ascii_digit())
+    {
+        let year: u32 = value[0..4].parse().unwrap_or(0);
+        let month: u32 = value[4..6].parse().unwrap_or(0);
+        let day: u32 = value[6..8].parse().unwrap_or(0);
+        if (1900..=2100).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a value carried in a payment code is shaped like an account
+/// string rather than an ordinary word, short number, date or amount.
+fn looks_like_account_value(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.chars().count() < 4 || is_date_or_time_like(trimmed) {
+        return false;
+    }
+    if !trimmed.chars().any(|ch| ch.is_whitespace()) {
+        if let Some((local, domain)) = trimmed.split_once('@') {
+            if !local.is_empty()
+                && !domain.is_empty()
+                && !domain.contains('@')
+                && local.chars().any(|ch| ch.is_alphanumeric())
+                && domain.chars().any(|ch| ch.is_alphanumeric())
+            {
+                return true;
+            }
+        }
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    let has_letters = chars.iter().any(|ch| ch.is_alphabetic());
+    let has_digits = chars.iter().any(|ch| ch.is_ascii_digit());
+    let digit_count = chars.iter().filter(|ch| ch.is_ascii_digit()).count();
+    let phone_only = chars.iter().all(|ch| {
+        ch.is_ascii_digit()
+            || is_hyphen_like(*ch)
+            || matches!(ch, '+' | '(' | ')' | ' ' | '\u{00a0}' | '\t')
+    });
+    if phone_only && digit_count >= 7 {
+        return true;
+    }
+    if trimmed.chars().any(|ch| ch.is_whitespace()) {
+        return false;
+    }
+    let allowed = chars.iter().all(|ch| {
+        ch.is_alphanumeric()
+            || is_hyphen_like(*ch)
+            || matches!(ch, '_' | '.' | '/' | '+' | '=' | ':' | '#' | '~')
+    });
+    if !allowed {
+        return false;
+    }
+    let alnum_count = chars.iter().filter(|ch| ch.is_alphanumeric()).count();
+    let has_separator = chars.iter().any(|ch| {
+        is_hyphen_like(*ch) || matches!(ch, '_' | '.' | '/' | '+' | '=' | ':' | '#' | '~')
+    });
+    if has_letters && has_digits && alnum_count >= 8 {
+        return true;
+    }
+    has_letters
+        && !has_digits
+        && has_separator
+        && alnum_count >= 8
+        && chars.iter().any(|ch| ch.is_uppercase())
+}
+
+fn collect_payment_values(
+    bytes: &[u8],
+    out: &mut Vec<Secret>,
+    depth: usize,
+    account_like_only: bool,
+) {
     if depth > 4 {
         return;
     }
@@ -1643,14 +1747,46 @@ fn collect_payment_secret_values(bytes: &[u8], out: &mut Vec<Secret>, depth: usi
         let first_value_id = if depth == 0 { 2 } else { 1 };
         if (first_value_id..=25).contains(&id) {
             if let Ok(text) = std::str::from_utf8(value) {
-                if text.len() >= 4 && !text.chars().any(is_forbidden_char) {
+                if text.len() >= 4
+                    && !text.chars().any(is_forbidden_char)
+                    && (!account_like_only || looks_like_account_value(text))
+                {
                     push_secret_value(out, text);
                 }
             }
         } else if (26..=51).contains(&id) {
-            collect_payment_secret_values(value, out, depth + 1);
+            collect_payment_values(value, out, depth + 1, account_like_only);
         }
         rest = after;
+    }
+}
+
+fn collect_payment_secret_values(bytes: &[u8], out: &mut Vec<Secret>, depth: usize) {
+    collect_payment_values(bytes, out, depth, false);
+}
+
+fn collect_payment_reading_values(bytes: &[u8], out: &mut Vec<Secret>, depth: usize) {
+    collect_payment_values(bytes, out, depth, true);
+}
+
+fn collect_otpauth_secret_values(text: &str, out: &mut Vec<Secret>) {
+    if starts_with_ci(text, "otpauth://") || starts_with_ci(text, "otpauth-migration://") {
+        if text.len() <= 512 {
+            push_secret_value(out, text);
+        }
+        if let Some((_, query)) = text.split_once('?') {
+            for pair in query.split('&') {
+                let Some((key, raw_value)) = pair.split_once('=') else {
+                    continue;
+                };
+                if matches!(key.to_ascii_lowercase().as_str(), "secret" | "data") {
+                    push_secret_value(out, raw_value);
+                    if let Some(decoded) = percent_decode(raw_value) {
+                        push_secret_value(out, &decoded);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1666,24 +1802,23 @@ pub(crate) fn code_secrets(payload: impl AsRef<[u8]>) -> Vec<Secret> {
     if text.starts_with("0002") {
         collect_payment_secret_values(text.as_bytes(), &mut out, 0);
     }
-    if starts_with_ci(text, "otpauth://") || starts_with_ci(text, "otpauth-migration://") {
-        if text.len() <= 512 {
-            push_secret_value(&mut out, text);
-        }
-        if let Some((_, query)) = text.split_once('?') {
-            for pair in query.split('&') {
-                let Some((key, raw_value)) = pair.split_once('=') else {
-                    continue;
-                };
-                if matches!(key.to_ascii_lowercase().as_str(), "secret" | "data") {
-                    push_secret_value(&mut out, raw_value);
-                    if let Some(decoded) = percent_decode(raw_value) {
-                        push_secret_value(&mut out, &decoded);
-                    }
-                }
-            }
-        }
+    collect_otpauth_secret_values(text, &mut out);
+    out
+}
+
+/// Account-like values to remove from saved page readings of a payment code.
+/// Other payloads keep using `code_secrets` for their stricter handling.
+pub(crate) fn payment_reading_secrets(payload: impl AsRef<[u8]>) -> Vec<Secret> {
+    let bytes = payload.as_ref();
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    let text = text.trim();
+    if !text.starts_with("0002") {
+        return Vec::new();
     }
+    let mut out = Vec::new();
+    collect_payment_reading_values(text.as_bytes(), &mut out, 0);
     out
 }
 

@@ -2495,21 +2495,29 @@ fn scan_vault_inner(
         let Some(&new_path) = paths.first() else {
             continue;
         };
-        let normalized = metadata::normalize_rel_path(new_path);
-        if paths
-            .iter()
-            .any(|path| metadata::normalize_rel_path(path) != normalized)
-        {
-            continue;
-        }
         let Ok(Some(record)) = crate::money::read(&root, sha256) else {
             continue;
         };
-        if metadata::same_rel_path(&record.last_known_rel_path, new_path) {
+        if paths
+            .iter()
+            .any(|path| metadata::same_rel_path(path, &record.last_known_rel_path))
+        {
+            continue;
+        }
+        let target = metadata_records
+            .get(*sha256)
+            .map(|record| record.last_known_rel_path.as_str())
+            .filter(|path| {
+                paths
+                    .iter()
+                    .any(|present| metadata::same_rel_path(present, path))
+            })
+            .unwrap_or(new_path);
+        if metadata::same_rel_path(&record.last_known_rel_path, target) {
             continue;
         }
         // v0.1.0 moves and renames leave the money record path at the old place.
-        let _ = crate::money::carry_over(&root, sha256, sha256, new_path);
+        let _ = crate::money::carry_over(&root, sha256, sha256, target);
     }
     drop(paths_by_sha);
 

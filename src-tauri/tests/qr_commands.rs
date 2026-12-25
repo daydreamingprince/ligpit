@@ -254,6 +254,23 @@ fn wifi_payload(ssid: &str, password: &str) -> String {
     format!("WIFI:T:WPA;S:{ssid};P:{password};H:false;;")
 }
 
+fn payment_payload_with_template_fields(fields: &[(&str, &str)], name: &str) -> String {
+    let mut template = tlv("00", "com.example.pay");
+    for (id, value) in fields {
+        template.push_str(&tlv(id, value));
+    }
+    let mut body = String::new();
+    body.push_str(&tlv("00", "01"));
+    body.push_str(&tlv("01", "12"));
+    body.push_str(&tlv("26", &template));
+    body.push_str(&tlv("53", "608"));
+    body.push_str(&tlv("58", "PH"));
+    body.push_str(&tlv("59", name));
+    body.push_str(&tlv("60", "Quezon City"));
+    let with_header = format!("{body}6304");
+    format!("{with_header}{:04X}", crc16(with_header.as_bytes()))
+}
+
 fn import_one(state: &AppState, env: &Env, name: &str, bytes: &[u8]) -> (i64, String, String) {
     let source = env.src(name);
     write_file(&source, bytes);
@@ -1776,4 +1793,48 @@ fn desk_suggestion_says_which_waiting_pictures_have_a_readable_code_without_read
         looks_while_reading,
         "the desk suggestion must use the saved code check, not read the picture again"
     );
+}
+
+#[test]
+fn label_refusals_keep_refusing_plain_payment_values_and_full_accounts() {
+    let env = Env::new("qr-commands-label-refusals-kept");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let account = "INVENTEDACCOUNT-LABEL-7788";
+    let payload = payment_payload_with_template_fields(
+        &[
+            ("01", "2026"),
+            ("02", "1250"),
+            ("03", "MAIN"),
+            ("04", "coffee and bread"),
+            ("05", account),
+        ],
+        "Ate Joy",
+    );
+    let (_, _, sha) = import_one(
+        &state,
+        &env,
+        "invented-labels.png",
+        &png_bytes(&square_qr_image(&payload, 5)),
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let record_path = record_path(&env.root, &sha);
+    let before = read_file(&record_path);
+    let picture_rel = read_record_existing(&env.root, &sha).last_known_rel_path;
+    let picture_before = read_file(&env.path(&picture_rel));
+    for label in [
+        "2026",
+        "1250",
+        "MAIN",
+        "coffee and bread",
+        "prefix coffee and bread suffix",
+        account,
+        &account.to_lowercase(),
+    ] {
+        let error = state
+            .qr_set_labels(&sha, QrKind::Payment, Some(label), None)
+            .expect_err("a value carried by the payment code is still refused as a label");
+        assert!(!error.message.contains(account));
+        assert_eq!(read_file(&record_path), before);
+        assert_eq!(read_file(&env.path(&picture_rel)), picture_before);
+    }
 }

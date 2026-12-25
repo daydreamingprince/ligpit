@@ -1446,7 +1446,77 @@ fn line_names_password(line: &str) -> bool {
     compact.contains("password") || compact.contains("passphrase") || compact.contains("passcode")
 }
 
-fn remove_secret_occurrences(text: &str, secret: &str) -> String {
+fn is_secret_separator(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '-' | '\u{2010}'
+                | '\u{2011}'
+                | '\u{2012}'
+                | '\u{2013}'
+                | '\u{2014}'
+                | '\u{2015}'
+                | '\u{2212}'
+        )
+}
+
+fn is_hyphen_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '-' | '\u{2010}'
+            | '\u{2011}'
+            | '\u{2012}'
+            | '\u{2013}'
+            | '\u{2014}'
+            | '\u{2015}'
+            | '\u{2212}'
+    )
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+fn secret_has_word_edges(chars: &[char], first: usize, last: usize, key: &[char]) -> bool {
+    if first > 0 && is_word_char(chars[first - 1]) {
+        return false;
+    }
+    if last + 1 < chars.len() && is_word_char(chars[last + 1]) {
+        return false;
+    }
+    let starts_numeric = key
+        .first()
+        .is_some_and(|ch| ch.is_ascii_digit() || *ch == '+');
+    let ends_numeric = key.last().is_some_and(|ch| ch.is_ascii_digit());
+    if ends_numeric
+        && last + 2 < chars.len()
+        && chars[last + 1] == '.'
+        && chars[last + 2].is_ascii_digit()
+    {
+        return false;
+    }
+    if starts_numeric {
+        let mut index = first;
+        while index > 0 && is_hyphen_char(chars[index - 1]) {
+            index -= 1;
+        }
+        if index < first && index > 0 && chars[index - 1].is_ascii_digit() {
+            return false;
+        }
+    }
+    if ends_numeric {
+        let mut index = last + 1;
+        while index < chars.len() && is_hyphen_char(chars[index]) {
+            index += 1;
+        }
+        if index > last + 1 && index < chars.len() && chars[index].is_ascii_digit() {
+            return false;
+        }
+    }
+    true
+}
+
+fn remove_secret_occurrences_strict(text: &str, secret: &str) -> String {
     let secret_key: String = secret
         .chars()
         .filter(|ch| !ch.is_whitespace())
@@ -1496,6 +1566,54 @@ fn remove_secret_occurrences(text: &str, secret: &str) -> String {
     out
 }
 
+fn remove_secret_occurrences(text: &str, secret: &str) -> String {
+    let secret_key: Vec<char> = secret
+        .chars()
+        .filter(|ch| !is_secret_separator(*ch))
+        .flat_map(|ch| ch.to_lowercase())
+        .collect();
+    if secret_key.is_empty() {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let units: Vec<(usize, char)> = chars
+        .iter()
+        .enumerate()
+        .filter(|(_, ch)| !is_secret_separator(**ch))
+        .flat_map(|(index, ch)| ch.to_lowercase().map(move |lower| (index, lower)))
+        .collect();
+    if units.len() < secret_key.len() {
+        return text.to_string();
+    }
+    let mut removed = vec![false; chars.len()];
+    let mut cursor = 0usize;
+    while cursor + secret_key.len() <= units.len() {
+        let matches = units[cursor..cursor + secret_key.len()]
+            .iter()
+            .zip(secret_key.iter())
+            .all(|((_, unit), key)| unit == key);
+        if matches {
+            let first = units[cursor].0;
+            let last = units[cursor + secret_key.len() - 1].0;
+            if secret_has_word_edges(&chars, first, last, &secret_key) {
+                for slot in &mut removed[first..=last] {
+                    *slot = true;
+                }
+                cursor += secret_key.len();
+                continue;
+            }
+        }
+        cursor += 1;
+    }
+    let mut out = String::with_capacity(text.len());
+    for (index, ch) in chars.into_iter().enumerate() {
+        if !removed[index] {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn sanitize_reading(mut reading: Reading, check: &CodeCheckOutcome) -> Reading {
     if matches!(check, CodeCheckOutcome::CouldNotCheck { seen: true, .. }) {
         reading.state = OcrFileState::Done;
@@ -1506,7 +1624,8 @@ fn sanitize_reading(mut reading: Reading, check: &CodeCheckOutcome) -> Reading {
     }
     let mut sign_in = false;
     let mut has_wifi = false;
-    let mut secrets: Vec<qr::Secret> = Vec::new();
+    let mut strict_secrets: Vec<qr::Secret> = Vec::new();
+    let mut payment_secrets: Vec<qr::Secret> = Vec::new();
     for code in check.codes() {
         let payload = code.payload.expose();
         match qr::understand(payload).kind {
@@ -1514,7 +1633,15 @@ fn sanitize_reading(mut reading: Reading, check: &CodeCheckOutcome) -> Reading {
             qr::QrKind::Wifi => has_wifi = true,
             _ => {}
         }
-        secrets.extend(qr::code_secrets(payload));
+        let is_payment = std::str::from_utf8(payload)
+            .ok()
+            .map(str::trim)
+            .is_some_and(|text| text.starts_with("0002"));
+        if is_payment {
+            payment_secrets.extend(qr::payment_reading_secrets(payload));
+        } else {
+            strict_secrets.extend(qr::code_secrets(payload));
+        }
     }
     if sign_in {
         reading.state = OcrFileState::Done;
@@ -1534,10 +1661,14 @@ fn sanitize_reading(mut reading: Reading, check: &CodeCheckOutcome) -> Reading {
         lines.push(line);
     }
     let mut text = lines.join("\n");
-    for secret in &secrets {
+    for secret in &strict_secrets {
+        text = remove_secret_occurrences_strict(&text, secret.expose());
+    }
+    for secret in &payment_secrets {
         text = remove_secret_occurrences(&text, secret.expose());
     }
-    if text != reading.text || has_wifi || !secrets.is_empty() {
+    if text != reading.text || has_wifi || !strict_secrets.is_empty() || !payment_secrets.is_empty()
+    {
         let cleaned: Vec<&str> = text
             .split('\n')
             .filter(|line| !line.trim().is_empty())

@@ -431,6 +431,23 @@ fn wifi_payload(ssid: &str, password: &str) -> String {
     format!("WIFI:T:WPA;S:{ssid};P:{password};H:false;;")
 }
 
+fn payment_payload_with_nested_fields(guid: &str, fields: &[(&str, &str)], name: &str) -> String {
+    let mut template = tlv("00", guid);
+    for (id, value) in fields {
+        template.push_str(&tlv(id, value));
+    }
+    let mut body = String::new();
+    body.push_str(&tlv("00", "01"));
+    body.push_str(&tlv("01", "12"));
+    body.push_str(&tlv("26", &template));
+    body.push_str(&tlv("52", "5999"));
+    body.push_str(&tlv("53", "608"));
+    body.push_str(&tlv("59", name));
+    body.push_str(&tlv("60", "Quezon City"));
+    let with_header = format!("{body}6304");
+    format!("{with_header}{:04X}", crc16_bytes(with_header.as_bytes()))
+}
+
 fn import_one(state: &AppState, source: &Path) -> (i64, String, String, bool) {
     let raw = source.to_string_lossy().into_owned();
     let results = state
@@ -2522,4 +2539,321 @@ fn restoring_a_trashed_qr_copy_keeps_a_newer_shared_record_from_a_new_copy() {
         .iter()
         .any(|hit| hit.path == second_path || hit.path == restored.file.path));
     let _ = old_rel;
+}
+
+fn normalized_for_secret(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| {
+            !ch.is_whitespace()
+                && !matches!(
+                    *ch,
+                    '-' | '\u{2010}'
+                        | '\u{2011}'
+                        | '\u{2012}'
+                        | '\u{2013}'
+                        | '\u{2014}'
+                        | '\u{2015}'
+                        | '\u{2212}'
+                )
+        })
+        .flat_map(|ch| ch.to_lowercase())
+        .collect()
+}
+
+fn assert_tree_has_no_secret_form(root: &Path, secret: &str) {
+    let needle = normalized_for_secret(secret);
+    assert!(!needle.is_empty());
+    for path in sorted_tree(root) {
+        if path.is_dir() {
+            continue;
+        }
+        let bytes = read_file(&path);
+        let text = String::from_utf8_lossy(&bytes);
+        let compact = normalized_for_secret(&text);
+        assert!(
+            !compact.contains(&needle),
+            "invented secret {secret:?} leaked in a grouped or changed form into {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn payment_receipt_keeps_ordinary_words_and_same_suggestion_as_plain_receipt() {
+    let env = Env::new("qr-folder-payment-keeps-words");
+    let account = "INVENTEDACCOUNT-OCR-4488";
+    let width = 600u32;
+    let plain_width = 599u32;
+    let text = format!(
+        "CORNER SHOP\nDate 2026-08-08\nRice 1250.00\nTotal 11250.00\nDiscount 1 250.00\nMAIN STREET\ncoffee and bread\nBranch 1234\nAccount {account}\nThank you"
+    );
+    let plain_text = "CORNER SHOP\nDate 2026-08-08\nRice 1250.00\nTotal 11250.00\nDiscount 1 250.00\nMAIN STREET\ncoffee and bread\nBranch 1234\nThank you";
+    let engine = WidthEngine::new(&[(width, text.as_str()), (plain_width, plain_text)]);
+    let state = env.ready(engine);
+    let payload = payment_payload_with_nested_fields(
+        "com.example.pay",
+        &[
+            ("01", "2026"),
+            ("02", "1250"),
+            ("03", "MAIN"),
+            ("04", "coffee and bread"),
+            ("05", "1234"),
+            ("06", account),
+        ],
+        "Corner Shop",
+    );
+    let coded_source = env.src("invented-coded-receipt.png");
+    write_source(&coded_source, &png_bytes(&receipt_with_small_qr(&payload)));
+    let plain_source = env.src("invented-plain-receipt.png");
+    let plain_image = RgbImage::from_pixel(plain_width, 900, Rgb([250, 250, 250]));
+    write_source(&plain_source, &png_bytes(&plain_image));
+
+    let coded = state
+        .import_paths(vec![coded_source.to_string_lossy().into_owned()])
+        .expect("coded receipt imports");
+    let plain = state
+        .import_paths(vec![plain_source.to_string_lossy().into_owned()])
+        .expect("plain receipt imports");
+    assert_eq!(coded.len(), 1);
+    assert_eq!(plain.len(), 1);
+    assert!(
+        !coded[0].in_qr_codes,
+        "a receipt with a small code stays ordinary"
+    );
+    let coded_id = coded[0].id.expect("coded id");
+    let plain_id = plain[0].id.expect("plain id");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+
+    let coded_text = state
+        .get_preview_text(coded_id)
+        .expect("coded preview")
+        .text;
+    for kept in [
+        "CORNER SHOP",
+        "2026-08-08",
+        "Rice 1250.00",
+        "Total 11250.00",
+        "Discount 1 250.00",
+        "MAIN STREET",
+        "coffee and bread",
+        "Branch 1234",
+        "Thank you",
+    ] {
+        assert!(
+            coded_text.contains(kept),
+            "ordinary receipt words {kept:?} were lost from {coded_text:?}"
+        );
+    }
+    assert!(
+        !normalized_for_secret(&coded_text).contains(&normalized_for_secret(account)),
+        "account was left in read text: {coded_text:?}"
+    );
+    assert_tree_has_no_secret_form(&env.root, account);
+    assert_tree_has_no_secret_form(&env.app_data, account);
+    assert!(state
+        .search(account)
+        .expect("search account")
+        .results
+        .is_empty());
+    assert!(state
+        .search("4488")
+        .expect("search tail")
+        .results
+        .is_empty());
+
+    let coded_view = state.suggest_file(coded_id).expect("coded suggestion");
+    let plain_view = state.suggest_file(plain_id).expect("plain suggestion");
+    assert_eq!(coded_view.filename, plain_view.filename);
+    assert_eq!(coded_view.base_filename, plain_view.base_filename);
+    assert_eq!(coded_view.date, plain_view.date);
+    assert_eq!(coded_view.store, plain_view.store);
+    assert_eq!(coded_view.shelf, plain_view.shelf);
+    assert_eq!(coded_view.money, plain_view.money);
+    assert_eq!(coded_view.date, "2026-08-08");
+    assert!(coded_view
+        .store
+        .as_deref()
+        .unwrap_or("")
+        .to_lowercase()
+        .contains("corner"));
+    assert!(coded_view.money.is_some(), "the receipt keeps its total");
+}
+
+#[test]
+fn payment_account_is_hidden_in_spaced_hyphenated_split_and_mixed_case_forms() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("spaced", "09175550123", "Account 0917 555 0123"),
+        ("hyphenated", "09175550123", "Account 0917-555-0123"),
+        ("two-line", "09175550123", "Account 0917 555\n0123"),
+        (
+            "other-case",
+            "INVENTEDACCOUNT-Case-7745",
+            "Account inventedaccount-case-7745",
+        ),
+        (
+            "email-case",
+            "Sample.Person@Example.Test",
+            "Mail sample.person@example.test",
+        ),
+    ];
+    for (name, account, printed) in cases {
+        let env = Env::new(&format!("qr-folder-payment-form-{name}"));
+        let width = 600u32;
+        let text = format!(
+            "CORNER SHOP\nDate 2026-08-08\nTotal 11250.00\nMAIN STREET\ncoffee and bread\n{printed}\nThank you"
+        );
+        let engine = WidthEngine::new(&[(width, text.as_str())]);
+        let state = env.ready(engine);
+        let payload = payment_payload_with_nested_fields(
+            "com.example.pay",
+            &[("01", account)],
+            "Corner Shop",
+        );
+        let source = env.src("invented-account-form.png");
+        write_source(&source, &png_bytes(&receipt_with_small_qr(&payload)));
+        let result = state
+            .import_paths(vec![source.to_string_lossy().into_owned()])
+            .expect("receipt imports");
+        assert_eq!(result.len(), 1);
+        assert!(!result[0].in_qr_codes);
+        let id = result[0].id.expect("receipt id");
+        assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+        let preview = state.get_preview_text(id).expect("preview").text;
+        assert!(
+            !normalized_for_secret(&preview).contains(&normalized_for_secret(account)),
+            "{name}: account form was left in read text: {preview:?}"
+        );
+        for kept in [
+            "CORNER SHOP",
+            "2026-08-08",
+            "Total 11250.00",
+            "MAIN STREET",
+            "coffee and bread",
+            "Thank you",
+        ] {
+            assert!(
+                preview.contains(kept),
+                "{name}: ordinary words {kept:?} were lost from {preview:?}"
+            );
+        }
+        assert_tree_has_no_secret_form(&env.root, account);
+        assert_tree_has_no_secret_form(&env.app_data, account);
+        let search_term = if account.contains('@') {
+            "sample.person"
+        } else if account.chars().all(|ch| ch.is_ascii_digit()) {
+            "09175550123"
+        } else {
+            "inventedaccount-case-7745"
+        };
+        assert!(
+            state
+                .search(search_term)
+                .expect("search account")
+                .results
+                .is_empty(),
+            "{name}: account form was found in the index"
+        );
+        assert!(
+            !state
+                .search("CORNER")
+                .expect("search shop")
+                .results
+                .is_empty(),
+            "{name}: surviving words are still indexed"
+        );
+    }
+}
+
+#[test]
+fn payment_value_inside_a_longer_number_leaves_the_number_alone() {
+    let env = Env::new("qr-folder-payment-longer-number");
+    let width = 600u32;
+    let text = "CORNER SHOP\nDate 2026-08-08\nToken 555 0123\nLong 55501234\nPre 15550123\nRice 1250.00\nTotal 11250.00\nDiscount 1 250.00\nMAIN STREET\ncoffee and bread\nThank you";
+    let engine = WidthEngine::new(&[(width, text)]);
+    let state = env.ready(engine);
+    let payload = payment_payload_with_nested_fields(
+        "com.example.pay",
+        &[("01", "1250"), ("02", "5550123")],
+        "Corner Shop",
+    );
+    let source = env.src("invented-longer-number.png");
+    write_source(&source, &png_bytes(&receipt_with_small_qr(&payload)));
+    let result = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("receipt imports");
+    assert_eq!(result.len(), 1);
+    let id = result[0].id.expect("receipt id");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let preview = state.get_preview_text(id).expect("preview").text;
+    for kept in [
+        "Long 55501234",
+        "Pre 15550123",
+        "Rice 1250.00",
+        "Total 11250.00",
+        "Discount 1 250.00",
+        "MAIN STREET",
+        "coffee and bread",
+    ] {
+        assert!(
+            preview.contains(kept),
+            "part of a longer number or ordinary words were cut: {kept:?} missing from {preview:?}"
+        );
+    }
+    assert!(
+        !preview.contains("555 0123"),
+        "the full account value was left in read text: {preview:?}"
+    );
+}
+
+#[test]
+fn wifi_short_or_ordinary_password_is_still_hidden_from_read_text() {
+    for (name, password, text) in [
+        ("short", "cat", "Guest network for the cat\nKeep this line"),
+        ("ordinary", "MAIN", "MAIN STREET\nKeep this line"),
+    ] {
+        let env = Env::new(&format!("qr-folder-wifi-short-{name}"));
+        let width = 600u32;
+        let engine = WidthEngine::new(&[(width, text)]);
+        let state = env.ready(engine);
+        let source = env.src("invented-wifi-short.png");
+        write_source(
+            &source,
+            &png_bytes(&receipt_with_small_qr(&wifi_payload(
+                "Sample Home",
+                password,
+            ))),
+        );
+        let result = state
+            .import_paths(vec![source.to_string_lossy().into_owned()])
+            .expect("receipt imports");
+        assert_eq!(result.len(), 1);
+        let id = result[0].id.expect("receipt id");
+        assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+        let preview = state.get_preview_text(id).expect("preview").text;
+        assert!(
+            !preview.contains(password),
+            "{name}: short Wi-Fi password was left in read text: {preview:?}"
+        );
+        assert!(preview.contains("Keep this line"));
+        let search_term = if password == "cat" { "cat" } else { "main" };
+        assert!(
+            state
+                .search(search_term)
+                .expect("search password")
+                .results
+                .is_empty(),
+            "{name}: Wi-Fi password was indexed"
+        );
+        for path in sorted_tree(&env.root.join(".ligpit").join("ocr")) {
+            if path.is_file() {
+                let saved = String::from_utf8_lossy(&read_file(&path)).into_owned();
+                assert!(
+                    !saved.contains(password),
+                    "{name}: Wi-Fi password was saved in {}",
+                    path.display()
+                );
+            }
+        }
+    }
 }
