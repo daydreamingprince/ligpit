@@ -570,6 +570,8 @@ impl AppState {
             }
         }
 
+        #[cfg(windows)]
+        let recycled_attrs = crate::trash::take_readonly_for_move(trashed_path);
         let moved = (|| -> Result<(String, String, i64, i64), CommandError> {
             let _storage = self.lock_storage();
             let dest_dir = ensure_restore_dir(&session, &parent_rel)?;
@@ -597,6 +599,8 @@ impl AppState {
         {
             Ok(moved) => moved,
             Err(error) => {
+                #[cfg(windows)]
+                crate::trash::put_attributes_back(trashed_path, recycled_attrs);
                 if money_written_before_move && !money_file_existed {
                     let _ = crate::money::remove(&session.root, &record.row.sha256);
                 }
@@ -606,6 +610,12 @@ impl AppState {
                 return Err(error);
             }
         };
+        #[cfg(windows)]
+        {
+            let restored_path = join_rel(&session.root, &restored_rel_path);
+            crate::trash::put_attributes_back(&restored_path, recycled_attrs);
+            crate::trash::remove_recycle_metadata(trashed_path);
+        }
         if !parent_existed && crate::vault::is_year_dir_rel(&parent_rel) {
             self.mark_session_created_year_dir(&session, &parent_rel);
         }

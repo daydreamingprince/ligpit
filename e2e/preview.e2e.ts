@@ -178,16 +178,18 @@ test('a file that vanishes under an open drawer is said to be gone, by name', as
   await expect(preview.locator('h1')).toContainText(title!.split(', ')[1]!.replaceAll(' ', '-'));
 });
 
-test('a locked PDF says it needs its password and offers only Remove and Close', async ({ page }) => {
-  await pretend(page, 'mac');
-  await openApp(page, { inbox: [{ id: 1, key: 'locked' }] });
-  await page.locator('button.sheet').click();
-  const preview = page.locator('.preview');
-  await expect(preview).toContainText('This PDF needs its password');
-  await expect(preview.getByRole('button')).toHaveCount(2);
-  await expect(preview.getByRole('button', { name: /Remove/ })).toBeVisible();
-  await expect(preview.getByRole('button', { name: /Close/ })).toBeVisible();
-});
+for (const computer of ['mac', 'windows'] as const) {
+  test(`a locked PDF says it needs its password and offers only Remove and Close on ${computer}`, async ({ page }) => {
+    await pretend(page, computer);
+    await openApp(page, { inbox: [{ id: 1, key: 'locked' }] });
+    await page.locator('button.sheet').click();
+    const preview = page.locator('.preview');
+    await expect(preview).toContainText('This PDF needs its password');
+    await expect(preview.getByRole('button')).toHaveCount(2);
+    await expect(preview.getByRole('button', { name: /Remove/ })).toBeVisible();
+    await expect(preview.getByRole('button', { name: /Close/ })).toBeVisible();
+  });
+}
 
 test('one page has no page controls, and a waiting paper is on your desk', async ({ page }) => {
   await openApp(page, { inbox: [{ id: 1, key: 'warranty' }] });

@@ -13,7 +13,7 @@
 // Cargo tool plus an msedgedriver that must match the runner's WebView2 version.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -302,6 +302,19 @@ function shaOrNull(file) {
 
 function filesWithHash(root, hash) {
   return walkFiles(root).filter((file) => shaOrNull(file) === hash);
+}
+
+function recycleBinMatches(root, hash) {
+  const driveRoot = path.parse(path.resolve(root)).root;
+  return walkFiles(join(driveRoot, '$Recycle.Bin')).filter(
+    (file) => path.basename(file).startsWith('$R') && shaOrNull(file) === hash,
+  );
+}
+
+function recycleMetadataPartner(recycledFile) {
+  const name = path.basename(recycledFile);
+  assert.ok(name.startsWith('$R'), `not a recycled $R file: ${recycledFile}`);
+  return join(path.dirname(recycledFile), `$I${name.slice(2)}`);
 }
 
 function assertNoPartials(root) {
@@ -1208,6 +1221,9 @@ async function visitScenario(ctx, known) {
     assert.ok(existsSync(settingsFile), 'settings.json should be saved outside the Vault');
     const savedSettings = JSON.parse(readFileSync(settingsFile, 'utf8'));
     assert.ok(samePath(savedSettings.vault_path, vaultRoot), `settings vault_path should be ${vaultRoot}, got ${savedSettings.vault_path}`);
+    mkdirSync(join(vaultRoot, '.ligpit', 'imported'), { recursive: true });
+    writeFileSync(join(vaultRoot, '.ligpit', 'imported', pngSha), '1\n');
+    log('seeded the copied-in mark for receipt.png so Remove says Copy moved');
     await expect(page.locator('.sentence')).toBeVisible();
     await snap(page, 'visit-02-desk-after-choosing');
   });
@@ -1291,6 +1307,46 @@ async function visitScenario(ctx, known) {
     assertNoPartials(vaultRoot);
     log(`filed again on disk: ${relative(vaultRoot, filed)}`);
     await snap(page, 'visit-06-filed-again');
+  });
+
+  await steps.step('remove a waiting paper to the Recycle Bin and Undo puts it back', async () => {
+    const page = pageRef.current;
+    let binnedPath = null;
+    let partnerPath = null;
+    try {
+      const selected = await selectPaperMatching(page, /Coffee|11\.75/i, 'the waiting receipt.png', log);
+      log(`selected waiting picture sentence: ${selected.replace(/\s+/g, ' ').trim()}`);
+      await page.locator('.stage [data-remove]').click();
+      const dialog = page.getByRole('alertdialog');
+      await expect(dialog).toBeVisible({ timeout: 10_000 });
+      await expect(dialog.getByRole('button', { name: 'Move to Recycle Bin' })).toBeVisible();
+      await dialog.getByRole('button', { name: 'Move to Recycle Bin' }).click();
+      await expect(page.locator('.slip.on')).toContainText('Copy moved to the Recycle Bin.', { timeout: 10_000 });
+      await waitFor('receipt.png left Inbox for the Recycle Bin', 10_000, () => !existsSync(join(inbox, pngName)));
+      binnedPath = await waitFor('receipt.png in the Recycle Bin by hash', 10_000, () => {
+        const matches = recycleBinMatches(vaultRoot, pngSha);
+        return matches.length > 0 ? matches[0] : null;
+      });
+      partnerPath = recycleMetadataPartner(binnedPath);
+      assertFileBytes(binnedPath, pngBytes, 'recycled receipt.png');
+      assert.ok(existsSync(partnerPath), `$I partner should exist in the Recycle Bin: ${partnerPath}`);
+      log(`Recycle Bin has receipt.png as ${binnedPath} (sha ${pngSha.slice(0, 12)}), $I partner ${partnerPath}`);
+      await page.locator('.slip.on').getByRole('button', { name: /Undo/ }).click();
+      await expect(page.locator('.slip')).toContainText('Put back.', { timeout: 10_000 });
+      await waitFor('receipt.png back in Inbox', 10_000, () => existsSync(join(inbox, pngName)));
+      assertFileBytes(join(inbox, pngName), pngBytes, 'receipt.png after Undo from the Recycle Bin');
+      assert.equal(existsSync(binnedPath), false, 'the recycled $R file should be gone after Undo');
+      assert.equal(existsSync(partnerPath), false, 'its own $I partner should be gone after Undo');
+      await snap(page, 'visit-06b-recycled-and-undone');
+    } catch (error) {
+      if (binnedPath && existsSync(binnedPath) && !existsSync(join(inbox, pngName))) {
+        try { renameSync(binnedPath, join(inbox, pngName)); } catch {}
+      }
+      if (partnerPath && existsSync(partnerPath)) {
+        try { unlinkSync(partnerPath); } catch {}
+      }
+      throw error;
+    }
   });
 
   await steps.step('search for a word from the paper', async () => {

@@ -1,4 +1,5 @@
 import { isMac } from '../shell/platform';
 
-/** The core can only use the Mac's Trash so far. Where it can't remove, nothing offers to. */
-export const canRemove = () => isMac();
+/** Removing is offered on macOS and Windows, where the system Trash or Recycle Bin keeps the paper. */
+export const canRemove = () =>
+  isMac() || /^Win/.test(navigator.platform) || /Windows/.test(navigator.userAgent);
