@@ -185,12 +185,6 @@ for (const scheme of ['light', 'dark'] as const) {
       ['run', '--quiet', '--manifest-path', path.join('src-tauri', 'Cargo.toml'), '--example', 'qr_scan', '--', ...files],
       {
         cwd: root,
-        env: {
-          ...process.env,
-          CARGO_INCREMENTAL: '0',
-          CARGO_PROFILE_DEV_DEBUG: 'line-tables-only',
-          CARGO_PROFILE_TEST_DEBUG: 'line-tables-only',
-        },
         encoding: 'utf8',
         timeout: 180_000,
       },

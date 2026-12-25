@@ -106,6 +106,8 @@ jobs:
       - name: Install Playwright browsers
         if: ${{ hashFiles('playwright.config.ts') != '' }}
         run: npx playwright install chromium webkit
+      - name: Build the code reader used by the screen tests
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --example qr_scan
       - name: Run Playwright tests
         if: ${{ hashFiles('playwright.config.ts') != '' }}
         run: npx playwright test
@@ -268,6 +270,8 @@ jobs:
       - name: Install Playwright browser
         if: ${{ hashFiles('playwright.config.ts') != '' }}
         run: npx playwright install chromium
+      - name: Build the code reader used by the screen tests
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml --example qr_scan
       - name: Run Playwright tests
         if: ${{ hashFiles('playwright.config.ts') != '' }}
         run: npx playwright test
