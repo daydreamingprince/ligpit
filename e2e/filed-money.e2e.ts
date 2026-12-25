@@ -132,52 +132,53 @@ for (const theme of ['light', 'dark']) {
 
 for (const [width, height] of [[1200, 780], [960, 640]] as const) {
   for (const zoom of [100, 200]) {
-    test(`a filed amount and a reminder with a note fit at ${width} wide with ${zoom}% text`, async ({ page }) => {
-      // The Remove button is only on the Mac for now.
-      await pretend(page, 'mac');
-      await page.setViewportSize({ width, height });
-      await openApp(page, {
-        shelves: [[0, null], [0, null], [0, null], [0, null], [0, null], [0, null]],
-        inbox: [{
-          id: 1,
-          key: 'warranty',
-          view: { reminderNote: 'Pay at the counter on Quay Lane' },
-          suggestion: { money: MONEY },
-        }],
+    for (const computer of ['mac', 'windows'] as const) {
+      test(`a filed amount and a reminder with a note fit at ${width} wide with ${zoom}% text on ${computer}`, async ({ page }) => {
+        await pretend(page, computer);
+        await page.setViewportSize({ width, height });
+        await openApp(page, {
+          shelves: [[0, null], [0, null], [0, null], [0, null], [0, null], [0, null]],
+          inbox: [{
+            id: 1,
+            key: 'warranty',
+            view: { reminderNote: 'Pay at the counter on Quay Lane' },
+            suggestion: { money: MONEY },
+          }],
+        });
+        await page.getByRole('button', { name: /File it/ }).click();
+        await page.locator('[data-shelf="Warranties"]').click();
+        await expect(page.locator('.filed .filed-scroll > div:first-child > .sentence')).toContainText('for ₱1,250.00.');
+        await page.evaluate((size) => { document.documentElement.style.fontSize = `${size}%`; }, zoom);
+        await expect(page.locator('.filed .filed-scroll > div:first-child > .sentence')).toContainText('for ₱1,250.00.');
+        const scroll = page.locator('.filed-scroll');
+        await page.waitForTimeout(100);
+        const metrics = await scroll.evaluate((el) => {
+          const style = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return {
+            overflow: el.scrollHeight > el.clientHeight + 1,
+            mask: style.maskImage !== 'none' || style.webkitMaskImage !== 'none',
+            top: r.top,
+            bottom: r.bottom,
+          };
+        });
+        if (metrics.overflow) expect(metrics.mask, 'the foot fades while there is more below').toBe(true);
+        const remove = page.getByRole('button', { name: /^Remove / }).filter({ hasText: 'Remove…' }).last();
+        await remove.scrollIntoViewIfNeeded();
+        await expect(remove).toBeInViewport({ ratio: 1 });
+        const visible = await scroll.evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          const button = [...document.querySelectorAll<HTMLElement>('.filed-scroll > .remove-ask, .filed-scroll button')]
+            .find((b) => (b.getAttribute('aria-label') ?? b.textContent ?? '').startsWith('Remove') && /Remove…/.test(b.textContent ?? ''));
+          if (!button) return null;
+          const r = button.getBoundingClientRect();
+          const at = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+          return { inside: r.top >= box.top - 1 && r.bottom <= box.bottom + 1, hit: !!at && (button.contains(at) || button === at) };
+        });
+        expect(visible, 'Remove… is whole and not covered').toEqual({ inside: true, hit: true });
+        expect(await layoutIssues(page)).toEqual([]);
       });
-      await page.getByRole('button', { name: /File it/ }).click();
-      await page.locator('[data-shelf="Warranties"]').click();
-      await expect(page.locator('.filed .filed-scroll > div:first-child > .sentence')).toContainText('for ₱1,250.00.');
-      await page.evaluate((size) => { document.documentElement.style.fontSize = `${size}%`; }, zoom);
-      await expect(page.locator('.filed .filed-scroll > div:first-child > .sentence')).toContainText('for ₱1,250.00.');
-      const scroll = page.locator('.filed-scroll');
-      await page.waitForTimeout(100);
-      const metrics = await scroll.evaluate((el) => {
-        const style = getComputedStyle(el);
-        const r = el.getBoundingClientRect();
-        return {
-          overflow: el.scrollHeight > el.clientHeight + 1,
-          mask: style.maskImage !== 'none' || style.webkitMaskImage !== 'none',
-          top: r.top,
-          bottom: r.bottom,
-        };
-      });
-      if (metrics.overflow) expect(metrics.mask, 'the foot fades while there is more below').toBe(true);
-      const remove = page.getByRole('button', { name: /^Remove / }).filter({ hasText: 'Remove…' }).last();
-      await remove.scrollIntoViewIfNeeded();
-      await expect(remove).toBeInViewport({ ratio: 1 });
-      const visible = await scroll.evaluate((el) => {
-        const box = el.getBoundingClientRect();
-        const button = [...document.querySelectorAll<HTMLElement>('.filed-scroll > .remove-ask, .filed-scroll button')]
-          .find((b) => (b.getAttribute('aria-label') ?? b.textContent ?? '').startsWith('Remove') && /Remove…/.test(b.textContent ?? ''));
-        if (!button) return null;
-        const r = button.getBoundingClientRect();
-        const at = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-        return { inside: r.top >= box.top - 1 && r.bottom <= box.bottom + 1, hit: !!at && (button.contains(at) || button === at) };
-      });
-      expect(visible, 'Remove… is whole and not covered').toEqual({ inside: true, hit: true });
-      expect(await layoutIssues(page)).toEqual([]);
-    });
+    }
   }
 }
 

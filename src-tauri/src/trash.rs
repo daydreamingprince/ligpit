@@ -88,7 +88,7 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(windows)))]
 mod platform {
     use super::{Trash, TrashError};
     use std::path::{Path, PathBuf};
@@ -110,6 +110,660 @@ mod platform {
         Arc::new(SystemTrash)
     }
 }
+
+#[cfg(windows)]
+mod platform {
+    use super::{Trash, TrashError};
+    use std::ffi::c_void;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+    use windows::core::{Error, HRESULT, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
+    use windows::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetFileAttributesW, GetVolumeInformationW,
+        GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, QueryDosDeviceW, SetFileAttributesW,
+        FILE_ATTRIBUTE_READONLY, FILE_FLAGS_AND_ATTRIBUTES,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx,
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows::Win32::System::Registry::{
+        RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD,
+    };
+    use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
+    use windows::Win32::UI::Shell::{
+        FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
+        IShellItem, SHCreateItemFromParsingName, SHQueryRecycleBinW, FOFX_RECYCLEONDELETE,
+        FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHQUERYRBINFO,
+        SIGDN_FILESYSPATH, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    };
+
+    const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
+    const RECYCLE_FLAGS: u32 = TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32;
+    const E_FAIL: HRESULT = HRESULT(0x80004005u32 as i32);
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn from_wide(units: &[u16]) -> String {
+        let end = units
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(units.len());
+        String::from_utf16_lossy(&units[..end])
+    }
+
+    /// Normalizes a local drive path and rejects network, device and substituted forms.
+    fn local_drive_parts(path: &Path) -> Option<(String, String)> {
+        let text = path.to_str()?;
+        let ordinary = if let Some(rest) = text.strip_prefix(r"\\?\") {
+            if rest.starts_with("UNC\\") {
+                return None;
+            }
+            rest
+        } else {
+            text
+        };
+        if ordinary.starts_with(r"\\") || ordinary.starts_with("//") {
+            return None;
+        }
+        let bytes = ordinary.as_bytes();
+        if bytes.len() < 3
+            || !bytes[0].is_ascii_alphabetic()
+            || bytes[1] != b':'
+            || !(bytes[2] == b'\\' || bytes[2] == b'/')
+        {
+            return None;
+        }
+        let normalized = ordinary.replace('/', "\\");
+        if normalized[3..].contains(':') {
+            return None;
+        }
+        let root = format!("{}:\\", normalized[..1].to_ascii_uppercase());
+        Some((root, normalized))
+    }
+
+    fn extended_path(path: &Path) -> Option<PathBuf> {
+        let (_, normalized) = local_drive_parts(path)?;
+        Some(PathBuf::from(format!(r"\\?\{normalized}")))
+    }
+
+    fn extended_wide(path: &Path) -> Option<Vec<u16>> {
+        let (_, normalized) = local_drive_parts(path)?;
+        Some(wide(&format!(r"\\?\{normalized}")))
+    }
+
+    fn file_metadata(path: &Path) -> Option<fs::Metadata> {
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            return Some(meta);
+        }
+        fs::symlink_metadata(extended_path(path)?).ok()
+    }
+
+    fn file_attributes(path: &Path) -> Option<u32> {
+        let extended = extended_wide(path)?;
+        let attrs = unsafe { GetFileAttributesW(PCWSTR(extended.as_ptr())) };
+        (attrs != INVALID_FILE_ATTRIBUTES).then_some(attrs)
+    }
+
+    fn set_file_attributes(path: &Path, attrs: u32) -> bool {
+        let Some(extended) = extended_wide(path) else {
+            return false;
+        };
+        unsafe { SetFileAttributesW(PCWSTR(extended.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(attrs)) }
+            .is_ok()
+    }
+
+    /// Clears the read-only bit only long enough to move or recycle the file.
+    pub(crate) fn take_readonly_for_move(path: &Path) -> Option<u32> {
+        let attrs = file_attributes(path)?;
+        if attrs & FILE_ATTRIBUTE_READONLY.0 == 0 {
+            return None;
+        }
+        let cleared = attrs & !FILE_ATTRIBUTE_READONLY.0;
+        set_file_attributes(path, cleared).then_some(attrs)
+    }
+
+    pub(crate) fn put_attributes_back(path: &Path, attrs: Option<u32>) {
+        if let Some(attrs) = attrs {
+            let _ = set_file_attributes(path, attrs);
+        }
+    }
+
+    fn reg_dword(root: HKEY, key: &str, value: &str) -> Result<Option<u32>, ()> {
+        let key_wide = wide(key);
+        let value_wide = wide(value);
+        let mut data = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                PCWSTR(key_wide.as_ptr()),
+                PCWSTR(value_wide.as_ptr()),
+                RRF_RT_REG_DWORD,
+                None,
+                Some(&mut data as *mut u32 as *mut c_void),
+                Some(&mut size),
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
+            return Ok(None);
+        }
+        if status != ERROR_SUCCESS || size != std::mem::size_of::<u32>() as u32 {
+            return Err(());
+        }
+        Ok(Some(data))
+    }
+
+    fn policy_disables_bin() -> bool {
+        const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            match reg_dword(root, EXPLORER, "NoRecycleFiles") {
+                Ok(Some(value)) if value != 0 => return true,
+                Ok(_) => {}
+                Err(()) => return true,
+            }
+        }
+        false
+    }
+
+    fn volume_guid(root_wide: &[u16]) -> Option<String> {
+        let mut volume = [0u16; 128];
+        unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(root_wide.as_ptr()), &mut volume) }
+            .ok()?;
+        let text = from_wide(&volume);
+        let guid = text.strip_prefix(r"\\?\Volume")?.trim_end_matches('\\');
+        if !guid.starts_with('{') || !guid.ends_with('}') {
+            return None;
+        }
+        Some(guid.to_string())
+    }
+
+    fn bin_is_fixed_and_recycles(path: &Path) -> Option<String> {
+        let (root, normalized) = local_drive_parts(path)?;
+        let root_wide = wide(&root);
+        let path_wide = wide(&normalized);
+        let mut volume = [0u16; 1024];
+        unsafe { GetVolumePathNameW(PCWSTR(path_wide.as_ptr()), &mut volume) }.ok()?;
+        let volume_text = from_wide(&volume);
+        if !volume_text
+            .trim_end_matches('\\')
+            .eq_ignore_ascii_case(root.trim_end_matches('\\'))
+        {
+            return None;
+        }
+        if unsafe { GetDriveTypeW(PCWSTR(root_wide.as_ptr())) } != DRIVE_FIXED {
+            return None;
+        }
+        let drive_wide = wide(root.trim_end_matches('\\'));
+        let mut target = [0u16; 1024];
+        let len = unsafe { QueryDosDeviceW(PCWSTR(drive_wide.as_ptr()), Some(&mut target)) };
+        if len == 0 || !from_wide(&target[..len as usize]).starts_with(r"\Device\") {
+            return None;
+        }
+        let mut fs_name = [0u16; 32];
+        unsafe {
+            GetVolumeInformationW(
+                PCWSTR(root_wide.as_ptr()),
+                None,
+                None,
+                None,
+                None,
+                Some(&mut fs_name),
+            )
+        }
+        .ok()?;
+        if !from_wide(&fs_name).eq_ignore_ascii_case("NTFS") {
+            return None;
+        }
+        if !root_wide.is_empty() {
+            let bin = Path::new(&root).join("$Recycle.Bin");
+            if !fs::symlink_metadata(&bin).is_ok_and(|meta| meta.file_type().is_dir()) {
+                return None;
+            }
+        }
+        volume_guid(&root_wide)
+    }
+
+    fn ensure_bin_available(path: &Path, file_size: u64) -> Result<(), TrashError> {
+        let (root, _) = local_drive_parts(path).ok_or(TrashError::Unavailable)?;
+        let guid = bin_is_fixed_and_recycles(path).ok_or(TrashError::Unavailable)?;
+        if policy_disables_bin() {
+            return Err(TrashError::Unavailable);
+        }
+        let volume_key =
+            format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{guid}");
+        let nuke = reg_dword(HKEY_CURRENT_USER, &volume_key, "NukeOnDelete")
+            .map_err(|_| TrashError::Unavailable)?
+            .unwrap_or(0);
+        if nuke != 0 {
+            return Err(TrashError::Unavailable);
+        }
+        let root_wide = wide(&root);
+        let mut total_bytes = 0u64;
+        unsafe {
+            GetDiskFreeSpaceExW(
+                PCWSTR(root_wide.as_ptr()),
+                None,
+                Some(&mut total_bytes),
+                None,
+            )
+        }
+        .map_err(|_| TrashError::Unavailable)?;
+        let max_bytes = match reg_dword(HKEY_CURRENT_USER, &volume_key, "MaxCapacity")
+            .map_err(|_| TrashError::Unavailable)?
+        {
+            Some(mb) => u64::from(mb)
+                .checked_mul(1024 * 1024)
+                .ok_or(TrashError::Unavailable)?,
+            // Windows uses a share of the drive by default; five percent is the usual
+            // default and is the conservative choice when the value is not stored.
+            None => total_bytes / 20,
+        };
+        if max_bytes == 0 || file_size > max_bytes {
+            return Err(TrashError::Unavailable);
+        }
+        let mut info = SHQUERYRBINFO {
+            cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+            i64Size: 0,
+            i64NumItems: 0,
+        };
+        unsafe { SHQueryRecycleBinW(PCWSTR(root_wide.as_ptr()), &mut info) }
+            .map_err(|_| TrashError::Unavailable)?;
+        let used = info.i64Size.max(0) as u64;
+        if used.saturating_add(file_size) > max_bytes {
+            return Err(TrashError::Unavailable);
+        }
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct SinkState {
+        pre_seen: bool,
+        refused: bool,
+        post_seen: bool,
+        hr_delete: Option<i32>,
+        new_item: Option<PathBuf>,
+    }
+
+    struct RecycleSink {
+        state: Arc<Mutex<SinkState>>,
+    }
+
+    windows::core::implement_decl! {
+        impl RecycleSink as RecycleSink_Impl: [IFileOperationProgressSink]
+    }
+
+    unsafe fn shell_item_path(item: &IShellItem) -> Option<PathBuf> {
+        let raw: PWSTR = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }.ok()?;
+        let text = unsafe { raw.to_string() }.ok();
+        unsafe { CoTaskMemFree(Some(raw.0 as *const c_void)) };
+        let text = text?;
+        (!text.is_empty()).then(|| PathBuf::from(text))
+    }
+
+    impl IFileOperationProgressSink_Impl for RecycleSink_Impl {
+        fn StartOperations(&self) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn FinishOperations(&self, _hrresult: HRESULT) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PreRenameItem(
+            &self,
+            _dwflags: u32,
+            _psiitem: windows::core::Ref<IShellItem>,
+            _psznewname: &PCWSTR,
+        ) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PostRenameItem(
+            &self,
+            _dwflags: u32,
+            _psiitem: windows::core::Ref<IShellItem>,
+            _psznewname: &PCWSTR,
+            _hrrename: HRESULT,
+            _psinewlycreated: windows::core::Ref<IShellItem>,
+        ) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PreMoveItem(
+            &self,
+            _dwflags: u32,
+            _psiitem: windows::core::Ref<IShellItem>,
+            _psidestinationfolder: windows::core::Ref<IShellItem>,
+            _psznewname: &PCWSTR,
+        ) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PostMoveItem(
+            &self,
+            _dwflags: u32,
+            _psiitem: windows::core::Ref<IShellItem>,
+            _psidestinationfolder: windows::core::Ref<IShellItem>,
+            _psznewname: &PCWSTR,
+            _hrmove: HRESULT,
+            _psinewlycreated: windows::core::Ref<IShellItem>,
+        ) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PreCopyItem(
+            &self,
+            _dwflags: u32,
+            _psiitem: windows::core::Ref<IShellItem>,
+            _psidestinationfolder: windows::core::Ref<IShellItem>,
+            _psznewname: &PCWSTR,
+        ) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PostCopyItem(
+            &self,
+            _dwflags: u32,
+            _psiitem: windows::core::Ref<IShellItem>,
+            _psidestinationfolder: windows::core::Ref<IShellItem>,
+            _psznewname: &PCWSTR,
+            _hrcopy: HRESULT,
+            _psinewlycreated: windows::core::Ref<IShellItem>,
+        ) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PreDeleteItem(
+            &self,
+            dwflags: u32,
+            _psiitem: windows::core::Ref<IShellItem>,
+        ) -> windows::core::Result<()> {
+            let recyclable = dwflags & RECYCLE_FLAGS != 0;
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.pre_seen = true;
+            if !recyclable {
+                state.refused = true;
+                return Err(Error::from_hresult(E_FAIL));
+            }
+            Ok(())
+        }
+        fn PostDeleteItem(
+            &self,
+            _dwflags: u32,
+            _psiitem: windows::core::Ref<IShellItem>,
+            hrdelete: HRESULT,
+            psinewlycreated: windows::core::Ref<IShellItem>,
+        ) -> windows::core::Result<()> {
+            let new_item = match psinewlycreated.as_ref() {
+                Some(item) => unsafe { shell_item_path(item) },
+                None => None,
+            };
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.post_seen = true;
+            state.hr_delete = Some(hrdelete.0);
+            state.new_item = new_item;
+            Ok(())
+        }
+        fn PreNewItem(
+            &self,
+            _dwflags: u32,
+            _psidestinationfolder: windows::core::Ref<IShellItem>,
+            _psznewname: &PCWSTR,
+        ) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PostNewItem(
+            &self,
+            _dwflags: u32,
+            _psidestinationfolder: windows::core::Ref<IShellItem>,
+            _psznewname: &PCWSTR,
+            _psztemplatename: &PCWSTR,
+            _dwfileattributes: u32,
+            _hrnew: HRESULT,
+            _psinewitem: windows::core::Ref<IShellItem>,
+        ) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn UpdateProgress(&self, _iworktotal: u32, _iworksofar: u32) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn ResetTimer(&self) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PauseTimer(&self) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn ResumeTimer(&self) -> windows::core::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn sharing_violation(code: HRESULT) -> bool {
+        matches!(code.0 as u32 & 0xffff, 32 | 33 | 1224)
+    }
+
+    fn map_error(error: Error) -> TrashError {
+        if sharing_violation(error.code()) {
+            TrashError::InUse
+        } else {
+            TrashError::Failed
+        }
+    }
+
+    fn shell_item_for(ordinary: &str, extended: &str) -> Result<IShellItem, (Error, Error)> {
+        let first_wide = wide(ordinary);
+        let first = unsafe {
+            SHCreateItemFromParsingName::<_, _, IShellItem>(
+                PCWSTR(first_wide.as_ptr()),
+                None::<&IBindCtx>,
+            )
+        };
+        match first {
+            Ok(item) => Ok(item),
+            Err(first_error) => {
+                let second_wide = wide(extended);
+                match unsafe {
+                    SHCreateItemFromParsingName::<_, _, IShellItem>(
+                        PCWSTR(second_wide.as_ptr()),
+                        None::<&IBindCtx>,
+                    )
+                } {
+                    Ok(item) => Ok(item),
+                    Err(second_error) => Err((first_error, second_error)),
+                }
+            }
+        }
+    }
+
+    fn trash_with_com(path: &Path) -> Result<Option<PathBuf>, TrashError> {
+        let (_, ordinary) = local_drive_parts(path).ok_or(TrashError::Unavailable)?;
+        let extended = format!(r"\\?\{ordinary}");
+        let operation: IFileOperation = unsafe {
+            CoCreateInstance(
+                &FileOperation,
+                None::<&windows::core::IUnknown>,
+                CLSCTX_INPROC_SERVER,
+            )
+        }
+        .map_err(map_error)?;
+        unsafe {
+            operation.SetOperationFlags(
+                FOF_ALLOWUNDO
+                    | FOFX_RECYCLEONDELETE
+                    | FOF_SILENT
+                    | FOF_NOCONFIRMATION
+                    | FOF_NOERRORUI,
+            )
+        }
+        .map_err(map_error)?;
+        let item =
+            shell_item_for(&ordinary, &extended).map_err(|(first_error, second_error)| {
+                let mapped = map_error(first_error);
+                if mapped == TrashError::InUse {
+                    mapped
+                } else {
+                    map_error(second_error)
+                }
+            })?;
+        let state = Arc::new(Mutex::new(SinkState::default()));
+        let sink: IFileOperationProgressSink = RecycleSink {
+            state: Arc::clone(&state),
+        }
+        .into();
+        let operation_result = (|| -> windows::core::Result<()> {
+            unsafe {
+                operation.DeleteItem(&item, &sink)?;
+                operation.PerformOperations()
+            }
+        })();
+        let state_snapshot = state.lock().unwrap_or_else(|p| p.into_inner());
+        let pre_seen = state_snapshot.pre_seen;
+        let post_seen = state_snapshot.post_seen;
+        let refused = state_snapshot.refused;
+        let hr_delete = state_snapshot.hr_delete.map(HRESULT);
+        let new_item = state_snapshot.new_item.clone();
+        drop(state_snapshot);
+        if refused {
+            return Err(TrashError::Unavailable);
+        }
+        if let Err(error) = operation_result {
+            if let Some(hr) = hr_delete {
+                if sharing_violation(hr) {
+                    return Err(TrashError::InUse);
+                }
+            }
+            return Err(map_error(error));
+        }
+        let aborted = unsafe { operation.GetAnyOperationsAborted() }
+            .map_err(map_error)?
+            .as_bool();
+        if !pre_seen {
+            return Err(TrashError::Failed);
+        }
+        if aborted {
+            return Err(TrashError::Failed);
+        }
+        if let Some(hr) = hr_delete {
+            if hr.0 < 0 {
+                return Err(if sharing_violation(hr) {
+                    TrashError::InUse
+                } else {
+                    TrashError::Failed
+                });
+            }
+        }
+        if !post_seen {
+            return Err(TrashError::Failed);
+        }
+        if file_metadata(path).is_some() {
+            return Err(TrashError::Failed);
+        }
+        if let Some(new_path) = new_item {
+            if !matches!(fs::symlink_metadata(&new_path), Ok(meta) if meta.file_type().is_file()) {
+                return Err(TrashError::Failed);
+            }
+            Ok(Some(new_path))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn trash_in_thread(path: &Path) -> Result<Option<PathBuf>, TrashError> {
+        let original_attrs = file_attributes(path);
+        let readonly_cleared =
+            original_attrs.is_some_and(|attrs| attrs & FILE_ATTRIBUTE_READONLY.0 != 0);
+        if readonly_cleared {
+            if let Some(attrs) = original_attrs {
+                if !set_file_attributes(path, attrs & !FILE_ATTRIBUTE_READONLY.0) {
+                    return Err(TrashError::Failed);
+                }
+            }
+        }
+        let init =
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        if init.0 < 0 {
+            if readonly_cleared {
+                put_attributes_back(path, original_attrs);
+            }
+            return Err(TrashError::Failed);
+        }
+        let result = trash_with_com(path);
+        unsafe { CoUninitialize() };
+        match &result {
+            Ok(Some(new_path)) => {
+                if readonly_cleared {
+                    put_attributes_back(new_path, original_attrs);
+                }
+            }
+            Ok(None) => {}
+            Err(_) => {
+                if readonly_cleared && file_metadata(path).is_some() {
+                    put_attributes_back(path, original_attrs);
+                }
+            }
+        }
+        result
+    }
+
+    fn recycle_metadata_partner(path: &Path) -> Option<PathBuf> {
+        let name = path.file_name()?.to_str()?;
+        let bytes = name.as_bytes();
+        if bytes.len() < 3 || bytes[0] != b'$' || !(bytes[1] == b'R' || bytes[1] == b'r') {
+            return None;
+        }
+        let partner = format!("$I{}", &name[2..]);
+        Some(path.with_file_name(partner))
+    }
+
+    pub(crate) fn remove_recycle_metadata(recycled_path: &Path) {
+        let Some(partner) = recycle_metadata_partner(recycled_path) else {
+            return;
+        };
+        if partner == recycled_path {
+            return;
+        }
+        if fs::symlink_metadata(&partner).is_ok_and(|meta| meta.file_type().is_file()) {
+            let _ = fs::remove_file(&partner);
+        }
+    }
+
+    struct SystemTrash;
+
+    impl Trash for SystemTrash {
+        fn can_trash(&self, path: &Path) -> bool {
+            if local_drive_parts(path).is_none() {
+                return false;
+            }
+            let Some(meta) = file_metadata(path) else {
+                return false;
+            };
+            meta.file_type().is_file() && ensure_bin_available(path, meta.len()).is_ok()
+        }
+
+        fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
+            let _ = local_drive_parts(path).ok_or(TrashError::Unavailable)?;
+            let meta = file_metadata(path).ok_or(TrashError::Failed)?;
+            if !meta.file_type().is_file() {
+                return Err(TrashError::Failed);
+            }
+            ensure_bin_available(path, meta.len())?;
+            let owned = path.to_path_buf();
+            let result = std::thread::Builder::new()
+                .name("ligpit-recycle-bin".to_string())
+                .spawn(move || trash_in_thread(&owned))
+                .map_err(|_| TrashError::Failed)?
+                .join();
+            match result {
+                Ok(value) => value,
+                Err(_) => Err(TrashError::Failed),
+            }
+        }
+    }
+
+    pub(super) fn system_trash() -> Arc<dyn Trash> {
+        Arc::new(SystemTrash)
+    }
+}
+
+#[cfg(windows)]
+pub(crate) use platform::{put_attributes_back, remove_recycle_metadata, take_readonly_for_move};
 
 pub fn system_trash() -> Arc<dyn Trash> {
     platform::system_trash()
