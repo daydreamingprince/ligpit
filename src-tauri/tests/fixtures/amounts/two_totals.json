@@ -568,5 +568,395 @@
       "currency_is_guess": false,
       "why": "one-cent difference means total plus tip does not agree with grand total; stay empty"
     }
+  },
+  {
+    "id": "q75-month-01-ph",
+    "country": "PH",
+    "kind": "bill",
+    "text": "ALBAY RENTAL\nPHP\nTotal rent January 8500",
+    "choices": {},
+    "expected": {
+      "amount_minor": 850000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "a whole amount beside a month word is not a date; rent January 8500 is 8,500.00"
+    }
+  },
+  {
+    "id": "q75-month-02-ph",
+    "country": "PH",
+    "kind": "bill",
+    "text": "CEBU RENTAL\nPHP\nAmount due March 12500",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1250000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "March 12500 is a rent amount, not a day; read 12,500.00"
+    }
+  },
+  {
+    "id": "q75-month-03-ph",
+    "country": "PH",
+    "kind": "bill",
+    "text": "DAVAO RENTAL\nPHP\nAmount due 12500 March rent",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1250000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "12500 before March rent is an amount, not a date; read 12,500.00"
+    }
+  },
+  {
+    "id": "q75-month-04-ph",
+    "country": "PH",
+    "kind": "bill",
+    "text": "ILOILO RENTAL\nPHP\nTotal due May 5000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 500000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "May 5000 is a rent amount, not a day; read 5,000.00"
+    }
+  },
+  {
+    "id": "q75-month-05-year-trap",
+    "country": "PH",
+    "kind": "bill",
+    "text": "SAMPLE BILL\nAmount due December 2000",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "December 2000 may be a year with no amount beside it; stay empty"
+    }
+  },
+  {
+    "id": "q75-month-06-php-year",
+    "country": "PH",
+    "kind": "bill",
+    "text": "BAGUIO STORE\nTotal January PHP 2000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 200000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "PHP beside 2000 makes it an amount even though 2000 could be a year"
+    }
+  },
+  {
+    "id": "q75-month-07-may-peso",
+    "country": "PH",
+    "kind": "bill",
+    "text": "Total rent May ₱2026",
+    "choices": {},
+    "expected": {
+      "amount_minor": 202600,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "a peso sign on 2026 makes it an amount even beside May"
+    }
+  },
+  {
+    "id": "q75-month-08-dec-7500",
+    "country": "PH",
+    "kind": "bill",
+    "text": "LAGUNA BILL\nPHP\nAmount due: 7500 December 2026",
+    "choices": {},
+    "expected": {
+      "amount_minor": 750000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "7500 is an amount and December 2026 is the date; read 7,500.00"
+    }
+  },
+  {
+    "id": "q75-month-09-after-php",
+    "country": "PH",
+    "kind": "bill",
+    "text": "Total January 2000 PHP",
+    "choices": {},
+    "expected": {
+      "amount_minor": 200000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "PHP beside 2000 makes it an amount even though 2000 could be a year"
+    }
+  },
+  {
+    "id": "q75-month-10-day-currency",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "Total January PHP 15",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1500,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "PHP beside 15 makes it an amount even though 15 could be a day"
+    }
+  },
+  {
+    "id": "q75-name-01",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "MAY'S CAFE\nTOTAL PHP 1250",
+    "choices": {},
+    "expected": {
+      "amount_minor": 125000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "May in a shop name does not turn the nearby amount into a date"
+    }
+  },
+  {
+    "id": "q75-name-02",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "CAFE MARS\nTotal Mars 2026 PHP",
+    "choices": {},
+    "expected": {
+      "amount_minor": 202600,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Mars with PHP beside 2026 is a shop name and a real amount, not a date"
+    }
+  },
+  {
+    "id": "q75-may-verb-01",
+    "country": "PH",
+    "kind": "bill",
+    "text": "Total may be PHP 2000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 200000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "may as a verb does not turn PHP 2000 into a date"
+    }
+  },
+  {
+    "id": "q75-may-verb-02",
+    "country": "PH",
+    "kind": "bill",
+    "text": "Amount due may include 5000 PHP",
+    "choices": {},
+    "expected": {
+      "amount_minor": 500000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "may as a verb does not turn 5000 PHP into a date"
+    }
+  },
+  {
+    "id": "q75-date-01",
+    "country": "PH",
+    "kind": "bill",
+    "text": "Invoice date January 15\nTotal PHP 8500",
+    "choices": {},
+    "expected": {
+      "amount_minor": 850000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "January 15 is a date and the separate Total PHP 8500 is 8,500.00"
+    }
+  },
+  {
+    "id": "q75-date-02",
+    "country": "PH",
+    "kind": "bill",
+    "text": "Billing date 2026 January 10\nAmount due PHP 4250",
+    "choices": {},
+    "expected": {
+      "amount_minor": 425000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "the date is ignored and PHP 4250 is 4,250.00"
+    }
+  },
+  {
+    "id": "q75-surcharge-01-au",
+    "country": "AU",
+    "kind": "receipt",
+    "text": "HARBOR CAFE\nSubtotal AUD 18.45\nTotal incl. surcharge AUD 20.30",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2030,
+      "currency": "AUD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "a surcharge included in a receipt total is part of the total paid"
+    }
+  },
+  {
+    "id": "q75-surcharge-02-nz",
+    "country": "NZ",
+    "kind": "receipt",
+    "text": "KIOSK\nTotal including surcharge NZD 45.60",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4560,
+      "currency": "NZD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "including surcharge on a receipt total is still the total paid"
+    }
+  },
+  {
+    "id": "q75-surcharge-03-bill-trap",
+    "country": "PH",
+    "kind": "bill",
+    "text": "SAMPLE BILL\nAmount due with surcharge: PHP 110.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "a bill amount due with surcharge is a late amount; stay empty"
+    }
+  },
+  {
+    "id": "q75-surcharge-04-bill-incl-trap",
+    "country": "PH",
+    "kind": "bill",
+    "text": "SAMPLE BILL\nAmount due incl. surcharge: PHP 110.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "a bill amount due including surcharge is a late amount; stay empty"
+    }
+  },
+  {
+    "id": "q75-part-01-ph",
+    "country": "PH",
+    "kind": "bill",
+    "text": "SAMPLE SCHOOL\nPay by Jan 15: PHP 10,000.00\nBalance PHP 30,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1000000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "one part payment beside a bigger balance is never a sure amount"
+    }
+  },
+  {
+    "id": "q75-part-02-ph",
+    "country": "PH",
+    "kind": "bill",
+    "text": "SAMPLE SCHOOL\nTotal tuition PHP 40,000.00\nPay by Jan 15: PHP 10,000.00\nPay by Mar 15: PHP 10,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1000000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "two part payments beside a bigger total stay marked, never sure"
+    }
+  },
+  {
+    "id": "q75-part-03-gb",
+    "country": "GB",
+    "kind": "bill",
+    "text": "NORTHFIELD COLLEGE\nTotal fees GBP 12,000.00\nPay by 15 Jan: GBP 3,000.00\nBalance GBP 9,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 300000,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "a GBP 3,000 part payment beside a bigger total and balance stays marked"
+    }
+  },
+  {
+    "id": "q75-part-04-us",
+    "country": "US",
+    "kind": "bill",
+    "text": "LAKESIDE SCHOOL\nFall tuition USD 8,000.00\nPay by Jan 15: USD 2,000.00\nBalance USD 6,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 200000,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "a USD 2,000 part payment beside a bigger tuition and balance stays marked"
+    }
+  },
+  {
+    "id": "q75-discount-01-us",
+    "country": "US",
+    "kind": "receipt",
+    "text": "HARBOR SHOP\nSubtotal US$50.00\nDiscount US$5.00\nTotal after discount US$45.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4500,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total after the separate discount line is 45.00"
+    }
+  },
+  {
+    "id": "q75-discount-02-mx",
+    "country": "MX",
+    "kind": "receipt",
+    "text": "TIENDA DEL SOL\nSubtotal MXN 500.00\nDiscount MXN 50.00\nTotal after discount MXN 450.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 45000,
+      "currency": "MXN",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total after the separate discount line is 450.00"
+    }
   }
 ]

@@ -3575,3 +3575,144 @@ fn receipt_tip_list_blank_or_mismatch_never_changes_amount() {
         assert!(got.amount_needs_check, "text {text:?}");
     }
 }
+
+#[test]
+fn whole_numbers_beside_months_stay_amounts_unless_a_real_date_or_bare_year() {
+    let ctx = ReadContext::default();
+    for (text, want_minor, want_currency) in [
+        ("ALBAY RENTAL\nPHP\nTotal rent January 8500", 850000, "PHP"),
+        ("CEBU RENTAL\nPHP\nAmount due March 12500", 1250000, "PHP"),
+        (
+            "DAVAO RENTAL\nPHP\nAmount due 12500 March rent",
+            1250000,
+            "PHP",
+        ),
+        ("ILOILO RENTAL\nPHP\nTotal due May 5000", 500000, "PHP"),
+        ("BAGUIO STORE\nTotal January PHP 2000", 200000, "PHP"),
+        ("Total rent May ₱2026", 202600, "PHP"),
+        (
+            "LAGUNA BILL\nPHP\nAmount due: 7500 December 2026",
+            750000,
+            "PHP",
+        ),
+        ("Total January 2000 PHP", 200000, "PHP"),
+        ("CAFE MARS\nTotal Mars 2026 PHP", 202600, "PHP"),
+        ("Total may be PHP 2000", 200000, "PHP"),
+        ("Amount due may include 5000 PHP", 500000, "PHP"),
+        ("Invoice date January 15\nTotal PHP 8500", 850000, "PHP"),
+        (
+            "Billing date 2026 January 10\nAmount due PHP 4250",
+            425000,
+            "PHP",
+        ),
+    ] {
+        let got = read_total(text, DocumentKind::Bill, &ctx);
+        assert_eq!(got.total_minor, Some(want_minor), "text {text:?}");
+        assert!(!got.amount_needs_check, "text {text:?}");
+        assert_eq!(
+            got.currency.as_deref(),
+            Some(want_currency),
+            "text {text:?}"
+        );
+    }
+    let day_currency = read_total("Total January PHP 15", DocumentKind::Receipt, &ctx);
+    assert_eq!(day_currency.total_minor, Some(1500));
+    assert!(!day_currency.amount_needs_check);
+    let unlabeled_rent = read_total("Rent May ₱2026", DocumentKind::Bill, &ctx);
+    assert_eq!(unlabeled_rent.total_minor, Some(202600));
+    let bare_year = read_total(
+        "SAMPLE BILL\nAmount due December 2000",
+        DocumentKind::Bill,
+        &ctx,
+    );
+    assert_eq!(bare_year.total_minor, None);
+    assert!(bare_year.amount_needs_check);
+}
+
+#[test]
+fn receipt_total_including_surcharge_is_read_while_bill_surcharge_stays_empty() {
+    let ctx = ReadContext::default();
+    for (text, want_minor, want_currency) in [
+        (
+            "HARBOR CAFE\nSubtotal AUD 18.45\nTotal incl. surcharge AUD 20.30",
+            2030,
+            "AUD",
+        ),
+        ("KIOSK\nTotal including surcharge NZD 45.60", 4560, "NZD"),
+    ] {
+        let got = read_total(text, DocumentKind::Receipt, &ctx);
+        assert_eq!(got.total_minor, Some(want_minor), "text {text:?}");
+        assert!(!got.amount_needs_check, "text {text:?}");
+        assert_eq!(
+            got.currency.as_deref(),
+            Some(want_currency),
+            "text {text:?}"
+        );
+    }
+    for text in [
+        "SAMPLE BILL\nAmount due with surcharge: PHP 110.00",
+        "SAMPLE BILL\nAmount due incl. surcharge: PHP 110.00",
+    ] {
+        let got = read_total(text, DocumentKind::Bill, &ctx);
+        assert_eq!(got.total_minor, None, "text {text:?}");
+        assert!(got.amount_needs_check, "text {text:?}");
+    }
+}
+
+#[test]
+fn part_payment_beside_a_bigger_balance_or_total_is_never_sure() {
+    let ctx = ReadContext::default();
+    for (text, part_minor) in [
+        (
+            "SAMPLE SCHOOL\nPay by Jan 15: PHP 10,000.00\nBalance PHP 30,000.00",
+            1000000,
+        ),
+        (
+            "SAMPLE SCHOOL\nTotal tuition PHP 40,000.00\nPay by Jan 15: PHP 10,000.00\nPay by Mar 15: PHP 10,000.00",
+            1000000,
+        ),
+        (
+            "NORTHFIELD COLLEGE\nTotal fees GBP 12,000.00\nPay by 15 Jan: GBP 3,000.00\nBalance GBP 9,000.00",
+            300000,
+        ),
+        (
+            "LAKESIDE SCHOOL\nFall tuition USD 8,000.00\nPay by Jan 15: USD 2,000.00\nBalance USD 6,000.00",
+            200000,
+        ),
+    ] {
+        let got = read_total(text, DocumentKind::Bill, &ctx);
+        match got.total_minor {
+            None => assert!(got.amount_needs_check, "text {text:?}"),
+            Some(value) => {
+                assert_eq!(value, part_minor, "text {text:?}");
+                assert!(got.amount_needs_check, "text {text:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn total_after_discount_reads_payable_total() {
+    let ctx = ReadContext::default();
+    for (text, want_minor, want_currency) in [
+        (
+            "HARBOR SHOP\nSubtotal US$50.00\nDiscount US$5.00\nTotal after discount US$45.00",
+            4500,
+            "USD",
+        ),
+        (
+            "TIENDA DEL SOL\nSubtotal MXN 500.00\nDiscount MXN 50.00\nTotal after discount MXN 450.00",
+            45000,
+            "MXN",
+        ),
+    ] {
+        let got = read_total(text, DocumentKind::Receipt, &ctx);
+        assert_eq!(got.total_minor, Some(want_minor), "text {text:?}");
+        assert!(!got.amount_needs_check, "text {text:?}");
+        assert_eq!(
+            got.currency.as_deref(),
+            Some(want_currency),
+            "text {text:?}"
+        );
+    }
+}

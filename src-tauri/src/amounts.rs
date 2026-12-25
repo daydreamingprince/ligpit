@@ -3248,6 +3248,33 @@ fn token_is_date_context(raw: &str, normalized: &str) -> bool {
         || raw_token_looks_like_date(raw)
 }
 
+fn token_has_currency_on_or_beside(tokens: &[String], index: usize) -> bool {
+    if extract_amount_token(&tokens[index])
+        .map(|raw| raw.has_currency)
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let neighbor_belongs_to_other_amount = |other: Option<&String>| {
+        other
+            .map(|token| extract_amount_token(token).is_some())
+            .unwrap_or(false)
+    };
+    if index > 0
+        && token_is_currency_only(&tokens[index - 1])
+        && !neighbor_belongs_to_other_amount(index.checked_sub(2).and_then(|i| tokens.get(i)))
+    {
+        return true;
+    }
+    if index + 1 < tokens.len()
+        && token_is_currency_only(&tokens[index + 1])
+        && !neighbor_belongs_to_other_amount(tokens.get(index + 2))
+    {
+        return true;
+    }
+    false
+}
+
 fn token_is_date_not_amount(tokens: &[String], index: usize) -> bool {
     let raw = tokens[index].trim();
     if raw.is_empty() {
@@ -3256,6 +3283,12 @@ fn token_is_date_not_amount(tokens: &[String], index: usize) -> bool {
     let core = raw.trim_end_matches([':', ',', ';', '.']);
     let all_digits = !core.is_empty() && core.chars().all(|ch| ch.is_ascii_digit());
     if all_digits {
+        if token_has_currency_on_or_beside(tokens, index) {
+            return false;
+        }
+        if !raw_token_looks_like_date(raw) {
+            return false;
+        }
         let neighbor_is_month = |neighbor: Option<&String>| {
             neighbor
                 .map(|token| is_month_word(&normalize_label_token(token)))
@@ -3303,6 +3336,64 @@ fn token_is_date_not_amount(tokens: &[String], index: usize) -> bool {
 }
 
 fn find_spans(tokens: &[String]) -> Vec<Span> {
+    find_spans_for(tokens, None)
+}
+
+fn preceded_by_inclusion_word(tokens: &[String], index: usize) -> bool {
+    let mut cursor = index;
+    let mut steps = 0usize;
+    while cursor > 0 && steps < 10 {
+        cursor -= 1;
+        steps += 1;
+        let token = &tokens[cursor];
+        let word = normalize_label_token(token);
+        if word.is_empty() {
+            continue;
+        }
+        if word.starts_with("incl") {
+            return true;
+        }
+        if token_is_currency_only(token) || extract_amount_token(token).is_some() {
+            let trimmed = token.trim();
+            let only_percent_figure = !trimmed.is_empty()
+                && trimmed
+                    .chars()
+                    .all(|ch| ch.is_ascii_digit() || matches!(ch, '%' | '.' | ',' | ':' | ';'));
+            if only_percent_figure {
+                continue;
+            }
+            return false;
+        }
+        if matches!(
+            word.as_str(),
+            "of" | "the"
+                | "a"
+                | "and"
+                | "or"
+                | "vat"
+                | "tax"
+                | "taxes"
+                | "fee"
+                | "fees"
+                | "charge"
+                | "charges"
+                | "service"
+                | "late"
+                | "payment"
+                | "payments"
+                | "percent"
+                | "pct"
+                | "plus"
+                | "with"
+        ) {
+            continue;
+        }
+        return false;
+    }
+    false
+}
+
+fn find_spans_for(tokens: &[String], kind: Option<DocumentKind>) -> Vec<Span> {
     let ignored_count_tokens = count_unit_indices(tokens);
     let mut filtered: Vec<(usize, String)> = Vec::new();
     let mut paren_depth = 0usize;
@@ -3359,6 +3450,14 @@ fn find_spans(tokens: &[String]) -> Vec<Span> {
             {
                 continue;
             }
+            if start > 0
+                && matches!(filtered[start - 1].1.as_str(), "after" | "less" | "minus")
+                && phrase
+                    .iter()
+                    .any(|word| matches!(*word, "discount" | "discounts"))
+            {
+                continue;
+            }
             if phrase
                 .iter()
                 .enumerate()
@@ -3381,6 +3480,11 @@ fn find_spans(tokens: &[String]) -> Vec<Span> {
         let word = filtered[index].1.as_str();
         let mut range_end = None;
         if word == "after" {
+            if kind == Some(DocumentKind::Receipt)
+                && preceded_by_inclusion_word(tokens, filtered[index].0)
+            {
+                continue;
+            }
             for next in (index + 1)..filtered.len().min(index + 5) {
                 let next_word = filtered[next].1.as_str();
                 let raw = &tokens[filtered[next].0];
@@ -3401,6 +3505,11 @@ fn find_spans(tokens: &[String]) -> Vec<Span> {
                 }
             }
         } else if word == "late" {
+            if kind == Some(DocumentKind::Receipt)
+                && preceded_by_inclusion_word(tokens, filtered[index].0)
+            {
+                continue;
+            }
             if let Some(next) = ((index + 1)..filtered.len().min(index + 3)).find(|next| {
                 matches!(
                     filtered[*next].1.as_str(),
@@ -3422,7 +3531,10 @@ fn find_spans(tokens: &[String]) -> Vec<Span> {
             {
                 range_end = Some(index);
             }
-        } else if matches!(word, "surcharge" | "surcharges") {
+        } else if matches!(word, "surcharge" | "surcharges")
+            && !(kind == Some(DocumentKind::Receipt)
+                && preceded_by_inclusion_word(tokens, filtered[index].0))
+        {
             range_end = Some(index);
         }
         if let Some(end) = range_end {
@@ -3434,6 +3546,8 @@ fn find_spans(tokens: &[String]) -> Vec<Span> {
         let word = normalize_label_token(token);
         if matches!(word.as_str(), "surcharge" | "surcharges")
             && !late_starts.contains(&token_index)
+            && !(kind == Some(DocumentKind::Receipt)
+                && preceded_by_inclusion_word(tokens, token_index))
         {
             late_starts.push(token_index);
         }
@@ -3579,6 +3693,10 @@ fn token_is_parenthesized_integer(token: &str) -> bool {
 }
 
 fn build_line_infos(text: &str) -> Vec<LineInfo> {
+    build_line_infos_for(text, None)
+}
+
+fn build_line_infos_for(text: &str, kind: Option<DocumentKind>) -> Vec<LineInfo> {
     let mut infos = Vec::new();
     for line in text.lines().take(MAX_LINES) {
         if line.trim().is_empty() {
@@ -3588,7 +3706,7 @@ fn build_line_infos(text: &str) -> Vec<LineInfo> {
         if tokens.is_empty() {
             continue;
         }
-        let spans = find_spans(&tokens);
+        let spans = find_spans_for(&tokens, kind);
         let ignored_count_tokens = count_unit_indices(&tokens);
         let mut amounts = Vec::new();
         for (token_index, token) in tokens.iter().enumerate() {
@@ -4671,7 +4789,7 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
     let currency_needs_check = currency_choice.needs_check;
     if kind == DocumentKind::Other {
         if has_any_phrase(&words, &[&["store", "credit", "issued"]]) {
-            let infos = build_line_infos(text);
+            let infos = build_line_infos_for(text, Some(kind));
             let (labeled, unlabeled) = collect_candidates(&infos);
             let mut store_credit_amount = None;
             for candidate in &labeled {
@@ -4790,7 +4908,7 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
         };
     }
 
-    let infos = build_line_infos(text);
+    let infos = build_line_infos_for(text, Some(kind));
     let (mut labeled, unlabeled) = collect_candidates(&infos);
     if kind != DocumentKind::Payslip {
         labeled.retain(|candidate| candidate.kind != LabelKind::NetPay);
@@ -5053,6 +5171,38 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                 }
             }
         }
+        let chosen_line_has_early_payment_wording = best.iter().any(|candidate| {
+            infos
+                .get(candidate.line_index)
+                .map(|info| {
+                    let words: Vec<String> = info
+                        .tokens
+                        .iter()
+                        .map(|token| normalize_label_token(token))
+                        .collect();
+                    words
+                        .iter()
+                        .any(|word| matches!(word.as_str(), "pay" | "paid" | "payment" | "payable"))
+                        || (words.iter().any(|word| word == "due")
+                            && words.iter().any(|word| {
+                                matches!(
+                                    word.as_str(),
+                                    "by" | "before" | "until" | "till" | "through" | "thru" | "on"
+                                )
+                            }))
+                })
+                .unwrap_or(false)
+        });
+        let part_payment_bigger_balance = chosen_kind == LabelKind::AmountDue
+            && chosen_line_has_early_payment_wording
+            && labeled.iter().any(|candidate| {
+                matches!(
+                    candidate.kind,
+                    LabelKind::Total | LabelKind::Balance | LabelKind::StatementBalance
+                ) && parse_with_style(&candidate.raw.numeric, parse_code, exponent, style)
+                    .map(|amount| amount.minor_units > parsed_amount.minor_units)
+                    .unwrap_or(false)
+            });
         let trailing_dash_check = best
             .iter()
             .any(|candidate| candidate.raw.trailing_dash_check);
@@ -5143,6 +5293,7 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                 || paid_on_bill
                 || amount_due_with_fee
                 || total_due_mismatch
+                || part_payment_bigger_balance
                 || total_with_deposit,
             currency_is_guess: if currency_unknown {
                 false
