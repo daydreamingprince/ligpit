@@ -5489,3 +5489,40 @@ fn undo_filing_after_a_later_money_change_moves_the_money_record_path_back_too()
         "a money record kept after Undo must point at the file's restored path"
     );
 }
+
+#[test]
+fn undo_filing_keeps_a_later_typed_amount_and_moves_its_record_back_to_inbox() {
+    let _serial = test_lock();
+    let fx = fixture_with(
+        TestEngine::fixed("Passport\nTOTAL 12.50\nThank you"),
+        "ligpit-money-typed-after-filing-undo",
+    );
+    let (id, _rel, sha) = import_ready(&fx, "id.png", 71);
+    file_paper(&fx.state, id, shelf_only("Receipts"));
+    assert!(
+        money::read(&fx.root, &sha).expect("read").is_none(),
+        "the paper starts without a money record"
+    );
+    let filed = fx
+        .state
+        .money_set(id, Some("1250"), Some("USD"), None)
+        .expect("type an amount after filing");
+    assert_eq!(filed.money.expect("money").total_minor.as_deref(), Some("1250"));
+    let filed_path = fx.state.get_file(id).expect("filed row").path;
+    assert_eq!(
+        money::read(&fx.root, &sha).unwrap().unwrap().last_known_rel_path,
+        filed_path
+    );
+    let undone = fx.state.undo_filing(id).expect("undo filing");
+    assert_ne!(undone.file.path, filed_path);
+    let kept = money::read(&fx.root, &sha)
+        .expect("read money")
+        .expect("typed amount is kept");
+    assert_eq!(kept.source, MoneySource::Typed);
+    assert_eq!(kept.total_minor.as_deref(), Some("1250"));
+    assert_eq!(kept.currency.as_deref(), Some("USD"));
+    assert_eq!(
+        kept.last_known_rel_path, undone.file.path,
+        "the typed record must follow the paper back to Inbox"
+    );
+}

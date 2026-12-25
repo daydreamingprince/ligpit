@@ -4074,6 +4074,12 @@ impl AppState {
                         None => money::remove(&session.root, &record.sha256).is_ok(),
                     };
                     details_saved &= restored;
+                } else if !filed_path_held_elsewhere
+                    && metadata::same_rel_path(&current.last_known_rel_path, &record.filed_rel_path)
+                {
+                    let mut kept = current.clone();
+                    kept.last_known_rel_path = restored_rel_path.clone();
+                    details_saved &= write_money_record(&session.root, &kept).is_ok();
                 }
             }
         }
