@@ -1,0 +1,2082 @@
+//! Integration tests for QR pictures getting their own folder and record.
+//! Every code, picture, label and secret below is invented in test code.
+
+mod common;
+
+use common::{
+    entry_names, make_dir_link, read_file, remove_dir_link, sorted_tree, temp_dir, write_file,
+    WAIT_TIMEOUT,
+};
+use image::codecs::jpeg::JpegEncoder;
+use image::{DynamicImage, Rgb, RgbImage};
+use ligpit_lib::commands::{AppState, FileEdits, VaultState};
+use ligpit_lib::db;
+use ligpit_lib::fsops;
+use ligpit_lib::intake::ImportStatus;
+use ligpit_lib::money::{self, DocKind as MoneyDocKind, MoneyDirection, MoneyRecord, MoneySource};
+use ligpit_lib::ocr::{OcrEngine, OcrLine, OcrOutput};
+use ligpit_lib::qr::{qr_dir, read_record, record_path, understand, QrKind, QrStoreError};
+use ligpit_lib::trash::{Trash, TrashError};
+use ligpit_lib::vault;
+use qrcode::{types::Color, EcLevel, QrCode};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tempfile::TempDir;
+
+// ---------------------------------------------------------------------------
+// Test helpers
+// ---------------------------------------------------------------------------
+
+struct FixedEngine {
+    text: String,
+}
+
+impl FixedEngine {
+    fn new(text: &str) -> Arc<Self> {
+        Arc::new(Self {
+            text: text.to_string(),
+        })
+    }
+}
+
+impl OcrEngine for FixedEngine {
+    fn ocr_image(&self, _image: &DynamicImage) -> ligpit_lib::ocr::Result<OcrOutput> {
+        let text = self.text.clone();
+        Ok(OcrOutput {
+            text: text.clone(),
+            lines: vec![OcrLine {
+                text,
+                bbox: None,
+                confidence: Some(0.9),
+            }],
+            engine: "mock".to_string(),
+            duration_ms: 1,
+        })
+    }
+}
+
+struct WidthEngine {
+    by_width: Vec<(u32, String)>,
+}
+
+impl WidthEngine {
+    fn new(by_width: &[(u32, &str)]) -> Arc<Self> {
+        Arc::new(Self {
+            by_width: by_width
+                .iter()
+                .map(|(width, text)| (*width, text.to_string()))
+                .collect(),
+        })
+    }
+}
+
+impl OcrEngine for WidthEngine {
+    fn ocr_image(&self, image: &DynamicImage) -> ligpit_lib::ocr::Result<OcrOutput> {
+        let width = image.width();
+        let text = self
+            .by_width
+            .iter()
+            .find(|(w, _)| *w == width)
+            .map(|(_, text)| text.clone())
+            .unwrap_or_default();
+        Ok(OcrOutput {
+            text: text.clone(),
+            lines: if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![OcrLine {
+                    text,
+                    bbox: None,
+                    confidence: Some(0.9),
+                }]
+            },
+            engine: "mock".to_string(),
+            duration_ms: 1,
+        })
+    }
+}
+
+struct FakeTrash {
+    root: PathBuf,
+    watched: Mutex<Vec<PathBuf>>,
+    present_at_trash: Mutex<Vec<(PathBuf, bool)>>,
+    available: AtomicBool,
+    silent: AtomicBool,
+}
+
+impl FakeTrash {
+    fn new(root: PathBuf) -> Arc<Self> {
+        fs::create_dir_all(&root).expect("fake Trash folder");
+        Arc::new(Self {
+            root,
+            watched: Mutex::new(Vec::new()),
+            present_at_trash: Mutex::new(Vec::new()),
+            available: AtomicBool::new(true),
+            silent: AtomicBool::new(false),
+        })
+    }
+
+    fn watch(&self, path: PathBuf) {
+        self.watched
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(path);
+    }
+
+    fn was_present_when_trashed(&self, path: &Path) -> bool {
+        self.present_at_trash
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .find(|(watched, _)| watched == path)
+            .map(|(_, present)| *present)
+            .unwrap_or(false)
+    }
+
+    fn set_available(&self, available: bool) {
+        self.available.store(available, Ordering::SeqCst);
+    }
+
+    fn set_silent(&self, silent: bool) {
+        self.silent.store(silent, Ordering::SeqCst);
+    }
+
+    fn items(&self) -> Vec<PathBuf> {
+        let mut items: Vec<PathBuf> = fs::read_dir(&self.root)
+            .expect("fake Trash should be readable")
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                fs::symlink_metadata(path)
+                    .map(|m| m.is_file())
+                    .unwrap_or(false)
+            })
+            .collect();
+        items.sort();
+        items
+    }
+}
+
+impl Trash for FakeTrash {
+    fn can_trash(&self, _path: &Path) -> bool {
+        self.available.load(Ordering::SeqCst)
+    }
+
+    fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
+        if !self.available.load(Ordering::SeqCst) {
+            return Err(TrashError::Unavailable);
+        }
+        {
+            let watched = self.watched.lock().unwrap_or_else(|p| p.into_inner());
+            let mut present = self
+                .present_at_trash
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            for watch in watched.iter() {
+                present.push((watch.clone(), watch.exists()));
+            }
+        }
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or(TrashError::Unavailable)?;
+        let mut number = 1usize;
+        loop {
+            let candidate = if number == 1 {
+                self.root.join(name)
+            } else {
+                self.root.join(format!("{number}-{name}"))
+            };
+            if fs::symlink_metadata(&candidate).is_err() {
+                fs::rename(path, &candidate).map_err(|_| TrashError::Failed)?;
+                return Ok((!self.silent.load(Ordering::SeqCst)).then_some(candidate));
+            }
+            number += 1;
+        }
+    }
+}
+
+struct Env {
+    temp: TempDir,
+    app_data: PathBuf,
+    root: PathBuf,
+    trash: Arc<FakeTrash>,
+}
+
+impl Env {
+    fn new(prefix: &str) -> Self {
+        let temp = temp_dir(prefix);
+        let app_data = temp.path().join("app-data");
+        let root = temp.path().join("Vault");
+        let trash = FakeTrash::new(temp.path().join("TestTrash"));
+        Self {
+            temp,
+            app_data,
+            root,
+            trash,
+        }
+    }
+
+    fn open(&self, engine: Arc<dyn OcrEngine + Send + Sync>) -> Arc<AppState> {
+        let trash: Arc<dyn Trash> = self.trash.clone();
+        Arc::new(AppState::new_with_trash(
+            self.app_data.clone(),
+            engine,
+            trash,
+        ))
+    }
+
+    fn ready(&self, engine: Arc<dyn OcrEngine + Send + Sync>) -> Arc<AppState> {
+        let state = self.open(engine);
+        state.vault_choose(&self.root).expect("vault chosen");
+        assert_eq!(state.vault_status().state, VaultState::Ready);
+        state
+    }
+
+    fn src(&self, name: &str) -> PathBuf {
+        self.temp.path().join("source").join(name)
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        rel.split('/')
+            .fold(self.root.clone(), |path, part| path.join(part))
+    }
+}
+
+fn sha256_file(path: &Path) -> String {
+    fsops::sha256_file(path).expect("hash file")
+}
+
+fn png_bytes(image: &RgbImage) -> Vec<u8> {
+    let mut cursor = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(image.clone())
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .expect("PNG encodes");
+    cursor.into_inner()
+}
+
+fn jpeg_bytes(image: &RgbImage, quality: u8) -> Vec<u8> {
+    let mut cursor = Cursor::new(Vec::new());
+    let mut encoder = JpegEncoder::new_with_quality(&mut cursor, quality);
+    encoder
+        .encode_image(&DynamicImage::ImageRgb8(image.clone()))
+        .expect("JPEG encodes");
+    cursor.into_inner()
+}
+
+fn qr_colors(payload: &str) -> (QrCode, Vec<Color>) {
+    let code = QrCode::with_error_correction_level(payload.as_bytes(), EcLevel::Q)
+        .expect("invented QR encodes");
+    let colors = code.to_colors();
+    (code, colors)
+}
+
+/// Draws a QR code with a four-module quiet zone; `left` and `top` are the
+/// top-left of the quiet zone.
+fn draw_qr(page: &mut RgbImage, payload: &str, module: u32, left: u32, top: u32) {
+    let (code, colors) = qr_colors(payload);
+    let modules = code.width() as u32;
+    let quiet = 4u32;
+    let total = modules + quiet * 2;
+    for my in 0..total {
+        for mx in 0..total {
+            let color =
+                if mx < quiet || my < quiet || mx >= modules + quiet || my >= modules + quiet {
+                    Rgb([250, 250, 250])
+                } else {
+                    let x = (mx - quiet) as usize;
+                    let y = (my - quiet) as usize;
+                    if colors[y * code.width() + x] == Color::Dark {
+                        Rgb([10, 10, 10])
+                    } else {
+                        Rgb([250, 250, 250])
+                    }
+                };
+            for dy in 0..module {
+                for dx in 0..module {
+                    let px = left + mx * module + dx;
+                    let py = top + my * module + dy;
+                    if px < page.width() && py < page.height() {
+                        page.put_pixel(px, py, color);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn square_qr_image(payload: &str, module: u32) -> RgbImage {
+    let (code, _) = qr_colors(payload);
+    let side = (code.width() as u32 + 8) * module;
+    let mut page = RgbImage::from_pixel(side, side, Rgb([250, 250, 250]));
+    draw_qr(&mut page, payload, module, 0, 0);
+    page
+}
+
+fn qr_on_page(payload: &str, width: u32, height: u32, module: u32) -> RgbImage {
+    let (code, _) = qr_colors(payload);
+    let side = (code.width() as u32 + 8) * module;
+    let mut page = RgbImage::from_pixel(width, height, Rgb([250, 250, 250]));
+    let left = width.saturating_sub(side) / 2;
+    let top = height.saturating_sub(side) / 2;
+    draw_qr(&mut page, payload, module, left, top);
+    page
+}
+
+/// Adds an invented, clearly readable mark so the same QR payload can be put
+/// in a second picture with different bytes.
+fn marked_qr_image(payload: &str, module: u32, mark: u8) -> RgbImage {
+    let mut image = square_qr_image(payload, module);
+    image.put_pixel(0, 0, Rgb([mark, 10, 10]));
+    image.put_pixel(1, 0, Rgb([mark, 20, 20]));
+    image
+}
+
+fn draw_text_lines(
+    page: &mut RgbImage,
+    x_start: u32,
+    x_end: u32,
+    y_start: u32,
+    y_end: u32,
+    line_height: u32,
+    gap: u32,
+) {
+    let ink = Rgb([25, 25, 25]);
+    let mut y = y_start;
+    let mut row = 0u32;
+    while y + line_height <= y_end {
+        let fraction = 55 + ((row * 37) % 40);
+        let width = (x_end - x_start) * fraction / 100;
+        for py in y..y + line_height {
+            for px in x_start..x_start + width {
+                if px < page.width() && py < page.height() {
+                    page.put_pixel(px, py, ink);
+                }
+            }
+        }
+        y += line_height + gap;
+        row += 1;
+    }
+}
+
+fn receipt_with_small_qr(payload: &str) -> RgbImage {
+    let mut page = RgbImage::from_pixel(600, 900, Rgb([250, 250, 250]));
+    draw_text_lines(&mut page, 60, 540, 40, 660, 6, 10);
+    let (code, _) = qr_colors(payload);
+    let module = 4u32;
+    let side = (code.width() as u32 + 8) * module;
+    let left = (600 - side) / 2;
+    let top = 700.min(900 - side);
+    draw_qr(&mut page, payload, module, left, top);
+    page
+}
+
+fn receipt_with_large_qr(payload: &str) -> RgbImage {
+    let mut page = RgbImage::from_pixel(600, 900, Rgb([250, 250, 250]));
+    let (code, _) = qr_colors(payload);
+    let module = 9u32;
+    let side = (code.width() as u32 + 8) * module;
+    let left = (600 - side) / 2;
+    let top = 10u32;
+    draw_qr(&mut page, payload, module, left, top);
+    let text_top = top + side + 30;
+    draw_text_lines(&mut page, 50, 550, text_top, 880, 7, 9);
+    page
+}
+
+fn tlv(id: &str, value: &str) -> String {
+    assert_eq!(id.len(), 2);
+    assert!(!value.is_empty());
+    assert!(value.len() <= 99);
+    format!("{id}{:02}{value}", value.len())
+}
+
+fn crc16_bytes(data: &[u8]) -> u16 {
+    let mut crc: u16 = 0xFFFF;
+    for byte in data {
+        crc ^= u16::from(*byte) << 8;
+        for _ in 0..8 {
+            if crc & 0x8000 != 0 {
+                crc = (crc << 1) ^ 0x1021;
+            } else {
+                crc <<= 1;
+            }
+        }
+    }
+    crc
+}
+
+fn payment_payload(account: &str, name: &str) -> String {
+    let mut body = String::new();
+    body.push_str(&tlv("00", "01"));
+    body.push_str(&tlv("01", "12"));
+    body.push_str(&tlv(
+        "26",
+        &format!("{}{}", tlv("00", "com.example.pay"), tlv("01", account)),
+    ));
+    body.push_str(&tlv("52", "5999"));
+    body.push_str(&tlv("53", "608"));
+    body.push_str(&tlv("54", "125.50"));
+    body.push_str(&tlv("58", "PH"));
+    body.push_str(&tlv("59", name));
+    body.push_str(&tlv("60", "Quezon City"));
+    let with_header = format!("{body}6304");
+    format!("{with_header}{:04X}", crc16_bytes(with_header.as_bytes()))
+}
+
+fn wifi_payload(ssid: &str, password: &str) -> String {
+    format!("WIFI:T:WPA;S:{ssid};P:{password};H:false;;")
+}
+
+fn import_one(state: &AppState, source: &Path) -> (i64, String, String, bool) {
+    let raw = source.to_string_lossy().into_owned();
+    let results = state
+        .import_paths(vec![raw])
+        .expect("import should succeed");
+    assert_eq!(results.len(), 1);
+    let result = &results[0];
+    assert_eq!(
+        result.status,
+        ImportStatus::Imported,
+        "unexpected import result: {result:?}"
+    );
+    (
+        result.id.expect("imported id"),
+        result.path.clone().expect("imported path"),
+        result.sha256.clone().expect("imported sha"),
+        result.in_qr_codes,
+    )
+}
+
+fn write_source(path: &Path, bytes: &[u8]) {
+    write_file(path, bytes);
+}
+
+fn tree_snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut snapshot = BTreeMap::new();
+    for path in sorted_tree(root) {
+        if path.is_dir() {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .expect("under root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        snapshot.insert(rel, read_file(&path));
+    }
+    snapshot
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
+fn assert_tree_has_no_bytes(root: &Path, secret: &str) {
+    for path in sorted_tree(root) {
+        if path.is_dir() {
+            continue;
+        }
+        let bytes = read_file(&path);
+        assert!(
+            !contains_bytes(&bytes, secret.as_bytes()),
+            "invented secret {secret:?} leaked into {}",
+            path.display()
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Point 1: mainly a code goes to QR Codes; receipts stay ordinary
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mainly_code_pictures_go_to_qr_codes_and_receipts_stay_ordinary() {
+    let env = Env::new("qr-folder-mainly-code");
+    let wifi_secret = "INVENTED-WIFI-PASSWORD-5533";
+    let wifi_payload = wifi_payload("Sample Home", wifi_secret);
+    let wifi_source = env.src("invented-photo.png");
+    let wifi_image = square_qr_image(&wifi_payload, 5);
+    let wifi_width = wifi_image.width();
+    let engine = WidthEngine::new(&[
+        (wifi_width, "Guest Wi-Fi\nPassword below"),
+        (600, "Coffee 120.00\nTotal 205.00\nApril 10 2026\nReceipt"),
+    ]);
+    let state = env.ready(engine);
+    write_source(&wifi_source, &png_bytes(&wifi_image));
+
+    let small_receipt = env.src("invented-receipt.png");
+    write_source(
+        &small_receipt,
+        &png_bytes(&receipt_with_small_qr(
+            "https://example.test/invented-receipt",
+        )),
+    );
+    let large_receipt = env.src("invented-bill.png");
+    write_source(
+        &large_receipt,
+        &png_bytes(&receipt_with_large_qr(&payment_payload(
+            "INVENTEDACCOUNT-7788",
+            "Ate Joy",
+        ))),
+    );
+
+    let results = state
+        .import_paths(vec![
+            wifi_source.to_string_lossy().into_owned(),
+            small_receipt.to_string_lossy().into_owned(),
+            large_receipt.to_string_lossy().into_owned(),
+        ])
+        .expect("drop should succeed");
+    assert_eq!(results.len(), 3);
+
+    let wifi = &results[0];
+    assert_eq!(wifi.status, ImportStatus::Imported);
+    assert!(
+        wifi.in_qr_codes,
+        "QR picture should say it went to QR Codes"
+    );
+    assert_eq!(
+        wifi.path.as_deref(),
+        Some("QR Codes/Wi-Fi/Sample-Home_QR.png")
+    );
+    assert!(wifi.id.is_some());
+    let wifi_path = env.path("QR Codes/Wi-Fi/Sample-Home_QR.png");
+    assert_eq!(read_file(&wifi_path), read_file(&wifi_source));
+    let wifi_sha = wifi.sha256.clone().expect("sha");
+    let record = read_record(&env.root, &wifi_sha)
+        .expect("record readable")
+        .expect("record exists");
+    assert_eq!(record.kind, QrKind::Wifi);
+    assert_eq!(record.person_label.as_deref(), Some("Sample Home"));
+    assert_eq!(
+        record.last_known_rel_path,
+        "QR Codes/Wi-Fi/Sample-Home_QR.png"
+    );
+    let record_json = serde_json::to_string(&record).expect("record json");
+    assert!(!record_json.contains(wifi_secret));
+
+    let inbox = state.list_inbox().expect("inbox");
+    assert_eq!(inbox.len(), 2, "the two receipts stay in Inbox");
+    assert!(inbox.iter().all(|file| !file.path.starts_with("QR Codes/")));
+    assert!(state
+        .shelf_summary()
+        .expect("shelves")
+        .iter()
+        .all(|s| s.count == 0));
+
+    let small = &results[1];
+    assert_eq!(small.status, ImportStatus::Imported);
+    assert!(!small.in_qr_codes);
+    assert!(small
+        .path
+        .as_deref()
+        .is_some_and(|path| path.starts_with("Inbox/")));
+    let large = &results[2];
+    assert_eq!(large.status, ImportStatus::Imported);
+    assert!(!large.in_qr_codes);
+    assert!(large
+        .path
+        .as_deref()
+        .is_some_and(|path| path.starts_with("Inbox/")));
+
+    let small_sha = small.sha256.clone().expect("sha");
+    let large_sha = large.sha256.clone().expect("sha");
+    assert!(read_record(&env.root, &small_sha).expect("read").is_none());
+    assert!(read_record(&env.root, &large_sha).expect("read").is_none());
+    assert_eq!(state.qr_list().expect("qr list").len(), 1);
+
+    // A receipt that merely carries a code files into its drawer as before.
+    let small_id = small.id.expect("small id");
+    let filed = state
+        .file_file(
+            small_id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-03-14".to_string()),
+                store: Some("Acme Hardware".to_string()),
+                item: Some("Receipt".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("receipt files");
+    assert!(filed.file.path.starts_with("Receipts/2026/"));
+    assert!(filed.file.path.contains("Acme-Hardware"));
+    let receipts = state.list_shelf("Receipts").expect("receipts");
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].id, small_id);
+    assert!(state
+        .shelf_summary()
+        .expect("shelves")
+        .iter()
+        .find(|row| row.shelf == "Receipts")
+        .is_some_and(|row| row.count == 1));
+
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_tree_has_no_bytes(&env.root, wifi_secret);
+    assert_tree_has_no_bytes(&env.root, "INVENTEDACCOUNT-7788");
+}
+
+// ---------------------------------------------------------------------------
+// Point 2: no secret or full payload is saved anywhere
+// ---------------------------------------------------------------------------
+
+#[test]
+fn secrets_never_reach_saved_files_after_drop_rebuild_remove_and_undo() {
+    let env = Env::new("qr-folder-secrets");
+    let wifi_secret = "INVENTED-WIFI-PASSWORD-5533";
+    let otp_secret = "INVENTEDOTPSECRET9911";
+    let account = "INVENTEDACCOUNT7788";
+
+    let width_wifi = 301u32;
+    let width_signin = 303u32;
+    let width_payment = 305u32;
+    let engine = WidthEngine::new(&[
+        (width_wifi, "Network password INVENTED-WIFI-PASSWORD-5533"),
+        (width_signin, "Sign-in secret INVENTEDOTPSECRET9911"),
+        (width_payment, "Payment card words"),
+    ]);
+    let state = env.ready(engine);
+
+    let wifi_source = env.src("wifi-source.png");
+    write_source(
+        &wifi_source,
+        &png_bytes(&qr_on_page(
+            &wifi_payload("Secret Net", wifi_secret),
+            width_wifi,
+            360,
+            4,
+        )),
+    );
+    let signin_source = env.src("INVENTEDOTPSECRET9911-photo.png");
+    write_source(
+        &signin_source,
+        &png_bytes(&qr_on_page(
+            &format!(
+                "otpauth://totp/InventedIssuer:demo-person?secret={otp_secret}&issuer=InventedIssuer"
+            ),
+            width_signin,
+            360,
+            4,
+        )),
+    );
+    let payment_source = env.src("payment-source.png");
+    write_source(
+        &payment_source,
+        &png_bytes(&qr_on_page(
+            &payment_payload(account, "Ate Joy"),
+            width_payment,
+            360,
+            4,
+        )),
+    );
+
+    let results = state
+        .import_paths(vec![
+            wifi_source.to_string_lossy().into_owned(),
+            signin_source.to_string_lossy().into_owned(),
+            payment_source.to_string_lossy().into_owned(),
+        ])
+        .expect("drop should succeed");
+    assert_eq!(results.len(), 3);
+    for result in &results {
+        assert_eq!(result.status, ImportStatus::Imported, "{result:?}");
+        assert!(result.in_qr_codes, "{result:?}");
+        assert!(result
+            .path
+            .as_deref()
+            .is_some_and(|p| p.starts_with("QR Codes/")));
+    }
+    let signin_id = results[1].id.expect("sign-in id");
+    let signin_sha = results[1].sha256.clone().expect("sign-in sha");
+
+    // A source name is the user's own file name, so it is returned as typed;
+    // saved file names, records and the index stay free of secrets.
+    assert_eq!(results[1].source_name, "INVENTEDOTPSECRET9911-photo.png");
+    for secret in [wifi_secret, otp_secret, account] {
+        assert_tree_has_no_bytes(&env.root, secret);
+        assert_tree_has_no_bytes(&env.app_data, secret);
+    }
+    for result in &results {
+        let path = result.path.as_deref().unwrap_or_default();
+        assert!(!path.contains(otp_secret));
+        assert!(!path.contains(wifi_secret));
+        assert!(!path.contains(account));
+    }
+    assert!(!env
+        .path("QR Codes/Sign-in code")
+        .read_dir()
+        .unwrap()
+        .any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(otp_secret)));
+
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    for secret in [wifi_secret, otp_secret, account] {
+        assert_tree_has_no_bytes(&env.root, secret);
+        assert_tree_has_no_bytes(&env.app_data, secret);
+    }
+    let listed = state.qr_list().expect("qr list");
+    let list_debug = format!("{listed:?}");
+    let list_json = serde_json::to_string(&listed).expect("qr list JSON");
+    for secret in [wifi_secret, otp_secret, account] {
+        assert!(!list_debug.contains(secret), "qr list leaked {secret}");
+        assert!(!list_json.contains(secret), "qr list JSON leaked {secret}");
+    }
+    for result in &results {
+        let opened = state
+            .qr_open(result.sha256.as_deref().expect("sha"))
+            .expect("open code");
+        let open_json = serde_json::to_string(&opened).expect("opened JSON");
+        for secret in [wifi_secret, otp_secret, account] {
+            assert!(!open_json.contains(secret), "qr open JSON leaked {secret}");
+        }
+    }
+
+    // Rebuild from the folder.
+    state.rebuild_index().expect("rebuild");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    for secret in [wifi_secret, otp_secret, account] {
+        assert_tree_has_no_bytes(&env.root, secret);
+        assert_tree_has_no_bytes(&env.app_data, secret);
+    }
+    let records = state.qr_list().expect("qr list after rebuild");
+    let signin_record = records
+        .iter()
+        .find(|record| record.sha256 == signin_sha)
+        .expect("sign-in record after rebuild");
+    assert_eq!(signin_record.kind, QrKind::SignInCode);
+
+    // Basket removal and its Undo.
+    state
+        .remove_file(signin_id)
+        .expect("remove sign-in picture");
+    for secret in [wifi_secret, otp_secret, account] {
+        assert_tree_has_no_bytes(&env.root, secret);
+        assert_tree_has_no_bytes(&env.app_data, secret);
+    }
+    state
+        .restore_removed(signin_id)
+        .expect("restore sign-in picture");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    for secret in [wifi_secret, otp_secret, account] {
+        assert_tree_has_no_bytes(&env.root, secret);
+        assert_tree_has_no_bytes(&env.app_data, secret);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Point 3: scan, rebuild, counts, and pictures placed by hand
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scan_and_rebuild_return_the_same_codes_and_never_move_hand_placed_pictures() {
+    let env = Env::new("qr-folder-scan-rebuild");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+
+    let wifi_payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
+    let source = env.src("photo.png");
+    write_source(&source, &png_bytes(&square_qr_image(&wifi_payload, 5)));
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert_eq!(rel, "QR Codes/Wi-Fi/Sample-Home_QR.png");
+    assert!(id > 0);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+
+    assert!(state.list_inbox().expect("inbox").is_empty());
+    assert!(state.recent_filings(20).expect("recent").is_empty());
+    for shelf in [
+        "Receipts",
+        "Bills",
+        "Warranties",
+        "IDs",
+        "Medical",
+        "Important",
+    ] {
+        assert!(state.list_shelf(shelf).expect("shelf").is_empty());
+        assert_eq!(
+            state
+                .shelf_summary()
+                .expect("summary")
+                .into_iter()
+                .find(|row| row.shelf == shelf)
+                .expect("shelf summary row")
+                .count,
+            0
+        );
+    }
+
+    let before = state.qr_list().expect("qr list before rebuild");
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].sha256, sha);
+    assert_eq!(before[0].last_known_rel_path, rel);
+
+    let report = state.rebuild_index().expect("rebuild");
+    assert_eq!(report.files_indexed, 1, "QR picture is indexed");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let after = state.qr_list().expect("qr list after rebuild");
+    assert_eq!(after, before);
+    assert!(state.list_inbox().expect("inbox after").is_empty());
+    assert!(state
+        .shelf_summary()
+        .expect("shelves after")
+        .iter()
+        .all(|row| row.count == 0));
+
+    // A picture placed in QR Codes by hand is listed and stays where it is.
+    let hand_payload = payment_payload("INVENTEDACCOUNT-HAND", "Ate Joy");
+    let hand_image = square_qr_image(&hand_payload, 5);
+    let hand_bytes = png_bytes(&hand_image);
+    let hand_rel = "QR Codes/Payment/Hand Placed.png";
+    let hand_path = env.path(hand_rel);
+    if let Some(parent) = hand_path.parent() {
+        fs::create_dir_all(parent).expect("payment folder");
+    }
+    write_source(&hand_path, &hand_bytes);
+    let hand_sha = sha256_file(&hand_path);
+
+    state.rebuild_index().expect("rebuild with hand picture");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(hand_path.is_file(), "hand-placed picture is never moved");
+    assert_eq!(read_file(&hand_path), hand_bytes);
+    assert_eq!(state.qr_list().expect("qr list with hand picture").len(), 2);
+    let hand_record = read_record(&env.root, &hand_sha)
+        .expect("hand record readable")
+        .expect("hand record exists");
+    assert_eq!(hand_record.last_known_rel_path, hand_rel);
+    assert_eq!(hand_record.kind, QrKind::Payment);
+    assert_eq!(hand_record.person_label.as_deref(), Some("Ate Joy"));
+    let qr_files: Vec<PathBuf> = sorted_tree(&env.root.join("QR Codes"))
+        .into_iter()
+        .filter(|path| path.is_file())
+        .collect();
+    assert_eq!(qr_files.len(), 2, "no picture was moved or doubled");
+}
+
+// ---------------------------------------------------------------------------
+// Point 4: collisions, links and newer records
+// ---------------------------------------------------------------------------
+
+#[test]
+fn taken_qr_names_are_numbered_and_newer_records_are_left_as_they_are() {
+    let env = Env::new("qr-folder-collision-newer");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
+
+    let first_source = env.src("first.png");
+    let first_bytes = png_bytes(&marked_qr_image(&payload, 5, 30));
+    write_source(&first_source, &first_bytes);
+    let (first_id, first_rel, _first_sha, first_qr) = import_one(&state, &first_source);
+    assert!(first_qr);
+    assert_eq!(first_rel, "QR Codes/Wi-Fi/Sample-Home_QR.png");
+
+    let second_source = env.src("second.png");
+    let second_bytes = png_bytes(&marked_qr_image(&payload, 5, 90));
+    write_source(&second_source, &second_bytes);
+    let (second_id, second_rel, second_sha, second_qr) = import_one(&state, &second_source);
+    assert!(second_qr);
+    assert_eq!(second_rel, "QR Codes/Wi-Fi/Sample-Home_QR (2).png");
+    assert_ne!(first_id, second_id);
+    assert_eq!(
+        read_file(&env.path(&first_rel)),
+        first_bytes,
+        "the first file is never overwritten"
+    );
+    assert_eq!(read_file(&env.path(&second_rel)), second_bytes);
+
+    // A record written by a newer Ligpit is left byte for byte.
+    let newer_payload = wifi_payload("Newer Net", "INVENTED-NEWER-PASSWORD");
+    let newer_source = env.src("newer.png");
+    let newer_bytes = png_bytes(&square_qr_image(&newer_payload, 5));
+    write_source(&newer_source, &newer_bytes);
+    let newer_sha = sha256_file(&newer_source);
+    fs::create_dir_all(qr_dir(&env.root)).expect("qr record folder");
+    let newer_record_bytes =
+        format!("{{\n  \"version\": 99,\n  \"sha256\": \"{newer_sha}\",\n  \"newer\": true\n}}\n")
+            .into_bytes();
+    let newer_record_path = record_path(&env.root, &newer_sha);
+    fs::write(&newer_record_path, &newer_record_bytes).expect("newer record");
+
+    let (newer_id, newer_rel, _, newer_qr) = import_one(&state, &newer_source);
+    assert!(newer_id > 0);
+    assert!(newer_qr);
+    assert_eq!(newer_rel, "QR Codes/Wi-Fi/Newer-Net_QR.png");
+    assert_eq!(
+        read_file(&newer_record_path),
+        newer_record_bytes,
+        "newer record stays byte for byte"
+    );
+    assert!(matches!(
+        read_record(&env.root, &newer_sha),
+        Err(QrStoreError::UnsupportedVersion { .. })
+    ));
+    let listed = state.qr_list().expect("qr list");
+    assert!(listed.iter().all(|record| record.sha256 != newer_sha));
+    assert_eq!(listed.len(), 2);
+    let _ = second_sha;
+    assert_eq!(read_file(&newer_source), newer_bytes);
+}
+
+#[test]
+fn links_in_place_of_qr_folders_are_refused() {
+    let env = Env::new("qr-folder-links");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let payload = payment_payload("INVENTEDACCOUNT-7788", "Ate Joy");
+    let source_bytes = png_bytes(&square_qr_image(&payload, 5));
+
+    // A link in place of the root QR Codes folder.
+    let outside = env.temp.path().join("outside-root");
+    fs::create_dir_all(&outside).expect("outside folder");
+    let qr_root = env.path("QR Codes");
+    let source = env.src("root-link.png");
+    write_source(&source, &source_bytes);
+    if make_dir_link(&outside, &qr_root).is_ok() {
+        let results = state
+            .import_paths(vec![source.to_string_lossy().into_owned()])
+            .expect("drop returns results");
+        assert_eq!(results[0].status, ImportStatus::NotAdded, "{results:?}");
+        assert!(!results[0].in_qr_codes);
+        assert_eq!(entry_names(&outside), Vec::<String>::new());
+        assert_eq!(read_file(&source), source_bytes);
+        assert!(entry_names(&env.root.join("Inbox")).is_empty());
+        assert!(state.qr_list().expect("qr list").is_empty());
+        remove_dir_link(&qr_root);
+    }
+
+    // A link in place of a kind folder.
+    fs::create_dir_all(&qr_root).expect("qr root");
+    let outside_kind = env.temp.path().join("outside-kind");
+    fs::create_dir_all(&outside_kind).expect("outside kind folder");
+    let payment_dir = qr_root.join("Payment");
+    if make_dir_link(&outside_kind, &payment_dir).is_ok() {
+        let source2 = env.src("kind-link.png");
+        write_source(&source2, &source_bytes);
+        let results = state
+            .import_paths(vec![source2.to_string_lossy().into_owned()])
+            .expect("drop returns results");
+        assert_eq!(results[0].status, ImportStatus::NotAdded, "{results:?}");
+        assert_eq!(entry_names(&outside_kind), Vec::<String>::new());
+        assert_eq!(read_file(&source2), source_bytes);
+        assert!(entry_names(&env.root.join("Inbox")).is_empty());
+        assert!(state.qr_list().expect("qr list").is_empty());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Point 5: one Undo for the whole drop
+// ---------------------------------------------------------------------------
+
+#[test]
+fn one_undo_returns_the_whole_drop_and_removes_created_folders_only() {
+    let env = Env::new("qr-folder-undo");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let photo_source = env.src("ordinary-photo.png");
+    let photo_bytes = png_bytes(&RgbImage::from_fn(24, 24, |x, y| {
+        Rgb([(x * 7) as u8, (y * 11) as u8, 80])
+    }));
+    write_source(&photo_source, &photo_bytes);
+    let link_payload = "https://example.test/invented-only";
+    let link_source = env.src("link.png");
+    let link_bytes = png_bytes(&square_qr_image(link_payload, 5));
+    write_source(&link_source, &link_bytes);
+    let wifi_source = env.src("wifi.png");
+    let wifi_payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
+    let wifi_bytes = png_bytes(&square_qr_image(&wifi_payload, 5));
+    write_source(&wifi_source, &wifi_bytes);
+
+    let results = state
+        .import_paths(vec![
+            photo_source.to_string_lossy().into_owned(),
+            link_source.to_string_lossy().into_owned(),
+            wifi_source.to_string_lossy().into_owned(),
+        ])
+        .expect("drop");
+    assert_eq!(results.len(), 3);
+    assert!(!results[0].in_qr_codes);
+    assert!(results[1].in_qr_codes);
+    assert!(results[2].in_qr_codes);
+    let ids: Vec<i64> = results.iter().map(|r| r.id.expect("id")).collect();
+    let qr_folders_before: Vec<String> = entry_names(&env.root.join("QR Codes"));
+    assert!(!qr_folders_before.is_empty());
+    assert!(env.path("QR Codes/Link").is_dir());
+    assert!(env.path("QR Codes/Wi-Fi").is_dir());
+    assert!(env.path("QR Codes/Link/QR.png").is_file());
+    assert!(env.path("QR Codes/Wi-Fi/Sample-Home_QR.png").is_file());
+    assert!(env.path("Inbox/ordinary-photo.png").is_file());
+
+    let undo = state.undo_import(ids.clone()).expect("undo whole drop");
+    assert!(undo.stayed.is_empty(), "unexpected stayed: {undo:?}");
+    assert_eq!(undo.removed.len(), 3);
+    assert!(undo.message.is_none());
+    for id in &ids {
+        assert!(undo.removed.contains(id));
+    }
+    assert!(entry_names(&env.root.join("Inbox")).is_empty());
+    assert!(state.list_inbox().expect("inbox").is_empty());
+    assert!(state.qr_list().expect("qr list").is_empty());
+    assert!(
+        !env.path("QR Codes").exists(),
+        "folder made by the drop goes"
+    );
+    assert!(
+        !qr_dir(&env.root).exists(),
+        "record folder made by the drop goes"
+    );
+    assert_eq!(read_file(&photo_source), photo_bytes);
+    assert_eq!(read_file(&link_source), link_bytes);
+    assert_eq!(read_file(&wifi_source), wifi_bytes);
+
+    // A folder that was already there is kept.
+    let payment_dir = env.path("QR Codes/Payment");
+    fs::create_dir_all(&payment_dir).expect("pre-existing payment folder");
+    write_file(&payment_dir.join("Keep.txt"), b"keep me");
+    let payment_source = env.src("payment.png");
+    let payment_bytes = png_bytes(&square_qr_image(
+        &payment_payload("INVENTEDACCOUNT-7788", "Ate Joy"),
+        5,
+    ));
+    write_source(&payment_source, &payment_bytes);
+    let (payment_id, payment_rel, _, payment_qr) = import_one(&state, &payment_source);
+    assert!(payment_qr);
+    assert_eq!(payment_rel, "QR Codes/Payment/Ate-Joy_QR.png");
+    let undo = state
+        .undo_import(vec![payment_id])
+        .expect("undo payment drop");
+    assert!(undo.stayed.is_empty());
+    assert_eq!(undo.removed, vec![payment_id]);
+    assert!(env.path("QR Codes/Payment").is_dir());
+    assert_eq!(read_file(&payment_dir.join("Keep.txt")), b"keep me");
+    assert!(!env.path(&payment_rel).exists());
+    assert_eq!(read_file(&payment_source), payment_bytes);
+}
+
+#[test]
+fn changed_copy_stays_and_undo_says_so() {
+    let env = Env::new("qr-folder-undo-changed");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let link_source = env.src("link.png");
+    let link_bytes = png_bytes(&square_qr_image("https://example.test/invented-only", 5));
+    write_source(&link_source, &link_bytes);
+    let wifi_source = env.src("wifi.png");
+    let wifi_bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533"),
+        5,
+    ));
+    write_source(&wifi_source, &wifi_bytes);
+
+    let results = state
+        .import_paths(vec![
+            link_source.to_string_lossy().into_owned(),
+            wifi_source.to_string_lossy().into_owned(),
+        ])
+        .expect("drop");
+    let link_id = results[0].id.expect("link id");
+    let wifi_id = results[1].id.expect("wifi id");
+    let link_rel = results[0].path.clone().expect("link path");
+    let wifi_rel = results[1].path.clone().expect("wifi path");
+    let link_sha = results[0].sha256.clone().expect("link sha");
+
+    let link_path = env.path(&link_rel);
+    let mut changed = read_file(&link_path);
+    changed.extend_from_slice(b"changed after drop\n");
+    fs::write(&link_path, &changed).expect("change copy");
+
+    let undo = state
+        .undo_import(vec![link_id, wifi_id])
+        .expect("undo with changed copy");
+    assert_eq!(undo.stayed, vec![link_id]);
+    assert_eq!(undo.removed, vec![wifi_id]);
+    let message = undo.message.expect("undo explains what stayed");
+    assert!(
+        message.contains("changed") && message.contains("stays"),
+        "plain message should say the copy changed and stays: {message}"
+    );
+    assert_eq!(read_file(&link_path), changed, "changed copy stays");
+    assert!(
+        record_path(&env.root, &link_sha).is_file(),
+        "its record stays"
+    );
+    assert!(!env.path(&wifi_rel).exists(), "unchanged copy goes");
+    assert!(
+        !env.path("QR Codes/Wi-Fi").exists(),
+        "empty created folder goes"
+    );
+    assert_eq!(read_file(&link_source), link_bytes);
+    assert_eq!(read_file(&wifi_source), wifi_bytes);
+    let listed = state.qr_list().expect("qr list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].sha256, link_sha);
+}
+
+// ---------------------------------------------------------------------------
+// Point 6: qr_list returns present records with the wire fields
+// ---------------------------------------------------------------------------
+
+#[test]
+fn qr_list_returns_only_records_whose_picture_is_present_with_safe_fields() {
+    let env = Env::new("qr-folder-list");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let wifi_source = env.src("wifi.png");
+    let wifi_sha_payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
+    write_source(
+        &wifi_source,
+        &png_bytes(&square_qr_image(&wifi_sha_payload, 5)),
+    );
+    let link_source = env.src("link.png");
+    write_source(
+        &link_source,
+        &png_bytes(&square_qr_image("https://example.test/invented-only", 5)),
+    );
+    let results = state
+        .import_paths(vec![
+            wifi_source.to_string_lossy().into_owned(),
+            link_source.to_string_lossy().into_owned(),
+        ])
+        .expect("drop");
+    let wifi_path = results[0].path.clone().expect("wifi path");
+    let link_path = results[1].path.clone().expect("link path");
+    let wifi_sha = results[0].sha256.clone().expect("wifi sha");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+
+    let all = state.qr_list().expect("qr list");
+    assert_eq!(all.len(), 2);
+    let json = serde_json::to_value(&all[0]).expect("record json");
+    let object = json.as_object().expect("record object");
+    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec![
+            "app_label",
+            "contains_sign_in_code",
+            "kind",
+            "last_known_rel_path",
+            "marks",
+            "masked_details",
+            "person_label",
+            "sha256",
+            "version"
+        ]
+    );
+    let marks = object["marks"].as_object().expect("marks object");
+    let mut mark_keys: Vec<&str> = marks.keys().map(String::as_str).collect();
+    mark_keys.sort_unstable();
+    assert_eq!(
+        mark_keys,
+        vec!["expiry", "fixed_amount", "looks_single_use"]
+    );
+    assert_eq!(all[0].version, 1);
+    assert_eq!(all[0].kind, QrKind::Link);
+
+    // Remove one picture behind the app's back: qr_list only lists the present one.
+    fs::remove_file(env.path(&link_path)).expect("delete link picture");
+    let listed = state.qr_list().expect("qr list after delete");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].sha256, wifi_sha);
+    assert_eq!(listed[0].last_known_rel_path, wifi_path);
+}
+
+// ---------------------------------------------------------------------------
+// Point 7: old folders open unchanged and keep schema version 3
+// ---------------------------------------------------------------------------
+
+#[test]
+fn old_folder_opens_unchanged_without_qr_folders_or_schema_bump() {
+    let env = Env::new("qr-folder-old-folder");
+    let state = env.ready(FixedEngine::new("OLD PAPER WORDS 4321"));
+
+    let old_source = env.src("old-photo.png");
+    let old_bytes = png_bytes(&RgbImage::from_fn(24, 24, |x, y| {
+        Rgb([(x * 9) as u8, (y * 13) as u8, 40])
+    }));
+    write_source(&old_source, &old_bytes);
+    let (old_id, old_rel, _, old_qr) = import_one(&state, &old_source);
+    assert!(!old_qr);
+    assert!(old_rel.starts_with("Inbox/"));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let filed = state
+        .file_file(
+            old_id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-03-14".to_string()),
+                store: Some("Old Shop".to_string()),
+                item: Some("Old Paper".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("old paper files");
+    let filed_path = filed.file.path.clone();
+    assert!(filed_path.starts_with("Receipts/2026/"));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(!env.path("QR Codes").exists());
+    assert!(!qr_dir(&env.root).exists());
+    let before = tree_snapshot(&env.root);
+
+    // Close the first state before reopening, as the app does when it starts again.
+    drop(state);
+    // Reopen the same old folder with a fresh state; nothing moves or appears.
+    let reopened = env.open(FixedEngine::new("OLD PAPER WORDS 4321"));
+    reopened
+        .vault_use_existing(&env.root)
+        .expect("old vault opens");
+    assert_eq!(reopened.vault_status().state, VaultState::Ready);
+    assert!(reopened.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(tree_snapshot(&env.root), before);
+    assert!(!env.path("QR Codes").exists());
+    assert!(!qr_dir(&env.root).exists());
+    assert!(reopened.qr_list().expect("qr list").is_empty());
+    let receipts = reopened.list_shelf("Receipts").expect("receipts");
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].path, filed_path);
+    assert!(reopened.vault_status().recovery.is_empty());
+    assert_eq!(db::SCHEMA_VERSION, 3);
+    let conn = rusqlite::Connection::open(db::index_path(&env.app_data))
+        .expect("open index to read schema version");
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("read schema version");
+    assert_eq!(version, 3);
+    let scan = vault::scan_vault(&env.root).expect("scan old vault");
+    assert!(scan.migrations.is_empty());
+    assert!(scan
+        .files
+        .iter()
+        .all(|file| !file.rel_path.starts_with("QR Codes/")));
+}
+
+// ---------------------------------------------------------------------------
+// Point 8: Trash order, QR record, other copies, and money record order
+// ---------------------------------------------------------------------------
+
+#[test]
+fn basket_remove_takes_qr_record_after_trash_and_restores_it_byte_for_byte() {
+    let env = Env::new("qr-folder-remove");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert_eq!(rel, "QR Codes/Wi-Fi/Sample-Home_QR.png");
+
+    let record = read_record(&env.root, &sha)
+        .expect("record readable")
+        .expect("record exists");
+    let custom_bytes = serde_json::to_vec(&record).expect("compact record bytes");
+    let record_file = record_path(&env.root, &sha);
+    fs::write(&record_file, &custom_bytes).expect("custom record bytes");
+    env.trash.watch(record_file.clone());
+
+    state.remove_file(id).expect("remove QR picture");
+    assert!(
+        env.trash.was_present_when_trashed(&record_file),
+        "record must still exist when the picture reaches the Trash"
+    );
+    assert!(
+        !record_file.exists(),
+        "record is taken after the file is trashed"
+    );
+    assert_eq!(
+        entry_names(&env.root.join("QR Codes/Wi-Fi")),
+        Vec::<String>::new()
+    );
+    assert_eq!(env.trash.items().len(), 1);
+    assert!(state.qr_list().expect("qr list").is_empty());
+
+    let restored = state.restore_removed(id).expect("restore QR picture");
+    assert_eq!(restored.file.path, rel);
+    assert_eq!(read_file(&env.path(&rel)), bytes);
+    assert_eq!(
+        read_file(&record_file),
+        custom_bytes,
+        "record is restored byte for byte"
+    );
+    let listed = state.qr_list().expect("qr list after restore");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].sha256, sha);
+}
+
+#[test]
+fn basket_remove_keeps_qr_record_when_another_copy_exists() {
+    let env = Env::new("qr-folder-remove-other-copy");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (_, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let record_file = record_path(&env.root, &sha);
+    let record_before = read_file(&record_file);
+
+    let extra = env.root.join("Inbox").join("Extra copy.png");
+    write_file(&extra, &bytes);
+    state.rebuild_index().expect("rebuild with extra copy");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let qr_id = state
+        .search("Sample")
+        .expect("search")
+        .results
+        .into_iter()
+        .find(|result| result.path == rel)
+        .map(|result| result.id)
+        .expect("QR row after rebuild");
+    assert!(extra.is_file());
+
+    state.remove_file(qr_id).expect("remove one copy");
+    assert_eq!(
+        read_file(&record_file),
+        record_before,
+        "record stays while another copy exists"
+    );
+    assert!(extra.is_file());
+    assert!(!env.path(&rel).exists());
+
+    state.restore_removed(qr_id).expect("restore removed copy");
+    assert_eq!(read_file(&env.path(&rel)), bytes);
+    assert_eq!(read_file(&record_file), record_before);
+}
+
+#[test]
+fn basket_remove_takes_money_record_after_trash_and_restores_it_byte_for_byte() {
+    let env = Env::new("qr-folder-remove-money");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("ordinary.png");
+    let bytes = png_bytes(&RgbImage::from_fn(24, 24, |x, y| {
+        Rgb([(x * 5) as u8, (y * 7) as u8, 120])
+    }));
+    write_source(&source, &bytes);
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(!in_qr);
+    assert!(rel.starts_with("Inbox/"));
+
+    let mut record = MoneyRecord::new(
+        sha.clone(),
+        rel.clone(),
+        MoneyDocKind::Receipt,
+        MoneySource::Typed,
+    );
+    record.total_minor = Some("124000".to_string());
+    record.places = 2;
+    record.currency = Some("PHP".to_string());
+    record.money_direction = Some(MoneyDirection::Out);
+    money::write(&env.root, &record).expect("seed money");
+    let money_file = money::record_path(&env.root, &sha);
+    let custom_bytes = serde_json::to_vec(&record).expect("compact money bytes");
+    fs::write(&money_file, &custom_bytes).expect("custom money bytes");
+    env.trash.watch(money_file.clone());
+
+    state.remove_file(id).expect("remove ordinary paper");
+    assert!(
+        env.trash.was_present_when_trashed(&money_file),
+        "money record must still exist when the picture reaches the Trash"
+    );
+    assert!(
+        !money_file.exists(),
+        "money record is taken after the file is trashed"
+    );
+
+    state.restore_removed(id).expect("restore ordinary paper");
+    assert_eq!(read_file(&env.path(&rel)), bytes);
+    assert_eq!(
+        read_file(&money_file),
+        custom_bytes,
+        "money record is restored byte for byte"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Point 9: crash halfway repairs on the next opening
+// ---------------------------------------------------------------------------
+
+#[test]
+fn crash_after_qr_copy_before_record_is_repaired_on_next_open() {
+    let env = Env::new("qr-folder-crash-copy");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let payload = payment_payload("INVENTEDACCOUNT-7788", "Ate Joy");
+    let bytes = png_bytes(&square_qr_image(&payload, 5));
+    let rel = "QR Codes/Payment/Ate-Joy_QR.png";
+    let path = env.path(rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("payment folder");
+    }
+    write_source(&path, &bytes);
+    let sha = sha256_file(&path);
+    drop(state);
+
+    // Next opening: the copy is present but neither record nor index row is.
+    let reopened = env.open(FixedEngine::new("SCAN FOR MENU"));
+    reopened.vault_use_existing(&env.root).expect("vault opens");
+    assert!(reopened.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(read_file(&path), bytes, "no file is lost or changed");
+    let files: Vec<PathBuf> = sorted_tree(&env.root.join("QR Codes"))
+        .into_iter()
+        .filter(|p| p.is_file())
+        .collect();
+    assert_eq!(files.len(), 1, "the copy is not doubled");
+    let record = read_record(&env.root, &sha)
+        .expect("record readable")
+        .expect("record repaired");
+    assert_eq!(record.last_known_rel_path, rel);
+    assert_eq!(record.kind, QrKind::Payment);
+    let listed = reopened.qr_list().expect("qr list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].sha256, sha);
+    assert!(reopened.list_inbox().expect("inbox").is_empty());
+
+    // A second opening still finds exactly one copy and one row.
+    drop(reopened);
+    let again = env.open(FixedEngine::new("SCAN FOR MENU"));
+    again.vault_use_existing(&env.root).expect("vault reopens");
+    assert!(again.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let files: Vec<PathBuf> = sorted_tree(&env.root.join("QR Codes"))
+        .into_iter()
+        .filter(|p| p.is_file())
+        .collect();
+    assert_eq!(files.len(), 1);
+    assert_eq!(again.qr_list().expect("qr list").len(), 1);
+}
+
+#[test]
+fn crash_after_qr_record_before_index_is_repaired_on_next_open() {
+    let env = Env::new("qr-folder-crash-record");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
+    let bytes = png_bytes(&square_qr_image(&payload, 5));
+    let rel = "QR Codes/Wi-Fi/Sample-Home_QR.png";
+    let path = env.path(rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("wifi folder");
+    }
+    write_source(&path, &bytes);
+    let sha = sha256_file(&path);
+    let mut record = understand(&payload).record(&sha, rel);
+    record.contains_sign_in_code = Some(false);
+    ligpit_lib::qr::write_record(&env.root, &record).expect("seed record");
+    let record_bytes = read_file(&record_path(&env.root, &sha));
+    drop(state);
+
+    // Next opening: picture and record exist, but the index has no row yet.
+    let reopened = env.open(FixedEngine::new("SCAN FOR MENU"));
+    reopened.vault_use_existing(&env.root).expect("vault opens");
+    assert!(reopened.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(read_file(&path), bytes);
+    assert_eq!(read_file(&record_path(&env.root, &sha)), record_bytes);
+    let files: Vec<PathBuf> = sorted_tree(&env.root.join("QR Codes"))
+        .into_iter()
+        .filter(|p| p.is_file())
+        .collect();
+    assert_eq!(files.len(), 1, "the copy is not doubled");
+    let listed = reopened.qr_list().expect("qr list");
+    assert_eq!(listed, vec![record]);
+    assert!(reopened.list_inbox().expect("inbox").is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Part A: pictures that really are mainly a code
+// ---------------------------------------------------------------------------
+
+fn draw_card_text_line(page: &mut RgbImage, x: u32, y: u32, width: u32, height: u32, ink: Rgb<u8>) {
+    for py in y..y + height {
+        for px in x..x + width {
+            if px < page.width() && py < page.height() {
+                page.put_pixel(px, py, ink);
+            }
+        }
+    }
+}
+
+fn camera_photo_of_printed_code() -> RgbImage {
+    let width = 1200u32;
+    let height = 800u32;
+    let mut page = RgbImage::from_fn(width, height, |x, y| {
+        let grain = ((x.wrapping_mul(37) ^ y.wrapping_mul(91)) & 0xff) as u8;
+        let grain = grain / 5;
+        let stripe = ((x / 23 + y / 61) % 3) as u8 * 4;
+        Rgb([
+            142u8.saturating_add(grain).saturating_add(stripe),
+            108u8.saturating_add(grain / 2),
+            72u8.saturating_add(grain / 3),
+        ])
+    });
+    let card_left = 290u32;
+    let card_top = 110u32;
+    let card_right = 910u32;
+    let card_bottom = 690u32;
+    for y in card_top..card_bottom {
+        for x in card_left..card_right {
+            // Slight shadow on the left and top of the card, then white paper.
+            let in_shadow = y < card_top + 16 || x < card_left + 16;
+            let value = if x >= card_left + 12 && y >= card_top + 12 {
+                246
+            } else if in_shadow {
+                178
+            } else {
+                246
+            };
+            page.put_pixel(x, y, Rgb([value, value, value]));
+        }
+    }
+    let payload = "https://example.test/invented-printed-code";
+    draw_qr(&mut page, payload, 7, 435, 260);
+    draw_card_text_line(&mut page, 360, 180, 280, 18, Rgb([20, 20, 20]));
+    draw_card_text_line(&mut page, 420, 590, 160, 12, Rgb([30, 30, 30]));
+    page
+}
+
+fn branded_payment_card() -> RgbImage {
+    let mut page = RgbImage::from_pixel(600, 1000, Rgb([15, 104, 118]));
+    // Phone status bar.
+    draw_card_text_line(&mut page, 24, 18, 60, 10, Rgb([230, 240, 240]));
+    draw_card_text_line(&mut page, 470, 18, 20, 10, Rgb([230, 240, 240]));
+    draw_card_text_line(&mut page, 500, 18, 20, 10, Rgb([230, 240, 240]));
+    draw_card_text_line(&mut page, 530, 18, 46, 10, Rgb([230, 240, 240]));
+    // White card body.
+    for y in 150..900 {
+        for x in 40..560 {
+            page.put_pixel(x, y, Rgb([250, 250, 250]));
+        }
+    }
+    // Coloured header band with invented logo and app name.
+    for y in 150..230 {
+        for x in 40..560 {
+            page.put_pixel(x, y, Rgb([0, 82, 148]));
+        }
+    }
+    for y in 172..208 {
+        for x in 72..108 {
+            page.put_pixel(x, y, Rgb([250, 220, 70]));
+        }
+    }
+    draw_card_text_line(&mut page, 130, 178, 180, 22, Rgb([248, 248, 248]));
+    // Name line and a few short labels.
+    draw_card_text_line(&mut page, 90, 264, 260, 24, Rgb([30, 30, 30]));
+    draw_card_text_line(&mut page, 90, 306, 130, 14, Rgb([100, 100, 100]));
+    let payload = payment_payload("INVENTEDACCOUNT-9911", "Ate Joy");
+    draw_qr(&mut page, &payload, 5, 115, 360);
+    // Hidden account and scan-to-pay line.
+    draw_card_text_line(&mut page, 130, 690, 240, 16, Rgb([40, 40, 40]));
+    draw_card_text_line(&mut page, 150, 738, 200, 20, Rgb([0, 82, 148]));
+    draw_card_text_line(&mut page, 125, 792, 250, 12, Rgb([110, 110, 110]));
+    page
+}
+
+#[test]
+fn camera_photo_of_printed_code_is_filed_under_qr_codes() {
+    let env = Env::new("qr-real-camera-photo");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("invented-camera-photo.jpg");
+    let bytes = jpeg_bytes(&camera_photo_of_printed_code(), 76);
+    assert!(
+        bytes.len() > 16 * 1024,
+        "photo should be large enough to test dense gate"
+    );
+    write_source(&source, &bytes);
+    let (_, rel, _, in_qr) = import_one(&state, &source);
+    assert!(in_qr, "a printed code in a photo still goes to QR Codes");
+    assert!(rel.starts_with("QR Codes/Link/"), "unexpected path {rel}");
+}
+
+#[test]
+fn branded_payment_card_counts_as_mainly_a_code() {
+    let env = Env::new("qr-real-branded-card");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    for (name, bytes) in [
+        ("card.png", png_bytes(&branded_payment_card())),
+        ("card.jpg", jpeg_bytes(&branded_payment_card(), 82)),
+    ] {
+        let source = env.src(name);
+        write_source(&source, &bytes);
+        let (_, rel, _, in_qr) = import_one(&state, &source);
+        assert!(in_qr, "{name}: branded card is mainly a code");
+        assert!(
+            rel.starts_with("QR Codes/Payment/"),
+            "{name}: unexpected path {rel}"
+        );
+    }
+}
+
+fn two_codes_page(first: &str, second: &str) -> RgbImage {
+    let mut page = RgbImage::from_pixel(760, 440, Rgb([250, 250, 250]));
+    draw_qr(&mut page, first, 4, 40, 70);
+    draw_qr(&mut page, second, 4, 400, 70);
+    page
+}
+
+#[test]
+fn several_codes_of_different_kinds_get_the_other_kind() {
+    let env = Env::new("qr-real-multi-kind");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("two-kinds.png");
+    let payment = payment_payload("INVENTEDACCOUNT-7788", "Ate Joy");
+    let wifi = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
+    write_source(&source, &png_bytes(&two_codes_page(&payment, &wifi)));
+    let (_, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr, "two-code picture is still mainly codes");
+    assert!(rel.starts_with("QR Codes/Other/"), "unexpected path {rel}");
+    let record = read_record(&env.root, &sha)
+        .expect("record readable")
+        .expect("record exists");
+    assert_eq!(record.kind, QrKind::Other);
+}
+
+#[test]
+fn several_codes_of_the_same_kind_keep_that_kind() {
+    let env = Env::new("qr-real-multi-same-kind");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("two-wifi.png");
+    let first = wifi_payload("First Home", "INVENTED-WIFI-PASSWORD-1111");
+    let second = wifi_payload("Second Home", "INVENTED-WIFI-PASSWORD-2222");
+    write_source(&source, &png_bytes(&two_codes_page(&first, &second)));
+    let (_, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(rel.starts_with("QR Codes/Wi-Fi/"), "unexpected path {rel}");
+    let record = read_record(&env.root, &sha)
+        .expect("record readable")
+        .expect("record exists");
+    assert_eq!(record.kind, QrKind::Wifi);
+}
+
+// ---------------------------------------------------------------------------
+// Part B: removal, Undo, messages and multi-code faults
+// ---------------------------------------------------------------------------
+
+#[test]
+fn removal_succeeds_and_undo_restores_when_qr_record_cannot_be_taken() {
+    let env = Env::new("qr-remove-record-fails");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    let record_file = record_path(&env.root, &sha);
+    fs::remove_file(&record_file).expect("remove seeded record");
+    fs::create_dir(&record_file).expect("record replaced by a folder");
+
+    state
+        .remove_file(id)
+        .expect("removal succeeds even when its record cannot be taken");
+    assert!(!env.path(&rel).exists(), "picture is gone from the Vault");
+    assert!(record_file.is_dir(), "leftover record is left alone");
+    assert_eq!(env.trash.items().len(), 1);
+    assert!(state.qr_list().expect("qr list").is_empty());
+
+    let restored = state
+        .restore_removed(id)
+        .expect("Undo still restores the picture");
+    assert_eq!(restored.file.path, rel);
+    assert_eq!(read_file(&env.path(&rel)), bytes);
+    assert!(record_file.is_dir(), "leftover record stays untouched");
+}
+
+#[test]
+fn removal_succeeds_when_money_record_cannot_be_taken_and_trash_location_is_unknown() {
+    let env = Env::new("qr-remove-money-silent");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("ordinary.png");
+    let bytes = png_bytes(&RgbImage::from_fn(24, 24, |x, y| {
+        Rgb([(x * 5) as u8, (y * 7) as u8, 120])
+    }));
+    write_source(&source, &bytes);
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(!in_qr);
+    let mut record = MoneyRecord::new(
+        sha.clone(),
+        rel.clone(),
+        MoneyDocKind::Receipt,
+        MoneySource::Typed,
+    );
+    record.total_minor = Some("4500".to_string());
+    record.places = 2;
+    record.currency = Some("PHP".to_string());
+    record.money_direction = Some(MoneyDirection::Out);
+    money::write(&env.root, &record).expect("seed money");
+    let money_file = money::record_path(&env.root, &sha);
+    fs::remove_file(&money_file).expect("remove seeded money record");
+    fs::create_dir(&money_file).expect("money record replaced by a folder");
+    env.trash.set_silent(true);
+
+    state
+        .remove_file(id)
+        .expect("removal succeeds without claiming the file is unchanged");
+    assert!(!env.path(&rel).exists());
+    assert!(money_file.is_dir(), "leftover money record is harmless");
+    assert!(state.list_inbox().expect("inbox").is_empty());
+}
+
+#[test]
+fn undo_import_deletes_copy_itself_when_original_is_still_there() {
+    let env = Env::new("qr-undo-original-present");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("ordinary.png");
+    let bytes = png_bytes(&RgbImage::from_fn(24, 24, |x, y| {
+        Rgb([(x * 5) as u8, (y * 7) as u8, 120])
+    }));
+    write_source(&source, &bytes);
+    let (id, rel, _, _) = import_one(&state, &source);
+    let copy = env.path(&rel);
+    assert!(copy.is_file());
+
+    let undo = state
+        .undo_import(vec![id])
+        .expect("Undo removes copy while original is still present");
+    assert_eq!(undo.removed, vec![id]);
+    assert!(undo.stayed.is_empty(), "{undo:?}");
+    assert!(!copy.exists(), "copy itself is deleted");
+    assert!(
+        env.trash.items().is_empty(),
+        "copy did not need the Trash when the original remained"
+    );
+    assert_eq!(read_file(&source), bytes, "original is untouched");
+}
+
+#[test]
+fn undo_import_uses_trash_when_original_changed_and_never_deletes_last_copy() {
+    let env = Env::new("qr-undo-original-changed");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("ordinary.png");
+    let bytes = png_bytes(&RgbImage::from_fn(24, 24, |x, y| {
+        Rgb([(x * 5) as u8, (y * 7) as u8, 120])
+    }));
+    write_source(&source, &bytes);
+    let (id, rel, _, _) = import_one(&state, &source);
+    let copy = env.path(&rel);
+    let changed_original = b"invented different original bytes".to_vec();
+    write_source(&source, &changed_original);
+
+    let undo = state.undo_import(vec![id]).expect("Undo uses Trash");
+    assert_eq!(undo.removed, vec![id]);
+    assert!(undo.stayed.is_empty());
+    assert!(!copy.exists(), "copy left the Vault");
+    let trashed = env.trash.items();
+    assert_eq!(trashed.len(), 1, "copy went to Trash instead of deletion");
+    assert_eq!(read_file(&trashed[0]), bytes);
+    assert_eq!(read_file(&source), changed_original, "original untouched");
+}
+
+#[test]
+fn undo_import_keeps_copy_and_says_no_trash_when_original_is_gone() {
+    let env = Env::new("qr-undo-no-trash");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    let copy = env.path(&rel);
+    let record_file = record_path(&env.root, &sha);
+    fs::remove_file(&source).expect("original is gone");
+    env.trash.set_available(false);
+
+    let undo = state
+        .undo_import(vec![id])
+        .expect("Undo reports that no Trash kept the copy");
+    assert!(undo.removed.is_empty());
+    assert_eq!(undo.stayed, vec![id]);
+    let message = undo.message.expect("undo explains why copy stays");
+    assert!(
+        message.contains("Trash") && message.contains("stays"),
+        "message should say there is no Trash and the copy stays: {message}"
+    );
+    assert!(copy.is_file(), "copy stays when no Trash can take it");
+    assert_eq!(read_file(&copy), bytes);
+    assert!(record_file.is_file(), "record stays with its picture");
+    assert_eq!(state.qr_list().expect("qr list").len(), 1);
+    assert!(
+        fs::symlink_metadata(&source).is_err(),
+        "original stays gone"
+    );
+}
+
+#[test]
+fn undo_import_message_separates_changed_copies_from_unthrown_copies() {
+    let env = Env::new("qr-undo-mixed-reasons");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let mut sources = Vec::new();
+    for (index, shade) in [20u8, 80u8, 140u8].into_iter().enumerate() {
+        let source = env.src(&format!("ordinary-{index}.png"));
+        write_source(
+            &source,
+            &png_bytes(&RgbImage::from_pixel(24, 24, Rgb([shade, 30, 200]))),
+        );
+        sources.push(source);
+    }
+    let results = state
+        .import_paths(
+            sources
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+        )
+        .expect("drop three");
+    let ids: Vec<i64> = results.iter().map(|r| r.id.expect("id")).collect();
+    let changed_path = env.path(results[0].path.as_deref().expect("changed path"));
+    let mut changed = read_file(&changed_path);
+    changed.extend_from_slice(b"changed after drop\n");
+    fs::write(&changed_path, &changed).expect("change one copy");
+    for result in &results[1..] {
+        fs::remove_file(env.path(result.path.as_deref().expect("missing path")))
+            .expect("remove copy from Vault");
+    }
+
+    let undo = state.undo_import(ids.clone()).expect("undo mixed copies");
+    assert!(undo.removed.is_empty());
+    assert_eq!(undo.stayed, ids);
+    let message = undo.message.expect("undo explains what stayed");
+    assert!(
+        message.contains("1 copy changed"),
+        "message should count the one changed copy: {message}"
+    );
+    assert!(
+        message.contains("2 copies couldn't be taken back"),
+        "message should count two copies that could not be taken back: {message}"
+    );
+    assert!(
+        !message.contains("3 copies changed"),
+        "changed reason must not cover all three: {message}"
+    );
+}
+
+#[test]
+fn qr_picture_filed_as_a_receipt_restores_both_records_through_amount_currency_undo_and_removal() {
+    let env = Env::new("qr-money-together");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, qr_rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(state.wait_until_money_idle(WAIT_TIMEOUT));
+    let qr_record_file = record_path(&env.root, &sha);
+    let qr_before_filing = read_file(&qr_record_file);
+
+    let filed = state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-04-10".to_string()),
+                store: Some("Corner Shop".to_string()),
+                item: Some("Lamp".to_string()),
+                total_minor: Some("125000".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("file QR picture as a receipt");
+    let filed_rel = filed.file.path.clone();
+    assert!(filed_rel.starts_with("Receipts/2026/"));
+    let qr_after_filing = read_record(&env.root, &sha)
+        .expect("QR record readable")
+        .expect("QR record exists");
+    assert_eq!(
+        qr_after_filing.last_known_rel_path, filed_rel,
+        "the QR record must follow the picture into Receipts"
+    );
+    let money_after_filing = money::read(&env.root, &sha)
+        .expect("money record readable")
+        .expect("money record exists");
+    assert_eq!(money_after_filing.last_known_rel_path, filed_rel);
+    assert_eq!(money_after_filing.total_minor.as_deref(), Some("125000"));
+
+    state
+        .money_set(id, None, Some("PHP"), None)
+        .expect("answer the currency question");
+    let qr_record_after_currency = read_file(&qr_record_file);
+    let money_after_currency = money::read(&env.root, &sha)
+        .expect("money record readable")
+        .expect("money record exists");
+    assert_eq!(money_after_currency.currency.as_deref(), Some("PHP"));
+    assert_eq!(money_after_currency.last_known_rel_path, filed_rel);
+    assert_eq!(
+        read_record(&env.root, &sha)
+            .expect("QR record readable")
+            .expect("QR record exists")
+            .last_known_rel_path,
+        filed_rel
+    );
+
+    state.money_undo(id).expect("undo the currency choice");
+    let money_after_undo = money::read(&env.root, &sha)
+        .expect("money record readable")
+        .expect("money record exists");
+    assert_eq!(money_after_undo.currency, None);
+    assert_eq!(money_after_undo.total_minor.as_deref(), Some("125000"));
+    assert_eq!(money_after_undo.last_known_rel_path, filed_rel);
+    assert_eq!(
+        read_file(&qr_record_file),
+        qr_record_after_currency,
+        "money Undo must leave the QR record exactly as it was"
+    );
+
+    // Moving and renaming the receipt takes the QR record along, and Undo
+    // puts both records back exactly as they were.
+    let money_before_move = read_file(&money::record_path(&env.root, &sha));
+    let qr_before_move = read_file(&qr_record_file);
+    let moved = state
+        .move_file(id, "Bills", Some("2026-05-01"))
+        .expect("move the QR receipt to Bills");
+    assert!(
+        moved.file.path.starts_with("Bills/2026/"),
+        "{}",
+        moved.file.path
+    );
+    assert_eq!(
+        read_record(&env.root, &sha)
+            .expect("QR record readable")
+            .expect("QR record exists")
+            .last_known_rel_path,
+        moved.file.path,
+        "the QR record must follow the moved picture"
+    );
+    assert_eq!(
+        read_file(&money::record_path(&env.root, &sha)),
+        money_before_move,
+        "moving a receipt leaves its money record as it was"
+    );
+    let undone_move = state.undo_filing(id).expect("undo the move");
+    assert_eq!(undone_move.file.path, filed_rel);
+    assert_eq!(
+        read_file(&qr_record_file),
+        qr_before_move,
+        "move Undo restores the QR record byte for byte"
+    );
+    assert_eq!(
+        read_file(&money::record_path(&env.root, &sha)),
+        money_before_move,
+        "move Undo leaves the money record as it was"
+    );
+    let renamed = state
+        .rename_file(id, "Lamp Receipt")
+        .expect("rename the QR receipt");
+    assert_ne!(renamed.file.path, filed_rel);
+    assert_eq!(
+        read_record(&env.root, &sha)
+            .expect("QR record readable")
+            .expect("QR record exists")
+            .last_known_rel_path,
+        renamed.file.path,
+        "the QR record must follow the renamed picture"
+    );
+    assert_eq!(
+        read_file(&money::record_path(&env.root, &sha)),
+        money_before_move,
+        "renaming a receipt leaves its money record as it was"
+    );
+    let undone_rename = state.undo_filing(id).expect("undo the rename");
+    assert_eq!(undone_rename.file.path, filed_rel);
+    assert_eq!(
+        read_file(&qr_record_file),
+        qr_before_move,
+        "rename Undo restores the QR record byte for byte"
+    );
+    assert_eq!(
+        read_file(&money::record_path(&env.root, &sha)),
+        money_before_move,
+        "rename Undo leaves the money record as it was"
+    );
+
+    let money_before_remove = read_file(&money::record_path(&env.root, &sha));
+    let qr_before_remove = read_file(&qr_record_file);
+    state.remove_file(id).expect("remove the QR receipt");
+    assert!(!money::record_path(&env.root, &sha).exists());
+    assert!(!qr_record_file.exists());
+    let restored = state.restore_removed(id).expect("restore the QR receipt");
+    assert_eq!(restored.file.path, filed_rel);
+    assert_eq!(read_file(&env.path(&filed_rel)), bytes);
+    assert_eq!(
+        read_file(&money::record_path(&env.root, &sha)),
+        money_before_remove,
+        "removal Undo restores the money record byte for byte"
+    );
+    assert_eq!(
+        read_file(&qr_record_file),
+        qr_before_remove,
+        "removal Undo restores the QR record byte for byte"
+    );
+    let restored_money = money::read(&env.root, &sha)
+        .expect("money record readable")
+        .expect("money record exists");
+    assert_eq!(restored_money.total_minor.as_deref(), Some("125000"));
+    assert_eq!(restored_money.currency, None);
+    assert_eq!(restored_money.last_known_rel_path, filed_rel);
+    assert_eq!(qr_rel, "QR Codes/Wi-Fi/Sample-Home_QR.png");
+    assert!(!qr_before_filing.is_empty());
+    assert_ne!(
+        read_record(&env.root, &sha)
+            .expect("QR record readable")
+            .expect("QR record exists")
+            .last_known_rel_path,
+        qr_rel
+    );
+
+    // A fresh QR picture filed and then undone returns both records to the
+    // state before filing: the QR record bytes come back, and no money
+    // record is left behind.
+    let env2 = Env::new("qr-money-together-undo-filing");
+    let state2 = env2.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source2 = env2.src("wifi2.png");
+    write_source(&source2, &bytes);
+    let (id2, qr_rel2, sha2, in_qr2) = import_one(&state2, &source2);
+    assert!(in_qr2);
+    assert!(state2.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(state2.wait_until_money_idle(WAIT_TIMEOUT));
+    let qr_file2 = record_path(&env2.root, &sha2);
+    let qr_bytes2 = read_file(&qr_file2);
+    state2
+        .file_file(
+            id2,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-04-10".to_string()),
+                store: Some("Corner Shop".to_string()),
+                item: Some("Lamp".to_string()),
+                total_minor: Some("125000".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("file second QR picture");
+    assert!(money::record_path(&env2.root, &sha2).is_file());
+    let undone = state2.undo_filing(id2).expect("undo filing");
+    assert_eq!(undone.file.path, qr_rel2);
+    assert_eq!(read_file(&env2.path(&qr_rel2)), bytes);
+    assert_eq!(
+        read_file(&qr_file2),
+        qr_bytes2,
+        "filing Undo restores the QR record byte for byte"
+    );
+    assert!(
+        !money::record_path(&env2.root, &sha2).exists(),
+        "filing Undo removes the money record filing created"
+    );
+    assert!(state2
+        .qr_list()
+        .expect("qr list")
+        .iter()
+        .any(|record| record.sha256 == sha2 && record.last_known_rel_path == qr_rel2));
+}

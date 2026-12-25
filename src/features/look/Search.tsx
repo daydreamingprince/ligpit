@@ -47,7 +47,7 @@ interface Props {
   last: string;
   onQuery: (query: string) => void;
   indexing: boolean;
-  onOpen: (id: number) => void;
+  onOpen: (id: number, result?: SearchResult) => void;
   onClose: () => void;
   /** Changes when a paper is turned, moved or renamed, so its picture is read again. */
   revision?: number;
@@ -90,7 +90,7 @@ interface RowProps {
   code: string | null;
   revision?: number;
   onMissing: (id: number, code: string | null) => void;
-  onOpen: (id: number) => void;
+  onOpen: (id: number, result?: SearchResult) => void;
 }
 
 /** What matched, in a few words, under the title. */
@@ -116,7 +116,7 @@ const Row = memo(function Row({ id, shelf, title, sought, selected, day, byDate 
       aria-selected={selected}
       className={`hit p-${(shelf ?? 'none').toLowerCase()}`}
       onMouseDown={(event) => event.preventDefault()}
-      onClick={() => onOpen(id)}
+      onClick={() => onOpen(id, result)}
     >
       <i aria-hidden="true" />
       <Thumb id={id} revision={revision} onMissing={onMissing} />
@@ -150,7 +150,10 @@ export function Search({ recent, titles, last, onQuery, indexing, onOpen, onClos
   const activeRef = useRef<number | undefined>(undefined);
   const openRef = useRef(onOpen);
   openRef.current = onOpen;
-  const openPaper = useCallback((id: number) => openRef.current(id), []);
+  const openPaper = useCallback((id: number, result?: SearchResult) => {
+    if (result?.path.startsWith('QR Codes/')) openRef.current(id, result);
+    else openRef.current(id);
+  }, []);
   const asked = query.trim();
 
   useEffect(() => {
@@ -285,7 +288,9 @@ export function Search({ recent, titles, last, onQuery, indexing, onOpen, onClos
       }
     } else if (event.key === 'Enter' && !event.repeat && !busy && rows[active]) {
       event.preventDefault();
-      onOpen(rows[active]!.id);
+      const row = rows[active]!;
+      if ('path' in row) openPaper(row.id, row);
+      else onOpen(row.id);
     }
   };
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
@@ -381,7 +386,7 @@ export function Search({ recent, titles, last, onQuery, indexing, onOpen, onClos
                   code={missing[r.id] ?? null}
                   revision={revision}
                   onMissing={remember}
-                  onOpen={openPaper}
+                  onOpen={(id) => onOpen(id)}
                 />
               ))}
             </div>

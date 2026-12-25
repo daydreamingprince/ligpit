@@ -1,24 +1,37 @@
 import { useSyncExternalStore } from 'react';
-import { qrImage, qrList, qrOpen, qrSetLabels } from '../../lib/ipc';
+import { qrImage, qrList, qrNotCode, qrOpen, qrSetLabels } from '../../lib/ipc';
+import { qrErrorMessage } from './errors';
 import type { QrKind, QrOpened, QrRecord } from './types';
 
 export interface QrState {
   status: 'loading' | 'ready' | 'failed';
   records: QrRecord[];
+  /** Plain words for a list failure, shown in place of the list. */
+  error: string | null;
   /** What each picture holds, once read. `'failed'` when it could not be opened. */
   opened: Record<string, QrOpened | 'failed'>;
+  openErrors: Record<string, string>;
 }
 
-/** Pictures are kept only while the view is open; nothing is written anywhere. */
+interface PictureEntry {
+  users: number;
+  bitmap: ImageBitmap | null;
+  promise: Promise<ImageBitmap | null>;
+}
+
+/** Pictures are kept only while a component uses them; nothing is written anywhere. */
 export function createQrStore() {
-  let state: QrState = { status: 'loading', records: [], opened: {} };
+  let state: QrState = { status: 'loading', records: [], error: null, opened: {}, openErrors: {} };
+  let loaded = false;
   const listeners = new Set<() => void>();
   const set = (patch: Partial<QrState>) => {
     state = { ...state, ...patch };
     listeners.forEach((listener) => listener());
   };
-  const pictures = new Map<string, Promise<ImageBitmap | null>>();
+  const pictures = new Map<string, PictureEntry>();
   const reading = new Map<string, Promise<QrOpened | 'failed'>>();
+
+  const keyOf = (sha256: string, maxPx: number) => `${sha256}@${maxPx}`;
 
   return {
     getState: () => state,
@@ -27,44 +40,136 @@ export function createQrStore() {
       return () => void listeners.delete(listener);
     },
     async load() {
-      set({ status: 'loading' });
+      if (!loaded) set({ status: 'loading', error: null });
       try {
-        set({ status: 'ready', records: await qrList() });
-      } catch {
-        set({ status: 'failed' });
+        const records = await qrList();
+        loaded = true;
+        set({ status: 'ready', records, error: null });
+      } catch (error) {
+        loaded = false;
+        set({
+          status: 'failed',
+          error: qrErrorMessage(error, 'Ligpit couldn’t read your codes. Your files are unchanged.'),
+        });
       }
     },
     open(sha256: string): Promise<QrOpened | 'failed'> {
       let job = reading.get(sha256);
       if (!job) {
-        job = qrOpen(sha256)
-          .catch(() => 'failed' as const)
-          .then((result) => {
-            if (result === 'failed') reading.delete(sha256);
-            set({ opened: { ...state.opened, [sha256]: result } });
+        job = qrOpen(sha256).then(
+          (result) => {
+            set({
+              opened: { ...state.opened, [sha256]: result },
+              openErrors: Object.fromEntries(Object.entries(state.openErrors).filter(([key]) => key !== sha256)),
+            });
             return result;
-          });
+          },
+          (error: unknown) => {
+            reading.delete(sha256);
+            const message = qrErrorMessage(error, 'Ligpit couldn’t open this picture.');
+            set({
+              opened: { ...state.opened, [sha256]: 'failed' },
+              openErrors: { ...state.openErrors, [sha256]: message },
+            });
+            return 'failed' as const;
+          },
+        );
         reading.set(sha256, job);
       }
       return job;
     },
+    /**
+     * Takes a reference to a picture bitmap. The caller must call `release`
+     * with the same size when it is done, so bitmaps do not stay in memory.
+     */
     picture(sha256: string, maxPx: number): Promise<ImageBitmap | null> {
-      const key = `${sha256}@${maxPx}`;
-      let job = pictures.get(key);
-      if (!job) {
-        job = qrImage(sha256, maxPx)
+      const key = keyOf(sha256, maxPx);
+      let entry = pictures.get(key);
+      if (!entry) {
+        const next: PictureEntry = {
+          users: 0,
+          bitmap: null,
+          promise: Promise.resolve(null),
+        };
+        next.promise = qrImage(sha256, maxPx)
           .then((bytes) => createImageBitmap(new Blob([bytes], { type: 'image/png' })))
-          .catch(() => {
-            pictures.delete(key);
-            return null;
-          });
-        pictures.set(key, job);
+          .then(
+            (bitmap) => {
+              if (pictures.get(key) !== next || next.users <= 0) {
+                try {
+                  bitmap.close();
+                } catch {
+                  // A browser without close on a bitmap releases it with the reference.
+                }
+                return null;
+              }
+              next.bitmap = bitmap;
+              return bitmap;
+            },
+            (error: unknown) => {
+              if (pictures.get(key) === next) pictures.delete(key);
+              throw new Error(qrErrorMessage(error, 'Ligpit couldn’t open this picture.'));
+            },
+          );
+        pictures.set(key, next);
+        entry = next;
       }
-      return job;
+      entry.users += 1;
+      return entry.promise;
+    },
+    release(sha256: string, maxPx: number) {
+      const key = keyOf(sha256, maxPx);
+      const entry = pictures.get(key);
+      if (!entry) return;
+      entry.users = Math.max(0, entry.users - 1);
+      if (entry.users === 0) {
+        pictures.delete(key);
+        const bitmap = entry.bitmap;
+        entry.bitmap = null;
+        if (bitmap) {
+          try {
+            bitmap.close();
+          } catch {
+            // Already closed or not supported.
+          }
+        }
+      }
+    },
+    /** Lets go of every picture when the QR screen closes. */
+    close() {
+      for (const entry of pictures.values()) {
+        if (entry.bitmap) {
+          try {
+            entry.bitmap.close();
+          } catch {
+            // Already closed or not supported.
+          }
+          entry.bitmap = null;
+        }
+        entry.users = 0;
+      }
+      pictures.clear();
+      reading.clear();
+      loaded = false;
     },
     async save(sha256: string, kind: QrKind, person: string, app: string) {
       const saved = await qrSetLabels(sha256, kind, person.trim() || null, app.trim() || null);
       set({ records: state.records.map((record) => (record.sha256 === sha256 ? saved : record)) });
+      return saved;
+    },
+    async notCode(id: number, sha256: string) {
+      const file = await qrNotCode(id);
+      const opened = { ...state.opened };
+      delete opened[sha256];
+      const openErrors = { ...state.openErrors };
+      delete openErrors[sha256];
+      reading.delete(sha256);
+      set({
+        records: state.records.filter((record) => record.sha256 !== sha256),
+        opened,
+        openErrors,
+      });
+      return file;
     },
   };
 }

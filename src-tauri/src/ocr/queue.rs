@@ -24,6 +24,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -129,6 +130,14 @@ impl CodeCheckOutcome {
             Self::NotChecked | Self::CouldNotCheck { seen: false, .. } => None,
         }
     }
+
+    fn has_code(&self) -> Option<bool> {
+        match self {
+            Self::Checked(codes) => Some(!codes.is_empty()),
+            Self::CouldNotCheck { codes, .. } => Some(!codes.is_empty()),
+            Self::NotChecked => None,
+        }
+    }
 }
 
 struct CodeCheckAccumulator {
@@ -163,6 +172,114 @@ impl CodeCheckAccumulator {
             }
         } else {
             CodeCheckOutcome::Checked(self.found)
+        }
+    }
+}
+
+#[derive(Clone)]
+struct CandidateReady {
+    reading: Reading,
+    words: String,
+}
+
+enum CandidateReadState {
+    Running,
+    Done(Option<CandidateReady>),
+    Failed(OcrError),
+}
+
+struct CandidateRead {
+    state: Mutex<CandidateReadState>,
+    changed: Condvar,
+}
+
+fn start_candidate_read(
+    inner: &Arc<Inner>,
+    entry: Arc<CandidateRead>,
+    image: Arc<image::DynamicImage>,
+    codes: Vec<DetectedCode>,
+) {
+    let engine = Arc::clone(&inner.engine);
+    let thread_entry = Arc::clone(&entry);
+    let spawned = std::thread::Builder::new()
+        .name("ligpit-qr-words".to_string())
+        .spawn(move || {
+            let ready = match engine.ocr_image(&image) {
+                Ok(output) => {
+                    let usable = ocr::alnum_count(&output.text) >= ocr::MIN_TEXT_ALNUM;
+                    let reading = Reading::from_done(output, false, None);
+                    let check = CodeCheckOutcome::Checked(codes.clone());
+                    let sanitized = sanitize_reading(reading, &check);
+                    let words = sanitized.text.clone();
+                    let reading = if usable {
+                        sanitized
+                    } else {
+                        Reading::no_text(None, None)
+                    };
+                    Ok(CandidateReady { reading, words })
+                }
+                Err(error) => Err(error),
+            };
+            let mut state = thread_entry
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *state = match ready {
+                Ok(ready) => CandidateReadState::Done(Some(ready)),
+                Err(error) => CandidateReadState::Failed(error),
+            };
+            thread_entry.changed.notify_all();
+        });
+    if spawned.is_err() {
+        let mut state = entry
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *state = CandidateReadState::Failed(OcrError::Engine);
+        entry.changed.notify_all();
+    }
+}
+
+fn take_candidate_ready(inner: &Inner, sha256: &str) -> Option<Result<CandidateReady, OcrError>> {
+    let entry = {
+        let map = inner
+            .candidate_reads
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(map.get(sha256)?)
+    };
+    let mut state = entry
+        .state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+        match &mut *state {
+            CandidateReadState::Running => {
+                state = entry
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+            CandidateReadState::Done(ready) => {
+                let result = ready.clone();
+                drop(state);
+                inner
+                    .candidate_reads
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(sha256);
+                return result.map(Ok);
+            }
+            CandidateReadState::Failed(error) => {
+                let error = std::mem::replace(error, OcrError::Engine);
+                drop(state);
+                inner
+                    .candidate_reads
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(sha256);
+                return Some(Err(error));
+            }
         }
     }
 }
@@ -422,6 +539,47 @@ impl State {
     }
 }
 
+#[derive(Clone)]
+struct QrMarkJob {
+    sha256: String,
+    contains: bool,
+}
+
+/// Sign-in mark work kept apart from `Inner`, so the saver thread waiting for
+/// a mark or for the queue to close never keeps `Inner` alive.
+struct QrMarks {
+    state: Mutex<QrMarkState>,
+    qr_marks_changed: Condvar,
+}
+
+struct QrMarkState {
+    jobs: VecDeque<QrMarkJob>,
+    /// One mark is past the gate and being read/written; close finishes it.
+    writing: bool,
+    closed: bool,
+}
+
+impl QrMarks {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(QrMarkState {
+                jobs: VecDeque::new(),
+                writing: false,
+                closed: false,
+            }),
+            qr_marks_changed: Condvar::new(),
+        }
+    }
+
+    fn busy(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        !state.jobs.is_empty() || state.writing
+    }
+}
+
 struct Inner {
     vault: PathBuf,
     db: Mutex<Option<Arc<Db>>>,
@@ -430,6 +588,10 @@ struct Inner {
     clock: Arc<dyn Clock>,
     state: Mutex<State>,
     changed: Condvar,
+    candidate_reads: Mutex<HashMap<String, Arc<CandidateRead>>>,
+    gates: Option<Arc<crate::commands::Gates>>,
+    qr_marks: Arc<QrMarks>,
+    qr_mark_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 fn lock_state(inner: &Inner) -> MutexGuard<'_, State> {
@@ -680,6 +842,7 @@ fn record_header_len(
     state: &str,
     rotation: Option<i32>,
     code_check: Option<u32>,
+    has_code: Option<bool>,
 ) -> usize {
     let engine = match engine.map(str::trim) {
         Some(trimmed) if !trimmed.is_empty() && trimmed != "none" => trimmed,
@@ -692,10 +855,17 @@ fn record_header_len(
     if let Some(version) = code_check {
         len += "code-check: ".len() + version.to_string().len() + 1;
     }
+    if has_code.is_some() {
+        len += "has-code: ".len() + "yes".len() + 1;
+    }
     len + 1
 }
 
-fn fit_reading_for_save(reading: &Reading, code_check: Option<u32>) -> Reading {
+fn fit_reading_for_save(
+    reading: &Reading,
+    code_check: Option<u32>,
+    has_code: Option<bool>,
+) -> Reading {
     let limit = metadata::MAX_OCR_BYTES as usize;
     let mut saved = reading.clone();
     let header = record_header_len(
@@ -703,6 +873,7 @@ fn fit_reading_for_save(reading: &Reading, code_check: Option<u32>) -> Reading {
         saved.state_name,
         saved.rotation,
         code_check,
+        has_code,
     );
     if saved.text.len() + header <= limit {
         return saved;
@@ -717,6 +888,7 @@ fn fit_reading_for_save(reading: &Reading, code_check: Option<u32>) -> Reading {
         saved.state_name,
         saved.rotation,
         code_check,
+        has_code,
     );
     let max_text = limit.saturating_sub(header);
     if saved.text.len() > max_text {
@@ -751,6 +923,15 @@ fn finish_reading(
         },
         _ => reading.clone(),
     };
+    let check_skipped = matches!(check, CodeCheckOutcome::NotChecked)
+        && metadata::code_check_is_current(reading.code_check);
+    let existing_has_code = if check_skipped {
+        metadata::read_ocr_has_code(&inner.vault, sha256)
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
     let check = match check {
         CodeCheckOutcome::NotChecked if metadata::code_check_is_current(reading.code_check) => {
             CodeCheckOutcome::Checked(Vec::new())
@@ -778,9 +959,27 @@ fn finish_reading(
         return false;
     }
     let code_check = check.mark();
+    let has_code = if check_skipped {
+        existing_has_code
+    } else {
+        check.has_code()
+    };
+    let record_sign_in = if check_skipped {
+        None
+    } else {
+        match &check {
+            CodeCheckOutcome::Checked(codes) => Some(crate::qr::codes_contain_sign_in(codes)),
+            CodeCheckOutcome::CouldNotCheck { codes, .. }
+                if crate::qr::codes_contain_sign_in(codes) =>
+            {
+                Some(true)
+            }
+            CodeCheckOutcome::CouldNotCheck { .. } | CodeCheckOutcome::NotChecked => None,
+        }
+    };
     let mut reading = sanitize_reading(reading, &check);
     reading.code_check = code_check;
-    let reading = fit_reading_for_save(&reading, code_check);
+    let reading = fit_reading_for_save(&reading, code_check, has_code);
     if inner.is_cancelled() {
         return false;
     }
@@ -812,7 +1011,7 @@ fn finish_reading(
         .filter(|old| old.text == reading.text && old.state == reading.state_name)
         .and_then(|_| std::fs::metadata(metadata::ocr_path(&inner.vault, sha256)).ok())
         .and_then(|meta| meta.modified().ok());
-    let write_result = metadata::write_ocr_record_checked_with_rotation(
+    let write_result = metadata::write_ocr_record_checked_with_qr(
         &inner.vault,
         sha256,
         &metadata::OcrRecord {
@@ -822,6 +1021,7 @@ fn finish_reading(
         },
         reading.rotation,
         code_check,
+        has_code,
     );
     if write_result.is_ok() {
         if let Some(modified) = old_time {
@@ -852,6 +1052,38 @@ fn finish_reading(
         return false;
     }
     drop(rotation_guard);
+    if let Some(contains_sign_in) = record_sign_in {
+        if std::fs::symlink_metadata(crate::qr::record_path(&inner.vault, sha256)).is_ok() {
+            let gate = inner
+                .gates
+                .as_ref()
+                .and_then(|gates| gates.try_acquire_content(sha256));
+            if inner.gates.is_none() || gate.is_some() {
+                let _gate = gate;
+                let _ = crate::qr::set_record_contains_sign_in_code(
+                    &inner.vault,
+                    sha256,
+                    contains_sign_in,
+                );
+                crate::qr::clear_sign_in_pending(&inner.vault, sha256);
+            } else {
+                // A filing holds the content gate. Never wait on a reading
+                // worker: the paper counts as "may hold a sign-in code" until
+                // the background saver writes the answer.
+                crate::qr::mark_sign_in_pending(&inner.vault, sha256);
+                let mut marks = inner
+                    .qr_marks
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                marks.jobs.push_back(QrMarkJob {
+                    sha256: sha256.to_string(),
+                    contains: contains_sign_in,
+                });
+                inner.qr_marks.qr_marks_changed.notify_all();
+            }
+        }
+    }
     let search_text = if matches!(reading.state_name, "done" | "partial") {
         reading.text.as_str()
     } else {
@@ -1385,7 +1617,13 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         let state = lock_state(inner);
         state.force_paths.contains(&job.path)
     };
-    let cached = if force {
+    let candidate_outcome = if force {
+        take_candidate_ready(inner, &sha256);
+        None
+    } else {
+        take_candidate_ready(inner, &sha256)
+    };
+    let cached = if force || candidate_outcome.is_some() {
         None
     } else {
         cached_reading_current(&inner.vault, &sha256).or_else(|| {
@@ -1398,7 +1636,14 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     };
     let mut slept_during_reading = false;
     let mut code_check = CodeCheckOutcome::NotChecked;
-    let reading = if let Some(cached) = cached {
+    let reading = if let Some(Ok(candidate)) = candidate_outcome {
+        // Saved words must be cleaned with the full code check, not only the
+        // quick look that chose the candidate.
+        code_check = check_codes_in_bytes(&bytes, rotation);
+        Ok(candidate.reading)
+    } else if let Some(Err(error)) = candidate_outcome {
+        Err(error)
+    } else if let Some(cached) = cached {
         code_check = if metadata::code_check_is_current(cached.code_check) {
             CodeCheckOutcome::Checked(Vec::new())
         } else {
@@ -1692,6 +1937,161 @@ fn run_unmarked_scan(inner: &Arc<Inner>) {
     schedule_jobs(inner, jobs);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QrMarkOutcome {
+    Done,
+    Empty,
+    Busy,
+    Closed,
+}
+
+/// Tries to save the front sign-in mark. It leaves the job queued while the
+/// content gate is busy; once the gate is free it marks the job as being
+/// written, finishes that write even if close arrives, and only then removes
+/// it. Never waits for the gate.
+fn try_finish_qr_mark(inner: &Inner, marks: &QrMarks) -> QrMarkOutcome {
+    let job = {
+        let state = marks
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.closed {
+            return QrMarkOutcome::Closed;
+        }
+        match state.jobs.front() {
+            Some(job) => job.clone(),
+            None => return QrMarkOutcome::Empty,
+        }
+    };
+    let gate = match inner.gates.as_ref() {
+        Some(gates) => match gates.try_acquire_content(&job.sha256) {
+            Some(gate) => Some(gate),
+            None => return QrMarkOutcome::Busy,
+        },
+        None => None,
+    };
+    let started = {
+        let mut state = marks
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.closed {
+            false
+        } else if state
+            .jobs
+            .front()
+            .is_some_and(|first| first.sha256 == job.sha256 && first.contains == job.contains)
+        {
+            state.jobs.pop_front();
+            state.writing = true;
+            true
+        } else {
+            false
+        }
+    };
+    if !started {
+        drop(gate);
+        let state = marks
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        return if state.closed {
+            QrMarkOutcome::Closed
+        } else {
+            QrMarkOutcome::Empty
+        };
+    }
+    // From here the mark is being written and is finished even if the queue
+    // closes; close waits for this thread before returning.
+    let _ = crate::qr::set_record_contains_sign_in_code(&inner.vault, &job.sha256, job.contains);
+    crate::qr::clear_sign_in_pending(&inner.vault, &job.sha256);
+    drop(gate);
+    let closed = {
+        let mut state = marks
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.writing = false;
+        let closed = state.closed;
+        marks.qr_marks_changed.notify_all();
+        closed
+    };
+    inner.changed.notify_all();
+    if closed {
+        QrMarkOutcome::Closed
+    } else {
+        QrMarkOutcome::Done
+    }
+}
+
+/// Saves sign-in answers that could not be written at once because a filing
+/// held the content gate. One background thread per queue; the reading
+/// workers never wait for the gate. It sleeps without a timer until a mark
+/// arrives or the queue closes; only a busy gate is retried every 50 ms, and
+/// a close wakes that retry too.
+fn spawn_qr_mark_saver(inner: &Arc<Inner>) -> Option<JoinHandle<()>> {
+    let weak = Arc::downgrade(inner);
+    let marks = Arc::clone(&inner.qr_marks);
+    std::thread::Builder::new()
+        .name("ligpit-qr-marks".to_string())
+        .spawn(move || loop {
+            {
+                let mut state = marks
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                while !state.closed && state.jobs.is_empty() {
+                    state = marks
+                        .qr_marks_changed
+                        .wait(state)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+                if state.closed {
+                    return;
+                }
+            }
+            loop {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                match try_finish_qr_mark(&inner, &marks) {
+                    QrMarkOutcome::Done | QrMarkOutcome::Empty => break,
+                    QrMarkOutcome::Closed => return,
+                    QrMarkOutcome::Busy => {
+                        drop(inner);
+                        let failed_at = Instant::now();
+                        let mut state = marks
+                            .state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        loop {
+                            if state.closed {
+                                return;
+                            }
+                            let remaining =
+                                Duration::from_millis(50).saturating_sub(failed_at.elapsed());
+                            if remaining.is_zero() {
+                                break;
+                            }
+                            let (next, timeout) = marks
+                                .qr_marks_changed
+                                .wait_timeout(state, remaining)
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            state = next;
+                            if state.closed {
+                                return;
+                            }
+                            if timeout.timed_out() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .ok()
+}
+
 fn worker_loop(inner: Arc<Inner>) {
     loop {
         let job = {
@@ -1794,6 +2194,17 @@ impl OcrQueue {
         Self::with_engine_clock(vault_root, db, engine, clock::system())
     }
 
+    /// Starts the queue sharing the app's content gates so a finishing code
+    /// check never writes over a label, move or Undo in flight.
+    pub(crate) fn with_engine_and_gates(
+        vault_root: impl AsRef<Path>,
+        db: Arc<Db>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        gates: Arc<crate::commands::Gates>,
+    ) -> Result<Self, OcrQueueError> {
+        Self::with_engine_clock_and_gates(vault_root, db, engine, clock::system(), Some(gates))
+    }
+
     #[cfg(debug_assertions)]
     pub fn with_engine_and_clock(
         vault_root: impl AsRef<Path>,
@@ -1810,6 +2221,16 @@ impl OcrQueue {
         engine: Arc<dyn OcrEngine + Send + Sync>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, OcrQueueError> {
+        Self::with_engine_clock_and_gates(vault_root, db, engine, clock, None)
+    }
+
+    fn with_engine_clock_and_gates(
+        vault_root: impl AsRef<Path>,
+        db: Arc<Db>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        clock: Arc<dyn Clock>,
+        gates: Option<Arc<crate::commands::Gates>>,
+    ) -> Result<Self, OcrQueueError> {
         let vault = vault_root.as_ref().to_path_buf();
         db.reset_running_ocr()?;
         let inner = Arc::new(Inner {
@@ -1820,7 +2241,16 @@ impl OcrQueue {
             clock,
             state: Mutex::new(State::new()),
             changed: Condvar::new(),
+            candidate_reads: Mutex::new(HashMap::new()),
+            gates,
+            qr_marks: Arc::new(QrMarks::new()),
+            qr_mark_thread: Mutex::new(None),
         });
+        let mark_thread = spawn_qr_mark_saver(&inner);
+        *inner
+            .qr_mark_thread
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = mark_thread;
         let queue = Self { inner };
         for index in 0..MAX_OCR_WORKERS {
             let worker_inner = Arc::clone(&queue.inner);
@@ -1891,6 +2321,76 @@ impl OcrQueue {
             })
             .collect();
         schedule_jobs(&self.inner, jobs);
+    }
+
+    /// Reads a candidate picture for deciding whether it is mainly a code.
+    /// The reading runs on a background thread and is kept for the queue so
+    /// the same picture is not handed to the reader twice. `None` means the
+    /// reader was not ready, failed, or did not finish before `timeout`.
+    pub(crate) fn read_candidate_words(
+        &self,
+        sha256: &str,
+        image: Arc<image::DynamicImage>,
+        codes: Vec<DetectedCode>,
+        timeout: Duration,
+        on_wait: &mut dyn FnMut(),
+    ) -> Option<String> {
+        let (entry, spawn) = {
+            let mut map = self
+                .inner
+                .candidate_reads
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(existing) = map.get(sha256) {
+                (Arc::clone(existing), None)
+            } else {
+                let entry = Arc::new(CandidateRead {
+                    state: Mutex::new(CandidateReadState::Running),
+                    changed: Condvar::new(),
+                });
+                map.insert(sha256.to_string(), Arc::clone(&entry));
+                (entry, Some((image, codes)))
+            }
+        };
+        if let Some((image, codes)) = spawn {
+            start_candidate_read(&self.inner, Arc::clone(&entry), image, codes);
+        }
+        let started = Instant::now();
+        let mut state = entry
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            match &*state {
+                CandidateReadState::Done(Some(ready)) => {
+                    return Some(ready.words.clone());
+                }
+                CandidateReadState::Done(None) | CandidateReadState::Failed(_) => return None,
+                CandidateReadState::Running => {
+                    let elapsed = started.elapsed();
+                    if elapsed >= timeout {
+                        return None;
+                    }
+                    on_wait();
+                    let wait = (timeout - elapsed).min(Duration::from_millis(100));
+                    let (next, _) = entry
+                        .changed
+                        .wait_timeout(state, wait)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state = next;
+                }
+            }
+        }
+    }
+
+    /// Drops a candidate reading that will not reach the queue. A background
+    /// reading still in flight keeps no map entry after this.
+    pub(crate) fn discard_candidate_reading(&self, sha256: &str) {
+        self.inner
+            .candidate_reads
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(sha256);
     }
 
     /// Schedules every row currently marked `queued` in the index.
@@ -2159,9 +2659,12 @@ impl OcrQueue {
             return false;
         }
         let deadline = Instant::now() + timeout;
-        let mut state = lock_state(&self.inner);
         loop {
-            if state.active == 0 && state.queue.is_empty() && !state.unmarked_scan_active {
+            let reading_idle = {
+                let state = lock_state(&self.inner);
+                state.active == 0 && state.queue.is_empty() && !state.unmarked_scan_active
+            };
+            if reading_idle && !self.inner.qr_marks.busy() {
                 return true;
             }
             let now = Instant::now();
@@ -2169,21 +2672,55 @@ impl OcrQueue {
                 return false;
             }
             let remaining = deadline.saturating_duration_since(now);
-            let (next, _) = match self.inner.changed.wait_timeout(state, remaining) {
+            let state = lock_state(&self.inner);
+            let (next, _) = match self
+                .inner
+                .changed
+                .wait_timeout(state, remaining.min(Duration::from_millis(20)))
+            {
                 Ok(pair) => pair,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            state = next;
+            drop(next);
         }
+    }
+
+    /// True while any sign-in mark is queued or being saved.
+    #[allow(dead_code)] // The updater asks this before a restart; it joins next.
+    pub(crate) fn qr_marks_busy(&self) -> bool {
+        self.inner.qr_marks.busy()
     }
 
     /// Cancels pending work, leaves rows queued for the next start, and
     /// returns promptly without waiting for a running OS call.
     pub fn shutdown(&self) {
         let inner = &self.inner;
+        {
+            let mut state = inner
+                .qr_marks
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.closed = true;
+            // Queued marks are dropped on close. Their pending markers stay,
+            // so those papers keep counting as "may hold a sign-in code"
+            // until a later full check saves the answer.
+            state.jobs.clear();
+            inner.qr_marks.qr_marks_changed.notify_all();
+        }
         let events = {
             let mut state = lock_state(inner);
             if state.cancelled {
+                drop(state);
+                if let Some(handle) = inner
+                    .qr_mark_thread
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                {
+                    let _ = handle.join();
+                }
+                inner.changed.notify_all();
                 return;
             }
             state.cancelled = true;
@@ -2207,6 +2744,15 @@ impl OcrQueue {
         let _ = inner.with_db(|db| db.reset_running_ocr());
         for event in events {
             broadcast(inner, event);
+        }
+        inner.changed.notify_all();
+        let handle = inner
+            .qr_mark_thread
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
         }
         inner.changed.notify_all();
     }
@@ -2337,5 +2883,149 @@ pub mod testing {
 
     pub fn reset_could_not_check_count() {
         COULD_NOT_CHECK.store(0, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod qr_mark_thread_tests {
+    use super::*;
+
+    fn test_queue() -> (tempfile::TempDir, OcrQueue, Arc<crate::commands::Gates>) {
+        let temp = tempfile::tempdir().expect("temp");
+        let vault = temp.path().join("vault");
+        std::fs::create_dir_all(&vault).expect("vault");
+        let db = Arc::new(Db::open_at(temp.path().join("index.sqlite3")).expect("db"));
+        let gates = Arc::new(crate::commands::Gates::new());
+        let queue = OcrQueue::with_engine_and_gates(
+            &vault,
+            db,
+            Arc::new(crate::ocr::UnavailableEngine),
+            Arc::clone(&gates),
+        )
+        .expect("queue");
+        (temp, queue, gates)
+    }
+
+    #[test]
+    fn the_mark_thread_sleeps_until_closed_and_does_not_hold_inner_alive() {
+        let (temp, queue, gates) = test_queue();
+        let weak = Arc::downgrade(&queue.inner);
+        // Keep the content gate busy so the saver is in its 50 ms retry wait,
+        // then close: the wake must end the thread and close without waiting
+        // for the gate.
+        let sha = "a".repeat(64);
+        let guard = gates.acquire_content(&sha);
+        crate::qr::mark_sign_in_pending(&queue.inner.vault, &sha);
+        {
+            let mut state = queue
+                .inner
+                .qr_marks
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.jobs.push_back(QrMarkJob {
+                sha256: sha.clone(),
+                contains: true,
+            });
+            queue.inner.qr_marks.qr_marks_changed.notify_all();
+        }
+        // While the gate is held, idle must not say true while the mark is
+        // queued; close still returns quickly and drops the unsaved mark.
+        assert!(!queue.wait_until_idle(Duration::from_millis(80)));
+        assert!(queue.qr_marks_busy());
+        let started = Instant::now();
+        queue.close();
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "close waited for the mark thread: {:?}",
+            started.elapsed()
+        );
+        assert!(queue
+            .inner
+            .qr_mark_thread
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_none());
+        drop(guard);
+        drop(queue);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while weak.upgrade().is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(weak.upgrade().is_none(), "the saver kept Inner alive");
+        drop(temp);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn idle_counts_a_mark_being_written_and_wakes_when_it_is_saved() {
+        let (_temp, queue, _gates) = test_queue();
+        let sha = "d".repeat(64);
+        let vault = queue.inner.vault.clone();
+        std::fs::create_dir_all(vault.join(".ligpit").join("qr")).expect("qr folder");
+        let record = crate::qr::record_for_qr_picture(&vault, "QR Codes/Other/QR.png", &sha);
+        crate::qr::write_record(&vault, &record).expect("record");
+        let pause = crate::qr::testing::pause_next_sign_in_save(&sha);
+        crate::qr::mark_sign_in_pending(&vault, &sha);
+        {
+            let mut state = queue
+                .inner
+                .qr_marks
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.jobs.push_back(QrMarkJob {
+                sha256: sha.clone(),
+                contains: false,
+            });
+            queue.inner.qr_marks.qr_marks_changed.notify_all();
+        }
+        assert!(pause.wait_started(Duration::from_secs(5)));
+        assert!(queue.qr_marks_busy());
+        assert!(!queue.wait_until_idle(Duration::from_millis(80)));
+        pause.release();
+        assert!(queue.wait_until_idle(Duration::from_secs(5)));
+        assert!(!queue.qr_marks_busy());
+        let saved = crate::qr::read_record(&vault, &sha)
+            .expect("read")
+            .expect("record");
+        assert_eq!(saved.contains_sign_in_code, Some(false));
+        queue.close();
+    }
+
+    #[test]
+    fn closing_drops_an_unsaved_mark_and_keeps_the_paper_covered() {
+        let (_temp, queue, gates) = test_queue();
+        let sha = "e".repeat(64);
+        let vault = queue.inner.vault.clone();
+        std::fs::create_dir_all(vault.join(".ligpit").join("qr")).expect("qr folder");
+        let mut record = crate::qr::record_for_qr_picture(&vault, "QR Codes/Other/QR.png", &sha);
+        record.contains_sign_in_code = Some(false);
+        crate::qr::write_record(&vault, &record).expect("record");
+        let guard = gates.acquire_content(&sha);
+        crate::qr::mark_sign_in_pending(&vault, &sha);
+        {
+            let mut state = queue
+                .inner
+                .qr_marks
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.jobs.push_back(QrMarkJob {
+                sha256: sha.clone(),
+                contains: true,
+            });
+            queue.inner.qr_marks.qr_marks_changed.notify_all();
+        }
+        let started = Instant::now();
+        queue.close();
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(!queue.qr_marks_busy());
+        let shown = crate::qr::read_record(&vault, &sha)
+            .expect("read")
+            .expect("record");
+        assert_eq!(shown.contains_sign_in_code, None);
+        drop(guard);
+        crate::qr::clear_sign_in_pending(&vault, &sha);
     }
 }

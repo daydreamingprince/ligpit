@@ -339,3 +339,17 @@ pub fn make_dir_link(_target: &Path, _link: &Path) -> io::Result<()> {
         "links unsupported",
     ))
 }
+
+/// Removes a folder link or junction. On Windows a folder symlink or junction
+/// is refused by `remove_file`, so try both ways.
+pub fn remove_dir_link(path: &Path) {
+    if fs::symlink_metadata(path).is_ok() {
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_dir(path);
+    }
+    assert!(
+        fs::symlink_metadata(path).is_err(),
+        "folder link should be gone: {}",
+        path.display()
+    );
+}

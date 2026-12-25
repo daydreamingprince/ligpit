@@ -9,7 +9,7 @@ import { isCurrency, placesOf } from '../features/money/money';
 import { moneyDemo, type MoneyDemo } from './moneyDemo';
 import { fake, type FakePaper } from './papers';
 import { fakeReminders, type FakeReminders } from '../features/reminders/fake';
-import { qrHandlers, type FakeQr } from './fakeQr';
+import { createQrRegistry, drawQr, IMAGE_EXT, type FakeQr } from './fakeQr';
 
 export type FakeFailure = string | { code: string; message?: string; after?: boolean };
 
@@ -967,6 +967,8 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     ...already(shelf),
     ...[...moved.values()].filter((entry) => entry.shelf === shelf).map((entry) => entry.current),
   ];
+  const qrRegistry = createQrRegistry(scenario.qr ?? []);
+  const qrHandlers = qrRegistry.handlers;
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     ...fakeReminders(scenario.reminders, reminderFiles),
     window_visibility_get: () => scenario.windowVisible ?? true,
@@ -1009,6 +1011,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     },
     file_file: (a) => {
       const id = a.id as number;
+      if (qrRegistry.byId(id)) return failure('notPaper', 'This is a QR code picture. Use QR codes to change its name or kind.');
       const edits = (a.edits ?? {}) as FileEdits;
       if (binned.has(id)) return failure('notFound');
       // A paper already in a drawer is answered with itself, before any edit is looked at.
@@ -1156,6 +1159,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     },
     move_file: (a) => {
       const id = a.id as number;
+      if (qrRegistry.byId(id)) return failure('notPaper', 'This is a QR code picture. Use QR codes to change its name or kind.');
       const shelf = canonicalShelf(a.shelf);
       if (!shelf) return failure('invalidShelf');
       const dateArg = typeof a.date === 'string' && a.date.trim() ? a.date.trim() : null;
@@ -1209,6 +1213,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     },
     rename_file: (a) => {
       const id = a.id as number;
+      if (qrRegistry.byId(id)) return failure('notPaper', 'This is a QR code picture. Use QR codes to change its name or kind.');
       const raw = String(a.name ?? '').trim();
       if (!raw) return failure('invalidName');
       if (binned.has(id)) return failure('notFound');
@@ -1358,6 +1363,12 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     },
     undo_filing: (a) => {
       const id = a.id as number;
+      const qrFile = qrRegistry.undo(id);
+      if (qrFile) {
+        filedUndo.delete(id);
+        filedMoneyUndo.delete(id);
+        return { file: qrFile, restoredName: 'original' };
+      }
       if (binned.has(id)) return failure('undoUnavailable');
       if (paperFor(id)?.gone) return failure('undoUnavailable');
       const currentNow = moved.get(id)?.current;
@@ -1441,7 +1452,104 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
         .map((id) => moved.get(id)!.current);
     },
     open_link: () => null,
-    ...qrHandlers(scenario.qr ?? []),
+    ...qrHandlers,
+    qr_keep: (a) => {
+      const id = a.id as number;
+      if (qrRegistry.byId(id)) return failure('alreadyKept', 'This picture is already in QR codes.');
+      const view = inbox.find((file) => file.id === id);
+      const paper = papers.get(id);
+      if (!view || !paper) return failure('notInInbox', 'Only a picture waiting on your desk can go to QR codes. A filed paper stays filed.');
+      const ext = view.ext.toLowerCase();
+      if (!IMAGE_EXT.has(ext)) return failure('notPicture', 'Only pictures can go to QR codes.');
+      const previousPaper = structuredClone(paper);
+      const previousView = { ...view };
+      const label = paper.suggestion.store ?? paper.suggestion.item ?? null;
+      const record = {
+        version: 1,
+        sha256: view.sha256,
+        last_known_rel_path: `QR Codes/Other/${view.filename}`,
+        kind: 'other' as const,
+        person_label: label,
+        app_label: null,
+        masked_details: [],
+        marks: { fixed_amount: null, looks_single_use: false, expiry: null },
+        contains_sign_in_code: false,
+      };
+      const found = qrRegistry.add(
+        {
+          record,
+          codes: [{ box: { x: 0, y: 0, width: 1, height: 1 }, kind: 'other', person_label: label, app_label: null, masked_details: [], marks: record.marks, link: null }],
+        },
+        id,
+      );
+      papers.delete(id);
+      inbox = inbox.filter((file) => file.id !== id);
+      moved.delete(id);
+      qrRegistry.clearUndo(id);
+      qrRegistry.setUndo(id, () => {
+        qrRegistry.removeById(id);
+        papers.set(id, previousPaper);
+        inbox = [...inbox.filter((file) => file.id !== id), previousView].sort((left, right) => left.id - right.id);
+        return previousView;
+      });
+      return qrRegistry.viewOf(found);
+    },
+    qr_not_code: (a) => {
+      const id = a.id as number;
+      const found = qrRegistry.byId(id);
+      if (!found) return failure('notInQrCodes', 'This picture isn’t filed under QR codes.');
+      const previous = structuredClone(found);
+      const view = qrRegistry.viewOf(found);
+      const name = view.filename;
+      const inboxView: FileView = {
+        ...view,
+        path: `Inbox/${name}`,
+        filename: name,
+        shelf: null,
+        year: null,
+      };
+      const base = fake(id, 'photo');
+      const restoredPaper: FakePaper = {
+        ...base,
+        art: 'photo',
+        view: inboxView,
+        suggestion: { ...base.suggestion, filename: name, shelf: null },
+      };
+      qrRegistry.removeById(id);
+      papers.set(id, restoredPaper);
+      inbox = [...inbox.filter((file) => file.id !== id), inboxView].sort((left, right) => left.id - right.id);
+      qrRegistry.setUndo(id, () => {
+        papers.delete(id);
+        inbox = inbox.filter((file) => file.id !== id);
+        const restored = qrRegistry.add(previous, id);
+        return qrRegistry.viewOf(restored);
+      });
+      return inboxView;
+    },
+    undo_import: (a) => {
+      const ids = a.ids as number[];
+      const removed: number[] = [];
+      const stayed: number[] = [];
+      for (const id of ids) {
+        let done = false;
+        if (qrRegistry.byId(id)) {
+          qrRegistry.removeById(id);
+          done = true;
+        }
+        if (inbox.some((file) => file.id === id)) {
+          inbox = inbox.filter((file) => file.id !== id);
+          papers.delete(id);
+          moved.delete(id);
+          binned.delete(id);
+          done = true;
+        } else if (moved.delete(id)) {
+          done = true;
+        }
+        if (done) removed.push(id);
+        else stayed.push(id);
+      }
+      return { removed, stayed, message: stayed.length ? 'Some files could not be taken back.' : null };
+    },
     import_paths: (a) => {
       if (scenario.dropped) return scenario.dropped;
       const paths = a.paths as string[];
@@ -1494,6 +1602,8 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     get_page_image: (a) => {
       const id = a.id as number;
       if (binned.has(id)) return failure('notFound');
+      const qr = qrRegistry.byId(id);
+      if (qr) return drawQr(qr, a.maxPx as number);
       const view = resolveView(id);
       if (!view) return failure('notFound');
       const paper = paperFor(a.id as number)!;
@@ -1524,7 +1634,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       for (const [id, entry] of moved) {
         if (!allPapers.has(id)) allPapers.set(id, { art: 'photo', view: entry.view, suggestion: fake(id, 'photo').suggestion });
       }
-      const docs = [...allPapers.values()].filter((p) => !binned.has(p.view.id)).map((p) => {
+      const paperDocs = [...allPapers.values()].filter((p) => !binned.has(p.view.id)).map((p) => {
         const view = moved.get(p.view.id)?.current ?? p.view;
         const filed = moved.get(p.view.id)?.shelf ?? view.shelf ?? null;
         const record = textState.get(p.view.id) ?? view.ocrState;
@@ -1536,6 +1646,20 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
           date: view.date ?? null,
         };
       });
+      const KIND_WORD: Record<string, string> = { payment: 'Payment', wifi: 'Wi-Fi', link: 'Link', contact: 'Contact', ticket_or_pass: 'Ticket or pass', event: 'Event', sign_in_code: 'Login code', other: 'Unknown' };
+      const qrDocs = qrRegistry.list().map((record) => {
+        const code = qrRegistry.bySha(record.sha256)!;
+        const view = qrRegistry.viewOf(code);
+        return {
+          p: { art: 'photo' as const, view, suggestion: fake(view.id, 'photo').suggestion },
+          view,
+          filed: null,
+          name: view.filename,
+          body: [record.person_label, record.app_label, KIND_WORD[record.kind], ...record.masked_details].filter(Boolean).join(' '),
+          date: null,
+        };
+      });
+      const docs = [...paperDocs, ...qrDocs];
       const inRange = (date: string | null, from: string | null, to: string | null) =>
         (!from || (!!date && date >= from)) && (!to || (!!date && date <= to));
       const narrowOk = (date: string | null) => inRange(date, narrowFrom, narrowTo);
@@ -1724,6 +1848,8 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     get_file: (a) => {
       const id = a.id as number;
       if (binned.has(id)) return failure('notFound');
+      const qr = qrRegistry.byId(id);
+      if (qr) return qrRegistry.viewOf(qr);
       const view = asKept(id);
       if (!view) return failure('notFound');
       return view;
@@ -1765,9 +1891,10 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
 
   const needsSession = new Set([
     'list_inbox', 'get_file', 'suggest_file', 'describe_files', 'file_file', 'move_file', 'rename_file',
-    'rotate_file', 'read_again', 'show_in_folder', 'undo_filing', 'removal_check', 'remove_file',
+    'rotate_file', 'read_again', 'show_in_folder', 'undo_filing', 'undo_import', 'removal_check', 'remove_file',
     'restore_removed', 'get_preview_text', 'get_page_image', 'get_page_count', 'shelf_summary',
     'list_shelf', 'recent_filings', 'search', 'money_get', 'money_set', 'money_undo',
+    'qr_list', 'qr_open', 'qr_image', 'qr_open_link', 'qr_set_labels', 'qr_keep', 'qr_not_code',
   ]);
 
   // The Money page: filed papers with amounts, and the two answers it can give.

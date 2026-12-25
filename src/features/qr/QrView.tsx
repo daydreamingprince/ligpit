@@ -1,5 +1,6 @@
 import { useCallback, Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { qrOpenLink } from '../../lib/ipc';
+import { onOcrProgress, qrOpenLink, undoFiling } from '../../lib/ipc';
+import { qrErrorMessage } from './errors';
 import { Icon } from '../shell/Icon';
 import type { Slip as Message } from '../desk/deskStore';
 import { PlaceHead } from '../shell/PlaceHead';
@@ -10,7 +11,7 @@ import { clearDrop, pendingDrop, subscribeDrop } from './drop';
 import { DropSorted } from './DropSorted';
 import { EditLabels } from './EditLabels';
 import { FULL_PX, FullCode } from './FullCode';
-import { addressParts, withoutSecrets, alike, codeName, find, fullName, KIND_NAME, KINDS, markWords, plainDetails, rowTitle, sentence, shortTail } from './model';
+import { addressParts, withoutSecrets, alike, codeName, find, fullName, holdsSignIn, KIND_NAME, KINDS, markWords, plainDetails, rowTitle, sentence, shortTail } from './model';
 import { createQrStore, useQr, type QrStore } from './qrStore';
 import type { QrFound, QrRecord } from './types';
 import './qr.css';
@@ -18,12 +19,18 @@ import './qr.css';
 interface Props {
   onClose: () => void;
   onAddFiles: () => void;
+  /** A found code picture opened from search, chosen when the list arrives. */
+  initialSha?: string | null;
 }
+
+type Answer =
+  | { kind: 'labels'; id: number; sha256: string }
+  | { kind: 'not-code'; id: number; sha256: string };
 
 const sub = (record: QrRecord) =>
   [record.person_label ? record.app_label ?? KIND_NAME[record.kind] : KIND_NAME[record.kind], shortTail(record)].filter(Boolean).join(' · ');
 
-export function QrView({ onClose, onAddFiles }: Props) {
+export function QrView({ onClose, onAddFiles, initialSha }: Props) {
   const store = useMemo(createQrStore, []);
   const state = useQr(store);
   const [query, setQuery] = useState('');
@@ -34,26 +41,79 @@ export function QrView({ onClose, onAddFiles }: Props) {
   const [choice, setChoice] = useState<QrRecord[] | null>(null);
   /** The code whose name and kind are being typed. */
   const [editingId, setEditing] = useState<string | null>(null);
+  const [moving, setMoving] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const opener = useRef<HTMLElement | null>(null);
+  const initialApplied = useRef(false);
 
   const found = find(state.records, query);
   const chosen = found.find((r) => r.sha256 === chosenId) ?? (query ? found[0] : KINDS.flatMap((k) => found.filter((r) => r.kind === k))[0]) ?? null;
 
-  const chosenNow = useRef(chosen?.sha256);
+  const chosenNow = useRef<string | null>(chosen?.sha256 ?? null);
   chosenNow.current = chosen?.sha256;
+
+  // A delayed focus never takes the keyboard from Search, Preview, About or
+  // anything else the person opened over the QR screen.
+  const focusFree = useCallback(() => {
+    const here = root.current;
+    if (!here) return false;
+    const external = [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"], .about, .news, .keys-card')]
+      .some((layer) => !here.contains(layer));
+    if (external) return false;
+    const active = document.activeElement;
+    if (!active || active === document.body || active === document.documentElement || active === here) return true;
+    if (active instanceof HTMLElement && active.matches('.win')) return true;
+    return here.contains(active);
+  }, []);
 
   useEffect(() => {
     root.current?.focus();
     void store.load();
+    return () => store.close();
+  }, [store]);
+
+  // The queue writes the true sign-in answer into the record when its full
+  // check finishes. Reload the safe list so this open screen learns it.
+  useEffect(() => {
+    let live = true;
+    let stop: (() => void) | undefined;
+    onOcrProgress((progress) => {
+      if (!live) return;
+      const finished = progress.files.some((file) =>
+        ['done', 'partial', 'noText', 'failed', 'needsPassword'].includes(file.state),
+      );
+      if (!progress.files.length || finished) void store.load();
+    })
+      .then((off) => {
+        if (live) stop = off;
+        else off();
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+      stop?.();
+    };
   }, [store]);
 
   // Not at once: the Q that opened the view is still on its way and would be typed into the field.
   useEffect(() => {
-    const soon = setTimeout(() => field.current?.focus());
+    const soon = setTimeout(() => {
+      if (focusFree()) field.current?.focus();
+    });
     return () => clearTimeout(soon);
-  }, []);
+  }, [focusFree]);
+
+  useEffect(() => {
+    if (initialApplied.current || state.status !== 'ready' || !initialSha) return;
+    const target = state.records.find((record) => record.sha256 === initialSha);
+    if (!target) return;
+    initialApplied.current = true;
+    chosenNow.current = target.sha256;
+    setChosen(target.sha256);
+    setAt(0);
+    setQuery('');
+  }, [initialSha, state.status, state.records]);
 
   const drop = useSyncExternalStore(subscribeDrop, pendingDrop);
   const [undone, setUndone] = useState<string | null>(null);
@@ -66,7 +126,11 @@ export function QrView({ onClose, onAddFiles }: Props) {
   }, [drop, store]);
   const endDrop = (then?: () => void) => {
     clearDrop();
-    requestAnimationFrame(() => (then ? then() : field.current?.focus()));
+    requestAnimationFrame(() => {
+      if (!focusFree()) return;
+      if (then) then();
+      else field.current?.focus();
+    });
   };
 
   /** Enter pressed before the list had arrived is kept, not lost. */
@@ -81,65 +145,87 @@ export function QrView({ onClose, onAddFiles }: Props) {
     setAt(0);
     if (!chosen) return;
     void store.open(chosen.sha256);
-    if (chosen.kind === 'sign_in_code') return;
-    // Decoded ahead, so that the full screen is there the moment it is asked for. A short
-    // pause first: a name being typed passes over codes that are not wanted.
-    const soon = setTimeout(() => void store.picture(chosen.sha256, FULL_PX), 80);
-    return () => clearTimeout(soon);
-  }, [store, chosen?.sha256, chosen?.kind]);
+  }, [store, chosen?.sha256]);
 
   const editing = !!chosen && editingId === chosen.sha256;
   const select = (record: QrRecord) => {
+    chosenNow.current = record.sha256;
     setChosen(record.sha256);
+    setAt(0);
     setEditing(null);
   };
-  const focusIn = (selector: string) => requestAnimationFrame(() => root.current?.querySelector<HTMLElement>(selector)?.focus());
+  const focusIn = (selector: string) =>
+    requestAnimationFrame(() => {
+      if (!focusFree()) return;
+      root.current?.querySelector<HTMLElement>(selector)?.focus();
+    });
 
-  // A changed name or kind can be taken back, the latest first, like everywhere else.
-  const answers = useRef<QrRecord[]>([]);
+  // A changed name or kind, or putting a picture back on the desk, can be taken back.
+  const answers = useRef<Answer[]>([]);
   const [said, setSaid] = useState<Message | null>(null);
   const hush = useCallback(() => setSaid(null), []);
   const told = (message: string, undo = false) => setSaid((old) => ({ id: (old?.id ?? 0) + 1, message, ms: 8000, undo }));
   const changed = (before: QrRecord) => {
-    answers.current.push(before);
+    if (opened && opened !== 'failed') answers.current.push({ kind: 'labels', id: opened.id, sha256: before.sha256 });
     told('Name and kind saved.', true);
   };
-  const takeBack = () => {
-    const before = answers.current.pop();
-    if (!before) return;
-    store.save(before.sha256, before.kind, before.person_label ?? '', before.app_label ?? '').then(
-      () => {
-        select(before);
-        told('Taken back.');
-        focusIn('.qr-change');
-      },
-      () => {
-        answers.current.push(before);
-        told('Ligpit couldn’t take that back. Nothing was changed. Try again.', true);
-      },
-    );
+  const takeBack = async () => {
+    const last = answers.current.pop();
+    if (!last) return;
+    try {
+      await undoFiling(last.id);
+      await store.load();
+      const restored = store.getState().records.find((record) => record.sha256 === last.sha256) ?? null;
+      if (restored) select(restored);
+      told('Taken back.');
+      requestAnimationFrame(() => {
+        if (!focusFree()) return;
+        const row = root.current?.querySelector<HTMLElement>('.qr-row[aria-current="true"]');
+        if (row) row.focus();
+        else root.current?.querySelector<HTMLElement>('.qr-say .primary')?.focus();
+      });
+    } catch (error) {
+      answers.current.push(last);
+      told(qrErrorMessage(error, last.kind === 'not-code' ? 'Ligpit couldn’t put this picture back. Nothing was changed.' : 'Ligpit couldn’t take that back. Nothing was changed.'), true);
+    }
   };
 
-  const show = (record: QrRecord) => {
+  const show = (record: QrRecord, allowSealed = false) => {
+    const sealed = holdsSignIn(record, state.opened[record.sha256]);
+    if (sealed !== false && !allowSealed) {
+      chosenNow.current = record.sha256;
+      setChosen(record.sha256);
+      setChoice(null);
+      focusIn('.qr-say .primary');
+      return;
+    }
     const active = document.activeElement;
     if (!full && !choice) opener.current = active instanceof HTMLElement ? active : null;
-    select(record);
+    const same = chosen?.sha256 === record.sha256;
+    chosenNow.current = record.sha256;
+    setChosen(record.sha256);
+    if (!same) setAt(0);
+    setEditing(null);
     setChoice(null);
     setFull(record.sha256);
   };
   const leave = () => {
     setFull(null);
     setChoice(null);
-    requestAnimationFrame(() => (opener.current?.isConnected ? opener.current : field.current)?.focus());
+    requestAnimationFrame(() => {
+      if (!focusFree()) return;
+      (opener.current?.isConnected ? opener.current : field.current)?.focus();
+    });
   };
 
   /** Enter on a name: the code itself, unless there is something to read or choose first. */
   const go = async () => {
     if (!chosen) return;
     const record = chosen;
-    if (record.kind === 'sign_in_code') return focusIn('.qr-say .primary');
+    const knownSealed = holdsSignIn(record, state.opened[record.sha256]);
+    if (knownSealed === true) return focusIn('.qr-say .primary');
     const set = alike(found, record);
-    if (set.length > 1) {
+    if (knownSealed === false && set.length > 1) {
       opener.current = document.activeElement as HTMLElement;
       return setChoice(set);
     }
@@ -147,8 +233,50 @@ export function QrView({ onClose, onAddFiles }: Props) {
     // The person may have typed on, or moved to another code, while the picture was read.
     if (field.current?.value !== query || chosenNow.current !== record.sha256) return;
     if (opened === 'failed' || !opened.codes.length) return focusIn('.qr-say button');
+    if (holdsSignIn(record, opened) !== false) return focusIn('.qr-say .primary');
+    if (set.length > 1) {
+      opener.current = document.activeElement as HTMLElement;
+      return setChoice(set);
+    }
     if (opened.codes.length > 1) return focusIn('.qr-which button');
-    show(record);
+    show(record, true);
+  };
+
+  const notCode = async () => {
+    if (!chosen || moving || !opened || opened === 'failed') return;
+    const record = chosen;
+    const id = opened.id;
+    setMoving(true);
+    try {
+      await store.notCode(id, record.sha256);
+      answers.current.push({ kind: 'not-code', id, sha256: record.sha256 });
+      const remaining = store.getState().records;
+      let matches = find(remaining, query);
+      if (!matches.length && remaining.length && query) {
+        setQuery('');
+        matches = KINDS.flatMap((kind) => remaining.filter((recordItem) => recordItem.kind === kind));
+      }
+      const next = matches[0] ?? (remaining.length ? KINDS.flatMap((kind) => remaining.filter((r) => r.kind === kind))[0] : null) ?? null;
+      if (next) {
+        chosenNow.current = next.sha256;
+        setChosen(next.sha256);
+        setAt(0);
+      } else {
+        chosenNow.current = null;
+        setChosen(null);
+      }
+      told('Moved to Inbox. It is no longer in QR codes.', true);
+      requestAnimationFrame(() => {
+        if (!focusFree()) return;
+        const row = root.current?.querySelector<HTMLElement>('.qr-row[aria-current="true"]');
+        if (row) row.focus();
+        else root.current?.querySelector<HTMLElement>('.qr-whole .primary')?.focus();
+      });
+    } catch (error) {
+      told(qrErrorMessage(error, 'Ligpit couldn’t move this picture to Inbox. Nothing was changed.'));
+    } finally {
+      setMoving(false);
+    }
   };
 
   const keys = useRef<(event: KeyboardEvent) => void>(() => {});
@@ -217,7 +345,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
         if (set.length < 2) return;
         take();
         const step = event.key === 'ArrowRight' ? 1 : set.length - 1;
-        show(set[(set.indexOf(record) + step) % set.length]!);
+        show(set[(set.indexOf(record) + step) % set.length]!, true);
       }
       return;
     }
@@ -263,8 +391,15 @@ export function QrView({ onClose, onAddFiles }: Props) {
   // On a paper with several codes, the words are about the code that is picked.
   const shown = chosen && several && code ? { ...chosen, ...code } : chosen;
   const unread = !!opened && opened !== 'failed' && !codes.length;
+  // A chosen picture waits for qr_open before its first draw, so a stale
+  // record that wrongly says "no" can never show a sign-in code openly.
+  const chosenSealed = chosen
+    ? state.opened[chosen.sha256] === undefined && chosen.contains_sign_in_code === false
+      ? null
+      : holdsSignIn(chosen, opened)
+    : null;
 
-  const fullRecord = state.records.find((r) => r.sha256 === full);
+  const fullRecord = full && chosen?.sha256 === full ? chosen : undefined;
   const fullOpened = full ? state.opened[full] : undefined;
   const fullCodes = fullOpened && fullOpened !== 'failed' ? fullOpened.codes : [];
   const fullCode = fullCodes[at] ?? fullCodes[0];
@@ -288,6 +423,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
                 autoComplete="off"
                 spellCheck={false}
                 onChange={(e) => {
+                  chosenNow.current = null;
                   setQuery(e.target.value);
                   setChosen(null);
                   setEditing(null);
@@ -295,13 +431,13 @@ export function QrView({ onClose, onAddFiles }: Props) {
               />
             </label>
           )}
-          {state.records.length > 0 && <span className="mono qr-count">{state.records.length === 1 ? '1 code' : `${state.records.length} codes`}</span>}
+          {state.records.length > 0 && <span className="mono qr-count">{state.records.length === 1 ? '1 code' : `${state.records.length.toLocaleString('en-US')} codes`}</span>}
         </PlaceHead>
 
         {state.status === 'loading' && <p className="qr-whole" role="status">Opening your codes…</p>}
         {state.status === 'failed' && (
           <div className="qr-whole">
-            <p>Ligpit couldn’t read your codes. Your files are unchanged.</p>
+            <p role="alert">{state.error ?? 'Ligpit couldn’t read your codes. Your files are unchanged.'}</p>
             <button type="button" className="primary" onClick={() => void store.load()}>
               Try again
             </button>
@@ -343,7 +479,7 @@ export function QrView({ onClose, onAddFiles }: Props) {
                         aria-current={record === chosen}
                         tabIndex={record === chosen ? 0 : -1}
                         onClick={() => select(record)}
-                        onDoubleClick={() => record.kind !== 'sign_in_code' && show(record)}
+                        onDoubleClick={() => show(record)}
                       >
                         <span className="qr-row-words">
                           <strong title={rowTitle(record)}>
@@ -352,11 +488,19 @@ export function QrView({ onClose, onAddFiles }: Props) {
                           <span>{sub(record)}</span>
                           <Marked code={record} />
                         </span>
-                        {record.kind === 'sign_in_code' ? (
-                          <span className="qr-seal">Sealed</span>
-                        ) : (
-                          <CodePicture store={store} sha256={record.sha256} maxPx={120} lazy />
-                        )}
+                        <CodePicture
+                          store={store}
+                          sha256={record.sha256}
+                          maxPx={120}
+                          lazy
+                          sealed={
+                            record === chosen &&
+                            state.opened[record.sha256] === undefined &&
+                            record.contains_sign_in_code === false
+                              ? null
+                              : holdsSignIn(record, state.opened[record.sha256])
+                          }
+                        />
                       </button>
                     ))}
                   </section>
@@ -374,14 +518,19 @@ export function QrView({ onClose, onAddFiles }: Props) {
                   <span className="qr-sub">
                     {[shown.app_label === rowTitle(shown) ? null : shown.app_label, shortTail(shown)].filter(Boolean).join(' · ')}
                   </span>
-                  {chosen.kind === 'sign_in_code' || (several && codes.some((each) => each.kind === 'sign_in_code')) ? (
+                  {chosenSealed !== false ? (
                     <span className="qr-hole">
                       <span className="qr-seal">Sealed</span>
                     </span>
                   ) : (
                     <span className="qr-hole">
                       <span className="qr-page">
-                        <CodePicture store={store} sha256={chosen.sha256} maxPx={FULL_PX} />
+                        <CodePicture
+                          store={store}
+                          sha256={chosen.sha256}
+                          maxPx={FULL_PX}
+                          sealed={chosenSealed}
+                        />
                         {several &&
                           codes.map((each, i) => (
                             <span
@@ -428,17 +577,22 @@ export function QrView({ onClose, onAddFiles }: Props) {
                       at={at}
                       onAt={setAt}
                       opened={opened}
+                      openError={state.openErrors[chosen.sha256] ?? null}
+                      sealed={chosenSealed !== false}
                       twins={alike(state.records, chosen).filter((r) => r !== chosen)}
                       onSee={(record) => {
                         setQuery('');
                         select(record);
                         focusIn('.qr-say .primary');
                       }}
-                      onShow={() => show(chosen)}
+                      onShow={() => show(chosen, true)}
                       onEdit={() => {
                         setEditing(chosen.sha256);
                         focusIn('.qr-edit input');
                       }}
+                      onNotCode={() => void notCode()}
+                      canNotCode={!!opened && opened !== 'failed'}
+                      moving={moving}
                     />
                   )}
                 </div>
@@ -456,6 +610,10 @@ export function QrView({ onClose, onAddFiles }: Props) {
           key={drop.sha256s.join()}
           store={store}
           records={state.records.filter((r) => drop.sha256s.includes(r.sha256))}
+          papers={drop.papers ?? 0}
+          notAdded={drop.notAdded ?? 0}
+          duplicates={drop.duplicates ?? 0}
+          undoTotal={drop.ids?.length ?? state.records.filter((r) => drop.sha256s.includes(r.sha256)).length}
           onDone={() => endDrop()}
           onName={(record) =>
             endDrop(() => {
@@ -466,28 +624,35 @@ export function QrView({ onClose, onAddFiles }: Props) {
             })
           }
           onUndo={async () => {
-            await drop.undo();
+            const result = await drop.undo();
             await store.load();
             const n = drop.sha256s.length;
-            setUndone(`Undone. ${n} ${n === 1 ? 'screenshot was' : 'screenshots were'} taken back.`);
+            const papers = drop.papers ?? 0;
+            if (result && 'stayed' in result && result.stayed.length > 0) {
+              setUndone(result.message ?? 'Ligpit couldn’t take all of them back. Nothing was deleted.');
+              return;
+            }
+            const codesWords = `${n} ${n === 1 ? 'screenshot' : 'screenshots'}`;
+            const paperWords = papers ? ` and ${papers} ${papers === 1 ? 'paper' : 'papers'}` : '';
+            setUndone(`Undone. ${codesWords}${paperWords} ${papers ? 'were' : n === 1 ? 'was' : 'were'} taken back.`);
             endDrop();
           }}
         />
       )}
-      {choice && <Chooser store={store} set={choice} onPick={show} onBack={leave} />}
+      {choice && <Chooser store={store} set={choice} onPick={(record) => show(record)} onBack={leave} />}
       {fullRecord && (
         <FullCode
           key={fullRecord.sha256}
           store={store}
           sha256={fullRecord.sha256}
-          crop={fullCodes.length > 1 ? fullCode!.box : undefined}
-          name={fullCodes.length > 1 ? codeName(fullCode!) : fullName(state.records, fullRecord)}
+          crop={fullCodes.length > 1 && fullCode ? fullCode.box : undefined}
+          name={fullCodes.length > 1 && fullCode ? codeName(fullCode) : fullName(state.records, fullRecord)}
           others={alike(state.records, fullRecord).length > 1}
-          marks={markWords(fullCodes.length > 1 ? fullCode! : fullRecord)}
+          marks={markWords(fullCodes.length > 1 && fullCode ? fullCode : fullRecord)}
           onClose={leave}
         />
       )}
-      <Slip slip={said} onDone={hush} onUndo={takeBack} />
+      <Slip slip={said} onDone={hush} onUndo={() => void takeBack()} />
     </div>
   );
 }
@@ -513,14 +678,37 @@ interface WordsProps {
   at: number;
   onAt: (at: number) => void;
   opened: ReturnType<QrStore['getState']>['opened'][string] | undefined;
+  openError: string | null;
+  sealed: boolean;
   twins: QrRecord[];
   onSee: (record: QrRecord) => void;
   onShow: () => void;
   onEdit: () => void;
+  onNotCode: () => void;
+  canNotCode: boolean;
+  moving: boolean;
 }
 
-function Words({ store, record, shown, several, at, onAt, opened, twins, onSee, onShow, onEdit }: WordsProps) {
+function Words({
+  store,
+  record,
+  shown,
+  several,
+  at,
+  onAt,
+  opened,
+  openError,
+  sealed,
+  twins,
+  onSee,
+  onShow,
+  onEdit,
+  onNotCode,
+  canNotCode,
+  moving,
+}: WordsProps) {
   const [note, setNote] = useState<string | null>(null);
+  const [fullAddress, setFullAddress] = useState(false);
   const codes = opened && opened !== 'failed' ? opened.codes : [];
   const link = (codes[at] ?? codes[0])?.link ?? null;
   const unread = !!opened && opened !== 'failed' && !codes.length;
@@ -530,7 +718,7 @@ function Words({ store, record, shown, several, at, onAt, opened, twins, onSee, 
     setNote(null);
     qrOpenLink(record.sha256, at).then(
       () => setNote('Opened in your browser.'),
-      () => setNote('Ligpit couldn’t open that link. Nothing was opened.'),
+      (error: unknown) => setNote(qrErrorMessage(error, 'Ligpit couldn’t open that link. Nothing was opened.')),
     );
   };
   const again = () => void store.open(record.sha256);
@@ -539,12 +727,17 @@ function Words({ store, record, shown, several, at, onAt, opened, twins, onSee, 
       Change the name or kind
     </button>
   );
+  const notCodeButton = (
+    <button type="button" className="tb qr-not-code" disabled={!canNotCode || moving} onClick={onNotCode}>
+      This is not a code
+    </button>
+  );
 
   if (opened === 'failed') {
     return (
       <>
         <p className="sentence">Ligpit couldn’t open this picture.</p>
-        <p>It may have been moved or renamed. Put it back in its folder, then try again.</p>
+        <p role="alert">{openError ?? 'Ligpit couldn’t open this picture. It may have been moved or renamed.'}</p>
         <div className="qr-acts">
           <button type="button" className="primary" onClick={again}>
             Try again
@@ -565,6 +758,7 @@ function Words({ store, record, shown, several, at, onAt, opened, twins, onSee, 
           <button type="button" className="secondary" onClick={onShow}>
             Show the picture
           </button>
+          {notCodeButton}
         </div>
       </>
     );
@@ -609,7 +803,7 @@ function Words({ store, record, shown, several, at, onAt, opened, twins, onSee, 
           ))}
         </div>
       )}
-      {shown.kind === 'sign_in_code' && (
+      {(sealed || shown.kind === 'sign_in_code') && (
         <div className="qr-note">
           <p>Anyone who scans this can get your login codes for this account. Show it only to your own phone.</p>
         </div>
@@ -619,24 +813,33 @@ function Words({ store, record, shown, several, at, onAt, opened, twins, onSee, 
       {link && (
         <div className="qr-link">
           <p>
-            It goes to <b>{link.host}</b>. The address:
+            It goes to <b>{link.host}</b>.
           </p>
-          <p className="qr-url mono" dir="ltr">
-            {addressParts(link).map((part, i) =>
-              i === 1 ? (
-                <Fragment key={i}>
-                  <wbr />
-                  <mark>{part}</mark>
-                </Fragment>
-              ) : (
-                part
-              ),
-            )}
-          </p>
-          {withoutSecrets(link.address) !== link.address && <p className="qr-facts">Parts that may be private show as •••.</p>}
           {link.flags.user_info_before_host && <p className="qr-note">The words before the @ are not the site. The site is {link.host}.</p>}
           {link.flags.lookalike_letters && <p className="qr-note">This site name uses letters that look like other letters. Read it closely.</p>}
           {link.flags.not_https && <p className="qr-note">This address is not encrypted. Others on the network can read what you send.</p>}
+          {fullAddress ? (
+            <>
+              <p className="qr-facts">The address:</p>
+              <p className="qr-url mono" dir="ltr">
+                {addressParts(link).map((part, i) =>
+                  i === 1 ? (
+                    <Fragment key={i}>
+                      <wbr />
+                      <mark>{part}</mark>
+                    </Fragment>
+                  ) : (
+                    part
+                  ),
+                )}
+              </p>
+              {withoutSecrets(link.address) !== link.address && <p className="qr-facts">Parts that may be private show as •••.</p>}
+            </>
+          ) : (
+            <button type="button" className="secondary" onClick={() => setFullAddress(true)}>
+              Show the full address
+            </button>
+          )}
           <button type="button" className="secondary" onClick={open}>
             Open this link
           </button>
@@ -648,9 +851,10 @@ function Words({ store, record, shown, several, at, onAt, opened, twins, onSee, 
 
       <div className="qr-acts">
         <button type="button" className="primary large" disabled={!opened} onClick={onShow}>
-          {shown.kind === 'sign_in_code' ? 'Show it anyway' : 'Show the code'}
+          {sealed || shown.kind === 'sign_in_code' ? 'Show it anyway' : 'Show the code'}
         </button>
         {change}
+        {notCodeButton}
       </div>
     </>
   );

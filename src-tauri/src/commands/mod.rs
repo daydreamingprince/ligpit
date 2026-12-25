@@ -27,16 +27,18 @@ pub mod files;
 pub mod links;
 pub mod login_start;
 pub mod money;
+pub mod qr;
 pub mod reminders;
 pub mod remove;
 pub mod search;
 pub mod vault;
 
 pub use files::{
-    FileEdits, FileResult, FileView, MoneyView, PageImage, PreviewText, ReminderView, ShelfSummary,
-    SuggestionView, UndoResult,
+    FileEdits, FileResult, FileView, ImportUndoResult, MoneyView, PageImage, PreviewText,
+    ReminderView, ShelfSummary, SuggestionView, UndoResult,
 };
 pub use money::MoneyPaperView;
+pub use qr::{QrBox, QrFound, QrLinkFlags, QrLinkPreview, QrOpened};
 pub use reminders::ReminderRow;
 pub use remove::{RemovalCheck, RemoveResult};
 pub use search::SearchResult;
@@ -337,6 +339,8 @@ pub(crate) struct FilingUndoRecord {
     pub(crate) written_metadata: Option<crate::metadata::Metadata>,
     pub(crate) previous_money: Option<crate::money::MoneyRecord>,
     pub(crate) written_money: Option<crate::money::MoneyRecord>,
+    pub(crate) previous_qr_record: Option<Vec<u8>>,
+    pub(crate) written_qr_record: Option<Vec<u8>>,
     pub(crate) year_dir_rel: String,
     pub(crate) filing_completed: bool,
 }
@@ -348,6 +352,33 @@ pub(crate) struct MoneySetUndoRecord {
     pub(crate) sha256: String,
     pub(crate) previous: Option<crate::money::MoneyRecord>,
     pub(crate) written: crate::money::MoneyRecord,
+}
+
+/// One copy made by an intake drop, kept for one Undo of the whole drop.
+#[derive(Clone)]
+pub(crate) struct ImportUndoEntry {
+    pub(crate) id: i64,
+    pub(crate) vault_root: PathBuf,
+    pub(crate) source_path: PathBuf,
+    pub(crate) rel_path: String,
+    pub(crate) sha256: String,
+    pub(crate) wrote_qr_record: bool,
+    pub(crate) previous_qr_record: Option<Vec<u8>>,
+    pub(crate) written_qr_record: Option<Vec<u8>>,
+    pub(crate) created_dirs: Vec<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct QrUndoRecord {
+    pub vault_root: PathBuf,
+    pub id: i64,
+    pub sequence: u64,
+    pub previous_row: crate::db::FileRow,
+    pub current_row: crate::db::FileRow,
+    pub previous_record: Option<Vec<u8>>,
+    pub written_record: Option<Vec<u8>>,
+    pub record_touched: bool,
+    pub created_dirs: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -369,6 +400,8 @@ pub(crate) struct Inner {
     own_filenames: HashSet<String>,
     removed: HashMap<i64, remove::RemovalRecord>,
     copied_in: HashSet<String>,
+    import_undo: HashMap<i64, ImportUndoEntry>,
+    qr_undo: HashMap<i64, QrUndoRecord>,
 }
 
 enum InitPhase {
@@ -603,6 +636,8 @@ impl AppState {
                 own_filenames: HashSet::new(),
                 removed: HashMap::new(),
                 copied_in: HashSet::new(),
+                import_undo: HashMap::new(),
+                qr_undo: HashMap::new(),
             }),
             init: Mutex::new(InitPhase::Pending),
             init_cv: Condvar::new(),
@@ -716,6 +751,8 @@ impl AppState {
                     own_filenames: HashSet::new(),
                     removed: HashMap::new(),
                     copied_in: HashSet::new(),
+                    import_undo: HashMap::new(),
+                    qr_undo: HashMap::new(),
                 };
             }
             Err(error) => {
@@ -828,6 +865,9 @@ impl AppState {
             inner.removed.clear();
             inner.copied_in.clear();
         }
+        // Refresh QR search words once on open from saved records; search
+        // itself never opens record files.
+        let _ = crate::search::refresh_qr_search(&root, &db);
         let choice_cache = crate::money::ChoiceCache::empty(&root);
         crate::money::register_choice_cache(&root, &choice_cache);
         let backfill_cancel = Arc::new(AtomicBool::new(false));
@@ -840,7 +880,12 @@ impl AppState {
             Some((token, handle)) => (token, Some(handle)),
             None => (0, None),
         };
-        let queue = match OcrQueue::with_engine(&root, Arc::clone(&db), Arc::clone(&self.engine)) {
+        let queue = match OcrQueue::with_engine_and_gates(
+            &root,
+            Arc::clone(&db),
+            Arc::clone(&self.engine),
+            Arc::clone(&self.gates),
+        ) {
             Ok(queue) => Arc::new(queue),
             Err(_) => {
                 backfill_cancel.store(true, Ordering::SeqCst);
@@ -1120,6 +1165,7 @@ impl AppState {
                 }
                 _ => CommandError::new("indexFailed", "The index couldn't be rebuilt."),
             })?;
+        let _ = crate::search::refresh_qr_search(&session.root, &session.db);
         session
             .reminders
             .lock()
@@ -1351,6 +1397,87 @@ impl AppState {
             .contains(sha256)
     }
 
+    pub(crate) fn record_import_undo(&self, entry: ImportUndoEntry) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner
+            .session
+            .as_ref()
+            .is_some_and(|session| session.root == entry.vault_root)
+        {
+            inner.import_undo.insert(entry.id, entry);
+        }
+    }
+
+    pub(crate) fn import_undo_record(&self, id: i64) -> Option<ImportUndoEntry> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .import_undo
+            .get(&id)
+            .cloned()
+    }
+
+    pub(crate) fn forget_import_undo(&self, id: i64) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .import_undo
+            .remove(&id);
+    }
+
+    pub(crate) fn clear_filing_undo(&self, id: i64) {
+        if let Some(old) = self.undo_record(id) {
+            self.finish_undo_record(id, &old.shelf, &old.filed_filename);
+        }
+    }
+
+    /// Drops older per-picture undo entries once a newer action really
+    /// succeeded. Older entries stay usable when the newer action fails.
+    pub(crate) fn clear_older_undo_for_action(&self, id: i64) {
+        self.forget_qr_undo(id);
+        self.forget_removed(id);
+        self.forget_import_undo(id);
+    }
+
+    pub(crate) fn record_qr_undo(&self, mut entry: QrUndoRecord) {
+        self.clear_filing_undo(entry.id);
+        self.clear_older_undo_for_action(entry.id);
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner
+            .session
+            .as_ref()
+            .is_some_and(|session| session.root == entry.vault_root)
+        {
+            let sequence = inner.next_filing_seq;
+            inner.next_filing_seq = inner.next_filing_seq.saturating_add(1);
+            entry.sequence = sequence;
+            inner.qr_undo.insert(entry.id, entry);
+        }
+    }
+
+    pub(crate) fn qr_undo_record(&self, id: i64) -> Option<QrUndoRecord> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .qr_undo
+            .get(&id)
+            .cloned()
+    }
+
+    pub(crate) fn forget_qr_undo(&self, id: i64) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .qr_undo
+            .remove(&id);
+    }
+
     pub(crate) fn remember_own_filing(&self, shelf: &str, year: i32, filename: &str) {
         self.inner
             .lock()
@@ -1517,7 +1644,22 @@ impl Gates {
         }
     }
 
-    fn acquire_content(self: &Arc<Self>, sha256: &str) -> ContentGateGuard {
+    pub(crate) fn try_acquire_content(self: &Arc<Self>, sha256: &str) -> Option<ContentGateGuard> {
+        let mut held = self
+            .content
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if held.contains(sha256) {
+            return None;
+        }
+        held.insert(sha256.to_string());
+        Some(ContentGateGuard {
+            gates: Arc::clone(self),
+            sha256: sha256.to_string(),
+        })
+    }
+
+    pub(crate) fn acquire_content(self: &Arc<Self>, sha256: &str) -> ContentGateGuard {
         let mut held = self
             .content
             .lock()
@@ -1789,6 +1931,7 @@ pub mod testing {
         static FAIL_NEXT_IMPORT_INDEX_INSERT: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_SETTINGS_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_LIVE_INDEX_MOVE: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT_QR_RECORD_WRITE: Cell<bool> = const { Cell::new(false) };
         static FILED_AT_CLOCK_OFFSET_US: Cell<i64> = const { Cell::new(0) };
     }
 
@@ -2088,6 +2231,11 @@ pub mod testing {
         FAIL_NEXT_LIVE_INDEX_MOVE.with(|flag| flag.set(true));
     }
 
+    /// Makes the next QR record write or removal on this thread fail.
+    pub fn fail_next_qr_record_write() {
+        FAIL_NEXT_QR_RECORD_WRITE.with(|flag| flag.set(true));
+    }
+
     pub(crate) fn take_fail_next_index_update() -> bool {
         FAIL_NEXT_INDEX_UPDATE.with(|flag| {
             let value = flag.get();
@@ -2143,6 +2291,14 @@ pub mod testing {
             value
         })
     }
+
+    pub(crate) fn take_fail_next_qr_record_write() -> bool {
+        FAIL_NEXT_QR_RECORD_WRITE.with(|flag| {
+            let value = flag.get();
+            flag.set(false);
+            value
+        })
+    }
 }
 
 #[cfg(not(debug_assertions))]
@@ -2180,10 +2336,15 @@ pub(crate) fn take_fail_next_live_index_move() -> bool {
     false
 }
 
+#[cfg(not(debug_assertions))]
+pub(crate) fn take_fail_next_qr_record_write() -> bool {
+    false
+}
+
 #[cfg(debug_assertions)]
 pub(crate) use testing::{
     take_fail_next_import_index_insert, take_fail_next_index_update,
     take_fail_next_live_index_move, take_fail_next_money_write,
     take_fail_next_post_move_metadata_write, take_fail_next_post_move_money_write,
-    take_fail_next_settings_write,
+    take_fail_next_qr_record_write, take_fail_next_settings_write,
 };

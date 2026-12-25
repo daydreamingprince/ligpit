@@ -1,4 +1,4 @@
-import type { LinkPreview, QrKind, QrRecord } from './types';
+import type { LinkPreview, QrKind, QrOpened, QrRecord } from './types';
 
 export const KINDS: readonly QrKind[] = ['payment', 'wifi', 'link', 'contact', 'ticket_or_pass', 'event', 'sign_in_code', 'other'];
 
@@ -15,13 +15,32 @@ export const KIND_NAME: Record<QrKind, string> = {
 
 type Labelled = Pick<QrRecord, 'kind' | 'person_label' | 'app_label' | 'masked_details' | 'marks'>;
 
+/** The fallback name of an unnamed code, in plain words. */
+export const defaultCodeName = (kind: QrKind) => (kind === 'sign_in_code' ? 'Login code' : `${KIND_NAME[kind]} code`);
+
 /** The plain name of a code, from its two labels only. */
 export function codeName(code: Labelled): string {
   const parts = [code.person_label, code.app_label].filter(Boolean);
-  return parts.length ? parts.join(' · ') : `${KIND_NAME[code.kind]} code`;
+  return parts.length ? parts.join(' · ') : defaultCodeName(code.kind);
 }
 
-export const rowTitle = (code: Labelled) => code.person_label ?? code.app_label ?? `${KIND_NAME[code.kind]} code`;
+export const rowTitle = (code: Labelled) =>
+  code.person_label ?? code.app_label ?? defaultCodeName(code.kind);
+
+/**
+ * Whether the picture must be kept covered. `true` or `false` when known,
+ * `null` when an older record has no flag yet and the picture was not read.
+ * Any sign-in code seals the whole picture.
+ */
+export function holdsSignIn(record: QrRecord, opened?: QrOpened | 'failed'): boolean | null {
+  if (record.kind === 'sign_in_code' || record.contains_sign_in_code === true) return true;
+  if (opened && opened !== 'failed') {
+    if (opened.codes.length > 0) return opened.codes.some((code) => code.kind === 'sign_in_code');
+    return record.contains_sign_in_code === false ? false : null;
+  }
+  if (record.contains_sign_in_code === false) return false;
+  return null;
+}
 
 /** The masked end of an account, such as "··0042". */
 export function shortTail(code: Labelled): string | null {
@@ -78,8 +97,6 @@ export function plainDetails(code: Labelled): string[] {
         return [`Account ${value}`];
       case 'location':
         return [`At ${value}`];
-      case 'starts':
-        return [`Starts ${plainDate(value)}`];
       case 'issuer':
         return value === code.app_label ? [] : [`From ${value}`];
       default:

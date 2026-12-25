@@ -13,11 +13,14 @@ use crate::fsops::{self, EntryKind};
 use crate::metadata;
 use crate::paths;
 use chrono::{NaiveDate, NaiveDateTime};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 use thiserror::Error;
 
 /// Payloads longer than this are treated as Other without parsing.
@@ -440,6 +443,7 @@ impl Understanding {
             app_label: self.app_label.clone(),
             masked_details: self.masked_details.clone(),
             marks: self.marks.clone(),
+            contains_sign_in_code: (self.kind == QrKind::SignInCode).then_some(true),
         }
     }
 }
@@ -1614,6 +1618,120 @@ pub fn secrets_to_remove(payload: impl AsRef<[u8]>) -> Vec<Secret> {
     out
 }
 
+fn push_secret_value(out: &mut Vec<Secret>, value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    if out.iter().any(|secret| secret.expose() == value) {
+        return;
+    }
+    out.push(Secret::new(value));
+}
+
+fn collect_payment_secret_values(bytes: &[u8], out: &mut Vec<Secret>, depth: usize) {
+    if depth > 4 {
+        return;
+    }
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let Some((id_bytes, value, after)) = next_tlv(rest) else {
+            return;
+        };
+        let Some(id) = two_digit_id(id_bytes) else {
+            return;
+        };
+        let first_value_id = if depth == 0 { 2 } else { 1 };
+        if (first_value_id..=25).contains(&id) {
+            if let Ok(text) = std::str::from_utf8(value) {
+                if text.len() >= 4 && !text.chars().any(is_forbidden_char) {
+                    push_secret_value(out, text);
+                }
+            }
+        } else if (26..=51).contains(&id) {
+            collect_payment_secret_values(value, out, depth + 1);
+        }
+        rest = after;
+    }
+}
+
+/// Every sensitive value carried by a payload, for refusing labels that hold
+/// a secret of that code. In-memory only; callers never save or log these.
+pub(crate) fn code_secrets(payload: impl AsRef<[u8]>) -> Vec<Secret> {
+    let bytes = payload.as_ref();
+    let mut out = secrets_to_remove(bytes);
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return out;
+    };
+    let text = text.trim();
+    if text.starts_with("0002") {
+        collect_payment_secret_values(text.as_bytes(), &mut out, 0);
+    }
+    if starts_with_ci(text, "otpauth://") || starts_with_ci(text, "otpauth-migration://") {
+        if text.len() <= 512 {
+            push_secret_value(&mut out, text);
+        }
+        if let Some((_, query)) = text.split_once('?') {
+            for pair in query.split('&') {
+                let Some((key, raw_value)) = pair.split_once('=') else {
+                    continue;
+                };
+                if matches!(key.to_ascii_lowercase().as_str(), "secret" | "data") {
+                    push_secret_value(&mut out, raw_value);
+                    if let Some(decoded) = percent_decode(raw_value) {
+                        push_secret_value(&mut out, &decoded);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a short label contains any secret, ignoring case and spacing.
+pub(crate) fn text_contains_secret(text: &str, secrets: &[Secret]) -> bool {
+    fn compact(value: &str) -> String {
+        value
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .flat_map(|ch| ch.to_lowercase())
+            .collect()
+    }
+    if text.is_empty() || secrets.is_empty() {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    let compact_text = compact(text);
+    secrets.iter().any(|secret| {
+        let value = secret.expose();
+        if value.is_empty() {
+            return false;
+        }
+        let value_lower = value.to_lowercase();
+        let value_compact = compact(value);
+        (!value_lower.is_empty() && lower.contains(&value_lower))
+            || (!value_compact.is_empty() && compact_text.contains(&value_compact))
+    })
+}
+
+/// Cleans a label typed by a person, refusing control and hidden characters
+/// and the same length limits as saved records.
+pub(crate) fn normalize_manual_label(value: Option<&str>) -> Result<Option<String>, ()> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_LABEL_CHARS
+        || trimmed.len() > MAX_RECORD_LABEL_BYTES
+        || trimmed.chars().any(is_forbidden_char)
+    {
+        return Err(());
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
 fn parse_wifi(text: &str) -> Option<Understanding> {
     let rest = strip_prefix_ci(text, "WIFI:")?;
     let mut state = WifiState::default();
@@ -2600,6 +2718,11 @@ pub struct QrRecord {
     pub app_label: Option<String>,
     pub masked_details: Vec<String>,
     pub marks: Marks,
+    /// True when any code on the picture is a sign-in code. Missing on older
+    /// records means "not known" and the screen keeps the picture covered
+    /// until it has been read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contains_sign_in_code: Option<bool>,
 }
 
 #[derive(Debug, Error)]
@@ -2865,9 +2988,191 @@ pub fn write_record(vault: &Path, record: &QrRecord) -> Result<(), QrStoreError>
     })
 }
 
+/// Records whether any code on the picture is a sign-in code, keeping every
+/// other field (including labels a person typed) as it is. Missing, damaged
+/// and newer records are left alone. Returns true only when the file changed.
+pub(crate) fn set_record_contains_sign_in_code(vault: &Path, sha256: &str, contains: bool) -> bool {
+    let path = record_path(vault, sha256);
+    for _ in 0..16 {
+        let Ok(before) = std::fs::read(&path) else {
+            return false;
+        };
+        let Ok(Some(mut record)) = read_record(vault, sha256) else {
+            // Missing, damaged or newer records are left alone.
+            return false;
+        };
+        if record.contains_sign_in_code == Some(contains) {
+            return false;
+        }
+        // If the file changed while it was being read, read it again.
+        if std::fs::read(&path).ok().as_deref() != Some(before.as_slice()) {
+            continue;
+        }
+        record.contains_sign_in_code = Some(contains);
+        let Ok(mut bytes) = serde_json::to_vec_pretty(&record) else {
+            return false;
+        };
+        bytes.push(b'\n');
+        if bytes.len() as u64 > MAX_QR_RECORD_BYTES {
+            return false;
+        }
+        #[cfg(debug_assertions)]
+        if let Some(pause) = testing::take_sign_in_save_pause(sha256) {
+            pause.enter();
+        }
+        // Just before replacing the file, the metadata writer checks that the
+        // record on disk is still byte for byte what was read. If not, read
+        // it again; a newer or damaged record will then be left alone.
+        match metadata::atomic_replace_file_if_unchanged(&path, &before, &bytes) {
+            Ok(true) => return true,
+            Ok(false) => continue,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// True when two saved record byte strings hold the same record apart from
+/// the automatic "contains a sign-in code" answer filled by the full check.
+pub(crate) fn records_unchanged_apart_from_sign_in(written: &[u8], current: &[u8]) -> bool {
+    let strip = |bytes: &[u8]| -> Option<serde_json::Value> {
+        let mut value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        value.as_object_mut()?.remove("contains_sign_in_code");
+        Some(value)
+    };
+    matches!((strip(written), strip(current)), (Some(written), Some(current)) if written == current)
+}
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static RECORD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn note_record_read() {
+    #[cfg(debug_assertions)]
+    RECORD_READS.with(|reads| reads.set(reads.get() + 1));
+}
+
+/// Test helpers for counting saved-record reads on this thread. Compiled out of release.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub mod testing {
+    use super::RECORD_READS;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    pub fn reset_record_reads() {
+        RECORD_READS.with(|reads| reads.set(0));
+    }
+
+    pub fn record_reads() -> usize {
+        RECORD_READS.with(|reads| reads.get())
+    }
+
+    /// A test-controlled pause placed between reading a saved record and
+    /// replacing it, to force a change on disk in that gap.
+    pub struct SavePause {
+        started: Mutex<bool>,
+        released: Mutex<bool>,
+        started_cv: Condvar,
+        released_cv: Condvar,
+    }
+
+    impl SavePause {
+        fn new() -> Self {
+            Self {
+                started: Mutex::new(false),
+                released: Mutex::new(false),
+                started_cv: Condvar::new(),
+                released_cv: Condvar::new(),
+            }
+        }
+
+        pub(crate) fn enter(&self) {
+            *self.started.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.started_cv.notify_all();
+            let mut released = self.released.lock().unwrap_or_else(|p| p.into_inner());
+            while !*released {
+                released = self
+                    .released_cv
+                    .wait(released)
+                    .unwrap_or_else(|p| p.into_inner());
+            }
+        }
+
+        pub fn wait_started(&self, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut started = self.started.lock().unwrap_or_else(|p| p.into_inner());
+            while !*started {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let (next, _) = self
+                    .started_cv
+                    .wait_timeout(started, deadline - now)
+                    .unwrap_or_else(|p| p.into_inner());
+                started = next;
+            }
+            true
+        }
+
+        pub fn release(&self) {
+            *self.released.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.released_cv.notify_all();
+        }
+    }
+
+    static SIGN_IN_SAVE_PAUSE: Mutex<Option<(Arc<SavePause>, String)>> = Mutex::new(None);
+
+    pub fn pause_next_sign_in_save(sha256: &str) -> Arc<SavePause> {
+        let pause = Arc::new(SavePause::new());
+        *SIGN_IN_SAVE_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some((Arc::clone(&pause), sha256.to_string()));
+        pause
+    }
+
+    pub(crate) fn take_sign_in_save_pause(sha256: &str) -> Option<Arc<SavePause>> {
+        let mut slot = SIGN_IN_SAVE_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
+        if slot.as_ref().is_some_and(|(_, wanted)| wanted == sha256) {
+            slot.take().map(|(pause, _)| pause)
+        } else {
+            None
+        }
+    }
+}
+
+static PENDING_SIGN_IN: LazyLock<Mutex<HashSet<(PathBuf, String)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Marks that the full check has an answer for this picture's record, but the
+/// content gate is busy so the record file has not been updated yet. Until it
+/// is saved, every reader sees the picture as "may hold a sign-in code".
+pub(crate) fn mark_sign_in_pending(vault: &Path, sha256: &str) {
+    PENDING_SIGN_IN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert((vault.to_path_buf(), sha256.to_string()));
+}
+
+pub(crate) fn clear_sign_in_pending(vault: &Path, sha256: &str) {
+    PENDING_SIGN_IN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&(vault.to_path_buf(), sha256.to_string()));
+}
+
+fn sign_in_is_pending(vault: &Path, sha256: &str) -> bool {
+    PENDING_SIGN_IN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(&(vault.to_path_buf(), sha256.to_string()))
+}
+
 /// Reads a safe QR record strictly. Returns `None` when the file is absent;
 /// damaged files, newer versions and links are errors, never silently used.
 pub fn read_record(vault: &Path, sha256: &str) -> Result<Option<QrRecord>, QrStoreError> {
+    note_record_read();
     if !metadata::is_valid_sha256(sha256) {
         return Err(QrStoreError::InvalidHash);
     }
@@ -2911,5 +3216,741 @@ pub fn read_record(vault: &Path, sha256: &str) -> Result<Option<QrRecord>, QrSto
     if record.sha256 != sha256 {
         return Err(QrStoreError::HashMismatch { path });
     }
+    let mut record = record;
+    if record.contains_sign_in_code != Some(true) && sign_in_is_pending(vault, sha256) {
+        record.contains_sign_in_code = None;
+    }
     Ok(Some(record))
+}
+
+// ---------------------------------------------------------------------------
+// QR Codes folder, picture classification and basket records
+// ---------------------------------------------------------------------------
+
+/// Top folder for pictures that are mainly a QR code. Not a seventh drawer.
+pub(crate) const QR_CODES_FOLDER: &str = "QR Codes";
+
+// A picture is only a candidate when one detected code polygon fills at
+// least this much of the page. Everything else stays ordinary paper without
+// reading any words. Words read from a candidate then decide.
+const MIN_CODE_AREA_FRACTION: f64 = 0.04;
+
+pub(crate) fn kind_folder_name(kind: QrKind) -> String {
+    paths::sanitize_component(kind.display_name())
+}
+
+pub(crate) fn kind_from_folder_name(name: &str) -> Option<QrKind> {
+    let key = paths::collision_key(name);
+    QrKind::ALL.iter().copied().find(|kind| {
+        paths::collision_key(kind.display_name()) == key || kind.as_str().eq_ignore_ascii_case(name)
+    })
+}
+
+pub(crate) fn is_qr_rel_path(rel_path: &str) -> bool {
+    let normalized = metadata::normalize_rel_path(rel_path);
+    let Some(first) = normalized.split('/').next() else {
+        return false;
+    };
+    paths::collision_key(first) == paths::collision_key(QR_CODES_FOLDER)
+}
+
+fn picture_path(vault: &Path, rel_path: &str) -> PathBuf {
+    rel_path
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .fold(vault.to_path_buf(), |path, part| path.join(part))
+}
+
+fn polygon_area(corners: &[[f32; 2]; 4]) -> f64 {
+    let mut twice = 0.0f64;
+    for index in 0..4 {
+        let [x1, y1] = corners[index];
+        let [x2, y2] = corners[(index + 1) % 4];
+        twice += f64::from(x1) * f64::from(y2) - f64::from(x2) * f64::from(y1);
+    }
+    (twice.abs() * 0.5).clamp(0.0, 1.0)
+}
+
+/// A candidate picture whose code fills enough of the page, together with
+/// the decoded image and codes so the reading can be handed to the queue.
+pub(crate) struct QrCandidate {
+    pub(crate) understanding: Understanding,
+    pub(crate) image: Arc<image::DynamicImage>,
+    pub(crate) codes: Vec<crate::qr_detect::DetectedCode>,
+}
+
+/// True when any code on the picture is a sign-in code.
+pub(crate) fn codes_contain_sign_in(codes: &[crate::qr_detect::DetectedCode]) -> bool {
+    codes
+        .iter()
+        .any(|code| understand(code.payload.expose()).kind == QrKind::SignInCode)
+}
+
+/// Understands the picture's codes together. One code keeps its kind; several
+/// codes of the same kind keep that kind, while mixed kinds become `Other`.
+pub(crate) fn understanding_for_codes(
+    codes: &[crate::qr_detect::DetectedCode],
+) -> Option<Understanding> {
+    let first = codes.first()?;
+    let mut understanding = understand(first.payload.expose());
+    let first_kind = understanding.kind;
+    if codes
+        .iter()
+        .skip(1)
+        .any(|code| understand(code.payload.expose()).kind != first_kind)
+    {
+        understanding.kind = QrKind::Other;
+    }
+    Some(understanding)
+}
+
+fn fill_luma_grid(
+    dst: &mut [u8],
+    gw: usize,
+    gh: usize,
+    width: usize,
+    height: usize,
+    bytes: &[u8],
+    channels: usize,
+) {
+    let mut xs = Vec::with_capacity(gw);
+    for gx in 0..gw {
+        let x0 = ((gx as u64 * width as u64) / gw as u64) as usize;
+        let x1 = (((gx as u64 + 1) * width as u64) / gw as u64) as usize;
+        let second = if x1 > x0 + 1 { x0 + (x1 - x0) / 2 } else { x0 };
+        xs.push((x0.min(width - 1), second.min(width - 1)));
+    }
+    let mut ys = Vec::with_capacity(gh);
+    for gy in 0..gh {
+        let y0 = ((gy as u64 * height as u64) / gh as u64) as usize;
+        let y1 = (((gy as u64 + 1) * height as u64) / gh as u64) as usize;
+        let second = if y1 > y0 + 1 { y0 + (y1 - y0) / 2 } else { y0 };
+        ys.push((y0.min(height - 1), second.min(height - 1)));
+    }
+    if channels == 3 {
+        let stride = width * 3;
+        for (gy, &(ya, yb)) in ys.iter().enumerate() {
+            let row_a = ya * stride;
+            let row_b = yb * stride;
+            let row = gy * gw;
+            for gx in 0..gw {
+                let (xa, xb) = xs[gx];
+                let a = row_a + xa * 3;
+                let b = row_a + xb * 3;
+                let c = row_b + xa * 3;
+                let d = row_b + xb * 3;
+                let sum = (u32::from(bytes[a]) * 2
+                    + u32::from(bytes[a + 1]) * 5
+                    + u32::from(bytes[a + 2])
+                    + u32::from(bytes[b]) * 2
+                    + u32::from(bytes[b + 1]) * 5
+                    + u32::from(bytes[b + 2])
+                    + u32::from(bytes[c]) * 2
+                    + u32::from(bytes[c + 1]) * 5
+                    + u32::from(bytes[c + 2])
+                    + u32::from(bytes[d]) * 2
+                    + u32::from(bytes[d + 1]) * 5
+                    + u32::from(bytes[d + 2]))
+                    / 32;
+                dst[row + gx] = sum as u8;
+            }
+        }
+        return;
+    }
+    for (gy, &(ya, yb)) in ys.iter().enumerate() {
+        let row = gy * gw;
+        for gx in 0..gw {
+            let (xa, xb) = xs[gx];
+            let mut sum = 0u32;
+            for sy in [ya, yb] {
+                for sx in [xa, xb] {
+                    let index = (sy * width + sx) * channels;
+                    let value = match channels {
+                        1 | 2 => u32::from(bytes[index]),
+                        _ => {
+                            let r = u32::from(bytes[index]);
+                            let g = u32::from(bytes[index + 1]);
+                            let b = u32::from(bytes[index + 2]);
+                            (r * 2 + g * 5 + b) / 8
+                        }
+                    };
+                    sum += value;
+                }
+            }
+            dst[row + gx] = (sum / 4) as u8;
+        }
+    }
+}
+
+pub(crate) fn luma_grid(image: &image::DynamicImage, grid_w: u32, grid_h: u32) -> Vec<u8> {
+    let (gw, gh) = (grid_w as usize, grid_h as usize);
+    let (width, height) = (image.width(), image.height());
+    let mut grid = vec![0u8; gw * gh];
+    if width == 0 || height == 0 {
+        return grid;
+    }
+    match image {
+        image::DynamicImage::ImageLuma8(buffer) => fill_luma_grid(
+            &mut grid,
+            gw,
+            gh,
+            width as usize,
+            height as usize,
+            buffer.as_raw(),
+            1,
+        ),
+        image::DynamicImage::ImageLumaA8(buffer) => fill_luma_grid(
+            &mut grid,
+            gw,
+            gh,
+            width as usize,
+            height as usize,
+            buffer.as_raw(),
+            2,
+        ),
+        image::DynamicImage::ImageRgb8(buffer) => fill_luma_grid(
+            &mut grid,
+            gw,
+            gh,
+            width as usize,
+            height as usize,
+            buffer.as_raw(),
+            3,
+        ),
+        image::DynamicImage::ImageRgba8(buffer) => fill_luma_grid(
+            &mut grid,
+            gw,
+            gh,
+            width as usize,
+            height as usize,
+            buffer.as_raw(),
+            4,
+        ),
+        _ => {
+            let rgb = image.to_rgb8();
+            fill_luma_grid(
+                &mut grid,
+                gw,
+                gh,
+                width as usize,
+                height as usize,
+                rgb.as_raw(),
+                3,
+            );
+        }
+    }
+    grid
+}
+
+fn analyze_candidate_picture(
+    image: &image::DynamicImage,
+) -> Option<(Understanding, Vec<crate::qr_detect::DetectedCode>)> {
+    let codes = crate::qr_detect::detect_codes_for_classification(image).ok()?;
+    if codes.is_empty() {
+        return None;
+    }
+    let enough = codes
+        .iter()
+        .map(|code| polygon_area(&code.corners))
+        .any(|area| area.is_finite() && area >= MIN_CODE_AREA_FRACTION);
+    if !enough {
+        return None;
+    }
+    let understanding = understanding_for_codes(&codes)?;
+    Some((understanding, codes))
+}
+
+/// Returns the decoded candidate when one code fills enough of the picture.
+/// Ordinary photos and pages with only a small code return `None` without
+/// reading any words.
+pub(crate) fn find_qr_candidate(path: &Path) -> Option<QrCandidate> {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !crate::intake::is_image_extension(&ext) {
+        return None;
+    }
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > crate::decode::MAX_IMAGE_BYTES {
+        return None;
+    }
+    let (width, height) = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    if width == 0
+        || height == 0
+        || width > crate::decode::MAX_IMAGE_EDGE_PX
+        || height > crate::decode::MAX_IMAGE_EDGE_PX
+        || pixels > crate::decode::MAX_IMAGE_PIXELS
+    {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() as u64 > crate::decode::MAX_IMAGE_BYTES {
+        return None;
+    }
+    let image = crate::decode::decode_bytes(&bytes).ok()?;
+    let (understanding, codes) = analyze_candidate_picture(&image)?;
+    Some(QrCandidate {
+        understanding,
+        image: Arc::new(image),
+        codes,
+    })
+}
+
+/// A small read-only probe used by the picture test helpers. It never saves
+/// or logs payload details.
+#[doc(hidden)]
+pub fn probe_picture_classification(path: &Path) -> Option<(f64, usize, String)> {
+    let bytes = fs::read(path).ok()?;
+    let image = crate::decode::decode_bytes(&bytes).ok()?;
+    let codes = crate::qr_detect::detect_codes_for_classification(&image).ok()?;
+    let area = codes
+        .iter()
+        .map(|code| polygon_area(&code.corners))
+        .fold(0.0f64, f64::max);
+    let understanding = understanding_for_codes(&codes)?;
+    Some((area, 0, understanding.kind.as_str().to_string()))
+}
+
+/// Test helper: true when the picture is a pixel candidate for QR Codes.
+#[doc(hidden)]
+pub fn is_mainly_code_picture(path: &Path) -> bool {
+    find_qr_candidate(path).is_some()
+}
+
+static PAPER_SIGN_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        r"\btotal\b",
+        r"\bkabuuan(?:g)?(?:\s+halaga)?\b",
+        r"\bamount\s+due\b",
+        r"\bhalagang\s+dapat\s+bayaran\b",
+        r"\bkailangang\s+bayaran\b",
+        r"\bpaid\b",
+        r"\bbayad\s+na\b",
+        r"\bnabayaran\b",
+        r"\bchange\b",
+        r"\bsukli\b",
+        r"\bbalance\b",
+        r"\bbalanse\b",
+        r"\bnatitira(?:ng\s+halaga)?\b",
+        r"\bdeposit\b",
+        r"\bdeposito\b",
+        r"\bpaunang\s+bayad\b",
+        r"\breceipt\b",
+        r"\bresibo\b",
+        r"\bpayment\s+sent\b",
+        r"\bmoney\s+sent\b",
+        r"\bsent\s+successfully\b",
+        r"\bnaipadala\b",
+        r"\bipinadala\b",
+        r"\blibrary\s+card\b",
+        r"\bborrower\b",
+        r"\bopisyal\s+na\s+resibo\b",
+        r"\binvoice\b",
+        r"\bor\.?\s*(?:no\.?|number|num|#)",
+        r"\bo\.?\s*r\.?\s*(?:no\.?|number|num|#)",
+        r"\bbill\b",
+        r"\bbilling\b",
+        r"\bsingil\b",
+        r"\b(?:claim|stub|parking|admit|queue|pickup|pick-up|repair|voucher|coupon|label|identification|slip|ticket)\b",
+        r"\bid\s+card\b",
+        r"\bhello\b",
+        r"\bhi\s+there\b",
+        r"\baccount\s*(?:no\.?|number|num|#)",
+        r"\bacct\.?\s*(?:no\.?|number|num|#)",
+        r"\bnumero\s+ng\s+account\b",
+        r"\bdue\b",
+        r"\boverdue\b",
+        r"\btakdang\s+petsa\b",
+        r"\bdapat\s+bayaran\b",
+        r"\bbayaran\s+bago\b",
+        r"\bmagbayad\s+bago\b",
+        r"\bbayad\s+bago\b",
+        r"\bhuling\s+araw\b",
+        r"\bwarrant(?:y|ies)\b",
+        r"\bguarantee[ds]?\b",
+        r"\bgarantiya\b",
+        r"\bserial\b",
+        r"\bs\s*/\s*n\b",
+        r"\bnumero\s+ng\s+serye\b",
+        r"\bvalid\s+(?:until|thru|through|to)\b",
+        r"\bvalidity\b",
+        r"\bexpir(?:es|y|ation)\b",
+        r"\bvalid\s+hanggang\b",
+        r"\bref(?:erence)?\s*(?:no\.?|number|num|#)",
+        r"\breference\s*:",
+        r"\bref\s*:",
+        r"\bref(?:erence)?\s+[a-z0-9-]*\d",
+        r"\b(?:job|ticket)\s*(?:no\.?|number|num|#)",
+        r"\bjob\s+order\b",
+        r"\bnumero\s+ng\s+(?:trabaho|tiket)\b",
+        r"\bdate\s+of\s+purchase\b",
+        r"\bpurchase\s+date\b",
+        r"\bpetsa\s+ng\s+pagbili\b",
+        r"\bbinili\s+noong\b",
+        r"\bbought\s+on\b",
+        r"\b(?:total|subtotal|amount|balance|paid|payable|due|deposit|change|cash|price|fee|cost|charge|discount|tax|vat|tip|payment|bayad|halaga|kabuuan|sukli|balanse|deposito|gastos|singil|presyo|tawad)\b[^a-z0-9]{0,16}(?:₱|\$|€|£|¥|p\.?|php|usd|sgd|aud|cad|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)?\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?",
+    ]
+    .into_iter()
+    .map(|pattern| Regex::new(pattern).expect("paper sign pattern compiles"))
+    .collect()
+});
+
+static LINK_CARD_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:scan|menu|website|site|visit|open|page|details|learn|more|follow|join|download|app|book|table|view|gallery|tap|info|shop|online|event|map|connect|link|code|contact|save|call|email|order|directions|location|review|rate|whatsapp|instagram|facebook|tiktok|youtube|browse|explore|discover|start|chat|help|support)\b")
+        .expect("link card words pattern compiles")
+});
+
+static PAYMENT_CARD_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:pay|paying|payment|transfer|receive|receiving|send\s+money|bank|banking|wallet|merchant|counter|checkout|cashier|bayad|magbayad|bayaran|ipadala|padala|tanggap|tumanggap|bangko|pitaka)\b")
+        .expect("payment card words pattern compiles")
+});
+
+static MONEY_DATE_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        // A currency symbol or code before or after an amount.
+        r"(?:₱|\$|€|£|¥|₹|₩|₫|฿|¢|₺|₽|₪)\s*\d",
+        r"\b(?:php|usd|sgd|aud|cad|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|qar|kwd|bhd|omr|chf|sek|nok|dkk|pln|czk|huf|zar|ngn|kes|egp|brl|mxn|ars|clp|cop|rub|uah|ils|twd|hkd|pkr|bdt|lkr|npr|peso|pesos)\.?\s*\d",
+        r"\d[\d,]*(?:\.\d{1,2})?\s*(?:₱|\$|€|£|¥|php|usd|sgd|aud|cad|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|qar|kwd|bhd|omr|chf|sek|nok|dkk|pln|czk|huf|zar|ngn|kes|egp|brl|mxn|ars|clp|cop|rub|uah|ils|twd|hkd|pkr|bdt|lkr|npr)\b",
+        r"(?:^| )p\.?\s*\d[\d,]*(?:\.\d{1,2})?",
+        // A full date with a year, numeric or with a month name.
+        r"\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b",
+        r"\b\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\b",
+        r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|ene|peb|mar|abr|may|hun|hul|ago|set|okt|nob|dis)\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b",
+        r"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|ene|peb|abr|hun|hul|ago|set|okt|nob|dis)[a-z]*\.?,?\s+\d{4}\b",
+    ]
+    .into_iter()
+    .map(|pattern| Regex::new(pattern).expect("money or date pattern compiles"))
+    .collect()
+});
+
+static HIDDEN_ACCOUNT_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        r"\b(?:account|acct)\.?\s*(?:no\.?|number|num|#)?\s*[:#-]?\s*(?:ending|ends\s+in|hidden)\s+[a-z0-9•*·-]{2,12}\b",
+        r"\b(?:account|acct)\.?\s*(?:no\.?|number|num|#)?\s*[:#-]?\s*(?:[•*·x]+[\s-]*)+[a-z0-9]{2,12}\b",
+    ]
+    .into_iter()
+    .map(|pattern| Regex::new(pattern).expect("hidden account pattern compiles"))
+    .collect()
+});
+
+static PHONE_NUMBER_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\+?\(?\d[\d(). -]{5,}\d").expect("phone number pattern compiles")
+});
+
+static LINK_PAPER_DATA_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        r"\b\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}\b",
+        r"(?:₱|\$|€|£|¥)\s*\d",
+        r"\b(?:php|usd|sgd|aud|cad|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?\s*\d",
+        r"\b\d{6,}\b",
+        r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b",
+    ]
+    .into_iter()
+    .map(|pattern| Regex::new(pattern).expect("link paper data pattern compiles"))
+    .collect()
+});
+
+fn normalized_words(text: &str) -> String {
+    let lowered = text.to_lowercase();
+    let mut out = String::with_capacity(lowered.len());
+    let mut in_space = false;
+    for ch in lowered.chars() {
+        if ch.is_whitespace() {
+            if !in_space {
+                out.push(' ');
+                in_space = true;
+            }
+        } else {
+            out.push(ch);
+            in_space = false;
+        }
+    }
+    out
+}
+
+/// Payment, contact and Wi-Fi cards sometimes print a phone number or a
+/// masked account number. Those are not signs of a paper.
+fn without_card_numbers(text: &str) -> String {
+    let mut cleaned = text.to_string();
+    for pattern in HIDDEN_ACCOUNT_PATTERNS.iter() {
+        cleaned = pattern.replace_all(&cleaned, " ").into_owned();
+    }
+    cleaned = PHONE_NUMBER_PATTERN.replace_all(&cleaned, " ").into_owned();
+    cleaned
+}
+
+fn has_paper_sign(kind: QrKind, text: &str) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    let normalized = normalized_words(text);
+    if MONEY_DATE_PATTERNS
+        .iter()
+        .any(|pattern| pattern.is_match(&normalized))
+    {
+        return true;
+    }
+    let checked = match kind {
+        QrKind::Payment | QrKind::Contact | QrKind::Wifi => without_card_numbers(&normalized),
+        _ => normalized,
+    };
+    if checked.trim().is_empty() {
+        return false;
+    }
+    // Phone and hidden-account numbers are allowed on payment, contact and
+    // Wi-Fi code cards only; everywhere else a phone number is a paper sign.
+    if !matches!(kind, QrKind::Payment | QrKind::Contact | QrKind::Wifi)
+        && PHONE_NUMBER_PATTERN.is_match(&checked)
+    {
+        return true;
+    }
+    if PAPER_SIGN_PATTERNS
+        .iter()
+        .any(|pattern| pattern.is_match(&checked))
+    {
+        return true;
+    }
+    let suggestion = crate::rules::suggest(crate::rules::SuggestInput {
+        filename: "",
+        text: &checked,
+        today: chrono::Local::now().date_naive(),
+        date_order: crate::rules::system_date_order(),
+        exif_date: None,
+        modified_date: None,
+    });
+    if suggestion.shelf.is_some() || suggestion.doc_kind != crate::rules::DocKind::Unknown {
+        return true;
+    }
+    let reading = crate::amounts::read_total(
+        &checked,
+        crate::amounts::DocumentKind::Receipt,
+        &crate::amounts::ReadContext::default(),
+    );
+    reading.total_minor.is_some()
+        && !matches!(reading.reason, "unlabeled_amount" | "no_total_label")
+}
+
+/// Decides whether a candidate picture is a code after its words were read.
+/// Any paper sign sends it to Inbox. An amount with a currency or a full date
+/// outside the code means Inbox for every kind. Other/plain text and plain
+/// links get the whole link care: short lines, no receipt-like numbers and a
+/// code-card cue word when there are words.
+/// A very short name with no digits: at most two trimmed lines, each at most
+/// 24 characters, and no colon label prefix. Measured on invented counter
+/// signs and short papers: shop/person names fit while paper labels are caught
+/// by paper-word signs, dates, amounts, phone numbers or digits first.
+const SHORT_NAME_MAX_LINES: usize = 2;
+const SHORT_NAME_MAX_LINE_CHARS: usize = 24;
+
+fn is_short_name_only(text: &str) -> bool {
+    if text.chars().any(|ch| ch.is_numeric()) {
+        return false;
+    }
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.is_empty() || lines.len() > SHORT_NAME_MAX_LINES {
+        return false;
+    }
+    lines.iter().all(|line| {
+        let count = line.chars().count();
+        count > 0
+            && count <= SHORT_NAME_MAX_LINE_CHARS
+            && !line.contains(':')
+            && line.chars().any(|ch| ch.is_alphabetic())
+    })
+}
+
+pub(crate) fn words_allow_code(kind: QrKind, text: &str) -> bool {
+    if has_paper_sign(kind, text) {
+        return false;
+    }
+    if matches!(kind, QrKind::Link | QrKind::Other) && text.chars().any(|ch| ch.is_alphanumeric()) {
+        let normalized = normalized_words(text);
+        let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
+        let card_cue =
+            LINK_CARD_WORDS.is_match(&normalized) || PAYMENT_CARD_WORDS.is_match(&normalized);
+        if lines > 3
+            || LINK_PAPER_DATA_PATTERNS
+                .iter()
+                .any(|pattern| pattern.is_match(&normalized))
+            || (!card_cue && !is_short_name_only(text))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Makes the safe record for a picture already inside QR Codes, using the
+/// first readable code or the kind folder when the picture cannot be read.
+pub(crate) fn record_for_qr_picture(vault: &Path, rel_path: &str, sha256: &str) -> QrRecord {
+    let kind_from_folder = rel_path
+        .split('/')
+        .nth(1)
+        .and_then(kind_from_folder_name)
+        .unwrap_or(QrKind::Other);
+    let path = picture_path(vault, rel_path);
+    let bytes = fs::read(&path).ok();
+    let mut full_look_found_no_code = false;
+    if let Some(bytes) = bytes.filter(|bytes| bytes.len() as u64 <= crate::decode::MAX_IMAGE_BYTES)
+    {
+        if let Ok(image) = crate::decode::decode_bytes(&bytes) {
+            match crate::qr_detect::check_codes(&image) {
+                crate::qr_detect::CodeCheck::Codes(codes) => {
+                    if let Some(understanding) = understanding_for_codes(&codes) {
+                        let mut record = understanding.record(sha256, rel_path);
+                        record.contains_sign_in_code = Some(codes_contain_sign_in(&codes));
+                        return record;
+                    }
+                }
+                crate::qr_detect::CodeCheck::NoCodes => full_look_found_no_code = true,
+                crate::qr_detect::CodeCheck::CouldNotCheck(_) => {}
+            }
+        }
+    }
+    QrRecord {
+        version: QR_RECORD_VERSION,
+        sha256: sha256.to_string(),
+        last_known_rel_path: rel_path.to_string(),
+        kind: kind_from_folder,
+        person_label: None,
+        app_label: None,
+        masked_details: Vec::new(),
+        marks: Marks::default(),
+        contains_sign_in_code: full_look_found_no_code.then_some(false),
+    }
+}
+
+/// Takes a QR record for the Trash after the picture itself is there,
+/// returning the exact bytes so Undo can put the same file back. Damaged and
+/// newer records are taken too, while links and non-file entries are refused.
+pub(crate) fn take_for_trash(vault: &Path, sha256: &str) -> Result<Option<Vec<u8>>, QrStoreError> {
+    if !metadata::is_valid_sha256(sha256) {
+        return Err(QrStoreError::InvalidHash);
+    }
+    if check_qr_subdir(vault, false)?.is_none() {
+        return Ok(None);
+    }
+    let path = record_path(vault, sha256);
+    match kind_of(&path)? {
+        None => Ok(None),
+        Some(EntryKind::Link) => Err(QrStoreError::Link { path }),
+        Some(EntryKind::File) => {
+            let bytes = fs::read(&path).map_err(|source| QrStoreError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            match fs::remove_file(&path) {
+                Ok(()) => Ok(Some(bytes)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(source) => Err(QrStoreError::Io { path, source }),
+            }
+        }
+        Some(_) => Err(QrStoreError::NotFile { path }),
+    }
+}
+
+/// Puts back the exact bytes taken by [`take_for_trash`].
+pub(crate) fn restore_trashed_bytes(
+    vault: &Path,
+    sha256: &str,
+    bytes: &[u8],
+) -> Result<(), QrStoreError> {
+    if !metadata::is_valid_sha256(sha256) {
+        return Err(QrStoreError::InvalidHash);
+    }
+    let Some(_dir) = check_qr_subdir(vault, true)? else {
+        return Err(QrStoreError::NotDirectory {
+            path: vault.to_path_buf(),
+        });
+    };
+    let path = record_path(vault, sha256);
+    match kind_of(&path)? {
+        None | Some(EntryKind::File) => {}
+        Some(EntryKind::Link) => return Err(QrStoreError::Link { path }),
+        Some(_) => return Err(QrStoreError::NotFile { path }),
+    }
+    metadata::atomic_replace_file(&path, bytes).map_err(|source| QrStoreError::Write {
+        path: path.clone(),
+        source,
+    })
+}
+
+#[cfg(all(test, debug_assertions))]
+mod sign_in_save_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn saved_record(vault: &Path, sha: &str) -> QrRecord {
+        std::fs::create_dir_all(vault.join(".ligpit").join("qr")).expect("qr folder");
+        let mut record = record_for_qr_picture(vault, "QR Codes/Other/QR.png", sha);
+        record.person_label = Some("Before".to_string());
+        record.contains_sign_in_code = None;
+        write_record(vault, &record).expect("write record");
+        record
+    }
+
+    #[test]
+    fn a_record_changed_while_a_sign_in_mark_is_saved_is_read_again_and_kept() {
+        let temp = tempfile::tempdir().expect("temp");
+        let vault = temp.path().join("Vault");
+        let sha = "b".repeat(64);
+        saved_record(&vault, &sha);
+        let pause = testing::pause_next_sign_in_save(&sha);
+        let thread_vault = vault.clone();
+        let thread_sha = sha.clone();
+        let saver = std::thread::spawn(move || {
+            set_record_contains_sign_in_code(&thread_vault, &thread_sha, false)
+        });
+        assert!(pause.wait_started(Duration::from_secs(5)));
+        let mut changed = read_record(&vault, &sha).expect("read").expect("record");
+        changed.person_label = Some("Typed Later".to_string());
+        write_record(&vault, &changed).expect("change record");
+        pause.release();
+        let saved = saver.join().expect("join");
+        let after = read_record(&vault, &sha)
+            .expect("read after")
+            .expect("record after");
+        assert_eq!(after.person_label.as_deref(), Some("Typed Later"));
+        assert_eq!(after.contains_sign_in_code, Some(false));
+        assert!(saved, "the mark should be saved after reading again");
+    }
+
+    #[test]
+    fn a_damaged_or_newer_record_is_left_alone_when_the_mark_save_races() {
+        for newer in [true, false] {
+            let temp = tempfile::tempdir().expect("temp");
+            let vault = temp.path().join("Vault");
+            let sha = "c".repeat(64);
+            saved_record(&vault, &sha);
+            let pause = testing::pause_next_sign_in_save(&sha);
+            let thread_vault = vault.clone();
+            let thread_sha = sha.clone();
+            let saver = std::thread::spawn(move || {
+                set_record_contains_sign_in_code(&thread_vault, &thread_sha, false)
+            });
+            assert!(pause.wait_started(Duration::from_secs(5)));
+            let path = record_path(&vault, &sha);
+            let bytes = if newer {
+                b"{\"version\":99,\"sha256\":\"blocked\"}".to_vec()
+            } else {
+                b"{not json".to_vec()
+            };
+            std::fs::write(&path, &bytes).expect("replace record");
+            pause.release();
+            assert!(!saver.join().expect("join"));
+            assert_eq!(std::fs::read(&path).expect("read raw"), bytes);
+        }
+    }
 }

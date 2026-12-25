@@ -753,6 +753,43 @@ impl Db {
         Ok(true)
     }
 
+    /// Replaces only the searchable name of one row, keeping OCR text.
+    /// Used for QR labels and safe details; no schema change.
+    pub fn set_search_name_if_changed(&self, id: i64, name: &str) -> Result<bool, DbError> {
+        let conn = self.lock_conn()?;
+        let tx = conn.unchecked_transaction()?;
+        let exists: Option<i64> = tx
+            .query_row("SELECT 1 FROM files WHERE id = ?1", [id], |row| row.get(0))
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        let current: Option<String> = tx
+            .query_row("SELECT name FROM files_fts WHERE rowid = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let indexed = crate::search::index_text(name);
+        if current.as_deref() == Some(indexed.as_str()) {
+            return Ok(false);
+        }
+        let existing_ocr: Option<String> = tx
+            .query_row(
+                "SELECT ocr_text FROM files_fts WHERE rowid = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        tx.execute("DELETE FROM files_fts WHERE rowid = ?1", [id])?;
+        tx.execute(
+            "INSERT INTO files_fts (rowid, file_id, name, ocr_text) VALUES (?1, ?1, ?2, ?3)",
+            params![id, indexed, existing_ocr.unwrap_or_default()],
+        )?;
+        tx.commit()?;
+        self.bump_index_generation();
+        Ok(true)
+    }
+
     /// Stores new content for an Inbox row after the file changed outside
     /// Ligpit, keeping the saved fields and clearing the old search text.
     #[allow(clippy::too_many_arguments)]
@@ -1350,7 +1387,17 @@ impl Db {
             String::new()
         };
         for (row_id, rel_path) in &rows {
-            let name = crate::search::index_text(basename(rel_path));
+            // Keep the current searchable name (QR labels/kind are added by
+            // the QR update paths); only the OCR text changed here.
+            let existing_name: Option<String> = tx
+                .query_row(
+                    "SELECT name FROM files_fts WHERE rowid = ?1",
+                    params![row_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let name =
+                existing_name.unwrap_or_else(|| crate::search::index_text(basename(rel_path)));
             tx.execute("DELETE FROM files_fts WHERE rowid = ?1", params![row_id])?;
             tx.execute(
                 "INSERT INTO files_fts (rowid, file_id, name, ocr_text) VALUES (?1, ?1, ?2, ?3)",
@@ -1389,7 +1436,14 @@ impl Db {
              WHERE sha256 = ?1 AND vault_rel_path = ?2",
             params![sha256, rel_path, state, engine],
         )?;
-        let name = crate::search::index_text(basename(rel_path));
+        let existing_name: Option<String> = tx
+            .query_row(
+                "SELECT name FROM files_fts WHERE rowid = ?1",
+                params![row_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let name = existing_name.unwrap_or_else(|| crate::search::index_text(basename(rel_path)));
         let ocr_text = if matches!(state, "done" | "partial") {
             crate::search::index_text(text)
         } else {

@@ -1,0 +1,61 @@
+kind	name	width	height	words
+paper	p01-coffee-en	116	149	KAPE NI JUAN\nCoffee 120.00\nMuffin 85.00\nTotal 205.00\nApril 10 2026
+paper	p02-coffee-fil	118	149	KAPE NI JUAN\nKape 120.00\nMuffin 85.00\nKabuuang Halaga 205.00\nPetsa ng Pagbili 2026-04-10
+paper	p03-coffee-or	120	149	COFFEE CART\nLatte 150.00\nTotal 150.00\nOR No. 4455\nApr 10 2026
+paper	p04-sent-en	122	137	Payment sent\nAmount ₱500.00\nDate Apr 10 2026\nReference No. 778899
+paper	p05-sent-fil	124	137	Naipadala\nHalaga ₱1,250.00\nPetsa 2026-04-10\nReference No. 552211
+paper	p06-sent-ref	126	137	Payment sent\nAmount ₱250.00\nReference No. 991100\nApril 10 2026
+paper	p07-parking	128	137	PARKING TICKET\nTicket No. 12345\nIn 08:00 Out 10:00\nPaid 60.00
+paper	p08-parking-job	130	149	PARKING STUB\nJob No. P-2233\nEntry 09:15 Exit 11:45\nPaid 90.00\n04/10/2026
+paper	p09-parking-fil	132	137	TIKET SA PAGPARK\nTicket No. 7788\nPaid 45.00\nPetsa 2026-04-10
+paper	p10-warranty	134	137	WARRANTY CARD\nSerial No. ABC123\nValid until 2027-01-01\nModel X
+paper	p11-guarantee	116	138	GUARANTEE CARD\nSerial No. ZZ-4455\nValid through 2027-06-30\nModel K
+paper	p12-warranty-fil	118	138	GARANTIYA\nSerial 998877\nValid Hanggang 2027-03-31\nModel P
+paper	p13-warranty-four	120	138	PRODUCT WARRANTY\nSerial No. 1234-ABCD\nValid until 2028-01-01\nKeep this card
+paper	p14-water	122	138	WATER BILL\nAccount No. 001122\nDue Date 2026-04-30\nAmount Due ₱450.00
+paper	p15-water-fil	124	138	SINGIL SA TUBIG\nNumero ng Account 334455\nTakdang Petsa 2026-05-15\nHalagang Dapat Bayaran ₱620.00
+paper	p16-water-stub	126	138	WATER STUB\nAccount No. 778899\nDue 2026-04-25\nAmount Due ₱380.00
+paper	p17-library	128	138	LIBRARY CARD\nBorrower: Invented Person\nDue Date 2026-05-01\nCard No. 4455
+paper	p18-library-account	130	138	CITY LIBRARY\nMember: Invented Person\nDue Date 2026-05-20\nAccount No. L-7788
+paper	p19-library-fil	132	138	KARD NG AHAN\nTagapaghiram: Invented Person\nTakdang Petsa 2026-06-01\nCard No. 2233
+paper	p20-repair	134	138	REPAIR SLIP\nDeposit 100.00\nBalance 250.00\nDate 2026-04-10
+paper	p21-repair-job	116	139	SERVICE REPAIR\nDeposit ₱150.00\nBalance ₱300.00\nJob No. 5566
+paper	p22-repair-fil	118	139	REPAIR SLIP\nDeposito 100.00\nBalanse 250.00\nPetsa 2026-04-10
+paper	p23-hardware-18	124	236	HARDWARE RECEIPT\nOR No. 12345\nScrews 25.00\nNails 30.00\nPaint 180.00\nBrush 45.00\nTape 20.00\nGloves 35.00\nSandpaper 15.00\nTool box 220.00\nWrench 120.00\nBolt pack 40.00\nWashers 10.00\nHooks 25.00\nTotal 765.00\nCash 800.00\nChange 35.00\nDate of purchase 2026-04-10
+paper	p24-invoice	122	139	INVOICE\nInvoice No. 4455\nTotal 1,250.00\nDue 2026-05-01
+paper	p25-receipt	124	136	RECEIPT\nCoffee 80.00\nTotal 80.00
+paper	p26-electric	126	139	ELECTRIC BILL\nAccount No. 112233\nAmount Due ₱1,200.00\nDue Date 2026-05-10
+paper	p27-paid	128	151	PAID SLIP\nPaid 500.00\nChange 20.00\nTotal 480.00\nApril 10 2026
+paper	p28-deposit	130	139	DEPOSIT SLIP\nDeposit 1,000.00\nReference No. 667788\nDate 2026-04-10
+paper	p29-purchase-date	132	136	STORE RECEIPT\nDate of Purchase 2026-04-10\nTotal 250.00
+paper	p30-resibo	134	139	RESIBO\nBinili: 2 items\nKabuuang Halaga 180.00\nPetsa ng Pagbili 2026-04-10
+code	c01-wifi-guest	116	159	Guest Wi-Fi\nPassword below
+code	c02-wifi-free	118	159	Free Wi-Fi\nConnect here
+code	c03-wifi-fil	120	159	Libreng Wi-Fi\nKumonekta dito
+code	c04-pay-banks	122	159	Pay here,\nall banks and wallets
+code	c05-pay-scan	124	159	Scan to pay\nAll banks and wallets
+code	c06-pay-gcash	126	159	Pay here\nGCash or bank
+code	c07-pay-fil	128	159	Magbayad dito\nLahat ng bangko
+code	c08-contact-shop	130	159	Scan to connect\nInvented Shop
+code	c09-contact-person	132	159	Contact us\nInvented Person
+code	c10-contact-save	134	159	Save our contact\nInvented Works
+code	c11-link-menu	116	162	Scan for our menu
+code	c12-link-site	118	162	Our website\nInvented Shop
+code	c13-link-visit	120	162	Visit us online
+code	c14-link-open	122	162	Open our page
+code	c15-link-details	124	162	Scan here\nFor details
+code	c16-link-learn	126	162	Learn more\nInvented Community
+code	c17-link-menu-fil	128	162	I-scan ang menu
+code	c18-link-follow	130	162	Follow us\nInvented Shop
+code	c19-link-join	132	162	Join our group
+code	c20-link-app	134	162	Download our app
+code	c21-link-book	116	165	Book a table\nInvented Cafe
+code	c22-link-gallery	118	165	View our gallery
+code	c23-link-tap	120	165	Tap for info
+code	c24-link-shop	122	165	Shop online\nInvented Store
+code	c25-wifi-network	124	165	Guest network\nScan to join
+code	c26-wifi-home	126	165	Home Wi-Fi\nPassword below
+code	c27-pay-tap	128	165	Tap to pay\nBanks and wallets
+code	c28-contact-team	130	165	Meet our team\nInvented Studio
+code	c29-link-event	132	165	Event info\nScan at gate
+code	c30-link-map	134	165	Scan for map\nInvented Hall

@@ -52,6 +52,14 @@ Command error codes:
 | `moneyFailed` | A typed money change could not be read or saved, or the paper's money record is damaged. Nothing was changed. Damaged records never block filing, moving or Undo when no typed money change is involved, and are left untouched. |
 | `moveFailed` | A move failed and nothing was lost. For `file_file` the file is still in Inbox; for a filed paper the message names a read-only folder or says nothing was changed. |
 | `notFiled` | `move_file` or `rename_file` was called on a paper still in Inbox. |
+| `notPaper` | A paper action or `file_file` was called on a picture filed under QR Codes. Use QR commands instead. |
+| `invalidLabel` | A QR label was too long, had hidden characters, or held something secret from that code. Nothing was changed. |
+| `notPicture` | `qr_keep` was called on a file that is not a picture. |
+| `notInInbox` | `qr_keep` was called on a paper that is filed or not in Inbox. Nothing was changed. |
+| `notInQrCodes` | `qr_not_code` was called on a picture that is not in QR Codes. Nothing was changed. |
+| `alreadyKept` | `qr_keep` was called on a picture already in QR Codes. Nothing was changed. |
+| `recordUnreadable` | The QR saved record is damaged or was saved by a newer Ligpit. It was left alone and nothing was changed. |
+| `recordFailed` | The QR saved record could not be saved or removed. Any picture move was undone and nothing was changed. |
 | `invalidName` | `rename_file` was called with an empty name. |
 | `fileChanged` | The file's bytes no longer match what Ligpit filed, so nothing was moved. |
 | `fileInUse` | Windows refused the move because another program has the file open. |
@@ -131,13 +139,15 @@ rest of the queue continues.
   "bytes": 2048,
   "id": 12,
   "code": null,
-  "message": null
+  "message": null,
+  "inQrCodes": false
 }
 ```
 
 `status` is one of:
 
-- `imported` — a new copy is in Inbox and indexed.
+- `imported` — a new copy is in Inbox and indexed, or in `QR Codes/<Kind>/`
+  when `inQrCodes` is true.
 - `duplicate` — the same bytes are already in the Vault; `duplicateOf` and
   `path` point at the existing copy. Nothing new is copied, lost or overwritten.
 - `alreadyInVault` — the source path is already inside the Vault; `path` is its
@@ -147,12 +157,111 @@ rest of the queue continues.
   `notDownloaded`, `emptyFile`, `unsupportedType`, `tooLarge`,
   `changedDuringCopy`, `copyFailed`, `indexFailed`.
 
+`inQrCodes` is true only when the dropped picture was mainly a QR code and was
+put in `QR Codes/<Kind>/` with a name made from safe labels only. Its row has
+no shelf, stays out of Inbox and all six drawer counts, and its safe record is
+written to `.ligpit/qr/<sha256>.json`; ids are kept like any other import so
+one Undo can take back a whole drop. Pixels only choose a candidate: one
+detected code must fill at least 4% of the picture. Other pictures stay
+ordinary Inbox papers without reading words. For a candidate, the app's own
+text reader looks at the picture off the window thread for at most 3 seconds
+while adding progress keeps moving. Any paper sign sends the picture to Inbox:
+total, amount due, paid, change, balance, deposit, receipt, invoice, OR no.,
+bill, account no., due, warranty, serial, valid until, reference no., job or
+ticket number, a labeled amount of money, or a date of purchase, in English
+and Filipino. If the reader is not ready, is slow, fails, or returns words it
+cannot place, the picture also stays in Inbox; unsure means ordinary. A
+Wi-Fi, contact or payment code with no paper sign is a code; a plain link gets
+a closer look for receipt-like dates, money, long numbers, and words that
+cannot be placed on a code card. The reading is handed to the OCR queue or its
+cache with secrets taken out as before, so a candidate is not read twice. A
+picture with several codes of different kinds is filed under `Other`; several
+codes of the same kind keep that kind. A link in place of `QR Codes` or a kind
+folder is refused like a drawer link, and a record saved by a newer Ligpit is
+left byte for byte. `sourceName` is the name of your own file as you see it;
+it is returned as typed and never saved with the record.
+
 If the copy into Inbox succeeds but the index insert fails, the result is
 `imported` with `path`, `sha256` and `bytes` set, `id` null, `code`
 `indexFailed` (or `vaultChanged` when a switch closed the index), and the plain
-message `This file is in Inbox and will be indexed when the index is rebuilt.` A duplicate drop of the same content reports the
+message `This file is in Inbox and will be indexed when the index is rebuilt.`
+For a QR Codes copy the message says `This file is in QR Codes and will be
+indexed when the index is rebuilt.` A duplicate drop of the same content reports the
 existing copy as `duplicate` and does not copy again, even when several drops
 arrive at once.
+
+### `QrRecord`
+
+```json
+{
+  "version": 1,
+  "sha256": "5f0c...",
+  "last_known_rel_path": "QR Codes/Wi-Fi/Sample-Home_QR.png",
+  "kind": "wifi",
+  "person_label": "Sample Home",
+  "app_label": null,
+  "masked_details": ["Network: Sample Home"],
+  "marks": {
+    "fixed_amount": null,
+    "looks_single_use": false,
+    "expiry": null
+  },
+  "contains_sign_in_code": false
+}
+```
+
+No field holds a secret, password, key, account number or full payload.
+`kind` is one of `payment`, `wifi`, `link`, `contact`, `ticket_or_pass`,
+`event`, `sign_in_code`, `other`. `contains_sign_in_code` is true when any code
+on the picture is a sign-in code, even if the picture's kind is another kind
+(for several codes of different kinds it is `other`). It is omitted when not
+known. Only a full code check that worked writes `false`: the import's quick
+look writes `true` if it saw a sign-in code and otherwise leaves the field out;
+when the reading queue's full check finishes it writes `true` or `false` into an
+existing valid record, keeping every other field (including labels a person
+typed) under the same content gate and atomic record lock as other record
+changes. Damaged or newer records are left alone, an unreadable picture stays
+not known, search words need no refresh, and the open QR screen reloads the list
+when `ocr-progress` reports a finished reading. Older records without the field
+still open and read as not known, so the screen keeps the picture covered until
+it has been read or the person chooses "Show it anyway". `qr_open` returns the
+codes read now, and if any is a sign-in code the picture is covered whatever
+the saved record says. The record files live under `Vault/.ligpit/qr/` and are
+read strictly; damaged or newer records are left alone.
+
+### `QrOpened`, `QrFound`, `QrBox`, `LinkPreview`
+
+```json
+{
+  "id": 12,
+  "codes": [
+    {
+      "box": { "x": 0.05, "y": 0.1, "width": 0.4, "height": 0.6 },
+      "kind": "link",
+      "person_label": "Sample Shop",
+      "app_label": null,
+      "masked_details": ["host: example.test"],
+      "marks": { "fixed_amount": null, "looks_single_use": false, "expiry": null },
+      "link": {
+        "address": "https://example.test/invented",
+        "host": "example.test",
+        "flags": { "not_https": false, "lookalike_letters": false, "user_info_before_host": false }
+      }
+    }
+  ]
+}
+```
+
+`id` is the index id of the picture, used by `qr_not_code` and
+`undo_filing`. `box` is fractions of the turned page width and height. `link`
+is null unless the code holds a web address; its full address is returned for
+the screen to show and is never saved or logged. No text or command reply
+contains a Wi-Fi password, one-time secret, full account number or raw payload;
+the list record, search words and suggestion fields carry only safe labels,
+kind, masked details and marks. An empty `codes` list means no code on the
+picture could be read. The window shows a sign-in code's picture only after
+"Show it anyway"; when any sign-in code is on the picture, the whole picture
+is covered in the list, stage and sorted drop slip until then.
 
 ### `FileEdits`
 
@@ -386,14 +495,22 @@ Arguments:
 | `paths` | string[] | External source paths from a drop or picker. |
 
 Result: `ImportedFile[]`, one result per input path in the same order. Copies
-are made into `Vault/Inbox` through the safe copy helper; originals are never
-moved or changed. Accepted extensions: PDF, JPEG/JPG, PNG, WebP, TIF/TIFF and
+are made into `Vault/Inbox` through the safe copy helper, except pictures that
+are mainly a QR code go to `Vault/QR Codes/<Kind>/` with a name made from safe
+labels only and `inQrCodes: true`; originals are never moved or changed. Those
+folders and `.ligpit/qr/` are made on first use, never on opening an old
+folder. Accepted extensions: PDF, JPEG/JPG, PNG, WebP, TIF/TIFF and
 HEIC. Images over 64 MiB and PDFs over 128 MiB, empty files, folders, links,
 unsupported types, cloud files that are not downloaded, and files already in
 the Vault each get a plain result and never stop the other paths. Locked PDFs
 are indexed as `needsPassword`. HEIC is accepted on every system; when the
 system decoder is missing the row stays queued and reports `waiting` with a
-plain `ocrDetail`. OCR starts in the background and is not awaited.
+plain `ocrDetail`. Normally OCR starts in the background and is not awaited;
+for a QR candidate the import waits at most 3 seconds for its shared reading
+so the queue does not read it again. A taken QR name is numbered, never
+overwritten; a link in place of `QR Codes` or a kind folder is refused as a
+link; a record saved by a newer Ligpit stays untouched. The record says whether
+any code on the picture is a sign-in code.
 
 ```json
 [
@@ -406,7 +523,8 @@ plain `ocrDetail`. OCR starts in the background and is not awaited.
     "bytes": 2048,
     "id": 12,
     "code": null,
-    "message": null
+    "message": null,
+    "inQrCodes": false
   },
   {
     "sourceName": "notes.txt",
@@ -417,7 +535,8 @@ plain `ocrDetail`. OCR starts in the background and is not awaited.
     "bytes": null,
     "id": null,
     "code": "unsupportedType",
-    "message": "Ligpit takes PDF, JPEG, PNG, WebP, TIFF and HEIC files."
+    "message": "Ligpit takes PDF, JPEG, PNG, WebP, TIFF and HEIC files.",
+    "inQrCodes": false
   }
 ]
 ```
@@ -510,6 +629,7 @@ No network, no model, no default shelf.
   "docKind": "receipt",
   "doubtfulFields": [],
   "altDate": null,
+  "hasQrCode": false,
   "money": {
     "totalMinor": "125000",
     "currency": "PHP",
@@ -546,6 +666,13 @@ time; a typed record from before that marker existed is not remembered as an
 answer (this branch was never released). That list is read once in the
 background after opening and kept current as records change, and each open
 folder has its own list.
+`hasQrCode` is true only for a waiting picture (not a PDF) whose saved OCR
+record says its page code check found at least one readable code. It is read
+from the `has-code: yes|no` line in the OCR record header, which the queue
+writes beside `code-check:` from its existing check; `suggest_file` and
+`suggest_file_with_edits` never open the picture again for it, and missing
+older headers mean false. It carries no code or secret and lets the desk offer
+"Put it in QR codes" without slowing down.
 `doubtfulFields` names fields to check (for example `date`,
 `shelf`, `store`, `item`). When an ambiguous numeric date has two readings,
 `dateNeedsCheck` is true and `altDate` holds the other reading (also listed as
@@ -693,6 +820,10 @@ agree afterwards.
 Undo works for any filing, move or rename from the current Vault session in
 the order chosen, not only the last one, and it is one step back per paper: a
 move followed by a rename undoes the rename first and then has no further step.
+Undo always takes back the newest action on a picture: a later successful
+filing, move, rename, removal or import Undo clears an older QR Undo for that
+picture, and a failed later action leaves the older Undo usable. A QR action
+after a filing is the newest.
 The history is kept in memory only for the current Vault session. After the
 app quits and starts again, or after switching the Vault, the history is gone:
 `undo_filing` returns `undoUnavailable` with `Couldn't undo. The file has since
@@ -722,7 +853,43 @@ no currency in hundredths and ask again, while currencies read from the paper
 or typed stay as they are. If the move back succeeds but the
 index update fails, it returns
 `indexFailed`; the file and metadata are already restored and the next start
-shows the file correctly.
+shows the file correctly. Undo also reverses `qr_set_labels`, `qr_keep` and
+`qr_not_code` for a code picture: the previous path, kind, labels, saved record
+and search words return, with the usual safe numbering when the old name is
+taken. A QR record changed after the command is kept and Undo is refused.
+
+### `undo_import(ids)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `ids` | number[] | Index ids from one drop, from `import_paths` results. |
+
+Result: `ImportUndoResult`.
+
+```json
+{ "removed": [12, 13], "stayed": [14], "message": "1 copy changed since the drop, so it stays where it is." }
+```
+
+One call takes back the copies made by a whole drop. Each copy's source path is
+remembered for the current Vault session only. If the original is still at that
+path with the same bytes, the copy itself is deleted and the original is left
+alone. Otherwise an unchanged copy is moved to the Trash like a basket removal;
+where the system offers no Trash, the copy stays where it is and the message
+says so. The last copy of the bytes is never deleted outright. A QR record
+written by that drop is removed or its previous bytes put back, and the OCR
+reading saved for that copy is removed. The queue filling the automatic
+`contains_sign_in_code` answer does not count as a later change, so Undo still
+removes that record. Folders created by that drop (`QR
+Codes`, its kind folder, `.ligpit/qr`, `.ligpit/ocr`) are removed only when
+truly empty; folders that existed before the drop stay, even when empty.
+Originals outside the Vault are never moved or changed. A copy whose bytes
+changed since the drop stays where it is. For every copy that stays, its id is
+listed in `stayed` and `message` gives the true reason: changed since the drop,
+there is no Trash, or it could not be taken back. Records that are newer,
+damaged or changed after the drop are left untouched. The history is kept only
+for the current Vault session; unknown ids stay and are reported in `stayed`.
 
 ### `money_set_currency(id, currency?)`
 
@@ -926,6 +1093,8 @@ starting again puts the index and saved path right. A move or rename is
 undoable for the current Vault session with `undo_filing(id)` and is one step
 back; after a restart undo is unavailable and the paper stays where it is.
 
+A picture filed under `QR Codes` cannot be moved here; the command returns `notPaper` with a plain message and nothing is changed.
+
 ### `rename_file(id, name)`
 
 Arguments:
@@ -963,6 +1132,8 @@ system refuses that single capital-only step, Ligpit returns `moveFailed` with
 name.` and leaves the old name in place instead of using a hidden temporary
 name. It is undoable for the current Vault session with `undo_filing(id)`;
 after a restart that history is gone.
+
+A picture filed under `QR Codes` cannot be renamed here; the command returns `notPaper` with a plain message telling the person to use QR codes, and nothing is changed.
 
 ### `rotate_file(id, clockwise)`
 
@@ -1083,7 +1254,14 @@ the index itself. An index failure returns `searchFailed`, never an empty list.
 ]
 ```
 
-`matchedIn` is `name`, `text` or `nameAndText`.
+`matchedIn` is `name`, `text` or `nameAndText`. QR code pictures are also
+found by their saved labels, kind and masked safe details (for example
+`Sample Home`, `Wi-Fi` or `security: WPA`); passwords, keys and full payloads
+are never searchable. No index schema version change is needed. Search itself
+never opens saved QR records: the search words are updated when a QR picture is
+imported, changed by a QR command or Undo, restored, rebuilt, or when the Vault
+is opened. A record edited by hand outside Ligpit is picked up at the next
+Vault opening or rebuild.
 
 ### `get_preview_text(id)`
 
@@ -1230,6 +1408,101 @@ Identical bytes in two drawers share one metadata record and its latest
 `filed_at_us`; both existing copies appear in recent filings and, after
 rebuild or reconcile, carry that same latest time with path as the tie-break.
 The window's search "Recent" list before typing calls this with `limit: 6`.
+
+### `qr_list()`
+
+Arguments: none.
+
+Result: `QrRecord[]` for records whose picture is still present in a `QR Codes`
+folder, in vault path order and once per content hash. A picture placed in
+`QR Codes` by hand is listed and never moved; a missing picture, a newer record
+and a damaged record are left out or left alone. `QR Codes` is part of the
+folder scan with no shelf, so its rows are absent from Inbox, all six drawer
+lists and counts and recent filings, while rebuild and start-up repair give the
+same codes back. The index schema stays version 3 and old folders open
+unchanged without creating `QR Codes` or `.ligpit/qr`. A picture with an unknown
+or plain-link code is filed when its words have no paper sign and either carry
+a card or payment cue (including pay, bank, wallet, merchant and Filipino
+payment words) or are only a very short name (at most two lines of 24
+characters, no digits); money, date, phone, long-number and paper-word signs
+always keep it in Inbox.
+
+### `qr_open(sha256)`
+
+Arguments: `sha256` (the code picture's content hash).
+
+Result: `QrOpened`. The picture is read again every time from disk with the
+current turn; saved labels and kind do not replace what the code holds. Every
+code on the page returns its box, kind, labels, masked details, marks and link
+preview. The picture's saved record is not changed and damaged or newer records
+do not prevent reading the picture. A missing picture returns `notFound`.
+
+### `qr_image(sha256, maxPx)`
+
+Arguments: `sha256` and `maxPx`, with the same limits as `get_page_image`
+(`1` to `3500`, clamped to the largest page edge; zero returns `invalidSize`).
+
+Result: PNG bytes of the turned code picture, scaled to fit `maxPx`. Returns
+`notFound` when the picture is missing and `unreadable` when it cannot be
+decoded.
+
+### `qr_open_link(sha256, code)`
+
+Arguments: `sha256` and the zero-based `code` index in the `qr_open` list.
+
+Result: nothing. The picture is read again and the code at `code` must hold an
+`http://` or `https://` address; any other scheme, missing picture, out-of-range
+code or unreadable picture returns `invalidLink` or the matching missing error
+without opening anything. Opening only happens because the person pressed the
+control; if the system opener fails it returns `openFailed` with the existing
+message. The window never sends the address itself.
+
+### `qr_set_labels(sha256, kind, personLabel, appLabel)`
+
+Arguments: `sha256`, `kind` (one of the `QrKind` values) and optional labels.
+
+Result: the saved `QrRecord`. Labels are trimmed and limited to 80 characters
+with no hidden or control characters; a label containing a secret of that code
+(Wi-Fi password, one-time secret, account number) returns `invalidLabel` and
+nothing is changed. The picture is moved to `QR Codes/<Kind>/` with the safe
+label filename using the normal no-overwrite move (a taken name gets ` (2)` and
+so on), the record is saved, and the index row and search words are updated. A
+damaged or newer record, or a missing picture, is refused with nothing moved.
+If an older record lacks `contains_sign_in_code`, the save fills it from the
+same full picture check: `true` or `false` only when that check worked and left
+the field unknown when it could not check. On a failure at the move, record
+write or index update, earlier steps are rolled back. Undo returns the previous name, folder, record, kind,
+search words and row fields; a taken old name gets the usual safe number and
+the restored record points at the new path.
+
+### `qr_keep(id)`
+
+Arguments: `id` (an Inbox picture row).
+
+Result: `FileView` of the picture now filed under `QR Codes/<Kind>/`. Only an
+Inbox picture can be kept; filed papers, non-pictures and already-filed codes
+are refused with `notInInbox`, `notPicture` or `alreadyKept` and nothing is
+touched. The picture keeps its safe filename, gets its kind/labels from the
+picture when no valid record exists, including `contains_sign_in_code` from the
+same full check (unknown when it could not read the picture), and gets a valid
+saved record (a damaged or newer record refuses the call). The
+index row and search words are updated.
+Undo moves it back to Inbox and restores or removes the record and row fields.
+A hand choice is not undone by rebuilding the index.
+
+### `qr_not_code(id)`
+
+Arguments: `id` (a picture filed under `QR Codes`).
+
+Result: `FileView` of the picture now back in Inbox. The picture is moved with
+the normal no-overwrite move, its valid saved record is removed when no other
+indexed copy of the same bytes exists (otherwise the record stays), and its
+index row and search words are updated. A filed paper or a picture not in
+`QR Codes` is refused with `notInQrCodes` and nothing is touched. A damaged or
+newer record is left byte for byte; the picture still returns to Inbox and
+nothing about the record is overwritten. Undo moves the picture back and
+restores the record and row fields. A hand choice is not undone by rebuilding
+the index.
 
 ### `get_settings()`
 

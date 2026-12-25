@@ -31,6 +31,59 @@ use tauri::State;
 
 const MAX_EXIF_READ_BYTES: u64 = 8 * 1024 * 1024;
 const IMPORT_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+const CANDIDATE_READ_TIMEOUT: Duration = Duration::from_secs(3);
+
+struct CandidateReadGuard<'a> {
+    queue: &'a crate::ocr::queue::OcrQueue,
+    sha256: String,
+    keep: bool,
+}
+
+impl Drop for CandidateReadGuard<'_> {
+    fn drop(&mut self) {
+        if !self.keep {
+            self.queue.discard_candidate_reading(&self.sha256);
+        }
+    }
+}
+
+struct QrRecordWrite {
+    wrote: bool,
+    previous: Option<Vec<u8>>,
+    written: Option<Vec<u8>>,
+}
+
+fn qr_record_before_move(
+    root: &Path,
+    sha256: &str,
+    current_rel_path: &str,
+) -> Option<(Vec<u8>, crate::qr::QrRecord)> {
+    let record = match crate::qr::read_record(root, sha256) {
+        Ok(Some(record)) => record,
+        _ => return None,
+    };
+    if !metadata::same_rel_path(&record.last_known_rel_path, current_rel_path) {
+        return None;
+    }
+    let previous = fs::read(crate::qr::record_path(root, sha256)).ok()?;
+    Some((previous, record))
+}
+
+fn write_qr_record_path(
+    root: &Path,
+    record: &crate::qr::QrRecord,
+    new_rel_path: &str,
+) -> Option<Vec<u8>> {
+    if metadata::same_rel_path(&record.last_known_rel_path, new_rel_path) {
+        return None;
+    }
+    let mut updated = record.clone();
+    updated.last_known_rel_path = new_rel_path.to_string();
+    let mut bytes = serde_json::to_vec_pretty(&updated).ok()?;
+    bytes.push(b'\n');
+    crate::qr::write_record(root, &updated).ok()?;
+    Some(bytes)
+}
 
 /// Sends adding progress at most about ten times a second and always once at
 /// the end. Counts only.
@@ -81,6 +134,16 @@ impl<'a> ImportProgress<'a> {
             }
         }
         self.send(done);
+    }
+
+    fn heartbeat(&mut self, done: usize) {
+        let waited = match self.last_sent {
+            Some(last) => last.elapsed(),
+            None => self.started.elapsed(),
+        };
+        if waited >= IMPORT_PROGRESS_INTERVAL {
+            self.send(done);
+        }
     }
 }
 
@@ -137,6 +200,15 @@ pub struct UndoResult {
     pub restored_name: String,
 }
 
+/// Result of one Undo for a whole drop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportUndoResult {
+    pub removed: Vec<i64>,
+    pub stayed: Vec<i64>,
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReminderView {
@@ -171,6 +243,9 @@ pub struct SuggestionView {
     pub doubtful_fields: Vec<String>,
     pub alt_date: Option<String>,
     pub money: Option<MoneyView>,
+    /// True when the core's own code check found a readable code on this picture.
+    #[serde(default)]
+    pub has_qr_code: bool,
 }
 
 /// One answer from describing a list of papers. A paper that fails has an error
@@ -216,7 +291,26 @@ pub(crate) fn basename(rel_path: &str) -> &str {
     rel_path.rsplit('/').next().unwrap_or(rel_path)
 }
 
-fn rel_path_to_abs(root: &Path, rel_path: &str) -> PathBuf {
+fn original_matches_copy(source: &Path, copy: &Path, expected_sha: &str) -> bool {
+    let Ok(meta) = fs::metadata(source) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    let distinct = match (fs::canonicalize(source), fs::canonicalize(copy)) {
+        (Ok(original), Ok(copy_path)) => original != copy_path,
+        _ => source != copy,
+    };
+    if !distinct {
+        return false;
+    }
+    fsops::sha256_file(source)
+        .map(|sha| sha == expected_sha)
+        .unwrap_or(false)
+}
+
+pub(crate) fn rel_path_to_abs(root: &Path, rel_path: &str) -> PathBuf {
     rel_path
         .split('/')
         .fold(root.to_path_buf(), |path, part| path.join(part))
@@ -224,7 +318,7 @@ fn rel_path_to_abs(root: &Path, rel_path: &str) -> PathBuf {
 
 /// Makes sure every folder below the Vault is a real folder, creating missing
 /// ones, and refuses a link or junction at any step.
-fn ensure_real_folders(root: &Path, rel_path: &str) -> Result<(), fsops::FsError> {
+pub(crate) fn ensure_real_folders(root: &Path, rel_path: &str) -> Result<(), fsops::FsError> {
     let mut current = root.to_path_buf();
     for part in rel_path.split('/').filter(|part| !part.is_empty()) {
         current.push(part);
@@ -235,7 +329,7 @@ fn ensure_real_folders(root: &Path, rel_path: &str) -> Result<(), fsops::FsError
 
 /// Tries to keep a name exactly as the person made it, falling back to the
 /// safe numbered name only when the exact name is refused or already taken.
-fn move_trying_exact_name(
+pub(crate) fn move_trying_exact_name(
     source: &Path,
     dest_dir: &Path,
     name: &str,
@@ -365,7 +459,10 @@ pub(crate) fn ensure_row_path_inside_vault(
     }
 }
 
-fn existing_vault_file(session: &VaultSession, rel_path: &str) -> Result<PathBuf, CommandError> {
+pub(crate) fn existing_vault_file(
+    session: &VaultSession,
+    rel_path: &str,
+) -> Result<PathBuf, CommandError> {
     if !metadata::is_valid_rel_path(rel_path) {
         return Err(CommandError::outside_vault());
     }
@@ -661,10 +758,22 @@ fn shown_name_for(
     }
 }
 
+fn row_has_qr_code(root: &Path, row: &FileRow) -> bool {
+    let ext = row.ext.to_ascii_lowercase();
+    if !crate::intake::is_image_extension(&ext) || ext == "pdf" {
+        return false;
+    }
+    metadata::read_ocr_has_code(root, &row.sha256)
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
 fn suggestion_view(
     suggestion: Suggestion,
     base_filename: &str,
     money: Option<MoneyView>,
+    has_qr_code: bool,
 ) -> SuggestionView {
     SuggestionView {
         date: format_date(suggestion.date),
@@ -696,6 +805,7 @@ fn suggestion_view(
         doubtful_fields: suggestion.doubtful_fields,
         alt_date: suggestion.alt_date.map(format_date),
         money,
+        has_qr_code,
     }
 }
 
@@ -1249,7 +1359,7 @@ fn normalize_requested_filename(raw: &str, original_ext: &str) -> String {
     }
 }
 
-fn apply_rotation(mut image: DynamicImage, rotated_deg: i32) -> DynamicImage {
+pub(crate) fn apply_rotation(mut image: DynamicImage, rotated_deg: i32) -> DynamicImage {
     match rotated_deg.rem_euclid(360) {
         90 => image = image.rotate90(),
         180 => image = image.rotate180(),
@@ -1259,7 +1369,7 @@ fn apply_rotation(mut image: DynamicImage, rotated_deg: i32) -> DynamicImage {
     image
 }
 
-fn capped_image(image: DynamicImage, max_px: u32) -> DynamicImage {
+pub(crate) fn capped_image(image: DynamicImage, max_px: u32) -> DynamicImage {
     let width = image.width();
     let height = image.height();
     let longest = width.max(height);
@@ -1271,7 +1381,7 @@ fn capped_image(image: DynamicImage, max_px: u32) -> DynamicImage {
     image.resize_exact(width_new, height_new, FilterType::CatmullRom)
 }
 
-fn encode_png(image: &DynamicImage) -> Result<Vec<u8>, CommandError> {
+pub(crate) fn encode_png(image: &DynamicImage) -> Result<Vec<u8>, CommandError> {
     let mut bytes = Vec::new();
     let mut cursor = Cursor::new(&mut bytes);
     image
@@ -1282,6 +1392,10 @@ fn encode_png(image: &DynamicImage) -> Result<Vec<u8>, CommandError> {
 
 fn is_image_ext(ext: &str) -> bool {
     crate::intake::is_image_extension(ext)
+}
+
+pub(crate) fn is_image_ext_for_qr(ext: &str) -> bool {
+    is_image_ext(ext)
 }
 
 pub(crate) fn filed_shelf_kind(row: &FileRow) -> Option<ShelfKind> {
@@ -1341,7 +1455,7 @@ pub(crate) fn map_money_read_error(error: money::MoneyError) -> CommandError {
     map_money_read_error_ref(&error)
 }
 
-fn map_move_error(error: &fsops::FsError) -> CommandError {
+pub(crate) fn map_move_error(error: &fsops::FsError) -> CommandError {
     if matches!(error, fsops::FsError::CaseRenameUnsupported { .. }) {
         CommandError::new(
             "moveFailed",
@@ -1365,7 +1479,7 @@ fn map_move_error(error: &fsops::FsError) -> CommandError {
     }
 }
 
-fn enqueue_after_move(session: &VaultSession, old_rel_path: &str, new_rel_path: &str) {
+pub(crate) fn enqueue_after_move(session: &VaultSession, old_rel_path: &str, new_rel_path: &str) {
     let old_path = session.root.join(old_rel_path);
     let new_path = session.root.join(new_rel_path);
     if session.queue.take_force(&old_path) {
@@ -1708,14 +1822,92 @@ impl AppState {
                 }
             }
 
-            let (mut result, published) = intake::import_local_file_detailed(&source, &inbox_dir);
-            let Some(published) = published else {
-                results.push(result);
-                continue;
+            let ext_for_name = Path::new(&check.source_name)
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let mut created_dirs: Vec<String> = Vec::new();
+            let mut qr_record_details: Option<QrRecordWrite> = None;
+            let candidate = crate::qr::find_qr_candidate(&source);
+            let mut candidate_guard = None;
+            let wants_qr = if let Some(candidate) = candidate.as_ref() {
+                candidate_guard = Some(CandidateReadGuard {
+                    queue: &session.queue,
+                    sha256: pre_hash.clone(),
+                    keep: false,
+                });
+                let words = session.queue.read_candidate_words(
+                    &pre_hash,
+                    Arc::clone(&candidate.image),
+                    candidate.codes.clone(),
+                    CANDIDATE_READ_TIMEOUT,
+                    &mut || progress.heartbeat(processed),
+                );
+                words.is_some_and(|words| {
+                    crate::qr::words_allow_code(candidate.understanding.kind, &words)
+                })
+            } else {
+                false
+            };
+            let (mut result, published, qr_understanding) = if let (true, Some(candidate)) =
+                (wants_qr, candidate.as_ref())
+            {
+                let understanding = &candidate.understanding;
+                let kind_folder = crate::qr::kind_folder_name(understanding.kind);
+                let folder_rel = format!("{}/{}", crate::qr::QR_CODES_FOLDER, kind_folder);
+                let root_dir = session.root.join(crate::qr::QR_CODES_FOLDER);
+                let kind_dir = root_dir.join(&kind_folder);
+                let root_was_missing = matches!(fsops::entry_kind_no_follow(&root_dir), Ok(None));
+                let kind_was_missing = matches!(fsops::entry_kind_no_follow(&kind_dir), Ok(None));
+                if let Err(error) = ensure_real_folders(&session.root, &folder_rel) {
+                    results.push(intake::copy_failure(check.source_name.clone(), &error));
+                    continue;
+                }
+                let proposed_name = understanding.suggested_file_name(&ext_for_name);
+                let dest_dir = session.root.join(&folder_rel);
+                let published = match fsops::copy_into_dir(&source, &dest_dir, &proposed_name) {
+                    Ok(published) => published,
+                    Err(error) => {
+                        if root_was_missing && kind_was_missing {
+                            let _ = fs::remove_dir(&kind_dir);
+                        }
+                        if root_was_missing {
+                            let _ = fs::remove_dir(&root_dir);
+                        }
+                        results.push(intake::copy_failure(check.source_name.clone(), &error));
+                        continue;
+                    }
+                };
+                if root_was_missing {
+                    created_dirs.push(crate::qr::QR_CODES_FOLDER.to_string());
+                }
+                if kind_was_missing {
+                    created_dirs.push(folder_rel.clone());
+                }
+                let rel_path = path_components_join(
+                    published
+                        .path
+                        .strip_prefix(&session.root)
+                        .unwrap_or(&published.path),
+                );
+                let mut result = ImportedFile::imported(check.source_name.clone());
+                result.path = Some(rel_path);
+                result.sha256 = Some(published.sha256.clone());
+                result.bytes = Some(published.bytes);
+                result.in_qr_codes = true;
+                (result, published, Some(understanding.clone()))
+            } else {
+                let (result, published) = intake::import_local_file_detailed(&source, &inbox_dir);
+                let Some(published) = published else {
+                    results.push(result);
+                    continue;
+                };
+                (result, published, None)
             };
             let Some(rel_path) = result.path.clone() else {
                 results.push(ImportedFile::not_added(
-                    check.source_name,
+                    result.source_name.clone(),
                     "copyFailed",
                     "This file couldn't be copied. Your original is unchanged.",
                 ));
@@ -1723,6 +1915,66 @@ impl AppState {
             };
             let sha = published.sha256.clone();
             let bytes = published.bytes;
+
+            if let Some(understanding) = qr_understanding.as_ref() {
+                let record_file = crate::qr::record_path(&session.root, &sha);
+                let record_dir_was_missing = matches!(
+                    fsops::entry_kind_no_follow(&crate::qr::qr_dir(&session.root)),
+                    Ok(None)
+                );
+                match crate::qr::read_record(&session.root, &sha) {
+                    Ok(None) => {
+                        let mut record = understanding.record(&sha, &rel_path);
+                        // The quick look cannot say "no" for the whole picture;
+                        // only a full check that worked can fill false later.
+                        record.contains_sign_in_code = candidate.as_ref().and_then(|found| {
+                            crate::qr::codes_contain_sign_in(&found.codes).then_some(true)
+                        });
+                        if crate::qr::write_record(&session.root, &record).is_err() {
+                            let _ = fs::remove_file(&published.path);
+                            for dir in created_dirs.iter().rev() {
+                                let _ = fs::remove_dir(rel_path_to_abs(&session.root, dir));
+                            }
+                            if record_dir_was_missing {
+                                let _ = fs::remove_dir(crate::qr::qr_dir(&session.root));
+                            }
+                            results.push(ImportedFile::not_added(
+                                result.source_name.clone(),
+                                "copyFailed",
+                                "This file couldn't be copied. Your original is unchanged.",
+                            ));
+                            continue;
+                        }
+                        if record_dir_was_missing {
+                            created_dirs.push(".ligpit/qr".to_string());
+                        }
+                        qr_record_details = Some(QrRecordWrite {
+                            wrote: true,
+                            previous: None,
+                            written: fs::read(&record_file).ok(),
+                        });
+                    }
+                    Ok(Some(mut existing)) => {
+                        if !metadata::same_rel_path(&existing.last_known_rel_path, &rel_path) {
+                            let previous = fs::read(&record_file).ok();
+                            existing.last_known_rel_path = rel_path.clone();
+                            if crate::qr::write_record(&session.root, &existing).is_ok() {
+                                qr_record_details = Some(QrRecordWrite {
+                                    wrote: true,
+                                    previous,
+                                    written: fs::read(&record_file).ok(),
+                                });
+                            }
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+
+            let (wrote_qr_record, previous_qr_record, written_qr_record) = match qr_record_details {
+                Some(details) => (details.wrote, details.previous, details.written),
+                None => (false, None, None),
+            };
             let ext = Path::new(&rel_path)
                 .extension()
                 .and_then(|value| value.to_str())
@@ -1784,11 +2036,34 @@ impl AppState {
             match insert_result {
                 Ok(id) => {
                     result.id = Some(id);
-                    result.path = Some(rel_path);
-                    result.sha256 = Some(sha);
+                    result.path = Some(rel_path.clone());
+                    result.sha256 = Some(sha.clone());
                     result.bytes = Some(bytes);
+                    let _ = crate::search::refresh_qr_search_row(&session.root, &session.db, id);
+                    if ocr_state == "queued"
+                        && matches!(
+                            fsops::entry_kind_no_follow(&metadata::ocr_dir(&session.root)),
+                            Ok(None)
+                        )
+                    {
+                        created_dirs.push(".ligpit/ocr".to_string());
+                    }
+                    self.record_import_undo(super::ImportUndoEntry {
+                        id,
+                        vault_root: session.root.clone(),
+                        source_path: source.clone(),
+                        rel_path: rel_path.clone(),
+                        sha256: sha.clone(),
+                        wrote_qr_record,
+                        previous_qr_record,
+                        written_qr_record,
+                        created_dirs,
+                    });
                     results.push(result);
                     if ocr_state == "queued" {
+                        if let Some(guard) = candidate_guard.as_mut() {
+                            guard.keep = true;
+                        }
                         session.queue.enqueue(vec![published.path.clone()]);
                     }
                 }
@@ -1798,8 +2073,14 @@ impl AppState {
                     } else {
                         "indexFailed"
                     };
+                    let in_qr_codes = result.in_qr_codes;
+                    let message = if in_qr_codes {
+                        "This file is in QR Codes and will be indexed when the index is rebuilt."
+                    } else {
+                        "This file is in Inbox and will be indexed when the index is rebuilt."
+                    };
                     results.push(ImportedFile {
-                        source_name: check.source_name,
+                        source_name: result.source_name.clone(),
                         status: ImportStatus::Imported,
                         path: Some(rel_path),
                         duplicate_of: None,
@@ -1807,10 +2088,8 @@ impl AppState {
                         bytes: Some(bytes),
                         id: None,
                         code: Some(code.to_string()),
-                        message: Some(
-                            "This file is in Inbox and will be indexed when the index is rebuilt."
-                                .to_string(),
-                        ),
+                        message: Some(message.to_string()),
+                        in_qr_codes,
                     });
                 }
             }
@@ -1906,7 +2185,12 @@ impl AppState {
             &shown,
             shelf.map(|shelf| shelf.folder_name().to_string()),
         );
-        Ok(suggestion_view(suggestion, &base_filename, money))
+        Ok(suggestion_view(
+            suggestion,
+            &base_filename,
+            money,
+            row_has_qr_code(&session.root, &row),
+        ))
     }
 
     pub fn suggest_file_with_edits(
@@ -1997,7 +2281,12 @@ impl AppState {
             &shown,
             chosen_shelf.map(|shelf| shelf.folder_name().to_string()),
         );
-        Ok(suggestion_view(suggestion, &base_filename, money))
+        Ok(suggestion_view(
+            suggestion,
+            &base_filename,
+            money,
+            row_has_qr_code(&session.root, &row),
+        ))
     }
 
     fn ingest_changed_inbox_file(
@@ -2441,6 +2730,8 @@ impl AppState {
             apply_money_edits_to_record(&mut record, &prepared)?;
             written_money = Some(record);
         }
+        let qr_record_before =
+            qr_record_before_move(&session.root, &row.sha256, &row.vault_rel_path);
         let original_filename = basename(&row.vault_rel_path).to_string();
         let original_ext = Path::new(&original_filename)
             .extension()
@@ -2765,6 +3056,15 @@ impl AppState {
         let self_read_record = written_money
             .as_ref()
             .is_some_and(|record| record.source == MoneySource::Read);
+        let (previous_qr_record, written_qr_record) = match qr_record_before {
+            Some((previous, record)) => {
+                match write_qr_record_path(&session.root, &record, &new_rel_path) {
+                    Some(written) => (Some(previous), Some(written)),
+                    None => (None, None),
+                }
+            }
+            None => (None, None),
+        };
         self.record_filing(super::FilingUndoRecord {
             vault_root: session.root.clone(),
             id,
@@ -2780,6 +3080,8 @@ impl AppState {
             written_metadata: Some(metadata_record.clone()),
             previous_money: previous_money.clone(),
             written_money: written_money.clone(),
+            previous_qr_record,
+            written_qr_record,
             year_dir_rel,
             filing_completed: false,
         });
@@ -2861,6 +3163,7 @@ impl AppState {
                 crate::money_backfill::notify_reading_finished(&session.root, &row.sha256);
             }
         }
+        self.clear_older_undo_for_action(id);
         Ok(FileResult {
             file: view,
             from: row.vault_rel_path,
@@ -2913,6 +3216,12 @@ impl AppState {
             .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
         let row = resolve_row(&session, id)?;
         ensure_row_path_inside_vault(&session, &row)?;
+        if crate::qr::is_qr_rel_path(&row.vault_rel_path) {
+            return Err(CommandError::new(
+                "notPaper",
+                "This is a QR code picture. Use QR codes to change its name or kind.",
+            ));
+        }
         let current_shelf = filed_shelf_kind(&row).ok_or_else(|| {
             CommandError::new("notFiled", "File this paper first, then move or rename it.")
         })?;
@@ -2948,6 +3257,8 @@ impl AppState {
 
         let previous_metadata =
             metadata::read_metadata(&session.root, &row.sha256).map_err(map_metadata_read_error)?;
+        let qr_record_before =
+            qr_record_before_move(&session.root, &row.sha256, &row.vault_rel_path);
         if previous_metadata.is_none()
             && metadata::has_record_for_path(&session.root, &row.vault_rel_path, &row.sha256)
                 .map_err(|_| {
@@ -3211,6 +3522,15 @@ impl AppState {
         }
 
         metadata_record.last_known_rel_path = new_rel_path.clone();
+        let (previous_qr_record, written_qr_record) = match qr_record_before {
+            Some((previous, record)) => {
+                match write_qr_record_path(&session.root, &record, &new_rel_path) {
+                    Some(written) => (Some(previous), Some(written)),
+                    None => (None, None),
+                }
+            }
+            None => (None, None),
+        };
         self.record_filing(super::FilingUndoRecord {
             vault_root: session.root.clone(),
             id,
@@ -3226,6 +3546,8 @@ impl AppState {
             written_metadata: Some(metadata_record.clone()),
             previous_money: None,
             written_money: None,
+            previous_qr_record,
+            written_qr_record,
             year_dir_rel: target_dir_rel.clone(),
             filing_completed: false,
         });
@@ -3273,6 +3595,7 @@ impl AppState {
                 "This file moved, but Ligpit couldn't save all its details. It will repair this when it next starts.",
             ));
         }
+        self.clear_older_undo_for_action(id);
         Ok(FileResult {
             file: view,
             from: original_rel_path,
@@ -3520,9 +3843,21 @@ impl AppState {
     pub fn undo_filing(&self, id: i64) -> Result<UndoResult, CommandError> {
         let _gate = self.acquire_file_gate(id);
         let session = self.session()?;
-        let record = self
-            .undo_record(id)
-            .ok_or_else(CommandError::undo_unavailable)?;
+        let qr_record = self.qr_undo_record(id);
+        let filing_record = self.undo_record(id);
+        let use_qr = match (&qr_record, &filing_record) {
+            (Some(qr), Some(filing)) => qr.sequence > filing.sequence,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if use_qr {
+            let record = qr_record.expect("checked above");
+            if record.vault_root != session.root {
+                return Err(CommandError::undo_unavailable());
+            }
+            return super::qr::undo_qr_action(self, &session, id, &record);
+        }
+        let record = filing_record.ok_or_else(CommandError::undo_unavailable)?;
         if record.vault_root != session.root {
             return Err(CommandError::undo_unavailable());
         }
@@ -3718,6 +4053,28 @@ impl AppState {
                 }
             }
         }
+        if let Some(written) = record.written_qr_record.as_deref() {
+            let record_file = crate::qr::record_path(&session.root, &record.sha256);
+            let current = fs::read(&record_file).ok();
+            let untouched = match current.as_deref() {
+                Some(current) => {
+                    written == current
+                        || crate::qr::records_unchanged_apart_from_sign_in(written, current)
+                }
+                None => false,
+            };
+            if untouched {
+                let restored = super::qr::restore_record_bytes_for_path(
+                    &session.root,
+                    &record.sha256,
+                    record.previous_qr_record.as_deref(),
+                    Some(&record.previous_row.vault_rel_path),
+                    Some(&restored_rel_path),
+                )
+                .is_ok();
+                details_saved &= restored;
+            }
+        }
         let changed_apart_from_turn = record.written_metadata.as_ref().is_some_and(|written| {
             metadata_changed_apart_from_turn(written, current_metadata.as_ref())
         });
@@ -3882,6 +4239,9 @@ impl AppState {
 
         let index_ok = !super::take_fail_next_index_update()
             && matches!(session.db.update_filed_row(id, &restored_row), Ok(true));
+        if index_ok {
+            let _ = crate::search::refresh_qr_search_row(&session.root, &session.db, id);
+        }
         let listed = shared_ok && index_ok;
         if matches!(row.ocr_state.as_str(), "queued" | "running") {
             enqueue_after_move(&session, &row.vault_rel_path, &restored_row.vault_rel_path);
@@ -4099,6 +4459,240 @@ impl AppState {
                 "This file couldn't be opened.",
             ))
         }
+    }
+
+    /// Takes back every copy made by one drop, in one call. A copy changed
+    /// since the drop stays, and the answer says so. Originals outside the
+    /// Vault are never touched.
+    pub fn undo_import<I, T>(&self, ids: I) -> Result<ImportUndoResult, CommandError>
+    where
+        I: IntoIterator<Item = T>,
+        T: std::borrow::Borrow<i64>,
+    {
+        let session = self.session()?;
+        let _import_guard = self
+            .import_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut removed = Vec::new();
+        let mut stayed = Vec::new();
+        let mut changed_count = 0usize;
+        let mut no_trash_count = 0usize;
+        let mut cleanup_dirs: Vec<String> = Vec::new();
+        for borrowed in ids {
+            let id = *borrowed.borrow();
+            let Some(entry) = self.import_undo_record(id) else {
+                stayed.push(id);
+                continue;
+            };
+            let _file_gate = self.acquire_file_gate(id);
+            if entry.vault_root != session.root {
+                stayed.push(id);
+                continue;
+            }
+            let _content_gate = self.acquire_content_gate(&entry.sha256);
+            let Ok(Some(row)) = session.db.file_by_id(id) else {
+                stayed.push(id);
+                continue;
+            };
+            if row.sha256 != entry.sha256
+                || !metadata::same_rel_path(&row.vault_rel_path, &entry.rel_path)
+            {
+                stayed.push(id);
+                continue;
+            }
+            let path = match existing_vault_file(&session, &entry.rel_path) {
+                Ok(path) => path,
+                Err(_) => {
+                    stayed.push(id);
+                    continue;
+                }
+            };
+            let actual_sha = match fsops::sha256_file(&path) {
+                Ok(sha) => sha,
+                Err(_) => {
+                    stayed.push(id);
+                    continue;
+                }
+            };
+            if actual_sha != entry.sha256 {
+                changed_count += 1;
+                stayed.push(id);
+                continue;
+            }
+            let other_copy = session
+                .db
+                .has_other_row_with_sha(&entry.sha256, id)
+                .unwrap_or(false)
+                || super::remove::count_other_vault_copies(
+                    &session,
+                    &entry.rel_path,
+                    row.bytes.max(0) as u64,
+                    &entry.sha256,
+                ) > 0;
+            let original_same = original_matches_copy(&entry.source_path, &path, &entry.sha256);
+            let was_active = session.queue.is_active_for(&path);
+            if original_same {
+                if was_active {
+                    session.queue.cancel_path(&path);
+                }
+                let deleted = {
+                    let _storage = self.lock_storage();
+                    fs::remove_file(&path)
+                };
+                if deleted.is_err() {
+                    if was_active && !session.queue.is_active_for(&path) {
+                        session.queue.enqueue(vec![path.clone()]);
+                    }
+                    stayed.push(id);
+                    continue;
+                }
+            } else {
+                if !self.trash.can_trash(&path) {
+                    no_trash_count += 1;
+                    stayed.push(id);
+                    continue;
+                }
+                if was_active {
+                    session.queue.cancel_path(&path);
+                }
+                let trashed = {
+                    let _storage = self.lock_storage();
+                    self.trash.trash(&path)
+                };
+                if let Err(error) = trashed {
+                    if was_active && !session.queue.is_active_for(&path) {
+                        session.queue.enqueue(vec![path.clone()]);
+                    }
+                    if matches!(error, crate::trash::TrashError::Unavailable) {
+                        no_trash_count += 1;
+                    }
+                    stayed.push(id);
+                    continue;
+                }
+            }
+            if !other_copy {
+                if entry.wrote_qr_record {
+                    let record_file = crate::qr::record_path(&session.root, &entry.sha256);
+                    let current = fs::read(&record_file).ok();
+                    let untouched = match (&entry.written_qr_record, &current) {
+                        (Some(written), Some(current)) => {
+                            crate::qr::records_unchanged_apart_from_sign_in(written, current)
+                        }
+                        (None, None) => entry.previous_qr_record.is_none(),
+                        _ => false,
+                    };
+                    if untouched {
+                        if let Some(previous) = entry.previous_qr_record.as_deref() {
+                            let _ = metadata::atomic_replace_file(&record_file, previous);
+                        } else {
+                            let _ = fs::remove_file(&record_file);
+                        }
+                    }
+                }
+                let _ = fs::remove_file(metadata::ocr_path(&session.root, &entry.sha256));
+            }
+            if !super::take_fail_next_index_update() {
+                let _ = session.db.remove_file_row(id);
+            }
+            cleanup_dirs.extend(entry.created_dirs);
+            self.clear_filing_undo(id);
+            self.clear_older_undo_for_action(id);
+            removed.push(id);
+            self.forget_import_undo(id);
+        }
+        cleanup_dirs.sort_by_key(|rel| std::cmp::Reverse(rel.matches('/').count()));
+        for rel in &cleanup_dirs {
+            let path = rel_path_to_abs(&session.root, rel);
+            let _ = fs::remove_dir(&path);
+        }
+        if removed.is_empty() && stayed.is_empty() {
+            return Err(CommandError::undo_unavailable());
+        }
+        let message = if stayed.is_empty() {
+            None
+        } else {
+            let failed_count = stayed
+                .len()
+                .saturating_sub(changed_count)
+                .saturating_sub(no_trash_count);
+            let mut reasons = Vec::new();
+            if changed_count > 0 {
+                let noun = if changed_count == 1 { "copy" } else { "copies" };
+                reasons.push(format!("{changed_count} {noun} changed since the drop"));
+            }
+            if no_trash_count > 0 {
+                let noun = if no_trash_count == 1 {
+                    "copy"
+                } else {
+                    "copies"
+                };
+                reasons.push(format!(
+                    "{no_trash_count} {noun} couldn't be taken back because there is no Trash"
+                ));
+            }
+            if failed_count > 0 {
+                let noun = if failed_count == 1 { "copy" } else { "copies" };
+                reasons.push(format!("{failed_count} {noun} couldn't be taken back"));
+            }
+            let joined = match reasons.len() {
+                0 => String::new(),
+                1 => reasons[0].clone(),
+                2 => format!("{} and {}", reasons[0], reasons[1]),
+                _ => format!(
+                    "{}, and {}",
+                    reasons[..reasons.len() - 1].join(", "),
+                    reasons[reasons.len() - 1]
+                ),
+            };
+            let count = stayed.len();
+            let tail = if count == 1 {
+                "it stays where it is"
+            } else {
+                "they stay where they are"
+            };
+            Some(format!("{joined}, so {tail}."))
+        };
+        Ok(ImportUndoResult {
+            removed,
+            stayed,
+            message,
+        })
+    }
+
+    /// Lists saved QR records whose picture is still in the Vault, in path
+    /// order. Newer and damaged records and records without a picture are
+    /// left out.
+    pub fn qr_list(&self) -> Result<Vec<crate::qr::QrRecord>, CommandError> {
+        let session = self.session()?;
+        let rows = session
+            .db
+            .files()
+            .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
+        let mut seen = std::collections::HashSet::new();
+        let mut records = Vec::new();
+        for row in rows {
+            if !crate::qr::is_qr_rel_path(&row.vault_rel_path) {
+                continue;
+            }
+            if !metadata::is_valid_rel_path(&row.vault_rel_path) {
+                continue;
+            }
+            if !seen.insert(row.sha256.clone()) {
+                continue;
+            }
+            let path = rel_path_to_abs(&session.root, &row.vault_rel_path);
+            if !matches!(
+                fsops::entry_kind_no_follow(&path),
+                Ok(Some(EntryKind::File))
+            ) {
+                continue;
+            }
+            if let Ok(Some(record)) = crate::qr::read_record(&session.root, &row.sha256) {
+                records.push(record);
+            }
+        }
+        Ok(records)
     }
 
     pub fn shelf_summary(&self) -> Result<Vec<ShelfSummary>, CommandError> {
@@ -4405,6 +4999,27 @@ pub async fn get_page_image(
 pub async fn get_page_count(state: State<'_, Arc<AppState>>, id: i64) -> Result<u32, CommandError> {
     let state = shared(&state);
     tauri::async_runtime::spawn_blocking(move || state.get_page_count(id))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn undo_import(
+    state: State<'_, Arc<AppState>>,
+    ids: Vec<i64>,
+) -> Result<ImportUndoResult, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.undo_import(ids))
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn qr_list(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<crate::qr::QrRecord>, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.qr_list())
         .await
         .map_err(|_| CommandError::internal())?
 }

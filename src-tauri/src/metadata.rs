@@ -812,6 +812,72 @@ pub(crate) fn atomic_replace_file(path: &Path, bytes: &[u8]) -> Result<(), Metad
     atomic_replace_file_locked(path, bytes)
 }
 
+/// Replaces `path` with `bytes` only when the bytes on disk are still exactly
+/// `expected` just before the rename. Writes and syncs the new file first so
+/// the check is immediately followed by the replace.
+pub(crate) fn atomic_replace_file_if_unchanged(
+    path: &Path,
+    expected: &[u8],
+    bytes: &[u8],
+) -> Result<bool, MetadataError> {
+    let _lock = record_lock(path);
+    let parent = path.parent().ok_or_else(|| MetadataError::Io {
+        path: path.to_path_buf(),
+        source: io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"),
+    })?;
+    let mut last_error = None;
+    for _ in 0..32 {
+        let temp = temp_sibling(path);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&temp) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(source) => return Err(MetadataError::Io { path: temp, source }),
+        };
+        let write_result = (|| -> io::Result<bool> {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            match fs::read(path) {
+                Ok(current) if current == expected => {}
+                Ok(_) => return Ok(false),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(error),
+            }
+            retry_windows_in_use(|| {
+                replace_fault(path)?;
+                replace_file(&temp, path)
+            })?;
+            sync_parent_dir(parent)?;
+            Ok(true)
+        })();
+        match write_result {
+            Ok(replaced) => {
+                if !replaced {
+                    let _ = fs::remove_file(&temp);
+                }
+                return Ok(replaced);
+            }
+            Err(source) => {
+                let _ = fs::remove_file(&temp);
+                last_error = Some(source);
+                break;
+            }
+        }
+    }
+    Err(MetadataError::Io {
+        path: path.to_path_buf(),
+        source: last_error
+            .unwrap_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "no temp file name")),
+    })
+}
+
 fn atomic_replace_file_locked(path: &Path, bytes: &[u8]) -> Result<(), MetadataError> {
     let parent = path.parent().ok_or_else(|| MetadataError::Io {
         path: path.to_path_buf(),
@@ -1424,6 +1490,63 @@ pub fn read_ocr_code_check(vault: &Path, sha256: &str) -> Result<Option<u32>, Me
     })
 }
 
+/// Whether the page code check found at least one readable code. Reads only
+/// the first header bytes. Older records without the line return `None`.
+pub fn read_ocr_has_code(vault: &Path, sha256: &str) -> Result<Option<bool>, MetadataError> {
+    if !is_valid_sha256(sha256) {
+        return Err(MetadataError::InvalidHash);
+    }
+    if matches!(
+        read_ocr_record_mark(vault, sha256)?,
+        OcrRecordMark::Missing | OcrRecordMark::Unmarked
+    ) {
+        return Ok(None);
+    }
+    let path = ocr_path(vault, sha256);
+    let mut file = File::open(&path).map_err(|source| MetadataError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    let mut buffer = [0u8; OCR_HEADER_READ_BYTES];
+    let mut len = 0usize;
+    while len < buffer.len() {
+        match file.read(&mut buffer[len..]) {
+            Ok(0) => break,
+            Ok(read) => len += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(source) => return Err(MetadataError::Io { path, source }),
+        }
+    }
+    let bytes = &buffer[..len];
+    let Some(blank) = bytes
+        .windows(2)
+        .position(|window| window == b"\n\n")
+        .or_else(|| bytes.windows(4).position(|window| window == b"\r\n\r\n"))
+    else {
+        return Ok(None);
+    };
+    let header = std::str::from_utf8(&bytes[..blank]).map_err(|_| MetadataError::Corrupt {
+        path: path.clone(),
+        reason: "OCR header is not valid UTF-8".to_string(),
+    })?;
+    for line in header
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+    {
+        if let Some(value) = line.strip_prefix("has-code:") {
+            return match value.trim() {
+                "yes" => Ok(Some(true)),
+                "no" => Ok(Some(false)),
+                _ => Err(MetadataError::InvalidField {
+                    field: "has-code",
+                    reason: "expected yes or no".to_string(),
+                }),
+            };
+        }
+    }
+    Ok(None)
+}
+
 pub fn write_ocr_record(
     vault: &Path,
     sha256: &str,
@@ -1475,7 +1598,7 @@ pub fn write_ocr_record_with_rotation(
     record: &OcrRecord,
     rotation: Option<i32>,
 ) -> Result<(), MetadataError> {
-    write_ocr_record_full(vault, sha256, record, rotation, None)
+    write_ocr_record_full(vault, sha256, record, rotation, None, None)
 }
 
 /// Writes an OCR record together with the version of the page code check
@@ -1488,7 +1611,20 @@ pub fn write_ocr_record_checked_with_rotation(
     rotation: Option<i32>,
     code_check: Option<u32>,
 ) -> Result<(), MetadataError> {
-    write_ocr_record_full(vault, sha256, record, rotation, code_check)
+    write_ocr_record_full(vault, sha256, record, rotation, code_check, None)
+}
+
+/// Writes an OCR record with its code-check version and whether a readable
+/// code was found. The header holds only yes/no, never a code or its content.
+pub fn write_ocr_record_checked_with_qr(
+    vault: &Path,
+    sha256: &str,
+    record: &OcrRecord,
+    rotation: Option<i32>,
+    code_check: Option<u32>,
+    has_code: Option<bool>,
+) -> Result<(), MetadataError> {
+    write_ocr_record_full(vault, sha256, record, rotation, code_check, has_code)
 }
 
 fn write_ocr_record_full(
@@ -1497,6 +1633,7 @@ fn write_ocr_record_full(
     record: &OcrRecord,
     rotation: Option<i32>,
     code_check: Option<u32>,
+    has_code: Option<bool>,
 ) -> Result<(), MetadataError> {
     if !is_valid_sha256(sha256) {
         return Err(MetadataError::InvalidHash);
@@ -1544,6 +1681,11 @@ fn write_ocr_record_full(
     if let Some(version) = code_check {
         out.push_str("code-check: ");
         out.push_str(&version.to_string());
+        out.push('\n');
+    }
+    if let Some(found) = has_code {
+        out.push_str("has-code: ");
+        out.push_str(if found { "yes" } else { "no" });
         out.push('\n');
     }
     out.push('\n');

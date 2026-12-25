@@ -140,7 +140,7 @@
 /* The code, open: plain white in both themes. */
 .qr-full { position: fixed; z-index: 52; inset: 0; background: #fff; color: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2vh; padding: 56px var(--space-4) var(--space-4); }
 .qr-full:focus, .qr-pick:focus { outline: none; }
-.qr-full .qr-pic { flex: 0 1 min(88vw, 72vh); min-height: 0; width: min(88vw, 72vh); }
+.qr-full .qr-pic { flex: 0 1 min(88vw, 72vh); min-height: 0; width: min(88vw, 72vh); background: #fff; }
 .qr-full-name { font-size: clamp(1.6rem, 5vh, 2.75rem); font-weight: var(--weight-semibold); line-height: 1.25; text-align: center; overflow-wrap: anywhere; max-width: 40ch; flex: none; }
 .qr-full-name[data-long='true'] { font-size: clamp(1.25rem, 3.4vh, 2rem); }
 .qr-full-more { font-size: var(--text-sm); color: #555; }

@@ -16,7 +16,7 @@ interface Props {
   onClose: () => void;
 }
 
-/** White in both themes, so a phone can read it. Nothing moves and nothing covers the code. */
+/** White in both themes, with a white edge, so a phone can read it. Nothing moves and nothing covers the code. */
 export function FullCode({ store, sha256, crop, name, others, marks, onClose }: Props) {
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => root.current?.focus(), []);
@@ -25,7 +25,7 @@ export function FullCode({ store, sha256, crop, name, others, marks, onClose }: 
       <button type="button" className="qr-full-close" onClick={onClose}>
         Close <kbd>Esc</kbd>
       </button>
-      <CodePicture store={store} sha256={sha256} crop={crop} maxPx={FULL_PX} />
+      <CodePicture store={store} sha256={sha256} crop={crop} maxPx={FULL_PX} sealed={false} edge />
       <p className="qr-full-name" dir="auto" data-long={name.length > 48}>
         {name}
       </p>

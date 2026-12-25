@@ -41,6 +41,8 @@ pub struct ImportedFile {
     pub id: Option<i64>,
     pub code: Option<String>,
     pub message: Option<String>,
+    /// True when this picture was mainly a QR code and went to QR Codes.
+    pub in_qr_codes: bool,
 }
 
 impl ImportedFile {
@@ -55,6 +57,7 @@ impl ImportedFile {
             id: None,
             code: None,
             message: None,
+            in_qr_codes: false,
         }
     }
 
@@ -69,6 +72,7 @@ impl ImportedFile {
             id: None,
             code: Some(code.to_string()),
             message: Some(message.to_string()),
+            in_qr_codes: false,
         }
     }
 
@@ -89,6 +93,7 @@ impl ImportedFile {
             id: Some(id),
             code: None,
             message: Some("This file is already in your Vault.".to_string()),
+            in_qr_codes: false,
         }
     }
 
@@ -103,6 +108,7 @@ impl ImportedFile {
             id: None,
             code: None,
             message: Some("This file is already in your Vault.".to_string()),
+            in_qr_codes: false,
         }
     }
 }
@@ -249,7 +255,7 @@ pub(crate) fn inbox_rel_path(inbox_dir: &Path, published: &Path) -> String {
     metadata::normalize_rel_path(&parts.join("/"))
 }
 
-fn copy_failure(source_name: String, error: &FsError) -> ImportedFile {
+pub(crate) fn copy_failure(source_name: String, error: &FsError) -> ImportedFile {
     match error {
         FsError::SourceSymlink { .. } => ImportedFile::not_added(
             source_name,

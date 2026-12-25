@@ -2106,6 +2106,56 @@ pub(crate) fn another_file_has_hash(
     false
 }
 
+fn qr_record_issue(error: &crate::qr::QrStoreError) -> (IssueKind, String) {
+    match error {
+        crate::qr::QrStoreError::UnsupportedVersion { .. } => (
+            IssueKind::NewerMetadata,
+            "newer QR record left as it is".to_string(),
+        ),
+        crate::qr::QrStoreError::Corrupt { .. }
+        | crate::qr::QrStoreError::InvalidField { .. }
+        | crate::qr::QrStoreError::InvalidPath { .. }
+        | crate::qr::QrStoreError::InvalidHash
+        | crate::qr::QrStoreError::HashMismatch { .. } => (
+            IssueKind::CorruptMetadata,
+            "QR record left as it is".to_string(),
+        ),
+        crate::qr::QrStoreError::Link { .. } | crate::qr::QrStoreError::NotDirectory { .. } => (
+            IssueKind::SkippedLink,
+            "linked QR record path not used".to_string(),
+        ),
+        _ => (
+            IssueKind::MetadataWriteFailed,
+            "QR record could not be saved".to_string(),
+        ),
+    }
+}
+
+/// Repairs a QR picture whose record is missing after a crash between the
+/// picture copy and its record. Existing records, newer records and damaged
+/// records are never overwritten; the next opening only adds what is missing.
+fn repair_qr_records(root: &Path, files: &[ScannedFile], issues: &mut Vec<VaultIssue>) {
+    for file in files {
+        if !crate::qr::is_qr_rel_path(&file.rel_path) {
+            continue;
+        }
+        match crate::qr::read_record(root, &file.sha256) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                let record = crate::qr::record_for_qr_picture(root, &file.rel_path, &file.sha256);
+                if let Err(error) = crate::qr::write_record(root, &record) {
+                    let (kind, detail) = qr_record_issue(&error);
+                    push_issue(issues, kind, Some(file.rel_path.clone()), detail);
+                }
+            }
+            Err(error) => {
+                let (kind, detail) = qr_record_issue(&error);
+                push_issue(issues, kind, Some(file.rel_path.clone()), detail);
+            }
+        }
+    }
+}
+
 fn validate_scan_structure(root: &Path) -> Result<(), VaultError> {
     let root_exists = require_dir_if_exists(root)?;
     if !root_exists {
@@ -2116,6 +2166,7 @@ fn validate_scan_structure(root: &Path) -> Result<(), VaultError> {
     }
     let _ = require_dir_if_exists(&root.join(".ligpit"))?;
     let _ = require_dir_if_exists(&root.join("Inbox"))?;
+    let _ = require_dir_if_exists(&root.join(crate::qr::QR_CODES_FOLDER))?;
     for shelf in paths::shelves() {
         let _ = require_dir_if_exists(&paths::shelf_dir(root, shelf))?;
     }
@@ -2248,11 +2299,16 @@ fn scan_vault_inner(
     for shelf in paths::shelves() {
         walk_shelf(&root, shelf, &mut walk)?;
     }
+    let qr_root = root.join(crate::qr::QR_CODES_FOLDER);
+    if matches!(kind_of(&qr_root)?, Some(EntryKind::Dir)) {
+        walk_tree(&qr_root, crate::qr::QR_CODES_FOLDER, None, None, &mut walk);
+    }
     let known_files = walk.known.take();
     issues.extend(walk.issues);
     let listed_dirs = walk.listed_dirs;
     let mut files = walk.files;
     files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
+    repair_qr_records(&root, &files, &mut issues);
     let scan_complete = walk.complete;
     let migration_complete = scan_complete && !migration_possible_old_hash;
     let present_hashes: HashSet<&str> = files.iter().map(|file| file.sha256.as_str()).collect();

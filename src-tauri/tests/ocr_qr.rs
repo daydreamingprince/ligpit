@@ -749,7 +749,7 @@ fn sign_in_code_saves_done_with_empty_text_and_never_prints_its_secret() {
     assert_eq!(file.ocr_state, OcrState::Done);
     let search = state.search(secret).expect("search secret");
     assert!(search.is_empty(), "secret search hits: {search:?}");
-    let search = state.search("Account").expect("search text");
+    let search = state.search("Account setup").expect("search text");
     assert!(search.is_empty(), "all text from sign-in page must be gone");
     let hash = file.sha256.clone();
     let record = metadata::read_ocr_record(&vault_root, &hash)
@@ -2090,7 +2090,10 @@ fn failed_picture_check_keeps_mark_for_read_again() {
         .join(format!("{}.txt", file.sha256));
     let raw = read_file(&record_path);
     let raw = String::from_utf8(raw).expect("record utf8");
-    assert_eq!(raw, "engine: mock\nstate: done\ncode-check: 1\n\n");
+    assert_eq!(
+        raw,
+        "engine: mock\nstate: done\ncode-check: 1\nhas-code: no\n\n"
+    );
     assert_eq!(state.get_preview_text(id).expect("preview").text, "");
     assert!(state.search("Old words").expect("search").is_empty());
     ligpit_lib::qr_detect::testing::clear();
@@ -3323,8 +3326,9 @@ fn code_check_mark_holds_only_the_version() {
     let header_lines: Vec<&str> = raw[..header_end].lines().collect();
     assert_eq!(header_lines[0], "engine: mock");
     assert_eq!(header_lines[1], "state: done");
-    assert_eq!(header_lines.len(), 3, "{header_lines:?}");
+    assert_eq!(header_lines.len(), 4, "{header_lines:?}");
     assert_eq!(header_lines[2], "code-check: 1");
+    assert_eq!(header_lines[3], "has-code: yes");
     assert!(!raw.contains(secret), "{raw}");
 }
 

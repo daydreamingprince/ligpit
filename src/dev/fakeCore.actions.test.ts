@@ -3,9 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearMocks } from '@tauri-apps/api/mocks';
 import { titleFromFilename } from '../features/desk/format';
 import { FAILURE_MESSAGES, installFakeCore, normalizeRequestedFilename, sanitizeComponent } from './fakeCore';
+import { SAMPLE_QR } from './fakeQr';
 import { fake } from './papers';
 import {
   comingUp, doneReminder, fileFile, getFile, getLoginStart, getReminderSettings, getPreviewText, listInbox, listReminders, listShelf, moneyGet, moneySet, moneySetCurrency, moneyUndo, moveFile, onOcrProgress, readAgain, recentFilings,
+  qrImage, qrKeep, qrList, qrNotCode, qrOpen, qrOpenLink, qrSetLabels,
   removalCheck, removeFile, removeReminder, renameFile, requestNotificationPermission, restoreRemoved, rotateFile, search, setLoginStart, setReminder, setReminderNotices, setReminderTimes, shelfSummary, snoozeReminder, suggestFile, undoDone, undoSnooze, undoFiling, vaultUseExisting,
 } from '../lib/ipc';
 
@@ -894,6 +896,59 @@ const steps: { rust: string; run: () => Promise<void> }[] = [
       seed.loginStart = true;
       core.fail('login_start_set', null);
       expect(await setLoginStart(false)).toEqual({ enabled: false });
+    },
+  },
+  {
+    rust: 'src-tauri/tests/qr_commands.rs::qr_open_reads_picture_codes_boxes_links_and_keeps_secrets_out_of_debug_and_disk',
+    run: async () => {
+      installFakeCore({ qr: [SAMPLE_QR.store, SAMPLE_QR.wifi, SAMPLE_QR.link] });
+      const list = await qrList();
+      expect(list.map((record) => record.sha256)).toEqual(['corner-store', 'home-wifi', 'school']);
+      const opened = await qrOpen('corner-store');
+      expect(opened.id).toBeGreaterThan(0);
+      expect(opened.codes).toHaveLength(1);
+      expect(opened.codes[0]).toMatchObject({ kind: 'payment', person_label: 'Corner Store Sample', app_label: 'Sample Pay' });
+      expect(opened.codes[0]!.masked_details).toEqual(['city: Port Ellery', 'account ending 3105']);
+      expect(opened.codes[0]!.marks.fixed_amount).toEqual({ amount: '150.00', currency: 'PHP' });
+      expect(await refusal(qrImage('not-a-picture', 120))).toMatchObject({ code: 'notFound' });
+      expect(await qrOpenLink('school', 0)).toBeNull();
+      expect(await refusal(qrOpenLink('home-wifi', 0))).toMatchObject({ code: 'invalidLink', message: 'That link isn’t available.' });
+      const saved = await qrSetLabels('home-wifi', 'other', '  Lobby  ', 'Sample App');
+      expect(saved).toMatchObject({ kind: 'other', person_label: 'Lobby', app_label: 'Sample App' });
+      expect(saved.last_known_rel_path).toBe('QR Codes/Other/Lobby_Sample-App_QR.png');
+      expect(await refusal(qrSetLabels('home-wifi', 'payment', 'x'.repeat(81), null))).toMatchObject({ code: 'invalidLabel' });
+      const restored = await undoFiling((await qrOpen('home-wifi')).id);
+      expect(restored.file).toMatchObject({ path: 'QR Codes/Wi-Fi/home-wifi.png', id: expect.any(Number) });
+      expect((await qrList()).find((record) => record.sha256 === 'home-wifi')).toMatchObject({ kind: 'wifi', person_label: 'Home Sample', app_label: null });
+    },
+  },
+  {
+    rust: 'src-tauri/tests/qr_commands.rs::qr_keep_and_not_code_move_with_undo_rebuild_and_refuse_filed_papers',
+    run: async () => {
+      const code = fake(1, 'receipt', { ext: 'png' });
+      const paper = fake(2, 'receipt', { date: '2026-04-20' });
+      const core = installFakeCore({ inbox: [code, paper], qr: [] });
+      const kept = await qrKeep(1);
+      expect(kept.path).toMatch(/^QR Codes\/Other\//);
+      expect(kept.sha256).toBe(code.view.sha256);
+      expect(await qrList()).toHaveLength(1);
+      expect((await listInbox()).map((file) => file.id)).toEqual([2]);
+      expect(core.called('qr_keep')).toEqual([{ id: 1 }]);
+      const undoKeep = await undoFiling(1);
+      expect(undoKeep.file.id).toBe(1);
+      expect(await qrList()).toEqual([]);
+      expect((await listInbox()).map((file) => file.id)).toEqual([1, 2]);
+      await qrKeep(1);
+      const notCode = await qrNotCode(1);
+      expect(notCode.path).toMatch(/^Inbox\//);
+      expect(await qrList()).toEqual([]);
+      expect((await listInbox()).map((file) => file.id)).toEqual([1, 2]);
+      const undoNot = await undoFiling(1);
+      expect(undoNot.file.path).toMatch(/^QR Codes\/Other\//);
+      expect(await qrList()).toHaveLength(1);
+      await fileFile(2, { shelf: 'Receipts' });
+      expect(await refusal(qrKeep(2))).toMatchObject({ code: 'notInInbox', message: 'Only a picture waiting on your desk can go to QR codes. A filed paper stays filed.' });
+      expect(core.called('qr_not_code')).toEqual([{ id: 1 }]);
     },
   },
   {

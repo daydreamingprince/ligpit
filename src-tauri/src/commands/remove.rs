@@ -41,6 +41,8 @@ pub(crate) struct RemovalRecord {
     pub(crate) last_filed_title: Option<String>,
     /// Exact bytes of the removed money record, when this removal took it.
     pub(crate) removed_money: Option<Vec<u8>>,
+    /// Exact bytes of the removed QR record, when this removal took it.
+    pub(crate) removed_qr: Option<Vec<u8>>,
 }
 
 fn no_trash_error() -> CommandError {
@@ -233,7 +235,7 @@ fn was_copied_in(vault: &Path, sha256: &str) -> bool {
     )
 }
 
-fn count_other_vault_copies(
+pub(crate) fn count_other_vault_copies(
     session: &VaultSession,
     exclude_rel_path: &str,
     expected_bytes: u64,
@@ -248,6 +250,13 @@ fn count_other_vault_copies(
             paths::shelf_dir(&session.root, shelf),
             shelf.folder_name().to_string(),
         ));
+    }
+    let qr_root = session.root.join(crate::qr::QR_CODES_FOLDER);
+    if matches!(
+        fsops::entry_kind_no_follow(&qr_root),
+        Ok(Some(EntryKind::Dir))
+    ) {
+        stack.push((qr_root, crate::qr::QR_CODES_FOLDER.to_string()));
     }
     let mut count = 0usize;
     while let Some((dir, prefix)) = stack.pop() {
@@ -376,19 +385,9 @@ impl AppState {
                 row.bytes.max(0) as u64,
                 &row.sha256,
             ) > 0;
-        let removed_money = if has_other_copy {
-            None
-        } else {
-            match crate::money::take_for_trash(&session.root, &row.sha256) {
-                Ok(bytes) => bytes,
-                Err(_) => {
-                    if was_reading {
-                        session.queue.enqueue(vec![path.clone()]);
-                    }
-                    return Err(remove_unchanged_error());
-                }
-            }
-        };
+        // The file must already be in the Trash before any saved record is
+        // taken, so a crash in between only leaves a record for a missing
+        // picture, never a removed file whose details were lost first.
         let trashed_path = {
             let _storage = self.lock_storage();
             self.trash.trash(&path)
@@ -396,9 +395,6 @@ impl AppState {
         let trashed_path = match trashed_path {
             Ok(trashed) => trashed,
             Err(error) => {
-                if let Some(bytes) = removed_money.as_deref() {
-                    let _ = crate::money::restore_trashed_bytes(&session.root, &row.sha256, bytes);
-                }
                 if was_reading {
                     session.queue.enqueue(vec![path.clone()]);
                 }
@@ -409,12 +405,28 @@ impl AppState {
                 });
             }
         };
+        let mut removed_money: Option<Vec<u8>> = None;
+        let mut removed_qr: Option<Vec<u8>> = None;
+        if !has_other_copy {
+            // The picture is already in the Trash, so a record that refuses to
+            // go is harmless: leave it in place and let the removal succeed.
+            if let Ok(bytes) = crate::money::take_for_trash(&session.root, &row.sha256) {
+                removed_money = bytes;
+            }
+            if let Ok(qr) = crate::qr::take_for_trash(&session.root, &row.sha256) {
+                removed_qr = qr;
+            }
+        }
 
         let removed_money_was_taken = removed_money.is_some();
         let last_filed_title = row
             .shelf
             .as_deref()
             .and_then(|shelf| self.last_filed_title(shelf));
+        // Removal is now the newest undoable action for this picture: older
+        // per-picture undo entries must go, even when the picture was a QR code.
+        self.clear_filing_undo(id);
+        self.clear_older_undo_for_action(id);
         let record = RemovalRecord {
             row: row.clone(),
             vault_root: session.root.clone(),
@@ -422,6 +434,7 @@ impl AppState {
             was_reading,
             last_filed_title,
             removed_money,
+            removed_qr,
         };
         self.store_removed(record);
 
@@ -594,8 +607,13 @@ impl AppState {
                 }
             }
         }
+        if let Some(qr_bytes) = record.removed_qr.as_deref() {
+            crate::qr::restore_trashed_bytes(&session.root, &record.row.sha256, qr_bytes)
+                .map_err(|_| restore_failed_error())?;
+        }
         if !super::take_fail_next_index_update() {
             let _ = session.db.restore_removed_row(&restored_row, &ocr_text);
+            let _ = crate::search::refresh_qr_search_row(&session.root, &session.db, id);
         }
         if let Some(shelf) = restored_row.shelf.as_deref() {
             if let Some(year) = restored_row.year {
@@ -611,6 +629,7 @@ impl AppState {
                 .enqueue(vec![join_rel(&session.root, &restored_rel_path)]);
         }
         self.forget_removed(id);
+        self.clear_older_undo_for_action(id);
 
         let fresh = match session.db.file_by_id(id) {
             Ok(Some(row)) => row,

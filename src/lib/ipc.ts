@@ -5,6 +5,7 @@ import { documentDir, join } from '@tauri-apps/api/path';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import type { QrKind, QrOpened, QrRecord } from '../features/qr/types';
+export type { QrKind, QrOpened, QrRecord, QrBox, LinkFlags, LinkPreview, QrFound, Marks, FixedAmount } from '../features/qr/types';
 
 export type Shelf = 'Receipts' | 'Warranties' | 'Bills' | 'IDs' | 'Medical' | 'Important';
 export const SHELVES: readonly Shelf[] = ['Receipts', 'Warranties', 'Bills', 'IDs', 'Medical', 'Important'];
@@ -150,6 +151,8 @@ export interface SuggestionView {
   altDate: string | null;
   /** What the paper says about money, from its saved record first, else its saved text. */
   money?: AmountReading | null;
+  /** True when the core's own code check found a readable code on this picture. */
+  hasQrCode?: boolean;
 }
 
 export interface FileEdits {
@@ -177,6 +180,14 @@ export interface ImportedFile {
   duplicateOf: string | null;
   id: number | null;
   code: string | null;
+  message: string | null;
+  /** True when this picture is mainly a code and went to QR Codes. */
+  inQrCodes?: boolean;
+}
+
+export interface ImportUndoResult {
+  removed: number[];
+  stayed: number[];
   message: string | null;
 }
 
@@ -359,6 +370,23 @@ export const rotateFile = (id: number, clockwise: boolean) =>
 export const readAgain = (id: number) => invoke<FileView>('read_again', { id });
 export const showInFolder = (id: number) => invoke<void>('show_in_folder', { id });
 export const undoFiling = (id: number) => invoke<UndoResult>('undo_filing', { id });
+export const undoImport = (ids: number[]) => invoke<ImportUndoResult>('undo_import', { ids });
+
+export const qrList = () => invoke<QrRecord[]>('qr_list');
+export const qrOpen = (sha256: string) => invoke<QrOpened>('qr_open', { sha256 });
+export const qrImage = (sha256: string, maxPx: number) =>
+  invoke<ArrayBuffer>('qr_image', { sha256, maxPx });
+/** The core reads the address from the picture again; the window never sends one. */
+export const qrOpenLink = (sha256: string, code: number) =>
+  invoke<void>('qr_open_link', { sha256, code });
+export const qrSetLabels = (
+  sha256: string,
+  kind: QrKind,
+  personLabel: string | null,
+  appLabel: string | null,
+) => invoke<QrRecord>('qr_set_labels', { sha256, kind, personLabel, appLabel });
+export const qrKeep = (id: number) => invoke<FileView>('qr_keep', { id });
+export const qrNotCode = (id: number) => invoke<FileView>('qr_not_code', { id });
 export const search = (query: string, options: SearchOptions = {}) =>
   invoke<SearchAnswer>('search', { query, ...options });
 export const recentFilings = (limit: number) => invoke<FileView[]>('recent_filings', { limit });
@@ -449,11 +477,3 @@ export const moneySet = (id: number, changes: MoneySetChanges) => {
 export const moneyUndo = (id: number) => invoke<MoneyPaperView>('money_undo', { id });
 export const moneyDecideDouble = (ids: number[], decision: PossibleDouble['decision']) =>
   invoke<void>('money_decide_double', { ids, decision });
-// QR codes (version 0.2).
-export const qrList = () => invoke<QrRecord[]>('qr_list');
-export const qrOpen = (sha256: string) => invoke<QrOpened>('qr_open', { sha256 });
-export const qrImage = (sha256: string, maxPx: number) => invoke<ArrayBuffer>('qr_image', { sha256, maxPx });
-/** The core reads the address from the picture again; the window never sends one. */
-export const qrOpenLink = (sha256: string, code: number) => invoke<void>('qr_open_link', { sha256, code });
-export const qrSetLabels = (sha256: string, kind: QrKind, personLabel: string | null, appLabel: string | null) =>
-  invoke<QrRecord>('qr_set_labels', { sha256, kind, personLabel, appLabel });
