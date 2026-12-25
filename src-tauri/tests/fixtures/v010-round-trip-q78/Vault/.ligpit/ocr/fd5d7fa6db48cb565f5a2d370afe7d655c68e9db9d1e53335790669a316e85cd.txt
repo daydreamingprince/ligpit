@@ -1,0 +1,7 @@
+engine: q78-mock
+state: done
+
+SAMPLE CLINIC
+Invented receipt
+TOTAL PHP 780.00
+Thank you

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "sha256": "92d54c2f95e4abaabe9af9f93cd961d6a8ecc1a4d44f4ddede3348a2e01dced4",
+  "last_known_rel_path": "Receipts/2025/reçu-été.png",
+  "store": "Acme Hardware",
+  "item": "Invented Ladder",
+  "date": "2025-09-09",
+  "due_date": "2025-12-31",
+  "reminder_note": "Invented past reminder",
+  "state": "pending",
+  "snoozed_until": null,
+  "filed_at_us": 1798233081568608
+}

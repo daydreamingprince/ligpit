@@ -1443,3 +1443,89 @@ fn timing_five_thousand_papers_and_five_hundred_reminders() {
         "list_reminders took {list_max:?}"
     );
 }
+
+#[test]
+fn undo_filing_after_a_reminder_change_moves_the_saved_metadata_path_back_too() {
+    let _serial = test_lock();
+    let fx = new_fixture("ligpit-reminder-undo-path");
+    let (id, rel, sha) = import_ready(&fx, "kept.png", 31);
+    let filed = file_everything(&fx.state, id, "Bills", "kept.png");
+    let filed_path = filed.file.path.clone();
+    assert_ne!(filed_path, rel);
+    let due = future_day(5);
+    fx.state
+        .set_reminder(sha.clone(), &due, Some("Changed after filing"))
+        .expect("set reminder after filing");
+    assert_eq!(metadata_of(&fx.root, &sha).last_known_rel_path, filed_path);
+    let undone = fx
+        .state
+        .undo_filing(id)
+        .expect("undo filing after reminder change");
+    assert_eq!(undone.file.path, rel);
+    let saved = metadata_of(&fx.root, &sha);
+    assert_eq!(saved.due_date.as_deref(), Some(due.as_str()));
+    assert_eq!(saved.reminder_note.as_deref(), Some("Changed after filing"));
+    assert_eq!(
+        saved.last_known_rel_path, rel,
+        "metadata kept after Undo must point at the file's restored path"
+    );
+    let row = shelf_row_in_inbox(&fx.state, &sha);
+    assert_eq!(row.path, rel);
+}
+
+#[test]
+fn vault_switch_during_a_paused_rename_reports_vault_changed_and_leaves_old_vault_as_it_was() {
+    let _serial = test_lock();
+    let fx = new_fixture("ligpit-reminder-commands-switch-rename");
+    let (id, _, _sha) = import_ready(&fx, "rename-me.png", 27);
+    let filed = file_everything(&fx.state, id, "Bills", "rename-me.png");
+    let old_path = filed.file.path.clone();
+    let pause = ligpit_lib::commands::testing::pause_next_edit("rename-me.png");
+    let rename_state = Arc::clone(&fx.state);
+    let rename_thread = std::thread::spawn(move || rename_state.rename_file(id, "renamed-now.png"));
+    assert!(pause.wait_started(WAIT_TIMEOUT), "rename should pause");
+
+    let other_root = fx.root.parent().expect("temp").join("OtherVault");
+    let switched = fx.state.vault_choose(&other_root).expect("switch away");
+    assert_eq!(PathBuf::from(switched.vault), other_root);
+    pause.release();
+    let result = rename_thread.join().expect("rename join");
+    let error = result.expect_err("a late rename must not succeed on the old vault");
+    assert_eq!(
+        error.code, "vaultChanged",
+        "late call should return vaultChanged: {error:?}"
+    );
+    assert!(
+        fx.root.join(&old_path).is_file(),
+        "the old vault file must stay at its old path"
+    );
+    assert!(
+        !fx.root.join("Bills/2026/renamed-now.png").exists(),
+        "the late call must not move a file in the old vault"
+    );
+}
+
+#[test]
+fn setting_a_reminder_when_the_vault_drive_is_gone_says_vault_missing_and_changes_nothing() {
+    let _serial = test_lock();
+    let fx = new_fixture("ligpit-reminder-missing-vault");
+    let (id, _, sha) = import_ready(&fx, "missing-vault.png", 28);
+    file_everything(&fx.state, id, "Bills", "missing-vault.png");
+    let due = future_day(4);
+    fx.state
+        .set_reminder(sha.clone(), &due, Some("Before unplug"))
+        .expect("set before unplug");
+    let before = metadata_of(&fx.root, &sha);
+    let moved = fx.root.parent().expect("temp").join("DetachedVault");
+    std::fs::rename(&fx.root, &moved).expect("unplug vault");
+    let other_due = future_day(9);
+    let result = fx
+        .state
+        .set_reminder(sha.clone(), &other_due, Some("While unplugged"));
+    std::fs::rename(&moved, &fx.root).expect("replug vault");
+    let error = result.expect_err("reminder cannot be saved while the vault is gone");
+    assert_eq!(error.code, "vaultMissing", "{error:?}");
+    let after = metadata_of(&fx.root, &sha);
+    assert_eq!(after.due_date, before.due_date);
+    assert_eq!(after.reminder_note, before.reminder_note);
+}

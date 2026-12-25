@@ -14,7 +14,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Barrier, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tempfile::TempDir;
@@ -35,7 +35,8 @@ struct Reply {
     headers: Vec<(String, String)>,
     body: Vec<u8>,
     chunks: Vec<(Duration, Vec<u8>)>,
-    sleep_before: Duration,
+    hold: Option<Arc<ReplyGate>>,
+    hold_after_first_chunk: Option<Arc<ReplyGate>>,
     endless: bool,
 }
 
@@ -46,7 +47,8 @@ impl Reply {
             headers: Vec::new(),
             body: body.into(),
             chunks: Vec::new(),
-            sleep_before: Duration::ZERO,
+            hold: None,
+            hold_after_first_chunk: None,
             endless: false,
         }
     }
@@ -65,8 +67,13 @@ impl Reply {
         reply
     }
 
-    fn slow(mut self, delay: Duration) -> Self {
-        self.sleep_before = delay;
+    fn hold(mut self, gate: Arc<ReplyGate>) -> Self {
+        self.hold = Some(gate);
+        self
+    }
+
+    fn hold_after_first_chunk(mut self, gate: Arc<ReplyGate>) -> Self {
+        self.hold_after_first_chunk = Some(gate);
         self
     }
 
@@ -108,9 +115,6 @@ impl TestServer {
                             .unwrap_or_else(|p| p.into_inner())
                             .push(captured.clone());
                         let reply = reply_for(&captured);
-                        if reply.sleep_before > Duration::ZERO {
-                            thread::sleep(reply.sleep_before);
-                        }
                         write_reply(socket, reply, &stop_thread);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -146,6 +150,48 @@ impl Drop for TestServer {
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
+    }
+}
+
+/// Holds a server answer until the test has finished changing settings, with
+/// a long safety limit so a broken test fails instead of hanging forever.
+struct ReplyGate {
+    released: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl ReplyGate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            released: Mutex::new(false),
+            wake: Condvar::new(),
+        })
+    }
+
+    fn wait(&self) {
+        let released = self.released.lock().unwrap_or_else(|p| p.into_inner());
+        let (released, _) = self
+            .wake
+            .wait_timeout_while(released, Duration::from_secs(60), |done| !*done)
+            .unwrap_or_else(|p| p.into_inner());
+        assert!(
+            *released,
+            "the test did not release the server answer before the safety limit"
+        );
+    }
+
+    fn release(&self) {
+        *self.released.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        self.wake.notify_all();
+    }
+}
+
+/// Releases a held answer if the test fails or unwinds before saying so.
+struct ReleaseGateOnDrop(Arc<ReplyGate>);
+
+impl Drop for ReleaseGateOnDrop {
+    fn drop(&mut self) {
+        self.0.release();
     }
 }
 
@@ -195,6 +241,10 @@ fn read_request(socket: &TcpStream) -> Captured {
 }
 
 fn write_reply(mut socket: TcpStream, reply: Reply, stop: &Arc<AtomicBool>) {
+    if let Some(gate) = &reply.hold {
+        gate.wait();
+    }
+    let hold_after_first = reply.hold_after_first_chunk.clone();
     let mut head = format!(
         "HTTP/1.1 {} {}\r\nConnection: close\r\n",
         reply.status,
@@ -233,9 +283,14 @@ fn write_reply(mut socket: TcpStream, reply: Reply, stop: &Arc<AtomicBool>) {
     } else if reply.chunks.is_empty() {
         let _ = socket.write_all(&reply.body);
     } else {
-        for (delay, chunk) in reply.chunks {
+        for (index, (delay, chunk)) in reply.chunks.into_iter().enumerate() {
             if stop.load(Ordering::SeqCst) {
                 break;
+            }
+            if index == 1 {
+                if let Some(gate) = &hold_after_first {
+                    gate.wait();
+                }
             }
             if delay > Duration::ZERO {
                 thread::sleep(delay);
@@ -550,18 +605,33 @@ fn huge_slow_broken_and_redirected_manifests_fail_and_change_nothing() {
     assert_eq!(reply.result, "failed");
     assert_eq!(requests, 1);
 
-    // Slow server.
-    let (reply, requests) = check_with(
+    // Slow server: its answer waits until the check has already timed out.
+    let gate = ReplyGate::new();
+    let waiting = Arc::clone(&gate);
+    let server = TestServer::new(move |_| {
         Reply::ok(manifest(
             "0.2.0",
             "http://127.0.0.1:1/package",
             "sig",
             "Slow.",
         ))
-        .slow(Duration::from_millis(300)),
-    );
+        .hold(Arc::clone(&waiting))
+    });
+    let _release_on_drop = ReleaseGateOnDrop(Arc::clone(&gate));
+    let endpoint = server.url("/latest.json");
+    let opts = options("dummy", &endpoint, &policy, &exe);
+    let reply = tauri::async_runtime::block_on(updates::run_check(
+        app.handle(),
+        &app_data,
+        CheckReason::Now,
+        Some("dummy"),
+        "2026-12-25",
+        "2026-12-25T09:00:00+08:00",
+        &opts,
+    ));
+    gate.release();
     assert_eq!(reply.result, "failed");
-    assert_eq!(requests, 1);
+    assert_eq!(server.requests().len(), 1);
 
     // Redirect to http.
     let (reply, _) = check_with(Reply::redirect("http://example.invalid/latest.json"));
@@ -686,14 +756,21 @@ fn download_accepts_only_the_right_signature_and_leaves_nothing_on_failures() {
     ));
     assert!(matches!(result, Err(UpdateError::BadFile(_))));
 
-    // Stop half way.
-    let stop_server = TestServer::new(|_| {
-        Reply::ok(Vec::new()).chunks(vec![
-            (Duration::ZERO, b"first".to_vec()),
-            (Duration::from_millis(200), b"second".to_vec()),
-            (Duration::from_millis(200), b"third".to_vec()),
-        ])
+    // Stop half way: the rest of the body waits until Stop has been recorded.
+    let gate = ReplyGate::new();
+    let waiting = Arc::clone(&gate);
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let stop_server = TestServer::new(move |_| {
+        let _ = started_tx.send(());
+        Reply::ok(Vec::new())
+            .chunks(vec![
+                (Duration::ZERO, b"first".to_vec()),
+                (Duration::ZERO, b"second".to_vec()),
+                (Duration::ZERO, b"third".to_vec()),
+            ])
+            .hold_after_first_chunk(Arc::clone(&waiting))
     });
+    let _release_on_drop = ReleaseGateOnDrop(Arc::clone(&gate));
     let stop_url = stop_server.url("/package.bin");
     let stop_raw: Value =
         serde_json::from_str(&manifest("0.2.0", &stop_url, &signature, "Notes.")).unwrap();
@@ -703,8 +780,11 @@ fn download_accepts_only_the_right_signature_and_leaves_nothing_on_failures() {
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_thread = Arc::clone(&cancel);
     let stopper = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(40));
+        started_rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the download request should reach the test server");
         cancel_thread.store(true, Ordering::SeqCst);
+        gate.release();
     });
     let result = tauri::async_runtime::block_on(updates::download_release(
         stop_app.handle(),
@@ -716,6 +796,7 @@ fn download_accepts_only_the_right_signature_and_leaves_nothing_on_failures() {
     ));
     let _ = stopper.join();
     assert!(matches!(result, Err(UpdateError::Stopped)));
+    assert_eq!(stop_server.requests().len(), 1);
 
     // Full disk: the updates folder cannot be created.
     let _ = fs::remove_dir_all(updates::updates_dir(&app_data));
@@ -805,14 +886,16 @@ fn update_installed_marker_is_shown_once_and_stale_markers_are_cleared() {
 
 #[test]
 fn slow_look_keeps_checking_and_folder_changes_and_off_means_no_slip() {
-    let server = TestServer::new(|_| {
+    let reply_gate = ReplyGate::new();
+    let waiting_gate = Arc::clone(&reply_gate);
+    let server = TestServer::new(move |_| {
+        waiting_gate.wait();
         Reply::ok(manifest(
             "0.2.0",
             "http://127.0.0.1:1/package",
             "not-even-a-signature",
             "Sample notes.",
         ))
-        .slow(Duration::from_millis(250))
     });
     let temp = temp_dir("updates-slow-look");
     let app_data = temp.path().join("app-data");
@@ -834,6 +917,7 @@ fn slow_look_keeps_checking_and_folder_changes_and_off_means_no_slip() {
     .expect("settings");
 
     let reply = thread::scope(|scope| {
+        let _release_on_drop = ReleaseGateOnDrop(Arc::clone(&reply_gate));
         let handle = app.handle().clone();
         let app_data_ref = &app_data;
         let opts_ref = &opts;
@@ -854,11 +938,13 @@ fn slow_look_keeps_checking_and_folder_changes_and_off_means_no_slip() {
         }
         assert_eq!(server.requests().len(), 1);
         // While the look is out: turn checking off and choose another folder.
+        // The server holds its answer until both settings are saved.
         updates::save_checking(&app_data, false).expect("switch off");
         settings::update_settings(&app_data, |saved| {
             saved.vault_path = Some(new_folder.clone());
         })
         .expect("folder change");
+        reply_gate.release();
         worker.join().expect("look finishes")
     });
 
@@ -976,13 +1062,18 @@ fn download_fails_after_silence_and_stops_without_new_bytes() {
         max_update_bytes: 64,
         ..UpdatePolicy::default()
     };
+    let gate = ReplyGate::new();
     let first = package.clone();
+    let waiting = Arc::clone(&gate);
     let server = TestServer::new(move |_| {
-        Reply::ok(Vec::new()).chunks(vec![
-            (Duration::ZERO, first[..8].to_vec()),
-            (Duration::from_millis(600), first[8..].to_vec()),
-        ])
+        Reply::ok(Vec::new())
+            .chunks(vec![
+                (Duration::ZERO, first[..8].to_vec()),
+                (Duration::ZERO, first[8..].to_vec()),
+            ])
+            .hold(Arc::clone(&waiting))
     });
+    let _release_on_drop = ReleaseGateOnDrop(Arc::clone(&gate));
     let url = server.url("/package.bin");
     let raw: Value = serde_json::from_str(&manifest("0.2.0", &url, &signature, "Notes.")).unwrap();
     let endpoint = server.url("/latest.json");
@@ -998,6 +1089,7 @@ fn download_fails_after_silence_and_stops_without_new_bytes() {
         |_, _| {},
     ));
     let elapsed = started.elapsed();
+    gate.release();
     assert!(matches!(result, Err(UpdateError::Offline)));
     assert!(elapsed < Duration::from_millis(450), "waited {elapsed:?}");
     drop(server);
@@ -1008,9 +1100,16 @@ fn download_fails_after_silence_and_stops_without_new_bytes() {
         ..policy.clone()
     };
     let late_package = package.clone();
+    let stop_gate = ReplyGate::new();
+    let waiting = Arc::clone(&stop_gate);
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
     let stop_server = TestServer::new(move |_| {
-        Reply::ok(Vec::new()).chunks(vec![(Duration::from_millis(600), late_package.clone())])
+        let _ = started_tx.send(());
+        Reply::ok(Vec::new())
+            .chunks(vec![(Duration::ZERO, late_package.clone())])
+            .hold(Arc::clone(&waiting))
     });
+    let _stop_release_on_drop = ReleaseGateOnDrop(Arc::clone(&stop_gate));
     let stop_url = stop_server.url("/package.bin");
     let stop_raw: Value =
         serde_json::from_str(&manifest("0.2.0", &stop_url, &signature, "Notes.")).unwrap();
@@ -1020,8 +1119,11 @@ fn download_fails_after_silence_and_stops_without_new_bytes() {
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_thread = Arc::clone(&cancel);
     let stopper = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
+        started_rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the download request should reach the test server");
         cancel_thread.store(true, Ordering::SeqCst);
+        stop_gate.release();
     });
     let started = std::time::Instant::now();
     let result = tauri::async_runtime::block_on(updates::download_release(
@@ -1036,6 +1138,7 @@ fn download_fails_after_silence_and_stops_without_new_bytes() {
     let _ = stopper.join();
     assert!(matches!(result, Err(UpdateError::Stopped)));
     assert!(elapsed < Duration::from_millis(450), "waited {elapsed:?}");
+    assert_eq!(stop_server.requests().len(), 1);
     let _ = fs::remove_dir_all(&app_data);
 }
 
@@ -1282,12 +1385,19 @@ fn closing_or_quitting_during_a_download_saves_no_update_and_leaves_no_partial_f
         ..UpdatePolicy::default()
     };
     let first = package.clone();
+    let gate = ReplyGate::new();
+    let waiting = Arc::clone(&gate);
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
     let server = TestServer::new(move |_| {
-        Reply::ok(Vec::new()).chunks(vec![
-            (Duration::ZERO, first[..8].to_vec()),
-            (Duration::from_millis(400), first[8..].to_vec()),
-        ])
+        let _ = started_tx.send(());
+        Reply::ok(Vec::new())
+            .chunks(vec![
+                (Duration::ZERO, first[..8].to_vec()),
+                (Duration::ZERO, first[8..].to_vec()),
+            ])
+            .hold_after_first_chunk(Arc::clone(&waiting))
     });
+    let _release_on_drop = ReleaseGateOnDrop(Arc::clone(&gate));
     let url = server.url("/package.bin");
     let raw: Value = serde_json::from_str(&manifest("0.2.0", &url, &signature, "Notes.")).unwrap();
     let endpoint = server.url("/latest.json");
@@ -1297,8 +1407,11 @@ fn closing_or_quitting_during_a_download_saves_no_update_and_leaves_no_partial_f
     let closer = {
         let cancel = Arc::clone(&cancel);
         thread::spawn(move || {
-            thread::sleep(Duration::from_millis(60));
+            started_rx
+                .recv_timeout(Duration::from_secs(60))
+                .expect("the download request should reach the test server");
             cancel.store(true, Ordering::SeqCst);
+            gate.release();
         })
     };
     let started = std::time::Instant::now();
@@ -1313,6 +1426,7 @@ fn closing_or_quitting_during_a_download_saves_no_update_and_leaves_no_partial_f
     let _ = closer.join();
     assert!(matches!(result, Err(UpdateError::Stopped)));
     assert!(started.elapsed() < Duration::from_millis(400));
+    assert_eq!(server.requests().len(), 1);
     assert!(!updates::pending_meta_path(&app_data).exists());
     assert!(!updates::pending_pkg_path(&app_data).exists());
     let snap = updates::snapshot(

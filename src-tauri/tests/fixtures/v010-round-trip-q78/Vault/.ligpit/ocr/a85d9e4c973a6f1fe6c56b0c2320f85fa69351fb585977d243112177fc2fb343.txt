@@ -1,0 +1,7 @@
+engine: q78-mock
+state: done
+
+CORNER SHOP
+Invented receipt
+TOTAL PHP 1,250.00
+Thank you

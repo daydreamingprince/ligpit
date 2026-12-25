@@ -5457,3 +5457,131 @@ fn measure_opening_unchanged_3000_filed_paper_folder() {
         );
     }
 }
+
+#[test]
+fn undo_filing_after_a_later_money_change_moves_the_money_record_path_back_too() {
+    let _serial = test_lock();
+    let fx = fixture_with(TestEngine::fixed(RECEIPT_TEXT), "ligpit-money-undo-path");
+    let (id, rel, sha) = import_ready(&fx, "receipt.png", 81);
+    let filed = file_paper(
+        &fx.state,
+        id,
+        money_edits("Receipts", "700", Some("PHP"), Some("out")),
+    );
+    let filed_path = filed.file.path.clone();
+    assert_ne!(filed_path, rel);
+    fx.state
+        .money_set_currency(id, Some("JPY"))
+        .expect("change currency after filing");
+    let changed = money::read(&fx.root, &sha)
+        .expect("read changed money")
+        .expect("changed money record");
+    assert_eq!(changed.last_known_rel_path, filed_path);
+    let undone = fx
+        .state
+        .undo_filing(id)
+        .expect("undo filing after money change");
+    assert_eq!(undone.file.path, rel);
+    let kept = money::read(&fx.root, &sha)
+        .expect("read kept money")
+        .expect("kept money record");
+    assert_eq!(kept.currency.as_deref(), Some("JPY"));
+    assert_eq!(kept.total_minor, changed.total_minor);
+    assert_eq!(
+        kept.last_known_rel_path, rel,
+        "a money record kept after Undo must point at the file's restored path"
+    );
+}
+
+#[test]
+fn undo_filing_keeps_a_later_typed_amount_and_moves_its_record_back_to_inbox() {
+    let _serial = test_lock();
+    let fx = fixture_with(
+        TestEngine::fixed("Passport\nTOTAL 12.50\nThank you"),
+        "ligpit-money-typed-after-filing-undo",
+    );
+    let (id, _rel, sha) = import_ready(&fx, "id.png", 71);
+    file_paper(&fx.state, id, shelf_only("Receipts"));
+    assert!(
+        money::read(&fx.root, &sha).expect("read").is_none(),
+        "the paper starts without a money record"
+    );
+    let filed = fx
+        .state
+        .money_set(id, Some("1250"), Some("USD"), None)
+        .expect("type an amount after filing");
+    assert_eq!(
+        filed.money.expect("money").total_minor.as_deref(),
+        Some("1250")
+    );
+    let filed_path = fx.state.get_file(id).expect("filed row").path;
+    assert_eq!(
+        money::read(&fx.root, &sha)
+            .unwrap()
+            .unwrap()
+            .last_known_rel_path,
+        filed_path
+    );
+    let undone = fx.state.undo_filing(id).expect("undo filing");
+    assert_ne!(undone.file.path, filed_path);
+    let kept = money::read(&fx.root, &sha)
+        .expect("read money")
+        .expect("typed amount is kept");
+    assert_eq!(kept.source, MoneySource::Typed);
+    assert_eq!(kept.total_minor.as_deref(), Some("1250"));
+    assert_eq!(kept.currency.as_deref(), Some("USD"));
+    assert_eq!(
+        kept.last_known_rel_path, undone.file.path,
+        "the typed record must follow the paper back to Inbox"
+    );
+}
+
+#[test]
+fn vault_switch_during_a_paused_filing_reports_vault_changed_and_keeps_the_old_inbox_file() {
+    let _serial = test_lock();
+    let fx = fixture_with(
+        TestEngine::fixed(RECEIPT_TEXT),
+        "ligpit-money-switch-paused-filing",
+    );
+    let (id, rel, sha) = import_ready(&fx, "receipt.png", 83);
+    let pause = ligpit_lib::commands::testing::pause_next_filing_after_reading("receipt.png");
+    let worker_state = Arc::clone(&fx.state);
+    let worker = std::thread::spawn(move || {
+        worker_state.file_file(id, money_edits("Receipts", "700", Some("PHP"), Some("out")))
+    });
+    assert!(pause.wait_started(WAIT_TIMEOUT), "filing should pause");
+    let other_root = fx.temp.path().join("OtherVault");
+    let switched = fx.state.vault_choose(&other_root).expect("switch away");
+    assert_eq!(PathBuf::from(switched.vault), other_root);
+    pause.release();
+    let result = worker.join().expect("filing join");
+    let error = result.expect_err("a late filing must not succeed on the old vault");
+    assert_eq!(
+        error.code, "vaultChanged",
+        "late filing should return vaultChanged: {error:?}"
+    );
+    assert!(
+        fx.root.join(&rel).is_file(),
+        "the old vault paper must stay in Inbox"
+    );
+    let receipts = fx.root.join("Receipts").join("2026");
+    if receipts.is_dir() {
+        assert!(
+            std::fs::read_dir(&receipts)
+                .expect("receipts")
+                .next()
+                .is_none(),
+            "the late filing must not publish a file in the old vault"
+        );
+    }
+    assert!(
+        metadata::read_metadata(&fx.root, &sha)
+            .expect("read metadata")
+            .is_none(),
+        "the late filing must not save details in the old vault"
+    );
+    assert!(
+        money::read(&fx.root, &sha).expect("read money").is_none(),
+        "the late filing must not save a money record in the old vault"
+    );
+}

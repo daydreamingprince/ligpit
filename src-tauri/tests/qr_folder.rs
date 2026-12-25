@@ -431,6 +431,23 @@ fn wifi_payload(ssid: &str, password: &str) -> String {
     format!("WIFI:T:WPA;S:{ssid};P:{password};H:false;;")
 }
 
+fn payment_payload_with_nested_fields(guid: &str, fields: &[(&str, &str)], name: &str) -> String {
+    let mut template = tlv("00", guid);
+    for (id, value) in fields {
+        template.push_str(&tlv(id, value));
+    }
+    let mut body = String::new();
+    body.push_str(&tlv("00", "01"));
+    body.push_str(&tlv("01", "12"));
+    body.push_str(&tlv("26", &template));
+    body.push_str(&tlv("52", "5999"));
+    body.push_str(&tlv("53", "608"));
+    body.push_str(&tlv("59", name));
+    body.push_str(&tlv("60", "Quezon City"));
+    let with_header = format!("{body}6304");
+    format!("{with_header}{:04X}", crc16_bytes(with_header.as_bytes()))
+}
+
 fn import_one(state: &AppState, source: &Path) -> (i64, String, String, bool) {
     let raw = source.to_string_lossy().into_owned();
     let results = state
@@ -2079,4 +2096,764 @@ fn qr_picture_filed_as_a_receipt_restores_both_records_through_amount_currency_u
         .expect("qr list")
         .iter()
         .any(|record| record.sha256 == sha2 && record.last_known_rel_path == qr_rel2));
+}
+
+#[test]
+fn restoring_a_removed_qr_picture_with_a_taken_name_updates_the_record_path_and_search() {
+    let env = Env::new("qr-folder-remove-taken-record-path");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-7741"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, original_rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let labelled = state
+        .qr_set_labels(&sha, QrKind::Wifi, Some("Sample Home"), None)
+        .expect("save name");
+    let original_path = labelled.last_known_rel_path.clone();
+    assert_eq!(original_path, original_rel);
+    state.remove_file(id).expect("remove QR picture");
+    write_file(&env.path(&original_path), b"another paper now lives here");
+    let restored = state.restore_removed(id).expect("restore with taken name");
+    assert_eq!(restored.restored_name, "changed");
+    assert_ne!(restored.file.path, original_path);
+    let record = read_record(&env.root, &sha)
+        .expect("record reads")
+        .expect("record restored");
+    assert_eq!(
+        record.last_known_rel_path, restored.file.path,
+        "the QR record must follow the restored picture name"
+    );
+    assert!(
+        state
+            .search("Sample Home")
+            .expect("search")
+            .results
+            .iter()
+            .any(|hit| hit.path == restored.file.path),
+        "search finds the restored QR picture at its new path"
+    );
+}
+
+#[test]
+fn restoring_a_qr_copy_after_both_identical_copies_were_removed_keeps_its_record() {
+    let env = Env::new("qr-folder-remove-both-restore-qr-first");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (_, qr_rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let record_file = record_path(&env.root, &sha);
+    let record_before = read_file(&record_file);
+
+    let extra = env.root.join("Inbox").join("Extra copy.png");
+    write_file(&extra, &bytes);
+    state.rebuild_index().expect("rebuild with extra copy");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let rows = state.qr_list().expect("qr list before removal");
+    assert!(rows.iter().any(|record| record.sha256 == sha));
+    let qr_id = state
+        .get_file(
+            state
+                .search("Sample Home")
+                .expect("search")
+                .results
+                .into_iter()
+                .find(|result| result.path == qr_rel)
+                .expect("QR row")
+                .id,
+        )
+        .expect("QR file")
+        .id;
+    let extra_id = state
+        .list_inbox()
+        .expect("inbox")
+        .into_iter()
+        .find(|view| view.sha256 == sha)
+        .expect("extra copy")
+        .id;
+
+    state.remove_file(qr_id).expect("remove QR copy");
+    assert_eq!(read_file(&record_file), record_before);
+    state.remove_file(extra_id).expect("remove last copy");
+    assert!(!record_file.exists());
+
+    state.restore_removed(qr_id).expect("restore QR copy first");
+    assert_eq!(
+        read_file(&record_file),
+        record_before,
+        "restoring the QR copy brings its saved record back even if the other copy was removed last"
+    );
+    assert!(
+        state
+            .qr_list()
+            .expect("qr list after restore")
+            .iter()
+            .any(|record| record.sha256 == sha),
+        "the restored QR picture is listed in QR Codes again"
+    );
+    assert!(env.path(&qr_rel).is_file());
+    let _ = extra_id;
+}
+
+#[test]
+fn switching_the_vault_forgets_an_older_qr_rename_undo() {
+    let env = Env::new("qr-folder-switch-clears-undo");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-7743"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, old_rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let labelled = state
+        .qr_set_labels(&sha, QrKind::Contact, Some("Lola Sample"), None)
+        .expect("change QR name");
+    assert_ne!(labelled.last_known_rel_path, old_rel);
+    assert!(env.path(&labelled.last_known_rel_path).is_file());
+
+    state
+        .vault_choose(&env.root)
+        .expect("choose the vault again");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let error = state
+        .undo_filing(id)
+        .expect_err("undo history must be gone after switching the vault");
+    assert_eq!(error.code, "undoUnavailable");
+    assert!(
+        env.path(&labelled.last_known_rel_path).is_file(),
+        "the renamed picture stays at its new path"
+    );
+    let record = read_record(&env.root, &sha)
+        .expect("record reads")
+        .expect("record remains");
+    assert_eq!(record.kind, QrKind::Contact);
+    assert_eq!(record.last_known_rel_path, labelled.last_known_rel_path);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_qr_record_folder_leaves_a_removed_picture_in_the_trash_until_it_can_be_restored() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new("qr-folder-restore-record-readonly");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-7744"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let record_file = record_path(&env.root, &sha);
+    let record_before = read_file(&record_file);
+    state.remove_file(id).expect("remove QR picture");
+    assert!(!record_file.exists());
+    assert!(env.trash.items().iter().any(|path| path.is_file()));
+
+    let record_dir = ligpit_lib::qr::qr_dir(&env.root);
+    fs::set_permissions(&record_dir, fs::Permissions::from_mode(0o555))
+        .expect("make QR record folder read-only");
+    let first = state.restore_removed(id);
+    fs::set_permissions(&record_dir, fs::Permissions::from_mode(0o755))
+        .expect("make QR record folder writable again");
+    assert!(
+        first.is_err(),
+        "restore must fail while the QR record folder refuses writes"
+    );
+    assert_eq!(
+        state.get_file(id).expect_err("still removed").code,
+        "notFound",
+        "a failed restore must not leave a half-restored row"
+    );
+    assert!(
+        !env.path(&rel).exists(),
+        "the picture stays in the Trash until it can be restored completely"
+    );
+    assert!(env.trash.items().iter().any(|path| path.is_file()));
+
+    let restored = state
+        .restore_removed(id)
+        .expect("restore works after the folder is writable again");
+    assert_eq!(restored.file.path, rel);
+    assert_eq!(read_file(&env.path(&rel)), bytes);
+    assert_eq!(read_file(&record_file), record_before);
+    assert!(state
+        .qr_list()
+        .expect("qr list")
+        .iter()
+        .any(|record| record.sha256 == sha));
+    assert!(env.trash.items().is_empty());
+}
+
+#[test]
+fn a_payment_account_read_by_ocr_is_not_saved_anywhere() {
+    let env = Env::new("qr-folder-payment-ocr-secret");
+    let account = "INVENTEDACCOUNT-OCR-7745";
+    let width = 307u32;
+    let text = format!("Scan to pay\nAccount {account}\nThank you");
+    let engine = WidthEngine::new(&[(width, text.as_str())]);
+    let state = env.ready(engine);
+    let source = env.src("pay.png");
+    write_source(
+        &source,
+        &png_bytes(&qr_on_page(
+            &payment_payload(account, "Ate Joy"),
+            width,
+            360,
+            4,
+        )),
+    );
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert_eq!(rel, "QR Codes/Payment/Ate-Joy_QR.png");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+
+    assert_tree_has_no_bytes(&env.root, account);
+    assert_tree_has_no_bytes(&env.app_data, account);
+    let opened = state.qr_open(&sha).expect("open code");
+    let open_json = serde_json::to_string(&opened).expect("opened JSON");
+    assert!(!open_json.contains(account), "qr open leaked the account");
+    let view = state.get_file(id).expect("row");
+    assert_eq!(view.sha256, sha);
+}
+
+struct SecondReadGateEngine {
+    text: String,
+    state: std::sync::Mutex<(usize, bool, bool)>,
+    changed: std::sync::Condvar,
+}
+
+impl SecondReadGateEngine {
+    fn new(text: &str) -> Arc<Self> {
+        Arc::new(Self {
+            text: text.to_string(),
+            state: std::sync::Mutex::new((0, false, false)),
+            changed: std::sync::Condvar::new(),
+        })
+    }
+
+    fn arm_block(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.1 = true;
+        self.changed.notify_all();
+    }
+
+    fn wait_blocked(&self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        while !state.2 {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next, _) = self
+                .changed
+                .wait_timeout(state, deadline - now)
+                .unwrap_or_else(|p| p.into_inner());
+            state = next;
+        }
+        true
+    }
+
+    fn release(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.1 = false;
+        self.changed.notify_all();
+    }
+}
+
+impl OcrEngine for SecondReadGateEngine {
+    fn ocr_image(&self, _image: &DynamicImage) -> ligpit_lib::ocr::Result<OcrOutput> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.0 += 1;
+        if state.0 > 1 {
+            state.2 = true;
+            self.changed.notify_all();
+            while state.1 {
+                state = self.changed.wait(state).unwrap_or_else(|p| p.into_inner());
+            }
+            state.2 = false;
+        }
+        let text = self.text.clone();
+        Ok(OcrOutput {
+            text: text.clone(),
+            lines: vec![OcrLine {
+                text,
+                bbox: None,
+                confidence: Some(0.9),
+            }],
+            engine: "mock".to_string(),
+            duration_ms: 1,
+        })
+    }
+}
+
+#[test]
+fn trash_and_restore_while_reading_keeps_amount_reminder_and_qr_record() {
+    let env = Env::new("qr-folder-remove-restore-reading");
+    let engine = SecondReadGateEngine::new("SCAN FOR MENU");
+    let state = env.ready(Arc::clone(&engine) as _);
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-7746"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, _rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let labelled = state
+        .qr_set_labels(&sha, QrKind::Wifi, Some("Sample Home"), None)
+        .expect("save QR name");
+    let filed = state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-04-10".to_string()),
+                store: Some("Corner Shop".to_string()),
+                item: Some("Lamp".to_string()),
+                total_minor: Some("125000".to_string()),
+                currency: Some("PHP".to_string()),
+                money_direction: Some("out".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("file QR receipt");
+    let due = (chrono::Local::now().date_naive() + chrono::Days::new(4))
+        .format("%Y-%m-%d")
+        .to_string();
+    state
+        .set_reminder(sha.clone(), &due, Some("Keep this reminder"))
+        .expect("set reminder");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(state.wait_until_money_idle(WAIT_TIMEOUT));
+    let filed_path = filed.file.path.clone();
+    let qr_record = read_record(&env.root, &sha)
+        .expect("record reads")
+        .expect("record exists");
+    assert_eq!(qr_record.last_known_rel_path, filed_path);
+
+    engine.arm_block();
+    state.read_again(id).expect("start reading again");
+    assert!(
+        engine.wait_blocked(WAIT_TIMEOUT),
+        "the second reading should be blocked"
+    );
+    state.remove_file(id).expect("remove while reading");
+    let restored = state.restore_removed(id).expect("restore while reading");
+    assert_eq!(restored.file.path, filed_path);
+    engine.release();
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(state.wait_until_money_idle(WAIT_TIMEOUT));
+
+    let view = state.get_file(id).expect("restored row");
+    assert_eq!(view.store.as_deref(), Some("Corner Shop"));
+    assert_eq!(view.item.as_deref(), Some("Lamp"));
+    assert_eq!(view.due_date.as_deref(), Some(due.as_str()));
+    assert_eq!(view.reminder_note.as_deref(), Some("Keep this reminder"));
+    let money_record = ligpit_lib::money::read(&env.root, &sha)
+        .expect("money reads")
+        .expect("money kept");
+    assert_eq!(money_record.total_minor.as_deref(), Some("125000"));
+    assert_eq!(money_record.currency.as_deref(), Some("PHP"));
+    assert_eq!(money_record.last_known_rel_path, filed_path);
+    let qr_after = read_record(&env.root, &sha)
+        .expect("record reads")
+        .expect("record kept");
+    assert_eq!(qr_after.last_known_rel_path, filed_path);
+    let today = chrono::Local::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string();
+    assert!(state
+        .coming_up(&today)
+        .expect("coming up")
+        .iter()
+        .any(|row| row.sha256 == sha));
+    let _ = labelled;
+}
+
+#[test]
+fn restoring_a_trashed_qr_copy_keeps_a_newer_shared_record_from_a_new_copy() {
+    let env = Env::new("qr-folder-restore-keeps-newer-record");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-7747"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, old_rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    state
+        .qr_set_labels(&sha, QrKind::Contact, Some("First Label"), None)
+        .expect("first label");
+    state.remove_file(id).expect("remove first copy");
+    assert!(!record_path(&env.root, &sha).exists());
+
+    let second_source = env.src("wifi-second.png");
+    write_source(&second_source, &bytes);
+    let (second_id, _second_rel, second_sha, second_in_qr) = import_one(&state, &second_source);
+    assert!(second_in_qr);
+    assert_eq!(second_sha, sha);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let second_record = state
+        .qr_set_labels(&sha, QrKind::Contact, Some("Second Label"), None)
+        .expect("new copy gets a new label");
+    assert_eq!(second_record.person_label.as_deref(), Some("Second Label"));
+    let second_path = state.get_file(second_id).expect("second row").path;
+
+    let restored = state.restore_removed(id).expect("restore first copy");
+    assert_ne!(restored.file.path, second_path);
+    let kept = read_record(&env.root, &sha)
+        .expect("record reads")
+        .expect("record kept");
+    assert_eq!(
+        kept.person_label.as_deref(),
+        Some("Second Label"),
+        "restoring the old copy must not overwrite the shared record changed since"
+    );
+    assert_eq!(kept.last_known_rel_path, second_path);
+    assert_eq!(read_file(&env.path(&restored.file.path)), bytes);
+    assert_eq!(read_file(&env.path(&second_path)), bytes);
+    assert!(state
+        .search("Second Label")
+        .expect("search")
+        .results
+        .iter()
+        .any(|hit| hit.path == second_path || hit.path == restored.file.path));
+    let _ = old_rel;
+}
+
+fn normalized_for_secret(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| {
+            !ch.is_whitespace()
+                && !matches!(
+                    *ch,
+                    '-' | '\u{2010}'
+                        | '\u{2011}'
+                        | '\u{2012}'
+                        | '\u{2013}'
+                        | '\u{2014}'
+                        | '\u{2015}'
+                        | '\u{2212}'
+                )
+        })
+        .flat_map(|ch| ch.to_lowercase())
+        .collect()
+}
+
+fn assert_tree_has_no_secret_form(root: &Path, secret: &str) {
+    let needle = normalized_for_secret(secret);
+    assert!(!needle.is_empty());
+    for path in sorted_tree(root) {
+        if path.is_dir() {
+            continue;
+        }
+        let bytes = read_file(&path);
+        let text = String::from_utf8_lossy(&bytes);
+        let compact = normalized_for_secret(&text);
+        assert!(
+            !compact.contains(&needle),
+            "invented secret {secret:?} leaked in a grouped or changed form into {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn payment_receipt_keeps_ordinary_words_and_same_suggestion_as_plain_receipt() {
+    let env = Env::new("qr-folder-payment-keeps-words");
+    let account = "INVENTEDACCOUNT-OCR-4488";
+    let width = 600u32;
+    let plain_width = 599u32;
+    let text = format!(
+        "CORNER SHOP\nDate 2026-08-08\nRice 1250.00\nTotal 11250.00\nDiscount 1 250.00\nMAIN STREET\ncoffee and bread\nBranch 1234\nAccount {account}\nThank you"
+    );
+    let plain_text = "CORNER SHOP\nDate 2026-08-08\nRice 1250.00\nTotal 11250.00\nDiscount 1 250.00\nMAIN STREET\ncoffee and bread\nBranch 1234\nThank you";
+    let engine = WidthEngine::new(&[(width, text.as_str()), (plain_width, plain_text)]);
+    let state = env.ready(engine);
+    let payload = payment_payload_with_nested_fields(
+        "com.example.pay",
+        &[
+            ("01", "2026"),
+            ("02", "1250"),
+            ("03", "MAIN"),
+            ("04", "coffee and bread"),
+            ("05", "1234"),
+            ("06", account),
+        ],
+        "Corner Shop",
+    );
+    let coded_source = env.src("invented-coded-receipt.png");
+    write_source(&coded_source, &png_bytes(&receipt_with_small_qr(&payload)));
+    let plain_source = env.src("invented-plain-receipt.png");
+    let plain_image = RgbImage::from_pixel(plain_width, 900, Rgb([250, 250, 250]));
+    write_source(&plain_source, &png_bytes(&plain_image));
+
+    let coded = state
+        .import_paths(vec![coded_source.to_string_lossy().into_owned()])
+        .expect("coded receipt imports");
+    let plain = state
+        .import_paths(vec![plain_source.to_string_lossy().into_owned()])
+        .expect("plain receipt imports");
+    assert_eq!(coded.len(), 1);
+    assert_eq!(plain.len(), 1);
+    assert!(
+        !coded[0].in_qr_codes,
+        "a receipt with a small code stays ordinary"
+    );
+    let coded_id = coded[0].id.expect("coded id");
+    let plain_id = plain[0].id.expect("plain id");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+
+    let coded_text = state
+        .get_preview_text(coded_id)
+        .expect("coded preview")
+        .text;
+    for kept in [
+        "CORNER SHOP",
+        "2026-08-08",
+        "Rice 1250.00",
+        "Total 11250.00",
+        "Discount 1 250.00",
+        "MAIN STREET",
+        "coffee and bread",
+        "Branch 1234",
+        "Thank you",
+    ] {
+        assert!(
+            coded_text.contains(kept),
+            "ordinary receipt words {kept:?} were lost from {coded_text:?}"
+        );
+    }
+    assert!(
+        !normalized_for_secret(&coded_text).contains(&normalized_for_secret(account)),
+        "account was left in read text: {coded_text:?}"
+    );
+    assert_tree_has_no_secret_form(&env.root, account);
+    assert_tree_has_no_secret_form(&env.app_data, account);
+    assert!(state
+        .search(account)
+        .expect("search account")
+        .results
+        .is_empty());
+    assert!(state
+        .search("4488")
+        .expect("search tail")
+        .results
+        .is_empty());
+
+    let coded_view = state.suggest_file(coded_id).expect("coded suggestion");
+    let plain_view = state.suggest_file(plain_id).expect("plain suggestion");
+    assert_eq!(coded_view.filename, plain_view.filename);
+    assert_eq!(coded_view.base_filename, plain_view.base_filename);
+    assert_eq!(coded_view.date, plain_view.date);
+    assert_eq!(coded_view.store, plain_view.store);
+    assert_eq!(coded_view.shelf, plain_view.shelf);
+    assert_eq!(coded_view.money, plain_view.money);
+    assert_eq!(coded_view.date, "2026-08-08");
+    assert!(coded_view
+        .store
+        .as_deref()
+        .unwrap_or("")
+        .to_lowercase()
+        .contains("corner"));
+    assert!(coded_view.money.is_some(), "the receipt keeps its total");
+}
+
+#[test]
+fn payment_account_is_hidden_in_spaced_hyphenated_split_and_mixed_case_forms() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("spaced", "09175550123", "Account 0917 555 0123"),
+        ("hyphenated", "09175550123", "Account 0917-555-0123"),
+        ("two-line", "09175550123", "Account 0917 555\n0123"),
+        (
+            "other-case",
+            "INVENTEDACCOUNT-Case-7745",
+            "Account inventedaccount-case-7745",
+        ),
+        (
+            "email-case",
+            "Sample.Person@Example.Test",
+            "Mail sample.person@example.test",
+        ),
+    ];
+    for (name, account, printed) in cases {
+        let env = Env::new(&format!("qr-folder-payment-form-{name}"));
+        let width = 600u32;
+        let text = format!(
+            "CORNER SHOP\nDate 2026-08-08\nTotal 11250.00\nMAIN STREET\ncoffee and bread\n{printed}\nThank you"
+        );
+        let engine = WidthEngine::new(&[(width, text.as_str())]);
+        let state = env.ready(engine);
+        let payload = payment_payload_with_nested_fields(
+            "com.example.pay",
+            &[("01", account)],
+            "Corner Shop",
+        );
+        let source = env.src("invented-account-form.png");
+        write_source(&source, &png_bytes(&receipt_with_small_qr(&payload)));
+        let result = state
+            .import_paths(vec![source.to_string_lossy().into_owned()])
+            .expect("receipt imports");
+        assert_eq!(result.len(), 1);
+        assert!(!result[0].in_qr_codes);
+        let id = result[0].id.expect("receipt id");
+        assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+        let preview = state.get_preview_text(id).expect("preview").text;
+        assert!(
+            !normalized_for_secret(&preview).contains(&normalized_for_secret(account)),
+            "{name}: account form was left in read text: {preview:?}"
+        );
+        for kept in [
+            "CORNER SHOP",
+            "2026-08-08",
+            "Total 11250.00",
+            "MAIN STREET",
+            "coffee and bread",
+            "Thank you",
+        ] {
+            assert!(
+                preview.contains(kept),
+                "{name}: ordinary words {kept:?} were lost from {preview:?}"
+            );
+        }
+        assert_tree_has_no_secret_form(&env.root, account);
+        assert_tree_has_no_secret_form(&env.app_data, account);
+        let search_term = if account.contains('@') {
+            "sample.person"
+        } else if account.chars().all(|ch| ch.is_ascii_digit()) {
+            "09175550123"
+        } else {
+            "inventedaccount-case-7745"
+        };
+        assert!(
+            state
+                .search(search_term)
+                .expect("search account")
+                .results
+                .is_empty(),
+            "{name}: account form was found in the index"
+        );
+        assert!(
+            !state
+                .search("CORNER")
+                .expect("search shop")
+                .results
+                .is_empty(),
+            "{name}: surviving words are still indexed"
+        );
+    }
+}
+
+#[test]
+fn payment_value_inside_a_longer_number_leaves_the_number_alone() {
+    let env = Env::new("qr-folder-payment-longer-number");
+    let width = 600u32;
+    let text = "CORNER SHOP\nDate 2026-08-08\nToken 555 0123\nLong 55501234\nPre 15550123\nRice 1250.00\nTotal 11250.00\nDiscount 1 250.00\nMAIN STREET\ncoffee and bread\nThank you";
+    let engine = WidthEngine::new(&[(width, text)]);
+    let state = env.ready(engine);
+    let payload = payment_payload_with_nested_fields(
+        "com.example.pay",
+        &[("01", "1250"), ("02", "5550123")],
+        "Corner Shop",
+    );
+    let source = env.src("invented-longer-number.png");
+    write_source(&source, &png_bytes(&receipt_with_small_qr(&payload)));
+    let result = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("receipt imports");
+    assert_eq!(result.len(), 1);
+    let id = result[0].id.expect("receipt id");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let preview = state.get_preview_text(id).expect("preview").text;
+    for kept in [
+        "Long 55501234",
+        "Pre 15550123",
+        "Rice 1250.00",
+        "Total 11250.00",
+        "Discount 1 250.00",
+        "MAIN STREET",
+        "coffee and bread",
+    ] {
+        assert!(
+            preview.contains(kept),
+            "part of a longer number or ordinary words were cut: {kept:?} missing from {preview:?}"
+        );
+    }
+    assert!(
+        !preview.contains("555 0123"),
+        "the full account value was left in read text: {preview:?}"
+    );
+}
+
+#[test]
+fn wifi_short_or_ordinary_password_is_still_hidden_from_read_text() {
+    for (name, password, text) in [
+        ("short", "cat", "Guest network for the cat\nKeep this line"),
+        ("ordinary", "MAIN", "MAIN STREET\nKeep this line"),
+    ] {
+        let env = Env::new(&format!("qr-folder-wifi-short-{name}"));
+        let width = 600u32;
+        let engine = WidthEngine::new(&[(width, text)]);
+        let state = env.ready(engine);
+        let source = env.src("invented-wifi-short.png");
+        write_source(
+            &source,
+            &png_bytes(&receipt_with_small_qr(&wifi_payload(
+                "Sample Home",
+                password,
+            ))),
+        );
+        let result = state
+            .import_paths(vec![source.to_string_lossy().into_owned()])
+            .expect("receipt imports");
+        assert_eq!(result.len(), 1);
+        let id = result[0].id.expect("receipt id");
+        assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+        let preview = state.get_preview_text(id).expect("preview").text;
+        assert!(
+            !preview.contains(password),
+            "{name}: short Wi-Fi password was left in read text: {preview:?}"
+        );
+        assert!(preview.contains("Keep this line"));
+        let search_term = if password == "cat" { "cat" } else { "main" };
+        assert!(
+            state
+                .search(search_term)
+                .expect("search password")
+                .results
+                .is_empty(),
+            "{name}: Wi-Fi password was indexed"
+        );
+        for path in sorted_tree(&env.root.join(".ligpit").join("ocr")) {
+            if path.is_file() {
+                let saved = String::from_utf8_lossy(&read_file(&path)).into_owned();
+                assert!(
+                    !saved.contains(password),
+                    "{name}: Wi-Fi password was saved in {}",
+                    path.display()
+                );
+            }
+        }
+    }
 }

@@ -2575,6 +2575,7 @@ impl AppState {
         if let Some(pause) = super::testing::take_filing_pause_for(&row.vault_rel_path) {
             pause.enter_and_wait();
         }
+        self.ensure_session_current(&session)?;
 
         let in_inbox = row
             .vault_rel_path
@@ -2629,6 +2630,7 @@ impl AppState {
             {
                 pause.enter_and_wait();
             }
+            self.ensure_session_current(&session)?;
             let (shared_existing, changed_shared) =
                 self.ingest_changed_inbox_file(&session, &row, &source_path, &actual_sha, &edits)?;
             let message = if changed_shared {
@@ -2659,6 +2661,7 @@ impl AppState {
         {
             pause.enter_and_wait();
         }
+        self.ensure_session_current(&session)?;
         let suggestion = raw_suggestion_for_row_with_text(&session, &row, &ocr_text);
         let details = resolve_filing_details(previous_metadata.as_ref(), &suggestion, &prepared);
         let auto_record_allowed = !matches!(suggestion.doc_kind, DocKind::Id | DocKind::Letter);
@@ -3274,6 +3277,7 @@ impl AppState {
         if let Some(pause) = super::testing::take_edit_pause_for(&row.vault_rel_path) {
             pause.enter_and_wait();
         }
+        self.ensure_session_current(&session)?;
         let mut metadata_record = previous_metadata
             .clone()
             .unwrap_or_else(|| metadata_from_row(&row));
@@ -3928,10 +3932,22 @@ impl AppState {
         let current_money_result = money::read(&session.root, &record.sha256);
         let current_money_unreadable = current_money_result.is_err();
         let current_money = current_money_result.ok().flatten();
+        let filed_path_held_elsewhere = session
+            .db
+            .files()
+            .map(|rows| {
+                rows.iter().any(|other| {
+                    other.id != id
+                        && other.sha256 == record.sha256
+                        && metadata::same_rel_path(&other.vault_rel_path, &record.filed_rel_path)
+                })
+            })
+            .unwrap_or(false);
         #[cfg(debug_assertions)]
         if let Some(pause) = super::testing::take_undo_pause_for(&record.filed_rel_path) {
             pause.enter_and_wait();
         }
+        self.ensure_session_current(&session)?;
         let (restored_rel_path, restored_filename) = {
             let _storage = self.lock_storage();
             let restore_year_rel = crate::vault::is_year_dir_rel(&restore_parent_rel)
@@ -4036,6 +4052,19 @@ impl AppState {
                         }
                     };
                     details_saved &= money_saved;
+                } else if !filed_path_held_elsewhere {
+                    // A later typed change is kept, but a record that was
+                    // pointing at the filing's moved path must follow the row
+                    // back to where Undo put it.
+                    if let Some(mut kept) = current_money.clone() {
+                        if metadata::same_rel_path(
+                            &kept.last_known_rel_path,
+                            &record.filed_rel_path,
+                        ) {
+                            kept.last_known_rel_path = restored_rel_path.clone();
+                            details_saved &= write_money_record(&session.root, &kept).is_ok();
+                        }
+                    }
                 }
             }
         } else if !current_money_unreadable {
@@ -4050,6 +4079,12 @@ impl AppState {
                         None => money::remove(&session.root, &record.sha256).is_ok(),
                     };
                     details_saved &= restored;
+                } else if !filed_path_held_elsewhere
+                    && metadata::same_rel_path(&current.last_known_rel_path, &record.filed_rel_path)
+                {
+                    let mut kept = current.clone();
+                    kept.last_known_rel_path = restored_rel_path.clone();
+                    details_saved &= write_money_record(&session.root, &kept).is_ok();
                 }
             }
         }
@@ -4082,7 +4117,20 @@ impl AppState {
             .clone()
             .unwrap_or_else(|| Metadata::new(&record.sha256, &restored_rel_path));
         let shared_restore = if changed_apart_from_turn {
-            Some(current_for_restore)
+            let mut kept = current_for_restore;
+            if !filed_path_held_elsewhere
+                && current_metadata.is_some()
+                && metadata::same_rel_path(&kept.last_known_rel_path, &record.filed_rel_path)
+            {
+                kept.last_known_rel_path = restored_rel_path.clone();
+                let saved =
+                    metadata_writable && metadata::write_metadata(&session.root, &kept).is_ok();
+                details_saved &= saved;
+                if !details_saved {
+                    pending_restore = Some(Some(kept.clone()));
+                }
+            }
+            Some(kept)
         } else if other_holder {
             let unchanged = record.written_metadata.as_ref().is_some_and(|written| {
                 metadata_unchanged_apart_from_turn(written, current_metadata.as_ref())

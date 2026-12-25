@@ -8,7 +8,6 @@ use crate::settings;
 use crate::sync::{self, SyncKind};
 use crate::vault::{self as vault_mod, VaultIssue};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -341,10 +340,7 @@ impl AppState {
                 message: None,
                 recovery: Vec::new(),
             };
-            inner.last_filed = HashMap::new();
-            inner.undo_records = HashMap::new();
-            inner.next_filing_seq = 1;
-            inner.session_created_year_dirs.clear();
+            inner.clear_vault_history();
         }
     }
 
@@ -382,9 +378,27 @@ impl AppState {
             crate::leftovers::cleanup_vault_work_files(&layout.root);
             let _ = vault_mod::prepare_created_year_dirs(&layout.root);
         }
-        let previous_settings = self.read_settings_for_update()?;
+        let mut previous_settings = self.read_settings_for_update()?;
+        if previous_settings.vault_path.is_none() {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let known_vault = inner
+                .session
+                .as_ref()
+                .map(|session| session.root.clone())
+                .or_else(|| inner.status.vault.as_deref().map(PathBuf::from));
+            previous_settings.vault_path = known_vault;
+        }
+        let restore_vault_path = previous_settings.vault_path.clone();
         if super::take_fail_next_settings_write()
-            || settings::update_settings_or_repair(&self.app_data_dir, |_| {}).is_err()
+            || settings::update_settings_or_repair(&self.app_data_dir, |current| {
+                if current.vault_path.is_none() {
+                    current.vault_path = restore_vault_path;
+                }
+            })
+            .is_err()
         {
             return Err(CommandError::new(
                 "settingsWriteFailed",
@@ -518,9 +532,7 @@ impl AppState {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             inner.session = Some(Arc::new(session));
             inner.status = status;
-            inner.last_filed = HashMap::new();
-            inner.undo_records = HashMap::new();
-            inner.next_filing_seq = 1;
+            inner.clear_vault_history();
             inner.session_created_year_dirs = session_created_year_dirs;
         }
         remove_index_files(&backup_path);
@@ -557,7 +569,21 @@ impl AppState {
     pub fn set_mute(&self, mute: bool) -> Result<SettingsView, CommandError> {
         self.wait_initialized();
         let _maintenance = self.lock_lifecycle();
+        let known_vault = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner
+                .session
+                .as_ref()
+                .map(|session| session.root.clone())
+                .or_else(|| inner.status.vault.as_deref().map(PathBuf::from))
+        };
         let (current, _) = settings::update_settings_or_repair(&self.app_data_dir, |current| {
+            if current.vault_path.is_none() {
+                current.vault_path = known_vault;
+            }
             current.mute = mute;
         })
         .map_err(|_| {

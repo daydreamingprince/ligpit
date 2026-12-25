@@ -2491,6 +2491,34 @@ fn scan_vault_inner(
             ),
         }
     }
+    for (sha256, paths) in &paths_by_sha {
+        let Some(&new_path) = paths.first() else {
+            continue;
+        };
+        let Ok(Some(record)) = crate::money::read(&root, sha256) else {
+            continue;
+        };
+        if paths
+            .iter()
+            .any(|path| metadata::same_rel_path(path, &record.last_known_rel_path))
+        {
+            continue;
+        }
+        let target = metadata_records
+            .get(*sha256)
+            .map(|record| record.last_known_rel_path.as_str())
+            .filter(|path| {
+                paths
+                    .iter()
+                    .any(|present| metadata::same_rel_path(present, path))
+            })
+            .unwrap_or(new_path);
+        if metadata::same_rel_path(&record.last_known_rel_path, target) {
+            continue;
+        }
+        // v0.1.0 moves and renames leave the money record path at the old place.
+        let _ = crate::money::carry_over(&root, sha256, sha256, target);
+    }
     drop(paths_by_sha);
 
     let mut requeued_ocr = 0usize;
@@ -2873,6 +2901,7 @@ pub fn rebuild_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, V
         // File ids belong to one index build; every rebuild assigns fresh ids.
         // Nothing outside the current index should rely on an old id.
         let tx = conn.unchecked_transaction()?;
+        db::ensure_file_id_highwater(&tx)?;
         tx.execute("DELETE FROM files", [])?;
         tx.execute("DELETE FROM reminders", [])?;
         tx.execute("DELETE FROM files_fts", [])?;
@@ -3276,6 +3305,7 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
             conn.query_row("SELECT COUNT(*) FROM reminders", [], |row| row.get(0))?
         } else {
             let tx = conn.unchecked_transaction()?;
+            db::ensure_file_id_highwater(&tx)?;
             for row in &removed {
                 tx.execute("DELETE FROM files_fts WHERE rowid = ?1", [row.id])?;
                 tx.execute("DELETE FROM files WHERE id = ?1", [row.id])?;

@@ -1679,3 +1679,115 @@ fn real_system_trash_moves_and_puts_back_an_invented_file() {
         "the file should have left the Trash"
     );
 }
+
+#[test]
+fn restoring_a_taken_name_moves_the_kept_money_record_path_too() {
+    let (env, state) = fixture(
+        mock_engine("Pine Mart\nTOTAL 45.00\nThank you"),
+        "ligpit-remove-money-taken",
+    );
+    let (id, _rel, sha) = import_ready(&state, env.temp.path(), "money.png", 61);
+    let filed = money_file_paper(&state, id, "4500", "PHP", "Pine Mart");
+    let original_path = filed.file.path.clone();
+    state.remove_file(id).expect("remove");
+    write_file(
+        &env.vault_file(&original_path),
+        b"another paper now lives here",
+    );
+    let restored = state.restore_removed(id).expect("restore with taken name");
+    assert_eq!(restored.restored_name, "changed");
+    assert_ne!(restored.file.path, original_path);
+    let kept = money::read(&env.root, &sha)
+        .expect("read money")
+        .expect("money record exists");
+    assert_eq!(kept.currency.as_deref(), Some("PHP"));
+    assert_eq!(kept.total_minor.as_deref(), Some("4500"));
+    assert_eq!(
+        kept.last_known_rel_path, restored.file.path,
+        "a kept money record must follow the restored file name"
+    );
+}
+
+#[test]
+fn restoring_one_identical_copy_first_brings_back_the_money_record_removed_with_the_last_copy() {
+    let (env, state) = fixture(
+        mock_engine("Pine Mart\nTOTAL 45.00\nThank you"),
+        "ligpit-remove-money-twin-restore-first",
+    );
+    let (id, _rel, sha) = import_ready(&state, env.temp.path(), "twin-one.png", 53);
+    let filed = money_file_paper(&state, id, "4500", "PHP", "Pine Mart");
+    let money_path = money::record_path(&env.root, &sha);
+    let money_bytes = read_file(&money_path);
+    let twin_path = env.root.join("Inbox").join("twin-two.png");
+    write_file(&twin_path, &read_file(&env.vault_file(&filed.file.path)));
+    drop(state);
+
+    let state = env.open(mock_engine("Pine Mart\nTOTAL 45.00\nThank you"));
+    state.vault_use_existing(&env.root).expect("open existing");
+    state.rebuild_index().expect("reindex twin");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let filed_id = state
+        .list_shelf("Receipts")
+        .expect("shelf")
+        .into_iter()
+        .find(|view| view.sha256 == sha)
+        .expect("filed paper")
+        .id;
+    let twin_id = state
+        .list_inbox()
+        .expect("inbox")
+        .into_iter()
+        .find(|view| view.sha256 == sha)
+        .expect("twin paper")
+        .id;
+    state.remove_file(filed_id).expect("remove filed copy");
+    state.remove_file(twin_id).expect("remove last copy");
+    assert!(!money_path.exists());
+
+    state
+        .restore_removed(filed_id)
+        .expect("restore filed copy first");
+    assert_eq!(
+        read_file(&money_path),
+        money_bytes,
+        "restoring the filed copy brings the shared money record back"
+    );
+    let restored = money::read(&env.root, &sha)
+        .expect("read money")
+        .expect("money record back");
+    assert_eq!(restored.currency.as_deref(), Some("PHP"));
+    assert_eq!(restored.last_known_rel_path, filed.file.path);
+
+    state.restore_removed(twin_id).expect("restore twin later");
+    assert_eq!(
+        read_file(&money_path),
+        money_bytes,
+        "restoring the second copy after the first does not overwrite the shared record"
+    );
+}
+
+#[test]
+fn importing_a_new_paper_after_removal_does_not_take_the_removed_id_or_get_replaced_by_restore() {
+    let (env, state) = fixture(mock_engine("FIRST TOKEN 9501"), "ligpit-remove-id-reuse");
+    let (first_id, first_rel, first_sha) = import_ready(&state, env.temp.path(), "first.png", 61);
+    state.remove_file(first_id).expect("remove first");
+    let (second_id, second_rel, second_sha) =
+        import_ready(&state, env.temp.path(), "second.png", 62);
+    assert_ne!(
+        second_id, first_id,
+        "a new paper must not reuse the id of a removed paper"
+    );
+    assert_ne!(second_sha, first_sha);
+
+    let restored = state.restore_removed(first_id).expect("restore first");
+    assert_eq!(restored.file.id, first_id);
+    assert_eq!(restored.file.path, first_rel);
+    let second = state
+        .get_file(second_id)
+        .expect("second paper must still be indexed after restoring first");
+    assert_eq!(second.path, second_rel);
+    assert_eq!(second.sha256, second_sha);
+    assert_eq!(state.list_inbox().expect("inbox").len(), 2);
+    assert!(env.vault_file(&first_rel).is_file());
+    assert!(env.vault_file(&second_rel).is_file());
+}

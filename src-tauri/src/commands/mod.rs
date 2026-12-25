@@ -405,6 +405,25 @@ pub(crate) struct Inner {
     qr_undo: HashMap<i64, QrUndoRecord>,
 }
 
+impl Inner {
+    /// Clears everything remembered for one Vault session: undo steps,
+    /// shown names, removed records, copied marks and filed hints. Switching
+    /// the Vault, even back to the same folder, starts a fresh history.
+    fn clear_vault_history(&mut self) {
+        self.last_filed.clear();
+        self.undo_records.clear();
+        self.money_set_undo.clear();
+        self.next_filing_seq = 1;
+        self.session_created_year_dirs.clear();
+        self.shown_names.clear();
+        self.own_filenames.clear();
+        self.removed.clear();
+        self.copied_in.clear();
+        self.import_undo.clear();
+        self.qr_undo.clear();
+    }
+}
+
 enum InitPhase {
     Pending,
     Running,
@@ -1001,6 +1020,29 @@ impl AppState {
         }
     }
 
+    /// Refuses work that was paused or waited across a Vault switch, before
+    /// it changes files in the old Vault or its closed index.
+    pub(crate) fn ensure_session_current(
+        &self,
+        session: &Arc<VaultSession>,
+    ) -> Result<(), CommandError> {
+        self.wait_initialized();
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner.status.state == VaultState::Ready
+            && inner
+                .session
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, session))
+        {
+            Ok(())
+        } else {
+            Err(CommandError::vault_changed())
+        }
+    }
+
     pub(crate) fn session_opt(&self) -> Option<Arc<VaultSession>> {
         self.wait_initialized();
         let inner = self
@@ -1448,6 +1490,54 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .removed
             .remove(&id);
+    }
+
+    /// Identical copies share one money or QR record. When the last copy was
+    /// removed its record bytes were saved on that copy; restoring an earlier
+    /// copy first can still bring the shared record back from it.
+    pub(crate) fn borrow_removed_record_bytes(
+        &self,
+        vault_root: &Path,
+        sha256: &str,
+        except_id: i64,
+    ) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut money = None;
+        let mut qr = None;
+        for (id, record) in &inner.removed {
+            if *id == except_id || record.vault_root != vault_root || record.row.sha256 != sha256 {
+                continue;
+            }
+            if money.is_none() {
+                money = record.removed_money.clone();
+            }
+            if qr.is_none() {
+                qr = record.removed_qr.clone();
+            }
+        }
+        (money, qr)
+    }
+
+    pub(crate) fn clear_borrowed_removed_record_bytes(
+        &self,
+        vault_root: &Path,
+        sha256: &str,
+        except_id: i64,
+    ) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (id, record) in &mut inner.removed {
+            if *id == except_id || record.vault_root != vault_root || record.row.sha256 != sha256 {
+                continue;
+            }
+            record.removed_money = None;
+            record.removed_qr = None;
+        }
     }
 
     pub(crate) fn mark_copied_in(&self, sha256: &str) {

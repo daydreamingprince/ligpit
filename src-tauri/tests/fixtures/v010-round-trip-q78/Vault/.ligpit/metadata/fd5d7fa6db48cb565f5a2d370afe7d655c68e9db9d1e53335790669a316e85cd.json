@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "sha256": "fd5d7fa6db48cb565f5a2d370afe7d655c68e9db9d1e53335790669a316e85cd",
+  "last_known_rel_path": "Receipts/2024/hand-moved.png",
+  "store": "Sample Clinic",
+  "item": "Invented Hand Moved",
+  "date": "2024-05-05",
+  "due_date": "2027-11-05",
+  "reminder_note": "Invented moved reminder",
+  "state": "pending",
+  "snoozed_until": null,
+  "filed_at_us": 1798233082275653
+}
