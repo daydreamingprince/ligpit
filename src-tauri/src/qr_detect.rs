@@ -325,6 +325,10 @@ fn scan_luma_both(
     started: Instant,
     limit: usize,
 ) -> Result<Vec<DetectedCode>, DetectError> {
+    // Counted here, on the thread that asked, so tests running side by side
+    // never see each other's looks.
+    #[cfg(debug_assertions)]
+    testing::record_decoder_run();
     let width = luma.width();
     let height = luma.height();
     let mut found: Vec<DetectedCode> = Vec::new();
@@ -870,8 +874,6 @@ fn scan_luma(
     limit: usize,
     started: Instant,
 ) -> Result<Vec<DetectedCode>, DetectError> {
-    #[cfg(debug_assertions)]
-    testing::record_decoder_run();
     let mut prepared = rqrr::PreparedImage::prepare(luma);
     let grids = prepared.detect_grids();
     if started.elapsed() > MAX_DETECT_TIME {
@@ -982,11 +984,11 @@ pub mod testing {
     }
 
     static FINDER_RUNS: AtomicUsize = AtomicUsize::new(0);
-    static DECODER_RUNS: AtomicUsize = AtomicUsize::new(0);
     static BLUR_LOOKS: AtomicUsize = AtomicUsize::new(0);
     static SCALE_LOOKS: AtomicUsize = AtomicUsize::new(0);
 
     thread_local! {
+        static DECODER_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         static FULL_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
@@ -1003,15 +1005,15 @@ pub mod testing {
     }
 
     pub(crate) fn record_decoder_run() {
-        DECODER_RUNS.fetch_add(1, Ordering::SeqCst);
+        DECODER_RUNS.with(|runs| runs.set(runs.get() + 1));
     }
 
     pub fn decoder_runs() -> usize {
-        DECODER_RUNS.load(Ordering::SeqCst)
+        DECODER_RUNS.with(|runs| runs.get())
     }
 
     pub fn reset_decoder_runs() {
-        DECODER_RUNS.store(0, Ordering::SeqCst);
+        DECODER_RUNS.with(|runs| runs.set(0));
     }
 
     pub(crate) fn record_blur_look() {
@@ -1169,7 +1171,9 @@ mod tests {
     fn a_real_code_passes_the_finder_mark_look() {
         let page = code_page("SAMPLE CODE 8842");
         assert!(may_contain_qr(&page, Instant::now(), WIDE_FINDER_LIMITS));
+        testing::reset_decoder_runs();
         let codes = detect_codes(&page).expect("detect");
+        assert!(testing::decoder_runs() >= 1, "the decoder run is counted");
         assert_eq!(codes.len(), 1);
         assert_eq!(codes[0].payload.expose(), b"SAMPLE CODE 8842");
     }
