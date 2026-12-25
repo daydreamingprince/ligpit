@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { clearMocks } from '@tauri-apps/api/mocks';
 import { installFakeCore } from '../../dev/fakeCore';
 import { moneyDemo } from '../../dev/moneyDemo';
@@ -13,6 +13,8 @@ const open = async (money = moneyDemo(), onLook = vi.fn(), onBack = vi.fn()) => 
   const core = installFakeCore({ money });
   render(<MoneyPage onLook={onLook} onBack={onBack} />);
   await screen.findByRole('article', { name: /December 2026/ });
+  // The page listens for keys just after it draws, so let that happen before a test presses one.
+  await act(async () => {});
   return { core, onLook, onBack };
 };
 const press = (key: string) => fireEvent.keyDown(window, { key });
