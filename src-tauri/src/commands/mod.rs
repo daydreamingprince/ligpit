@@ -34,8 +34,6 @@ pub use files::{
     FileEdits, FileResult, FileView, ImportUndoResult, PageImage, PreviewText, ReminderView,
     ShelfSummary, SuggestionView, UndoResult,
 };
-pub type UndoImportResult = ImportUndoResult;
-pub type UndoDropResult = ImportUndoResult;
 pub use reminders::ReminderRow;
 pub use remove::{RemovalCheck, RemoveResult};
 pub use search::SearchResult;
@@ -345,6 +343,7 @@ pub(crate) struct FilingUndoRecord {
 pub(crate) struct ImportUndoEntry {
     pub(crate) id: i64,
     pub(crate) vault_root: PathBuf,
+    pub(crate) source_path: PathBuf,
     pub(crate) rel_path: String,
     pub(crate) sha256: String,
     pub(crate) wrote_qr_record: bool,

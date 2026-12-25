@@ -2922,21 +2922,26 @@ pub fn read_record(vault: &Path, sha256: &str) -> Result<Option<QrRecord>, QrSto
 pub(crate) const QR_CODES_FOLDER: &str = "QR Codes";
 
 // A page is mainly a code when detected code polygons cover at least this much
-// of the page and at most this much of the remaining page differs from the
-// page's border background (other text, pictures or furniture). Each code box
-// is padded by 21% of its side to include the quiet zone around the code.
+// of the page and the rest of the page does not look like paper full of small
+// text. Each code box is padded by 21% of its side to include the quiet zone.
 // When in doubt the picture stays ordinary paper.
 const MIN_CODE_AREA_FRACTION: f64 = 0.04;
-const MAX_OTHER_INK_FRACTION: f64 = 0.03;
 const CODE_QUIET_PAD_FRACTION: f32 = 0.21;
-const OTHER_INK_DIFFERENCE: u8 = 64;
 
-// A large, dense picture is treated as ordinary paper without a full decode.
-// This keeps dropping ordinary photos fast; QR screenshots are much smaller
-// per pixel. The numbers are deliberately conservative: unsure means ordinary.
-const DENSE_PHOTO_MIN_PIXELS: u64 = 100_000;
-const DENSE_PHOTO_MIN_BYTES: u64 = 16 * 1024;
-const DENSE_PHOTO_BYTES_PER_PIXEL_DENOMINATOR: u64 = 8;
+// Text is measured on a small copy of the page. Thin strokes stand out from
+// their local background, then form short horizontal bands with several ink
+// runs. Flat blocks, colour, pictures and sensor noise do not form many such
+// bands. The numbers are tuned only on the choose half of the invented
+// picture test set.
+const TEXT_ANALYSIS_LONG_SIDE: u32 = 600;
+const TEXT_HIGH_PASS_RADIUS: i32 = 2;
+const TEXT_INK_DIFFERENCE: u8 = 24;
+const TEXT_MIN_ROW_INK_FRACTION: f64 = 0.02;
+const TEXT_MIN_ROW_INK_PIXELS: u32 = 4;
+const TEXT_MIN_ROW_RUNS: u32 = 2;
+const TEXT_MAX_LINE_HEIGHT: u32 = 36;
+const TEXT_MIN_LINE_RUNS: f32 = 1.8;
+const MAX_OTHER_TEXT_LINES: usize = 12;
 
 pub(crate) fn kind_folder_name(kind: QrKind) -> String {
     paths::sanitize_component(kind.display_name())
@@ -2976,78 +2981,32 @@ fn polygon_area(corners: &[[f32; 2]; 4]) -> f64 {
 
 pub(crate) struct ClassifiedPicture {
     pub(crate) understanding: Understanding,
-    pub(crate) redactions: Vec<Secret>,
 }
 
-fn push_redaction(redactions: &mut Vec<Secret>, value: &str) {
-    if value.is_empty() {
-        return;
-    }
-    if redactions.iter().any(|secret| secret.expose() == value) {
-        return;
-    }
-    redactions.push(Secret::new(value));
-}
-
-fn payload_redactions(payload: &[u8]) -> Vec<Secret> {
-    let mut redactions = secrets_to_remove(payload);
-    let Ok(text) = std::str::from_utf8(payload) else {
-        return redactions;
-    };
-    let text = text.trim();
-    if text.len() <= 512 {
-        push_redaction(&mut redactions, text);
-    }
-    for part in text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')) {
-        let has_digit = part.chars().any(|ch| ch.is_ascii_digit());
-        let has_letter = part.chars().any(|ch| ch.is_ascii_alphabetic());
-        if has_digit && ((has_letter && part.len() >= 8) || (!has_letter && part.len() >= 6)) {
-            push_redaction(&mut redactions, part);
-        }
-    }
-    if let Some(rest) = text.split_once('?').map(|(_, rest)| rest) {
-        for pair in rest.split('&') {
-            if let Some((key, value)) = pair.split_once('=') {
-                let key = key.to_ascii_lowercase();
-                if matches!(
-                    key.as_str(),
-                    "secret" | "key" | "password" | "token" | "account" | "recovery"
-                ) {
-                    push_redaction(&mut redactions, value);
-                }
-            }
-        }
-    }
-    redactions
-}
-
-/// Replaces any known secret or full payload inside a source file name before
-/// it appears in a reply. Ordinary names without secrets are unchanged.
-pub(crate) fn scrub_source_name(source_name: &str, redactions: &[Secret]) -> String {
-    let mut scrubbed = source_name.to_string();
-    for secret in redactions {
-        let value = secret.expose();
-        if !value.is_empty() && scrubbed.contains(value) {
-            scrubbed = scrubbed.replace(value, "[hidden]");
-        }
-    }
-    scrubbed
-}
-
-fn classify_decoded_picture(image: &image::DynamicImage) -> Option<ClassifiedPicture> {
-    let codes = crate::qr_detect::detect_codes(image).ok()?;
-    if codes.is_empty() {
-        return None;
-    }
-    let total_code_area: f64 = codes
+/// Understands the picture's codes together. One code keeps its kind; several
+/// codes of the same kind keep that kind, while mixed kinds become `Other`.
+fn understanding_for_codes(codes: &[crate::qr_detect::DetectedCode]) -> Option<Understanding> {
+    let first = codes.first()?;
+    let mut understanding = understand(first.payload.expose());
+    let first_kind = understanding.kind;
+    if codes
         .iter()
-        .map(|code| polygon_area(&code.corners))
-        .sum::<f64>()
-        .clamp(0.0, 1.0);
-    if !total_code_area.is_finite() || total_code_area < MIN_CODE_AREA_FRACTION {
-        return None;
+        .skip(1)
+        .any(|code| understand(code.payload.expose()).kind != first_kind)
+    {
+        understanding.kind = QrKind::Other;
     }
-    let boxes: Vec<(f32, f32, f32, f32)> = codes
+    Some(understanding)
+}
+
+struct PictureMeasure {
+    understanding: Understanding,
+    code_area: f64,
+    text_lines: usize,
+}
+
+fn code_boxes(codes: &[crate::qr_detect::DetectedCode]) -> Vec<(f32, f32, f32, f32)> {
+    codes
         .iter()
         .map(|code| {
             let mut min_x = f32::MAX;
@@ -3055,9 +3014,6 @@ fn classify_decoded_picture(image: &image::DynamicImage) -> Option<ClassifiedPic
             let mut max_x = f32::MIN;
             let mut max_y = f32::MIN;
             for corner in code.corners {
-                if !corner[0].is_finite() || !corner[1].is_finite() {
-                    return (1.0, 1.0, 0.0, 0.0);
-                }
                 min_x = min_x.min(corner[0]);
                 min_y = min_y.min(corner[1]);
                 max_x = max_x.max(corner[0]);
@@ -3071,63 +3027,286 @@ fn classify_decoded_picture(image: &image::DynamicImage) -> Option<ClassifiedPic
                 (max_y + pad).min(1.0),
             )
         })
-        .collect();
-    let luma = image.to_luma8();
-    let (width, height) = (luma.width(), luma.height());
+        .collect()
+}
+
+fn fill_luma_grid(
+    dst: &mut [u8],
+    gw: usize,
+    gh: usize,
+    width: usize,
+    height: usize,
+    bytes: &[u8],
+    channels: usize,
+) {
+    let mut xs = Vec::with_capacity(gw);
+    for gx in 0..gw {
+        let x0 = ((gx as u64 * width as u64) / gw as u64) as usize;
+        let x1 = (((gx as u64 + 1) * width as u64) / gw as u64) as usize;
+        let second = if x1 > x0 + 1 { x0 + (x1 - x0) / 2 } else { x0 };
+        xs.push((x0.min(width - 1), second.min(width - 1)));
+    }
+    let mut ys = Vec::with_capacity(gh);
+    for gy in 0..gh {
+        let y0 = ((gy as u64 * height as u64) / gh as u64) as usize;
+        let y1 = (((gy as u64 + 1) * height as u64) / gh as u64) as usize;
+        let second = if y1 > y0 + 1 { y0 + (y1 - y0) / 2 } else { y0 };
+        ys.push((y0.min(height - 1), second.min(height - 1)));
+    }
+    if channels == 3 {
+        let stride = width * 3;
+        for (gy, &(ya, yb)) in ys.iter().enumerate() {
+            let row_a = ya * stride;
+            let row_b = yb * stride;
+            let row = gy * gw;
+            for gx in 0..gw {
+                let (xa, xb) = xs[gx];
+                let a = row_a + xa * 3;
+                let b = row_a + xb * 3;
+                let c = row_b + xa * 3;
+                let d = row_b + xb * 3;
+                let sum = (u32::from(bytes[a]) * 2
+                    + u32::from(bytes[a + 1]) * 5
+                    + u32::from(bytes[a + 2])
+                    + u32::from(bytes[b]) * 2
+                    + u32::from(bytes[b + 1]) * 5
+                    + u32::from(bytes[b + 2])
+                    + u32::from(bytes[c]) * 2
+                    + u32::from(bytes[c + 1]) * 5
+                    + u32::from(bytes[c + 2])
+                    + u32::from(bytes[d]) * 2
+                    + u32::from(bytes[d + 1]) * 5
+                    + u32::from(bytes[d + 2]))
+                    / 32;
+                dst[row + gx] = sum as u8;
+            }
+        }
+        return;
+    }
+    for (gy, &(ya, yb)) in ys.iter().enumerate() {
+        let row = gy * gw;
+        for gx in 0..gw {
+            let (xa, xb) = xs[gx];
+            let mut sum = 0u32;
+            for sy in [ya, yb] {
+                for sx in [xa, xb] {
+                    let index = (sy * width + sx) * channels;
+                    let value = match channels {
+                        1 | 2 => u32::from(bytes[index]),
+                        _ => {
+                            let r = u32::from(bytes[index]);
+                            let g = u32::from(bytes[index + 1]);
+                            let b = u32::from(bytes[index + 2]);
+                            (r * 2 + g * 5 + b) / 8
+                        }
+                    };
+                    sum += value;
+                }
+            }
+            dst[row + gx] = (sum / 4) as u8;
+        }
+    }
+}
+
+pub(crate) fn luma_grid(image: &image::DynamicImage, grid_w: u32, grid_h: u32) -> Vec<u8> {
+    let (gw, gh) = (grid_w as usize, grid_h as usize);
+    let (width, height) = (image.width(), image.height());
+    let mut grid = vec![0u8; gw * gh];
     if width == 0 || height == 0 {
-        return None;
+        return grid;
     }
-    let mut border_sum = 0u64;
-    let mut border_count = 0u64;
-    for x in 0..width {
-        for y in [0, height - 1] {
-            border_sum += u64::from(luma.get_pixel(x, y).0[0]);
-            border_count += 1;
+    match image {
+        image::DynamicImage::ImageLuma8(buffer) => fill_luma_grid(
+            &mut grid,
+            gw,
+            gh,
+            width as usize,
+            height as usize,
+            buffer.as_raw(),
+            1,
+        ),
+        image::DynamicImage::ImageLumaA8(buffer) => fill_luma_grid(
+            &mut grid,
+            gw,
+            gh,
+            width as usize,
+            height as usize,
+            buffer.as_raw(),
+            2,
+        ),
+        image::DynamicImage::ImageRgb8(buffer) => fill_luma_grid(
+            &mut grid,
+            gw,
+            gh,
+            width as usize,
+            height as usize,
+            buffer.as_raw(),
+            3,
+        ),
+        image::DynamicImage::ImageRgba8(buffer) => fill_luma_grid(
+            &mut grid,
+            gw,
+            gh,
+            width as usize,
+            height as usize,
+            buffer.as_raw(),
+            4,
+        ),
+        _ => {
+            let rgb = image.to_rgb8();
+            fill_luma_grid(
+                &mut grid,
+                gw,
+                gh,
+                width as usize,
+                height as usize,
+                rgb.as_raw(),
+                3,
+            );
         }
     }
-    for y in 0..height {
-        for x in [0, width - 1] {
-            border_sum += u64::from(luma.get_pixel(x, y).0[0]);
-            border_count += 1;
-        }
+    grid
+}
+
+fn paper_text_lines(image: &image::DynamicImage, boxes: &[(f32, f32, f32, f32)]) -> usize {
+    let (width, height) = (image.width(), image.height());
+    if width == 0 || height == 0 {
+        return 0;
     }
-    let background = if border_count == 0 {
-        255
+    let (grid_w, grid_h) = if width.max(height) <= TEXT_ANALYSIS_LONG_SIDE {
+        (width, height)
+    } else if width >= height {
+        (
+            TEXT_ANALYSIS_LONG_SIDE.max(1),
+            ((u64::from(height) * u64::from(TEXT_ANALYSIS_LONG_SIDE) + u64::from(width) / 2)
+                / u64::from(width))
+            .max(1) as u32,
+        )
     } else {
-        (border_sum / border_count) as u8
+        (
+            ((u64::from(width) * u64::from(TEXT_ANALYSIS_LONG_SIDE) + u64::from(height) / 2)
+                / u64::from(height))
+            .max(1) as u32,
+            TEXT_ANALYSIS_LONG_SIDE.max(1),
+        )
     };
-    let mut outside = 0u64;
-    let mut ink = 0u64;
-    for y in 0..height {
-        let fy = (y as f32 + 0.5) / height as f32;
-        for x in 0..width {
-            let fx = (x as f32 + 0.5) / width as f32;
+    let (gw, gh) = (grid_w as usize, grid_h as usize);
+    let grid = luma_grid(image, grid_w, grid_h);
+    let stride = gw + 1;
+    let mut integral = vec![0u64; (gw + 1) * (gh + 1)];
+    for y in 0..gh {
+        let mut row_sum = 0u64;
+        for x in 0..gw {
+            row_sum += u64::from(grid[y * gw + x]);
+            integral[(y + 1) * stride + x + 1] = integral[y * stride + x + 1] + row_sum;
+        }
+    }
+    let radius = TEXT_HIGH_PASS_RADIUS;
+    let mut outside = vec![0u32; gh];
+    let mut row_ink = vec![0u32; gh];
+    let mut row_runs = vec![0u32; gh];
+    for gy in 0..gh {
+        let fy = (gy as f32 + 0.5) / gh as f32;
+        let mut previous_ink = false;
+        for gx in 0..gw {
+            let fx = (gx as f32 + 0.5) / gw as f32;
             let in_code = boxes.iter().any(|(left, top, right, bottom)| {
                 fx >= *left && fx <= *right && fy >= *top && fy <= *bottom
             });
             if in_code {
+                previous_ink = false;
                 continue;
             }
-            outside += 1;
-            if luma.get_pixel(x, y).0[0].abs_diff(background) > OTHER_INK_DIFFERENCE {
-                ink += 1;
+            outside[gy] += 1;
+            let x0 = (gx as i32 - radius).max(0) as usize;
+            let y0 = (gy as i32 - radius).max(0) as usize;
+            let x1 = ((gx as i32 + radius + 1) as usize).min(gw);
+            let y1 = ((gy as i32 + radius + 1) as usize).min(gh);
+            let sum = integral[y1 * stride + x1] + integral[y0 * stride + x0]
+                - integral[y1 * stride + x0]
+                - integral[y0 * stride + x1];
+            let area = ((x1 - x0) * (y1 - y0)).max(1) as u64;
+            let mean = (sum / area) as u8;
+            let is_ink = grid[gy * gw + gx].abs_diff(mean) > TEXT_INK_DIFFERENCE;
+            if is_ink {
+                row_ink[gy] += 1;
+                if !previous_ink {
+                    row_runs[gy] += 1;
+                }
             }
+            previous_ink = is_ink;
         }
     }
-    let other_ink = if outside == 0 {
-        0.0
-    } else {
-        ink as f64 / outside as f64
-    };
-    if other_ink > MAX_OTHER_INK_FRACTION {
+    let mut active = vec![false; gh];
+    for gy in 0..gh {
+        if outside[gy] < 12 {
+            continue;
+        }
+        let ink_fraction = f64::from(row_ink[gy]) / f64::from(outside[gy]);
+        active[gy] = row_ink[gy] >= TEXT_MIN_ROW_INK_PIXELS
+            && ink_fraction >= TEXT_MIN_ROW_INK_FRACTION
+            && row_runs[gy] >= TEXT_MIN_ROW_RUNS;
+    }
+    let mut lines = 0usize;
+    let mut gy = 0usize;
+    while gy < gh {
+        if !active[gy] {
+            gy += 1;
+            continue;
+        }
+        let start = gy;
+        let mut runs = 0u32;
+        while gy < gh && active[gy] {
+            runs += row_runs[gy];
+            gy += 1;
+        }
+        let band_height = (gy - start) as u32;
+        if band_height <= TEXT_MAX_LINE_HEIGHT
+            && runs as f32 / band_height as f32 >= TEXT_MIN_LINE_RUNS
+        {
+            lines += 1;
+        }
+    }
+    lines
+}
+
+fn analyze_decoded_picture(image: &image::DynamicImage) -> Option<PictureMeasure> {
+    let codes = crate::qr_detect::detect_codes_for_classification(image).ok()?;
+    if codes.is_empty() {
         return None;
     }
-    let payload = codes[0].payload.expose();
-    let understanding = understand(payload);
-    let redactions = payload_redactions(payload);
-    Some(ClassifiedPicture {
+    let total_code_area: f64 = codes
+        .iter()
+        .map(|code| polygon_area(&code.corners))
+        .sum::<f64>()
+        .clamp(0.0, 1.0);
+    if !total_code_area.is_finite() {
+        return None;
+    }
+    let boxes = code_boxes(&codes);
+    let understanding = understanding_for_codes(&codes)?;
+    let text_lines = if total_code_area >= MIN_CODE_AREA_FRACTION {
+        paper_text_lines(image, &boxes)
+    } else {
+        0
+    };
+    Some(PictureMeasure {
         understanding,
-        redactions,
+        code_area: total_code_area,
+        text_lines,
+    })
+}
+
+fn classify_decoded_picture(image: &image::DynamicImage) -> Option<ClassifiedPicture> {
+    let measure = analyze_decoded_picture(image)?;
+    if measure.code_area < MIN_CODE_AREA_FRACTION {
+        return None;
+    }
+    if measure.text_lines >= MAX_OTHER_TEXT_LINES {
+        return None;
+    }
+    Some(ClassifiedPicture {
+        understanding: measure.understanding,
     })
 }
 
@@ -3161,21 +3340,32 @@ pub(crate) fn classify_dropped_picture(path: &Path) -> Option<ClassifiedPicture>
     {
         return None;
     }
-    if pixels >= DENSE_PHOTO_MIN_PIXELS
-        && meta.len() >= DENSE_PHOTO_MIN_BYTES
-        && meta
-            .len()
-            .saturating_mul(DENSE_PHOTO_BYTES_PER_PIXEL_DENOMINATOR)
-            >= pixels
-    {
-        return None;
-    }
     let bytes = fs::read(path).ok()?;
     if bytes.len() as u64 > crate::decode::MAX_IMAGE_BYTES {
         return None;
     }
     let image = crate::decode::decode_bytes(&bytes).ok()?;
     classify_decoded_picture(&image)
+}
+
+/// A small read-only probe used by the picture test set to tune the rule on
+/// its choose half. It never saves or logs payload details.
+#[doc(hidden)]
+pub fn probe_picture_classification(path: &Path) -> Option<(f64, usize, String)> {
+    let bytes = fs::read(path).ok()?;
+    let image = crate::decode::decode_bytes(&bytes).ok()?;
+    let measure = analyze_decoded_picture(&image)?;
+    Some((
+        measure.code_area,
+        measure.text_lines,
+        measure.understanding.kind.as_str().to_string(),
+    ))
+}
+
+/// Test helper: true when the picture would be filed under QR Codes.
+#[doc(hidden)]
+pub fn is_mainly_code_picture(path: &Path) -> bool {
+    classify_dropped_picture(path).is_some()
 }
 
 /// Makes the safe record for a picture already inside QR Codes, using the
@@ -3192,8 +3382,8 @@ pub(crate) fn record_for_qr_picture(vault: &Path, rel_path: &str, sha256: &str) 
     {
         if let Ok(image) = crate::decode::decode_bytes(&bytes) {
             if let Ok(codes) = crate::qr_detect::detect_codes(&image) {
-                if let Some(code) = codes.first() {
-                    return understand(code.payload.expose()).record(sha256, rel_path);
+                if let Some(understanding) = understanding_for_codes(&codes) {
+                    return understanding.record(sha256, rel_path);
                 }
             }
         }

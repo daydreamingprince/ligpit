@@ -153,11 +153,16 @@ rest of the queue continues.
 put in `QR Codes/<Kind>/` with a name made from safe labels only. Its row has
 no shelf, stays out of Inbox and all six drawer counts, and its safe record is
 written to `.ligpit/qr/<sha256>.json`; ids are kept like any other import so
-one Undo can take back a whole drop. Receipts, bills and warranties that merely
-carry a code stay ordinary Inbox papers. When unsure, a picture is ordinary.
-A link in place of `QR Codes` or a kind folder is refused like a drawer link,
-and a record saved by a newer Ligpit is left byte for byte. If a source file
-name holds a secret or the full code text, the reply shows `[hidden]` instead.
+one Undo can take back a whole drop. Plain codes, white-on-dark codes, branded
+payment cards, Wi-Fi and contact cards, mostly-code tickets, tall phone
+screenshots and camera photos of a printed code count as mainly a code.
+Receipts, bills, warranties, letters, mostly-text tickets, posters and photos
+without a large clear code stay ordinary Inbox papers. When unsure, a picture
+is ordinary. A picture with several codes of different kinds is filed under
+`Other`; several codes of the same kind keep that kind. A link in place of
+`QR Codes` or a kind folder is refused like a drawer link, and a record saved
+by a newer Ligpit is left byte for byte. `sourceName` is the name of your own
+file as you see it; it is returned as typed and never saved with the record.
 
 If the copy into Inbox succeeds but the index insert fails, the result is
 `imported` with `path`, `sha256` and `bytes` set, `id` null, `code`
@@ -735,24 +740,28 @@ Arguments:
 | --- | --- | --- |
 | `ids` | number[] | Index ids from one drop, from `import_paths` results. |
 
-Result: `ImportUndoResult` (`undo_drop` is an alias with the same arguments
-and result).
+Result: `ImportUndoResult`.
 
 ```json
-{ "removed": [12, 13], "stayed": [14], "message": "1 copy changed since the drop, so each one stays where it is." }
+{ "removed": [12, 13], "stayed": [14], "message": "1 copy changed since the drop, so it stays where it is." }
 ```
 
-One call takes back the copies made by a whole drop. Each unchanged copy is
-moved to the Trash like a basket removal; a QR record written by that drop is
-removed or its previous bytes put back, and the OCR reading saved for that copy
-is removed. Folders created by that drop (`QR Codes`, its kind folder,
-`.ligpit/qr`, `.ligpit/ocr`) are removed only when truly empty; folders that
-existed before the drop stay, even when empty. Originals outside the Vault are
-never moved or changed. A copy whose bytes changed since the drop stays where
-it is; its id is listed in `stayed` and `message` says in plain words that it
-changed and stays. Records that are newer, damaged or changed after the drop
-are left untouched. The history is kept only for the current Vault session;
-unknown ids stay and are reported in `stayed`.
+One call takes back the copies made by a whole drop. Each copy's source path is
+remembered for the current Vault session only. If the original is still at that
+path with the same bytes, the copy itself is deleted and the original is left
+alone. Otherwise an unchanged copy is moved to the Trash like a basket removal;
+where the system offers no Trash, the copy stays where it is and the message
+says so. The last copy of the bytes is never deleted outright. A QR record
+written by that drop is removed or its previous bytes put back, and the OCR
+reading saved for that copy is removed. Folders created by that drop (`QR
+Codes`, its kind folder, `.ligpit/qr`, `.ligpit/ocr`) are removed only when
+truly empty; folders that existed before the drop stay, even when empty.
+Originals outside the Vault are never moved or changed. A copy whose bytes
+changed since the drop stays where it is. For every copy that stays, its id is
+listed in `stayed` and `message` gives the true reason: changed since the drop,
+there is no Trash, or it could not be taken back. Records that are newer,
+damaged or changed after the drop are left untouched. The history is kept only
+for the current Vault session; unknown ids stay and are reported in `stayed`.
 
 ### `money_set_currency(id, currency?)`
 

@@ -138,6 +138,49 @@ fn smaller_page_copy(image: &DynamicImage) -> DynamicImage {
 /// Normal and inverted pages are both tried so dark-on-light and light-on-dark
 /// codes are found. Results are capped at [`MAX_CODES`] and [`MAX_PAYLOAD_BYTES`].
 pub fn detect_codes(image: &DynamicImage) -> Result<Vec<DetectedCode>, DetectError> {
+    detect_codes_impl(image, None, false)
+}
+
+/// A quick look at a dropped picture for its main code. Pictures larger than
+/// the working limit are turned down first so a large camera photo does not
+/// hold up a whole drop. Normal and inverted looks run side by side.
+pub(crate) fn detect_codes_for_classification(
+    image: &DynamicImage,
+) -> Result<Vec<DetectedCode>, DetectError> {
+    detect_codes_impl(image, Some(CLASSIFICATION_LONG_EDGE_PX), true)
+}
+
+const CLASSIFICATION_LONG_EDGE_PX: u32 = 720;
+const CLASSIFICATION_MAX_PIXELS: u64 = 500_000;
+
+fn scan_polarity(
+    luma: &image::ImageBuffer<Luma<u8>, Vec<u8>>,
+    width: u32,
+    height: u32,
+    limit: usize,
+    started: Instant,
+    inverted: bool,
+) -> Result<Vec<DetectedCode>, DetectError> {
+    let mut pass = luma.clone();
+    if inverted {
+        for pixel in pass.pixels_mut() {
+            pixel.0[0] = 255 - pixel.0[0];
+        }
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        scan_luma(pass, width, height, limit, started)
+    }));
+    match result {
+        Ok(codes) => codes,
+        Err(_) => Err(DetectError::Failed),
+    }
+}
+
+fn detect_codes_impl(
+    image: &DynamicImage,
+    working_long_edge: Option<u32>,
+    parallel_polarities: bool,
+) -> Result<Vec<DetectedCode>, DetectError> {
     let (source_width, source_height) = image.dimensions();
     if source_width == 0 || source_height == 0 {
         return Ok(Vec::new());
@@ -171,10 +214,70 @@ pub fn detect_codes(image: &DynamicImage) -> Result<Vec<DetectedCode>, DetectErr
         }
         return Ok(Vec::new());
     }
-    let luma = working_luma(image);
+    let source_pixels = u64::from(source_width).saturating_mul(u64::from(source_height));
+    let luma = match working_long_edge {
+        Some(limit)
+            if source_width.max(source_height) > limit
+                && source_pixels > CLASSIFICATION_MAX_PIXELS =>
+        {
+            let longest = source_width.max(source_height);
+            let new_width = ((u64::from(source_width) * u64::from(limit) + u64::from(longest) / 2)
+                / u64::from(longest))
+            .max(1) as u32;
+            let new_height = ((u64::from(source_height) * u64::from(limit)
+                + u64::from(longest) / 2)
+                / u64::from(longest))
+            .max(1) as u32;
+            let grid = crate::qr::luma_grid(image, new_width, new_height);
+            image::ImageBuffer::from_raw(new_width, new_height, grid)
+                .expect("scaled luma keeps its size")
+        }
+        _ => working_luma(image),
+    };
     let width = luma.width();
     let height = luma.height();
     let mut found: Vec<DetectedCode> = Vec::new();
+
+    if parallel_polarities {
+        let (normal, inverted) = std::thread::scope(|scope| {
+            let normal =
+                scope.spawn(|| scan_polarity(&luma, width, height, MAX_CODES, started, false));
+            let inverted =
+                scope.spawn(|| scan_polarity(&luma, width, height, MAX_CODES, started, true));
+            (
+                normal.join().unwrap_or(Err(DetectError::Failed)),
+                inverted.join().unwrap_or(Err(DetectError::Failed)),
+            )
+        });
+        if let Ok(codes) = normal {
+            for code in codes {
+                if found.len() >= MAX_CODES {
+                    break;
+                }
+                if !found.iter().any(|existing| same_code(existing, &code)) {
+                    found.push(code);
+                }
+            }
+        }
+        match inverted {
+            Ok(codes) => {
+                for code in codes {
+                    if found.len() >= MAX_CODES {
+                        break;
+                    }
+                    if !found.iter().any(|existing| same_code(existing, &code)) {
+                        found.push(code);
+                    }
+                }
+            }
+            Err(error) => {
+                if found.is_empty() {
+                    return Err(error);
+                }
+            }
+        }
+        return Ok(found);
+    }
 
     for inverted in [false, true] {
         if started.elapsed() > MAX_DETECT_TIME {
@@ -363,7 +466,7 @@ fn finder_marks_fit(
     let sizes = [first.center_px, second.center_px, third.center_px];
     let smallest = sizes.iter().copied().fold(f32::INFINITY, f32::min);
     let largest = sizes.iter().copied().fold(0.0_f32, f32::max);
-    if smallest <= 0.0 || largest / smallest > 2.2 {
+    if smallest <= 0.0 || largest / smallest > 1.6 {
         return false;
     }
     let points = [(first.x, first.y), (second.x, second.y), (third.x, third.y)];
@@ -383,15 +486,15 @@ fn finder_marks_fit(
             continue;
         }
         let leg_ratio = ul.max(wl) / ul.min(wl);
-        if leg_ratio > 1.6 {
+        if leg_ratio > 1.35 {
             continue;
         }
         let cos = (ux * wx + uy * wy).abs() / (ul * wl);
-        if cos > 0.35 {
+        if cos > 0.22 {
             continue;
         }
         let leg = (ul + wl) / 2.0;
-        if leg < finder_width * 1.2 || leg > finder_width * 60.0 {
+        if leg < finder_width * 1.6 || leg > finder_width * 28.0 {
             continue;
         }
         return true;
@@ -523,7 +626,7 @@ fn finder_run_center(runs: &[(u32, u32)], step_x: usize) -> Option<(usize, usize
     let d = runs[3].0 as f32;
     let e = runs[4].0 as f32;
     let outer_avg = (a + b + d + e) / 4.0;
-    let tol = outer_avg * 0.85 + 0.6;
+    let tol = outer_avg * 0.45 + 0.5;
     if (a - outer_avg).abs() > tol
         || (b - outer_avg).abs() > tol
         || (d - outer_avg).abs() > tol
@@ -531,7 +634,7 @@ fn finder_run_center(runs: &[(u32, u32)], step_x: usize) -> Option<(usize, usize
     {
         return None;
     }
-    let center_tol = outer_avg * 1.6 + 1.0;
+    let center_tol = outer_avg * 0.8 + 1.0;
     if (c - 3.0 * outer_avg).abs() > center_tol {
         return None;
     }
@@ -623,7 +726,7 @@ fn vertical_finder_match(
     let d = down[0] as f32;
     let e = down[1] as f32;
     let outer_avg = (a + b + d + e) / 4.0;
-    let tol = outer_avg * 0.9 + 0.6;
+    let tol = outer_avg * 0.45 + 0.5;
     if (a - outer_avg).abs() > tol
         || (b - outer_avg).abs() > tol
         || (d - outer_avg).abs() > tol
@@ -631,7 +734,7 @@ fn vertical_finder_match(
     {
         return None;
     }
-    let center_tol = outer_avg * 1.8 + 1.0;
+    let center_tol = outer_avg * 0.9 + 1.0;
     if (c - 3.0 * outer_avg).abs() <= center_tol {
         Some((top + bottom) / 2)
     } else {

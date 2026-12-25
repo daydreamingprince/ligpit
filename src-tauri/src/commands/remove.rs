@@ -398,36 +398,15 @@ impl AppState {
         };
         let mut removed_money: Option<Vec<u8>> = None;
         let mut removed_qr: Option<Vec<u8>> = None;
-        let take_failed = if has_other_copy {
-            false
-        } else {
-            match crate::money::take_for_trash(&session.root, &row.sha256) {
-                Ok(bytes) => {
-                    removed_money = bytes;
-                    match crate::qr::take_for_trash(&session.root, &row.sha256) {
-                        Ok(qr) => {
-                            removed_qr = qr;
-                            false
-                        }
-                        Err(_) => true,
-                    }
-                }
-                Err(_) => true,
+        if !has_other_copy {
+            // The picture is already in the Trash, so a record that refuses to
+            // go is harmless: leave it in place and let the removal succeed.
+            if let Ok(bytes) = crate::money::take_for_trash(&session.root, &row.sha256) {
+                removed_money = bytes;
             }
-        };
-        if take_failed {
-            if let Some(bytes) = removed_money.as_deref() {
-                let _ = crate::money::restore_trashed_bytes(&session.root, &row.sha256, bytes);
+            if let Ok(qr) = crate::qr::take_for_trash(&session.root, &row.sha256) {
+                removed_qr = qr;
             }
-            if let Some(trashed) = trashed_path.as_deref() {
-                if fs::symlink_metadata(&path).is_err() {
-                    let _ = fs::rename(trashed, &path);
-                }
-            }
-            if was_reading {
-                session.queue.enqueue(vec![path.clone()]);
-            }
-            return Err(remove_unchanged_error());
         }
 
         let last_filed_title = row

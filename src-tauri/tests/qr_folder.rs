@@ -6,6 +6,7 @@ mod common;
 use common::{
     entry_names, make_dir_link, read_file, sorted_tree, temp_dir, write_file, WAIT_TIMEOUT,
 };
+use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, Rgb, RgbImage};
 use ligpit_lib::commands::{AppState, FileEdits, VaultState};
 use ligpit_lib::db;
@@ -21,6 +22,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
@@ -101,6 +103,8 @@ struct FakeTrash {
     root: PathBuf,
     watched: Mutex<Vec<PathBuf>>,
     present_at_trash: Mutex<Vec<(PathBuf, bool)>>,
+    available: AtomicBool,
+    silent: AtomicBool,
 }
 
 impl FakeTrash {
@@ -110,6 +114,8 @@ impl FakeTrash {
             root,
             watched: Mutex::new(Vec::new()),
             present_at_trash: Mutex::new(Vec::new()),
+            available: AtomicBool::new(true),
+            silent: AtomicBool::new(false),
         })
     }
 
@@ -130,6 +136,14 @@ impl FakeTrash {
             .unwrap_or(false)
     }
 
+    fn set_available(&self, available: bool) {
+        self.available.store(available, Ordering::SeqCst);
+    }
+
+    fn set_silent(&self, silent: bool) {
+        self.silent.store(silent, Ordering::SeqCst);
+    }
+
     fn items(&self) -> Vec<PathBuf> {
         let mut items: Vec<PathBuf> = fs::read_dir(&self.root)
             .expect("fake Trash should be readable")
@@ -147,10 +161,13 @@ impl FakeTrash {
 
 impl Trash for FakeTrash {
     fn can_trash(&self, _path: &Path) -> bool {
-        true
+        self.available.load(Ordering::SeqCst)
     }
 
     fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
+        if !self.available.load(Ordering::SeqCst) {
+            return Err(TrashError::Unavailable);
+        }
         {
             let watched = self.watched.lock().unwrap_or_else(|p| p.into_inner());
             let mut present = self
@@ -174,7 +191,7 @@ impl Trash for FakeTrash {
             };
             if fs::symlink_metadata(&candidate).is_err() {
                 fs::rename(path, &candidate).map_err(|_| TrashError::Failed)?;
-                return Ok(Some(candidate));
+                return Ok((!self.silent.load(Ordering::SeqCst)).then_some(candidate));
             }
             number += 1;
         }
@@ -237,6 +254,15 @@ fn png_bytes(image: &RgbImage) -> Vec<u8> {
     DynamicImage::ImageRgb8(image.clone())
         .write_to(&mut cursor, image::ImageFormat::Png)
         .expect("PNG encodes");
+    cursor.into_inner()
+}
+
+fn jpeg_bytes(image: &RgbImage, quality: u8) -> Vec<u8> {
+    let mut cursor = Cursor::new(Vec::new());
+    let mut encoder = JpegEncoder::new_with_quality(&mut cursor, quality);
+    encoder
+        .encode_image(&DynamicImage::ImageRgb8(image.clone()))
+        .expect("JPEG encodes");
     cursor.into_inner()
 }
 
@@ -664,10 +690,10 @@ fn secrets_never_reach_saved_files_after_drop_rebuild_remove_and_undo() {
     let signin_id = results[1].id.expect("sign-in id");
     let signin_sha = results[1].sha256.clone().expect("sign-in sha");
 
-    // File names, errors and replies stay free of secrets too.
-    let reply_debug = format!("{results:?}");
+    // A source name is the user's own file name, so it is returned as typed;
+    // saved file names, records and the index stay free of secrets.
+    assert_eq!(results[1].source_name, "INVENTEDOTPSECRET9911-photo.png");
     for secret in [wifi_secret, otp_secret, account] {
-        assert!(!reply_debug.contains(secret), "reply leaked {secret}");
         assert_tree_has_no_bytes(&env.root, secret);
         assert_tree_has_no_bytes(&env.app_data, secret);
     }
@@ -1434,4 +1460,376 @@ fn crash_after_qr_record_before_index_is_repaired_on_next_open() {
     let listed = reopened.qr_list().expect("qr list");
     assert_eq!(listed, vec![record]);
     assert!(reopened.list_inbox().expect("inbox").is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Part A: pictures that really are mainly a code
+// ---------------------------------------------------------------------------
+
+fn draw_card_text_line(page: &mut RgbImage, x: u32, y: u32, width: u32, height: u32, ink: Rgb<u8>) {
+    for py in y..y + height {
+        for px in x..x + width {
+            if px < page.width() && py < page.height() {
+                page.put_pixel(px, py, ink);
+            }
+        }
+    }
+}
+
+fn camera_photo_of_printed_code() -> RgbImage {
+    let width = 1200u32;
+    let height = 800u32;
+    let mut page = RgbImage::from_fn(width, height, |x, y| {
+        let grain = ((x.wrapping_mul(37) ^ y.wrapping_mul(91)) & 0xff) as u8;
+        let grain = grain / 5;
+        let stripe = ((x / 23 + y / 61) % 3) as u8 * 4;
+        Rgb([
+            142u8.saturating_add(grain).saturating_add(stripe),
+            108u8.saturating_add(grain / 2),
+            72u8.saturating_add(grain / 3),
+        ])
+    });
+    let card_left = 290u32;
+    let card_top = 110u32;
+    let card_right = 910u32;
+    let card_bottom = 690u32;
+    for y in card_top..card_bottom {
+        for x in card_left..card_right {
+            // Slight shadow on the left and top of the card, then white paper.
+            let in_shadow = y < card_top + 16 || x < card_left + 16;
+            let value = if x >= card_left + 12 && y >= card_top + 12 {
+                246
+            } else if in_shadow {
+                178
+            } else {
+                246
+            };
+            page.put_pixel(x, y, Rgb([value, value, value]));
+        }
+    }
+    let payload = "https://example.test/invented-printed-code";
+    draw_qr(&mut page, payload, 7, 435, 260);
+    draw_card_text_line(&mut page, 360, 180, 280, 18, Rgb([20, 20, 20]));
+    draw_card_text_line(&mut page, 420, 590, 160, 12, Rgb([30, 30, 30]));
+    page
+}
+
+fn branded_payment_card() -> RgbImage {
+    let mut page = RgbImage::from_pixel(600, 1000, Rgb([15, 104, 118]));
+    // Phone status bar.
+    draw_card_text_line(&mut page, 24, 18, 60, 10, Rgb([230, 240, 240]));
+    draw_card_text_line(&mut page, 470, 18, 20, 10, Rgb([230, 240, 240]));
+    draw_card_text_line(&mut page, 500, 18, 20, 10, Rgb([230, 240, 240]));
+    draw_card_text_line(&mut page, 530, 18, 46, 10, Rgb([230, 240, 240]));
+    // White card body.
+    for y in 150..900 {
+        for x in 40..560 {
+            page.put_pixel(x, y, Rgb([250, 250, 250]));
+        }
+    }
+    // Coloured header band with invented logo and app name.
+    for y in 150..230 {
+        for x in 40..560 {
+            page.put_pixel(x, y, Rgb([0, 82, 148]));
+        }
+    }
+    for y in 172..208 {
+        for x in 72..108 {
+            page.put_pixel(x, y, Rgb([250, 220, 70]));
+        }
+    }
+    draw_card_text_line(&mut page, 130, 178, 180, 22, Rgb([248, 248, 248]));
+    // Name line and a few short labels.
+    draw_card_text_line(&mut page, 90, 264, 260, 24, Rgb([30, 30, 30]));
+    draw_card_text_line(&mut page, 90, 306, 130, 14, Rgb([100, 100, 100]));
+    let payload = payment_payload("INVENTEDACCOUNT-9911", "Ate Joy");
+    draw_qr(&mut page, &payload, 5, 115, 360);
+    // Hidden account and scan-to-pay line.
+    draw_card_text_line(&mut page, 130, 690, 240, 16, Rgb([40, 40, 40]));
+    draw_card_text_line(&mut page, 150, 738, 200, 20, Rgb([0, 82, 148]));
+    draw_card_text_line(&mut page, 125, 792, 250, 12, Rgb([110, 110, 110]));
+    page
+}
+
+#[test]
+fn camera_photo_of_printed_code_is_filed_under_qr_codes() {
+    let env = Env::new("qr-real-camera-photo");
+    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let source = env.src("invented-camera-photo.jpg");
+    let bytes = jpeg_bytes(&camera_photo_of_printed_code(), 76);
+    assert!(
+        bytes.len() > 16 * 1024,
+        "photo should be large enough to test dense gate"
+    );
+    write_source(&source, &bytes);
+    let (_, rel, _, in_qr) = import_one(&state, &source);
+    assert!(in_qr, "a printed code in a photo still goes to QR Codes");
+    assert!(rel.starts_with("QR Codes/Link/"), "unexpected path {rel}");
+}
+
+#[test]
+fn branded_payment_card_counts_as_mainly_a_code() {
+    let env = Env::new("qr-real-branded-card");
+    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    for (name, bytes) in [
+        ("card.png", png_bytes(&branded_payment_card())),
+        ("card.jpg", jpeg_bytes(&branded_payment_card(), 82)),
+    ] {
+        let source = env.src(name);
+        write_source(&source, &bytes);
+        let (_, rel, _, in_qr) = import_one(&state, &source);
+        assert!(in_qr, "{name}: branded card is mainly a code");
+        assert!(
+            rel.starts_with("QR Codes/Payment/"),
+            "{name}: unexpected path {rel}"
+        );
+    }
+}
+
+fn two_codes_page(first: &str, second: &str) -> RgbImage {
+    let mut page = RgbImage::from_pixel(760, 440, Rgb([250, 250, 250]));
+    draw_qr(&mut page, first, 4, 40, 70);
+    draw_qr(&mut page, second, 4, 400, 70);
+    page
+}
+
+#[test]
+fn several_codes_of_different_kinds_get_the_other_kind() {
+    let env = Env::new("qr-real-multi-kind");
+    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let source = env.src("two-kinds.png");
+    let payment = payment_payload("INVENTEDACCOUNT-7788", "Ate Joy");
+    let wifi = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
+    write_source(&source, &png_bytes(&two_codes_page(&payment, &wifi)));
+    let (_, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr, "two-code picture is still mainly codes");
+    assert!(rel.starts_with("QR Codes/Other/"), "unexpected path {rel}");
+    let record = read_record(&env.root, &sha)
+        .expect("record readable")
+        .expect("record exists");
+    assert_eq!(record.kind, QrKind::Other);
+}
+
+#[test]
+fn several_codes_of_the_same_kind_keep_that_kind() {
+    let env = Env::new("qr-real-multi-same-kind");
+    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let source = env.src("two-wifi.png");
+    let first = wifi_payload("First Home", "INVENTED-WIFI-PASSWORD-1111");
+    let second = wifi_payload("Second Home", "INVENTED-WIFI-PASSWORD-2222");
+    write_source(&source, &png_bytes(&two_codes_page(&first, &second)));
+    let (_, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(rel.starts_with("QR Codes/Wi-Fi/"), "unexpected path {rel}");
+    let record = read_record(&env.root, &sha)
+        .expect("record readable")
+        .expect("record exists");
+    assert_eq!(record.kind, QrKind::Wifi);
+}
+
+// ---------------------------------------------------------------------------
+// Part B: removal, Undo, messages and multi-code faults
+// ---------------------------------------------------------------------------
+
+#[test]
+fn removal_succeeds_and_undo_restores_when_qr_record_cannot_be_taken() {
+    let env = Env::new("qr-remove-record-fails");
+    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    let record_file = record_path(&env.root, &sha);
+    fs::remove_file(&record_file).expect("remove seeded record");
+    fs::create_dir(&record_file).expect("record replaced by a folder");
+
+    state
+        .remove_file(id)
+        .expect("removal succeeds even when its record cannot be taken");
+    assert!(!env.path(&rel).exists(), "picture is gone from the Vault");
+    assert!(record_file.is_dir(), "leftover record is left alone");
+    assert_eq!(env.trash.items().len(), 1);
+    assert!(state.qr_list().expect("qr list").is_empty());
+
+    let restored = state
+        .restore_removed(id)
+        .expect("Undo still restores the picture");
+    assert_eq!(restored.file.path, rel);
+    assert_eq!(read_file(&env.path(&rel)), bytes);
+    assert!(record_file.is_dir(), "leftover record stays untouched");
+}
+
+#[test]
+fn removal_succeeds_when_money_record_cannot_be_taken_and_trash_location_is_unknown() {
+    let env = Env::new("qr-remove-money-silent");
+    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let source = env.src("ordinary.png");
+    let bytes = png_bytes(&RgbImage::from_fn(24, 24, |x, y| {
+        Rgb([(x * 5) as u8, (y * 7) as u8, 120])
+    }));
+    write_source(&source, &bytes);
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(!in_qr);
+    let mut record = MoneyRecord::new(
+        sha.clone(),
+        rel.clone(),
+        MoneyDocKind::Receipt,
+        MoneySource::Typed,
+    );
+    record.total_minor = Some("4500".to_string());
+    record.places = 2;
+    record.currency = Some("PHP".to_string());
+    record.money_direction = Some(MoneyDirection::Out);
+    money::write(&env.root, &record).expect("seed money");
+    let money_file = money::record_path(&env.root, &sha);
+    fs::remove_file(&money_file).expect("remove seeded money record");
+    fs::create_dir(&money_file).expect("money record replaced by a folder");
+    env.trash.set_silent(true);
+
+    state
+        .remove_file(id)
+        .expect("removal succeeds without claiming the file is unchanged");
+    assert!(!env.path(&rel).exists());
+    assert!(money_file.is_dir(), "leftover money record is harmless");
+    assert!(state.list_inbox().expect("inbox").is_empty());
+}
+
+#[test]
+fn undo_import_deletes_copy_itself_when_original_is_still_there() {
+    let env = Env::new("qr-undo-original-present");
+    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let source = env.src("ordinary.png");
+    let bytes = png_bytes(&RgbImage::from_fn(24, 24, |x, y| {
+        Rgb([(x * 5) as u8, (y * 7) as u8, 120])
+    }));
+    write_source(&source, &bytes);
+    let (id, rel, _, _) = import_one(&state, &source);
+    let copy = env.path(&rel);
+    assert!(copy.is_file());
+
+    let undo = state
+        .undo_import(vec![id])
+        .expect("Undo removes copy while original is still present");
+    assert_eq!(undo.removed, vec![id]);
+    assert!(undo.stayed.is_empty(), "{undo:?}");
+    assert!(!copy.exists(), "copy itself is deleted");
+    assert!(
+        env.trash.items().is_empty(),
+        "copy did not need the Trash when the original remained"
+    );
+    assert_eq!(read_file(&source), bytes, "original is untouched");
+}
+
+#[test]
+fn undo_import_uses_trash_when_original_changed_and_never_deletes_last_copy() {
+    let env = Env::new("qr-undo-original-changed");
+    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let source = env.src("ordinary.png");
+    let bytes = png_bytes(&RgbImage::from_fn(24, 24, |x, y| {
+        Rgb([(x * 5) as u8, (y * 7) as u8, 120])
+    }));
+    write_source(&source, &bytes);
+    let (id, rel, _, _) = import_one(&state, &source);
+    let copy = env.path(&rel);
+    let changed_original = b"invented different original bytes".to_vec();
+    write_source(&source, &changed_original);
+
+    let undo = state.undo_import(vec![id]).expect("Undo uses Trash");
+    assert_eq!(undo.removed, vec![id]);
+    assert!(undo.stayed.is_empty());
+    assert!(!copy.exists(), "copy left the Vault");
+    let trashed = env.trash.items();
+    assert_eq!(trashed.len(), 1, "copy went to Trash instead of deletion");
+    assert_eq!(read_file(&trashed[0]), bytes);
+    assert_eq!(read_file(&source), changed_original, "original untouched");
+}
+
+#[test]
+fn undo_import_keeps_copy_and_says_no_trash_when_original_is_gone() {
+    let env = Env::new("qr-undo-no-trash");
+    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    let copy = env.path(&rel);
+    let record_file = record_path(&env.root, &sha);
+    fs::remove_file(&source).expect("original is gone");
+    env.trash.set_available(false);
+
+    let undo = state
+        .undo_import(vec![id])
+        .expect("Undo reports that no Trash kept the copy");
+    assert!(undo.removed.is_empty());
+    assert_eq!(undo.stayed, vec![id]);
+    let message = undo.message.expect("undo explains why copy stays");
+    assert!(
+        message.contains("Trash") && message.contains("stays"),
+        "message should say there is no Trash and the copy stays: {message}"
+    );
+    assert!(copy.is_file(), "copy stays when no Trash can take it");
+    assert_eq!(read_file(&copy), bytes);
+    assert!(record_file.is_file(), "record stays with its picture");
+    assert_eq!(state.qr_list().expect("qr list").len(), 1);
+    assert!(
+        fs::symlink_metadata(&source).is_err(),
+        "original stays gone"
+    );
+}
+
+#[test]
+fn undo_import_message_separates_changed_copies_from_unthrown_copies() {
+    let env = Env::new("qr-undo-mixed-reasons");
+    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let mut sources = Vec::new();
+    for (index, shade) in [20u8, 80u8, 140u8].into_iter().enumerate() {
+        let source = env.src(&format!("ordinary-{index}.png"));
+        write_source(
+            &source,
+            &png_bytes(&RgbImage::from_pixel(24, 24, Rgb([shade, 30, 200]))),
+        );
+        sources.push(source);
+    }
+    let results = state
+        .import_paths(
+            sources
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+        )
+        .expect("drop three");
+    let ids: Vec<i64> = results.iter().map(|r| r.id.expect("id")).collect();
+    let changed_path = env.path(results[0].path.as_deref().expect("changed path"));
+    let mut changed = read_file(&changed_path);
+    changed.extend_from_slice(b"changed after drop\n");
+    fs::write(&changed_path, &changed).expect("change one copy");
+    for result in &results[1..] {
+        fs::remove_file(env.path(result.path.as_deref().expect("missing path")))
+            .expect("remove copy from Vault");
+    }
+
+    let undo = state.undo_import(ids.clone()).expect("undo mixed copies");
+    assert!(undo.removed.is_empty());
+    assert_eq!(undo.stayed, ids);
+    let message = undo.message.expect("undo explains what stayed");
+    assert!(
+        message.contains("1 copy changed"),
+        "message should count the one changed copy: {message}"
+    );
+    assert!(
+        message.contains("2 copies couldn't be taken back"),
+        "message should count two copies that could not be taken back: {message}"
+    );
+    assert!(
+        !message.contains("3 copies changed"),
+        "changed reason must not cover all three: {message}"
+    );
 }

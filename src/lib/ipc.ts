@@ -323,7 +323,6 @@ export const readAgain = (id: number) => invoke<FileView>('read_again', { id });
 export const showInFolder = (id: number) => invoke<void>('show_in_folder', { id });
 export const undoFiling = (id: number) => invoke<UndoResult>('undo_filing', { id });
 export const undoImport = (ids: number[]) => invoke<ImportUndoResult>('undo_import', { ids });
-export const undoDrop = (ids: number[]) => invoke<ImportUndoResult>('undo_drop', { ids });
 
 // Same names and shapes as src-tauri/src/qr.rs. No field here ever holds a secret.
 export type QrKind = 'payment' | 'wifi' | 'link' | 'contact' | 'ticket_or_pass' | 'event' | 'sign_in_code' | 'other';

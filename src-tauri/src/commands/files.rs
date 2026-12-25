@@ -231,6 +231,25 @@ pub(crate) fn basename(rel_path: &str) -> &str {
     rel_path.rsplit('/').next().unwrap_or(rel_path)
 }
 
+fn original_matches_copy(source: &Path, copy: &Path, expected_sha: &str) -> bool {
+    let Ok(meta) = fs::metadata(source) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    let distinct = match (fs::canonicalize(source), fs::canonicalize(copy)) {
+        (Ok(original), Ok(copy_path)) => original != copy_path,
+        _ => source != copy,
+    };
+    if !distinct {
+        return false;
+    }
+    fsops::sha256_file(source)
+        .map(|sha| sha == expected_sha)
+        .unwrap_or(false)
+}
+
 fn rel_path_to_abs(root: &Path, rel_path: &str) -> PathBuf {
     rel_path
         .split('/')
@@ -1657,15 +1676,8 @@ impl AppState {
                             _ => false,
                         };
                     if same_bytes_now {
-                        let source_name = match crate::qr::classify_dropped_picture(&source) {
-                            Some(classified) => crate::qr::scrub_source_name(
-                                &check.source_name,
-                                &classified.redactions,
-                            ),
-                            None => check.source_name.clone(),
-                        };
                         results.push(ImportedFile::duplicate(
-                            source_name,
+                            check.source_name,
                             existing.vault_rel_path,
                             existing.sha256,
                             existing.bytes.max(0) as u64,
@@ -1703,8 +1715,6 @@ impl AppState {
             let (mut result, published, qr_understanding) = if let Some(classified) =
                 crate::qr::classify_dropped_picture(&source)
             {
-                let safe_source_name =
-                    crate::qr::scrub_source_name(&check.source_name, &classified.redactions);
                 let understanding = &classified.understanding;
                 let kind_folder = crate::qr::kind_folder_name(understanding.kind);
                 let folder_rel = format!("{}/{}", crate::qr::QR_CODES_FOLDER, kind_folder);
@@ -1713,7 +1723,7 @@ impl AppState {
                 let root_was_missing = matches!(fsops::entry_kind_no_follow(&root_dir), Ok(None));
                 let kind_was_missing = matches!(fsops::entry_kind_no_follow(&kind_dir), Ok(None));
                 if let Err(error) = ensure_real_folders(&session.root, &folder_rel) {
-                    results.push(intake::copy_failure(safe_source_name, &error));
+                    results.push(intake::copy_failure(check.source_name.clone(), &error));
                     continue;
                 }
                 let proposed_name = understanding.suggested_file_name(&ext_for_name);
@@ -1727,7 +1737,7 @@ impl AppState {
                         if root_was_missing {
                             let _ = fs::remove_dir(&root_dir);
                         }
-                        results.push(intake::copy_failure(safe_source_name, &error));
+                        results.push(intake::copy_failure(check.source_name.clone(), &error));
                         continue;
                     }
                 };
@@ -1743,7 +1753,7 @@ impl AppState {
                         .strip_prefix(&session.root)
                         .unwrap_or(&published.path),
                 );
-                let mut result = ImportedFile::imported(safe_source_name);
+                let mut result = ImportedFile::imported(check.source_name.clone());
                 result.path = Some(rel_path);
                 result.sha256 = Some(published.sha256.clone());
                 result.bytes = Some(published.bytes);
@@ -1898,6 +1908,7 @@ impl AppState {
                     self.record_import_undo(super::ImportUndoEntry {
                         id,
                         vault_root: session.root.clone(),
+                        source_path: source.clone(),
                         rel_path: rel_path.clone(),
                         sha256: sha.clone(),
                         wrote_qr_record,
@@ -4153,6 +4164,7 @@ impl AppState {
         let mut removed = Vec::new();
         let mut stayed = Vec::new();
         let mut changed_count = 0usize;
+        let mut no_trash_count = 0usize;
         let mut cleanup_dirs: Vec<String> = Vec::new();
         for borrowed in ids {
             let id = *borrowed.borrow();
@@ -4205,20 +4217,46 @@ impl AppState {
                     row.bytes.max(0) as u64,
                     &entry.sha256,
                 ) > 0;
+            let original_same = original_matches_copy(&entry.source_path, &path, &entry.sha256);
             let was_active = session.queue.is_active_for(&path);
-            if was_active {
-                session.queue.cancel_path(&path);
-            }
-            let trashed = {
-                let _storage = self.lock_storage();
-                self.trash.trash(&path)
-            };
-            if trashed.is_err() {
-                if was_active && !session.queue.is_active_for(&path) {
-                    session.queue.enqueue(vec![path.clone()]);
+            if original_same {
+                if was_active {
+                    session.queue.cancel_path(&path);
                 }
-                stayed.push(id);
-                continue;
+                let deleted = {
+                    let _storage = self.lock_storage();
+                    fs::remove_file(&path)
+                };
+                if deleted.is_err() {
+                    if was_active && !session.queue.is_active_for(&path) {
+                        session.queue.enqueue(vec![path.clone()]);
+                    }
+                    stayed.push(id);
+                    continue;
+                }
+            } else {
+                if !self.trash.can_trash(&path) {
+                    no_trash_count += 1;
+                    stayed.push(id);
+                    continue;
+                }
+                if was_active {
+                    session.queue.cancel_path(&path);
+                }
+                let trashed = {
+                    let _storage = self.lock_storage();
+                    self.trash.trash(&path)
+                };
+                if let Err(error) = trashed {
+                    if was_active && !session.queue.is_active_for(&path) {
+                        session.queue.enqueue(vec![path.clone()]);
+                    }
+                    if matches!(error, crate::trash::TrashError::Unavailable) {
+                        no_trash_count += 1;
+                    }
+                    stayed.push(id);
+                    continue;
+                }
             }
             if !other_copy {
                 if entry.wrote_qr_record {
@@ -4256,40 +4294,53 @@ impl AppState {
         }
         let message = if stayed.is_empty() {
             None
-        } else if changed_count > 0 {
-            let count = stayed.len();
-            Some(format!(
-                "{count} {} changed since the drop, so each one stays where it is.",
-                if count == 1 { "copy" } else { "copies" }
-            ))
         } else {
+            let failed_count = stayed
+                .len()
+                .saturating_sub(changed_count)
+                .saturating_sub(no_trash_count);
+            let mut reasons = Vec::new();
+            if changed_count > 0 {
+                let noun = if changed_count == 1 { "copy" } else { "copies" };
+                reasons.push(format!("{changed_count} {noun} changed since the drop"));
+            }
+            if no_trash_count > 0 {
+                let noun = if no_trash_count == 1 {
+                    "copy"
+                } else {
+                    "copies"
+                };
+                reasons.push(format!(
+                    "{no_trash_count} {noun} couldn't be taken back because there is no Trash"
+                ));
+            }
+            if failed_count > 0 {
+                let noun = if failed_count == 1 { "copy" } else { "copies" };
+                reasons.push(format!("{failed_count} {noun} couldn't be taken back"));
+            }
+            let joined = match reasons.len() {
+                0 => String::new(),
+                1 => reasons[0].clone(),
+                2 => format!("{} and {}", reasons[0], reasons[1]),
+                _ => format!(
+                    "{}, and {}",
+                    reasons[..reasons.len() - 1].join(", "),
+                    reasons[reasons.len() - 1]
+                ),
+            };
             let count = stayed.len();
-            Some(format!(
-                "{count} {} couldn't be taken back, so each one stays where it is.",
-                if count == 1 { "copy" } else { "copies" }
-            ))
+            let tail = if count == 1 {
+                "it stays where it is"
+            } else {
+                "they stay where they are"
+            };
+            Some(format!("{joined}, so {tail}."))
         };
         Ok(ImportUndoResult {
             removed,
             stayed,
             message,
         })
-    }
-
-    pub fn undo_drop<I, T>(&self, ids: I) -> Result<ImportUndoResult, CommandError>
-    where
-        I: IntoIterator<Item = T>,
-        T: std::borrow::Borrow<i64>,
-    {
-        self.undo_import(ids)
-    }
-
-    pub fn undo_imported<I, T>(&self, ids: I) -> Result<ImportUndoResult, CommandError>
-    where
-        I: IntoIterator<Item = T>,
-        T: std::borrow::Borrow<i64>,
-    {
-        self.undo_import(ids)
     }
 
     /// Lists saved QR records whose picture is still in the Vault, in path
@@ -4642,17 +4693,6 @@ pub async fn undo_import(
 ) -> Result<ImportUndoResult, CommandError> {
     let state = shared(&state);
     tauri::async_runtime::spawn_blocking(move || state.undo_import(ids))
-        .await
-        .map_err(|_| CommandError::internal())?
-}
-
-#[tauri::command]
-pub async fn undo_drop(
-    state: State<'_, Arc<AppState>>,
-    ids: Vec<i64>,
-) -> Result<ImportUndoResult, CommandError> {
-    let state = shared(&state);
-    tauri::async_runtime::spawn_blocking(move || state.undo_drop(ids))
         .await
         .map_err(|_| CommandError::internal())?
 }

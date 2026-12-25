@@ -149,4 +149,24 @@ fn measure_decode_one_photo_file() {
         start.elapsed().as_secs_f64() * 1000.0,
         codes.len()
     );
+    #[cfg(debug_assertions)]
+    {
+        ligpit_lib::qr_detect::testing::reset_decoder_runs();
+        let start = Instant::now();
+        let _ = ligpit_lib::qr_detect::detect_codes(&image).expect("detect");
+        println!(
+            "detect_second_ms={:.3} decoder_runs={}",
+            start.elapsed().as_secs_f64() * 1000.0,
+            ligpit_lib::qr_detect::testing::decoder_runs()
+        );
+    }
+    let temp = temp_dir("qr-perf-one-photo");
+    let path = temp.path().join("photo.jpg");
+    write_file(&path, &bytes);
+    let start = Instant::now();
+    let classified = ligpit_lib::qr::is_mainly_code_picture(&path);
+    println!(
+        "classify_ordinary_ms={:.3} result={classified}",
+        start.elapsed().as_secs_f64() * 1000.0
+    );
 }
