@@ -1102,7 +1102,6 @@ fn record_roundtrip_uses_vault_qr_path_and_safe_replace() {
         keys,
         [
             "app_label",
-            "contains_sign_in_code",
             "kind",
             "last_known_rel_path",
             "masked_details",

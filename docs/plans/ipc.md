@@ -214,12 +214,20 @@ No field holds a secret, password, key, account number or full payload.
 `kind` is one of `payment`, `wifi`, `link`, `contact`, `ticket_or_pass`,
 `event`, `sign_in_code`, `other`. `contains_sign_in_code` is true when any code
 on the picture is a sign-in code, even if the picture's kind is another kind
-(for several codes of different kinds it is `other`). It is saved by the new
-import, hand filing and `qr_set_labels`, and omitted when not known; older
-records without the field still open and read as not known, so the screen
-keeps the picture covered until it has been read or the person chooses "Show it
-anyway". The record files live under `Vault/.ligpit/qr/` and are read strictly;
-damaged or newer records are left alone.
+(for several codes of different kinds it is `other`). It is omitted when not
+known. Only a full code check that worked writes `false`: the import's quick
+look writes `true` if it saw a sign-in code and otherwise leaves the field out;
+when the reading queue's full check finishes it writes `true` or `false` into an
+existing valid record, keeping every other field (including labels a person
+typed) under the same content gate and atomic record lock as other record
+changes. Damaged or newer records are left alone, an unreadable picture stays
+not known, search words need no refresh, and the open QR screen reloads the list
+when `ocr-progress` reports a finished reading. Older records without the field
+still open and read as not known, so the screen keeps the picture covered until
+it has been read or the person chooses "Show it anyway". `qr_open` returns the
+codes read now, and if any is a sign-in code the picture is covered whatever
+the saved record says. The record files live under `Vault/.ligpit/qr/` and are
+read strictly; damaged or newer records are left alone.
 
 ### `QrOpened`, `QrFound`, `QrBox`, `LinkPreview`
 
@@ -838,7 +846,9 @@ alone. Otherwise an unchanged copy is moved to the Trash like a basket removal;
 where the system offers no Trash, the copy stays where it is and the message
 says so. The last copy of the bytes is never deleted outright. A QR record
 written by that drop is removed or its previous bytes put back, and the OCR
-reading saved for that copy is removed. Folders created by that drop (`QR
+reading saved for that copy is removed. The queue filling the automatic
+`contains_sign_in_code` answer does not count as a later change, so Undo still
+removes that record. Folders created by that drop (`QR
 Codes`, its kind folder, `.ligpit/qr`, `.ligpit/ocr`) are removed only when
 truly empty; folders that existed before the drop stay, even when empty.
 Originals outside the Vault are never moved or changed. A copy whose bytes
@@ -1339,8 +1349,9 @@ label filename using the normal no-overwrite move (a taken name gets ` (2)` and
 so on), the record is saved, and the index row and search words are updated. A
 damaged or newer record, or a missing picture, is refused with nothing moved.
 If an older record lacks `contains_sign_in_code`, the save fills it from the
-picture's codes. On a failure at the move, record write or index update, earlier
-steps are rolled back. Undo returns the previous name, folder, record, kind,
+same full picture check: `true` or `false` only when that check worked and left
+the field unknown when it could not check. On a failure at the move, record
+write or index update, earlier steps are rolled back. Undo returns the previous name, folder, record, kind,
 search words and row fields; a taken old name gets the usual safe number and
 the restored record points at the new path.
 
@@ -1352,8 +1363,9 @@ Result: `FileView` of the picture now filed under `QR Codes/<Kind>/`. Only an
 Inbox picture can be kept; filed papers, non-pictures and already-filed codes
 are refused with `notInInbox`, `notPicture` or `alreadyKept` and nothing is
 touched. The picture keeps its safe filename, gets its kind/labels from the
-picture when no valid record exists, including `contains_sign_in_code`, and
-gets a valid saved record (a damaged or newer record refuses the call). The
+picture when no valid record exists, including `contains_sign_in_code` from the
+same full check (unknown when it could not read the picture), and gets a valid
+saved record (a damaged or newer record refuses the call). The
 index row and search words are updated.
 Undo moves it back to Inbox and restores or removes the record and row fields.
 A hand choice is not undone by rebuilding the index.

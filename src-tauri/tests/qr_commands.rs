@@ -578,9 +578,9 @@ fn qr_set_labels_saves_renames_moves_searches_and_undo_restores_everything() {
         &png_bytes(&square_qr_image(&payload, 5)),
     );
     assert_eq!(old_rel, "QR Codes/Wi-Fi/Sample-Home_QR.png");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let old_bytes = read_file(&env.path(&old_rel));
     let old_record = read_file(&record_path(&env.root, &sha));
-    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
 
     let saved = state
         .qr_set_labels(
@@ -689,6 +689,7 @@ fn qr_set_labels_refuses_secret_labels_damaged_or_newer_records_and_missing_pict
         "wifi.png",
         &png_bytes(&square_qr_image(&wifi, 5)),
     );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let wifi_bytes = read_file(&env.path(&wifi_rel));
     let wifi_record = read_file(&record_path(&env.root, &wifi_sha));
     for label in [
@@ -713,6 +714,7 @@ fn qr_set_labels_refuses_secret_labels_damaged_or_newer_records_and_missing_pict
         "otp.png",
         &png_bytes(&square_qr_image(&otp, 5)),
     );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let otp_rel = read_record(&env.root, &otp_sha)
         .expect("read")
         .expect("record")
@@ -741,6 +743,7 @@ fn qr_set_labels_refuses_secret_labels_damaged_or_newer_records_and_missing_pict
         "pay.png",
         &png_bytes(&square_qr_image(&payment, 5)),
     );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let pay_record = read_file(&record_path(&env.root, &pay_sha));
     let error = state
         .qr_set_labels(&pay_sha, QrKind::Payment, Some("Ate Joy"), Some(account))
@@ -821,6 +824,7 @@ fn qr_set_labels_stops_at_each_writing_step_without_half_changes() {
         &png_bytes(&square_qr_image(&payload, 5)),
     );
     assert!(old_rel.starts_with("QR Codes/"));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let old_bytes = read_file(&env.path(&old_rel));
     let old_record = read_file(&record_path(&env.root, &sha));
     let old_rows = state.list_inbox().expect("inbox");

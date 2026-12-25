@@ -547,6 +547,7 @@ struct Inner {
     state: Mutex<State>,
     changed: Condvar,
     candidate_reads: Mutex<HashMap<String, Arc<CandidateRead>>>,
+    gates: Option<Arc<crate::commands::Gates>>,
 }
 
 fn lock_state(inner: &Inner) -> MutexGuard<'_, State> {
@@ -919,6 +920,21 @@ fn finish_reading(
     } else {
         check.has_code()
     };
+    let record_sign_in = if check_skipped {
+        None
+    } else {
+        match &check {
+            CodeCheckOutcome::Checked(codes) => Some(crate::qr::codes_contain_sign_in(codes)),
+            CodeCheckOutcome::CouldNotCheck { codes, .. }
+                if crate::qr::codes_contain_sign_in(codes) =>
+            {
+                Some(true)
+            }
+            CodeCheckOutcome::Checked(_)
+            | CodeCheckOutcome::CouldNotCheck { .. }
+            | CodeCheckOutcome::NotChecked => None,
+        }
+    };
     let mut reading = sanitize_reading(reading, &check);
     reading.code_check = code_check;
     let reading = fit_reading_for_save(&reading, code_check, has_code);
@@ -994,6 +1010,13 @@ fn finish_reading(
         return false;
     }
     drop(rotation_guard);
+    if let Some(contains_sign_in) = record_sign_in {
+        let _gate = inner
+            .gates
+            .as_ref()
+            .map(|gates| gates.acquire_content(sha256));
+        let _ = crate::qr::set_record_contains_sign_in_code(&inner.vault, sha256, contains_sign_in);
+    }
     let search_text = if matches!(reading.state_name, "done" | "partial") {
         reading.text.as_str()
     } else {
@@ -1949,6 +1972,17 @@ impl OcrQueue {
         Self::with_engine_clock(vault_root, db, engine, clock::system())
     }
 
+    /// Starts the queue sharing the app's content gates so a finishing code
+    /// check never writes over a label, move or Undo in flight.
+    pub(crate) fn with_engine_and_gates(
+        vault_root: impl AsRef<Path>,
+        db: Arc<Db>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        gates: Arc<crate::commands::Gates>,
+    ) -> Result<Self, OcrQueueError> {
+        Self::with_engine_clock_and_gates(vault_root, db, engine, clock::system(), Some(gates))
+    }
+
     #[cfg(debug_assertions)]
     pub fn with_engine_and_clock(
         vault_root: impl AsRef<Path>,
@@ -1965,6 +1999,16 @@ impl OcrQueue {
         engine: Arc<dyn OcrEngine + Send + Sync>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, OcrQueueError> {
+        Self::with_engine_clock_and_gates(vault_root, db, engine, clock, None)
+    }
+
+    fn with_engine_clock_and_gates(
+        vault_root: impl AsRef<Path>,
+        db: Arc<Db>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        clock: Arc<dyn Clock>,
+        gates: Option<Arc<crate::commands::Gates>>,
+    ) -> Result<Self, OcrQueueError> {
         let vault = vault_root.as_ref().to_path_buf();
         db.reset_running_ocr()?;
         let inner = Arc::new(Inner {
@@ -1976,6 +2020,7 @@ impl OcrQueue {
             state: Mutex::new(State::new()),
             changed: Condvar::new(),
             candidate_reads: Mutex::new(HashMap::new()),
+            gates,
         });
         let queue = Self { inner };
         for index in 0..MAX_OCR_WORKERS {

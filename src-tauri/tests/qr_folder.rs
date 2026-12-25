@@ -789,6 +789,7 @@ fn scan_and_rebuild_return_the_same_codes_and_never_move_hand_placed_pictures() 
     assert!(in_qr);
     assert_eq!(rel, "QR Codes/Wi-Fi/Sample-Home_QR.png");
     assert!(id > 0);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
 
     assert!(state.list_inbox().expect("inbox").is_empty());
     assert!(state.recent_filings(20).expect("recent").is_empty());
@@ -1319,6 +1320,7 @@ fn basket_remove_keeps_qr_record_when_another_copy_exists() {
     write_source(&source, &bytes);
     let (_, rel, sha, in_qr) = import_one(&state, &source);
     assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     let record_file = record_path(&env.root, &sha);
     let record_before = read_file(&record_file);
 
@@ -1463,7 +1465,8 @@ fn crash_after_qr_record_before_index_is_repaired_on_next_open() {
     }
     write_source(&path, &bytes);
     let sha = sha256_file(&path);
-    let record = understand(&payload).record(&sha, rel);
+    let mut record = understand(&payload).record(&sha, rel);
+    record.contains_sign_in_code = Some(false);
     ligpit_lib::qr::write_record(&env.root, &record).expect("seed record");
     let record_bytes = read_file(&record_path(&env.root, &sha));
     drop(state);

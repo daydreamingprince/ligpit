@@ -1,6 +1,5 @@
 import { useCallback, Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { undoFiling } from '../../lib/ipc';
-import { qrOpenLink } from '../../lib/ipc';
+import { onOcrProgress, qrOpenLink, undoFiling } from '../../lib/ipc';
 import { qrErrorMessage } from './errors';
 import { Icon } from '../shell/Icon';
 import type { Slip as Message } from '../desk/deskStore';
@@ -72,6 +71,29 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
     root.current?.focus();
     void store.load();
     return () => store.close();
+  }, [store]);
+
+  // The queue writes the true sign-in answer into the record when its full
+  // check finishes. Reload the safe list so this open screen learns it.
+  useEffect(() => {
+    let live = true;
+    let stop: (() => void) | undefined;
+    onOcrProgress((progress) => {
+      if (!live) return;
+      const finished = progress.files.some((file) =>
+        ['done', 'partial', 'noText', 'failed', 'needsPassword'].includes(file.state),
+      );
+      if (!progress.files.length || finished) void store.load();
+    })
+      .then((off) => {
+        if (live) stop = off;
+        else off();
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+      stop?.();
+    };
   }, [store]);
 
   // Not at once: the Q that opened the view is still on its way and would be typed into the field.
@@ -369,7 +391,13 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
   // On a paper with several codes, the words are about the code that is picked.
   const shown = chosen && several && code ? { ...chosen, ...code } : chosen;
   const unread = !!opened && opened !== 'failed' && !codes.length;
-  const chosenSealed = chosen ? holdsSignIn(chosen, opened) : null;
+  // A chosen picture waits for qr_open before its first draw, so a stale
+  // record that wrongly says "no" can never show a sign-in code openly.
+  const chosenSealed = chosen
+    ? state.opened[chosen.sha256] === undefined && chosen.contains_sign_in_code === false
+      ? null
+      : holdsSignIn(chosen, opened)
+    : null;
 
   const fullRecord = full && chosen?.sha256 === full ? chosen : undefined;
   const fullOpened = full ? state.opened[full] : undefined;
@@ -465,7 +493,13 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
                           sha256={record.sha256}
                           maxPx={120}
                           lazy
-                          sealed={holdsSignIn(record, state.opened[record.sha256])}
+                          sealed={
+                            record === chosen &&
+                            state.opened[record.sha256] === undefined &&
+                            record.contains_sign_in_code === false
+                              ? null
+                              : holdsSignIn(record, state.opened[record.sha256])
+                          }
                         />
                       </button>
                     ))}

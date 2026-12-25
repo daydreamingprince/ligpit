@@ -58,6 +58,17 @@ export function DropSorted({ store, records, papers = 0, notAdded = 0, duplicate
   const stacks = KINDS.map((kind) => ({ kind, these: sorted.filter((r) => r.kind === kind) })).filter((s) => s.these.length);
   const total = records.length;
 
+  // Every held picture with a record that does not already say yes is opened
+  // and covered until the full look answers, whatever the record says.
+  const heldKey = held.map(({ record }) => record.sha256).join('|');
+  useEffect(() => {
+    if (!unread) return;
+    for (const { record } of held) {
+      if (record.kind === 'sign_in_code' || record.contains_sign_in_code === true) continue;
+      if (state.opened[record.sha256] === undefined) void store.open(record.sha256);
+    }
+  }, [unread, heldKey]);
+
   const undo = () => {
     if (busy.current) return;
     busy.current = true;
@@ -98,6 +109,13 @@ export function DropSorted({ store, records, papers = 0, notAdded = 0, duplicate
                 {held.map(({ record, why }) => {
                   // The last digits tell one unnamed code from another.
                   const title = [rowTitle(record), record.person_label ? null : shortTail(record)].filter(Boolean).join(' ');
+                  const opened = state.opened[record.sha256];
+                  const sealed =
+                    record.kind === 'sign_in_code' || record.contains_sign_in_code === true
+                      ? true
+                      : opened === undefined || opened === 'failed'
+                        ? null
+                        : holdsSignIn(record, opened);
                   return (
                   <li key={record.sha256}>
                     <CodePicture
@@ -105,7 +123,7 @@ export function DropSorted({ store, records, papers = 0, notAdded = 0, duplicate
                       sha256={record.sha256}
                       maxPx={120}
                       lazy
-                      sealed={holdsSignIn(record, state.opened[record.sha256])}
+                      sealed={sealed}
                     />
                     <span>
                       <strong dir="auto">{title}</strong>

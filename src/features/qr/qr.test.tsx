@@ -254,6 +254,25 @@ describe('the QR view', () => {
     expect(core.called('qr_image')).toEqual([]);
   });
 
+  it('covers a picture whose record wrongly says false once qr_open finds a sign-in code', async () => {
+    const poster = structuredClone(SAMPLE_POSTER);
+    poster.record.contains_sign_in_code = false;
+    poster.codes = [poster.codes[0]!, SAMPLE_QR.login.codes[0]!];
+    const { core } = open([poster]);
+    await waitFor(() => expect(screen.getAllByText('Sealed').length).toBeGreaterThan(0));
+    expect(core.called('qr_image').filter((args) => args.sha256 === poster.record.sha256)).toEqual([]);
+  });
+
+  it('learns a changed sign-in flag from the queue without reopening', async () => {
+    const code = structuredClone(SAMPLE_QR.store);
+    const { core } = open([code]);
+    const row = (await screen.findAllByRole('button', { name: /Sample Canteen|Corner Store Sample/ })).find((el) => el.classList.contains('qr-row'))!;
+    expect(within(row).queryByText('Sealed')).toBeNull();
+    code.record.contains_sign_in_code = true;
+    await act(async () => core.progress({ files: [{ relPath: code.record.last_known_rel_path, state: 'done', detail: null }], total: 1, completed: 1 }));
+    await waitFor(() => expect(within(row).getByText('Sealed')).toBeTruthy());
+  });
+
   it('never shows a nameless sign-in code openly or under an unknown kind', async () => {
     const login = fakeQr('nameless-login', 'sign_in_code', null, null, ['type: totp']);
     const { core } = open([login]);
@@ -448,6 +467,21 @@ describe('putting a picture back on the desk and real refusals', () => {
     render(<QrView onClose={() => {}} onAddFiles={() => {}} />);
     expect(await screen.findByRole('alert')).toHaveTextContent(/list of your papers|read your codes/i);
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
+  it('covers a held picture whose record wrongly says false after the sorted slip reads it', async () => {
+    const poster = structuredClone(SAMPLE_POSTER);
+    poster.record.contains_sign_in_code = false;
+    poster.record.kind = 'payment';
+    poster.record.person_label = null;
+    poster.record.app_label = null;
+    poster.codes = [poster.codes[0]!, SAMPLE_QR.login.codes[0]!];
+    const core = installFakeCore({ qr: [poster] });
+    offerDrop({ sha256s: [poster.record.sha256], undo: vi.fn(async () => {}) });
+    render(<QrView onClose={() => {}} onAddFiles={() => {}} />);
+    const sorted = await screen.findByRole('dialog', { name: /1 screenshot sorted/ });
+    await waitFor(() => expect(within(sorted).getAllByText('Sealed').length).toBeGreaterThan(0));
+    expect(core.called('qr_image').filter((args) => args.sha256 === poster.record.sha256)).toEqual([]);
   });
 
   it('keeps a held multi-code picture sealed in the sorted drop slip before it is read', async () => {

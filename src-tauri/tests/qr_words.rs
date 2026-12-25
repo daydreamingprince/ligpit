@@ -1259,3 +1259,201 @@ fn valid_payment_counter_sign_large_jpeg_and_tilted_card_go_to_payment_folder() 
         .is_file());
     assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
 }
+
+#[test]
+fn quick_look_leaves_a_sign_in_code_unknown_and_the_full_check_writes_true() {
+    let payment = payment_payload("INVENTEDACCOUNT-QUICKSIGNIN-7788", "Ate Joy");
+    let otp =
+        "otpauth://totp/InventedIssuer:demo?secret=INVENTEDSIGNINSECRET4422&issuer=InventedIssuer";
+    let mut page = RgbImage::from_pixel(1400, 1000, Rgb([250, 250, 250]));
+    let pay_qr = scaled_qr_square(&payment, 340);
+    let otp_qr = scaled_qr_square(otp, 180);
+    for y in 0..pay_qr.height() {
+        for x in 0..pay_qr.width() {
+            page.put_pixel(50 + x, 80 + y, *pay_qr.get_pixel(x, y));
+        }
+    }
+    for y in 0..otp_qr.height() {
+        for x in 0..otp_qr.width() {
+            page.put_pixel(900 + x, 120 + y, *otp_qr.get_pixel(x, y));
+        }
+    }
+    let engine = WidthTextEngine::new(&[(1400, "Scan to pay\nAll banks and wallets")]);
+    let (temp, state, root) = setup(engine);
+    let source = temp.path().join("source").join("quick-signin.png");
+    write_file(&source, &png_bytes(&page));
+    let probe = ligpit_lib::qr::probe_picture_classification(&source);
+    assert!(
+        probe.as_ref().is_some_and(|(_, _, kind)| kind == "payment"),
+        "the quick look should see only the payment code: {probe:?}"
+    );
+    let decoded = image::load_from_memory(&png_bytes(&page)).expect("PNG decodes");
+    let all = ligpit_lib::qr_detect::detect_codes(&decoded).expect("full look works");
+    assert!(all.len() >= 2, "the full look must read both codes");
+    assert!(all.iter().any(|code| {
+        ligpit_lib::qr::understand(code.payload.expose()).kind == ligpit_lib::qr::QrKind::SignInCode
+    }));
+    let results = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import answers");
+    let result = &results[0];
+    assert!(result.in_qr_codes, "{result:?}");
+    let sha = result.sha256.clone().expect("sha");
+    let immediate = ligpit_lib::qr::read_record(&root, &sha)
+        .expect("record readable")
+        .expect("record present");
+    assert_ne!(
+        immediate.contains_sign_in_code,
+        Some(false),
+        "the quick look alone must not save false"
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let after = ligpit_lib::qr::read_record(&root, &sha)
+        .expect("record readable")
+        .expect("record present");
+    assert_eq!(after.contains_sign_in_code, Some(true));
+}
+
+#[test]
+fn ordinary_payment_code_is_saved_false_only_after_the_full_check() {
+    let payment = payment_payload("INVENTEDACCOUNT-ORDINARY-7788", "Ate Joy");
+    let engine = WidthTextEngine::new(&[(360, "Scan to pay\nAll banks and wallets")]);
+    let (temp, state, root) = setup(engine);
+    let source = temp.path().join("source").join("ordinary-payment.png");
+    write_file(&source, &png_bytes(&paper_with_code(360, &payment)));
+    let results = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import answers");
+    let result = &results[0];
+    assert!(result.in_qr_codes, "{result:?}");
+    let sha = result.sha256.clone().expect("sha");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let after = ligpit_lib::qr::read_record(&root, &sha)
+        .expect("record readable")
+        .expect("record present");
+    assert_eq!(after.contains_sign_in_code, Some(false));
+}
+
+#[test]
+fn unreadable_picture_kept_by_hand_stays_unknown_after_the_full_check() {
+    let engine = WidthTextEngine::new(&[(360, "A paper with marks, not words")]);
+    let (temp, state, root) = setup(engine);
+    let result = import_one(&state, &temp, "marks.png", &finder_only_page());
+    assert!(!result.in_qr_codes, "{result:?}");
+    let id = result.id.expect("id");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let kept = state.qr_keep(id).expect("keep");
+    assert!(kept.path.starts_with("QR Codes/"), "{}", kept.path);
+    let sha = kept.sha256.clone();
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let record = ligpit_lib::qr::read_record(&root, &sha)
+        .expect("record readable")
+        .expect("record present");
+    assert_eq!(record.contains_sign_in_code, None);
+}
+
+#[test]
+fn unreadable_picture_repaired_into_qr_codes_stays_unknown() {
+    let (temp, state, root) = setup(WidthTextEngine::new(&[(360, "Nothing readable")]));
+    drop(state);
+    let rel = "QR Codes/Other/marks.png";
+    let path = root.join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("folder");
+    }
+    write_file(&path, &png_bytes(&finder_only_page()));
+    let reopened = AppState::new(&temp.path().join("app-data"), WidthTextEngine::new(&[]));
+    reopened.vault_use_existing(&root).expect("vault reopens");
+    assert!(reopened.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let record =
+        ligpit_lib::qr::read_record(&root, &ligpit_lib::fsops::sha256_file(&path).expect("hash"))
+            .expect("record readable")
+            .expect("record repaired");
+    assert_eq!(record.contains_sign_in_code, None);
+}
+
+#[test]
+fn labels_typed_between_import_and_the_full_check_are_kept() {
+    let payment = payment_payload("INVENTEDACCOUNT-TYPEDLABEL-7788", "Ate Joy");
+    let otp =
+        "otpauth://totp/InventedIssuer:demo?secret=INVENTEDTYPEDSECRET4422&issuer=InventedIssuer";
+    let mut page = RgbImage::from_pixel(1400, 1000, Rgb([250, 250, 250]));
+    let pay_qr = scaled_qr_square(&payment, 340);
+    let otp_qr = scaled_qr_square(otp, 180);
+    for y in 0..pay_qr.height() {
+        for x in 0..pay_qr.width() {
+            page.put_pixel(50 + x, 80 + y, *pay_qr.get_pixel(x, y));
+        }
+    }
+    for y in 0..otp_qr.height() {
+        for x in 0..otp_qr.width() {
+            page.put_pixel(900 + x, 120 + y, *otp_qr.get_pixel(x, y));
+        }
+    }
+    let engine = WidthTextEngine::new(&[(1400, "Scan to pay\nAll banks and wallets")]);
+    let (temp, state, root) = setup(engine);
+    let source = temp.path().join("source").join("typed-labels.png");
+    write_file(&source, &png_bytes(&page));
+    let results = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import answers");
+    let result = &results[0];
+    assert!(result.in_qr_codes, "{result:?}");
+    let sha = result.sha256.clone().expect("sha");
+    state
+        .qr_set_labels(
+            &sha,
+            ligpit_lib::qr::QrKind::Payment,
+            Some("Typed Name"),
+            Some("Typed App"),
+        )
+        .expect("labels save");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let record = ligpit_lib::qr::read_record(&root, &sha)
+        .expect("record readable")
+        .expect("record present");
+    assert_eq!(record.person_label.as_deref(), Some("Typed Name"));
+    assert_eq!(record.app_label.as_deref(), Some("Typed App"));
+    assert_eq!(record.kind, ligpit_lib::qr::QrKind::Payment);
+    assert_eq!(record.contains_sign_in_code, Some(true));
+}
+
+#[test]
+fn undo_of_import_works_after_the_full_check_updates_the_record() {
+    let payment = payment_payload("INVENTEDACCOUNT-UNDOCHECK-7788", "Ate Joy");
+    let otp =
+        "otpauth://totp/InventedIssuer:demo?secret=INVENTEDUNDOSECRET4422&issuer=InventedIssuer";
+    let mut page = RgbImage::from_pixel(1400, 1000, Rgb([250, 250, 250]));
+    let pay_qr = scaled_qr_square(&payment, 340);
+    let otp_qr = scaled_qr_square(&otp, 180);
+    for y in 0..pay_qr.height() {
+        for x in 0..pay_qr.width() {
+            page.put_pixel(50 + x, 80 + y, *pay_qr.get_pixel(x, y));
+        }
+    }
+    for y in 0..otp_qr.height() {
+        for x in 0..otp_qr.width() {
+            page.put_pixel(900 + x, 120 + y, *otp_qr.get_pixel(x, y));
+        }
+    }
+    let engine = WidthTextEngine::new(&[(1400, "Scan to pay\nAll banks and wallets")]);
+    let (temp, state, root) = setup(engine);
+    let source = temp.path().join("source").join("undo-check.png");
+    write_file(&source, &png_bytes(&page));
+    let results = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import answers");
+    let result = &results[0];
+    assert!(result.in_qr_codes, "{result:?}");
+    let id = result.id.expect("id");
+    let sha = result.sha256.clone().expect("sha");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let after = ligpit_lib::qr::read_record(&root, &sha)
+        .expect("record readable")
+        .expect("record present");
+    assert_eq!(after.contains_sign_in_code, Some(true));
+    let undone = state.undo_import(vec![id]).expect("undo import");
+    assert_eq!(undone.removed, vec![id]);
+    assert!(undone.stayed.is_empty());
+    assert!(!ligpit_lib::qr::record_path(&root, &sha).exists());
+}
