@@ -863,7 +863,12 @@ impl AppState {
             Some((token, handle)) => (token, Some(handle)),
             None => (0, None),
         };
-        let queue = match OcrQueue::with_engine(&root, Arc::clone(&db), Arc::clone(&self.engine)) {
+        let queue = match OcrQueue::with_engine_and_gates(
+            &root,
+            Arc::clone(&db),
+            Arc::clone(&self.engine),
+            Arc::clone(&self.gates),
+        ) {
             Ok(queue) => Arc::new(queue),
             Err(_) => {
                 backfill_cancel.store(true, Ordering::SeqCst);
@@ -1622,7 +1627,7 @@ impl Gates {
         }
     }
 
-    fn acquire_content(self: &Arc<Self>, sha256: &str) -> ContentGateGuard {
+    pub(crate) fn acquire_content(self: &Arc<Self>, sha256: &str) -> ContentGateGuard {
         let mut held = self
             .content
             .lock()

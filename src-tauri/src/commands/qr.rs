@@ -13,7 +13,7 @@ use crate::decode::{self, DecodeError};
 use crate::fsops::{self, EntryKind};
 use crate::metadata;
 use crate::qr::{self, Marks, QrKind, QrRecord, QrStoreError, Secret};
-use crate::qr_detect::{detect_codes, DetectedCode};
+use crate::qr_detect::{check_codes, detect_codes, CodeCheck, DetectedCode};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs;
@@ -360,7 +360,9 @@ fn restore_record_bytes_for_path(
 
 fn record_written_matches(root: &Path, sha256: &str, written: Option<&[u8]>) -> bool {
     match fs::read(qr::record_path(root, sha256)).ok() {
-        Some(current) => written.is_some_and(|bytes| bytes == current.as_slice()),
+        Some(current) => written.is_some_and(|bytes| {
+            bytes == current.as_slice() || qr::records_unchanged_apart_from_sign_in(bytes, &current)
+        }),
         None => written.is_none(),
     }
 }
@@ -626,8 +628,12 @@ impl AppState {
             )
         })?;
         let picture = load_oriented_picture(&path, row.rotated_deg)?;
-        let picture_codes = detect_codes(&picture).unwrap_or_default();
-        let secrets = code_secrets_from_codes(&picture_codes);
+        let picture_check = check_codes(&picture);
+        let picture_codes: &[DetectedCode] = match &picture_check {
+            CodeCheck::Codes(codes) => codes,
+            CodeCheck::NoCodes | CodeCheck::CouldNotCheck(_) => &[],
+        };
+        let secrets = code_secrets_from_codes(picture_codes);
         let labels = [person_label.as_deref(), app_label.as_deref()];
         if labels
             .iter()
@@ -651,12 +657,17 @@ impl AppState {
         new_record.person_label = person_label;
         new_record.app_label = app_label;
         if new_record.contains_sign_in_code.is_none() {
-            new_record.contains_sign_in_code = Some(qr::codes_contain_sign_in(&picture_codes));
+            new_record.contains_sign_in_code = match &picture_check {
+                CodeCheck::Codes(codes) => Some(qr::codes_contain_sign_in(codes)),
+                CodeCheck::NoCodes => Some(false),
+                CodeCheck::CouldNotCheck(_) => None,
+            };
         }
+        let sign_in_changed = new_record.contains_sign_in_code != record.contains_sign_in_code;
         let same_fields = new_record.kind == record.kind
             && new_record.person_label == record.person_label
             && new_record.app_label == record.app_label;
-        if same_fields && target_rel == old_rel {
+        if same_fields && target_rel == old_rel && !sign_in_changed {
             return Ok(record);
         }
 
@@ -753,8 +764,12 @@ impl AppState {
             Some(record) => record,
             None => {
                 let picture = load_oriented_picture(&path, row.rotated_deg)?;
-                let codes = detect_codes(&picture).unwrap_or_default();
-                let understanding = qr::understanding_for_codes(&codes);
+                let check = check_codes(&picture);
+                let codes: &[DetectedCode] = match &check {
+                    CodeCheck::Codes(codes) => codes,
+                    CodeCheck::NoCodes | CodeCheck::CouldNotCheck(_) => &[],
+                };
+                let understanding = qr::understanding_for_codes(codes);
                 let placeholder_rel = format!(
                     "{}/{}/{}",
                     qr::QR_CODES_FOLDER,
@@ -769,7 +784,7 @@ impl AppState {
                 match understanding {
                     Some(understanding) => {
                         let mut record = understanding.record(&row.sha256, placeholder_rel);
-                        record.contains_sign_in_code = Some(qr::codes_contain_sign_in(&codes));
+                        record.contains_sign_in_code = Some(qr::codes_contain_sign_in(codes));
                         record
                     }
                     None => QrRecord {
@@ -781,7 +796,10 @@ impl AppState {
                         app_label: None,
                         masked_details: Vec::new(),
                         marks: Marks::default(),
-                        contains_sign_in_code: Some(false),
+                        contains_sign_in_code: match &check {
+                            CodeCheck::NoCodes => Some(false),
+                            CodeCheck::Codes(_) | CodeCheck::CouldNotCheck(_) => None,
+                        },
                     },
                 }
             }

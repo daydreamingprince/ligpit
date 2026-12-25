@@ -442,7 +442,7 @@ impl Understanding {
             app_label: self.app_label.clone(),
             masked_details: self.masked_details.clone(),
             marks: self.marks.clone(),
-            contains_sign_in_code: Some(self.kind == QrKind::SignInCode),
+            contains_sign_in_code: (self.kind == QrKind::SignInCode).then_some(true),
         }
     }
 }
@@ -2987,27 +2987,53 @@ pub fn write_record(vault: &Path, record: &QrRecord) -> Result<(), QrStoreError>
     })
 }
 
+/// Records whether any code on the picture is a sign-in code, keeping every
+/// other field (including labels a person typed) as it is. Missing, damaged
+/// and newer records are left alone. Returns true only when the file changed.
+pub(crate) fn set_record_contains_sign_in_code(vault: &Path, sha256: &str, contains: bool) -> bool {
+    let Ok(Some(mut record)) = read_record(vault, sha256) else {
+        return false;
+    };
+    if record.contains_sign_in_code == Some(contains) {
+        return false;
+    }
+    record.contains_sign_in_code = Some(contains);
+    write_record(vault, &record).is_ok()
+}
+
+/// True when two saved record byte strings hold the same record apart from
+/// the automatic "contains a sign-in code" answer filled by the full check.
+pub(crate) fn records_unchanged_apart_from_sign_in(written: &[u8], current: &[u8]) -> bool {
+    let strip = |bytes: &[u8]| -> Option<serde_json::Value> {
+        let mut value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+        value.as_object_mut()?.remove("contains_sign_in_code");
+        Some(value)
+    };
+    matches!((strip(written), strip(current)), (Some(written), Some(current)) if written == current)
+}
+
 #[cfg(debug_assertions)]
-static RECORD_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static RECORD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 fn note_record_read() {
     #[cfg(debug_assertions)]
-    RECORD_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    RECORD_READS.with(|reads| reads.set(reads.get() + 1));
 }
 
-/// Test helpers for counting saved-record reads. Compiled out of release.
+/// Test helpers for counting saved-record reads on this thread. Compiled out of release.
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 pub mod testing {
     use super::RECORD_READS;
-    use std::sync::atomic::Ordering;
 
     pub fn reset_record_reads() {
-        RECORD_READS.store(0, Ordering::SeqCst);
+        RECORD_READS.with(|reads| reads.set(0));
     }
 
     pub fn record_reads() -> usize {
-        RECORD_READS.load(Ordering::SeqCst)
+        RECORD_READS.with(|reads| reads.get())
     }
 }
 
@@ -3640,15 +3666,20 @@ pub(crate) fn record_for_qr_picture(vault: &Path, rel_path: &str, sha256: &str) 
         .unwrap_or(QrKind::Other);
     let path = picture_path(vault, rel_path);
     let bytes = fs::read(&path).ok();
+    let mut full_look_found_no_code = false;
     if let Some(bytes) = bytes.filter(|bytes| bytes.len() as u64 <= crate::decode::MAX_IMAGE_BYTES)
     {
         if let Ok(image) = crate::decode::decode_bytes(&bytes) {
-            if let Ok(codes) = crate::qr_detect::detect_codes(&image) {
-                if let Some(understanding) = understanding_for_codes(&codes) {
-                    let mut record = understanding.record(sha256, rel_path);
-                    record.contains_sign_in_code = Some(codes_contain_sign_in(&codes));
-                    return record;
+            match crate::qr_detect::check_codes(&image) {
+                crate::qr_detect::CodeCheck::Codes(codes) => {
+                    if let Some(understanding) = understanding_for_codes(&codes) {
+                        let mut record = understanding.record(sha256, rel_path);
+                        record.contains_sign_in_code = Some(codes_contain_sign_in(&codes));
+                        return record;
+                    }
                 }
+                crate::qr_detect::CodeCheck::NoCodes => full_look_found_no_code = true,
+                crate::qr_detect::CodeCheck::CouldNotCheck(_) => {}
             }
         }
     }
@@ -3661,7 +3692,7 @@ pub(crate) fn record_for_qr_picture(vault: &Path, rel_path: &str, sha256: &str) 
         app_label: None,
         masked_details: Vec::new(),
         marks: Marks::default(),
-        contains_sign_in_code: Some(false),
+        contains_sign_in_code: full_look_found_no_code.then_some(false),
     }
 }
 

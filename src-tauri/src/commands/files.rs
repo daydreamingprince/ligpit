@@ -1860,10 +1860,11 @@ impl AppState {
                 match crate::qr::read_record(&session.root, &sha) {
                     Ok(None) => {
                         let mut record = understanding.record(&sha, &rel_path);
-                        record.contains_sign_in_code =
-                            Some(candidate.as_ref().is_some_and(|found| {
-                                crate::qr::codes_contain_sign_in(&found.codes)
-                            }));
+                        // The quick look cannot say "no" for the whole picture;
+                        // only a full check that worked can fill false later.
+                        record.contains_sign_in_code = candidate.as_ref().and_then(|found| {
+                            crate::qr::codes_contain_sign_in(&found.codes).then_some(true)
+                        });
                         if crate::qr::write_record(&session.root, &record).is_err() {
                             let _ = fs::remove_file(&published.path);
                             for dir in created_dirs.iter().rev() {
@@ -4412,7 +4413,9 @@ impl AppState {
                     let record_file = crate::qr::record_path(&session.root, &entry.sha256);
                     let current = fs::read(&record_file).ok();
                     let untouched = match (&entry.written_qr_record, &current) {
-                        (Some(written), Some(current)) => written == current,
+                        (Some(written), Some(current)) => {
+                            crate::qr::records_unchanged_apart_from_sign_in(written, current)
+                        }
                         (None, None) => entry.previous_qr_record.is_none(),
                         _ => false,
                     };
