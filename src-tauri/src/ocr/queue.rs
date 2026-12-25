@@ -2686,6 +2686,7 @@ impl OcrQueue {
     }
 
     /// True while any sign-in mark is queued or being saved.
+    #[allow(dead_code)] // The updater asks this before a restart; it joins next.
     pub(crate) fn qr_marks_busy(&self) -> bool {
         self.inner.qr_marks.busy()
     }
