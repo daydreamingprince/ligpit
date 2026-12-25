@@ -209,6 +209,7 @@ impl AppState {
         }
         {
             let _storage = self.lock_storage();
+            self.ensure_session_current(&session)?;
             let existing = money::read(&session.root, &row.sha256).map_err(map_money_read_error)?;
             let edits = prepare_money_set(total_minor, currency, money_direction)?;
             let has_answer = edits.has_answer();

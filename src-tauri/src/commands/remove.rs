@@ -342,6 +342,7 @@ impl AppState {
         let session = self.session()?;
         let row = super::files::resolve_row(&session, id)?;
         let _content_gate = self.acquire_content_gate(&row.sha256);
+        self.ensure_session_current(&session)?;
         let path = resolve_existing_vault_file(&session, &row.vault_rel_path)?;
         let actual_sha = match fsops::sha256_file(&path) {
             Ok(sha) => sha,
@@ -478,6 +479,7 @@ impl AppState {
             return Err(CommandError::undo_unavailable());
         }
         let _content_gate = self.acquire_content_gate(&record.row.sha256);
+        self.ensure_session_current(&session)?;
         let _root = check_root(&session)?;
 
         let trashed_path = record

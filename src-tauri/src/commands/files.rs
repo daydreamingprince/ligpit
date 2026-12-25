@@ -2575,6 +2575,7 @@ impl AppState {
         if let Some(pause) = super::testing::take_filing_pause_for(&row.vault_rel_path) {
             pause.enter_and_wait();
         }
+        self.ensure_session_current(&session)?;
 
         let in_inbox = row
             .vault_rel_path
@@ -2629,6 +2630,7 @@ impl AppState {
             {
                 pause.enter_and_wait();
             }
+            self.ensure_session_current(&session)?;
             let (shared_existing, changed_shared) =
                 self.ingest_changed_inbox_file(&session, &row, &source_path, &actual_sha, &edits)?;
             let message = if changed_shared {
@@ -2659,6 +2661,7 @@ impl AppState {
         {
             pause.enter_and_wait();
         }
+        self.ensure_session_current(&session)?;
         let suggestion = raw_suggestion_for_row_with_text(&session, &row, &ocr_text);
         let details = resolve_filing_details(previous_metadata.as_ref(), &suggestion, &prepared);
         let auto_record_allowed = !matches!(suggestion.doc_kind, DocKind::Id | DocKind::Letter);
@@ -3274,6 +3277,7 @@ impl AppState {
         if let Some(pause) = super::testing::take_edit_pause_for(&row.vault_rel_path) {
             pause.enter_and_wait();
         }
+        self.ensure_session_current(&session)?;
         let mut metadata_record = previous_metadata
             .clone()
             .unwrap_or_else(|| metadata_from_row(&row));
@@ -3943,6 +3947,7 @@ impl AppState {
         if let Some(pause) = super::testing::take_undo_pause_for(&record.filed_rel_path) {
             pause.enter_and_wait();
         }
+        self.ensure_session_current(&session)?;
         let (restored_rel_path, restored_filename) = {
             let _storage = self.lock_storage();
             let restore_year_rel = crate::vault::is_year_dir_rel(&restore_parent_rel)

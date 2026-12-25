@@ -594,6 +594,7 @@ impl AppState {
         let _gates = self
             .acquire_sha_gates(&session.db, sha256)
             .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
+        self.ensure_session_current(&session)?;
         let record = match qr::read_record(&session.root, sha256) {
             Ok(Some(record)) => record,
             Ok(None) => {
@@ -724,6 +725,7 @@ impl AppState {
         let session = self.session()?;
         let row = resolve_row(&session, id)?;
         let _content_gate = self.acquire_content_gate(&row.sha256);
+        self.ensure_session_current(&session)?;
         if qr::is_qr_rel_path(&row.vault_rel_path) {
             return Err(CommandError::new(
                 "alreadyKept",
@@ -851,6 +853,7 @@ impl AppState {
         let session = self.session()?;
         let row = resolve_row(&session, id)?;
         let _content_gate = self.acquire_content_gate(&row.sha256);
+        self.ensure_session_current(&session)?;
         if !qr::is_qr_rel_path(&row.vault_rel_path) || row.shelf.is_some() || row.year.is_some() {
             return Err(CommandError::new(
                 "notInQrCodes",

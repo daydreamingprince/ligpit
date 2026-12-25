@@ -5526,3 +5526,53 @@ fn undo_filing_keeps_a_later_typed_amount_and_moves_its_record_back_to_inbox() {
         "the typed record must follow the paper back to Inbox"
     );
 }
+
+#[test]
+fn vault_switch_during_a_paused_filing_reports_vault_changed_and_keeps_the_old_inbox_file() {
+    let _serial = test_lock();
+    let fx = fixture_with(TestEngine::fixed(RECEIPT_TEXT), "ligpit-money-switch-paused-filing");
+    let (id, rel, sha) = import_ready(&fx, "receipt.png", 83);
+    let pause = ligpit_lib::commands::testing::pause_next_filing_after_reading("receipt.png");
+    let worker_state = Arc::clone(&fx.state);
+    let worker = std::thread::spawn(move || {
+        worker_state.file_file(
+            id,
+            money_edits("Receipts", "700", Some("PHP"), Some("out")),
+        )
+    });
+    assert!(pause.wait_started(WAIT_TIMEOUT), "filing should pause");
+    let other_root = fx.temp.path().join("OtherVault");
+    let switched = fx.state.vault_choose(&other_root).expect("switch away");
+    assert_eq!(PathBuf::from(switched.vault), other_root);
+    pause.release();
+    let result = worker.join().expect("filing join");
+    let error = result.expect_err("a late filing must not succeed on the old vault");
+    assert_eq!(
+        error.code, "vaultChanged",
+        "late filing should return vaultChanged: {error:?}"
+    );
+    assert!(
+        fx.root.join(&rel).is_file(),
+        "the old vault paper must stay in Inbox"
+    );
+    let receipts = fx.root.join("Receipts").join("2026");
+    if receipts.is_dir() {
+        assert!(
+            std::fs::read_dir(&receipts)
+                .expect("receipts")
+                .next()
+                .is_none(),
+            "the late filing must not publish a file in the old vault"
+        );
+    }
+    assert!(
+        metadata::read_metadata(&fx.root, &sha)
+            .expect("read metadata")
+            .is_none(),
+        "the late filing must not save details in the old vault"
+    );
+    assert!(
+        money::read(&fx.root, &sha).expect("read money").is_none(),
+        "the late filing must not save a money record in the old vault"
+    );
+}

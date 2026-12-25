@@ -427,6 +427,7 @@ impl AppState {
         let _gates = self
             .acquire_sha_gates(&session.db, sha256)
             .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
+        self.ensure_session_current(&session)?;
         let mut reminders = lock_reminders(&session);
         op(&mut reminders).map_err(map_reminder_error)?;
         drop(reminders);

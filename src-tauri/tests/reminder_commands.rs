@@ -1469,3 +1469,35 @@ fn undo_filing_after_a_reminder_change_moves_the_saved_metadata_path_back_too() 
     let row = shelf_row_in_inbox(&fx.state, &sha);
     assert_eq!(row.path, rel);
 }
+
+#[test]
+fn vault_switch_during_a_paused_rename_reports_vault_changed_and_leaves_old_vault_as_it_was() {
+    let _serial = test_lock();
+    let fx = new_fixture("ligpit-reminder-commands-switch-rename");
+    let (id, _, _sha) = import_ready(&fx, "rename-me.png", 27);
+    let filed = file_everything(&fx.state, id, "Bills", "rename-me.png");
+    let old_path = filed.file.path.clone();
+    let pause = ligpit_lib::commands::testing::pause_next_edit("rename-me.png");
+    let rename_state = Arc::clone(&fx.state);
+    let rename_thread = std::thread::spawn(move || rename_state.rename_file(id, "renamed-now.png"));
+    assert!(pause.wait_started(WAIT_TIMEOUT), "rename should pause");
+
+    let other_root = fx.root.parent().expect("temp").join("OtherVault");
+    let switched = fx.state.vault_choose(&other_root).expect("switch away");
+    assert_eq!(PathBuf::from(switched.vault), other_root);
+    pause.release();
+    let result = rename_thread.join().expect("rename join");
+    let error = result.expect_err("a late rename must not succeed on the old vault");
+    assert_eq!(
+        error.code, "vaultChanged",
+        "late call should return vaultChanged: {error:?}"
+    );
+    assert!(
+        fx.root.join(&old_path).is_file(),
+        "the old vault file must stay at its old path"
+    );
+    assert!(
+        !fx.root.join("Bills/2026/renamed-now.png").exists(),
+        "the late call must not move a file in the old vault"
+    );
+}

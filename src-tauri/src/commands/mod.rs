@@ -1020,6 +1020,29 @@ impl AppState {
         }
     }
 
+    /// Refuses work that was paused or waited across a Vault switch, before
+    /// it changes files in the old Vault or its closed index.
+    pub(crate) fn ensure_session_current(
+        &self,
+        session: &Arc<VaultSession>,
+    ) -> Result<(), CommandError> {
+        self.wait_initialized();
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner.status.state == VaultState::Ready
+            && inner
+                .session
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, session))
+        {
+            Ok(())
+        } else {
+            Err(CommandError::vault_changed())
+        }
+    }
+
     pub(crate) fn session_opt(&self) -> Option<Arc<VaultSession>> {
         self.wait_initialized();
         let inner = self
