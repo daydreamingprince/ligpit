@@ -930,9 +930,7 @@ fn finish_reading(
             {
                 Some(true)
             }
-            CodeCheckOutcome::Checked(_)
-            | CodeCheckOutcome::CouldNotCheck { .. }
-            | CodeCheckOutcome::NotChecked => None,
+            CodeCheckOutcome::CouldNotCheck { .. } | CodeCheckOutcome::NotChecked => None,
         }
     };
     let mut reading = sanitize_reading(reading, &check);
