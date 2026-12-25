@@ -47,6 +47,9 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
   const [badAmount, setBadAmount] = useState(false);
   const moneyRoot = useRef<HTMLDivElement>(null);
   const moneyLine = useRef<Promise<void>>(Promise.resolve());
+  const moneyOrigin = useRef<'inline' | 'below' | null>(null);
+  const pendingMoneyFocus = useRef<'choice' | 'undo' | 'add' | null>(null);
+  const addAmountButton = useRef<HTMLButtonElement>(null);
   const filedScroll = useRef<HTMLDivElement>(null);
   // What was typed stays on the page until the engine has answered.
   const [draft, setDraft] = useState<{ name?: string; date?: string }>({});
@@ -89,6 +92,37 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
   useEffect(() => {
     if (addingAmount) moneyRoot.current?.querySelector<HTMLElement>('[role="textbox"][aria-label^="Amount"]')?.focus();
   }, [addingAmount]);
+
+  // The keyboard stays with the money controls as they change, and on Undo goes back to the
+  // control that came back.
+  useLayoutEffect(() => {
+    const pending = pendingMoneyFocus.current;
+    if (!pending) return;
+    const root = moneyRoot.current;
+    if (pending === 'add') {
+      pendingMoneyFocus.current = null;
+      addAmountButton.current?.focus();
+      return;
+    }
+    if (pending === 'choice') {
+      pendingMoneyFocus.current = null;
+      const target = moneyOrigin.current === 'inline'
+        ? root?.querySelector<HTMLElement>('.cur-ask')
+          ?? root?.querySelector<HTMLElement>('.cur-line .quiet-link')
+        : root?.querySelector<HTMLElement>('.cur-line .quiet-link')
+          ?? root?.querySelector<HTMLElement>('.cur-ask');
+      target?.focus();
+      return;
+    }
+    pendingMoneyFocus.current = null;
+    const amountShown = !!moneyPaper?.money && moneyPaper.money.totalMinor !== null;
+    const inlineFirst = moneyOrigin.current !== 'below';
+    const control = inlineFirst
+      ? root?.querySelector<HTMLElement>('.cur-ask') ?? root?.querySelector<HTMLElement>('.cur-line .quiet-link')
+      : root?.querySelector<HTMLElement>('.cur-line .quiet-link') ?? root?.querySelector<HTMLElement>('.cur-ask');
+    const target = !amountShown && canAddAmount ? addAmountButton.current : control;
+    target?.focus();
+  });
 
   const markMore = () => {
     const box = filedScroll.current;
@@ -215,6 +249,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
           return true;
         });
       } catch (error) {
+        pendingMoneyFocus.current = null;
         setSaid(null);
         setMoneyProblem(moneyErrorText(error));
         redraw((n) => n + 1);
@@ -228,12 +263,14 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
     moneyLine.current = moneyLine.current.then(async () => {
       try {
         const view = await moneyUndo(file.id);
+        pendingMoneyFocus.current = 'undo';
         setMoneyPaper(view);
         setBadAmount(false);
         setAddingAmount(false);
         setSaid({ text: 'Put back.' });
         redraw((n) => n + 1);
       } catch (error) {
+        pendingMoneyFocus.current = null;
         setSaid(null);
         setMoneyProblem(moneyErrorText(error));
         redraw((n) => n + 1);
@@ -277,16 +314,18 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
   const onMoneyEdit = (patch: Edits) => {
     if (patch.currency) {
       const code = patch.currency;
+      pendingMoneyFocus.current = 'choice';
       void submitMoney(() => moneySet(file.id, { currency: code }), 'Currency saved.');
     }
     if (patch.direction && patch.direction !== direction) {
       const nextDirection = patch.direction;
+      pendingMoneyFocus.current = 'choice';
       void submitMoney(() => moneySet(file.id, { moneyDirection: nextDirection }), 'Direction saved.');
     }
   };
 
   const moneyNote = badAmount ? NOTES.badAmount
-    : moneyModel && hasAmount && moneyModel.direction !== 'notPayment' && !moneyModel.currency ? NOTES.currencyUnknown
+    : moneyModel && hasAmount && moneyModel.direction !== 'notPayment' && !moneyModel.currency ? NOTES.currencyUnknownFiled
     : moneyModel && hasAmount && moneyModel.doubtful ? NOTES.amountDoubt
     : null;
 
@@ -301,7 +340,10 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
       onCancel={() => {
         setBadAmount(false);
         setMoneyProblem(null);
-        if (addingAmount && !hasAmount) setAddingAmount(false);
+        if (addingAmount && !hasAmount) {
+          pendingMoneyFocus.current = 'add';
+          setAddingAmount(false);
+        }
         redraw((n) => n + 1);
       }}
       onDone={onDone}
@@ -356,7 +398,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
           <span className="slot" key="amount">
             {amountWord}
             {moneyModel && hasAmount && !moneyModel.currency && (
-              <MoneyButton money={moneyModel} inline onEdit={onMoneyEdit} />
+              <>{' '}<MoneyButton money={moneyModel} inline onEdit={onMoneyEdit} onStart={(where) => { moneyOrigin.current = where; }} /></>
             )}
           </span>,
         );
@@ -411,10 +453,11 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
               <span>{moneyNote}</span>
             </p>
           )}
-          {showAmount && moneyModel && <AmountControls money={moneyModel} onEdit={onMoneyEdit} />}
+          {showAmount && moneyModel && <AmountControls money={moneyModel} onEdit={onMoneyEdit} onStart={(where) => { moneyOrigin.current = where; }} />}
           {!showAmount && canAddAmount && moneyPaper !== undefined && moneyPaper !== null && (
             <p className="cur-line">
               <button
+                ref={addAmountButton}
                 type="button"
                 className="filed-link"
                 onClick={() => {

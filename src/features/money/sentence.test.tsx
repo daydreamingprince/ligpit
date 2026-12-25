@@ -114,7 +114,8 @@ it('puts the old amount back when the typed one cannot be read', () => {
 it.each([{ currency: null }, { currency: 'USD', currencyIsGuess: true }])('asks which currency and never assumes it (%o)', (money) => {
   const paper = receipt(money);
   render(<Harness paper={paper} />);
-  expect(sentence()).toContain('for 1,240.00which currency?.');
+  expect(sentence()).toContain('for 1,240.00 which currency?.');
+  expect(screen.getByText('This paper doesn’t say which currency. Choose it, or file it without one.')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Which currency? Choose' }));
   expect(document.querySelector('[role="dialog"] [aria-pressed="true"]:not(.cur-way button)')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /^JPY/ }));
@@ -155,4 +156,19 @@ it('can say the money came in, or that it is not a payment', () => {
   fireEvent.click(screen.getByRole('button', { name: 'PHP, money in. Change' }));
   fireEvent.click(screen.getByRole('button', { name: 'Not a payment' }));
   expect(sentence()).toContain('It isn’t a payment.');
+});
+
+it('starts the currency menu on the first currency, a guess, or the known one', () => {
+  const cases = [
+    { money: { currency: null }, trigger: 'Which currency? Choose', first: 'PHP' },
+    { money: { currency: 'USD', currencyIsGuess: true }, trigger: 'Which currency? Choose', first: 'USD' },
+    { money: { currency: 'JPY' }, trigger: 'JPY, money out. Change', first: 'JPY' },
+    { money: { currency: 'KWD' }, trigger: 'KWD, money out. Change', first: 'KWD' },
+  ] as const;
+  for (const one of cases) {
+    render(<Harness paper={receipt(one.money)} />);
+    fireEvent.click(screen.getByRole('button', { name: one.trigger }));
+    expect(screen.getByRole('dialog').querySelector(`button[data-code="${one.first}"]`)).toHaveFocus();
+    cleanup();
+  }
 });

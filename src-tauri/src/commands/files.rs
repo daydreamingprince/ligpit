@@ -949,6 +949,9 @@ fn apply_money_edits_to_record(
     record.total_typed = Some(old_total_typed || prepared.money_total.is_some());
     record.currency_typed = Some(old_currency_typed || prepared.money_currency.is_some());
     let total_edited = prepared.money_total.is_some();
+    if prepared.money_currency.is_some() {
+        record.currency_from = None;
+    }
     if let Some(currency) = prepared.money_currency.as_deref() {
         if total_edited {
             let places = crate::amounts::decimal_places(currency).ok_or_else(invalid_currency)?;
@@ -997,6 +1000,13 @@ pub(crate) struct CachedMoneyReading {
     shop_currency: Option<String>,
     usual_currency: Option<String>,
     reading: Option<crate::amounts::AmountReading>,
+    currency_from_shop: bool,
+}
+
+#[derive(Clone)]
+struct TextMoneyReading {
+    reading: crate::amounts::AmountReading,
+    currency_from_shop: bool,
 }
 
 pub(crate) struct MoneyReadingCache {
@@ -1046,7 +1056,7 @@ fn money_reading_from_text(
     doc_kind: DocKind,
     text: &str,
     saved_store: Option<Option<String>>,
-) -> Option<crate::amounts::AmountReading> {
+) -> Option<TextMoneyReading> {
     let root = &session.root;
     let saved_store = match saved_store {
         Some(store) => store,
@@ -1070,7 +1080,10 @@ fn money_reading_from_text(
                 && cached.shop_currency == shop_currency
                 && cached.usual_currency == usual_currency
             {
-                return cached.reading.clone();
+                return cached.reading.clone().map(|reading| TextMoneyReading {
+                    reading,
+                    currency_from_shop: cached.currency_from_shop,
+                });
             }
         }
     }
@@ -1079,6 +1092,9 @@ fn money_reading_from_text(
         usual_currency: usual_currency.as_deref(),
     };
     let reading = crate::money_backfill::read_money_from_text(text, doc_kind, &choices);
+    let currency_from_shop = reading.as_ref().is_some_and(|reading| {
+        crate::money_backfill::reading_uses_shop_currency(text, &choices, reading)
+    });
     {
         let mut guard = session
             .money_reading_cache
@@ -1092,10 +1108,14 @@ fn money_reading_from_text(
                 shop_currency,
                 usual_currency,
                 reading: reading.clone(),
+                currency_from_shop,
             },
         );
     }
-    reading
+    reading.map(|reading| TextMoneyReading {
+        reading,
+        currency_from_shop,
+    })
 }
 
 fn money_view_from_reading(reading: &crate::amounts::AmountReading) -> MoneyView {
@@ -1152,12 +1172,16 @@ fn money_view_for_row(
             reading
                 .as_ref()
                 .map(|reading| {
-                    MoneyRecord::from_reading(
+                    let mut record = MoneyRecord::from_reading(
                         row.sha256.clone(),
                         row.vault_rel_path.clone(),
                         money_doc_kind(doc_kind),
-                        reading,
-                    )
+                        &reading.reading,
+                    );
+                    if reading.currency_from_shop {
+                        record.mark_currency_from_shop();
+                    }
+                    record
                 })
                 .unwrap_or_else(|| {
                     MoneyRecord::new(
@@ -1169,24 +1193,30 @@ fn money_view_for_row(
                 })
         });
         apply_money_edits_to_record(&mut record, prepared)?;
-        return Ok(Some(money_view_from_record(&record, reading.as_ref())));
+        return Ok(Some(money_view_from_record(
+            &record,
+            reading.as_ref().map(|reading| &reading.reading),
+        )));
     }
     if let Some(record) = existing {
         if record.doc_kind == MoneyDocKind::Other && record.total_minor.is_none() {
             return Ok(None);
         }
-        return Ok(Some(money_view_from_record(&record, reading.as_ref())));
+        return Ok(Some(money_view_from_record(
+            &record,
+            reading.as_ref().map(|reading| &reading.reading),
+        )));
     }
     let Some(reading) = reading else {
         return Ok(None);
     };
     if matches!(doc_kind, DocKind::Unknown)
-        && reading.total_minor.is_none()
-        && !reading.currency_is_guess
+        && reading.reading.total_minor.is_none()
+        && !reading.reading.currency_is_guess
     {
         return Ok(None);
     }
-    Ok(Some(money_view_from_reading(&reading)))
+    Ok(Some(money_view_from_reading(&reading.reading)))
 }
 
 fn normalize_requested_filename(raw: &str, original_ext: &str) -> String {
@@ -2089,12 +2119,21 @@ impl AppState {
                         suggestion.doc_kind,
                         &choices,
                     ) {
-                        Some(reading) => MoneyRecord::from_reading(
-                            actual_sha,
-                            row.vault_rel_path.clone(),
-                            money_doc_kind(suggestion.doc_kind),
-                            &reading,
-                        ),
+                        Some(reading) => {
+                            let from_shop = crate::money_backfill::reading_uses_shop_currency(
+                                &text, &choices, &reading,
+                            );
+                            let mut record = MoneyRecord::from_reading(
+                                actual_sha,
+                                row.vault_rel_path.clone(),
+                                money_doc_kind(suggestion.doc_kind),
+                                &reading,
+                            );
+                            if from_shop {
+                                record.mark_currency_from_shop();
+                            }
+                            record
+                        }
                         None => MoneyRecord::new(
                             actual_sha,
                             row.vault_rel_path.clone(),
@@ -2351,9 +2390,10 @@ impl AppState {
                     );
                     money::apply_new_reading(
                         &mut record,
-                        &reading,
+                        &reading.reading,
                         money_doc_kind(suggestion.doc_kind),
                         shop_currency.as_deref(),
+                        reading.currency_from_shop,
                     );
                 }
             }
@@ -2367,12 +2407,18 @@ impl AppState {
                 Some(details.store.clone()),
             );
             match reading {
-                Some(reading) => Some(MoneyRecord::from_reading(
-                    row.sha256.clone(),
-                    row.vault_rel_path.clone(),
-                    money_doc_kind(suggestion.doc_kind),
-                    &reading,
-                )),
+                Some(reading) => {
+                    let mut record = MoneyRecord::from_reading(
+                        row.sha256.clone(),
+                        row.vault_rel_path.clone(),
+                        money_doc_kind(suggestion.doc_kind),
+                        &reading.reading,
+                    );
+                    if reading.currency_from_shop {
+                        record.mark_currency_from_shop();
+                    }
+                    Some(record)
+                }
                 None => Some(MoneyRecord::new(
                     row.sha256.clone(),
                     row.vault_rel_path.clone(),
@@ -2802,7 +2848,7 @@ impl AppState {
             crate::money_backfill::notify_shop_answer(
                 &session.root,
                 metadata_record.store.as_deref(),
-                currency,
+                Some(currency),
             );
         }
         let has_amount_record = written_money
@@ -3290,12 +3336,18 @@ impl AppState {
                 if finished {
                     let reading = money_reading_from_text(&session, &row, doc_kind, &text, None);
                     match reading {
-                        Some(reading) => MoneyRecord::from_reading(
-                            row.sha256.clone(),
-                            row.vault_rel_path.clone(),
-                            money_doc_kind(doc_kind),
-                            &reading,
-                        ),
+                        Some(reading) => {
+                            let mut record = MoneyRecord::from_reading(
+                                row.sha256.clone(),
+                                row.vault_rel_path.clone(),
+                                money_doc_kind(doc_kind),
+                                &reading.reading,
+                            );
+                            if reading.currency_from_shop {
+                                record.mark_currency_from_shop();
+                            }
+                            record
+                        }
                         None => MoneyRecord::new(
                             row.sha256.clone(),
                             row.vault_rel_path.clone(),
@@ -3314,6 +3366,11 @@ impl AppState {
             }
         };
         let before = record.clone();
+        let shop = shop_for_row(&session, &row);
+        let shop_key = shop.as_deref().and_then(money::shop_key);
+        let answer_before = shop_key
+            .as_deref()
+            .and_then(|key| money::remembered_shop_currency(&session.root, key));
         money::set_currency(&mut record, currency).map_err(|error| match error {
             money::MoneyError::InvalidCurrency => invalid_currency(),
             _ => invalid_amount(),
@@ -3327,10 +3384,15 @@ impl AppState {
             return Ok(());
         }
         write_money_record(&session.root, &record)?;
-        if chose_currency {
-            if let Some(currency) = record.currency.as_deref() {
-                let shop = shop_for_row(&session, &row);
-                crate::money_backfill::notify_shop_answer(&session.root, shop.as_deref(), currency);
+        if let Some(key) = shop_key.as_deref() {
+            let answer_after = money::remembered_shop_currency(&session.root, key);
+            if chose_currency || answer_before != answer_after {
+                let current = answer_after.as_deref().or_else(|| {
+                    chose_currency
+                        .then_some(record.currency.as_deref())
+                        .flatten()
+                });
+                crate::money_backfill::notify_shop_answer(&session.root, shop.as_deref(), current);
             }
         }
         Ok(())
@@ -3520,6 +3582,14 @@ impl AppState {
             .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
         let current_metadata = metadata::read_metadata(&session.root, &record.sha256)
             .map_err(map_metadata_read_error)?;
+        let undo_shop = current_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.store.clone())
+            .or_else(|| row.store_text.clone());
+        let undo_shop_key = undo_shop.as_deref().and_then(money::shop_key);
+        let undo_answer_before = undo_shop_key
+            .as_deref()
+            .and_then(|key| money::remembered_shop_currency(&session.root, key));
         let current_money_result = money::read(&session.root, &record.sha256);
         let current_money_unreadable = current_money_result.is_err();
         let current_money = current_money_result.ok().flatten();
@@ -3833,6 +3903,16 @@ impl AppState {
             ));
         }
         money::refresh_cached_choices(&session.root, &record.sha256);
+        if let Some(key) = undo_shop_key.as_deref() {
+            let answer_after = money::remembered_shop_currency(&session.root, key);
+            if undo_answer_before != answer_after {
+                crate::money_backfill::notify_shop_answer(
+                    &session.root,
+                    undo_shop.as_deref(),
+                    answer_after.as_deref(),
+                );
+            }
+        }
         {
             let mut reminders = session
                 .reminders

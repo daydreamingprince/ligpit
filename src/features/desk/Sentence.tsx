@@ -324,7 +324,7 @@ export function Sentence(props: Props) {
       return (
         <>
           {field('amount')}
-          {paper.money && !paper.money.currency && <MoneyButton money={paper.money} inline onEdit={onEdit} />}
+          {paper.money && !paper.money.currency && <>{' '}<MoneyButton money={paper.money} inline onEdit={onEdit} /></>}
         </>
       );
     }

@@ -184,9 +184,10 @@ currency's scale, otherwise the saved amount is rescaled. `moneyDirection` is
 anything changes. A money edit makes the saved record `typed`, but it fixes
 only the values the person typed or confirmed. An amount or currency that came
 from reading or backfill follows the newest finished reading of the same
-content, together with its "check this" mark; a chosen paper currency or a
-remembered shop currency still wins. Only choosing a currency counts as a
-currency answer for the shop and the usual currency.
+content, together with its "check this" mark; a chosen paper currency still
+wins, while a currency marked `currencyFrom: "shop"` follows the shop's saved
+answer. Only choosing a currency counts as a currency answer for the shop and
+the usual currency.
 
 The window sends `currency` only when the person chooses a currency or
 explicitly confirms the currency shown for a guessed paper
@@ -616,12 +617,19 @@ the paper has its own clear sign or was shown with a guessed currency. Choosing
 a currency remembers it for the normalised shop in this folder and sends a
 background fill job to the folder's money worker, off the filing thread.
 `file_file` returns without waiting for that fill. The worker fills older
-papers for that shop that have no currency and are not typed, taking each
-paper's gates, re-reading its record and shop, and writing only if the answer
-is still current, the record still exists, is still untyped and still has no
-currency, rescaling amounts with the same rule and marking any inexact amount
-for check. A newer answer for the shop, Undo of the answer before its turn,
-removing the record, a typed amount or closing the folder wins. Work remaining
+papers for that shop that have no currency and are not typed, and updates
+papers whose currency came only from a shop answer (marked with the optional
+money JSON field `"currencyFrom": "shop"`; a record without the field is
+treated as read from the paper and is left alone, so older records stay
+valid). It takes each paper's gates, re-reads its record and shop, and writes
+only if the answer is still current and the record still exists and its
+currency is not typed, rescaling amounts with the same rule and marking any
+inexact amount for check. When the shop has no answer left, marked papers go
+back to no currency with their amount in hundredths and ask again; a marked
+paper whose amount is typed keeps its amount, and if changing places would
+lose digits the paper is left alone and marked for check. A newer answer for
+the shop, Undo of the answer before its turn, removing the record, a typed
+currency or closing the folder wins. Work remaining
 after an early close finishes on the next opening using the remembered shop
 answer. A kept reading, backfill or clear sign does not change what was
 remembered. Backfill leaves currency open and marks the amount for check when
@@ -709,7 +717,9 @@ is restored exactly. A damaged or newer money record is left untouched while
 the paper still returns to Inbox. If the undone filing supplied a shop's remembered
 currency and no other filed paper still carries that answer, the shop asks
 again, and a background fill job for that answer stops at its next check;
-papers already filled stay as they are. If the move back succeeds but the
+papers that were filled only from that answer follow the change or go back to
+no currency in hundredths and ask again, while currencies read from the paper
+or typed stay as they are. If the move back succeeds but the
 index update fails, it returns
 `indexFailed`; the file and metadata are already restored and the next start
 shows the file correctly.
@@ -734,16 +744,21 @@ mark. A later reading fills in a missing amount while keeping the chosen
 currency. It also records a new currency-choice time for that paper's
 normalised shop in this folder for later papers, and sends the folder's
 background money worker to fill older untyped papers for that shop that have
-none, rescaling their amounts by the same rule. Choosing the same currency again still records a new answer time
-and sends the fill. The worker takes each paper's gates, re-reads the record
-and shop, and writes only while the answer is still current, the record still
-exists, is still untyped and still has no currency; a newer answer, Undo before
-its turn, removing the record, a typed amount or closing wins, and remaining
+none and update papers whose currency came only from a shop answer, rescaling
+their amounts by the same rule. Choosing the same currency again still records
+a new answer time and sends the fill. The worker takes each paper's gates,
+re-reads the record and shop, and writes only while the answer is still
+current, the record still exists, its currency is not typed and it is either
+marked as coming from a shop answer or still has no currency; a marked paper
+with a typed amount keeps its amount, and a change of places that would lose
+digits leaves it alone and marks it for check. A newer answer, Undo before
+its turn, removing the record, a typed currency or closing wins, and remaining
 work finishes on the next opening using the remembered answer. Choosing `null`
 does not count as an answer: it clears the currency and its choice-time marker
 without changing the record's source, and when there is no saved record it
-changes nothing. A read amount still follows later readings, and a later
-reading may supply a currency again. A filed paper with no saved record starts
+changes nothing. It also sends marked papers of that shop back to no currency
+with their amount in hundredths so they ask again. A read amount still follows
+later readings, and a later reading may supply a currency again. A filed paper with no saved record starts
 from its saved reading, just as `file_file` does; if its reading has not
 finished, the record keeps the chosen currency and no amount, and the later
 reading fills in the amount. Invalid codes return `invalidAmount` and change nothing. The
@@ -803,8 +818,10 @@ fixing the amount or currency. Editing the amount alone never remembers a shop
 currency; choosing a currency (a non-null `currency` when the record has one
 after the edit) records a new currency-choice time for the paper's normalised
 shop and wakes the background money fill, just as choosing through
-`money_set_currency` does. Remembering a shop follows the same shop and
-currency rules documented under `suggest_file`.
+`money_set_currency` does; marked papers of that shop follow the new answer,
+and taking a chosen currency back sends them to the older answer or lets them
+ask again. Remembering a shop follows the same shop and currency rules
+documented under `suggest_file`.
 
 Each successful write keeps one Undo snapshot per paper; a later change on the
 same paper replaces the previous snapshot. The snapshot is kept in memory,
@@ -828,8 +845,9 @@ there is no snapshot for this paper in this Vault or with `fileChanged` when
 the record is no longer the one `money_set` wrote. A refused Undo changes
 nothing and keeps the snapshot. Restoring a record through Undo puts back the
 shop's earlier state, so a remembered shop currency that came only from the
-undone choice stops applying to later papers. Damaged or newer records are
-left untouched.
+undone choice stops applying to later papers, and papers of that shop marked
+`currencyFrom: "shop"` follow the older answer or go back to no currency and
+ask again. Damaged or newer records are left untouched.
 
 ### `move_file(id, shelf, date?)`
 
@@ -1609,7 +1627,11 @@ a helper timeout.
 
 When opening a Vault, existing read and backfill money records follow a saved
 reading that is newer than the money record; typed or confirmed values stay
-fixed. A changed OCR check header without changed words is not a newer reading
+fixed. A money record whose currency came only from a remembered shop answer
+is marked with the optional field `currencyFrom: "shop"`; a record without it
+is treated as read from the paper and is not changed by shop answers. Marked
+papers follow the shop's current answer, or go back to no currency in
+hundredths when the answer is gone. A changed OCR check header without changed words is not a newer reading
 and keeps the OCR file's old time, so opening an unchanged folder does not
 rewrite money records. An update interrupted by closing finishes on the next
 opening. A typed money record left behind because an older Ligpit moved a

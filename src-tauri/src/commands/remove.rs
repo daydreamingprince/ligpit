@@ -350,6 +350,15 @@ impl AppState {
         }
 
         let view = super::files::file_view(&session, &row);
+        let remove_shop = metadata::read_metadata(&session.root, &row.sha256)
+            .ok()
+            .flatten()
+            .and_then(|saved| saved.store)
+            .or_else(|| row.store_text.clone());
+        let remove_shop_key = remove_shop.as_deref().and_then(crate::money::shop_key);
+        let remove_answer_before = remove_shop_key
+            .as_deref()
+            .and_then(|key| crate::money::remembered_shop_currency(&session.root, key));
         let was_reading = matches!(row.ocr_state.as_str(), "queued" | "running")
             || session.queue.is_active_for(&path);
         if was_reading {
@@ -401,6 +410,7 @@ impl AppState {
             }
         };
 
+        let removed_money_was_taken = removed_money.is_some();
         let last_filed_title = row
             .shelf
             .as_deref()
@@ -419,6 +429,18 @@ impl AppState {
         // error: the next start repairs the index from the folder.
         if !super::take_fail_next_index_update() {
             let _ = session.db.remove_file_row(id);
+        }
+        if removed_money_was_taken {
+            if let Some(key) = remove_shop_key.as_deref() {
+                let answer_after = crate::money::remembered_shop_currency(&session.root, key);
+                if remove_answer_before != answer_after {
+                    crate::money_backfill::notify_shop_answer(
+                        &session.root,
+                        remove_shop.as_deref(),
+                        answer_after.as_deref(),
+                    );
+                }
+            }
         }
 
         if let Some(shelf) = row.shelf.as_deref() {
@@ -550,8 +572,27 @@ impl AppState {
         }
 
         if let Some(money_bytes) = record.removed_money.as_deref() {
+            let restore_shop = metadata::read_metadata(&session.root, &record.row.sha256)
+                .ok()
+                .flatten()
+                .and_then(|saved| saved.store)
+                .or_else(|| record.row.store_text.clone());
+            let restore_shop_key = restore_shop.as_deref().and_then(crate::money::shop_key);
+            let restore_answer_before = restore_shop_key
+                .as_deref()
+                .and_then(|key| crate::money::remembered_shop_currency(&session.root, key));
             crate::money::restore_trashed_bytes(&session.root, &record.row.sha256, money_bytes)
                 .map_err(|_| restore_failed_error())?;
+            if let Some(key) = restore_shop_key.as_deref() {
+                let answer_after = crate::money::remembered_shop_currency(&session.root, key);
+                if restore_answer_before != answer_after {
+                    crate::money_backfill::notify_shop_answer(
+                        &session.root,
+                        restore_shop.as_deref(),
+                        answer_after.as_deref(),
+                    );
+                }
+            }
         }
         if !super::take_fail_next_index_update() {
             let _ = session.db.restore_removed_row(&restored_row, &ocr_text);

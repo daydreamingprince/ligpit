@@ -1200,6 +1200,147 @@ fn money_file_paper(
 }
 
 #[cfg(debug_assertions)]
+#[cfg(debug_assertions)]
+#[test]
+fn removing_answer_papers_keeps_an_older_answer_or_takes_the_answer_back() {
+    let _lock = BACKGROUND_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let env = Env::new("ligpit-remove-shop-answers");
+    ligpit_lib::vault::create_vault(&env.root).expect("vault");
+    let old_rel = "Receipts/2026/old.png";
+    let old_path = env.vault_file(old_rel);
+    write_file(&old_path, &synthetic_png(61));
+    let old_sha = fsops::sha256_file(&old_path).expect("hash");
+    metadata::write_ocr_record(
+        &env.root,
+        &old_sha,
+        &metadata::OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: "Pine Mart\nTOTAL 45.00\nThank you".to_string(),
+        },
+    )
+    .expect("seed old OCR");
+    let mut old_meta = metadata::Metadata::new(&old_sha, old_rel);
+    old_meta.store = Some("Pine Mart".to_string());
+    old_meta.date = Some("2026-04-24".to_string());
+    old_meta.state = "none".to_string();
+    old_meta.filed_at_us = Some(1_700_000_000_000_000);
+    metadata::write_metadata(&env.root, &old_meta).expect("seed old metadata");
+    let mut old_record = money::MoneyRecord::new(
+        &old_sha,
+        old_rel,
+        money::DocKind::Receipt,
+        money::MoneySource::Read,
+    );
+    old_record.total_minor = Some("4500".to_string());
+    old_record.places = 2;
+    old_record.currency = None;
+    old_record.amount_needs_check = true;
+    money::write(&env.root, &old_record).expect("seed old money");
+    for (name, seed) in [("answer1.png", 62u8), ("answer2.png", 63)] {
+        let rel = format!("Inbox/{name}");
+        let path = env.vault_file(&rel);
+        write_file(&path, &synthetic_png(seed));
+        let sha = fsops::sha256_file(&path).expect("hash");
+        metadata::write_ocr_record(
+            &env.root,
+            &sha,
+            &metadata::OcrRecord {
+                engine: Some("mock".to_string()),
+                state: "done".to_string(),
+                text: "TOTAL 45.00\nThank you".to_string(),
+            },
+        )
+        .expect("seed answer OCR");
+    }
+    let trash: Arc<dyn Trash> = env.trash.clone();
+    let state = Arc::new(AppState::new_with_trash(
+        &env.app_data,
+        mock_engine("TOTAL 45.00\nThank you"),
+        trash,
+    ));
+    state.vault_use_existing(&env.root).expect("vault opens");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(wait_until(WAIT_TIMEOUT, || {
+        money::testing::choice_cache_ready(&env.root)
+            && money::read(&env.root, &old_sha).ok().flatten().is_some()
+    }));
+    let answer_id = |rel: &str| {
+        state
+            .list_inbox()
+            .expect("inbox")
+            .into_iter()
+            .find(|row| row.path == rel)
+            .unwrap_or_else(|| panic!("missing {rel}"))
+            .id
+    };
+    let answer1 = answer_id("Inbox/answer1.png");
+    let answer2 = answer_id("Inbox/answer2.png");
+    let typed = |currency: &str, total: &str| FileEdits {
+        shelf: Some("Receipts".to_string()),
+        date: Some("2026-04-24".to_string()),
+        store: Some("Pine Mart".to_string()),
+        total_minor: Some(total.to_string()),
+        currency: Some(currency.to_string()),
+        money_direction: Some("out".to_string()),
+        ..FileEdits::default()
+    };
+    state
+        .file_file(answer1, typed("PHP", "4500"))
+        .expect("file first answer");
+    assert!(wait_until(WAIT_TIMEOUT, || {
+        money::read(&env.root, &old_sha)
+            .ok()
+            .flatten()
+            .is_some_and(|record| record.currency.as_deref() == Some("PHP"))
+    }));
+    state
+        .file_file(answer2, typed("JPY", "4500"))
+        .expect("file second answer");
+    assert!(wait_until(WAIT_TIMEOUT, || {
+        money::read(&env.root, &old_sha)
+            .ok()
+            .flatten()
+            .is_some_and(|record| {
+                record.currency.as_deref() == Some("JPY")
+                    && record.total_minor.as_deref() == Some("45")
+                    && record.places == 0
+            })
+    }));
+
+    state.remove_file(answer2).expect("remove newer answer");
+    assert!(
+        wait_until(WAIT_TIMEOUT, || {
+            money::read(&env.root, &old_sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| {
+                    record.currency.as_deref() == Some("PHP")
+                        && record.total_minor.as_deref() == Some("4500")
+                        && record.places == 2
+                })
+        }),
+        "removing the newer answer leaves marked papers on the older answer"
+    );
+
+    state.remove_file(answer1).expect("remove last answer");
+    assert!(
+        wait_until(WAIT_TIMEOUT, || {
+            money::read(&env.root, &old_sha)
+                .ok()
+                .flatten()
+                .is_some_and(|record| {
+                    record.currency.is_none()
+                        && record.total_minor.as_deref() == Some("4500")
+                        && record.places == 2
+                })
+        }),
+        "removing the last answer gives marked papers back their old amount"
+    );
+}
+
 fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {

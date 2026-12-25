@@ -215,3 +215,53 @@ test('at twice the text size an open drawer still shows rows and the whole sente
   await expect(page.locator('.shelf-paper')).toBeHidden();
   await expect(page.getByRole('button', { name: 'Look closer', exact: true })).toBeVisible();
 });
+
+test('the open drawer says Open now inside its front at every window and text size', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await openApp(page, { shelves: SHELF_COUNTS });
+  await page.locator('[data-shelf="Warranties"]').click();
+  await expect(page.getByRole('heading', { name: 'Warranties', exact: true })).toBeVisible();
+  for (const [width, height] of [[800, 600], [1024, 700], [1200, 780]] as const) {
+    await page.setViewportSize({ width, height });
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+      for (const size of [100, 115, 130, 150, 175, 200]) {
+        await page.evaluate((value) => { document.documentElement.style.fontSize = value === 100 ? '' : `${value}%`; }, size);
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+        const issues = await page.locator('[data-shelf="Warranties"]').evaluate((drawer) => {
+          const found: string[] = [];
+          const front = drawer.querySelector<HTMLElement>('.front')!;
+          const verb = drawer.querySelector<HTMLElement>('.verb')!;
+          const handle = drawer.querySelector<HTMLElement>('.pull b')!;
+          const number = drawer.querySelector<HTMLElement>('.pull kbd')!;
+          const style = getComputedStyle(verb);
+          const box = front.getBoundingClientRect();
+          const padLeft = Number.parseFloat(getComputedStyle(front).paddingLeft);
+          const padRight = Number.parseFloat(getComputedStyle(front).paddingRight);
+          const rect = (el: HTMLElement) => el.getBoundingClientRect();
+          const vr = rect(verb);
+          const hr = rect(handle);
+          const nr = rect(number);
+          if (!drawer.getAttribute('aria-label')?.endsWith('. Open now')) found.push('not marked Open now');
+          if (verb.textContent !== 'Open now') found.push(`verb says ${verb.textContent}`);
+          if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+            found.push('Open now is not shown');
+            return found;
+          }
+          if (front.scrollWidth > front.clientWidth + 1) found.push(`front overflows (${front.scrollWidth} > ${front.clientWidth})`);
+          if (verb.scrollWidth > verb.clientWidth + 1) found.push(`Open now clipped (${verb.scrollWidth} > ${verb.clientWidth})`);
+          for (const [name, r] of [['Open now', vr], ['number', nr], ['handle', hr]] as const) {
+            if (r.width < 1 || r.left < box.left + padLeft - 0.5 || r.right > box.right - padRight + 0.5) {
+              found.push(`${name} outside front [${r.left.toFixed(1)}, ${r.right.toFixed(1)}] in [${(box.left + padLeft).toFixed(1)}, ${(box.right - padRight).toFixed(1)}]`);
+            }
+          }
+          if (hr.width < 8) found.push(`handle too narrow (${hr.width.toFixed(1)})`);
+          if (nr.right > hr.left + 0.5) found.push('number covers handle');
+          if (hr.right > vr.left + 0.5) found.push('handle covers Open now');
+          return found;
+        });
+        expect(issues, `${width}x${height} ${theme} ${size}%`).toEqual([]);
+      }
+    }
+  }
+});

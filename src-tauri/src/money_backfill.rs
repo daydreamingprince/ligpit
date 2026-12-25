@@ -63,6 +63,22 @@ pub(crate) fn read_money_from_text(
     Some(reading)
 }
 
+/// Whether a reading got its sure currency only from the shop's remembered
+/// answer, rather than from a code, symbol or clue on the paper.
+pub(crate) fn reading_uses_shop_currency(
+    text: &str,
+    choices: &CurrencyChoices<'_>,
+    reading: &AmountReading,
+) -> bool {
+    if reading.currency.is_none() || reading.currency_is_guess {
+        return false;
+    }
+    let choice = amounts::resolve_currency(text, *choices);
+    !choice.is_guess
+        && matches!(choice.reason, "shop_guess" | "dollar_shop_guess")
+        && choice.currency.as_deref() == reading.currency.as_deref()
+}
+
 /// The currency chosen most often for this shop and the most recent usual
 /// currency, taken only from typed records. Newest typed records win.
 pub(crate) fn typed_currency_choices(
@@ -124,7 +140,10 @@ fn saved_reading_is_newer(root: &Path, sha256: &str) -> bool {
 
 enum WorkerMessage {
     ReadingFinished(String),
-    ShopAnswer { shop_key: String, currency: String },
+    ShopAnswer {
+        shop_key: String,
+        currency: Option<String>,
+    },
 }
 
 struct WorkerEntry {
@@ -302,7 +321,7 @@ pub(crate) fn notify_reading_finished(vault: &Path, sha256: &str) {
 
 /// Names a shop answer to the background money thread. Filing sends this
 /// instead of scanning or changing other papers on its own thread.
-pub(crate) fn notify_shop_answer(vault: &Path, shop: Option<&str>, currency: &str) {
+pub(crate) fn notify_shop_answer(vault: &Path, shop: Option<&str>, currency: Option<&str>) {
     let Some(shop_key) = shop.and_then(money::shop_key) else {
         return;
     };
@@ -320,7 +339,7 @@ pub(crate) fn notify_shop_answer(vault: &Path, shop: Option<&str>, currency: &st
         if sender
             .send(WorkerMessage::ShopAnswer {
                 shop_key,
-                currency: currency.to_string(),
+                currency: currency.map(str::to_string),
             })
             .is_err()
         {
@@ -366,7 +385,7 @@ fn run_worker(
                     break;
                 }
                 activity.set_busy(true, false);
-                fill_shop_answer(root, db, gates, cancel, &shop_key, &currency);
+                fill_shop_answer(root, db, gates, cancel, &shop_key, currency.as_deref());
                 activity.set_busy(false, true);
                 #[cfg(debug_assertions)]
                 testing::note_fill_done();
@@ -389,8 +408,8 @@ fn store_for_sha(root: &Path, db: &Db, sha256: &str) -> Option<String> {
         })
 }
 
-fn shop_answer_current(root: &Path, shop_key: &str, currency: &str) -> bool {
-    money::remembered_shop_currency(root, shop_key).as_deref() == Some(currency)
+fn shop_answer_current(root: &Path, shop_key: &str, currency: Option<&str>) -> bool {
+    money::remembered_shop_currency(root, shop_key).as_deref() == currency
 }
 
 /// Fills older untyped papers for one shop answer. Every paper is checked
@@ -403,7 +422,7 @@ fn fill_shop_answer(
     gates: &Arc<Gates>,
     cancel: &Arc<AtomicBool>,
     shop_key: &str,
-    currency: &str,
+    currency: Option<&str>,
 ) {
     if !shop_answer_current(root, shop_key, currency) {
         return;
@@ -418,7 +437,14 @@ fn fill_shop_answer(
         if !shop_answer_current(root, shop_key, currency) {
             break;
         }
-        if record.source == MoneySource::Typed || record.currency.is_some() {
+        if record.currency_is_typed() {
+            continue;
+        }
+        let marked = record.currency_from == Some(money::CurrencyFrom::Shop);
+        if !marked && record.currency.is_some() {
+            continue;
+        }
+        if !marked && currency.is_none() {
             continue;
         }
         let sha256 = record.sha256;
@@ -455,7 +481,14 @@ fn fill_shop_answer(
         let Ok(Some(mut current)) = money::read(root, &sha256) else {
             continue;
         };
-        if current.source == MoneySource::Typed || current.currency.is_some() {
+        if current.currency_is_typed() {
+            continue;
+        }
+        let current_marked = current.currency_from == Some(money::CurrencyFrom::Shop);
+        if !current_marked && current.currency.is_some() {
+            continue;
+        }
+        if !current_marked && currency.is_none() {
             continue;
         }
         if !matches_shop() {
@@ -464,7 +497,11 @@ fn fill_shop_answer(
         if !shop_answer_current(root, shop_key, currency) {
             break;
         }
-        if money::set_backfill_currency(&mut current, Some(currency)).is_err() {
+        let changed = match money::follow_shop_currency(&mut current, currency) {
+            Ok(changed) => changed,
+            Err(_) => continue,
+        };
+        if !changed {
             continue;
         }
         if !shop_answer_current(root, shop_key, currency) {
@@ -552,7 +589,13 @@ fn fill_named(
             }
             let record = match reading {
                 Some(reading) => {
-                    MoneyRecord::from_reading(sha256, &row.vault_rel_path, doc_kind, &reading)
+                    let from_shop = reading_uses_shop_currency(&text, &choices, &reading);
+                    let mut record =
+                        MoneyRecord::from_reading(sha256, &row.vault_rel_path, doc_kind, &reading);
+                    if from_shop {
+                        record.mark_currency_from_shop();
+                    }
+                    record
                 }
                 None => MoneyRecord::new(sha256, &row.vault_rel_path, doc_kind, MoneySource::Read),
             };
@@ -562,7 +605,14 @@ fn fill_named(
             let Some(reading) = reading else {
                 return;
             };
-            if money::apply_new_reading(&mut record, &reading, doc_kind, shop_currency.as_deref()) {
+            let from_shop = reading_uses_shop_currency(&text, &choices, &reading);
+            if money::apply_new_reading(
+                &mut record,
+                &reading,
+                doc_kind,
+                shop_currency.as_deref(),
+                from_shop,
+            ) {
                 let _ = money::write(root, &record);
             }
         }
@@ -609,13 +659,18 @@ fn run_backfill(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<Atom
                 continue;
             }
             let newer_reading = saved_reading_is_newer(root, &row.sha256);
-            let needs_shop_answer =
-                if !newer_reading && record.currency.is_none() && !record.currency_is_typed() {
-                    let store = store_for_sha(root, db, &row.sha256);
-                    typed_currency_choices(root, store.as_deref()).0.is_some()
-                } else {
-                    false
-                };
+            let needs_shop_answer = if newer_reading || record.currency_is_typed() {
+                false
+            } else if record.currency_from == Some(money::CurrencyFrom::Shop) {
+                let store = store_for_sha(root, db, &row.sha256);
+                let answer = typed_currency_choices(root, store.as_deref()).0;
+                answer.as_deref() != record.currency.as_deref()
+            } else if record.currency.is_none() {
+                let store = store_for_sha(root, db, &row.sha256);
+                typed_currency_choices(root, store.as_deref()).0.is_some()
+            } else {
+                false
+            };
             if !newer_reading && !needs_shop_answer {
                 continue;
             }
@@ -666,19 +721,24 @@ fn run_backfill(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<Atom
                     if let Some(reading) =
                         read_money_from_text(&text, suggestion.doc_kind, &choices)
                     {
+                        let from_shop = reading_uses_shop_currency(&text, &choices, &reading);
                         changed = money::apply_new_reading(
                             &mut record,
                             &reading,
                             money_doc_kind(suggestion.doc_kind),
                             shop_answer.as_deref(),
+                            from_shop,
                         );
                     }
                 }
             }
-            if !changed && record.currency.is_none() && !record.currency_is_typed() {
-                if let Some(currency) = shop_answer.as_deref() {
-                    if money::set_backfill_currency(&mut record, Some(currency)).is_ok() {
-                        changed = true;
+            if !changed && !record.currency_is_typed() {
+                let marked = record.currency_from == Some(money::CurrencyFrom::Shop);
+                if marked || (record.currency.is_none() && shop_answer.is_some()) {
+                    if let Ok(followed) =
+                        money::follow_shop_currency(&mut record, shop_answer.as_deref())
+                    {
+                        changed = followed;
                     }
                 }
             }
@@ -702,12 +762,19 @@ fn run_backfill(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<Atom
         };
         let reading = read_money_from_text(&text, suggestion.doc_kind, &choices);
         let record = match reading {
-            Some(reading) => MoneyRecord::from_backfill(
-                &current.sha256,
-                &current.vault_rel_path,
-                money_doc_kind(suggestion.doc_kind),
-                &reading,
-            ),
+            Some(reading) => {
+                let from_shop = reading_uses_shop_currency(&text, &choices, &reading);
+                let mut record = MoneyRecord::from_backfill(
+                    &current.sha256,
+                    &current.vault_rel_path,
+                    money_doc_kind(suggestion.doc_kind),
+                    &reading,
+                );
+                if from_shop {
+                    record.mark_currency_from_shop();
+                }
+                record
+            }
             None => MoneyRecord::new(
                 &current.sha256,
                 &current.vault_rel_path,

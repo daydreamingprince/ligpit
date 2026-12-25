@@ -215,13 +215,13 @@ button.ed { cursor: pointer; line-height: 1.35; font-weight: var(--weight-regula
 .label { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 6px; padding: 4px 8px; font-weight: var(--weight-semibold); font-size: min(var(--text-sm), 1.75cqw); line-height: 1.45; }
 .label em { font: var(--weight-medium) min(var(--text-xs), 1.6cqw)/1.6 var(--font-mono); font-style: normal; color: var(--color-ink-secondary); }
 .last { font-size: var(--text-xs); line-height: 1.25; margin: 0 8px 5px; max-height: 2.5em; color: var(--color-ink-secondary); overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.pull { margin-top: auto; display: flex; justify-content: space-between; align-items: center; gap: 4px; }
-.pull b { width: 46px; min-width: 10px; height: 11px; border-radius: 3px 3px 10px 10px; background: linear-gradient(var(--color-brass-light), var(--color-brass)); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.55), 0 2px 3px rgb(0 0 0 / 0.45); }
+.pull { margin-top: auto; display: flex; justify-content: space-between; align-items: center; gap: 4px; min-width: 0; }
+.pull b { flex: 0 1 46px; width: 46px; min-width: 10px; height: 11px; border-radius: 3px 3px 10px 10px; background: linear-gradient(var(--color-brass-light), var(--color-brass)); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.55), 0 2px 3px rgb(0 0 0 / 0.45); }
 .pull > kbd,
 .verb { background: var(--color-paper); color: var(--color-ink); box-shadow: 0 1px 2px rgb(0 0 0 / 0.4); }
-.pull > kbd { min-width: 20px; border-color: var(--color-control-border); }
+.pull > kbd { flex: none; min-width: 20px; border-color: var(--color-control-border); }
 .pull > kbd { font-size: min(0.6875rem, 1.5cqw); }
-.verb { font-size: min(var(--text-xs), 1.45cqw); white-space: nowrap; min-width: 52px; text-align: center; opacity: 0; border-radius: var(--radius-sm); padding: 0 4px; line-height: 1.45; }
+.verb { flex: none; font-size: min(var(--text-xs), 1.45cqw); white-space: nowrap; min-width: 52px; text-align: center; opacity: 0; border-radius: var(--radius-sm); padding: 0 4px; line-height: 1.45; }
 .drawer.goes .verb,
 .drawer.opens:hover .verb,
 .drawer.opens:focus-visible .verb { opacity: 1; }
@@ -465,7 +465,11 @@ button.ed { cursor: pointer; line-height: 1.35; font-weight: var(--weight-regula
   :root[style*='font-size'] .front { flex-direction: row; align-items: center; gap: 6px; padding: 4px 6px; }
   :root[style*='font-size'] .card { flex: 1; min-width: 0; }
   :root[style*='font-size'] .pull { order: -1; margin: 0; }
-  :root[style*='font-size'] :is(.pull b, .verb) { display: none; }
+  :root[style*='font-size'] .drawer:not(.goes) :is(.pull b, .verb) { display: none; }
+  /* The open drawer is the one showing Open now, so it keeps the whole pull row under its card. */
+  :root[style*='font-size'] .drawer.goes .front { flex-direction: column; align-items: stretch; gap: 0; padding: 6px 6px 5px; }
+  :root[style*='font-size'] .drawer.goes .card { flex: none; }
+  :root[style*='font-size'] .drawer.goes .pull { order: 0; margin-top: auto; }
   :root[style*='font-size'] .say { width: 54%; max-width: none; padding-right: 12px; }
   :root[style*='font-size'] .say .sentence { line-height: 1.45; }
   :root[style*='font-size'] .say .acts { margin-top: 4px; }

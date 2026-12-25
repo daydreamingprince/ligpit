@@ -36,16 +36,29 @@ interface Props {
   onEdit: (patch: Edits) => void;
   /** In the sentence itself, asking for the currency. */
   inline?: boolean;
+  /** Tells a paper's owner which control opened the menu, so focus can follow the choice. */
+  onStart?: (where: 'inline' | 'below') => void;
 }
 
-export function MoneyButton({ money, onEdit, inline }: Props) {
+export function MoneyButton({ money, onEdit, inline, onStart }: Props) {
   const [at, setAt] = useState<DOMRect | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const word = DIRECTIONS.find(([value]) => value === money.direction)![1];
   const close = (focus = true) => {
+    const own = button.current;
+    const scope = own?.closest('.filed, .say');
     setAt(null);
-    // Once the currency is chosen the question is gone, and the keyboard goes back to the desk.
-    if (focus) setTimeout(() => (button.current ?? document.querySelector<HTMLElement>('.win'))?.focus());
+    // Once the currency is chosen the question is gone, and the keyboard goes back to the
+    // control that replaced it, or to the same control when it is still there.
+    if (focus) setTimeout(() => {
+      if (own?.isConnected) {
+        own.focus();
+        return;
+      }
+      const next = scope?.querySelector<HTMLElement>('.cur-ask, .cur-line .quiet-link')
+        ?? document.querySelector<HTMLElement>('.win');
+      next?.focus();
+    });
   };
   return (
     <>
@@ -56,7 +69,13 @@ export function MoneyButton({ money, onEdit, inline }: Props) {
         aria-haspopup="dialog"
         aria-expanded={!!at}
         aria-label={inline ? 'Which currency? Choose' : `${money.currency ? `${money.currency}, ${word.toLowerCase()}` : word}. Change`}
-        onClick={() => (at ? close() : setAt(button.current!.getBoundingClientRect()))}
+        onClick={() => {
+          if (at) close();
+          else {
+            onStart?.(inline ? 'inline' : 'below');
+            setAt(button.current!.getBoundingClientRect());
+          }
+        }}
       >
         {inline ? 'which currency?' : money.currency ? `${money.currency} · ${word}` : word}
       </button>
@@ -66,10 +85,10 @@ export function MoneyButton({ money, onEdit, inline }: Props) {
 }
 
 /** Under the sentence, for a paper whose currency is already known. */
-export function AmountControls({ money, onEdit }: Omit<Props, 'inline'>) {
+export function AmountControls({ money, onEdit, onStart }: Omit<Props, 'inline'>) {
   return (
     <p className="cur-line">
-      <MoneyButton money={money} onEdit={onEdit} />
+      <MoneyButton money={money} onEdit={onEdit} onStart={onStart} />
     </p>
   );
 }
@@ -81,7 +100,11 @@ function Menu({ money, at, onEdit, onClose }: Omit<Props, 'inline'> & { at: DOMR
     const below = at.bottom + 6;
     el.style.top = `${below + el.offsetHeight > window.innerHeight - 8 ? Math.max(8, at.top - el.offsetHeight - 6) : below}px`;
     el.style.left = `${Math.max(8, Math.min(at.left, window.innerWidth - el.offsetWidth - 8))}px`;
-    (el.querySelector<HTMLElement>('[aria-pressed="true"]') ?? el.querySelector<HTMLElement>('button'))?.focus();
+    // The keyboard starts on the currency in question: the guessed one, the known one, or the first.
+    const first = money.guess ?? money.currency;
+    const codes = first && !COMMON.includes(first) ? [first, ...COMMON] : [...COMMON].sort((a, b) => Number(b === first) - Number(a === first));
+    const wanted = first ?? codes[0];
+    (el.querySelector<HTMLElement>(`.cur-grid button[data-code="${wanted}"]`) ?? el.querySelector<HTMLElement>('.cur-grid button'))?.focus();
   }, [at]);
   useEffect(() => {
     const outside = (event: Event) => {
@@ -114,7 +137,7 @@ function Menu({ money, at, onEdit, onClose }: Omit<Props, 'inline'> & { at: DOMR
     <div ref={menu} className="pop cur-menu" role="dialog" aria-label="Currency and direction" onKeyDown={keys} onMouseDown={(e) => e.stopPropagation()}>
       <div role="group" aria-label="Currency" className="cur-grid">
         {codes.map((code) => (
-          <button key={code} type="button" aria-pressed={money.currency === code} onClick={() => { onEdit({ currency: code, badAmount: undefined }); onClose(); }}>
+          <button key={code} type="button" data-code={code} aria-pressed={money.currency === code} onClick={() => { onEdit({ currency: code, badAmount: undefined }); onClose(); }}>
             <b>{code}</b> {currencyName(code)}
           </button>
         ))}

@@ -3914,14 +3914,13 @@ fn newest_shop_answer_applies_to_new_papers_and_older_papers_stay() {
     state
         .money_set_currency(answer_id, Some("JPY"))
         .expect("newest answer");
+    assert!(
+        wait_currency(&root, &older_sha, Some("JPY"), "45", 0),
+        "a marked paper follows the newest shop answer"
+    );
     let older_after = money::read(&root, &older_sha)
         .expect("read")
         .expect("record");
-    assert_eq!(
-        older_after.currency.as_deref(),
-        Some("PHP"),
-        "papers filed before stay as they are"
-    );
     assert_eq!(older_after.source, MoneySource::Read);
 
     let new_id = inbox_id_for(&state, "Inbox/new.png");
@@ -4205,11 +4204,16 @@ fn backfill_leaves_currency_open_and_an_answer_fills_untyped_same_shop_papers() 
     assert_eq!(old1_after.places, 2);
     assert_eq!(old1_after.total_minor.as_deref(), Some("4500"));
     assert_eq!(old1_after.source, MoneySource::Typed);
+    assert!(
+        wait_currency(&root, &old2_sha, Some("PHP"), "6000", 2)
+            && wait_currency(&root, &old6_sha, Some("PHP"), "8000", 2),
+        "the new typed answer changes other shop-marked papers"
+    );
     let old2_after = money::read(&root, &old2_sha)
         .expect("read")
         .expect("record");
-    assert_eq!(old2_after.currency.as_deref(), Some("JPY"));
-    assert_eq!(old2_after.total_minor.as_deref(), Some("60"));
+    assert_eq!(old2_after.currency.as_deref(), Some("PHP"));
+    assert_eq!(old2_after.total_minor.as_deref(), Some("6000"));
 
     let after_id = inbox_id_for(&state, "Inbox/after.png");
     let after = state
@@ -4234,7 +4238,8 @@ fn backfill_leaves_currency_open_and_an_answer_fills_untyped_same_shop_papers() 
     let old2_reopened = money::read(&root, &old2_sha)
         .expect("read")
         .expect("record");
-    assert_eq!(old2_reopened.currency.as_deref(), Some("JPY"));
+    assert_eq!(old2_reopened.currency.as_deref(), Some("PHP"));
+    assert_eq!(old2_reopened.total_minor.as_deref(), Some("6000"));
     let old3_reopened = money::read(&root, &old3_sha)
         .expect("read")
         .expect("record");
@@ -4242,8 +4247,8 @@ fn backfill_leaves_currency_open_and_an_answer_fills_untyped_same_shop_papers() 
     let old6_reopened = money::read(&root, &old6_sha)
         .expect("read")
         .expect("record");
-    assert_eq!(old6_reopened.currency.as_deref(), Some("JPY"));
-    assert_eq!(old6_reopened.total_minor.as_deref(), Some("80"));
+    assert_eq!(old6_reopened.currency.as_deref(), Some("PHP"));
+    assert_eq!(old6_reopened.total_minor.as_deref(), Some("8000"));
     let after_id = inbox_id_for(&reopened, "Inbox/after.png");
     assert!(
         wait_until(WAIT_TIMEOUT, || {
@@ -4364,6 +4369,421 @@ fn undo_of_the_answer_filing_removes_the_shop_answer_only_when_no_other_has_it()
                 })
         }),
         "the answer from another paper remains after undo and reopening"
+    );
+}
+
+fn money_json(root: &Path, sha: &str) -> serde_json::Value {
+    serde_json::from_slice(
+        &std::fs::read(money::record_path(root, sha)).expect("saved money record"),
+    )
+    .expect("money JSON")
+}
+
+fn wait_currency(root: &Path, sha: &str, currency: Option<&str>, total: &str, places: u8) -> bool {
+    wait_until(WAIT_TIMEOUT, || {
+        money::read(root, sha).ok().flatten().is_some_and(|record| {
+            record.currency.as_deref() == currency
+                && record.total_minor.as_deref() == Some(total)
+                && record.places == places
+        })
+    })
+}
+
+#[test]
+fn shop_currency_marks_follow_answers_and_leave_paper_read_and_typed_currencies() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-shop-marks");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let old1_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/old1.png",
+        211,
+        "Pine Mart\nTOTAL 45.00\nThank you",
+        "Pine Mart",
+    );
+    write_open_money_record(&root, &old1_sha, "Receipts/2026/old1.png", "4500");
+    let old2_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/old2.png",
+        212,
+        "Pine Mart Inc.\nTOTAL 60.00\nThank you",
+        "Pine Mart Inc.",
+    );
+    write_open_money_record(&root, &old2_sha, "Receipts/2026/old2.png", "6000");
+    let paper_usd_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/paper-usd.png",
+        213,
+        "Pine Mart\nTOTAL USD 20.00\nThank you",
+        "Pine Mart",
+    );
+    let typed_other_sha = seed_typed_answer(
+        &root,
+        "Receipts/2026/typed-other.png",
+        214,
+        "Other Shop\nTOTAL 45.00\nThank you",
+        "Other Shop",
+        "PHP",
+        1,
+    );
+    seed_inbox_done(&root, "Inbox/answer.png", 215, "TOTAL 45.00\nThank you");
+    seed_inbox_done(&root, "Inbox/next.png", 216, "TOTAL 45.00\nThank you");
+    let state = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("TOTAL 45.00\nThank you"),
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(wait_until(WAIT_TIMEOUT, || {
+        money::testing::choice_cache_ready(&root)
+            && money::read(&root, &paper_usd_sha).ok().flatten().is_some()
+    }));
+    let answer_id = inbox_id_for(&state, "Inbox/answer.png");
+    file_paper(
+        &state,
+        answer_id,
+        typed_shop_edits("Pine Mart", "4500", "PHP"),
+    );
+    assert!(
+        wait_currency(&root, &old1_sha, Some("PHP"), "4500", 2)
+            && wait_currency(&root, &old2_sha, Some("PHP"), "6000", 2),
+        "the shop answer fills marked papers"
+    );
+    let marked = money_json(&root, &old1_sha);
+    assert_eq!(
+        marked
+            .get("currencyFrom")
+            .and_then(serde_json::Value::as_str),
+        Some("shop"),
+        "a filled currency says it came from the shop"
+    );
+    let paper_usd = money::read(&root, &paper_usd_sha)
+        .expect("read")
+        .expect("paper-read record");
+    assert_eq!(paper_usd.currency.as_deref(), Some("USD"));
+    assert_eq!(paper_usd.total_minor.as_deref(), Some("2000"));
+    assert!(money_json(&root, &paper_usd_sha)
+        .get("currencyFrom")
+        .is_none());
+    let typed_other = money::read(&root, &typed_other_sha)
+        .expect("read")
+        .expect("typed record");
+    assert_eq!(typed_other.source, MoneySource::Typed);
+    assert_eq!(typed_other.currency.as_deref(), Some("PHP"));
+
+    state
+        .money_set_currency(answer_id, Some("JPY"))
+        .expect("different shop answer");
+    assert!(
+        wait_currency(&root, &old1_sha, Some("JPY"), "45", 0)
+            && wait_currency(&root, &old2_sha, Some("JPY"), "60", 0),
+        "marked papers follow a different shop answer and rescale"
+    );
+    assert_eq!(
+        money_json(&root, &old1_sha)
+            .get("currencyFrom")
+            .and_then(serde_json::Value::as_str),
+        Some("shop")
+    );
+    let paper_usd = money::read(&root, &paper_usd_sha)
+        .expect("read")
+        .expect("paper-read record");
+    assert_eq!(paper_usd.currency.as_deref(), Some("USD"));
+    assert_eq!(paper_usd.total_minor.as_deref(), Some("2000"));
+    let typed_other = money::read(&root, &typed_other_sha)
+        .expect("read")
+        .expect("typed record");
+    assert_eq!(typed_other.currency.as_deref(), Some("PHP"));
+    assert_eq!(typed_other.total_minor.as_deref(), Some("4500"));
+
+    state
+        .money_set_currency(answer_id, None)
+        .expect("take the answer back");
+    assert!(
+        wait_currency(&root, &old1_sha, None, "4500", 2)
+            && wait_currency(&root, &old2_sha, None, "6000", 2),
+        "without an answer marked papers go back to hundredths exactly"
+    );
+    assert!(
+        money_json(&root, &old1_sha).get("currencyFrom").is_none(),
+        "a reverted paper no longer claims a shop currency"
+    );
+    let next_id = inbox_id_for(&state, "Inbox/next.png");
+    let next = state
+        .suggest_file_with_edits(next_id, &shop_only_edits("Pine Mart"))
+        .expect("next suggestion");
+    let next_money = next.money.expect("next money");
+    assert!(
+        next_money.currency.is_none() || next_money.currency_is_guess,
+        "the next paper asks again instead of using a removed answer"
+    );
+}
+
+#[test]
+fn two_shop_answers_undo_newer_follow_older_and_undo_jpy_exactly() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-shop-two-answers");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let old1_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/old1.png",
+        221,
+        "Pine Mart\nTOTAL 45.00\nThank you",
+        "Pine Mart",
+    );
+    write_open_money_record(&root, &old1_sha, "Receipts/2026/old1.png", "4500");
+    let old2_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/old2.png",
+        222,
+        "Pine Mart\nTOTAL 60.00\nThank you",
+        "Pine Mart",
+    );
+    write_open_money_record(&root, &old2_sha, "Receipts/2026/old2.png", "6000");
+    seed_inbox_done(&root, "Inbox/answer1.png", 223, "TOTAL 45.00\nThank you");
+    seed_inbox_done(&root, "Inbox/answer2.png", 224, "TOTAL 45.00\nThank you");
+    let state = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("TOTAL 45.00\nThank you"),
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(wait_until(WAIT_TIMEOUT, || {
+        money::testing::choice_cache_ready(&root)
+            && money::read(&root, &old1_sha).ok().flatten().is_some()
+            && money::read(&root, &old2_sha).ok().flatten().is_some()
+    }));
+    let answer1 = inbox_id_for(&state, "Inbox/answer1.png");
+    let answer2 = inbox_id_for(&state, "Inbox/answer2.png");
+    file_paper(
+        &state,
+        answer1,
+        typed_shop_edits("Pine Mart", "4500", "PHP"),
+    );
+    assert!(
+        wait_currency(&root, &old1_sha, Some("PHP"), "4500", 2)
+            && wait_currency(&root, &old2_sha, Some("PHP"), "6000", 2),
+        "the first answer fills marked papers"
+    );
+    file_paper(
+        &state,
+        answer2,
+        typed_shop_edits("Pine Mart", "4500", "JPY"),
+    );
+    assert!(
+        wait_currency(&root, &old1_sha, Some("JPY"), "45", 0)
+            && wait_currency(&root, &old2_sha, Some("JPY"), "60", 0),
+        "a newer answer changes marked papers"
+    );
+    state.undo_filing(answer2).expect("undo newer answer");
+    assert!(
+        wait_currency(&root, &old1_sha, Some("PHP"), "4500", 2)
+            && wait_currency(&root, &old2_sha, Some("PHP"), "6000", 2),
+        "undoing the newer answer makes marked papers follow the older answer"
+    );
+    state.undo_filing(answer1).expect("undo only answer");
+    assert!(
+        wait_currency(&root, &old1_sha, None, "4500", 2)
+            && wait_currency(&root, &old2_sha, None, "6000", 2),
+        "taking the last answer back restores the exact old hundredths"
+    );
+
+    file_paper(
+        &state,
+        answer2,
+        typed_shop_edits("Pine Mart", "4500", "JPY"),
+    );
+    assert!(
+        wait_currency(&root, &old1_sha, Some("JPY"), "45", 0)
+            && wait_currency(&root, &old2_sha, Some("JPY"), "60", 0),
+        "a zero-decimal answer fills marked papers"
+    );
+    state.undo_filing(answer2).expect("undo sole JPY answer");
+    assert!(
+        wait_currency(&root, &old1_sha, None, "4500", 2)
+            && wait_currency(&root, &old2_sha, None, "6000", 2),
+        "undoing a JPY answer gives the exact old amounts back"
+    );
+}
+
+#[test]
+fn typed_amounts_on_marked_papers_follow_exact_changes_and_stop_when_digits_would_be_lost() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-marked-typed-amount");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let exact_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/exact.png",
+        241,
+        "Pine Mart\nTOTAL 45.00\nThank you",
+        "Pine Mart",
+    );
+    write_open_money_record(&root, &exact_sha, "Receipts/2026/exact.png", "4500");
+    let lossy_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/lossy.png",
+        242,
+        "Pine Mart\nTOTAL 50.05\nThank you",
+        "Pine Mart",
+    );
+    write_open_money_record(&root, &lossy_sha, "Receipts/2026/lossy.png", "5005");
+    seed_inbox_done(&root, "Inbox/answer.png", 243, "TOTAL 45.00\nThank you");
+    let state = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("TOTAL 45.00\nThank you"),
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(wait_until(WAIT_TIMEOUT, || {
+        money::testing::choice_cache_ready(&root)
+            && money::read(&root, &exact_sha).ok().flatten().is_some()
+            && money::read(&root, &lossy_sha).ok().flatten().is_some()
+    }));
+    let answer_id = inbox_id_for(&state, "Inbox/answer.png");
+    file_paper(
+        &state,
+        answer_id,
+        typed_shop_edits("Pine Mart", "4500", "PHP"),
+    );
+    assert!(
+        wait_currency(&root, &exact_sha, Some("PHP"), "4500", 2)
+            && wait_currency(&root, &lossy_sha, Some("PHP"), "5005", 2),
+        "the shop answer fills both marked papers"
+    );
+    let exact_id = filed_id_for(&state, "Receipts", "Receipts/2026/exact.png");
+    let lossy_id = filed_id_for(&state, "Receipts", "Receipts/2026/lossy.png");
+    state
+        .money_set(exact_id, Some("4600"), None, None)
+        .expect("type exact amount");
+    state
+        .money_set(lossy_id, Some("5005"), None, None)
+        .expect("type lossy amount");
+    for (sha, total) in [(&exact_sha, "4600"), (&lossy_sha, "5005")] {
+        let record = money::read(&root, sha).expect("read").expect("record");
+        assert_eq!(record.source, MoneySource::Typed);
+        assert_eq!(record.currency.as_deref(), Some("PHP"));
+        assert_eq!(record.total_minor.as_deref(), Some(total));
+        assert_eq!(
+            money_json(&root, sha)
+                .get("currencyFrom")
+                .and_then(serde_json::Value::as_str),
+            Some("shop"),
+            "typing only an amount leaves the shop mark"
+        );
+    }
+
+    state
+        .money_set_currency(answer_id, Some("JPY"))
+        .expect("change answer to zero decimals");
+    assert!(
+        wait_currency(&root, &exact_sha, Some("JPY"), "46", 0),
+        "a typed amount with exact conversion follows the shop answer"
+    );
+    let exact = money::read(&root, &exact_sha)
+        .expect("read")
+        .expect("exact record");
+    assert_eq!(exact.source, MoneySource::Typed);
+    assert_eq!(exact.currency_from, Some(money::CurrencyFrom::Shop));
+    let lossy = money::read(&root, &lossy_sha)
+        .expect("read")
+        .expect("lossy record");
+    assert_eq!(lossy.currency.as_deref(), Some("PHP"));
+    assert_eq!(lossy.total_minor.as_deref(), Some("5005"));
+    assert_eq!(lossy.places, 2);
+    assert_eq!(lossy.source, MoneySource::Typed);
+    assert_eq!(lossy.currency_from, Some(money::CurrencyFrom::Shop));
+    assert!(lossy.amount_needs_check, "lossy conversion asks to check");
+
+    state
+        .money_set_currency(answer_id, None)
+        .expect("take answer back");
+    assert!(
+        wait_currency(&root, &exact_sha, None, "4600", 2)
+            && wait_currency(&root, &lossy_sha, None, "5005", 2),
+        "typed amounts keep their value when the answer goes away"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn closing_halfway_through_a_shop_fill_and_reopening_finishes_correctly() {
+    let _serial = test_lock();
+    let temp = temp_dir("ligpit-money-shop-reopen");
+    let root = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    ligpit_lib::vault::create_vault(&root).expect("vault");
+    let old_sha = seed_filed_done(
+        &root,
+        "Receipts/2026/old.png",
+        231,
+        "Pine Mart\nTOTAL 45.00\nThank you",
+        "Pine Mart",
+    );
+    write_open_money_record(&root, &old_sha, "Receipts/2026/old.png", "4500");
+    seed_inbox_done(&root, "Inbox/answer.png", 232, "TOTAL 45.00\nThank you");
+    let state = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("TOTAL 45.00\nThank you"),
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(wait_until(WAIT_TIMEOUT, || {
+        money::testing::choice_cache_ready(&root)
+    }));
+    let answer_id = inbox_id_for(&state, "Inbox/answer.png");
+    let pause = ligpit_lib::money_backfill::testing::pause_before_fill(&old_sha);
+    file_paper(
+        &state,
+        answer_id,
+        typed_shop_edits("Pine Mart", "4500", "PHP"),
+    );
+    assert!(pause.wait_reached(WAIT_TIMEOUT), "shop fill paused");
+    let before_close = money::read(&root, &old_sha).expect("read").expect("record");
+    assert_eq!(before_close.currency, None, "the fill has not written yet");
+    drop(state);
+    pause.release();
+    ligpit_lib::money_backfill::testing::clear();
+
+    let reopened = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("TOTAL 45.00\nThank you"),
+    );
+    assert!(reopened.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        wait_currency(&root, &old_sha, Some("PHP"), "4500", 2),
+        "reopening finishes the interrupted shop fill"
+    );
+    reopened
+        .money_set_currency(answer_id, Some("JPY"))
+        .expect("changed shop answer after reopen");
+    assert!(
+        wait_currency(&root, &old_sha, Some("JPY"), "45", 0),
+        "marks written after reopening still follow the answer"
+    );
+    drop(reopened);
+    let third = open_existing(
+        &app_data,
+        &root,
+        TestEngine::fixed("TOTAL 45.00\nThank you"),
+    );
+    assert!(third.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        wait_currency(&root, &old_sha, Some("JPY"), "45", 0),
+        "the marked currency survives another open"
+    );
+    third
+        .money_set_currency(answer_id, None)
+        .expect("take answer back after reopen");
+    assert!(
+        wait_currency(&root, &old_sha, None, "4500", 2),
+        "taking the answer back after a reopen restores exact hundredths"
     );
 }
 

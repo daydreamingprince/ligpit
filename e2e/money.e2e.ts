@@ -108,11 +108,14 @@ test('the currency question works by keyboard alone', async ({ page }) => {
   await page.goto('/dev.html?scene=amount-unknown');
   const ask = page.getByRole('button', { name: 'Which currency? Choose' });
   await expect(ask).toBeVisible();
+  await expect(page.locator('.sentence')).toContainText('for 1,240.00 which currency?.');
+  expect(await ask.evaluate((el) => getComputedStyle(el).marginLeft)).toBe('0px');
+  await expect(page.getByText('This paper doesn’t say which currency. Choose it, or file it without one.')).toBeVisible();
   await ask.focus();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('dialog', { name: 'Currency and direction' })).toBeVisible();
-  // The menu opens on the current direction; three steps take it to the first currency, PHP.
-  for (let i = 0; i < 3; i += 1) await page.keyboard.press('ArrowDown');
+  const menu = page.getByRole('dialog', { name: 'Currency and direction' });
+  await expect(menu).toBeVisible();
+  await expect(menu.locator('button[data-code="PHP"]')).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('textbox', { name: /^Amount/ })).toHaveText('₱1,240.00');
   await expect(page.locator('.sentence')).toContainText('for ₱1,240.00.');

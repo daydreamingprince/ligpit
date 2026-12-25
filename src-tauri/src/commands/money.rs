@@ -104,6 +104,9 @@ fn apply_money_set(record: &mut MoneyRecord, edits: &MoneySetEdits) -> Result<()
     record.source = MoneySource::Typed;
     record.total_typed = Some(old_total_typed || edits.total_minor.is_some());
     record.currency_typed = Some(old_currency_typed || edits.currency.is_some());
+    if edits.currency.is_some() {
+        record.currency_from = None;
+    }
     let total_edited = edits.total_minor.is_some();
     if let Some(currency) = edits.currency.as_deref() {
         if total_edited {
@@ -232,6 +235,11 @@ impl AppState {
                     money::mark_typed_answer(&mut record, self.next_filed_at_us());
                 }
                 if before.as_ref() != Some(&record) {
+                    let shop = self.shop_for_money_change(&session, &row);
+                    let shop_key = shop.as_deref().and_then(money::shop_key);
+                    let answer_before = shop_key
+                        .as_deref()
+                        .and_then(|key| money::remembered_shop_currency(&session.root, key));
                     write_money_record(&session.root, &record)?;
                     {
                         let mut inner = self
@@ -249,13 +257,18 @@ impl AppState {
                             },
                         );
                     }
-                    if chose_currency {
-                        if let Some(code) = record.currency.as_deref() {
-                            let shop = self.shop_for_money_change(&session, &row);
+                    if let Some(key) = shop_key.as_deref() {
+                        let answer_after = money::remembered_shop_currency(&session.root, key);
+                        if chose_currency || answer_before != answer_after {
+                            let current = answer_after.as_deref().or_else(|| {
+                                chose_currency
+                                    .then_some(record.currency.as_deref())
+                                    .flatten()
+                            });
                             crate::money_backfill::notify_shop_answer(
                                 &session.root,
                                 shop.as_deref(),
-                                code,
+                                current,
                             );
                         }
                     }
@@ -306,6 +319,11 @@ impl AppState {
             if current.as_ref() != Some(&snapshot.written) {
                 return Err(file_changed());
             }
+            let shop = self.shop_for_money_change(&session, &row);
+            let shop_key = shop.as_deref().and_then(money::shop_key);
+            let answer_before = shop_key
+                .as_deref()
+                .and_then(|key| money::remembered_shop_currency(&session.root, key));
             match snapshot.previous.as_ref() {
                 Some(previous) => {
                     money::restore(&session.root, previous).map_err(map_write_error)?
@@ -320,6 +338,16 @@ impl AppState {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 inner.money_set_undo.remove(&id);
+            }
+            if let Some(key) = shop_key.as_deref() {
+                let answer_after = money::remembered_shop_currency(&session.root, key);
+                if answer_before != answer_after {
+                    crate::money_backfill::notify_shop_answer(
+                        &session.root,
+                        shop.as_deref(),
+                        answer_after.as_deref(),
+                    );
+                }
             }
         }
         self.money_result(id)

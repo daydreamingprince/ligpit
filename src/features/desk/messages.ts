@@ -91,6 +91,7 @@ export const NOTES = {
   fileGone: 'This file isn’t here any more. It may have been moved or renamed.',
   amountDoubt: 'Check the underlined amount. It was hard to read.',
   currencyUnknown: 'This paper doesn’t say which currency. Choose it, or file it without one.',
+  currencyUnknownFiled: 'This paper doesn’t say which currency. Choose one if you know it.',
   badAmount: 'Ligpit can’t read that amount, so the old one is back. Write it like 1,240.00.',
 } as const;
 

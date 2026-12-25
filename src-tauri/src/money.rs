@@ -61,6 +61,15 @@ pub enum MoneySource {
     Backfill,
 }
 
+/// Where a saved currency came from, when that matters for later answers.
+/// Missing means the currency was read from the paper or typed by a person;
+/// both stay fixed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CurrencyFrom {
+    #[serde(rename = "shop")]
+    Shop,
+}
+
 /// One saved money record in `Vault/.ligpit/money/<sha256>.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoneyRecord {
@@ -75,6 +84,15 @@ pub struct MoneyRecord {
     pub places: u8,
     #[serde(default)]
     pub currency: Option<String>,
+    /// Set when the currency came only from the shop's remembered answer.
+    /// Missing means paper-read or typed, and older records stay valid.
+    #[serde(
+        rename = "currencyFrom",
+        alias = "currency_from",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub currency_from: Option<CurrencyFrom>,
     #[serde(default)]
     pub money_direction: Option<MoneyDirection>,
     pub amount_needs_check: bool,
@@ -137,6 +155,7 @@ impl MoneyRecord {
             total_minor: None,
             places: 2,
             currency: None,
+            currency_from: None,
             money_direction: None,
             amount_needs_check: false,
             source,
@@ -221,6 +240,7 @@ impl MoneyRecord {
             total_minor,
             places,
             currency,
+            currency_from: None,
             money_direction: reading.money_direction.map(MoneyDirection::from),
             amount_needs_check,
             source,
@@ -251,6 +271,13 @@ impl MoneyRecord {
 
     pub fn set_currency(&mut self, currency: Option<&str>) -> Result<(), MoneyError> {
         set_currency(self, currency)
+    }
+
+    /// Marks a currency that came only from a shop's remembered answer.
+    pub(crate) fn mark_currency_from_shop(&mut self) {
+        if self.currency.is_some() && !self.currency_is_typed() {
+            self.currency_from = Some(CurrencyFrom::Shop);
+        }
     }
 }
 
@@ -508,6 +535,8 @@ fn validate_record_fields(record: &MoneyRecord, path: &Path) -> Result<(), Money
         "total_minor",
         "places",
         "currency",
+        "currencyFrom",
+        "currency_from",
         "money_direction",
         "amount_needs_check",
         "source",
@@ -556,6 +585,12 @@ fn validate_record_fields(record: &MoneyRecord, path: &Path) -> Result<(), Money
         return Err(MoneyError::InvalidField {
             field: "currency",
             reason: "expected a three-letter uppercase currency code".to_string(),
+        });
+    }
+    if record.currency_from.is_some() && record.currency.is_none() {
+        return Err(MoneyError::InvalidField {
+            field: "currencyFrom",
+            reason: "expected a saved currency".to_string(),
         });
     }
     if let Some(currency) = &record.currency {
@@ -1521,6 +1556,7 @@ pub(crate) fn apply_new_reading(
     reading: &AmountReading,
     doc_kind: DocKind,
     shop_currency: Option<&str>,
+    reading_from_shop: bool,
 ) -> bool {
     let total_fixed = record.total_is_typed();
     let currency_fixed = record.currency_is_typed();
@@ -1533,6 +1569,7 @@ pub(crate) fn apply_new_reading(
     } else {
         source
     };
+    let record_shop_marked = record.currency_from == Some(CurrencyFrom::Shop);
     let mut fresh = MoneyRecord::from_reading_source(
         record.sha256.clone(),
         record.last_known_rel_path.clone(),
@@ -1543,12 +1580,60 @@ pub(crate) fn apply_new_reading(
     fresh.source = source;
     let keep_currency = currency_fixed
         || shop_currency.is_some_and(|code| record.currency.as_deref() == Some(code));
-    if keep_currency && set_currency(&mut fresh, record.currency.as_deref()).is_err() {
-        return false;
+    let mut next_from = if reading_from_shop && fresh.currency.is_some() {
+        Some(CurrencyFrom::Shop)
+    } else {
+        None
+    };
+    if keep_currency {
+        if set_currency(&mut fresh, record.currency.as_deref()).is_err() {
+            return false;
+        }
+        next_from = if record_shop_marked {
+            Some(CurrencyFrom::Shop)
+        } else {
+            None
+        };
     }
     if total_fixed {
-        fresh.total_minor = record.total_minor.clone();
-        fresh.places = record.places;
+        let old_places = record.places;
+        let new_places = fresh.places;
+        if let Some(total) = record.total_minor.as_deref() {
+            let Some(value) = canonical_i64(total) else {
+                return false;
+            };
+            if new_places > old_places {
+                let Some(factor) = 10i64.checked_pow(u32::from(new_places - old_places)) else {
+                    return false;
+                };
+                let Some(scaled) = value.checked_mul(factor) else {
+                    if !record.amount_needs_check {
+                        record.amount_needs_check = true;
+                        return true;
+                    }
+                    return false;
+                };
+                fresh.total_minor = Some(scaled.to_string());
+            } else if new_places < old_places {
+                let Some(divisor) = 10i64.checked_pow(u32::from(old_places - new_places)) else {
+                    return false;
+                };
+                if value % divisor != 0 {
+                    if !record.amount_needs_check {
+                        record.amount_needs_check = true;
+                        return true;
+                    }
+                    return false;
+                }
+                fresh.total_minor = Some((value / divisor).to_string());
+            } else {
+                fresh.total_minor = Some(value.to_string());
+            }
+            fresh.places = new_places;
+        } else {
+            fresh.total_minor = None;
+            fresh.places = new_places;
+        }
         fresh.amount_needs_check = record.amount_needs_check;
     }
     if source == MoneySource::Typed || fresh.money_direction.is_none() {
@@ -1558,6 +1643,7 @@ pub(crate) fn apply_new_reading(
     fresh.extra = record.extra.clone();
     fresh.total_typed = record.total_typed;
     fresh.currency_typed = record.currency_typed;
+    fresh.currency_from = next_from;
     fresh.source = source;
     if fresh == *record {
         false
@@ -1707,12 +1793,122 @@ pub fn set_currency(record: &mut MoneyRecord, currency: Option<&str>) -> Result<
 }
 
 /// Rescales a backfill record to a chosen currency without making it look
-/// like a person typed it.
-pub(crate) fn set_backfill_currency(
+/// Makes a shop-filled record follow the shop's current answer. A marked paper
+/// or an open unmarked one gets the answer; a paper-read or typed currency is
+/// left alone. An amount that would lose digits stays as it is and is marked
+/// to be checked. Returns whether the record changed.
+pub(crate) fn follow_shop_currency(
     record: &mut MoneyRecord,
     currency: Option<&str>,
-) -> Result<(), MoneyError> {
-    set_currency_impl(record, currency, false)
+) -> Result<bool, MoneyError> {
+    if record.currency_is_typed() {
+        return Ok(false);
+    }
+    let before = record.clone();
+    match currency {
+        Some(raw) => {
+            if raw.len() != 3 || !raw.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+                return Err(MoneyError::InvalidCurrency);
+            }
+            let code = raw.to_ascii_uppercase();
+            let Some(new_places) = amounts::decimal_places(&code) else {
+                return Err(MoneyError::InvalidCurrency);
+            };
+            if new_places > MAX_PLACES {
+                return Err(MoneyError::InvalidCurrency);
+            }
+            if record.currency_from != Some(CurrencyFrom::Shop) && record.currency.is_some() {
+                return Ok(false);
+            }
+            if record.places > MAX_PLACES {
+                return Err(MoneyError::InvalidField {
+                    field: "places",
+                    reason: "expected 0 to 4 decimal places".to_string(),
+                });
+            }
+            if let Some(total) = record.total_minor.as_deref() {
+                let Some(value) = canonical_i64(total) else {
+                    return Err(MoneyError::InvalidField {
+                        field: "total_minor",
+                        reason: "expected a whole number as text".to_string(),
+                    });
+                };
+                let old_places = record.places;
+                if new_places > old_places {
+                    let Some(factor) = 10i64.checked_pow(u32::from(new_places - old_places)) else {
+                        return Err(MoneyError::Overflow);
+                    };
+                    let Some(scaled) = value.checked_mul(factor) else {
+                        return Err(MoneyError::Overflow);
+                    };
+                    record.total_minor = Some(scaled.to_string());
+                } else if new_places < old_places {
+                    let Some(divisor) = 10i64.checked_pow(u32::from(old_places - new_places))
+                    else {
+                        return Err(MoneyError::Overflow);
+                    };
+                    if value % divisor != 0 {
+                        record.amount_needs_check = true;
+                        return Ok(*record != before);
+                    }
+                    record.total_minor = Some((value / divisor).to_string());
+                }
+                record.places = new_places;
+            } else {
+                record.places = new_places;
+            }
+            record.currency = Some(code);
+            record.currency_from = Some(CurrencyFrom::Shop);
+            if record.currency_typed.is_none() && record.source == MoneySource::Typed {
+                record.currency_typed = Some(false);
+            }
+        }
+        None => {
+            if record.currency_from != Some(CurrencyFrom::Shop) {
+                return Ok(false);
+            }
+            if record.places > MAX_PLACES {
+                return Err(MoneyError::InvalidField {
+                    field: "places",
+                    reason: "expected 0 to 4 decimal places".to_string(),
+                });
+            }
+            if let Some(total) = record.total_minor.as_deref() {
+                let Some(value) = canonical_i64(total) else {
+                    return Err(MoneyError::InvalidField {
+                        field: "total_minor",
+                        reason: "expected a whole number as text".to_string(),
+                    });
+                };
+                let old_places = record.places;
+                if old_places > 2 {
+                    let Some(divisor) = 10i64.checked_pow(u32::from(old_places - 2)) else {
+                        return Err(MoneyError::Overflow);
+                    };
+                    if value % divisor != 0 {
+                        record.amount_needs_check = true;
+                        return Ok(*record != before);
+                    }
+                    record.total_minor = Some((value / divisor).to_string());
+                } else if old_places < 2 {
+                    let Some(factor) = 10i64.checked_pow(u32::from(2 - old_places)) else {
+                        return Err(MoneyError::Overflow);
+                    };
+                    let Some(scaled) = value.checked_mul(factor) else {
+                        return Err(MoneyError::Overflow);
+                    };
+                    record.total_minor = Some(scaled.to_string());
+                }
+            }
+            record.currency = None;
+            record.places = 2;
+            record.currency_from = None;
+            if record.currency_typed.is_none() && record.source == MoneySource::Typed {
+                record.currency_typed = Some(false);
+            }
+        }
+    }
+    Ok(*record != before)
 }
 
 fn set_currency_impl(
@@ -1761,6 +1957,9 @@ fn set_currency_inner(
         });
     }
     let mark_typed = mark_source_typed && new_currency.is_some();
+    if mark_source_typed {
+        record.currency_from = None;
+    }
     if mark_typed {
         if !was_source_typed && record.total_typed.is_none() {
             record.total_typed = Some(false);

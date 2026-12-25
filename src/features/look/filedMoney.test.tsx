@@ -109,9 +109,9 @@ describe('the amount on a filed paper', () => {
     await press('Enter');
     await screen.findByText('Amount saved.');
     expect(core.called('money_set')).toEqual([{ id: 1, totalMinor: '1250' }]);
-    expect(document.querySelector('.filed .sentence')!.textContent).toContain('for 12.50which currency?.');
+    expect(document.querySelector('.filed .sentence')!.textContent).toContain('for 12.50 which currency?.');
     expect(screen.getByRole('button', { name: 'Which currency? Choose' })).toBeInTheDocument();
-    expect(screen.getByText('This paper doesn’t say which currency. Choose it, or file it without one.')).toBeInTheDocument();
+    expect(screen.getByText('This paper doesn’t say which currency. Choose one if you know it.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Add the amount' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Money out. Change' })).toBeInTheDocument();
   });
@@ -121,8 +121,8 @@ describe('the amount on a filed paper', () => {
     paper.suggestion.money = read({ totalMinor: '12345', currency: 'KWD', currencyIsGuess: true, amountNeedsCheck: true });
     const core = await openFiled(paper, 'Receipts');
     const filed = () => document.querySelector('.filed .sentence')!.textContent!;
-    await waitFor(() => expect(filed()).toContain('for 12.34which currency?.'));
-    expect(screen.getByText('This paper doesn’t say which currency. Choose it, or file it without one.')).toBeInTheDocument();
+    await waitFor(() => expect(filed()).toContain('for 12.34 which currency?.'));
+    expect(screen.getByText('This paper doesn’t say which currency. Choose one if you know it.')).toBeInTheDocument();
     expect(screen.queryByText('KWD · Money out')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Which currency? Choose' }));
     fireEvent.click(await screen.findByRole('button', { name: /^KWD/ }));
@@ -135,16 +135,16 @@ describe('the amount on a filed paper', () => {
     const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
     paper.suggestion.money = read({ currency: null, totalMinor: '125000' });
     const core = await openFiled(paper, 'Receipts');
-    await waitFor(() => expect(document.querySelector('.filed .sentence')!.textContent).toContain('for 1,250.00which currency?.'));
+    await waitFor(() => expect(document.querySelector('.filed .sentence')!.textContent).toContain('for 1,250.00 which currency?.'));
     expect(screen.getByRole('button', { name: 'Which currency? Choose' })).toBeInTheDocument();
-    expect(screen.getByText('This paper doesn’t say which currency. Choose it, or file it without one.')).toBeInTheDocument();
+    expect(screen.getByText('This paper doesn’t say which currency. Choose one if you know it.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Which currency? Choose' }));
     fireEvent.click(await screen.findByRole('button', { name: /^PHP/ }));
     await screen.findByText('Currency saved.');
     expect(core.called('money_set')).toEqual([{ id: 1, currency: 'PHP' }]);
     await waitFor(() => expect(document.querySelector('.filed .sentence')!.textContent).toContain('for ₱1,250.00.'));
     expect(screen.queryByRole('button', { name: 'Which currency? Choose' })).toBeNull();
-    expect(screen.queryByText('This paper doesn’t say which currency. Choose it, or file it without one.')).toBeNull();
+    expect(screen.queryByText('This paper doesn’t say which currency. Choose one if you know it.')).toBeNull();
     cleanup();
     clearMocks();
 
@@ -156,4 +156,82 @@ describe('the amount on a filed paper', () => {
     expect(screen.getByRole('textbox', { name: /^Amount.*please check/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'PHP, money out. Change' })).toBeInTheDocument();
   });
-});
+
+  it('starts the currency question on the first currency or the guess, and the known currency', async () => {
+    let paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    paper.suggestion.money = read({ currency: null, totalMinor: '125000' });
+    await openFiled(paper, 'Receipts');
+    await waitFor(() => expect(document.querySelector('.filed .sentence')!.textContent).toContain('for 1,250.00 which currency?.'));
+    fireEvent.click(screen.getByRole('button', { name: 'Which currency? Choose' }));
+    expect(screen.getByRole('dialog').querySelector('button[data-code="PHP"]')).toHaveFocus();
+    cleanup();
+    clearMocks();
+
+    paper = fake(2, 'receipt', { date: '2026-04-17', store: 'Gulf Shop' });
+    paper.suggestion.money = read({ currency: 'USD', currencyIsGuess: true, totalMinor: '125000' });
+    await openFiled(paper, 'Receipts');
+    await waitFor(() => expect(document.querySelector('.filed .sentence')!.textContent).toContain('for 1,250.00 which currency?.'));
+    fireEvent.click(screen.getByRole('button', { name: 'Which currency? Choose' }));
+    expect(screen.getByRole('dialog').querySelector('button[data-code="USD"]')).toHaveFocus();
+    cleanup();
+    clearMocks();
+
+    paper = fake(3, 'receipt', { date: '2026-04-17', store: 'Tokyo Shop' });
+    paper.suggestion.money = read({ currency: 'JPY', totalMinor: '1250' });
+    await openFiled(paper, 'Receipts');
+    fireEvent.click(await screen.findByRole('button', { name: 'JPY, money out. Change' }));
+    expect(screen.getByRole('dialog').querySelector('button[data-code="JPY"]')).toHaveFocus();
+  });
+
+  it('keeps the keyboard on the control after a currency or direction choice', async () => {
+    const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    paper.suggestion.money = read({ currency: null, totalMinor: '125000' });
+    await openFiled(paper, 'Receipts');
+    await waitFor(() => expect(document.querySelector('.filed .sentence')!.textContent).toContain('for 1,250.00 which currency?.'));
+    fireEvent.click(screen.getByRole('button', { name: 'Which currency? Choose' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^PHP/ }));
+    await screen.findByText('Currency saved.');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'PHP, money out. Change' })).toHaveFocus());
+    fireEvent.click(screen.getByRole('button', { name: 'PHP, money out. Change' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Money in' }));
+    await screen.findByText('Direction saved.');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'PHP, money in. Change' })).toHaveFocus());
+  });
+
+  it('returns the keyboard to the control that came back after Undo', async () => {
+    const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    paper.suggestion.money = read({ currency: null, totalMinor: '125000' });
+    await openFiled(paper, 'Receipts');
+    await waitFor(() => expect(document.querySelector('.filed .sentence')!.textContent).toContain('for 1,250.00 which currency?.'));
+    fireEvent.click(screen.getByRole('button', { name: 'Which currency? Choose' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^PHP/ }));
+    await screen.findByText('Currency saved.');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'PHP, money out. Change' })).toBeInTheDocument());
+    fireEvent.keyDown(window, { key: 'z', metaKey: true });
+    await screen.findByText('Put back.');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Which currency? Choose' })).toHaveFocus());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Which currency? Choose' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^PHP/ }));
+    await screen.findByText('Currency saved.');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'PHP, money out. Change' })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'PHP, money out. Change' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Money in' }));
+    await screen.findByText('Direction saved.');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'PHP, money in. Change' })).toBeInTheDocument());
+    fireEvent.keyDown(window, { key: 'z', metaKey: true });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'PHP, money out. Change' })).toHaveFocus());
+  });
+
+  it('puts the keyboard back on Add the amount after Escape', async () => {
+    const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+    await openFiled(paper, 'Receipts');
+    const add = await screen.findByRole('button', { name: 'Add the amount' });
+    add.focus();
+    fireEvent.click(add);
+    const amount = await screen.findByRole('textbox', { name: /^Amount/ });
+    await waitFor(() => expect(amount).toHaveFocus());
+    fireEvent.keyDown(amount, { key: 'Escape' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Add the amount' })).toHaveFocus());
+  });
+})

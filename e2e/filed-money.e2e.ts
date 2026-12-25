@@ -17,6 +17,12 @@ for (const theme of ['light', 'dark']) {
       await page.goto(`/dev.html?scene=${scene}&theme=${theme}`);
       if (scene === 'filed-amount-add') await expect(page.getByRole('button', { name: 'Add the amount' })).toBeVisible();
       else await expect(page.locator('.filed .sentence')).toContainText(words);
+      if (scene === 'filed-amount-ask') {
+        await expect(page.locator('.filed .sentence')).toContainText('for 1,240.00 which currency?.');
+        await expect(page.getByText('This paper doesn’t say which currency. Choose one if you know it.')).toBeVisible();
+        await expect(page.getByText('Choose it, or file it without one.')).toHaveCount(0);
+        expect(await page.locator('.cur-ask').evaluate((el) => getComputedStyle(el).marginLeft)).toBe('0px');
+      }
       expect(await auditPage(page), `${scene} ${theme}`).toEqual([]);
       expect(await layoutIssues(page), `${scene} ${theme}`).toEqual([]);
     }
@@ -38,9 +44,11 @@ for (const theme of ['light', 'dark']) {
     for (let i = 0; i < 3; i += 1) await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');
     await expect(sentence).toContainText('for ¥1,240.');
+    await expect(page.getByRole('button', { name: 'JPY, money out. Change' })).toBeFocused();
     expect(await devCalls(page, 'money_set')).toContainEqual({ id: 1, currency: 'JPY' });
     await page.keyboard.press(`${mod}+z`);
     await expect(sentence).toContainText('for ₱1,240.00.');
+    await expect(page.getByRole('button', { name: 'PHP, money out. Change' })).toBeFocused();
     expect(await devCalls(page, 'money_undo')).toEqual([{ id: 1 }]);
 
     const amount = page.getByRole('textbox', { name: /^Amount/ });
@@ -58,9 +66,11 @@ for (const theme of ['light', 'dark']) {
     await page.getByRole('button', { name: 'Money in' }).focus();
     await page.keyboard.press('Enter');
     await expect(sentence).toContainText('It is money in: ₱1,240.00.');
+    await expect(page.getByRole('button', { name: 'PHP, money in. Change' })).toBeFocused();
     expect(await devCalls(page, 'money_set')).toContainEqual({ id: 1, moneyDirection: 'in' });
     await page.keyboard.press(`${mod}+z`);
     await expect(sentence).toContainText('for ₱1,240.00.');
+    await expect(page.getByRole('button', { name: 'PHP, money out. Change' })).toBeFocused();
   });
 }
 
@@ -75,21 +85,27 @@ for (const theme of ['light', 'dark']) {
     await page.keyboard.press('Enter');
     const amount = page.getByRole('textbox', { name: /^Amount/ });
     await expect(amount).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(add).toBeFocused();
+    await expect(page.getByRole('textbox', { name: /^Amount/ })).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await expect(amount).toBeFocused();
     await page.keyboard.type('12.50');
     await page.keyboard.press('Enter');
-    await expect(sentence).toContainText('for 12.50which currency?.');
+    await expect(sentence).toContainText('for 12.50 which currency?.');
     expect(await devCalls(page, 'money_set')).toContainEqual({ id: 1, totalMinor: '1250' });
     await page.getByRole('button', { name: 'Which currency? Choose' }).focus();
     await page.keyboard.press('Enter');
     const dialog = page.getByRole('dialog', { name: 'Currency and direction' });
     await expect(dialog).toBeVisible();
-    // The menu opens on the current direction; three steps take it to the first currency, PHP.
-    for (let i = 0; i < 3; i += 1) await page.keyboard.press('ArrowDown');
+    await expect(dialog.locator('button[data-code="PHP"]')).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(sentence).toContainText('for ₱12.50.');
+    await expect(page.getByRole('button', { name: 'PHP, money out. Change' })).toBeFocused();
     expect(await devCalls(page, 'money_set')).toContainEqual({ id: 1, currency: 'PHP' });
     await page.keyboard.press(`${mod}+z`);
-    await expect(sentence).toContainText('for 12.50which currency?.');
+    await expect(sentence).toContainText('for 12.50 which currency?.');
+    await expect(page.getByRole('button', { name: 'Which currency? Choose' })).toBeFocused();
   });
 }
 
