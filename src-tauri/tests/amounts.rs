@@ -356,6 +356,14 @@ fn two_totals_fixture_is_complete() {
         "need at least 12 tip/grand total papers, got {tip}"
     );
     assert!(traps >= 8, "need at least 8 trap papers, got {traps}");
+    let q77 = two
+        .iter()
+        .filter(|paper| paper.id.starts_with("q77-"))
+        .count();
+    assert!(
+        q77 >= 15,
+        "need at least 15 q77 time/year/tax papers, got {q77}"
+    );
     let countries: HashSet<&str> = two.iter().map(|paper| paper.country.as_str()).collect();
     assert!(
         countries.len() >= 6,
@@ -3707,6 +3715,194 @@ fn total_after_discount_reads_payable_total() {
         ),
     ] {
         let got = read_total(text, DocumentKind::Receipt, &ctx);
+        assert_eq!(got.total_minor, Some(want_minor), "text {text:?}");
+        assert!(!got.amount_needs_check, "text {text:?}");
+        assert_eq!(
+            got.currency.as_deref(),
+            Some(want_currency),
+            "text {text:?}"
+        );
+    }
+}
+
+#[test]
+fn times_of_day_are_never_amounts_or_reasons_to_doubt_another_amount() {
+    let ctx = ReadContext::default();
+    for (text, want_minor, want_currency) in [
+        ("PARKING\nPaid until 14:30\nTotal GBP 3.20", 320, "GBP"),
+        (
+            "PARKING GARAGE\nPaid until 2:05 PM\nTotal USD 12.50",
+            1250,
+            "USD",
+        ),
+        (
+            "PRAXIS AM MARKT\nAmount due at 09.30 Uhr\nTotal EUR 45,00",
+            4500,
+            "EUR",
+        ),
+        ("CINEMA LUMIERE\nSeance 14h30\nTotal EUR 9,50", 950, "EUR"),
+        (
+            "CINEMA NORTH\nPaid until 23:59:59\nTotal CAD 8.50",
+            850,
+            "CAD",
+        ),
+        (
+            "REGIONAL BUS\nAmount due at 10 am\nTotal AUD 4.50",
+            450,
+            "AUD",
+        ),
+        (
+            "CLINIC NORTH\nAmount due at 2:05 PM on Jan 15\nTotal GBP 60.00",
+            6000,
+            "GBP",
+        ),
+        (
+            "CLINIC EAST\nAmount due at 09.30 Uhr on Jan 15\nTotal EUR 60,00",
+            6000,
+            "EUR",
+        ),
+    ] {
+        let got = read_total(text, DocumentKind::Receipt, &ctx);
+        assert_eq!(got.total_minor, Some(want_minor), "text {text:?}");
+        assert!(!got.amount_needs_check, "text {text:?}");
+        assert_eq!(
+            got.currency.as_deref(),
+            Some(want_currency),
+            "text {text:?}"
+        );
+    }
+    let bare_dot = read_total("TUCK SHOP\nTotal PHP 09.30", DocumentKind::Receipt, &ctx);
+    assert_eq!(bare_dot.total_minor, Some(930));
+    assert_eq!(bare_dot.currency.as_deref(), Some("PHP"));
+    assert!(!bare_dot.amount_needs_check);
+}
+
+#[test]
+fn bare_year_or_day_is_skipped_only_when_another_figure_has_currency_or_cents() {
+    let ctx = ReadContext::default();
+    for (text, want_minor, want_currency) in [
+        ("LEASE CO\nTotal rent 2026 PHP 96,000.00", 9600000, "PHP"),
+        (
+            "NORTHFIELD SCHOOL\nTotal fees 2026 AUD 1,250.50",
+            125050,
+            "AUD",
+        ),
+        ("RENT\nTotal rent 15 CAD 2,400.00", 240000, "CAD"),
+        ("ECOLE\nTotal scolarite 2026 EUR 1.234,50", 123450, "EUR"),
+        ("SCHOOL\nTotal fees 2026 INR 1,25,000.00", 12500000, "INR"),
+        ("LEASE CO\nTotal rent 2026 PHP 96000", 9600000, "PHP"),
+        ("CLINIC\nAmount due 15 PHP 1,250.00", 125000, "PHP"),
+    ] {
+        let got = read_total(text, DocumentKind::Bill, &ctx);
+        assert_eq!(got.total_minor, Some(want_minor), "text {text:?}");
+        assert_eq!(
+            got.currency.as_deref(),
+            Some(want_currency),
+            "text {text:?}"
+        );
+        assert!(!got.amount_needs_check, "text {text:?}");
+    }
+    let cents_only = read_total("RENT\nTotal rent 2026 96,000.00", DocumentKind::Bill, &ctx);
+    assert_eq!(cents_only.total_minor, Some(9600000));
+    assert_eq!(cents_only.currency, None);
+    assert_eq!(cents_only.money_direction, Some(MoneyDirection::Out));
+    assert!(!cents_only.amount_needs_check);
+    let day_cents_only = read_total("RENT\nTotal rent 15 2,400.00", DocumentKind::Bill, &ctx);
+    assert_eq!(day_cents_only.total_minor, Some(240000));
+    assert_eq!(day_cents_only.currency, None);
+    assert!(!day_cents_only.amount_needs_check);
+    let neither = read_total("LEASE CO\nTotal rent 2026 96,000", DocumentKind::Bill, &ctx);
+    assert_eq!(neither.total_minor, None);
+    assert!(neither.amount_needs_check);
+}
+
+#[test]
+fn total_after_tax_reads_the_final_total_and_before_tax_never_wins() {
+    let ctx = ReadContext::default();
+    for (text, want_minor, want_currency) in [
+        (
+            "SHOP\nSubtotal CAD 20.00\nHST CAD 2.60\nTotal after tax CAD 22.60",
+            2260,
+            "CAD",
+        ),
+        (
+            "SHOP\nTotal before tax GBP 20.00\nVAT GBP 4.00\nTotal after VAT GBP 24.00",
+            2400,
+            "GBP",
+        ),
+        (
+            "CAFE\nSubtotal AUD 18.00\nGST AUD 1.80\nTotal after GST AUD 19.80",
+            1980,
+            "AUD",
+        ),
+        (
+            "TIENDA\nSubtotal MXN 100.00\nIVA MXN 16.00\nTotal after IVA MXN 116.00",
+            11600,
+            "MXN",
+        ),
+        (
+            "BOUTIQUE\nSubtotal EUR 50,00\nTVA EUR 10,00\nTotal after TVA EUR 60,00",
+            6000,
+            "EUR",
+        ),
+        (
+            "LADEN\nSubtotal EUR 30,00\nMwSt EUR 5,70\nTotal after MwSt EUR 35,70",
+            3570,
+            "EUR",
+        ),
+        (
+            "SHOP\nTotal before sales tax NZD 50.00\nSales tax NZD 7.50\nTotal after sales tax NZD 57.50",
+            5750,
+            "NZD",
+        ),
+        (
+            "STORE\nTotal before VAT PHP 100.00\nVAT PHP 12.00\nTotal after VAT PHP 112.00",
+            11200,
+            "PHP",
+        ),
+        (
+            "WINKEL\nSubtotal EUR 20,00\nBTW EUR 4,20\nTotal after BTW EUR 24,20",
+            2420,
+            "EUR",
+        ),
+        (
+            "BUTIK\nSubtotal EUR 200,00\nMOMS EUR 50,00\nTotal after MOMS EUR 250,00",
+            25000,
+            "EUR",
+        ),
+    ] {
+        let got = read_total(text, DocumentKind::Receipt, &ctx);
+        assert_eq!(got.total_minor, Some(want_minor), "text {text:?}");
+        assert!(!got.amount_needs_check, "text {text:?}");
+        assert_eq!(
+            got.currency.as_deref(),
+            Some(want_currency),
+            "text {text:?}"
+        );
+    }
+}
+
+#[test]
+fn times_and_years_together_do_not_hide_a_clean_total() {
+    let ctx = ReadContext::default();
+    for (text, want_minor, want_currency) in [
+        (
+            "LEASE CO\nPaid until 14:30\nTotal rent 2026 PHP 96,000.00\nOpen 09.30 Uhr",
+            9600000,
+            "PHP",
+        ),
+        (
+            "CLINIC\nAmount due at 2:05 PM Jan 15 2026\nTotal USD 75.00",
+            7500,
+            "USD",
+        ),
+        (
+            "PRAXIS\nAmount due at 09.30 Uhr on Jan 15 2026\nTotal EUR 60,00",
+            6000,
+            "EUR",
+        ),
+    ] {
+        let got = read_total(text, DocumentKind::Bill, &ctx);
         assert_eq!(got.total_minor, Some(want_minor), "text {text:?}");
         assert!(!got.amount_needs_check, "text {text:?}");
         assert_eq!(

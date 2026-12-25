@@ -958,5 +958,425 @@
       "currency_is_guess": false,
       "why": "total after the separate discount line is 450.00"
     }
+  },
+  {
+    "id": "q77-time-01-gb-parking",
+    "country": "GB",
+    "kind": "receipt",
+    "text": "PARKING\nPaid until 14:30\nTotal GBP 3.20",
+    "choices": {},
+    "expected": {
+      "amount_minor": 320,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "a parking time of day must not become the amount or cast doubt on the 3.20 total"
+    }
+  },
+  {
+    "id": "q77-time-02-us-parking-pm",
+    "country": "US",
+    "kind": "receipt",
+    "text": "PARKING GARAGE\nPaid until 2:05 PM\nTotal USD 12.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1250,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "a 2:05 PM parking time leaves the 12.50 total sure"
+    }
+  },
+  {
+    "id": "q77-time-03-de-clinic-uhr",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "PRAXIS AM MARKT\nAmount due at 09.30 Uhr\nTotal EUR 45,00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4500,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "09.30 Uhr is a clinic time, not the amount due; the 45,00 total is sure"
+    }
+  },
+  {
+    "id": "q77-time-04-fr-cinema-14h30",
+    "country": "FR",
+    "kind": "receipt",
+    "text": "CINEMA LUMIERE\nSeance 14h30\nTotal EUR 9,50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 950,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "a 14h30 cinema show time is not an amount; total 9,50 is sure"
+    }
+  },
+  {
+    "id": "q77-time-05-ca-cinema-seconds",
+    "country": "CA",
+    "kind": "receipt",
+    "text": "CINEMA NORTH\nPaid until 23:59:59\nTotal CAD 8.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 850,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "a 23:59:59 time with seconds leaves the 8.50 cinema total sure"
+    }
+  },
+  {
+    "id": "q77-time-06-au-bus-10am",
+    "country": "AU",
+    "kind": "receipt",
+    "text": "REGIONAL BUS\nAmount due at 10 am\nTotal AUD 4.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 450,
+      "currency": "AUD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "10 am is a bus time, not the amount due; the 4.50 fare is sure"
+    }
+  },
+  {
+    "id": "q77-time-07-gb-clinic-pm-date",
+    "country": "GB",
+    "kind": "receipt",
+    "text": "CLINIC NORTH\nAmount due at 2:05 PM on Jan 15\nTotal GBP 60.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 6000,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "a clinic time beside its date is still not an amount; total 60.00 is sure"
+    }
+  },
+  {
+    "id": "q77-time-08-us-parking-am-date",
+    "country": "US",
+    "kind": "receipt",
+    "text": "PARKING LOT\nPaid until 10 am Jan 15\nTotal USD 6.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 600,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "10 am beside a date is a parking time; total 6.00 is sure"
+    }
+  },
+  {
+    "id": "q77-time-09-dot-without-time-word",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "TUCK SHOP\nTotal PHP 09.30",
+    "choices": {},
+    "expected": {
+      "amount_minor": 930,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "09.30 with no time word beside it stays the 9.30 amount read today"
+    }
+  },
+  {
+    "id": "q77-time-10-de-uhr-date",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "PRAXIS OST\nAmount due at 09.30 Uhr on Jan 15 2026\nTotal EUR 60,00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 6000,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "09.30 Uhr beside a full date is not the amount due; total 60,00 is sure"
+    }
+  },
+  {
+    "id": "q77-year-01-ph-lease",
+    "country": "PH",
+    "kind": "bill",
+    "text": "LEASE CO\nTotal rent 2026 PHP 96,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 9600000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "2026 is a bare year while 96,000.00 has currency and cents, so rent is 96,000.00"
+    }
+  },
+  {
+    "id": "q77-year-02-au-school",
+    "country": "AU",
+    "kind": "bill",
+    "text": "NORTHFIELD SCHOOL\nTotal fees 2026 AUD 1,250.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 125050,
+      "currency": "AUD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "the school year 2026 is skipped when the fee beside it has currency and cents"
+    }
+  },
+  {
+    "id": "q77-year-03-ca-rent-day",
+    "country": "CA",
+    "kind": "bill",
+    "text": "RENT\nTotal rent 15 CAD 2,400.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 240000,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "a bare day 15 is skipped when the rent figure beside it has currency and cents"
+    }
+  },
+  {
+    "id": "q77-year-04-fr-ecole",
+    "country": "FR",
+    "kind": "bill",
+    "text": "ECOLE\nTotal scolarite 2026 EUR 1.234,50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123450,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "2026 is a year while EUR 1.234,50 is the school fee with comma cents"
+    }
+  },
+  {
+    "id": "q77-year-05-in-school",
+    "country": "IN",
+    "kind": "bill",
+    "text": "SCHOOL\nTotal fees 2026 INR 1,25,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12500000,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "the 2026 school year is skipped and Indian-grouped INR 1,25,000.00 is read"
+    }
+  },
+  {
+    "id": "q77-year-06-ph-currency-only",
+    "country": "PH",
+    "kind": "bill",
+    "text": "LEASE CO\nTotal rent 2026 PHP 96000",
+    "choices": {},
+    "expected": {
+      "amount_minor": 9600000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "2026 has no currency or cents while PHP 96000 has its currency beside it"
+    }
+  },
+  {
+    "id": "q77-year-07-no-currency-cents",
+    "country": "PH",
+    "kind": "bill",
+    "text": "RENT\nTotal rent 2026 96,000.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 9600000,
+      "currency": null,
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "2026 is a bare year and 96,000.00 has cents, so the rent is 96,000.00 with currency asked"
+    }
+  },
+  {
+    "id": "q77-year-08-trap-neither",
+    "country": "PH",
+    "kind": "bill",
+    "text": "LEASE CO\nTotal rent 2026 96,000",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": null,
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "neither 2026 nor 96,000 has currency or cents, so stay as today and ask"
+    }
+  },
+  {
+    "id": "q77-year-09-day-amount-due",
+    "country": "PH",
+    "kind": "bill",
+    "text": "CLINIC\nAmount due 15 PHP 1,250.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 125000,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "the bare day 15 is skipped and PHP 1,250.00 is the amount due"
+    }
+  },
+  {
+    "id": "q77-tax-01-ca-hst",
+    "country": "CA",
+    "kind": "receipt",
+    "text": "SHOP\nSubtotal CAD 20.00\nHST CAD 2.60\nTotal after tax CAD 22.60",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2260,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total after tax is the final 22.60, not blank beside HST"
+    }
+  },
+  {
+    "id": "q77-tax-02-gb-vat-before",
+    "country": "GB",
+    "kind": "receipt",
+    "text": "SHOP\nTotal before tax GBP 20.00\nVAT GBP 4.00\nTotal after VAT GBP 24.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2400,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "the final total after VAT 24.00 wins; total before tax 20.00 never wins"
+    }
+  },
+  {
+    "id": "q77-tax-03-au-gst",
+    "country": "AU",
+    "kind": "receipt",
+    "text": "CAFE\nSubtotal AUD 18.00\nGST AUD 1.80\nTotal after GST AUD 19.80",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1980,
+      "currency": "AUD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total after GST is the final 19.80"
+    }
+  },
+  {
+    "id": "q77-tax-04-mx-iva",
+    "country": "MX",
+    "kind": "receipt",
+    "text": "TIENDA\nSubtotal MXN 100.00\nIVA MXN 16.00\nTotal after IVA MXN 116.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 11600,
+      "currency": "MXN",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total after IVA is the final 116.00"
+    }
+  },
+  {
+    "id": "q77-tax-05-fr-tva",
+    "country": "FR",
+    "kind": "receipt",
+    "text": "BOUTIQUE\nSubtotal EUR 50,00\nTVA EUR 10,00\nTotal after TVA EUR 60,00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 6000,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total after TVA is the final 60,00 with comma cents"
+    }
+  },
+  {
+    "id": "q77-tax-06-de-mwst",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "LADEN\nSubtotal EUR 30,00\nMwSt EUR 5,70\nTotal after MwSt EUR 35,70",
+    "choices": {},
+    "expected": {
+      "amount_minor": 3570,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total after MwSt is the final 35,70"
+    }
+  },
+  {
+    "id": "q77-tax-07-nz-sales-tax-before",
+    "country": "NZ",
+    "kind": "receipt",
+    "text": "SHOP\nTotal before sales tax NZD 50.00\nSales tax NZD 7.50\nTotal after sales tax NZD 57.50",
+    "choices": {},
+    "expected": {
+      "amount_minor": 5750,
+      "currency": "NZD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total after sales tax is the final 57.50; total before sales tax never wins"
+    }
+  },
+  {
+    "id": "q77-tax-08-ph-vat-before",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "STORE\nTotal before VAT PHP 100.00\nVAT PHP 12.00\nTotal after VAT PHP 112.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 11200,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "the final total after VAT 112.00 wins; the before-VAT line never wins"
+    }
+  },
+  {
+    "id": "q77-tax-09-sg-gst",
+    "country": "SG",
+    "kind": "receipt",
+    "text": "SHOP\nTotal before tax SGD 20.00\nGST SGD 1.60\nTotal after tax SGD 21.60",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2160,
+      "currency": "SGD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total after tax is the final 21.60 while total before tax does not win"
+    }
   }
 ]

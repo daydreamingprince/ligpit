@@ -3006,12 +3006,14 @@ fn tokenize_line(line: &str) -> Vec<String> {
     let mut raw_tokens: Vec<(usize, usize)> = Vec::new();
     let mut start: Option<usize> = None;
     let mut previous: Option<char> = None;
+    let mut before_previous: Option<char> = None;
     for (index, ch) in line.char_indices() {
         if ch.is_whitespace() {
             if let Some(token_start) = start.take() {
                 raw_tokens.push((token_start, index));
             }
             previous = None;
+            before_previous = None;
             continue;
         }
         if let Some(prev) = previous {
@@ -3022,8 +3024,13 @@ fn tokenize_line(line: &str) -> Vec<String> {
                     .next()
                     .map(|next| next.is_ascii_digit())
                     .unwrap_or(false);
-            let after_label =
-                matches!(prev, ':' | ';') || (!prev.is_ascii() && !is_currency_symbol_char(prev));
+            let colon_between_digits = matches!(prev, ':' | ';')
+                && before_previous
+                    .map(|previous_char| previous_char.is_ascii_digit())
+                    .unwrap_or(false)
+                && ch.is_ascii_digit();
+            let after_label = (!colon_between_digits && matches!(prev, ':' | ';'))
+                || (!prev.is_ascii() && !is_currency_symbol_char(prev));
             let joined_label = (starts_money || p_plus_digit)
                 && prev.is_ascii_alphabetic()
                 && start
@@ -3038,6 +3045,7 @@ fn tokenize_line(line: &str) -> Vec<String> {
         if start.is_none() {
             start = Some(index);
         }
+        before_previous = previous;
         previous = Some(ch);
     }
     if let Some(token_start) = start {
@@ -3248,6 +3256,182 @@ fn token_is_date_context(raw: &str, normalized: &str) -> bool {
         || raw_token_looks_like_date(raw)
 }
 
+fn token_is_time_marker(token: &str) -> bool {
+    let word = normalize_label_token(token);
+    matches!(
+        word.as_str(),
+        "am" | "pm" | "uhr" | "heure" | "heures" | "hr" | "hrs" | "time"
+    )
+}
+
+fn clock_part(value: &str, max: u32) -> Option<u32> {
+    if value.is_empty() || !value.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    value.parse::<u32>().ok().filter(|number| *number <= max)
+}
+
+fn clock_values_are_plausible(parts: &[&str]) -> bool {
+    if !(2..=3).contains(&parts.len()) || parts[0].is_empty() || parts[0].len() > 2 {
+        return false;
+    }
+    if parts[1].len() != 2 || (parts.len() == 3 && parts[2].len() != 2) {
+        return false;
+    }
+    let hour_ok = clock_part(parts[0], 24).is_some();
+    let minute_ok = clock_part(parts[1], 59).is_some();
+    let second_ok = parts.len() < 3 || clock_part(parts[2], 59).is_some();
+    hour_ok && minute_ok && second_ok
+}
+
+fn token_is_colon_clock(token: &str) -> bool {
+    let trimmed = token
+        .trim()
+        .trim_end_matches([' ', ',', ';', ':', '.', ')']);
+    if trimmed.is_empty() || !trimmed.is_ascii() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let mut core = lower.as_str();
+    for suffix in ["a.m.", "p.m.", "am", "pm"] {
+        if let Some(rest) = core.strip_suffix(suffix) {
+            core = rest;
+            break;
+        }
+    }
+    if !core.contains(':') {
+        return false;
+    }
+    let parts: Vec<&str> = core.split(':').collect();
+    clock_values_are_plausible(&parts)
+}
+
+fn token_is_dot_clock(token: &str) -> bool {
+    let trimmed = token
+        .trim()
+        .trim_end_matches([' ', ',', ';', ':', '.', ')']);
+    if trimmed.is_empty() || !trimmed.is_ascii() {
+        return false;
+    }
+    if !trimmed.contains('.') && !trimmed.contains(',') {
+        return false;
+    }
+    let parts: Vec<&str> = trimmed.split(['.', ',']).collect();
+    clock_values_are_plausible(&parts)
+}
+
+fn token_is_hour_minute_clock(token: &str) -> bool {
+    let trimmed = token
+        .trim()
+        .trim_end_matches([' ', ',', ';', ':', '.', ')']);
+    if trimmed.is_empty() || !trimmed.is_ascii() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let parts: Vec<&str> = lower.split('h').collect();
+    if parts.len() != 2 || parts[0].is_empty() || parts[0].len() > 2 || parts[1].len() != 2 {
+        return false;
+    }
+    clock_part(parts[0], 24).is_some() && clock_part(parts[1], 59).is_some()
+}
+
+fn token_is_attached_meridiem(token: &str) -> bool {
+    let trimmed = token
+        .trim()
+        .trim_end_matches([' ', ',', ';', ':', '.', ')']);
+    if trimmed.is_empty() || !trimmed.is_ascii() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for suffix in ["am", "pm"] {
+        if let Some(prefix) = lower.strip_suffix(suffix) {
+            if !prefix.is_empty()
+                && prefix.len() <= 2
+                && prefix.chars().all(|ch| ch.is_ascii_digit())
+                && clock_part(prefix, 24).is_some()
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn token_is_time_of_day(tokens: &[String], index: usize) -> bool {
+    let Some(token) = tokens.get(index) else {
+        return false;
+    };
+    let trimmed = token
+        .trim()
+        .trim_end_matches([' ', ',', ';', ':', '.', ')']);
+    if trimmed.is_empty() {
+        return false;
+    }
+    if token_is_colon_clock(trimmed)
+        || token_is_hour_minute_clock(trimmed)
+        || token_is_attached_meridiem(trimmed)
+    {
+        return true;
+    }
+    let adjacent_marker = (index > 0 && token_is_time_marker(&tokens[index - 1]))
+        || (index + 1 < tokens.len() && token_is_time_marker(&tokens[index + 1]));
+    if !adjacent_marker {
+        return false;
+    }
+    token_is_dot_clock(trimmed)
+        || (trimmed.len() <= 2
+            && trimmed.chars().all(|ch| ch.is_ascii_digit())
+            && clock_part(trimmed, 24).is_some())
+}
+
+fn raw_amount_has_cents(raw: &RawAmount) -> bool {
+    let numeric = raw.numeric.trim();
+    let Some(last_position) = numeric.rfind(['.', ',']) else {
+        return false;
+    };
+    let tail = &numeric[last_position + 1..];
+    !tail.is_empty() && tail.len() <= 2 && tail.chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn currency_attached_to_amount(tokens: &[String], index: usize, raw: &RawAmount) -> bool {
+    if raw.has_currency {
+        return true;
+    }
+    if index > 0 && token_is_currency_only(&tokens[index - 1]) {
+        return true;
+    }
+    if index + 1 < tokens.len() && token_is_currency_only(&tokens[index + 1]) {
+        let currency_belongs_to_next = tokens
+            .get(index + 2)
+            .map(|token| extract_amount_token(token).is_some())
+            .unwrap_or(false);
+        if !currency_belongs_to_next {
+            return true;
+        }
+    }
+    false
+}
+
+fn token_is_bare_year_or_day(tokens: &[String], index: usize, raw: &RawAmount) -> bool {
+    if raw.negative || raw.trailing_dash_check || raw.has_currency {
+        return false;
+    }
+    if raw.numeric.is_empty() || !raw.numeric.chars().all(|ch| ch.is_ascii_digit()) {
+        return false;
+    }
+    let Ok(value) = raw.numeric.parse::<u32>() else {
+        return false;
+    };
+    if !((1..=31).contains(&value) || (1900..=2100).contains(&value)) {
+        return false;
+    }
+    !currency_attached_to_amount(tokens, index, raw)
+}
+
+fn amount_has_currency_or_cents(tokens: &[String], index: usize, raw: &RawAmount) -> bool {
+    raw_amount_has_cents(raw) || currency_attached_to_amount(tokens, index, raw)
+}
+
 fn token_has_currency_on_or_beside(tokens: &[String], index: usize) -> bool {
     if extract_amount_token(&tokens[index])
         .map(|raw| raw.has_currency)
@@ -3393,6 +3577,79 @@ fn preceded_by_inclusion_word(tokens: &[String], index: usize) -> bool {
     false
 }
 
+fn is_tax_or_discount_word(word: &str) -> bool {
+    matches!(
+        word,
+        "tax"
+            | "taxes"
+            | "sales"
+            | "service"
+            | "gst"
+            | "hst"
+            | "vat"
+            | "vatable"
+            | "mwst"
+            | "steuern"
+            | "steuer"
+            | "iva"
+            | "impuesto"
+            | "buwis"
+            | "tva"
+            | "btw"
+            | "ppn"
+            | "diskon"
+            | "potongan"
+            | "cukai"
+            | "diskaun"
+            | "thue"
+            | "moms"
+            | "mva"
+            | "ust"
+            | "cgst"
+            | "sgst"
+            | "igst"
+            | "cgstsgst"
+            | "vatexempt"
+            | "zero"
+            | "rated"
+            | "zerorated"
+            | "税込"
+            | "税別"
+            | "消費税"
+            | "内消費税"
+            | "内税"
+            | "부가세"
+            | "과세물품가액"
+            | "discount"
+            | "discounts"
+            | "diskuwento"
+            | "promo"
+            | "promotion"
+            | "amount"
+            | "value"
+            | "added"
+    )
+}
+
+fn exclusion_follows_after_word(filtered: &[(usize, String)], start: usize) -> bool {
+    let mut cursor = start;
+    while cursor > 0 {
+        cursor -= 1;
+        let word = filtered[cursor].1.as_str();
+        if word == "after" {
+            return true;
+        }
+        if is_tax_or_discount_word(word)
+            || matches!(word, "the" | "a" | "an" | "of" | "any" | "all")
+            || word.chars().all(|ch| ch.is_ascii_digit() || ch == '%')
+        {
+            continue;
+        }
+        return false;
+    }
+    false
+}
+
 fn find_spans_for(tokens: &[String], kind: Option<DocumentKind>) -> Vec<Span> {
     let ignored_count_tokens = count_unit_indices(tokens);
     let mut filtered: Vec<(usize, String)> = Vec::new();
@@ -3438,7 +3695,12 @@ fn find_spans_for(tokens: &[String], kind: Option<DocumentKind>) -> Vec<Span> {
             continue;
         }
         for start in 0..=filtered.len() - len {
-            if (*phrase == ["purchase"] || *phrase == ["purchases"] || *phrase == ["deposit"])
+            if (*phrase == ["purchase"]
+                || *phrase == ["purchases"]
+                || *phrase == ["deposit"]
+                || *phrase == ["fee"]
+                || *phrase == ["fees"]
+                || *phrase == ["service", "fee"])
                 && start > 0
                 && filtered[start - 1].1 == "total"
             {
@@ -3450,12 +3712,15 @@ fn find_spans_for(tokens: &[String], kind: Option<DocumentKind>) -> Vec<Span> {
             {
                 continue;
             }
-            if start > 0
+            let discount_after_word = start > 0
                 && matches!(filtered[start - 1].1.as_str(), "after" | "less" | "minus")
                 && phrase
                     .iter()
-                    .any(|word| matches!(*word, "discount" | "discounts"))
-            {
+                    .any(|word| matches!(*word, "discount" | "discounts"));
+            let tax_after_word = start > 0
+                && phrase.iter().any(|word| is_tax_or_discount_word(word))
+                && exclusion_follows_after_word(&filtered, start);
+            if discount_after_word || tax_after_word {
                 continue;
             }
             if phrase
@@ -3485,9 +3750,15 @@ fn find_spans_for(tokens: &[String], kind: Option<DocumentKind>) -> Vec<Span> {
             {
                 continue;
             }
-            for next in (index + 1)..filtered.len().min(index + 5) {
-                let next_word = filtered[next].1.as_str();
-                let raw = &tokens[filtered[next].0];
+            for (next, (token_index, next_word)) in
+                filtered.iter().enumerate().take(index + 5).skip(index + 1)
+            {
+                let token_index = *token_index;
+                let next_word = next_word.as_str();
+                if token_is_time_of_day(tokens, token_index) {
+                    continue;
+                }
+                let raw = &tokens[token_index];
                 if token_is_date_context(raw, next_word) {
                     range_end = Some(next);
                     break;
@@ -3585,6 +3856,10 @@ fn find_spans_for(tokens: &[String], kind: Option<DocumentKind>) -> Vec<Span> {
             if excluded[next] {
                 break;
             }
+            let token_index = filtered[next].0;
+            if token_is_time_of_day(tokens, token_index) {
+                continue;
+            }
             let next_word = filtered[next].1.as_str();
             if matches!(
                 next_word,
@@ -3593,7 +3868,7 @@ fn find_spans_for(tokens: &[String], kind: Option<DocumentKind>) -> Vec<Span> {
                 prep = Some(next);
                 break;
             }
-            let raw = &tokens[filtered[next].0];
+            let raw = &tokens[token_index];
             if let Some(amount) = extract_amount_token(raw) {
                 if amount.had_sep || amount.has_currency {
                     break;
@@ -3608,7 +3883,11 @@ fn find_spans_for(tokens: &[String], kind: Option<DocumentKind>) -> Vec<Span> {
             if excluded[next] {
                 break;
             }
-            let raw = &tokens[filtered[next].0];
+            let token_index = filtered[next].0;
+            if token_is_time_of_day(tokens, token_index) {
+                continue;
+            }
+            let raw = &tokens[token_index];
             let next_word = filtered[next].1.as_str();
             if token_is_date_context(raw, next_word) {
                 date_index = Some(next);
@@ -3660,7 +3939,9 @@ fn find_spans_for(tokens: &[String], kind: Option<DocumentKind>) -> Vec<Span> {
         .iter()
         .enumerate()
         .find(|(index, token)| {
-            extract_amount_token(token).is_some() && !token_is_date_not_amount(tokens, *index)
+            extract_amount_token(token).is_some()
+                && !token_is_date_not_amount(tokens, *index)
+                && !token_is_time_of_day(tokens, *index)
         })
         .map(|(index, _)| index);
     let late_before_amount = late_starts.iter().any(|start| {
@@ -3713,12 +3994,39 @@ fn build_line_infos_for(text: &str, kind: Option<DocumentKind>) -> Vec<LineInfo>
             if ignored_count_tokens.contains(&token_index) {
                 continue;
             }
+            if token_is_time_of_day(&tokens, token_index) {
+                continue;
+            }
             if token_is_date_not_amount(&tokens, token_index) {
                 continue;
             }
             if let Some(raw) = extract_amount_token(token) {
                 amounts.push(AmountToken { token_index, raw });
             }
+        }
+        if amounts
+            .iter()
+            .any(|amount| amount_has_currency_or_cents(&tokens, amount.token_index, &amount.raw))
+        {
+            let has_currency_marker = amounts.iter().any(|amount| {
+                amount.raw.has_currency
+                    || currency_attached_to_amount(&tokens, amount.token_index, &amount.raw)
+            });
+            amounts.retain(|amount| {
+                if !token_is_bare_year_or_day(&tokens, amount.token_index, &amount.raw) {
+                    return true;
+                }
+                if let Ok(value) = amount.raw.numeric.parse::<u32>() {
+                    if (1..=31).contains(&value) && !(1900..=2100).contains(&value) {
+                        let previous_is_total = amount.token_index > 0
+                            && normalize_label_token(&tokens[amount.token_index - 1]) == "total";
+                        if previous_is_total && !has_currency_marker && value <= 9 {
+                            return true;
+                        }
+                    }
+                }
+                false
+            });
         }
         if amounts.len() > 1
             && amounts
