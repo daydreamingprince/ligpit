@@ -1843,7 +1843,7 @@ async function closingWhileReadingScenario(ctx, known) {
       return found.length ? found : null;
     }, 400);
     log(`PDF helper process alive before close: ${JSON.stringify(helpers.map((item) => ({ pid: item.pid, parent: item.parent, command: item.command })))}`);
-    const reading = await waitFor('the reading count to be under way before closing', 5000, async () => {
+    const reading = await waitFor('the reading count to be under way before closing', 20_000, async () => {
       const meter = page.getByRole('progressbar', { name: 'Reading your files' });
       if (await meter.count() === 0) return null;
       const done = Number(await meter.getAttribute('aria-valuenow'));

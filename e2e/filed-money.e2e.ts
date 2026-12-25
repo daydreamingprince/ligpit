@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { auditPage } from './audit';
 import { layoutIssues } from './layout';
-import { devCalls, modKey, openApp } from './support';
+import { devCalls, modKey, openApp, pretend } from './support';
 
 const MONEY = { totalMinor: '125000', currency: 'PHP', moneyDirection: 'out' as const, amountNeedsCheck: false, currencyIsGuess: false };
 
@@ -133,6 +133,8 @@ for (const theme of ['light', 'dark']) {
 for (const [width, height] of [[1200, 780], [960, 640]] as const) {
   for (const zoom of [100, 200]) {
     test(`a filed amount and a reminder with a note fit at ${width} wide with ${zoom}% text`, async ({ page }) => {
+      // The Remove button is only on the Mac for now.
+      await pretend(page, 'mac');
       await page.setViewportSize({ width, height });
       await openApp(page, {
         shelves: [[0, null], [0, null], [0, null], [0, null], [0, null], [0, null]],
