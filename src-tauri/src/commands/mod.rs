@@ -1627,6 +1627,21 @@ impl Gates {
         }
     }
 
+    pub(crate) fn try_acquire_content(self: &Arc<Self>, sha256: &str) -> Option<ContentGateGuard> {
+        let mut held = self
+            .content
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if held.contains(sha256) {
+            return None;
+        }
+        held.insert(sha256.to_string());
+        Some(ContentGateGuard {
+            gates: Arc::clone(self),
+            sha256: sha256.to_string(),
+        })
+    }
+
     pub(crate) fn acquire_content(self: &Arc<Self>, sha256: &str) -> ContentGateGuard {
         let mut held = self
             .content

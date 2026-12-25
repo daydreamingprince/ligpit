@@ -15,11 +15,12 @@ use crate::paths;
 use chrono::{NaiveDate, NaiveDateTime};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use thiserror::Error;
 
 /// Payloads longer than this are treated as Other without parsing.
@@ -3037,6 +3038,33 @@ pub mod testing {
     }
 }
 
+static PENDING_SIGN_IN: LazyLock<Mutex<HashSet<(PathBuf, String)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Marks that the full check has an answer for this picture's record, but the
+/// content gate is busy so the record file has not been updated yet. Until it
+/// is saved, every reader sees the picture as "may hold a sign-in code".
+pub(crate) fn mark_sign_in_pending(vault: &Path, sha256: &str) {
+    PENDING_SIGN_IN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert((vault.to_path_buf(), sha256.to_string()));
+}
+
+pub(crate) fn clear_sign_in_pending(vault: &Path, sha256: &str) {
+    PENDING_SIGN_IN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&(vault.to_path_buf(), sha256.to_string()));
+}
+
+fn sign_in_is_pending(vault: &Path, sha256: &str) -> bool {
+    PENDING_SIGN_IN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(&(vault.to_path_buf(), sha256.to_string()))
+}
+
 /// Reads a safe QR record strictly. Returns `None` when the file is absent;
 /// damaged files, newer versions and links are errors, never silently used.
 pub fn read_record(vault: &Path, sha256: &str) -> Result<Option<QrRecord>, QrStoreError> {
@@ -3083,6 +3111,10 @@ pub fn read_record(vault: &Path, sha256: &str) -> Result<Option<QrRecord>, QrSto
     validate_record_fields(&record, &path)?;
     if record.sha256 != sha256 {
         return Err(QrStoreError::HashMismatch { path });
+    }
+    let mut record = record;
+    if record.contains_sign_in_code != Some(true) && sign_in_is_pending(vault, sha256) {
+        record.contains_sign_in_code = None;
     }
     Ok(Some(record))
 }

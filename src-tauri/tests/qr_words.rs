@@ -1362,7 +1362,7 @@ fn unreadable_picture_repaired_into_qr_codes_stays_unknown() {
         std::fs::create_dir_all(parent).expect("folder");
     }
     write_file(&path, &png_bytes(&finder_only_page()));
-    let reopened = AppState::new(&temp.path().join("app-data"), WidthTextEngine::new(&[]));
+    let reopened = AppState::new(temp.path().join("app-data"), WidthTextEngine::new(&[]));
     reopened.vault_use_existing(&root).expect("vault reopens");
     assert!(reopened.wait_until_ocr_idle(WAIT_TIMEOUT));
     let record =
@@ -1425,7 +1425,7 @@ fn undo_of_import_works_after_the_full_check_updates_the_record() {
         "otpauth://totp/InventedIssuer:demo?secret=INVENTEDUNDOSECRET4422&issuer=InventedIssuer";
     let mut page = RgbImage::from_pixel(1400, 1000, Rgb([250, 250, 250]));
     let pay_qr = scaled_qr_square(&payment, 340);
-    let otp_qr = scaled_qr_square(&otp, 180);
+    let otp_qr = scaled_qr_square(otp, 180);
     for y in 0..pay_qr.height() {
         for x in 0..pay_qr.width() {
             page.put_pixel(50 + x, 80 + y, *pay_qr.get_pixel(x, y));
