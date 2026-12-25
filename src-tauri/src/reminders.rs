@@ -3274,8 +3274,29 @@ mod tests {
         assert_eq!(corrected.undo_origin_us, Some(now_us));
     }
 
+    // The 400 cases do not depend on each other. Four tests share them so they
+    // run side by side.
     #[test]
-    fn random_reminders_next_due_moment_matches_minute_walk_over_400_cases() {
+    fn random_reminders_match_the_minute_walk_cases_0_to_99() {
+        random_reminders_match_the_minute_walk(0..100);
+    }
+
+    #[test]
+    fn random_reminders_match_the_minute_walk_cases_100_to_199() {
+        random_reminders_match_the_minute_walk(100..200);
+    }
+
+    #[test]
+    fn random_reminders_match_the_minute_walk_cases_200_to_299() {
+        random_reminders_match_the_minute_walk(200..300);
+    }
+
+    #[test]
+    fn random_reminders_match_the_minute_walk_cases_300_to_399() {
+        random_reminders_match_the_minute_walk(300..400);
+    }
+
+    fn random_reminders_match_the_minute_walk(cases: std::ops::Range<u64>) {
         let offset = FixedOffset::east_opt(0).expect("offset");
         let base = NaiveDate::from_ymd_opt(2026, 3, 1).expect("base");
         let day_leads = [
@@ -3286,7 +3307,7 @@ mod tests {
             Lead::Days(7),
         ];
         let mut future_cases = 0usize;
-        for case in 0..400u64 {
+        for case in cases {
             let mut rng =
                 Rng::new(0x9E37_79B9_7F4A_7C15 ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9));
             let due = base + ChronoDuration::days(rng.range(-4, 10));
@@ -3408,6 +3429,6 @@ mod tests {
                 );
             }
         }
-        assert_eq!(future_cases, 160, "future-origin cases covered");
+        assert_eq!(future_cases, 40, "future-origin cases covered");
     }
 }

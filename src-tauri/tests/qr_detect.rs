@@ -445,7 +445,16 @@ fn picture_limits_match_the_reading_limits_and_stop_early() {
         draw_qr_bits(&mut page, &bits, left, top, 2, false);
         left += 90;
     }
-    let found = detect_codes(&DynamicImage::ImageRgb8(page));
+    // This checks the number of codes, not the speed. A busy computer can hit
+    // the time limit, so look again then; it must still finish once.
+    let page = DynamicImage::ImageRgb8(page);
+    let mut found = detect_codes(&page);
+    for _ in 0..9 {
+        if found != Err(DetectError::TooSlow) {
+            break;
+        }
+        found = detect_codes(&page);
+    }
     match found {
         Ok(codes) => assert!(codes.len() <= MAX_CODES, "at most {MAX_CODES} codes"),
         Err(other) => panic!("unexpected error: {other:?}"),

@@ -81,3 +81,8 @@ windows = { version = "=0.101.0", features = [
   "Storage_Streams",
   "Win32_System_WindowsProgramming",
 ] }
+
+# Walking through dates is slow without optimisation, and the reminder tests do
+# a lot of it. Only dev and test builds change.
+[profile.dev.package.chrono]
+opt-level = 3

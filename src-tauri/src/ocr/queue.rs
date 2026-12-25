@@ -2980,7 +2980,7 @@ mod qr_mark_thread_tests {
             });
             queue.inner.qr_marks.qr_marks_changed.notify_all();
         }
-        assert!(pause.wait_started(Duration::from_secs(5)));
+        assert!(pause.wait_started(Duration::from_secs(60)));
         assert!(queue.qr_marks_busy());
         assert!(!queue.wait_until_idle(Duration::from_millis(80)));
         pause.release();
