@@ -508,7 +508,60 @@ impl AppState {
                 Ok(Some(EntryKind::Dir))
             );
 
-        let (restored_rel_path, restored_filename, restored_bytes, restored_mtime_ms) = {
+        let (borrowed_money, borrowed_qr) =
+            self.borrow_removed_record_bytes(&session.root, &record.row.sha256, id);
+        let borrowed_money = if record.removed_money.is_none() {
+            borrowed_money
+        } else {
+            None
+        };
+        let borrowed_qr = if record.removed_qr.is_none() {
+            borrowed_qr
+        } else {
+            None
+        };
+        let restored_borrowed_money = borrowed_money.is_some();
+        let restored_borrowed_qr = borrowed_qr.is_some();
+        let restored_money = record
+            .removed_money
+            .as_deref()
+            .or(borrowed_money.as_deref());
+        let restored_qr = record.removed_qr.as_deref().or(borrowed_qr.as_deref());
+        let money_file = crate::money::record_path(&session.root, &record.row.sha256);
+        let qr_file = crate::qr::record_path(&session.root, &record.row.sha256);
+        let money_file_existed = fs::symlink_metadata(&money_file).is_ok();
+        let qr_file_existed = fs::symlink_metadata(&qr_file).is_ok();
+        let restore_shop = metadata::read_metadata(&session.root, &record.row.sha256)
+            .ok()
+            .flatten()
+            .and_then(|saved| saved.store)
+            .or_else(|| record.row.store_text.clone());
+        let restore_shop_key = restore_shop.as_deref().and_then(crate::money::shop_key);
+        let restore_answer_before = restore_shop_key
+            .as_deref()
+            .and_then(|key| crate::money::remembered_shop_currency(&session.root, key));
+
+        // Save the shared records before leaving the Trash: a read-only or
+        // full record folder then fails cleanly with the picture still safe
+        // in the Trash and the removal Undo still usable.
+        let mut money_written_before_move = false;
+        if let Some(money_bytes) = restored_money {
+            crate::money::restore_trashed_bytes(&session.root, &record.row.sha256, money_bytes)
+                .map_err(|_| restore_failed_error())?;
+            money_written_before_move = true;
+        }
+        if let Some(qr_bytes) = restored_qr {
+            if crate::qr::restore_trashed_bytes(&session.root, &record.row.sha256, qr_bytes)
+                .is_err()
+            {
+                if money_written_before_move && !money_file_existed {
+                    let _ = crate::money::remove(&session.root, &record.row.sha256);
+                }
+                return Err(restore_failed_error());
+            }
+        }
+
+        let moved = (|| -> Result<(String, String, i64, i64), CommandError> {
             let _storage = self.lock_storage();
             let dest_dir = ensure_restore_dir(&session, &parent_rel)?;
             let published = fsops::move_into_dir(trashed_path, &dest_dir, &original_filename)
@@ -524,12 +577,25 @@ impl AppState {
                 .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
                 .map(|duration| duration.as_millis() as i64)
                 .unwrap_or(record.row.mtime_ms);
-            (
+            Ok((
                 restored_rel_path,
                 restored_filename,
                 restored_bytes,
                 restored_mtime_ms,
-            )
+            ))
+        })();
+        let (restored_rel_path, restored_filename, restored_bytes, restored_mtime_ms) = match moved
+        {
+            Ok(moved) => moved,
+            Err(error) => {
+                if money_written_before_move && !money_file_existed {
+                    let _ = crate::money::remove(&session.root, &record.row.sha256);
+                }
+                if restored_qr.is_some() && !qr_file_existed {
+                    let _ = fs::remove_file(&qr_file);
+                }
+                return Err(error);
+            }
         };
         if !parent_existed && crate::vault::is_year_dir_rel(&parent_rel) {
             self.mark_session_created_year_dir(&session, &parent_rel);
@@ -586,36 +652,7 @@ impl AppState {
             }
         }
 
-        let (borrowed_money, borrowed_qr) =
-            self.borrow_removed_record_bytes(&session.root, &record.row.sha256, id);
-        let borrowed_money = if record.removed_money.is_none() {
-            borrowed_money
-        } else {
-            None
-        };
-        let borrowed_qr = if record.removed_qr.is_none() {
-            borrowed_qr
-        } else {
-            None
-        };
-        let restored_borrowed_money = borrowed_money.is_some();
-        let restored_borrowed_qr = borrowed_qr.is_some();
-        let removed_money = record
-            .removed_money
-            .as_deref()
-            .or(borrowed_money.as_deref());
-        if let Some(money_bytes) = removed_money {
-            let restore_shop = metadata::read_metadata(&session.root, &record.row.sha256)
-                .ok()
-                .flatten()
-                .and_then(|saved| saved.store)
-                .or_else(|| record.row.store_text.clone());
-            let restore_shop_key = restore_shop.as_deref().and_then(crate::money::shop_key);
-            let restore_answer_before = restore_shop_key
-                .as_deref()
-                .and_then(|key| crate::money::remembered_shop_currency(&session.root, key));
-            crate::money::restore_trashed_bytes(&session.root, &record.row.sha256, money_bytes)
-                .map_err(|_| restore_failed_error())?;
+        if restored_money.is_some() {
             if let Ok(Some(mut kept)) = crate::money::read(&session.root, &record.row.sha256) {
                 if !metadata::same_rel_path(&kept.last_known_rel_path, &restored_rel_path) {
                     kept.last_known_rel_path = restored_rel_path.clone();
@@ -634,10 +671,7 @@ impl AppState {
                 }
             }
         }
-        let removed_qr = record.removed_qr.as_deref().or(borrowed_qr.as_deref());
-        if let Some(qr_bytes) = removed_qr {
-            crate::qr::restore_trashed_bytes(&session.root, &record.row.sha256, qr_bytes)
-                .map_err(|_| restore_failed_error())?;
+        if restored_qr.is_some() {
             if let Ok(Some(mut kept)) = crate::qr::read_record(&session.root, &record.row.sha256) {
                 if !metadata::same_rel_path(&kept.last_known_rel_path, &restored_rel_path) {
                     kept.last_known_rel_path = restored_rel_path.clone();

@@ -2224,3 +2224,59 @@ fn switching_the_vault_forgets_an_older_qr_rename_undo() {
     assert_eq!(record.kind, QrKind::Contact);
     assert_eq!(record.last_known_rel_path, labelled.last_known_rel_path);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_qr_record_folder_leaves_a_removed_picture_in_the_trash_until_it_can_be_restored() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new("qr-folder-restore-record-readonly");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-7744"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let record_file = record_path(&env.root, &sha);
+    let record_before = read_file(&record_file);
+    state.remove_file(id).expect("remove QR picture");
+    assert!(!record_file.exists());
+    assert!(env.trash.items().iter().any(|path| path.is_file()));
+
+    let record_dir = ligpit_lib::qr::qr_dir(&env.root);
+    fs::set_permissions(&record_dir, fs::Permissions::from_mode(0o555))
+        .expect("make QR record folder read-only");
+    let first = state.restore_removed(id);
+    fs::set_permissions(&record_dir, fs::Permissions::from_mode(0o755))
+        .expect("make QR record folder writable again");
+    assert!(
+        first.is_err(),
+        "restore must fail while the QR record folder refuses writes"
+    );
+    assert_eq!(
+        state.get_file(id).expect_err("still removed").code,
+        "notFound",
+        "a failed restore must not leave a half-restored row"
+    );
+    assert!(
+        !env.path(&rel).exists(),
+        "the picture stays in the Trash until it can be restored completely"
+    );
+    assert!(env.trash.items().iter().any(|path| path.is_file()));
+
+    let restored = state
+        .restore_removed(id)
+        .expect("restore works after the folder is writable again");
+    assert_eq!(restored.file.path, rel);
+    assert_eq!(read_file(&env.path(&rel)), bytes);
+    assert_eq!(read_file(&record_file), record_before);
+    assert!(state
+        .qr_list()
+        .expect("qr list")
+        .iter()
+        .any(|record| record.sha256 == sha));
+    assert!(env.trash.items().is_empty());
+}
