@@ -2317,6 +2317,8 @@ const EXCLUSION_PHRASES: &[&[&str]] = &[
     &["tip"],
     &["tips"],
     &["gratuity"],
+    &["gratuities"],
+    &["trinkgeld"],
     &["service", "charge"],
     &["service", "fee"],
     &["minimum"],
@@ -2499,6 +2501,9 @@ const EXCLUSION_PHRASES: &[&[&str]] = &[
 ];
 
 const LABEL_PHRASES: &[(&[&str], LabelKind)] = &[
+    (&["if", "paid", "by"], LabelKind::AmountDue),
+    (&["if", "paid", "before"], LabelKind::AmountDue),
+    (&["if", "paid", "until"], LabelKind::AmountDue),
     (&["net", "pay"], LabelKind::NetPay),
     (&["net", "salary"], LabelKind::NetPay),
     (&["net", "pay", "paid"], LabelKind::NetPay),
@@ -2985,6 +2990,7 @@ struct LabeledCandidate {
     line_index: usize,
     token_index: usize,
     needs_check: bool,
+    grand_total: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -3134,6 +3140,168 @@ fn count_unit_indices(tokens: &[String]) -> Vec<usize> {
     ignored
 }
 
+const MONTH_WORDS: &[&str] = &[
+    "jan",
+    "january",
+    "feb",
+    "february",
+    "mar",
+    "march",
+    "apr",
+    "april",
+    "may",
+    "jun",
+    "june",
+    "jul",
+    "july",
+    "aug",
+    "august",
+    "sep",
+    "sept",
+    "september",
+    "oct",
+    "october",
+    "nov",
+    "november",
+    "dec",
+    "december",
+    "ene",
+    "abr",
+    "ago",
+    "dic",
+    "mai",
+    "okt",
+    "dez",
+    "janv",
+    "fevr",
+    "mars",
+    "avr",
+    "juin",
+    "juil",
+    "aout",
+];
+
+fn is_month_word(word: &str) -> bool {
+    MONTH_WORDS.contains(&word)
+}
+
+fn raw_token_looks_like_date(raw: &str) -> bool {
+    let trimmed = raw.trim_end_matches([':', ',', ';', '.']);
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.chars().all(|ch| ch.is_ascii_digit()) {
+        if let Ok(number) = trimmed.parse::<u32>() {
+            return (1..=31).contains(&number) || (1900..=2100).contains(&number);
+        }
+    }
+    if let Some(prefix) = trimmed.strip_suffix("th") {
+        if prefix.chars().all(|ch| ch.is_ascii_digit()) {
+            if let Ok(number) = prefix.parse::<u32>() {
+                return (1..=31).contains(&number);
+            }
+        }
+    }
+    if let Some(prefix) = trimmed.strip_suffix("st") {
+        if prefix.chars().all(|ch| ch.is_ascii_digit()) {
+            if let Ok(number) = prefix.parse::<u32>() {
+                return (1..=31).contains(&number);
+            }
+        }
+    }
+    if let Some(prefix) = trimmed.strip_suffix("nd") {
+        if prefix.chars().all(|ch| ch.is_ascii_digit()) {
+            if let Ok(number) = prefix.parse::<u32>() {
+                return (1..=31).contains(&number);
+            }
+        }
+    }
+    if let Some(prefix) = trimmed.strip_suffix("rd") {
+        if prefix.chars().all(|ch| ch.is_ascii_digit()) {
+            if let Ok(number) = prefix.parse::<u32>() {
+                return (1..=31).contains(&number);
+            }
+        }
+    }
+    for separator in ['/', '.', '-'] {
+        if trimmed.contains(separator) {
+            let parts: Vec<&str> = trimmed.split(separator).collect();
+            let plausible = parts.len() >= 2
+                && parts.len() <= 3
+                && parts
+                    .iter()
+                    .all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()));
+            if plausible {
+                if separator == '.' && parts.len() == 2 {
+                    return false;
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn token_is_date_context(raw: &str, normalized: &str) -> bool {
+    matches!(normalized, "due" | "date" | "deadline" | "cutoff")
+        || is_month_word(normalized)
+        || raw_token_looks_like_date(raw)
+}
+
+fn token_is_date_not_amount(tokens: &[String], index: usize) -> bool {
+    let raw = tokens[index].trim();
+    if raw.is_empty() {
+        return false;
+    }
+    let core = raw.trim_end_matches([':', ',', ';', '.']);
+    let all_digits = !core.is_empty() && core.chars().all(|ch| ch.is_ascii_digit());
+    if all_digits {
+        let neighbor_is_month = |neighbor: Option<&String>| {
+            neighbor
+                .map(|token| is_month_word(&normalize_label_token(token)))
+                .unwrap_or(false)
+        };
+        if neighbor_is_month(index.checked_sub(1).and_then(|i| tokens.get(i)))
+            || neighbor_is_month(tokens.get(index + 1))
+        {
+            return true;
+        }
+        if let Some(prev_index) = index.checked_sub(1) {
+            if let Some(prev) = tokens.get(prev_index) {
+                let prev_core = prev.trim_end_matches([':', ',', ';']);
+                if !prev_core.is_empty()
+                    && prev_core.chars().all(|ch| ch.is_ascii_digit())
+                    && prev_core
+                        .parse::<u32>()
+                        .map(|n| (1..=31).contains(&n))
+                        .unwrap_or(false)
+                    && neighbor_is_month(prev_index.checked_sub(1).and_then(|i| tokens.get(i)))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    let date_core = raw.trim_end_matches([':', ',', ';']);
+    if date_core.chars().all(|ch| ch.is_ascii_digit() || ch == '.') {
+        let parts: Vec<&str> = date_core.split('.').collect();
+        if parts.len() == 3
+            && parts
+                .iter()
+                .all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()))
+        {
+            let day_month_year = parts[0].len() <= 2
+                && parts[1].len() <= 2
+                && (parts[2].len() == 2 || parts[2].len() == 4);
+            let year_month_day = parts[0].len() == 4 && parts[1].len() <= 2 && parts[2].len() <= 2;
+            if day_month_year || year_month_day {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn find_spans(tokens: &[String]) -> Vec<Span> {
     let ignored_count_tokens = count_unit_indices(tokens);
     let mut filtered: Vec<(usize, String)> = Vec::new();
@@ -3207,7 +3375,150 @@ fn find_spans(tokens: &[String]) -> Vec<Span> {
             }
         }
     }
+    let mut late_starts: Vec<usize> = Vec::new();
+    let mut late_ranges: Vec<(usize, usize)> = Vec::new();
+    for index in 0..filtered.len() {
+        let word = filtered[index].1.as_str();
+        let mut range_end = None;
+        if word == "after" {
+            for next in (index + 1)..filtered.len().min(index + 5) {
+                let next_word = filtered[next].1.as_str();
+                let raw = &tokens[filtered[next].0];
+                if token_is_date_context(raw, next_word) {
+                    range_end = Some(next);
+                    break;
+                }
+                if let Some(amount) = extract_amount_token(raw) {
+                    if amount.had_sep || amount.has_currency || !raw_token_looks_like_date(raw) {
+                        break;
+                    }
+                }
+                if !matches!(next_word, "the" | "this" | "next" | "of") {
+                    let looked = next - index;
+                    if looked >= 3 {
+                        break;
+                    }
+                }
+            }
+        } else if word == "late" {
+            if let Some(next) = ((index + 1)..filtered.len().min(index + 3)).find(|next| {
+                matches!(
+                    filtered[*next].1.as_str(),
+                    "payment"
+                        | "payments"
+                        | "fee"
+                        | "fees"
+                        | "charge"
+                        | "charges"
+                        | "penalty"
+                        | "penalties"
+                        | "surcharge"
+                        | "surcharges"
+                )
+            }) {
+                range_end = Some(next);
+            } else if index > 0
+                && matches!(filtered[index - 1].1.as_str(), "paid" | "pay" | "payment")
+            {
+                range_end = Some(index);
+            }
+        } else if matches!(word, "surcharge" | "surcharges") {
+            range_end = Some(index);
+        }
+        if let Some(end) = range_end {
+            late_starts.push(filtered[index].0);
+            late_ranges.push((index, end));
+        }
+    }
+    for (token_index, token) in tokens.iter().enumerate() {
+        let word = normalize_label_token(token);
+        if matches!(word.as_str(), "surcharge" | "surcharges")
+            && !late_starts.contains(&token_index)
+        {
+            late_starts.push(token_index);
+        }
+    }
+    for (start, end) in &late_ranges {
+        for mark in excluded.iter_mut().take(*end + 1).skip(*start) {
+            *mark = true;
+        }
+        let start_token = filtered[*start].0;
+        let end_token = filtered[*end].0;
+        if !spans.iter().any(|span| {
+            span.kind == LabelKind::Excluded && span.start == start_token && span.end == end_token
+        }) {
+            spans.push(Span {
+                start: start_token,
+                end: end_token,
+                kind: LabelKind::Excluded,
+            });
+        }
+    }
     let mut claimed = vec![false; filtered.len()];
+    for index in 0..filtered.len() {
+        if excluded[index] {
+            continue;
+        }
+        let word = filtered[index].1.as_str();
+        if !matches!(word, "pay" | "paid" | "payment" | "payable") {
+            continue;
+        }
+        if word == "pay" && index > 0 && filtered[index - 1].1 == "please" {
+            continue;
+        }
+        let mut prep = None;
+        for next in (index + 1)..filtered.len().min(index + 5) {
+            if excluded[next] {
+                break;
+            }
+            let next_word = filtered[next].1.as_str();
+            if matches!(
+                next_word,
+                "by" | "before" | "until" | "till" | "through" | "thru" | "on" | "or"
+            ) {
+                prep = Some(next);
+                break;
+            }
+            let raw = &tokens[filtered[next].0];
+            if let Some(amount) = extract_amount_token(raw) {
+                if amount.had_sep || amount.has_currency {
+                    break;
+                }
+            }
+        }
+        let Some(prep_index) = prep else {
+            continue;
+        };
+        let mut date_index = None;
+        for next in (prep_index + 1)..filtered.len().min(prep_index + 5) {
+            if excluded[next] {
+                break;
+            }
+            let raw = &tokens[filtered[next].0];
+            let next_word = filtered[next].1.as_str();
+            if token_is_date_context(raw, next_word) {
+                date_index = Some(next);
+                break;
+            }
+            if let Some(amount) = extract_amount_token(raw) {
+                if amount.had_sep || amount.has_currency {
+                    break;
+                }
+            }
+        }
+        if let Some(end) = date_index {
+            if (index..=end).all(|mark| !excluded[mark] && !claimed[mark]) {
+                for mark in claimed.iter_mut().take(end + 1).skip(index) {
+                    *mark = true;
+                }
+                spans.push(Span {
+                    start: filtered[index].0,
+                    end: filtered[end].0,
+                    kind: LabelKind::AmountDue,
+                });
+            }
+        }
+    }
     for (phrase, kind) in SORTED_LABEL_PHRASES.iter() {
         let len = phrase.len();
         if len == 0 || filtered.len() < len {
@@ -3228,6 +3539,28 @@ fn find_spans(tokens: &[String]) -> Vec<Span> {
                     end: filtered[start + len - 1].0,
                     kind: *kind,
                 });
+            }
+        }
+    }
+    let first_amount_token = tokens
+        .iter()
+        .enumerate()
+        .find(|(index, token)| {
+            extract_amount_token(token).is_some() && !token_is_date_not_amount(tokens, *index)
+        })
+        .map(|(index, _)| index);
+    let late_before_amount = late_starts.iter().any(|start| {
+        first_amount_token
+            .map(|first| *start < first)
+            .unwrap_or(true)
+    });
+    if late_before_amount {
+        for span in &mut spans {
+            if first_amount_token
+                .map(|first| span.end < first)
+                .unwrap_or(true)
+            {
+                span.kind = LabelKind::Excluded;
             }
         }
     }
@@ -3260,6 +3593,9 @@ fn build_line_infos(text: &str) -> Vec<LineInfo> {
         let mut amounts = Vec::new();
         for (token_index, token) in tokens.iter().enumerate() {
             if ignored_count_tokens.contains(&token_index) {
+                continue;
+            }
+            if token_is_date_not_amount(&tokens, token_index) {
                 continue;
             }
             if let Some(raw) = extract_amount_token(token) {
@@ -3460,10 +3796,20 @@ fn inline_candidate_may_be_shifted(infos: &[LineInfo], line_index: usize) -> boo
     previous_is_label && next_is_figure
 }
 
+fn tokens_have_grand_total(tokens: &[String]) -> bool {
+    tokens
+        .iter()
+        .map(|token| normalize_label_token(token))
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|window| window[0] == "grand" && window[1] == "total")
+}
+
 fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmount>) {
     let mut labeled = Vec::new();
-    let mut unlabeled = Vec::new();
+    let mut unlabeled: Vec<(usize, RawAmount)> = Vec::new();
     let mut used_figure_lines = vec![false; infos.len()];
+    let mut excluded_late_figure_lines = vec![false; infos.len()];
     let mut split_figure_blocks = 0usize;
     for (line_index, info) in infos.iter().enumerate() {
         if !info.spans.is_empty() && !info.amounts.is_empty() {
@@ -3477,15 +3823,16 @@ fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmou
                             line_index,
                             token_index: amount.token_index,
                             needs_check: shifted,
+                            grand_total: tokens_have_grand_total(&info.tokens),
                         });
                     }
                 } else {
-                    unlabeled.push(amount.raw.clone());
+                    unlabeled.push((line_index, amount.raw.clone()));
                 }
             }
         } else if info.spans.is_empty() && !info.amounts.is_empty() {
             for amount in &info.amounts {
-                unlabeled.push(amount.raw.clone());
+                unlabeled.push((line_index, amount.raw.clone()));
             }
         }
     }
@@ -3528,6 +3875,23 @@ fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmou
             let row_count = figure_rows.len();
             for (figure_line, _) in &figure_rows {
                 used_figure_lines[*figure_line] = true;
+            }
+            let block_is_late_excluded = infos[label_start..label_end].iter().all(|info| {
+                !info.spans.is_empty()
+                    && info
+                        .spans
+                        .iter()
+                        .all(|span| span.kind == LabelKind::Excluded)
+            }) && infos[label_start..label_end].iter().any(|info| {
+                info.tokens.iter().any(|token| {
+                    let word = normalize_label_token(token);
+                    matches!(word.as_str(), "after" | "late" | "surcharge" | "surcharges")
+                })
+            });
+            if block_is_late_excluded {
+                for (figure_line, _) in &figure_rows {
+                    excluded_late_figure_lines[*figure_line] = true;
+                }
             }
             let label_texts: Vec<Vec<String>> = infos[label_start..label_end]
                 .iter()
@@ -3612,6 +3976,9 @@ fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmou
                                 && kind.priority() > LabelKind::Payment.priority()
                         });
                         let noise_before = noise_lines.iter().any(|&noise| noise < *figure_line);
+                        let grand_total = infos[label_start..label_end]
+                            .iter()
+                            .any(|info| tokens_have_grand_total(&info.tokens));
                         labeled.push(LabeledCandidate {
                             raw: amount.raw.clone(),
                             kind: winner,
@@ -3622,12 +3989,14 @@ fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmou
                                 || duplicate_block
                                 || extra_label_text
                                 || repeated_figure_value(*figure_line, amount),
+                            grand_total,
                         });
                     }
                 } else if label_count > row_count {
                     for row in 0..row_count {
                         let (figure_line, amounts) = &figure_rows[row];
                         let spans = &infos[label_start + row].spans;
+                        let grand_total = tokens_have_grand_total(&infos[label_start + row].tokens);
                         if spans.len() == amounts.len() {
                             for (span, amount) in spans.iter().zip(amounts.iter()) {
                                 if span.kind != LabelKind::Excluded {
@@ -3637,6 +4006,7 @@ fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmou
                                         line_index: *figure_line,
                                         token_index: amount.token_index,
                                         needs_check: true,
+                                        grand_total,
                                     });
                                 }
                             }
@@ -3649,6 +4019,7 @@ fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmou
                                     line_index: *figure_line,
                                     token_index: amounts[0].token_index,
                                     needs_check: true,
+                                    grand_total,
                                 });
                             }
                         }
@@ -3679,6 +4050,7 @@ fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmou
                         }
                         let (figure_line, amounts) = &figure_rows[figure_index];
                         let spans = &infos[label_start + row].spans;
+                        let grand_total = tokens_have_grand_total(&infos[label_start + row].tokens);
                         let noise_before = noise_lines.iter().any(|&noise| noise < *figure_line);
                         let needs_check = noise_before
                             || offset_uncertain
@@ -3694,6 +4066,7 @@ fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmou
                                         line_index: *figure_line,
                                         token_index: amount.token_index,
                                         needs_check,
+                                        grand_total,
                                     });
                                 }
                             }
@@ -3706,6 +4079,7 @@ fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmou
                                     line_index: *figure_line,
                                     token_index: amounts[0].token_index,
                                     needs_check,
+                                    grand_total,
                                 });
                             }
                         }
@@ -3729,6 +4103,11 @@ fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmou
             candidate.needs_check = true;
         }
     }
+    let unlabeled = unlabeled
+        .into_iter()
+        .filter(|(line_index, _)| !excluded_late_figure_lines[*line_index])
+        .map(|(_, raw)| raw)
+        .collect();
     (labeled, unlabeled)
 }
 
@@ -4065,6 +4444,198 @@ fn service_fee_amount(
     found.then_some(total)
 }
 
+fn tip_line(words: &[String]) -> bool {
+    words.iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "tip"
+                | "tips"
+                | "gratuity"
+                | "gratuities"
+                | "trinkgeld"
+                | "propina"
+                | "pourboire"
+                | "mancia"
+                | "gorjeta"
+        )
+    })
+}
+
+fn service_charge_line(words: &[String]) -> bool {
+    words.windows(2).any(|window| {
+        window[0] == "service"
+            && matches!(window[1].as_str(), "charge" | "charges" | "fee" | "fees")
+    })
+}
+
+fn add_on_amount(
+    infos: &[LineInfo],
+    service: bool,
+    code: &str,
+    exponent: u8,
+    style: SepStyle,
+) -> Option<(i64, usize)> {
+    let mut found: Option<(i64, usize)> = None;
+    for (line_index, info) in infos.iter().enumerate() {
+        let words: Vec<String> = info
+            .tokens
+            .iter()
+            .map(|token| normalize_label_token(token))
+            .collect();
+        let matches = if service {
+            service_charge_line(&words)
+        } else {
+            tip_line(&words)
+        };
+        if !matches {
+            continue;
+        }
+        if words.iter().any(|word| {
+            matches!(
+                word.as_str(),
+                "suggested"
+                    | "suggest"
+                    | "suggestion"
+                    | "suggestions"
+                    | "optional"
+                    | "option"
+                    | "options"
+                    | "guide"
+                    | "guides"
+            )
+        }) {
+            continue;
+        }
+        if !service
+            && words
+                .iter()
+                .any(|word| matches!(word.as_str(), "total" | "subtotal" | "grand"))
+        {
+            continue;
+        }
+        let (amount, amount_line_index) = if info.amounts.len() == 1 {
+            (&info.amounts[0], line_index)
+        } else if info.amounts.is_empty() {
+            if words
+                .iter()
+                .any(|word| matches!(word.as_str(), "tips" | "gratuities"))
+            {
+                continue;
+            }
+            let Some(next) = infos.get(line_index + 1) else {
+                continue;
+            };
+            if !next.amount_only || next.amounts.len() != 1 || !line_is_figure_only(next) {
+                continue;
+            }
+            if let Some(after_next) = infos.get(line_index + 2) {
+                if after_next.amount_only
+                    && !after_next.amounts.is_empty()
+                    && line_is_figure_only(after_next)
+                {
+                    return None;
+                }
+            }
+            (&next.amounts[0], line_index + 1)
+        } else {
+            return None;
+        };
+        if amount.raw.negative {
+            return None;
+        }
+        let parsed = parse_with_style(&amount.raw.numeric, code, exponent, style).ok()?;
+        if found.is_some() {
+            return None;
+        }
+        found = Some((parsed.minor_units, amount_line_index));
+    }
+    found
+}
+
+fn corroborated_grand_total_index(
+    infos: &[LineInfo],
+    best: &[&LabeledCandidate],
+    parsed: &[(ParsedAmount, LabelKind)],
+    code: &str,
+    exponent: u8,
+    style: SepStyle,
+) -> Option<usize> {
+    if parsed.len() != best.len() || best.len() < 2 {
+        return None;
+    }
+    if !best
+        .iter()
+        .all(|candidate| candidate.kind == LabelKind::Total)
+    {
+        return None;
+    }
+    let grand_indices: Vec<usize> = best
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| candidate.grand_total)
+        .map(|(index, _)| index)
+        .collect();
+    if grand_indices.is_empty() {
+        return None;
+    }
+    let grand_value = parsed[grand_indices[0]].0.minor_units;
+    if grand_indices
+        .iter()
+        .any(|index| parsed[*index].0.minor_units != grand_value)
+    {
+        return None;
+    }
+    let grand_line = best[grand_indices[0]].line_index;
+    let mut base_value: Option<i64> = None;
+    let mut base_line = 0usize;
+    for (index, candidate) in best.iter().enumerate() {
+        if candidate.grand_total {
+            continue;
+        }
+        if candidate.line_index >= grand_line {
+            return None;
+        }
+        let value = parsed[index].0.minor_units;
+        if base_value.map(|base| base != value).unwrap_or(false) {
+            return None;
+        }
+        base_value = Some(value);
+        base_line = base_line.max(candidate.line_index);
+    }
+    let base_value = base_value?;
+    let tip = add_on_amount(infos, false, code, exponent, style);
+    let service = add_on_amount(infos, true, code, exponent, style);
+    let matches_add_on = |add_on: Option<(i64, usize)>| {
+        let Some((value, line_index)) = add_on else {
+            return false;
+        };
+        value > 0
+            && line_index > base_line
+            && line_index < grand_line
+            && base_value.checked_add(value) == Some(grand_value)
+    };
+    let matches_both = match (tip, service) {
+        (Some((tip_value, tip_line)), Some((service_value, service_line))) => {
+            tip_value > 0
+                && service_value > 0
+                && tip_line > base_line
+                && tip_line < grand_line
+                && service_line > base_line
+                && service_line < grand_line
+                && base_value
+                    .checked_add(tip_value)
+                    .and_then(|sum| sum.checked_add(service_value))
+                    == Some(grand_value)
+        }
+        _ => false,
+    };
+    if matches_add_on(tip) || matches_add_on(service) || matches_both {
+        Some(grand_indices[0])
+    } else {
+        None
+    }
+}
+
 fn reconstruct_missing_decimal(
     raw: &RawAmount,
     parsed_minor: i64,
@@ -4262,7 +4833,7 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
             .map(|candidate| candidate.kind.priority_for(kind))
             .max()
             .unwrap_or(0);
-        let best: Vec<&LabeledCandidate> = labeled
+        let mut best: Vec<&LabeledCandidate> = labeled
             .iter()
             .filter(|candidate| candidate.kind.priority_for(kind) == max_priority)
             .collect();
@@ -4370,21 +4941,38 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
             };
         }
         let first_value = parsed[0].0.minor_units;
-        if parsed
+        let values_differ = parsed
             .iter()
-            .any(|(amount, _)| amount.minor_units != first_value)
-        {
-            return AmountReading {
-                total_minor: None,
-                currency,
-                money_direction: Some(direction),
-                amount_needs_check: true,
-                currency_is_guess,
-                reason: "ambiguous_candidates",
-            };
+            .any(|(amount, _)| amount.minor_units != first_value);
+        let mut resolved_grand = None;
+        if values_differ {
+            if max_priority == LabelKind::Total.priority()
+                && best
+                    .iter()
+                    .all(|candidate| candidate.kind == LabelKind::Total)
+            {
+                resolved_grand = corroborated_grand_total_index(
+                    &infos, &best, &parsed, parse_code, exponent, style,
+                );
+            }
+            if resolved_grand.is_none() {
+                return AmountReading {
+                    total_minor: None,
+                    currency,
+                    money_direction: Some(direction),
+                    amount_needs_check: true,
+                    currency_is_guess,
+                    reason: "ambiguous_candidates",
+                };
+            }
         }
-        let mut parsed_amount = parsed[0].0;
-        let mut chosen_kind = parsed[0].1;
+        let selected = resolved_grand.unwrap_or(0);
+        if resolved_grand.is_some() {
+            let chosen_candidate = best[selected];
+            best = vec![chosen_candidate];
+        }
+        let mut parsed_amount = parsed[selected].0;
+        let mut chosen_kind = parsed[selected].1;
         let mut amount_due_with_fee = false;
         if chosen_kind == LabelKind::AmountDue {
             if let Some(fee) = service_fee_amount(&infos, parse_code, exponent, style) {

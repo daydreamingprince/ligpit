@@ -40,6 +40,7 @@ const DEV_JSON: &str = include_str!("fixtures/amounts/dev.json");
 const DEV2_JSON: &str = include_str!("fixtures/amounts/dev2.json");
 const HELDOUT_JSON: &str = include_str!("fixtures/amounts/heldout.json");
 const MONEY_EXAM_JSON: &str = include_str!("fixtures/amounts/money_exam.json");
+const TWO_TOTALS_JSON: &str = include_str!("fixtures/amounts/two_totals.json");
 
 fn papers(json: &str) -> Vec<Paper> {
     serde_json::from_str(json).expect("amount fixtures should be valid JSON")
@@ -325,6 +326,143 @@ fn dev2_papers_match_written_answers() {
         "{} of {} dev2 papers differed:\n{}",
         failures.len(),
         dev2.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn two_totals_fixture_is_complete() {
+    let two = papers(TWO_TOTALS_JSON);
+    let ids: HashSet<&str> = two.iter().map(|paper| paper.id.as_str()).collect();
+    assert_eq!(ids.len(), two.len(), "two totals ids should be unique");
+    let early = two
+        .iter()
+        .filter(|paper| paper.id.starts_with("q73-early-"))
+        .count();
+    let tip = two
+        .iter()
+        .filter(|paper| paper.id.starts_with("q73-tip-"))
+        .count();
+    let traps = two
+        .iter()
+        .filter(|paper| paper.id.starts_with("q73-trap-"))
+        .count();
+    assert!(
+        early >= 12,
+        "need at least 12 early/late papers, got {early}"
+    );
+    assert!(
+        tip >= 12,
+        "need at least 12 tip/grand total papers, got {tip}"
+    );
+    assert!(traps >= 8, "need at least 8 trap papers, got {traps}");
+    let countries: HashSet<&str> = two.iter().map(|paper| paper.country.as_str()).collect();
+    assert!(
+        countries.len() >= 6,
+        "need at least 6 countries, got {countries:?}"
+    );
+    assert!(
+        two.iter().any(|paper| paper.text.contains("2,145.60")),
+        "need a comma-group dot-decimal number style"
+    );
+    assert!(
+        two.iter().any(|paper| paper.text.contains("1.234,50")),
+        "need a dot-group comma-decimal number style"
+    );
+    for paper in &two {
+        assert!(!paper.text.trim().is_empty(), "{} needs text", paper.id);
+        assert!(
+            !paper.expected.why.trim().is_empty(),
+            "{} needs a why",
+            paper.id
+        );
+        assert!(
+            !paper.text.contains("http://") && !paper.text.contains("https://"),
+            "{} should be an invented local paper",
+            paper.id
+        );
+        if paper.id.starts_with("q73-early-") || paper.id.starts_with("q73-tip-") {
+            assert!(
+                paper.expected.amount_minor.is_some(),
+                "{} should have a written amount",
+                paper.id
+            );
+            assert!(!paper.expected.needs_check, "{} is sure", paper.id);
+        }
+    }
+}
+
+#[test]
+fn two_totals_papers_match_written_answers() {
+    let two = papers(TWO_TOTALS_JSON);
+    let mut failures = Vec::new();
+    for paper in &two {
+        let (reading, choice) = read_paper(paper);
+        let expected_direction = direction(&paper.expected.direction);
+        let mut problems = Vec::new();
+        if reading.total_minor != paper.expected.amount_minor {
+            problems.push(format!(
+                "amount got {:?} want {:?}",
+                reading.total_minor, paper.expected.amount_minor
+            ));
+        }
+        if reading.currency != paper.expected.currency {
+            problems.push(format!(
+                "currency got {:?} want {:?}",
+                reading.currency, paper.expected.currency
+            ));
+        }
+        if reading.money_direction != Some(expected_direction) {
+            problems.push(format!(
+                "direction got {:?} want {:?}",
+                reading.money_direction, expected_direction
+            ));
+        }
+        if reading.amount_needs_check != paper.expected.needs_check {
+            problems.push(format!(
+                "needs_check got {} want {}",
+                reading.amount_needs_check, paper.expected.needs_check
+            ));
+        }
+        if reading.currency_is_guess != paper.expected.currency_is_guess {
+            problems.push(format!(
+                "currency_is_guess got {} want {}",
+                reading.currency_is_guess, paper.expected.currency_is_guess
+            ));
+        }
+        if reading.reason.trim().is_empty() || reading.reason.contains(char::is_whitespace) {
+            problems.push(format!(
+                "reason should be a short code, got {:?}",
+                reading.reason
+            ));
+        }
+        if choice.currency != paper.expected.currency {
+            problems.push(format!(
+                "resolved currency got {:?} want {:?}",
+                choice.currency, paper.expected.currency
+            ));
+        }
+        if choice.is_guess != paper.expected.currency_is_guess {
+            problems.push(format!(
+                "resolved guess got {} want {}",
+                choice.is_guess, paper.expected.currency_is_guess
+            ));
+        }
+        if !problems.is_empty() {
+            failures.push(format!(
+                "{} ({}): {} — expected: {}",
+                paper.id,
+                paper.country,
+                problems.join("; "),
+                paper.expected.why
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} two-totals papers differed:\n{}",
+        failures.len(),
+        two.len(),
         failures.join("\n")
     );
 }
@@ -3313,4 +3451,127 @@ fn country_clues_are_guesses_and_shared_signs_still_let_a_clue_settle() {
         !remembered_dollar.is_guess,
         "a remembered shop answer is not a guess"
     );
+}
+
+#[test]
+fn early_and_late_amount_prefers_amount_on_or_before_due_date() {
+    let ctx = ReadContext::default();
+    for (text, want_minor, want_currency) in [
+        (
+            "ALBAY WATERWORKS\nAmount due on or before Jan 10: ₱2,145.60\nAmount due after Jan 10: ₱2,252.88",
+            214560,
+            "PHP",
+        ),
+        (
+            "RIVERTON UTILITY\nAmount due if paid by Jan 10: US$184.50\nAmount due if paid after Jan 10: US$193.70",
+            18450,
+            "USD",
+        ),
+        (
+            "NORTHFIELD COUNCIL\nTotal if paid on or before Jan 10: GBP 96.20\nTotal if paid after Jan 10: GBP 101.01",
+            9620,
+            "GBP",
+        ),
+        (
+            "RIVERPORT BILL\nPaid by Jan 10: US$184.50\nPaid after Jan 10: US$193.70",
+            18450,
+            "USD",
+        ),
+        (
+            "MERIDIAN POWER\nAmount due on or before Jan 10:\nP2,145.60\nAmount due after Jan 10:\nP2,252.88",
+            214560,
+            "PHP",
+        ),
+        (
+            "STADTWERKE BEISPIEL\nAmount due until 10 Jan 2027: 1.234,50 EUR\nAmount due after 10 Jan 2027: 1.296,23 EUR",
+            123450,
+            "EUR",
+        ),
+        (
+            "GENOSSENSCHAFT BEISPIEL\nAmount due on or before Jan 10:\nCHF 1'234.50\nAmount due after Jan 10:\nCHF 1'296.23",
+            123450,
+            "CHF",
+        ),
+    ] {
+        let got = read_total(text, DocumentKind::Bill, &ctx);
+        assert_eq!(got.total_minor, Some(want_minor), "text {text:?}");
+        assert!(!got.amount_needs_check, "text {text:?}");
+        assert_eq!(got.currency.as_deref(), Some(want_currency), "text {text:?}");
+    }
+}
+
+#[test]
+fn early_and_late_amount_with_unclear_or_only_late_stays_empty() {
+    let ctx = ReadContext::default();
+    for text in [
+        "SAMPLE BILL\nAmount due Jan 10: ₱100.00\nAmount due Jan 15: ₱110.00",
+        "SAMPLE BILL\nAmount due on or before Jan 10: US$100.00\nAmount due on or before Jan 12: US$110.00",
+        "SAMPLE BILL\nAmount due after Jan 10: ₱110.00",
+        "SAMPLE BILL\nAmount due with surcharge: US$110.00",
+        "SAMPLE BILL\nAmount due incl. surcharge: ₱110.00",
+        "SAMPLE BILL\nAmount due if paid late: ₱110.00",
+        "SAMPLE BILL\nAmount due after Jan 10:\nP2,252.88",
+    ] {
+        let got = read_total(text, DocumentKind::Bill, &ctx);
+        assert_eq!(got.total_minor, None, "text {text:?}");
+        assert!(got.amount_needs_check, "text {text:?}");
+    }
+}
+
+#[test]
+fn receipt_with_total_tip_and_agreeing_grand_total_reads_grand_total() {
+    let ctx = ReadContext::default();
+    for (text, want_minor, want_currency) in [
+        (
+            "HARBORVIEW DINER\nSubtotal 42.00\nTax 3.36\nTotal US$45.36\nTip US$9.00\nGrand Total US$54.36",
+            5436,
+            "USD",
+        ),
+        (
+            "CAFE BEISPIEL\nZwischensumme 1.000,00 EUR\nMwSt 80,00 EUR\nSumme 1.080,00 EUR\nTip 162,00 EUR\nGrand Total 1.242,00 EUR",
+            124200,
+            "EUR",
+        ),
+        (
+            "THAMES STREET GRILL\nSubtotal GBP 40.00\nVAT GBP 8.00\nTotal GBP 48.00\nService Charge GBP 4.80\nGrand Total GBP 52.80",
+            5280,
+            "GBP",
+        ),
+        (
+            "MIDTOWN CAFE\nSubtotal US$42.00\nTax US$3.36\nTotal US$45.36\nTip US$9.00\nService Charge US$5.00\nGrand Total US$59.36",
+            5936,
+            "USD",
+        ),
+    ] {
+        let got = read_total(text, DocumentKind::Receipt, &ctx);
+        assert_eq!(got.total_minor, Some(want_minor), "text {text:?}");
+        assert!(!got.amount_needs_check, "text {text:?}");
+        assert_eq!(got.currency.as_deref(), Some(want_currency), "text {text:?}");
+    }
+}
+
+#[test]
+fn receipt_tip_list_blank_or_mismatch_never_changes_amount() {
+    let ctx = ReadContext::default();
+    for text in [
+        "MIDTOWN CAFE\nSubtotal US$42.00\nTax US$3.36\nTotal US$45.36\nTip [handwritten] US$9.00",
+        "SARI RESTO\nSubtotal ₱42.00\nTax ₱3.36\nTotal ₱45.36\nTip ______",
+        "MIDTOWN CAFE\nSubtotal US$42.00\nTax US$3.36\nTotal US$45.36\nSuggested tips:\n15% US$6.80\n18% US$8.16\n20% US$9.07",
+    ] {
+        let got = read_total(text, DocumentKind::Receipt, &ctx);
+        assert_eq!(got.total_minor, Some(4536), "text {text:?}");
+        assert!(!got.amount_needs_check, "text {text:?}");
+    }
+    for text in [
+        "MIDTOWN CAFE\nSubtotal US$42.00\nTax US$3.36\nTotal US$45.36\nTip ______\nGrand Total US$54.36",
+        "MIDTOWN CAFE\nSubtotal US$42.00\nTax US$3.36\nTotal US$45.36\nSuggested tips:\n15% US$6.80\n18% US$8.16\nGrand Total US$53.52",
+        "MIDTOWN CAFE\nSubtotal US$42.00\nTax US$3.36\nTotal US$45.36\nTips\n15% US$6.80\n18% US$8.16\nGrand Total US$53.52",
+        "MIDTOWN CAFE\nSubtotal US$42.00\nTax US$3.36\nTotal US$45.36\nTip options: 18% US$8.16\nGrand Total US$53.52",
+        "MIDTOWN CAFE\nSubtotal US$42.00\nTax US$3.36\nTotal US$45.36\nTip US$8.00\nGrand Total US$54.36",
+        "MIDTOWN CAFE\nSubtotal US$42.00\nTax US$3.36\nTotal US$45.36\nTip US$9.00\nGrand Total US$54.35",
+    ] {
+        let got = read_total(text, DocumentKind::Receipt, &ctx);
+        assert_eq!(got.total_minor, None, "text {text:?}");
+        assert!(got.amount_needs_check, "text {text:?}");
+    }
 }

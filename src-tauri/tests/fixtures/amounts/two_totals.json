@@ -1,0 +1,572 @@
+[
+  {
+    "id": "q73-early-01-ph",
+    "country": "PH",
+    "kind": "bill",
+    "text": "ALBAY WATERWORKS\nBilling Date: 2026-01-02\nAmount due on or before Jan 10: ₱2,145.60\nAmount due after Jan 10: ₱2,252.88",
+    "choices": {},
+    "expected": {
+      "amount_minor": 214560,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "amount on or before the due date is the payable amount; after-date amount is excluded"
+    }
+  },
+  {
+    "id": "q73-early-02-us",
+    "country": "US",
+    "kind": "bill",
+    "text": "RIVERTON UTILITY BILL\nAmount due if paid by Jan 10: US$184.50\nAmount due if paid after Jan 10: US$193.70\nThank you",
+    "choices": {},
+    "expected": {
+      "amount_minor": 18450,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "if-paid-by amount is chosen; if-paid-after amount is a late amount"
+    }
+  },
+  {
+    "id": "q73-early-03-gb",
+    "country": "GB",
+    "kind": "bill",
+    "text": "NORTHFIELD COUNCIL TAX\nTotal if paid by 10 Jan: GBP 96.20\nTotal if paid after 10 Jan: GBP 101.01",
+    "choices": {},
+    "expected": {
+      "amount_minor": 9620,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total paid by the date is chosen; total paid after the date is excluded"
+    }
+  },
+  {
+    "id": "q73-early-04-de",
+    "country": "DE",
+    "kind": "bill",
+    "text": "STADTWERKE BEISPIEL\nAmount due until 10 Jan 2027: 1.234,50 EUR\nAmount due after 10 Jan 2027: 1.296,23 EUR",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123450,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "comma-decimal amount due until the due date is chosen; after-date amount excluded"
+    }
+  },
+  {
+    "id": "q73-early-05-fr",
+    "country": "FR",
+    "kind": "bill",
+    "text": "REGIE EXEMPLE\nAmount due on or before 10 January 2027: 1.234,50 EUR\nAmount due after 10 January 2027: 1.296,23 EUR",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123450,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "French bill; comma-decimal on-or-before amount is chosen over the after-date amount"
+    }
+  },
+  {
+    "id": "q73-early-06-mx",
+    "country": "MX",
+    "kind": "bill",
+    "text": "SERVICIO DEL VALLE\nTotal amount due if paid by 10 Jan: MXN 2,145.60\nTotal amount due if paid after 10 Jan: MXN 2,252.88",
+    "choices": {},
+    "expected": {
+      "amount_minor": 214560,
+      "currency": "MXN",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Mexican bill; on-time total amount due is chosen over the late total amount due"
+    }
+  },
+  {
+    "id": "q73-early-07-ca",
+    "country": "CA",
+    "kind": "bill",
+    "text": "MAPLE RIDGE HYDRO\nAmount due on or before Jan 10: C$184.50\nAmount due after Jan 10: C$193.70",
+    "choices": {},
+    "expected": {
+      "amount_minor": 18450,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Canadian bill; on-time amount due is chosen and the after-date amount excluded"
+    }
+  },
+  {
+    "id": "q73-early-08-au",
+    "country": "AU",
+    "kind": "bill",
+    "text": "SOUTHERN CREEK WATER\nAmount due until Jan 10: A$96.20\nAmount due after Jan 10: A$101.01",
+    "choices": {},
+    "expected": {
+      "amount_minor": 9620,
+      "currency": "AUD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "amount due until the due date is chosen; after-date amount is a late amount"
+    }
+  },
+  {
+    "id": "q73-early-09-sg",
+    "country": "SG",
+    "kind": "bill",
+    "text": "TAMPINES TOWN COUNCIL\nAmount due if paid by Jan 10: S$134.50\nAmount due if paid after Jan 10: S$141.23",
+    "choices": {},
+    "expected": {
+      "amount_minor": 13450,
+      "currency": "SGD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "if-paid-by amount due is chosen; after-date amount excluded"
+    }
+  },
+  {
+    "id": "q73-early-10-in",
+    "country": "IN",
+    "kind": "bill",
+    "text": "PASCHIM VIDYUT BOARD\nAmount due on or before Jan 10: ₹1,25,000.00\nAmount due after Jan 10: ₹1,31,250.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12500000,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Indian bill; on-or-before amount due is chosen over the after-date amount"
+    }
+  },
+  {
+    "id": "q73-early-11-id",
+    "country": "ID",
+    "kind": "bill",
+    "text": "PDAM CONTOH KOTA\nAmount due on or before 10 Jan: Rp1.234,50\nAmount due after 10 Jan: Rp1.296,23",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123450,
+      "currency": "IDR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Indonesian bill; comma-decimal on-or-before amount is chosen over the late amount"
+    }
+  },
+  {
+    "id": "q73-early-12-ch",
+    "country": "CH",
+    "kind": "bill",
+    "text": "GENOSSENSCHAFT BEISPIEL\nAmount due on or before Jan 10:\nCHF 1'234.50\nAmount due after Jan 10:\nCHF 1'296.23",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123450,
+      "currency": "CHF",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "label on one line and figure on the next; on-or-before figure is chosen"
+    }
+  },
+  {
+    "id": "q73-tip-01-us",
+    "country": "US",
+    "kind": "receipt",
+    "text": "HARBORVIEW DINER\nSubtotal 42.00\nTax 3.36\nTotal US$45.36\nTip US$9.00\nGrand Total\nUS$54.36",
+    "choices": {},
+    "expected": {
+      "amount_minor": 5436,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "grand total agrees with total plus tip; grand total label and figure on separate lines"
+    }
+  },
+  {
+    "id": "q73-tip-02-ph",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "ALON RESTAURANT\nSubtotal ₱1,120.00\nVAT ₱134.40\nTotal ₱1,254.40\nTip ₱180.00\nGrand Total ₱1,434.40",
+    "choices": {},
+    "expected": {
+      "amount_minor": 143440,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total plus tip equals the printed grand total"
+    }
+  },
+  {
+    "id": "q73-tip-03-gb",
+    "country": "GB",
+    "kind": "receipt",
+    "text": "THAMES STREET GRILL\nSubtotal GBP 40.00\nVAT GBP 8.00\nTotal GBP 48.00\nService Charge GBP 4.80\nGrand Total GBP 52.80",
+    "choices": {},
+    "expected": {
+      "amount_minor": 5280,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total plus service charge equals the printed grand total"
+    }
+  },
+  {
+    "id": "q73-tip-04-de",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "CAFE BEISPIEL BERLIN\nZwischensumme 1.000,00 EUR\nMwSt 80,00 EUR\nSumme 1.080,00 EUR\nTip 162,00 EUR\nGrand Total 1.242,00 EUR",
+    "choices": {},
+    "expected": {
+      "amount_minor": 124200,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "comma-decimal receipt; total plus tip equals grand total"
+    }
+  },
+  {
+    "id": "q73-tip-05-fr",
+    "country": "FR",
+    "kind": "receipt",
+    "text": "CAFE EXEMPLE\nSous-total 100,00 EUR\nTVA 20,00 EUR\nTotal 120,00 EUR\nPourboire 12,00 EUR\nGrand Total 132,00 EUR",
+    "choices": {},
+    "expected": {
+      "amount_minor": 13200,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "French receipt; total plus pourboire equals grand total"
+    }
+  },
+  {
+    "id": "q73-tip-06-mx",
+    "country": "MX",
+    "kind": "receipt",
+    "text": "FONDA DEL JARDIN\nSubtotal MXN 500.00\nIVA MXN 80.00\nTotal MXN 580.00\nPropina MXN 58.00\nGrand Total MXN 638.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 63800,
+      "currency": "MXN",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Mexican receipt; total plus propina equals grand total"
+    }
+  },
+  {
+    "id": "q73-tip-07-ca",
+    "country": "CA",
+    "kind": "receipt",
+    "text": "PRAIRIE TABLE\nSubtotal C$40.00\nGST C$2.00\nTotal C$42.00\nTip [handwritten] C$6.30\nGrand Total C$48.30",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4830,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "handwritten-style tip line plus printed total equals the grand total"
+    }
+  },
+  {
+    "id": "q73-tip-08-au",
+    "country": "AU",
+    "kind": "receipt",
+    "text": "BONDI HARBOUR CAFE\nSubtotal A$80.00\nGST A$8.00\nTotal A$88.00\nService Charge A$8.80\nGrand Total A$96.80",
+    "choices": {},
+    "expected": {
+      "amount_minor": 9680,
+      "currency": "AUD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Australian receipt; service charge added to total gives grand total"
+    }
+  },
+  {
+    "id": "q73-tip-09-sg",
+    "country": "SG",
+    "kind": "receipt",
+    "text": "ORCHARD CORNER KOPI\nSubtotal S$60.00\nGST S$5.40\nTotal S$65.40\nTip S$10.00\nGrand Total S$75.40",
+    "choices": {},
+    "expected": {
+      "amount_minor": 7540,
+      "currency": "SGD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "total plus tip equals the printed grand total"
+    }
+  },
+  {
+    "id": "q73-tip-10-in",
+    "country": "IN",
+    "kind": "receipt",
+    "text": "CHENNAI TEA HOUSE\nSubtotal ₹1,000.00\nGST ₹180.00\nTotal ₹1,180.00\nTip ₹200.00\nGrand Total ₹1,380.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 138000,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Indian receipt; total plus tip equals grand total"
+    }
+  },
+  {
+    "id": "q73-tip-11-es",
+    "country": "ES",
+    "kind": "receipt",
+    "text": "TABERNA EJEMPLO\nSubtotal 1.000,00 EUR\nIVA 210,00 EUR\nTotal 1.210,00 EUR\nPropina 121,00 EUR\nGrand Total 1.331,00 EUR",
+    "choices": {},
+    "expected": {
+      "amount_minor": 133100,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Spanish comma-decimal receipt; total plus propina equals grand total"
+    }
+  },
+  {
+    "id": "q73-tip-12-id",
+    "country": "ID",
+    "kind": "receipt",
+    "text": "WARUNG CONTOH\nSubtotal Rp100.000,00\nPPN Rp11.000,00\nTotal Rp111.000,00\nTip Rp15.000,00\nGrand Total Rp126.000,00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12600000,
+      "currency": "IDR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Indonesian comma-decimal receipt; total plus tip equals grand total"
+    }
+  },
+  {
+    "id": "q73-trap-01-bill-unqualified-dates",
+    "country": "PH",
+    "kind": "bill",
+    "text": "SAMPLE BILL\nAmount due Jan 10: ₱100.00\nAmount due Jan 15: ₱110.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "two unqualified dated amounts due cannot be told apart; stay empty"
+    }
+  },
+  {
+    "id": "q73-trap-02-bill-two-early-dates",
+    "country": "US",
+    "kind": "bill",
+    "text": "SAMPLE BILL\nAmount due on or before Jan 10: US$100.00\nAmount due on or before Jan 12: US$110.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "two conflicting on-or-before amounts cannot be told apart; stay empty"
+    }
+  },
+  {
+    "id": "q73-trap-03-bill-after-only",
+    "country": "PH",
+    "kind": "bill",
+    "text": "SAMPLE BILL\nAmount due after Jan 10: ₱110.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "only a late amount is printed; never choose it, stay empty"
+    }
+  },
+  {
+    "id": "q73-trap-04-bill-surcharge-only",
+    "country": "US",
+    "kind": "bill",
+    "text": "SAMPLE BILL\nAmount due with surcharge: US$110.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "only a surcharge amount is printed; never choose it, stay empty"
+    }
+  },
+  {
+    "id": "q73-trap-05-bill-two-late-dates",
+    "country": "CA",
+    "kind": "bill",
+    "text": "SAMPLE BILL\nAmount due after Jan 10: C$100.00\nAmount due after Jan 15: C$110.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "only late amounts are printed; stay empty"
+    }
+  },
+  {
+    "id": "q73-trap-06-tip-sum-mismatch",
+    "country": "US",
+    "kind": "receipt",
+    "text": "MIDTOWN CAFE\nSubtotal US$42.00\nTax US$3.36\nTotal US$45.36\nTip US$8.00\nGrand Total US$54.36",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "total plus tip does not equal grand total; stay empty"
+    }
+  },
+  {
+    "id": "q73-trap-07-grand-total-no-addon",
+    "country": "US",
+    "kind": "receipt",
+    "text": "MIDTOWN CAFE\nSubtotal US$30.00\nTax US$0.00\nTotal US$30.00\nGrand Total US$35.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "total and grand total differ with no tip or service charge to explain it; stay empty"
+    }
+  },
+  {
+    "id": "q73-trap-08-tip-handwritten-no-sum",
+    "country": "US",
+    "kind": "receipt",
+    "text": "MIDTOWN CAFE\nSubtotal US$42.00\nTax US$3.36\nTotal US$45.36\nTip [handwritten] US$9.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4536,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "handwritten-style tip line with no final sum must leave the printed total unchanged"
+    }
+  },
+  {
+    "id": "q73-trap-09-tip-blank-no-grand",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SARI RESTO\nSubtotal ₱42.00\nTax ₱3.36\nTotal ₱45.36\nTip ______",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4536,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "blank tip line must leave the printed total unchanged"
+    }
+  },
+  {
+    "id": "q73-trap-10-tip-blank-with-grand",
+    "country": "US",
+    "kind": "receipt",
+    "text": "MIDTOWN CAFE\nSubtotal US$42.00\nTax US$3.36\nTotal US$45.36\nTip ______\nGrand Total US$54.36",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "blank tip gives no tip amount to corroborate the grand total; stay empty"
+    }
+  },
+  {
+    "id": "q73-trap-11-suggested-times-no-grand",
+    "country": "US",
+    "kind": "receipt",
+    "text": "MIDTOWN CAFE\nSubtotal US$42.00\nTax US$3.36\nTotal US$45.36\nSuggested tips:\n15% US$6.80\n18% US$8.16\n20% US$9.07",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4536,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "suggested tip list with no final sum must leave the printed total unchanged"
+    }
+  },
+  {
+    "id": "q73-trap-12-suggested-times-with-grand-match",
+    "country": "US",
+    "kind": "receipt",
+    "text": "MIDTOWN CAFE\nSubtotal US$42.00\nTax US$3.36\nTotal US$45.36\nSuggested tips:\n15% US$6.80\n18% US$8.16\nGrand Total US$53.52",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "a suggested tip list must never corroborate a grand total; stay empty"
+    }
+  },
+  {
+    "id": "q73-trap-13-service-sum-mismatch",
+    "country": "GB",
+    "kind": "receipt",
+    "text": "MIDTOWN CAFE\nSubtotal GBP 40.00\nVAT GBP 8.00\nTotal GBP 48.00\nService Charge GBP 4.00\nGrand Total GBP 53.00",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "total plus service charge does not equal grand total; stay empty"
+    }
+  },
+  {
+    "id": "q73-trap-14-one-cent-off",
+    "country": "US",
+    "kind": "receipt",
+    "text": "MIDTOWN CAFE\nSubtotal US$42.00\nTax US$3.36\nTotal US$45.36\nTip US$9.00\nGrand Total US$54.35",
+    "choices": {},
+    "expected": {
+      "amount_minor": null,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "one-cent difference means total plus tip does not agree with grand total; stay empty"
+    }
+  }
+]
