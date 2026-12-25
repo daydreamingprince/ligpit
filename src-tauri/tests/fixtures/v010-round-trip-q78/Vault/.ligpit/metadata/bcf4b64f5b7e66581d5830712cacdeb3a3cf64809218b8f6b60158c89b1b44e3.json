@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "sha256": "bcf4b64f5b7e66581d5830712cacdeb3a3cf64809218b8f6b60158c89b1b44e3",
+  "last_known_rel_path": "Important/2026/locked-passport.pdf",
+  "store": "Example Office",
+  "item": "Invented Locked Passport",
+  "date": "2026-07-04",
+  "due_date": "2027-07-04",
+  "reminder_note": "Invented locked reminder",
+  "state": "pending",
+  "snoozed_until": null,
+  "filed_at_us": 1798233082054855
+}

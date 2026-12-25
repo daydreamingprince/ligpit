@@ -1,0 +1,7 @@
+engine: q78-mock
+state: done
+
+ACME HARDWARE
+Invented receipt
+TOTAL PHP 420.50
+Thank you

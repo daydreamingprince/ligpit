@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "sha256": "a85d9e4c973a6f1fe6c56b0c2320f85fa69351fb585977d243112177fc2fb343",
+  "last_known_rel_path": "Bills/2026/invented-bill.png",
+  "store": "Corner Shop",
+  "item": "Invented Kettle",
+  "date": "2026-08-08",
+  "due_date": "2027-04-04",
+  "reminder_note": "Invented bill reminder",
+  "state": "pending",
+  "snoozed_until": null,
+  "filed_at_us": 1798233081505449
+}

@@ -2491,6 +2491,26 @@ fn scan_vault_inner(
             ),
         }
     }
+    for (sha256, paths) in &paths_by_sha {
+        let Some(&new_path) = paths.first() else {
+            continue;
+        };
+        let normalized = metadata::normalize_rel_path(new_path);
+        if paths
+            .iter()
+            .any(|path| metadata::normalize_rel_path(path) != normalized)
+        {
+            continue;
+        }
+        let Ok(Some(record)) = crate::money::read(&root, sha256) else {
+            continue;
+        };
+        if metadata::same_rel_path(&record.last_known_rel_path, new_path) {
+            continue;
+        }
+        // v0.1.0 moves and renames leave the money record path at the old place.
+        let _ = crate::money::carry_over(&root, sha256, sha256, new_path);
+    }
     drop(paths_by_sha);
 
     let mut requeued_ocr = 0usize;

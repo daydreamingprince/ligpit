@@ -1,0 +1,3 @@
+engine: none
+state: needs_password
+
