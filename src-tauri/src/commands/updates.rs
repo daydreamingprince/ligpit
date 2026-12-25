@@ -49,6 +49,44 @@ impl UpdateRuntime {
         }
     }
 
+    /// Saves the package while this download still owns the slot. A Stop
+    /// during the save must discard what was written instead of keeping it.
+    fn commit_download(
+        &self,
+        cancel: &Arc<AtomicBool>,
+        app_data: &std::path::Path,
+        save: impl FnOnce() -> Result<(), UpdateError>,
+    ) -> Result<(), UpdateError> {
+        {
+            let slot = self
+                .cancel
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !slot
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, cancel))
+                || cancel.load(Ordering::SeqCst)
+            {
+                return Err(UpdateError::Stopped);
+            }
+        }
+        save()?;
+        let slot = self
+            .cancel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !slot
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, cancel))
+            || cancel.load(Ordering::SeqCst)
+        {
+            drop(slot);
+            updates::remove_cached(app_data);
+            return Err(UpdateError::Stopped);
+        }
+        Ok(())
+    }
+
     /// Clears the slot only when it still belongs to this download.
     fn end_download(&self, cancel: &Arc<AtomicBool>) {
         let mut slot = self
@@ -268,23 +306,13 @@ pub async fn update_download(
         if cancel.load(Ordering::SeqCst) {
             return Err(UpdateError::Stopped);
         }
-        let slot = runtime
-            .cancel
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !slot
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, &cancel))
-            || cancel.load(Ordering::SeqCst)
-        {
-            return Err(UpdateError::Stopped);
-        }
-        updates::save_cached(&state.app_data_dir, &release, &bytes, &policy)?;
+        runtime.commit_download(&cancel, &state.app_data_dir, || {
+            updates::save_cached(&state.app_data_dir, &release, &bytes, &policy).map(|_| ())
+        })?;
         *runtime
             .pending
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        drop(slot);
         Ok(release.view())
     }
     .await;
@@ -503,6 +531,65 @@ mod tests {
             .expect("mock app")
             .handle()
             .clone()
+    }
+
+    #[test]
+    fn stop_during_the_save_discards_the_just_saved_update() {
+        use std::sync::mpsc;
+        use std::sync::Condvar;
+        use std::time::Duration;
+        let runtime = Arc::new(UpdateRuntime::default());
+        let cancel = runtime.begin_download().expect("slot");
+        let temp = tempfile::tempdir().expect("temp");
+        let app_data = temp.path().join("app-data");
+        let save_runtime = Arc::clone(&runtime);
+        let save_cancel = Arc::clone(&cancel);
+        let save_dir = app_data.clone();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let save_gate = Arc::clone(&gate);
+        let (started_tx, started_rx) = mpsc::channel();
+        let saver = std::thread::spawn(move || {
+            save_runtime.commit_download(&save_cancel, &save_dir, || {
+                let _ = started_tx.send(());
+                let (lock, wake) = &*save_gate;
+                let ready = lock.lock().unwrap_or_else(|p| p.into_inner());
+                let (_ready, _) = wake
+                    .wait_timeout_while(ready, Duration::from_secs(60), |open| !*open)
+                    .unwrap_or_else(|p| p.into_inner());
+                std::fs::create_dir_all(updates::updates_dir(&save_dir))
+                    .map_err(|_| UpdateError::Storage)?;
+                std::fs::write(updates::pending_meta_path(&save_dir), b"meta")
+                    .map_err(|_| UpdateError::Storage)?;
+                std::fs::write(updates::pending_pkg_path(&save_dir), b"package")
+                    .map_err(|_| UpdateError::Storage)?;
+                Ok(())
+            })
+        });
+        started_rx
+            .recv_timeout(Duration::from_secs(60))
+            .expect("save started");
+        let stop_runtime = Arc::clone(&runtime);
+        let stopper = std::thread::spawn(move || stop_runtime.stop_current());
+        for _ in 0..100 {
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        {
+            let (lock, wake) = &*gate;
+            *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            wake.notify_all();
+        }
+        let result = saver.join().expect("saver joined");
+        stopper.join().expect("stopper joined");
+        assert!(
+            matches!(result, Err(UpdateError::Stopped)),
+            "a Stop during the save must stop: {result:?}"
+        );
+        assert!(!updates::pending_meta_path(&app_data).exists());
+        assert!(!updates::pending_pkg_path(&app_data).exists());
+        runtime.end_download(&cancel);
     }
 
     #[test]
