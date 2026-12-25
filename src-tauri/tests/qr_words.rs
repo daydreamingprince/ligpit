@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{read_file, sorted_tree, temp_dir, write_file, WAIT_TIMEOUT};
+use common::{make_dir_link, read_file, sorted_tree, temp_dir, write_file, WAIT_TIMEOUT};
 use image::{DynamicImage, Rgb, RgbImage};
 use ligpit_lib::commands::{AppState, VaultState};
 use ligpit_lib::intake::ImportStatus;
@@ -147,6 +147,78 @@ fn paper_with_code(width: u32, payload: &str) -> RgbImage {
     let top = height.saturating_sub(side + 12);
     draw_qr(&mut page, payload, module, left, top);
     page
+}
+
+fn scaled_qr_square(payload: &str, side: u32) -> RgbImage {
+    let (code, _) = qr_colors(payload);
+    let modules = code.width() as u32;
+    let colors = code.to_colors();
+    let total = modules + 8;
+    let mut image = RgbImage::from_pixel(side, side, Rgb([250, 250, 250]));
+    for y in 0..side {
+        let my = ((y as u64 * total as u64) / side as u64) as u32;
+        for x in 0..side {
+            let mx = ((x as u64 * total as u64) / side as u64) as u32;
+            let dark = mx >= 4
+                && my >= 4
+                && mx < modules + 4
+                && my < modules + 4
+                && colors[((my - 4) * modules + (mx - 4)) as usize] == Color::Dark;
+            if dark {
+                image.put_pixel(x, y, Rgb([10, 10, 10]));
+            }
+        }
+    }
+    image
+}
+
+fn large_card_image(width: u32, height: u32, qr_side: u32, payload: &str) -> RgbImage {
+    let code = QrCode::with_error_correction_level(payload.as_bytes(), EcLevel::M)
+        .expect("invented QR encodes");
+    let modules = code.width() as u32;
+    let colors = code.to_colors();
+    let total = modules + 8;
+    let mut qr = RgbImage::from_pixel(qr_side, qr_side, Rgb([250, 250, 250]));
+    for y in 0..qr_side {
+        let my = ((y as u64 * total as u64) / qr_side as u64) as u32;
+        for x in 0..qr_side {
+            let mx = ((x as u64 * total as u64) / qr_side as u64) as u32;
+            let dark = mx >= 4
+                && my >= 4
+                && mx < modules + 4
+                && my < modules + 4
+                && colors[((my - 4) * modules + (mx - 4)) as usize] == Color::Dark;
+            if dark {
+                qr.put_pixel(x, y, Rgb([10, 10, 10]));
+            }
+        }
+    }
+    let mut page = RgbImage::from_pixel(width, height, Rgb([235, 242, 248]));
+    for row in 0..4u32 {
+        for py in (20 + row * 18)..(28 + row * 18) {
+            for x in 40..(width - 40) {
+                page.put_pixel(x, py, Rgb([20, 20, 20]));
+            }
+        }
+    }
+    let left = (width - qr_side) / 2;
+    let top = (height - qr_side) / 2;
+    for y in 0..qr_side {
+        for x in 0..qr_side {
+            page.put_pixel(left + x, top + y, *qr.get_pixel(x, y));
+        }
+    }
+    page
+}
+
+fn jpeg_bytes(image: &RgbImage, quality: u8) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut cursor = Cursor::new(&mut bytes);
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, quality);
+    encoder
+        .encode_image(&DynamicImage::ImageRgb8(image.clone()))
+        .expect("JPEG encodes");
+    bytes
 }
 
 fn png_bytes(image: &RgbImage) -> Vec<u8> {
@@ -568,4 +640,299 @@ fn plain_link_with_words_it_cannot_place_stays_in_inbox() {
         );
     }
     assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+}
+
+#[test]
+fn new_papers_and_money_or_dates_send_every_kind_to_inbox() {
+    let payment = payment_payload("INVENTEDACCOUNT-7788", "Ate Joy");
+    let wifi = wifi_payload("Sample Home", "Sample Pass 77");
+    let contact = "BEGIN:VCARD\nVERSION:3.0\nFN:Invented Person\nTEL:555-0100\nEND:VCARD";
+    let link = "https://example.test/invented-link";
+    let other = "INVENTED TRACKING 991122";
+    let cases = [
+        (390u32, "COURIER SLIP\nReceiver: Invented Person\nStreet: 123 Sample St\nCOD PHP 499.00\nWeight 2 kg", other, false),
+        (391, "BOARDING PASS\nFrom: MNL\nTo: CEB\nSeat 12A\nGate 4\nBoarding 08:30\n28 Oct 2026", other, false),
+        (392, "POWER BILL\nOctober 2026\nP1,250.00\nBayaran bago mag 28 Dis", payment.as_str(), false),
+        (393, "Scan to pay\nPHP 499.00", payment.as_str(), false),
+        (394, "Scan to pay\n28/12/2026", wifi.as_str(), false),
+        (395, "Join our network\nDecember 28, 2026", contact, false),
+        (396, "Scan for our menu\n$12.50", link, false),
+        (397, "Scan for our menu\n2026-12-28", other, false),
+        (398, "Scan for our menu", other, true),
+        (399, "Hello there", other, false),
+    ];
+    let engine = WidthTextEngine::new(
+        &cases
+            .iter()
+            .map(|(width, text, _, _)| (*width, *text))
+            .collect::<Vec<_>>(),
+    );
+    let (temp, state, _) = setup(engine);
+    for (width, _text, payload, expected_qr) in cases {
+        let result = import_one(
+            &state,
+            &temp,
+            &format!("case-{width}.png"),
+            &paper_with_code(width, payload),
+        );
+        assert_eq!(result.in_qr_codes, expected_qr, "{width}: {result:?}");
+        assert_eq!(
+            result
+                .path
+                .as_deref()
+                .is_some_and(|path| path.starts_with("QR Codes/")),
+            expected_qr,
+            "{width}: {result:?}"
+        );
+    }
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+}
+
+#[test]
+fn phone_and_hidden_account_numbers_are_not_paper_signs_for_code_cards() {
+    let payment = payment_payload("INVENTEDACCOUNT-7788", "Ate Joy");
+    let wifi = wifi_payload("Sample Home", "Sample Pass 77");
+    let contact =
+        "BEGIN:VCARD\nVERSION:3.0\nFN:Invented Person\nTEL:555-0100\nEND:VCARD".to_string();
+    let cases = [
+        (
+            410u32,
+            payment.as_str(),
+            "Pay here\nPhone 0917 555 0100\nAccount ending 7788",
+            "Payment",
+        ),
+        (
+            411,
+            wifi.as_str(),
+            "Guest Wi-Fi\nPassword below\nAccount No. ••••7788",
+            "Wi-Fi",
+        ),
+        (
+            412,
+            contact.as_str(),
+            "Scan to connect\nPhone +63 917 555 0100\nAccount ending 1234",
+            "Contact",
+        ),
+    ];
+    let engine = WidthTextEngine::new(
+        &cases
+            .iter()
+            .map(|(width, _, text, _)| (*width, *text))
+            .collect::<Vec<_>>(),
+    );
+    let (temp, state, _) = setup(engine);
+    for (width, payload, _text, kind) in cases {
+        let result = import_one(
+            &state,
+            &temp,
+            &format!("card-{width}.png"),
+            &paper_with_code(width, payload),
+        );
+        assert!(
+            result.in_qr_codes,
+            "{kind} code card should stay a code: {result:?}"
+        );
+        assert!(
+            result
+                .path
+                .as_deref()
+                .is_some_and(|path| path.starts_with(&format!("QR Codes/{kind}/"))),
+            "{kind}: {result:?}"
+        );
+    }
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+}
+
+#[test]
+fn large_double_size_jpeg_code_card_is_read_after_quick_look_sees_only_marks() {
+    let payload = "https://example.test/scan-to-pay-invented-card";
+    let engine = WidthTextEngine::new(&[(1400, "Scan to pay")]);
+    let temp = temp_dir("qr-words-large-jpeg");
+    let app_data = temp.path().join("app-data");
+    let root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine);
+    state.vault_choose(&root).expect("choose vault");
+    let source = temp.path().join("source").join("scan-to-pay.jpg");
+    write_file(
+        &source,
+        &jpeg_bytes(&large_card_image(1400, 1000, 300, payload), 70),
+    );
+    ligpit_lib::qr_detect::testing::reset_fallback_looks();
+    let results = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import answers");
+    assert!(
+        results[0].in_qr_codes,
+        "the full-size look should read this code: {:?}",
+        results[0]
+    );
+    assert!(
+        ligpit_lib::qr_detect::testing::full_looks() >= 1,
+        "the quick look saw marks, so the full look must have run once"
+    );
+    assert!(results[0]
+        .path
+        .as_deref()
+        .is_some_and(|path| path.starts_with("QR Codes/")));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+}
+
+#[test]
+fn full_check_cleans_words_when_quick_look_missed_a_second_secret_code() {
+    let secret = "INVENTED-SECOND-WIFI-PASSWORD-6622";
+    let menu = "https://example.test/invented-menu";
+    let wifi = wifi_payload("Net", "Pass");
+    // At full size both a menu link and a smaller Wi-Fi code fit the page.
+    // The turned-down quick look reads only the menu link.
+    let mut page = RgbImage::from_pixel(1400, 1000, Rgb([250, 250, 250]));
+    let menu_qr = scaled_qr_square(menu, 340);
+    let wifi_qr = scaled_qr_square(&wifi, 180);
+    for y in 0..menu_qr.height() {
+        for x in 0..menu_qr.width() {
+            page.put_pixel(50 + x, 80 + y, *menu_qr.get_pixel(x, y));
+        }
+    }
+    for y in 0..wifi_qr.height() {
+        for x in 0..wifi_qr.width() {
+            page.put_pixel(900 + x, 120 + y, *wifi_qr.get_pixel(x, y));
+        }
+    }
+    let engine = WidthTextEngine::new(&[(
+        1400,
+        "Scan for our menu\nWi-Fi password INVENTED-SECOND-WIFI-PASSWORD-6622",
+    )]);
+    let (temp, state, root) = setup(engine.clone());
+    let source = temp.path().join("source").join("two-codes.png");
+    write_file(&source, &png_bytes(&page));
+    let probe = ligpit_lib::qr::probe_picture_classification(&source);
+    assert!(
+        probe.as_ref().is_some_and(|(_, _, kind)| kind == "link"),
+        "the quick look should see only the menu link: {probe:?}"
+    );
+    let decoded = image::load_from_memory(&png_bytes(&page)).expect("PNG decodes");
+    assert!(
+        ligpit_lib::qr_detect::detect_codes(&decoded)
+            .map(|codes| codes.len())
+            .unwrap_or(0)
+            >= 2,
+        "the full look must find both codes"
+    );
+    let results = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import answers");
+    let result = &results[0];
+    assert!(result.in_qr_codes, "{result:?}");
+    let id = result.id.expect("id");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let preview = state.get_preview_text(id).expect("preview");
+    assert!(
+        !preview.text.contains(secret),
+        "saved words leaked secret: {}",
+        preview.text
+    );
+    assert!(state.search(secret).expect("search").is_empty());
+    for path in sorted_tree(&root) {
+        if path.is_file() {
+            let bytes = read_file(&path);
+            assert!(
+                !String::from_utf8_lossy(&bytes).contains(secret),
+                "secret leaked into {}",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn candidate_reading_is_discarded_when_copy_fails() {
+    let payload = wifi_payload("Sample Home", "Sample Pass 77");
+    let engine = WidthTextEngine::new(&[(430, "Guest Wi-Fi")]);
+    let temp = temp_dir("qr-words-discard-copy");
+    let app_data = temp.path().join("app-data");
+    let root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine.clone());
+    state.vault_choose(&root).expect("choose vault");
+    let outside = temp.path().join("outside");
+    std::fs::create_dir_all(&outside).expect("outside folder");
+    if make_dir_link(&outside, &root.join("QR Codes")).is_err() {
+        return;
+    }
+    let source = temp.path().join("source").join("copy-fails.png");
+    write_file(&source, &png_bytes(&paper_with_code(430, &payload)));
+    let raw = source.to_string_lossy().into_owned();
+    let first = state
+        .import_paths(vec![raw.clone()])
+        .expect("first import answers");
+    assert_eq!(first[0].status, ImportStatus::NotAdded, "{first:?}");
+    assert_eq!(engine.calls(), 1, "first candidate was read once");
+    std::fs::remove_file(root.join("QR Codes")).expect("remove link");
+    let second = state
+        .import_paths(vec![raw])
+        .expect("second import answers");
+    assert!(second[0].in_qr_codes, "{second:?}");
+    assert_eq!(
+        engine.calls(),
+        2,
+        "a failed copy must not leave its reading in memory"
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+}
+
+#[test]
+fn candidate_reading_is_discarded_when_the_paper_never_reaches_the_queue() {
+    let payload = wifi_payload("Sample Home", "Sample Pass 77");
+    let engine = WidthTextEngine::new(&[(431, "Guest Wi-Fi")]);
+    let (temp, state, _) = setup(engine.clone());
+    let source = temp.path().join("source").join("index-fails.png");
+    write_file(&source, &png_bytes(&paper_with_code(431, &payload)));
+    let raw = source.to_string_lossy().into_owned();
+    ligpit_lib::commands::testing::fail_next_import_index_insert();
+    let first = state
+        .import_paths(vec![raw.clone()])
+        .expect("first import answers");
+    assert_eq!(first[0].status, ImportStatus::Imported);
+    assert!(first[0].id.is_none(), "{first:?}");
+    assert_eq!(engine.calls(), 1);
+    let second = state
+        .import_paths(vec![raw])
+        .expect("second import answers");
+    assert_eq!(second[0].status, ImportStatus::Imported, "{second:?}");
+    assert_eq!(
+        engine.calls(),
+        2,
+        "a paper that never reached the queue must not leave its reading in memory"
+    );
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+}
+
+#[test]
+fn ordinary_photo_without_marks_does_not_take_the_full_look() {
+    let temp = temp_dir("qr-words-ordinary-photo");
+    let mut image = RgbImage::new(400, 300);
+    for y in 0..300u32 {
+        for x in 0..400u32 {
+            image.put_pixel(
+                x,
+                y,
+                Rgb([
+                    ((x * 3 + y * 2) % 256) as u8,
+                    (y * 5 % 256) as u8,
+                    (x * 7 % 256) as u8,
+                ]),
+            );
+        }
+    }
+    let source = temp.path().join("ordinary.jpg");
+    write_file(&source, &jpeg_bytes(&image, 75));
+    ligpit_lib::qr_detect::testing::reset_fallback_looks();
+    let candidate = ligpit_lib::qr::probe_picture_classification(&source);
+    assert!(
+        candidate.is_none(),
+        "ordinary photo is not a candidate: {candidate:?}"
+    );
+    assert_eq!(
+        ligpit_lib::qr_detect::testing::full_looks(),
+        0,
+        "ordinary photos without marks must not take a full-size look"
+    );
 }

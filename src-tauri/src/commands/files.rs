@@ -33,6 +33,20 @@ const MAX_EXIF_READ_BYTES: u64 = 8 * 1024 * 1024;
 const IMPORT_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const CANDIDATE_READ_TIMEOUT: Duration = Duration::from_secs(3);
 
+struct CandidateReadGuard<'a> {
+    queue: &'a crate::ocr::queue::OcrQueue,
+    sha256: String,
+    keep: bool,
+}
+
+impl Drop for CandidateReadGuard<'_> {
+    fn drop(&mut self) {
+        if !self.keep {
+            self.queue.discard_candidate_reading(&self.sha256);
+        }
+    }
+}
+
 struct QrRecordWrite {
     wrote: bool,
     previous: Option<Vec<u8>>,
@@ -1724,7 +1738,13 @@ impl AppState {
             let mut created_dirs: Vec<String> = Vec::new();
             let mut qr_record_details: Option<QrRecordWrite> = None;
             let candidate = crate::qr::find_qr_candidate(&source);
+            let mut candidate_guard = None;
             let wants_qr = if let Some(candidate) = candidate.as_ref() {
+                candidate_guard = Some(CandidateReadGuard {
+                    queue: &session.queue,
+                    sha256: pre_hash.clone(),
+                    keep: false,
+                });
                 let words = session.queue.read_candidate_words(
                     &pre_hash,
                     Arc::clone(&candidate.image),
@@ -1943,6 +1963,9 @@ impl AppState {
                     });
                     results.push(result);
                     if ocr_state == "queued" {
+                        if let Some(guard) = candidate_guard.as_mut() {
+                            guard.keep = true;
+                        }
                         session.queue.enqueue(vec![published.path.clone()]);
                     }
                 }

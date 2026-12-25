@@ -162,13 +162,21 @@ pub fn detect_codes(image: &DynamicImage) -> Result<Vec<DetectedCode>, DetectErr
 pub(crate) fn detect_codes_for_classification(
     image: &DynamicImage,
 ) -> Result<Vec<DetectedCode>, DetectError> {
-    detect_codes_impl(
+    let quick = detect_codes_impl(
         image,
         Some(CLASSIFICATION_LONG_EDGE_PX),
         true,
         TIGHT_FINDER_LIMITS,
-    )
-    .map(|outcome| outcome.codes)
+    )?;
+    if quick.codes.is_empty() && quick.marks_seen {
+        // The quick look saw finder marks but could not read them. Look once
+        // at the full picture with the wider limits before giving up.
+        #[cfg(debug_assertions)]
+        testing::record_full_look();
+        return detect_codes_impl(image, None, false, WIDE_FINDER_LIMITS)
+            .map(|outcome| outcome.codes);
+    }
+    Ok(quick.codes)
 }
 
 const CLASSIFICATION_LONG_EDGE_PX: u32 = 720;
@@ -978,6 +986,10 @@ pub mod testing {
     static BLUR_LOOKS: AtomicUsize = AtomicUsize::new(0);
     static SCALE_LOOKS: AtomicUsize = AtomicUsize::new(0);
 
+    thread_local! {
+        static FULL_LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     pub(crate) fn record_finder_run() {
         FINDER_RUNS.fetch_add(1, Ordering::SeqCst);
     }
@@ -1010,6 +1022,10 @@ pub mod testing {
         SCALE_LOOKS.fetch_add(1, Ordering::SeqCst);
     }
 
+    pub(crate) fn record_full_look() {
+        FULL_LOOKS.with(|looks| looks.set(looks.get() + 1));
+    }
+
     pub fn blur_looks() -> usize {
         BLUR_LOOKS.load(Ordering::SeqCst)
     }
@@ -1018,9 +1034,14 @@ pub mod testing {
         SCALE_LOOKS.load(Ordering::SeqCst)
     }
 
+    pub fn full_looks() -> usize {
+        FULL_LOOKS.with(|looks| looks.get())
+    }
+
     pub fn reset_fallback_looks() {
         BLUR_LOOKS.store(0, Ordering::SeqCst);
         SCALE_LOOKS.store(0, Ordering::SeqCst);
+        FULL_LOOKS.with(|looks| looks.set(0));
     }
 }
 

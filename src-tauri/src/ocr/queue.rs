@@ -170,7 +170,6 @@ impl CodeCheckAccumulator {
 #[derive(Clone)]
 struct CandidateReady {
     reading: Reading,
-    codes: Vec<DetectedCode>,
     words: String,
 }
 
@@ -208,11 +207,7 @@ fn start_candidate_read(
                     } else {
                         Reading::no_text(None, None)
                     };
-                    Ok(CandidateReady {
-                        reading,
-                        codes,
-                        words,
-                    })
+                    Ok(CandidateReady { reading, words })
                 }
                 Err(error) => Err(error),
             };
@@ -1502,7 +1497,9 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     let mut slept_during_reading = false;
     let mut code_check = CodeCheckOutcome::NotChecked;
     let reading = if let Some(Ok(candidate)) = candidate_outcome {
-        code_check = CodeCheckOutcome::Checked(candidate.codes);
+        // Saved words must be cleaned with the full code check, not only the
+        // quick look that chose the candidate.
+        code_check = check_codes_in_bytes(&bytes, rotation);
         Ok(candidate.reading)
     } else if let Some(Err(error)) = candidate_outcome {
         Err(error)
@@ -2060,6 +2057,16 @@ impl OcrQueue {
                 }
             }
         }
+    }
+
+    /// Drops a candidate reading that will not reach the queue. A background
+    /// reading still in flight keeps no map entry after this.
+    pub(crate) fn discard_candidate_reading(&self, sha256: &str) {
+        self.inner
+            .candidate_reads
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(sha256);
     }
 
     /// Schedules every row currently marked `queued` in the index.

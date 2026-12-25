@@ -3250,6 +3250,9 @@ static PAPER_SIGN_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"\boverdue\b",
         r"\btakdang\s+petsa\b",
         r"\bdapat\s+bayaran\b",
+        r"\bbayaran\s+bago\b",
+        r"\bmagbayad\s+bago\b",
+        r"\bbayad\s+bago\b",
         r"\bhuling\s+araw\b",
         r"\bwarrant(?:y|ies)\b",
         r"\bguarantee[ds]?\b",
@@ -3273,63 +3276,48 @@ static PAPER_SIGN_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"\bpetsa\s+ng\s+pagbili\b",
         r"\bbinili\s+noong\b",
         r"\bbought\s+on\b",
-        r"\b(?:total|subtotal|amount|balance|paid|payable|due|deposit|change|cash|price|fee|cost|charge|discount|tax|vat|tip|payment|bayad|halaga|kabuuan|sukli|balanse|deposito|gastos|singil|presyo|tawad)\b[^a-z0-9]{0,16}(?:₱|\$|€|£|¥|php|usd|sgd|aud|cad|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)?\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?",
+        r"\b(?:total|subtotal|amount|balance|paid|payable|due|deposit|change|cash|price|fee|cost|charge|discount|tax|vat|tip|payment|bayad|halaga|kabuuan|sukli|balanse|deposito|gastos|singil|presyo|tawad)\b[^a-z0-9]{0,16}(?:₱|\$|€|£|¥|p\.?|php|usd|sgd|aud|cad|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)?\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?",
     ]
     .into_iter()
     .map(|pattern| Regex::new(pattern).expect("paper sign pattern compiles"))
     .collect()
 });
 
-fn has_paper_sign(text: &str) -> bool {
-    if text.trim().is_empty() {
-        return false;
-    }
-    let normalized: String = {
-        let lowered = text.to_lowercase();
-        let mut out = String::with_capacity(lowered.len());
-        let mut in_space = false;
-        for ch in lowered.chars() {
-            if ch.is_whitespace() {
-                if !in_space {
-                    out.push(' ');
-                    in_space = true;
-                }
-            } else {
-                out.push(ch);
-                in_space = false;
-            }
-        }
-        out
-    };
-    if PAPER_SIGN_PATTERNS
-        .iter()
-        .any(|pattern| pattern.is_match(&normalized))
-    {
-        return true;
-    }
-    let suggestion = crate::rules::suggest(crate::rules::SuggestInput {
-        filename: "",
-        text,
-        today: chrono::Local::now().date_naive(),
-        date_order: crate::rules::system_date_order(),
-        exif_date: None,
-        modified_date: None,
-    });
-    if suggestion.shelf.is_some() || suggestion.doc_kind != crate::rules::DocKind::Unknown {
-        return true;
-    }
-    let reading = crate::amounts::read_total(
-        text,
-        crate::amounts::DocumentKind::Receipt,
-        &crate::amounts::ReadContext::default(),
-    );
-    reading.total_minor.is_some()
-        && !matches!(reading.reason, "unlabeled_amount" | "no_total_label")
-}
-
 static LINK_CARD_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(?:scan|menu|website|site|visit|open|page|details|learn|more|follow|join|download|app|book|table|view|gallery|tap|info|shop|online|event|map|connect|link|code|contact|save|call|email|order|directions|location|review|rate|whatsapp|instagram|facebook|tiktok|youtube|browse|explore|discover|start|chat|help|support)\b")
         .expect("link card words pattern compiles")
+});
+
+static MONEY_DATE_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        // A currency symbol or code before or after an amount.
+        r"(?:₱|\$|€|£|¥|₹|₩|₫|฿|¢|₺|₽|₪)\s*\d",
+        r"\b(?:php|usd|sgd|aud|cad|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|qar|kwd|bhd|omr|chf|sek|nok|dkk|pln|czk|huf|zar|ngn|kes|egp|brl|mxn|ars|clp|cop|rub|uah|ils|twd|hkd|pkr|bdt|lkr|npr|peso|pesos)\.?\s*\d",
+        r"\d[\d,]*(?:\.\d{1,2})?\s*(?:₱|\$|€|£|¥|php|usd|sgd|aud|cad|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|qar|kwd|bhd|omr|chf|sek|nok|dkk|pln|czk|huf|zar|ngn|kes|egp|brl|mxn|ars|clp|cop|rub|uah|ils|twd|hkd|pkr|bdt|lkr|npr)\b",
+        r"(?:^| )p\.?\s*\d[\d,]*(?:\.\d{1,2})?",
+        // A full date with a year, numeric or with a month name.
+        r"\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b",
+        r"\b\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\b",
+        r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|ene|peb|mar|abr|may|hun|hul|ago|set|okt|nob|dis)\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\b",
+        r"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|ene|peb|abr|hun|hul|ago|set|okt|nob|dis)[a-z]*\.?,?\s+\d{4}\b",
+    ]
+    .into_iter()
+    .map(|pattern| Regex::new(pattern).expect("money or date pattern compiles"))
+    .collect()
+});
+
+static HIDDEN_ACCOUNT_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        r"\b(?:account|acct)\.?\s*(?:no\.?|number|num|#)?\s*[:#-]?\s*(?:ending|ends\s+in|hidden)\s+[a-z0-9•*·-]{2,12}\b",
+        r"\b(?:account|acct)\.?\s*(?:no\.?|number|num|#)?\s*[:#-]?\s*(?:[•*·x]+[\s-]*)+[a-z0-9]{2,12}\b",
+    ]
+    .into_iter()
+    .map(|pattern| Regex::new(pattern).expect("hidden account pattern compiles"))
+    .collect()
+});
+
+static PHONE_NUMBER_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\+?\(?\d[\d(). -]{5,}\d").expect("phone number pattern compiles")
 });
 
 static LINK_PAPER_DATA_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
@@ -3345,16 +3333,90 @@ static LINK_PAPER_DATA_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Decides whether a candidate picture is a code after its words were read.
-/// Any paper sign sends it to Inbox. A plain link gets a closer look at
-/// receipt-like dates, money and long numbers, since shops print links on
-/// receipts; clear code kinds with no paper sign are codes.
-pub(crate) fn words_allow_code(kind: QrKind, text: &str) -> bool {
-    if has_paper_sign(text) {
+fn normalized_words(text: &str) -> String {
+    let lowered = text.to_lowercase();
+    let mut out = String::with_capacity(lowered.len());
+    let mut in_space = false;
+    for ch in lowered.chars() {
+        if ch.is_whitespace() {
+            if !in_space {
+                out.push(' ');
+                in_space = true;
+            }
+        } else {
+            out.push(ch);
+            in_space = false;
+        }
+    }
+    out
+}
+
+/// Payment, contact and Wi-Fi cards sometimes print a phone number or a
+/// masked account number. Those are not signs of a paper.
+fn without_card_numbers(text: &str) -> String {
+    let mut cleaned = text.to_string();
+    for pattern in HIDDEN_ACCOUNT_PATTERNS.iter() {
+        cleaned = pattern.replace_all(&cleaned, " ").into_owned();
+    }
+    cleaned = PHONE_NUMBER_PATTERN.replace_all(&cleaned, " ").into_owned();
+    cleaned
+}
+
+fn has_paper_sign(kind: QrKind, text: &str) -> bool {
+    if text.trim().is_empty() {
         return false;
     }
-    if kind == QrKind::Link && text.chars().any(|ch| ch.is_alphanumeric()) {
-        let normalized = text.to_lowercase();
+    let normalized = normalized_words(text);
+    if MONEY_DATE_PATTERNS
+        .iter()
+        .any(|pattern| pattern.is_match(&normalized))
+    {
+        return true;
+    }
+    let checked = match kind {
+        QrKind::Payment | QrKind::Contact | QrKind::Wifi => without_card_numbers(&normalized),
+        _ => normalized,
+    };
+    if checked.trim().is_empty() {
+        return false;
+    }
+    if PAPER_SIGN_PATTERNS
+        .iter()
+        .any(|pattern| pattern.is_match(&checked))
+    {
+        return true;
+    }
+    let suggestion = crate::rules::suggest(crate::rules::SuggestInput {
+        filename: "",
+        text: &checked,
+        today: chrono::Local::now().date_naive(),
+        date_order: crate::rules::system_date_order(),
+        exif_date: None,
+        modified_date: None,
+    });
+    if suggestion.shelf.is_some() || suggestion.doc_kind != crate::rules::DocKind::Unknown {
+        return true;
+    }
+    let reading = crate::amounts::read_total(
+        &checked,
+        crate::amounts::DocumentKind::Receipt,
+        &crate::amounts::ReadContext::default(),
+    );
+    reading.total_minor.is_some()
+        && !matches!(reading.reason, "unlabeled_amount" | "no_total_label")
+}
+
+/// Decides whether a candidate picture is a code after its words were read.
+/// Any paper sign sends it to Inbox. An amount with a currency or a full date
+/// outside the code means Inbox for every kind. Other/plain text and plain
+/// links get the whole link care: short lines, no receipt-like numbers and a
+/// code-card cue word when there are words.
+pub(crate) fn words_allow_code(kind: QrKind, text: &str) -> bool {
+    if has_paper_sign(kind, text) {
+        return false;
+    }
+    if matches!(kind, QrKind::Link | QrKind::Other) && text.chars().any(|ch| ch.is_alphanumeric()) {
+        let normalized = normalized_words(text);
         let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
         if lines > 3
             || LINK_PAPER_DATA_PATTERNS
