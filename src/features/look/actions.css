@@ -1,7 +1,8 @@
 /* A paper in an open drawer: its sentence and what can be done with it. */
 .filed { position: relative; width: min(20rem, 38%); flex: none; min-height: 0; display: flex; flex-direction: column; justify-content: center; }
 .filed > .pop { position: absolute; }
-.filed-scroll { min-height: 0; overflow-y: auto; padding: 4px; scrollbar-width: thin; overflow-wrap: anywhere; }
+.filed-scroll { min-height: 0; overflow-y: auto; padding: 4px; scrollbar-width: thin; overflow-wrap: anywhere; scroll-padding-bottom: 2rem; }
+.filed-scroll[data-more] { -webkit-mask-image: linear-gradient(#000 calc(100% - 2rem), transparent); mask-image: linear-gradient(#000 calc(100% - 2rem), transparent); }
 .filed .sentence { font-size: var(--text-sentence-compact); line-height: var(--leading-sentence); }
 .filed-path { margin-top: var(--space-3); font-size: var(--text-xs); user-select: text; -webkit-user-select: text; }
 .filed-no { margin-top: var(--space-3); padding-left: var(--space-3); border-left: 3px solid var(--color-expiry); font-size: var(--text-sm); }

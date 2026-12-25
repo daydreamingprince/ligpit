@@ -1,14 +1,21 @@
 // What a paper in a drawer says about itself: the desk's sentence, with the same
 // editable words and drawer chip, and the few things that can be done with it.
 import { RemoveButton } from '../remove/RemoveButton';
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { errorCode, moveFile, renameFile, showInFolder, type FileView, type Shelf } from '../../lib/ipc';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  errorCode, moneyGet, moneySet, moneyUndo, moveFile, renameFile, showInFolder,
+  type FileView, type MoneyPaperView, type MoneySetChanges, type Shelf,
+} from '../../lib/ipc';
 import type { DeskStore } from '../desk/deskStore';
 import { formatDate, parseDate, safeName, titleFromFilename } from '../desk/format';
-import { NOTES, split, type MessageKey } from '../desk/messages';
+import { NOTES, PLACEHOLDER, split, type MessageKey } from '../desk/messages';
+import type { Edits, PaperMoney } from '../desk/paperModel';
 import { DrawerMenu, Editable } from '../desk/Sentence';
+import { formatDecimal, parseTyped, placesOf, toDecimal, toMinor } from '../money/money';
+import { AmountControls, MoneyButton } from '../money/MoneyMenu';
 import { ReminderEditor } from '../reminders/ReminderEditor';
-import { isMac } from '../shell/platform';
+import { Icon } from '../shell/Icon';
+import { isMac, shortcut } from '../shell/platform';
 import { movedButNotChecked, refusal, type Deed } from './refusals';
 
 const DATED = /^\d{4}-\d{2}-\d{2}_/;
@@ -33,6 +40,14 @@ interface Props {
 export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
   const [menu, setMenu] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [moneyPaper, setMoneyPaper] = useState<MoneyPaperView | null | undefined>(undefined);
+  const [addingAmount, setAddingAmount] = useState(false);
+  const [said, setSaid] = useState<{ text: string; undo?: boolean } | null>(null);
+  const [moneyProblem, setMoneyProblem] = useState<string | null>(null);
+  const [badAmount, setBadAmount] = useState(false);
+  const moneyRoot = useRef<HTMLDivElement>(null);
+  const moneyLine = useRef<Promise<void>>(Promise.resolve());
+  const filedScroll = useRef<HTMLDivElement>(null);
   // What was typed stays on the page until the engine has answered.
   const [draft, setDraft] = useState<{ name?: string; date?: string }>({});
   const [, redraw] = useState(0);
@@ -43,6 +58,53 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
   const shown = useRef(file);
   shown.current = file;
   useEffect(() => store.onList(file), [file, store]);
+
+  const moneyErrorText = (error: unknown) => {
+    const code = errorCode(error);
+    const message = (error as { message?: string }).message;
+    if (code === 'vaultMissing') void store.checkFolder();
+    if (message && ['invalidAmount', 'moneyFailed', 'newerLigpit', 'fileChanged', 'notFiled'].includes(code)) return message;
+    return refusal(code, 'saved', message);
+  };
+
+  useEffect(() => {
+    let live = true;
+    setMoneyPaper(undefined);
+    setAddingAmount(false);
+    setSaid(null);
+    setBadAmount(false);
+    setMoneyProblem(null);
+    void moneyGet(file.id).then((view) => {
+      if (live) setMoneyPaper(view);
+    }, (error: unknown) => {
+      if (!live) return;
+      setMoneyPaper(null);
+      setMoneyProblem(moneyErrorText(error));
+    });
+    return () => { live = false; };
+    // The paper's content decides its money; moving or renaming it does not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file.id, file.sha256, store]);
+
+  useEffect(() => {
+    if (addingAmount) moneyRoot.current?.querySelector<HTMLElement>('[role="textbox"][aria-label^="Amount"]')?.focus();
+  }, [addingAmount]);
+
+  const markMore = () => {
+    const box = filedScroll.current;
+    box?.toggleAttribute('data-more', box.scrollHeight - box.scrollTop - box.clientHeight > 1);
+  };
+
+  useLayoutEffect(() => {
+    markMore();
+    const box = filedScroll.current;
+    if (!box || typeof ResizeObserver === 'undefined') return;
+    const sizes = new ResizeObserver(markMore);
+    sizes.observe(box);
+    for (const child of box.children) sizes.observe(child);
+    return () => sizes.disconnect();
+  }, [moneyPaper, addingAmount, said, badAmount, moneyProblem, problem]);
+
   const now = () => store.latest(shown.current);
   const waiting = useRef(0);
 
@@ -114,6 +176,138 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
     });
   };
 
+  const money = moneyPaper?.money ?? null;
+  const kind = moneyPaper?.docKind ?? null;
+  const effectiveCurrency = money && !money.currencyIsGuess ? money.currency : null;
+  const direction = money?.moneyDirection ?? 'out';
+  const hasAmount = !!money && money.totalMinor !== null;
+  const showAmount = hasAmount || addingAmount;
+  let amountText = money?.totalMinor == null ? '' : toDecimal(BigInt(money.totalMinor), placesOf(effectiveCurrency));
+  let dropped = false;
+  if (amountText) {
+    const places = placesOf(effectiveCurrency);
+    const { minor, exact } = toMinor(amountText, places);
+    dropped = !exact;
+    if (exact) amountText = toDecimal(minor, places);
+  }
+  const shownAmount = formatDecimal(amountText, effectiveCurrency);
+  const moneyModel: PaperMoney | null = money ? {
+    amount: amountText,
+    currency: effectiveCurrency,
+    guess: effectiveCurrency ? null : money.currencyIsGuess ? money.currency : null,
+    direction,
+    doubtful: dropped || money.amountNeedsCheck,
+  } : null;
+
+  const submitMoney = (work: () => Promise<MoneyPaperView>, text: string) => {
+    setMoneyProblem(null);
+    moneyLine.current = moneyLine.current.then(async () => {
+      try {
+        const view = await work();
+        setMoneyPaper(view);
+        setBadAmount(false);
+        setAddingAmount(false);
+        setSaid({ text, undo: true });
+        store.offerUndo(() => {
+          const button = document.querySelector<HTMLButtonElement>('.money-said button');
+          if (!button || button.disabled) return false;
+          button.click();
+          return true;
+        });
+      } catch (error) {
+        setSaid(null);
+        setMoneyProblem(moneyErrorText(error));
+        redraw((n) => n + 1);
+      }
+    });
+    return moneyLine.current;
+  };
+
+  const undoMoney = () => {
+    setMoneyProblem(null);
+    moneyLine.current = moneyLine.current.then(async () => {
+      try {
+        const view = await moneyUndo(file.id);
+        setMoneyPaper(view);
+        setBadAmount(false);
+        setAddingAmount(false);
+        setSaid({ text: 'Put back.' });
+        redraw((n) => n + 1);
+      } catch (error) {
+        setSaid(null);
+        setMoneyProblem(moneyErrorText(error));
+        redraw((n) => n + 1);
+      }
+    });
+  };
+
+  const changeAmount = (typed: string) => {
+    redraw((n) => n + 1);
+    if (typed === shownAmount) {
+      if (addingAmount && !hasAmount) setAddingAmount(false);
+      return;
+    }
+    if (!typed) {
+      setBadAmount(false);
+      if (!hasAmount) {
+        setAddingAmount(false);
+        return;
+      }
+      void submitMoney(() => moneySet(file.id, { totalMinor: '' }), 'Amount removed.');
+      return;
+    }
+    const parsed = parseTyped(typed, moneyModel?.currency ?? null);
+    if (!parsed) {
+      setBadAmount(true);
+      setMoneyProblem(null);
+      return;
+    }
+    if (!parsed.currency && hasAmount && parsed.decimal === amountText) {
+      setBadAmount(false);
+      return;
+    }
+    const code = parsed.currency ?? moneyModel?.currency ?? null;
+    const { minor } = toMinor(parsed.decimal, placesOf(code));
+    const changes: MoneySetChanges = { totalMinor: minor.toString() };
+    if (parsed.currency) changes.currency = parsed.currency;
+    setBadAmount(false);
+    void submitMoney(() => moneySet(file.id, changes), 'Amount saved.');
+  };
+
+  const onMoneyEdit = (patch: Edits) => {
+    if (patch.currency) {
+      const code = patch.currency;
+      void submitMoney(() => moneySet(file.id, { currency: code }), 'Currency saved.');
+    }
+    if (patch.direction && patch.direction !== direction) {
+      const nextDirection = patch.direction;
+      void submitMoney(() => moneySet(file.id, { moneyDirection: nextDirection }), 'Direction saved.');
+    }
+  };
+
+  const moneyNote = badAmount ? NOTES.badAmount
+    : moneyModel && hasAmount && moneyModel.direction !== 'notPayment' && !moneyModel.currency ? NOTES.currencyUnknown
+    : moneyModel && hasAmount && moneyModel.doubtful ? NOTES.amountDoubt
+    : null;
+
+  const amountWord = (
+    <Editable
+      field="amount"
+      value={shownAmount}
+      placeholder={PLACEHOLDER.amount}
+      doubtful={!!moneyModel?.doubtful}
+      onInput={() => {}}
+      onCommit={changeAmount}
+      onCancel={() => {
+        setBadAmount(false);
+        setMoneyProblem(null);
+        if (addingAmount && !hasAmount) setAddingAmount(false);
+        redraw((n) => n + 1);
+      }}
+      onDone={onDone}
+    />
+  );
+
   const word = (slot: 'name' | 'date') => (
     <Editable
       key={slot}
@@ -157,6 +351,15 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
         out.push(<span className="nw" key="shelf">{chip}{mark}</span>);
         if (rest) out.push(rest.slice(mark.length));
         i += 1;
+      } else if (part.slot === 'amount') {
+        out.push(
+          <span className="slot" key="amount">
+            {amountWord}
+            {moneyModel && hasAmount && !moneyModel.currency && (
+              <MoneyButton money={moneyModel} inline onEdit={onMoneyEdit} />
+            )}
+          </span>,
+        );
       } else out.push(word(part.slot as 'name' | 'date'));
     }
     return out;
@@ -172,6 +375,20 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
     store.reread(file.id);
   };
 
+  const canAddAmount = kind === 'receipt' || kind === 'bill' || kind === 'warranty';
+  const moneyKeys = (event: KeyboardEvent) => {
+    const typing = (event.target as HTMLElement).getAttribute('role') === 'textbox';
+    if (typing || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z' || !said?.undo) return;
+    event.preventDefault();
+    event.stopPropagation();
+    undoMoney();
+  };
+
+  const mainKey: MessageKey = showAmount && direction === 'out' ? 'filed.paid' : 'filed';
+  const extraKey: MessageKey | null = showAmount
+    ? direction === 'in' ? 'amount.in' : direction === 'notPayment' ? 'amount.none' : null
+    : null;
+
   // A held key never chooses, moves or opens twice.
   const once = (event: KeyboardEvent) => {
     if (event.repeat && (event.key === 'Enter' || event.key === ' ' || /^[1-6]$/.test(event.key))) {
@@ -182,13 +399,48 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
 
   return (
     <div className="filed" onKeyDownCapture={once}>
-      <div className="filed-scroll">
-        <p className="sentence">
-          {sentence('filed')}
-        </p>
+      <div ref={filedScroll} className="filed-scroll" onScroll={markMore}>
+        <div ref={moneyRoot} onKeyDown={moneyKeys}>
+          <p className="sentence">
+            {sentence(mainKey)}
+            {extraKey && <>{' '}<span>{sentence(extraKey)}</span></>}
+          </p>
+          {showAmount && moneyNote && (
+            <p className="note">
+              <Icon name="info" />
+              <span>{moneyNote}</span>
+            </p>
+          )}
+          {showAmount && moneyModel && <AmountControls money={moneyModel} onEdit={onMoneyEdit} />}
+          {!showAmount && canAddAmount && moneyPaper !== undefined && moneyPaper !== null && (
+            <p className="cur-line">
+              <button
+                type="button"
+                className="filed-link"
+                onClick={() => {
+                  setBadAmount(false);
+                  setMoneyProblem(null);
+                  setAddingAmount(true);
+                }}
+              >
+                Add the amount
+              </button>
+            </p>
+          )}
+          {said && (
+            <p className="reminder-said money-said" role="status">
+              {said.text}
+              {said.undo && (
+                <button type="button" className="filed-link" onClick={undoMoney}>
+                  Undo <kbd>{shortcut('Z')}</kbd>
+                </button>
+              )}
+            </p>
+          )}
+        </div>
         <ReminderEditor file={file} onChanged={reminded} onDone={onDone} />
         <p className="mono fine filed-path">{safeName(file.path)}</p>
-        <p className="filed-no" role="alert">{problem}</p>
+        <p className="filed-no" role="alert">{problem || moneyProblem}</p>
         <div className="filed-acts">
           <button type="button" className="secondary" onClick={() => onLook(file.id)}>Look closer</button>
           <span className="filed-more">

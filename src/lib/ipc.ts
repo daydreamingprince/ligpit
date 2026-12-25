@@ -112,6 +112,17 @@ export interface AmountReading {
   currencyIsGuess: boolean;
 }
 
+export interface MoneyPaperView {
+  docKind: DocKind;
+  money: AmountReading | null;
+}
+
+export interface MoneySetChanges {
+  totalMinor?: string | null;
+  currency?: string | null;
+  moneyDirection?: MoneyDirection | null;
+}
+
 export interface SuggestionView {
   date: string;
   dateNeedsCheck: boolean;
@@ -412,6 +423,18 @@ export interface MoneyData {
 
 export const moneyList = () => invoke<MoneyData>('money_list');
 export const moneySetCurrency = (id: number, currency: string | null) => invoke<void>('money_set_currency', { id, currency });
+/** The paper's kind and the money it carries, read without changing the paper. */
+export const moneyGet = (id: number) => invoke<MoneyPaperView>('money_get', { id });
+/** Changes only the parts given. Answering a currency remembers it for the shop; an amount alone does not. */
+export const moneySet = (id: number, changes: MoneySetChanges) => {
+  const args: Record<string, unknown> = { id };
+  if (changes.totalMinor !== undefined) args.totalMinor = changes.totalMinor;
+  if (changes.currency !== undefined) args.currency = changes.currency;
+  if (changes.moneyDirection !== undefined) args.moneyDirection = changes.moneyDirection;
+  return invoke<MoneyPaperView>('money_set', args);
+};
+/** Takes the last money change on this paper back, exactly. */
+export const moneyUndo = (id: number) => invoke<MoneyPaperView>('money_undo', { id });
 export const moneyDecideDouble = (ids: number[], decision: PossibleDouble['decision']) =>
   invoke<void>('money_decide_double', { ids, decision });
 // QR codes (version 0.2).

@@ -48,6 +48,7 @@ export async function refused() {
 }
 
 export const longName = openFiled;
+export const filedAmount = openFiled;
 
 async function look() {
   await find('.primary.large');

@@ -29,6 +29,8 @@ test('the three places share one header, one way back and the same keys', async 
     await expect(page.getByRole('group', { name: 'Drawers' })).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(entry).toBeFocused();
+    // Let the leave step finish before moving the keyboard, so the two cannot race.
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
     // By its key: Escape comes back to the desk. On the desk with waiting papers R is
     // the basket's key (main's newer look), so the hidden Money key is tried from QR codes.
     await page.locator('.win').focus();
@@ -45,6 +47,8 @@ test('the three places share one header, one way back and the same keys', async 
 test('Search opens over a place and Escape comes back to it', async ({ page }) => {
   await page.goto('/dev.html?scene=qr');
   await expect(page.locator('.qr-sheet')).toBeVisible();
+  // The place's own field takes focus first; Search opens after it.
+  await expect(page.locator('.qr-find')).toBeFocused();
   await page.keyboard.press('ControlOrMeta+k');
   await expect(page.getByRole('dialog', { name: 'Search' })).toBeVisible();
   await expect(page.getByRole('combobox', { name: 'Search names and words' })).toBeFocused();

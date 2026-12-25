@@ -987,6 +987,271 @@ fn money_set_currency_none_with_no_record_changes_nothing() {
 }
 
 #[test]
+fn money_set_changes_amount_currency_and_direction_with_typed_marks_and_get_is_read_only() {
+    let _serial = test_lock();
+    let fx = fixture_with(TestEngine::fixed(RECEIPT_TEXT), "ligpit-money-edit");
+    let (id, _rel, sha) = import_ready(&fx, "receipt.png", 41);
+    file_paper(&fx.state, id, shelf_only("Receipts"));
+    let path = money::record_path(&fx.root, &sha);
+    let read_bytes = read_file(&path);
+    let before = money::read(&fx.root, &sha).expect("read").expect("record");
+    assert_eq!(before.source, MoneySource::Read);
+    assert_eq!(before.total_minor.as_deref(), Some("125000"));
+    assert_eq!(before.currency.as_deref(), Some("PHP"));
+
+    let paper = fx.state.money_get(id).expect("get money");
+    assert_eq!(paper.doc_kind, "receipt");
+    let money = paper.money.expect("money");
+    assert_eq!(money.total_minor.as_deref(), Some("125000"));
+    assert_eq!(money.currency.as_deref(), Some("PHP"));
+    assert_eq!(money.money_direction, Some(MoneyDirection::Out));
+    assert_eq!(read_file(&path), read_bytes);
+    assert_eq!(money::read(&fx.root, &sha).unwrap().unwrap(), before);
+
+    // Editing the amount alone marks only the amount as typed and remembers no shop.
+    let updated = fx
+        .state
+        .money_set(id, Some("99900"), None, None)
+        .expect("set amount");
+    let money = updated.money.expect("money");
+    assert_eq!(money.total_minor.as_deref(), Some("99900"));
+    assert_eq!(money.currency.as_deref(), Some("PHP"));
+    let record = money::read(&fx.root, &sha).unwrap().unwrap();
+    assert_eq!(record.source, MoneySource::Typed);
+    assert_eq!(record.total_typed, Some(true));
+    assert_eq!(record.currency_typed, Some(false));
+    assert_eq!(record.total_minor.as_deref(), Some("99900"));
+    assert_eq!(record.currency.as_deref(), Some("PHP"));
+    assert!(record.extra.get("typed_at_us").is_none());
+
+    // Choosing a currency rescales the typed amount and marks the answer.
+    let added = fx
+        .state
+        .money_set(id, None, Some("JPY"), None)
+        .expect("set currency");
+    let money = added.money.expect("money");
+    assert_eq!(money.total_minor.as_deref(), Some("999"));
+    assert_eq!(money.currency.as_deref(), Some("JPY"));
+    let record = money::read(&fx.root, &sha).unwrap().unwrap();
+    assert_eq!(record.places, 0);
+    assert_eq!(record.source, MoneySource::Typed);
+    assert_eq!(record.total_typed, Some(true));
+    assert_eq!(record.currency_typed, Some(true));
+    assert!(record.extra.get("typed_at_us").is_some());
+
+    // Direction alone is saved without touching the amount.
+    let turned = fx
+        .state
+        .money_set(id, None, None, Some("notPayment"))
+        .expect("direction");
+    assert_eq!(
+        turned.money.expect("money").money_direction,
+        Some(MoneyDirection::NotPayment)
+    );
+    assert_eq!(
+        money::read(&fx.root, &sha)
+            .unwrap()
+            .unwrap()
+            .money_direction,
+        Some(MoneyDirection::NotPayment)
+    );
+
+    // An empty total clears it.
+    let cleared = fx
+        .state
+        .money_set(id, Some(""), None, None)
+        .expect("clear amount");
+    let money = cleared.money.expect("money");
+    assert_eq!(money.total_minor, None);
+    assert_eq!(money.currency.as_deref(), Some("JPY"));
+    let record = money::read(&fx.root, &sha).unwrap().unwrap();
+    assert_eq!(record.total_minor, None);
+    assert!(!record.amount_needs_check);
+
+    // Invalid values refuse the whole change and leave the record byte for byte.
+    let bytes = read_file(&path);
+    for (total, currency, direction) in [
+        (Some("12.5"), None, None),
+        (None, Some("ZZZ"), None),
+        (None, None, Some("sideways")),
+    ] {
+        let error = fx
+            .state
+            .money_set(id, total, currency, direction)
+            .expect_err("invalid value");
+        assert_eq!(error.code, "invalidAmount");
+        assert_eq!(read_file(&path), bytes);
+    }
+}
+
+#[test]
+fn money_set_remembers_a_shop_only_when_currency_chosen_and_undo_restores_exact_records() {
+    let _serial = test_lock();
+    let fx = fixture_with(TestEngine::fixed(GUESS_TEXT), "ligpit-money-set-undo");
+    let (a, _rel_a, sha_a) = import_ready(&fx, "a.png", 51);
+    let (b, _rel_b, _sha_b) = import_ready(&fx, "b.png", 52);
+    file_paper(&fx.state, a, shop_only_edits("Corner Shop"));
+    file_paper(&fx.state, b, shop_only_edits("Corner Shop"));
+    let path_a = money::record_path(&fx.root, &sha_a);
+    let initial_bytes = read_file(&path_a);
+    let initial = money::read(&fx.root, &sha_a).unwrap().unwrap();
+    assert_eq!(initial.currency, None);
+    assert_eq!(initial.total_minor.as_deref(), Some("4500"));
+
+    // Editing the amount alone changes the record but remembers no shop.
+    let edited = fx
+        .state
+        .money_set(a, Some("5500"), None, None)
+        .expect("amount");
+    assert_eq!(
+        edited.money.expect("money").total_minor.as_deref(),
+        Some("5500")
+    );
+    let amount_record = money::read(&fx.root, &sha_a).unwrap().unwrap();
+    assert_eq!(amount_record.source, MoneySource::Typed);
+    assert!(amount_record.extra.get("typed_at_us").is_none());
+    let (before_c, _rel_c, sha_c) = import_ready(&fx, "before.png", 53);
+    file_paper(&fx.state, before_c, shop_only_edits("Corner Shop"));
+    assert_eq!(
+        money::read(&fx.root, &sha_c).unwrap().unwrap().currency,
+        None,
+        "editing the amount alone remembers no shop"
+    );
+
+    // Undo the amount edit exactly.
+    let undone = fx.state.money_undo(a).expect("undo amount");
+    assert_eq!(read_file(&path_a), initial_bytes);
+    assert_eq!(
+        undone.money.expect("money").total_minor.as_deref(),
+        Some("4500")
+    );
+    assert_eq!(
+        fx.state.money_undo(a).expect_err("nothing left").code,
+        "nothingToUndo"
+    );
+
+    // Choosing a currency remembers the shop.
+    let chosen = fx
+        .state
+        .money_set(a, None, Some("JPY"), None)
+        .expect("choose JPY");
+    let chosen_money = chosen.money.expect("money");
+    assert_eq!(chosen_money.currency.as_deref(), Some("JPY"));
+    assert_eq!(chosen_money.total_minor.as_deref(), Some("45"));
+    let (after_c, _rel_after, sha_after) = import_ready(&fx, "after.png", 54);
+    file_paper(&fx.state, after_c, shop_only_edits("Corner Shop"));
+    assert_eq!(
+        money::read(&fx.root, &sha_after)
+            .unwrap()
+            .unwrap()
+            .currency
+            .as_deref(),
+        Some("JPY"),
+        "choosing a currency remembers the shop"
+    );
+
+    // Undo puts the record back exactly and removes the remembered shop answer.
+    let undone_currency = fx.state.money_undo(a).expect("undo currency");
+    assert_eq!(read_file(&path_a), initial_bytes);
+    assert_eq!(undone_currency.money.expect("money").currency, None);
+    let (after_undo, _rel_undo, sha_undo) = import_ready(&fx, "after-undo.png", 55);
+    file_paper(&fx.state, after_undo, shop_only_edits("Corner Shop"));
+    assert_eq!(
+        money::read(&fx.root, &sha_undo).unwrap().unwrap().currency,
+        None,
+        "undo takes the remembered shop answer back"
+    );
+
+    // Undoing the first answer removes a record that was created from nothing.
+    money::remove(&fx.root, &sha_a).expect("remove record");
+    assert!(money::read(&fx.root, &sha_a).unwrap().is_none());
+    let created = fx
+        .state
+        .money_set(a, None, Some("USD"), None)
+        .expect("create");
+    assert_eq!(
+        created.money.expect("money").currency.as_deref(),
+        Some("USD")
+    );
+    assert!(money::read(&fx.root, &sha_a).unwrap().is_some());
+    let removed = fx.state.money_undo(a).expect("undo create");
+    assert!(money::read(&fx.root, &sha_a).unwrap().is_none());
+    assert_eq!(removed.money.and_then(|money| money.currency), None);
+}
+
+#[test]
+fn money_set_refuses_unfiled_and_damaged_or_newer_records_and_no_answer_writes_nothing() {
+    let _serial = test_lock();
+    let fx = fixture_with(TestEngine::fixed(RECEIPT_TEXT), "ligpit-money-refuse");
+    let (id, _rel, sha) = import_ready(&fx, "receipt.png", 61);
+    let error = fx
+        .state
+        .money_set(id, Some("100"), None, None)
+        .expect_err("inbox paper");
+    assert_eq!(error.code, "notFiled");
+    assert!(money::read(&fx.root, &sha).expect("read").is_none());
+    let error = fx
+        .state
+        .money_set(id, None, None, None)
+        .expect_err("inbox with no answer");
+    assert_eq!(error.code, "notFiled");
+    assert!(money::read(&fx.root, &sha).expect("read").is_none());
+
+    file_paper(&fx.state, id, shelf_only("Receipts"));
+    let path = money::record_path(&fx.root, &sha);
+    money::remove(&fx.root, &sha).expect("remove record");
+    assert!(!path.exists());
+
+    // Reading money and saving with no answer both avoid creating a record.
+    let read = fx.state.money_get(id).expect("get without record");
+    assert_eq!(read.doc_kind, "receipt");
+    assert_eq!(
+        read.money.expect("money").total_minor.as_deref(),
+        Some("125000")
+    );
+    assert!(!path.exists(), "reading money never writes a record");
+    let none = fx.state.money_set(id, None, None, None).expect("no answer");
+    assert!(none.money.is_some());
+    assert!(!path.exists(), "no answer never writes a record");
+
+    // A damaged record is refused and left untouched.
+    std::fs::write(&path, b"{ damaged").expect("write damaged record");
+    let bytes = read_file(&path);
+    assert_eq!(
+        fx.state.money_get(id).expect_err("get damaged").code,
+        "moneyFailed"
+    );
+    assert_eq!(
+        fx.state
+            .money_set(id, Some("100"), None, None)
+            .expect_err("set damaged")
+            .code,
+        "moneyFailed"
+    );
+    assert_eq!(read_file(&path), bytes);
+
+    // A newer record is refused and left untouched too.
+    std::fs::write(
+        &path,
+        br#"{"version":2,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}"#,
+    )
+    .expect("write newer record");
+    let bytes = read_file(&path);
+    assert_eq!(
+        fx.state.money_get(id).expect_err("get newer").code,
+        "newerLigpit"
+    );
+    assert_eq!(
+        fx.state
+            .money_set(id, None, Some("USD"), None)
+            .expect_err("set newer")
+            .code,
+        "newerLigpit"
+    );
+    assert_eq!(read_file(&path), bytes);
+}
+
+#[test]
 fn shared_sign_asks_once_then_remembers_the_shops_currency_for_dollars_and_yen() {
     let _serial = test_lock();
     let engine = TestEngine::fixed("SUSHI HOUSE\nTOTAL ¥ 980\nThank you");

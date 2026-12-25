@@ -25,15 +25,17 @@ use std::time::{Duration, Instant};
 
 pub mod files;
 pub mod links;
+pub mod money;
 pub mod reminders;
 pub mod remove;
 pub mod search;
 pub mod vault;
 
 pub use files::{
-    FileEdits, FileResult, FileView, PageImage, PreviewText, ReminderView, ShelfSummary,
+    FileEdits, FileResult, FileView, MoneyView, PageImage, PreviewText, ReminderView, ShelfSummary,
     SuggestionView, UndoResult,
 };
+pub use money::MoneyPaperView;
 pub use reminders::ReminderRow;
 pub use remove::{RemovalCheck, RemoveResult};
 pub use search::SearchResult;
@@ -338,6 +340,15 @@ pub(crate) struct FilingUndoRecord {
     pub(crate) filing_completed: bool,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct MoneySetUndoRecord {
+    pub(crate) vault_root: PathBuf,
+    pub(crate) id: i64,
+    pub(crate) sha256: String,
+    pub(crate) previous: Option<crate::money::MoneyRecord>,
+    pub(crate) written: crate::money::MoneyRecord,
+}
+
 #[derive(Clone)]
 pub(crate) struct ShownName {
     pub(crate) base: String,
@@ -350,6 +361,7 @@ pub(crate) struct Inner {
     status: VaultStatus,
     last_filed: HashMap<String, String>,
     undo_records: HashMap<i64, FilingUndoRecord>,
+    money_set_undo: HashMap<i64, MoneySetUndoRecord>,
     next_filing_seq: u64,
     session_created_year_dirs: HashSet<String>,
     shown_names: HashMap<i64, ShownName>,
@@ -583,6 +595,7 @@ impl AppState {
                 },
                 last_filed: HashMap::new(),
                 undo_records: HashMap::new(),
+                money_set_undo: HashMap::new(),
                 next_filing_seq: 1,
                 session_created_year_dirs: HashSet::new(),
                 shown_names: HashMap::new(),
@@ -695,6 +708,7 @@ impl AppState {
                     status,
                     last_filed: HashMap::new(),
                     undo_records: HashMap::new(),
+                    money_set_undo: HashMap::new(),
                     next_filing_seq: 1,
                     session_created_year_dirs,
                     shown_names: HashMap::new(),

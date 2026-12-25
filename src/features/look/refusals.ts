@@ -2,7 +2,7 @@
 import { NOTES } from '../desk/messages';
 
 /** What was asked, as in "couldn't be moved". */
-export type Deed = 'moved' | 'renamed' | 'turned' | 'read again' | 'shown';
+export type Deed = 'moved' | 'renamed' | 'turned' | 'read again' | 'shown' | 'saved';
 
 /** The move, or its Undo, happened, but a later check of the paper or its details did not finish. */
 export function movedButNotChecked(code: string, message?: string | null): boolean {

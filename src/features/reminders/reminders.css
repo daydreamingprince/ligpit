@@ -21,10 +21,11 @@
 .deskcal-slip b { font-weight: var(--weight-semibold); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .deskcal-due { color: var(--color-expiry); flex: none; }
 .deskcal-more { color: var(--color-ink-secondary); flex: none; border-left: 1px solid var(--color-control-border); padding-left: var(--space-3); }
-/* Under an open drawer only the slip fits, so the calendar page is left off. */
+/* Under an open drawer the leaf drops its week row so it still fits on the ledge without covering the drawer. */
 .win:has(.shelfview) .deskcal { bottom: -5px; }
-.win:has(.shelfview) .deskcal .leaf { display: none; }
-.win:has(.shelfview) .deskcal-slip { margin-left: 0; border-radius: var(--radius-sm); }
+.win:has(.shelfview) .deskcal .leaf-week { display: none; }
+.win:has(.shelfview) .deskcal .leaf-day { margin-top: 1px; }
+.win:has(.shelfview) .deskcal-slip { margin-left: -3px; }
 .deskcal:hover .leaf { transform: rotate(-6deg) translateY(-3px); }
 
 /* ---------- the list: pages and slips laid out on the desk ---------- */
@@ -93,15 +94,15 @@
 .coming-failed { text-align: center; padding: var(--space-6); }
 
 /* ---------- when to tell you ---------- */
-.times { flex: none; width: 340px; align-self: flex-start; max-height: calc(100% - var(--space-4)); overflow-y: auto; scrollbar-width: thin; background: var(--color-paper); border-radius: var(--radius-sm); box-shadow: var(--shadow-sheet); padding: var(--space-4) var(--space-4) var(--space-3); display: flex; flex-direction: column; gap: var(--space-3); margin-top: 2px; }
+.times { flex: none; width: min(21.25rem, 44vw); align-self: flex-start; max-height: calc(100% - var(--space-4)); overflow-y: auto; scrollbar-width: thin; background: var(--color-paper); border-radius: var(--radius-sm); box-shadow: var(--shadow-sheet); padding: var(--space-4) var(--space-4) var(--space-3); display: flex; flex-direction: column; gap: var(--space-3); margin-top: 2px; }
 .times h2 { font-size: var(--text-lg); font-weight: var(--weight-semibold); }
 .times h2:focus { outline: none; }
 .times ul { display: flex; flex-direction: column; }
 .times li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); padding: 6px 0; border-top: 1px solid var(--color-hairline); }
 .times label { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
 .times label::before { content: ''; width: 10px; height: 12px; border-radius: 2px; background: var(--c); }
-.times label { flex: 0 0 7rem; }
-.times select { flex: 1 1 11rem; min-width: 0; font-size: var(--text-xs); }
+.times label { flex: 0 0 6rem; }
+.times select { flex: 1 1 12rem; min-width: 0; font-size: var(--text-xs); padding-right: 28px; }
 .times-blocked { font-size: var(--text-sm); border-left: 3px solid var(--color-expiry); padding-left: var(--space-3); }
 .switch { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); font-weight: var(--weight-semibold); border-radius: var(--radius-sm); padding: 2px 0; }
 .switch i { flex: none; width: 36px; height: 20px; border-radius: 10px; border: 1px solid var(--color-control-border); position: relative; }
@@ -112,7 +113,7 @@
 .coming-slip { left: 50%; translate: -50% 0; bottom: var(--space-3); }
 
 @container (max-width: 1080px) {
-  .times { width: 320px; }
+  .times { width: min(20rem, 44vw); }
   .coming-body { gap: var(--space-3); padding-right: var(--space-3); }
   .coming-list { padding-left: var(--space-4); padding-right: var(--space-2); }
   /* Beside the notice times the buttons go under the words, the same way on every slip. */

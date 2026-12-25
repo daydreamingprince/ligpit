@@ -204,6 +204,29 @@ in neither case is the shop remembered or other papers filled. Choosing a
 currency through `money_set_currency` counts as choosing; clearing with `null`
 does not.
 
+### `MoneyPaperView`
+
+```json
+{
+  "docKind": "receipt",
+  "money": {
+    "totalMinor": "125000",
+    "currency": "PHP",
+    "moneyDirection": "out",
+    "amountNeedsCheck": false,
+    "currencyIsGuess": false
+  }
+}
+```
+
+Returned by `money_get`, `money_set` and `money_undo`. `docKind` is the
+paper's kind (`receipt`, `warranty`, `bill`, `id`, `medical`, `letter` or
+`unknown`) and `money` has the same shape and meaning as the `money` field of
+`SuggestionView`: the saved money record first, else a reading from the saved
+text, and `null` when there is no amount reading. A guessed currency is shown
+with `currencyIsGuess: true`; an amount with no currency is in hundredths
+(`currency: null`).
+
 ### `FileResult`
 
 ```json
@@ -728,6 +751,85 @@ command takes the file gates for every index row with the same content hash in
 ascending id order, then the content gate, then the shared folder lock, before
 writing. Only filed papers can be changed; an unfiled paper with no saved
 record returns `notFiled`.
+
+### `money_get(id)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `id` | number | Index id of a paper. |
+
+Result: `MoneyPaperView`.
+
+Reads the paper's kind and money without changing the file, index or money
+record. A damaged or newer money record is refused with `moneyFailed` or
+`newerLigpit` and left untouched. Missing or removed papers return `notFound`.
+
+### `money_set(id, totalMinor?, currency?, moneyDirection?)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `id` | number | Index id of a filed paper. |
+| `totalMinor` | string or null, optional | Whole smallest units as text; an empty string removes the amount. Absent or null leaves it unchanged. |
+| `currency` | string or null, optional | Three-letter ISO 4217 code; absent or null leaves it unchanged. An empty or unknown code is invalid. |
+| `moneyDirection` | string or null, optional | `out`, `in` or `notPayment`; absent or null leaves it unchanged. |
+
+Result: `MoneyPaperView` for the paper after the change.
+
+Changes only the parts given and returns the paper's kind and money in the same
+reply, so the window needs no second call. The command takes the same file
+gates, content gate and folder lock as `money_set_currency`, and reads the
+record under that lock. A damaged or newer money record is refused with
+`moneyFailed` or `newerLigpit` and left exactly as it was; `fileChanged`
+refuses when the file changed outside Ligpit. Invalid values return
+`invalidAmount` before anything is written. Only filed papers can gain a
+record: an unfiled paper with no saved record returns `notFiled`. A call with
+no answer (`totalMinor`, `currency` and `moneyDirection` all absent or null)
+never saves a record: it returns the current view without writing. A call
+whose edits equal the current record also writes nothing.
+
+Giving a total or a currency makes the record `typed` and marks the values
+given or already typed; values that came from reading or backfill stay
+untyped and still follow the newest reading. Giving a total sets it in the
+currency's scale (or hundredths when there is no currency) and clears
+`amountNeedsCheck`; giving an empty total removes it. Giving a currency alone
+rescales the saved total by the same checked rule as `money_set_currency` and
+can set `amountNeedsCheck` when the change is not exact. Giving only
+`moneyDirection` changes the direction and marks the record typed without
+fixing the amount or currency. Editing the amount alone never remembers a shop
+currency; choosing a currency (a non-null `currency` when the record has one
+after the edit) records a new currency-choice time for the paper's normalised
+shop and wakes the background money fill, just as choosing through
+`money_set_currency` does. Remembering a shop follows the same shop and
+currency rules documented under `suggest_file`.
+
+Each successful write keeps one Undo snapshot per paper; a later change on the
+same paper replaces the previous snapshot. The snapshot is kept in memory,
+keyed to the paper id, content hash and Vault, and is dropped after `money_undo`
+or when Ligpit restarts.
+
+### `money_undo(id)`
+
+Arguments:
+
+| Argument | Type | Meaning |
+| --- | --- | --- |
+| `id` | number | Index id of a paper changed by `money_set`. |
+
+Result: `MoneyPaperView` for the paper after Undo.
+
+Takes back the last `money_set` on this paper exactly: the previous money
+record is restored, or the record written from nothing is removed. It takes
+the same file gates and content gate, and refuses with `nothingToUndo` when
+there is no snapshot for this paper in this Vault or with `fileChanged` when
+the record is no longer the one `money_set` wrote. A refused Undo changes
+nothing and keeps the snapshot. Restoring a record through Undo puts back the
+shop's earlier state, so a remembered shop currency that came only from the
+undone choice stops applying to later papers. Damaged or newer records are
+left untouched.
 
 ### `move_file(id, shelf, date?)`
 

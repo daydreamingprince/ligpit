@@ -5,7 +5,7 @@ import { titleFromFilename } from '../features/desk/format';
 import { FAILURE_MESSAGES, installFakeCore, normalizeRequestedFilename, sanitizeComponent } from './fakeCore';
 import { fake } from './papers';
 import {
-  comingUp, doneReminder, fileFile, getFile, getReminderSettings, getPreviewText, listInbox, listReminders, listShelf, moneySetCurrency, moveFile, onOcrProgress, readAgain, recentFilings,
+  comingUp, doneReminder, fileFile, getFile, getReminderSettings, getPreviewText, listInbox, listReminders, listShelf, moneyGet, moneySet, moneySetCurrency, moneyUndo, moveFile, onOcrProgress, readAgain, recentFilings,
   removalCheck, removeFile, removeReminder, renameFile, requestNotificationPermission, restoreRemoved, rotateFile, search, setReminder, setReminderNotices, setReminderTimes, shelfSummary, snoozeReminder, suggestFile, undoDone, undoSnooze, undoFiling, vaultUseExisting,
 } from '../lib/ipc';
 
@@ -690,6 +690,94 @@ const steps: { rust: string; run: () => Promise<void> }[] = [
       expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '980', currency: 'JPY', amountNeedsCheck: false });
       await fileFile(2, { shelf: 'Receipts' });
       expect((await suggestFile(2)).money).toMatchObject({ totalMinor: '1234', currency: 'KWD', currencyIsGuess: true, amountNeedsCheck: true });
+    },
+  },
+  {
+    rust: 'src-tauri/tests/money_filing.rs::money_set_changes_amount_currency_and_direction_with_typed_marks_and_get_is_read_only',
+    run: async () => {
+      const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+      paper.suggestion.money = { totalMinor: '125000', currency: 'PHP', moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
+      const core = installFakeCore({ inbox: [paper] });
+      await fileFile(1, { shelf: 'Receipts' });
+      const read = await moneyGet(1);
+      expect(read).toEqual({
+        docKind: 'receipt',
+        money: { totalMinor: '125000', currency: 'PHP', moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false },
+      });
+      expect(core.called('money_set')).toHaveLength(0);
+      expect(await moneySet(1, { totalMinor: '99900' })).toEqual({
+        docKind: 'receipt',
+        money: { totalMinor: '99900', currency: 'PHP', moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false },
+      });
+      expect(await moneySet(1, { currency: 'JPY' })).toEqual({
+        docKind: 'receipt',
+        money: { totalMinor: '999', currency: 'JPY', moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false },
+      });
+      expect((await moneySet(1, { moneyDirection: 'notPayment' })).money?.moneyDirection).toBe('notPayment');
+      expect(await moneySet(1, { totalMinor: '' })).toEqual({
+        docKind: 'receipt',
+        money: { totalMinor: null, currency: 'JPY', moneyDirection: 'notPayment', amountNeedsCheck: false, currencyIsGuess: false },
+      });
+      expect(await refusal(moneySet(1, { totalMinor: '12.5' }))).toMatchObject({ code: 'invalidAmount', message: "That amount isn't valid." });
+      expect(await refusal(moneySet(1, { currency: 'ZZZ' }))).toMatchObject({ code: 'invalidAmount', message: "That currency isn't valid." });
+      expect(await refusal(moneySet(1, { moneyDirection: 'sideways' as never }))).toMatchObject({ code: 'invalidAmount', message: "That money direction isn't valid." });
+      expect((await moneyGet(1)).money?.totalMinor).toBeNull();
+    },
+  },
+  {
+    rust: 'src-tauri/tests/money_filing.rs::money_set_remembers_a_shop_only_when_currency_chosen_and_undo_restores_exact_records',
+    run: async () => {
+      const papers = [1, 2, 3, 4].map((id) => {
+        const paper = fake(id, 'receipt', { date: '2026-04-18', store: 'Corner Shop' });
+        paper.suggestion.money = { totalMinor: '4500', currency: null, moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
+        return paper;
+      });
+      installFakeCore({ inbox: papers });
+      await fileFile(1, { shelf: 'Receipts' });
+      await fileFile(2, { shelf: 'Receipts' });
+      expect((await moneySet(1, { totalMinor: '5500' })).money?.totalMinor).toBe('5500');
+      await fileFile(3, { shelf: 'Receipts' });
+      expect((await suggestFile(3)).money?.currency).toBeNull();
+      expect((await moneyUndo(1)).money).toMatchObject({ totalMinor: '4500', currency: null });
+      expect(await refusal(moneyUndo(1))).toMatchObject({ code: 'nothingToUndo', message: "There's nothing to undo." });
+      expect((await moneySet(1, { currency: 'JPY' })).money).toMatchObject({ totalMinor: '45', currency: 'JPY' });
+      await fileFile(4, { shelf: 'Receipts' });
+      expect((await suggestFile(4)).money?.currency).toBe('JPY');
+      expect((await moneyUndo(1)).money).toMatchObject({ totalMinor: '4500', currency: null });
+      const afterUndo = fake(5, 'receipt', { date: '2026-04-18', store: 'Corner Shop' });
+      afterUndo.suggestion.money = { totalMinor: '4500', currency: null, moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
+      const core = installFakeCore({ inbox: [...papers, afterUndo] });
+      await fileFile(1, { shelf: 'Receipts' });
+      await moneySet(1, { currency: 'JPY' });
+      await moneyUndo(1);
+      await fileFile(5, { shelf: 'Receipts' });
+      expect((await suggestFile(5)).money?.currency).toBeNull();
+      expect(core.called('money_undo')).toHaveLength(1);
+      const empty = fake(6, 'letter', { date: '2026-04-18' });
+      installFakeCore({ inbox: [empty] });
+      await fileFile(6, { shelf: 'Important' });
+      expect((await moneySet(6, { totalMinor: '100', currency: 'USD' })).money?.currency).toBe('USD');
+      expect((await moneyUndo(6)).money).toBeNull();
+    },
+  },
+  {
+    rust: 'src-tauri/tests/money_filing.rs::money_set_refuses_unfiled_and_damaged_or_newer_records_and_no_answer_writes_nothing',
+    run: async () => {
+      const paper = fake(1, 'receipt', { date: '2026-04-19' });
+      paper.suggestion.money = { totalMinor: '125000', currency: 'PHP', moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
+      const core = installFakeCore({ inbox: [paper] });
+      expect(await refusal(moneySet(1, { totalMinor: '100' }))).toMatchObject({ code: 'notFiled', message: 'File this paper first, then change its amount.' });
+      expect(await refusal(moneySet(1, {}))).toMatchObject({ code: 'notFiled' });
+      await fileFile(1, { shelf: 'Receipts' });
+      expect((await moneySet(1, {})).docKind).toBe('receipt');
+      expect(core.called('money_set')).toHaveLength(3);
+      expect((await moneyGet(1)).money).toMatchObject({ totalMinor: '125000', currency: 'PHP' });
+      core.fail('money_get', 'moneyFailed', 'This paper’s saved amount is damaged.');
+      expect(await refusal(moneyGet(1))).toMatchObject({ code: 'moneyFailed' });
+      core.fail('money_get', 'newerLigpit', 'A newer Ligpit saved this paper. Update Ligpit to change it.');
+      expect(await refusal(moneyGet(1))).toMatchObject({ code: 'newerLigpit' });
+      core.fail('money_get', '');
+      expect((await moneyGet(1)).money?.totalMinor).toBe('125000');
     },
   },
   {

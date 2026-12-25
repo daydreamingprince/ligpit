@@ -2,7 +2,7 @@
 import { emit } from '@tauri-apps/api/event';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import {
-  SHELVES, type AmountReading, type DocKind, type FileEdits, type FileView, type ImportedFile, type MoneyDirection, type OcrProgress, type OcrState, type Shelf, type ShelfSummary, type SuggestionView, type VaultInspect, type VaultStatus,
+  SHELVES, type AmountReading, type DocKind, type FileEdits, type FileView, type ImportedFile, type MoneyDirection, type MoneyPaperView, type OcrProgress, type OcrState, type Shelf, type ShelfSummary, type SuggestionView, type VaultInspect, type VaultStatus,
 } from '../lib/ipc';
 import { buildPaper } from '../features/desk/paperModel';
 import { isCurrency, placesOf } from '../features/money/money';
@@ -506,6 +506,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   type MoneyEditError = { error: { code: string; message: string } };
   const moneyRecords = new Map<string, FakeMoneyRecord>();
   const filedMoneyUndo = new Map<number, { before?: FakeMoneyRecord; after?: FakeMoneyRecord }>();
+  const moneySetUndo = new Map<number, { sha: string; previous?: FakeMoneyRecord; written: FakeMoneyRecord }>();
   let typedClock = 0;
   const MAX_I64 = 9223372036854775807n;
   const MIN_I64 = -9223372036854775808n;
@@ -1758,7 +1759,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     'list_inbox', 'get_file', 'suggest_file', 'describe_files', 'file_file', 'move_file', 'rename_file',
     'rotate_file', 'read_again', 'show_in_folder', 'undo_filing', 'removal_check', 'remove_file',
     'restore_removed', 'get_preview_text', 'get_page_image', 'get_page_count', 'shelf_summary',
-    'list_shelf', 'recent_filings', 'search',
+    'list_shelf', 'recent_filings', 'search', 'money_get', 'money_set', 'money_undo',
   ]);
 
   // The Money page: filed papers with amounts, and the two answers it can give.
@@ -1766,8 +1767,93 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   for (const paper of money.papers) papers.set(paper.view.id, paper);
   const amounts = structuredClone(money.data);
   const unasked = new Map<number, string | null>();
+  const moneyPaperFor = (id: number): FakePaper | undefined => {
+    const paper = paperFor(id);
+    if (paper) return paper;
+    findDrawn(id);
+    return drawn.get(id);
+  };
+  const moneyViewFor = (id: number): MoneyPaperView | { error: { code: string; message: string } } => {
+    if (binned.has(id)) return { error: { code: 'notFound', message: FAILURE_MESSAGES.notFound! } };
+    const paper = moneyPaperFor(id);
+    if (!paper) return { error: { code: 'notFound', message: FAILURE_MESSAGES.notFound! } };
+    const live = moved.get(id)?.current;
+    const kind = paper.suggestion.docKind;
+    const store = live?.store ?? paper.suggestion.store ?? paper.view.store ?? null;
+    const preview = moneyPreview(paper.view.sha256, kind, null, store);
+    if ('error' in preview) return preview;
+    return { docKind: kind, money: preview.view };
+  };
   Object.assign(handlers, {
     money_list: () => structuredClone(amounts),
+    money_get: (a: Record<string, unknown>) => {
+      const view = moneyViewFor(a.id as number);
+      if ('error' in view) return failure(view.error.code, view.error.message);
+      return view;
+    },
+    money_set: (a: Record<string, unknown>) => {
+      const id = a.id as number;
+      if (binned.has(id)) return failure('notFound');
+      const paper = moneyPaperFor(id);
+      if (!paper) return failure('notFound');
+      const preparedResult = prepareMoneyEdits({
+        totalMinor: a.totalMinor as string | null | undefined,
+        currency: a.currency as string | null | undefined,
+        moneyDirection: a.moneyDirection as MoneyDirection | null | undefined,
+      });
+      if ('error' in preparedResult) {
+        return failure(preparedResult.error.code, preparedResult.error.message);
+      }
+      const prepared = preparedResult.money;
+      const live = moved.get(id)?.current;
+      const view = live ?? paper.view;
+      const filed = moved.has(id) || paper.view.shelf !== null;
+      const sha = view.sha256;
+      const existing = moneyRecords.get(sha);
+      if (!existing && !filed) {
+        return failure('notFiled', 'File this paper first, then change its amount.');
+      }
+      if (!prepared.hasMoney) {
+        const unchanged = moneyViewFor(id);
+        if ('error' in unchanged) return failure(unchanged.error.code, unchanged.error.message);
+        return unchanged;
+      }
+      const kind = paper.suggestion.docKind;
+      const store = live?.store ?? paper.suggestion.store ?? paper.view.store ?? null;
+      const before = existing ? cloneRecord(existing) : undefined;
+      const record = existing ? cloneRecord(existing) : (() => {
+        const reading = readingWithChoices(readingForSha(sha), kind, store);
+        return reading ? recordFromReading(reading, kind) : newMoneyRecord(kind);
+      })();
+      const error = applyMoneyEdits(record, prepared);
+      if (error) return failure(error.error.code, error.error.message);
+      const choseCurrency = prepared.currency !== undefined && record.currency !== null;
+      if (choseCurrency) record.typedAt = ++typedClock;
+      if (!existing || JSON.stringify(record) !== JSON.stringify(existing)) {
+        moneyRecords.set(sha, record);
+        moneySetUndo.set(id, { sha, previous: before, written: cloneRecord(record) });
+      }
+      return moneyViewFor(id);
+    },
+    money_undo: (a: Record<string, unknown>) => {
+      const id = a.id as number;
+      if (binned.has(id)) return failure('notFound');
+      const paper = moneyPaperFor(id);
+      if (!paper) return failure('notFound');
+      const view = moved.get(id)?.current ?? paper.view;
+      const snapshot = moneySetUndo.get(id);
+      if (!snapshot || snapshot.sha !== view.sha256) {
+        return failure('nothingToUndo', "There's nothing to undo.");
+      }
+      const current = moneyRecords.get(view.sha256);
+      if (!current || JSON.stringify(current) !== JSON.stringify(snapshot.written)) {
+        return failure('fileChanged', 'This file changed, so nothing was changed.');
+      }
+      if (snapshot.previous) moneyRecords.set(view.sha256, cloneRecord(snapshot.previous));
+      else moneyRecords.delete(view.sha256);
+      moneySetUndo.delete(id);
+      return moneyViewFor(id);
+    },
     money_set_currency: (a: Record<string, unknown>) => {
       const demoPaper = amounts.papers.find((p) => p.id === a.id);
       if (demoPaper) {

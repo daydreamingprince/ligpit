@@ -66,6 +66,22 @@ const amount = (title: string, key: string, money: NonNullable<ReturnType<typeof
   paper.total = money.currency ? formatMoney(minor, money.currency) : formatNumber(minor, null);
   return { title, scenario: { shelves: SHELVES, inbox: [paper] } };
 };
+const filedAmountScene = (title: string, money?: NonNullable<ReturnType<typeof fake>['suggestion']['money']>): Scene => {
+  const paper = fake(1, 'receipt');
+  if (money) {
+    paper.suggestion.money = money;
+    const minor = BigInt(money.totalMinor ?? '0');
+    paper.total = money.currency ? formatMoney(minor, money.currency) : formatNumber(minor, null);
+  }
+  return {
+    title,
+    scenario: {
+      shelves: [[0, null], [0, null], [0, null], [0, null], [0, null], [0, null]],
+      inbox: [paper],
+    },
+    after: async () => (await import('../features/look/drawerScenes')).filedAmount(),
+  };
+};
 const read = { totalMinor: '124000', currency: 'PHP', moneyDirection: 'out' as const, amountNeedsCheck: false, currencyIsGuess: false };
 const keyOn = (key: string) => () => void window.dispatchEvent(new KeyboardEvent('keydown', { key }));
 
@@ -84,6 +100,9 @@ export const SCENES: Record<string, Scene> = {
   'amount-known': amount('A receipt with its amount', 'receipt', read),
   'amount-unknown': amount('A receipt with no clear currency', 'receipt', { ...read, currency: null }),
   'amount-doubt': amount('An amount that was hard to read', 'bill', { ...read, totalMinor: '59050', amountNeedsCheck: true }),
+  'filed-amount': filedAmountScene('A filed receipt with its amount', read),
+  'filed-amount-add': filedAmountScene('A filed receipt with no amount'),
+  'filed-amount-ask': filedAmountScene('A filed receipt with an unknown currency', { ...read, currency: null }),
 
   ...reminderScenes(desk('warranty')),
   'first-run': { title: 'First run', scenario: { status: { state: 'noVault', vault: null } } },

@@ -342,7 +342,10 @@ fn canonical_vault_root(session: &VaultSession) -> Result<PathBuf, CommandError>
     }
 }
 
-fn ensure_row_path_inside_vault(session: &VaultSession, row: &FileRow) -> Result<(), CommandError> {
+pub(crate) fn ensure_row_path_inside_vault(
+    session: &VaultSession,
+    row: &FileRow,
+) -> Result<(), CommandError> {
     validate_row_rel_path(row)?;
     let root = canonical_vault_root(session)?;
     let path = session.root.join(&row.vault_rel_path);
@@ -1251,7 +1254,7 @@ fn is_image_ext(ext: &str) -> bool {
     crate::intake::is_image_extension(ext)
 }
 
-fn filed_shelf_kind(row: &FileRow) -> Option<ShelfKind> {
+pub(crate) fn filed_shelf_kind(row: &FileRow) -> Option<ShelfKind> {
     if let Some(name) = row.shelf.as_deref() {
         if let Some(shelf) = shelf_from_str(name) {
             return Some(shelf);
@@ -1304,7 +1307,7 @@ fn map_money_read_error_ref(error: &money::MoneyError) -> CommandError {
     }
 }
 
-fn map_money_read_error(error: money::MoneyError) -> CommandError {
+pub(crate) fn map_money_read_error(error: money::MoneyError) -> CommandError {
     map_money_read_error_ref(&error)
 }
 
@@ -1390,7 +1393,7 @@ fn map_money_write_error(_error: money::MoneyError) -> CommandError {
     CommandError::new("moneyFailed", "This paper's amount couldn't be saved.")
 }
 
-fn write_money_record(root: &Path, record: &MoneyRecord) -> Result<(), CommandError> {
+pub(crate) fn write_money_record(root: &Path, record: &MoneyRecord) -> Result<(), CommandError> {
     if super::take_fail_next_money_write() {
         return Err(map_money_write_error(money::MoneyError::Io {
             path: root.to_path_buf(),
