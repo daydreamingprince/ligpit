@@ -596,6 +596,13 @@ impl AppState {
                 .and_then(|key| crate::money::remembered_shop_currency(&session.root, key));
             crate::money::restore_trashed_bytes(&session.root, &record.row.sha256, money_bytes)
                 .map_err(|_| restore_failed_error())?;
+            if let Ok(Some(mut kept)) = crate::money::read(&session.root, &record.row.sha256) {
+                if !metadata::same_rel_path(&kept.last_known_rel_path, &restored_rel_path) {
+                    kept.last_known_rel_path = restored_rel_path.clone();
+                    crate::money::restore(&session.root, &kept)
+                        .map_err(|_| restore_failed_error())?;
+                }
+            }
             if let Some(key) = restore_shop_key.as_deref() {
                 let answer_after = crate::money::remembered_shop_currency(&session.root, key);
                 if restore_answer_before != answer_after {
@@ -610,6 +617,13 @@ impl AppState {
         if let Some(qr_bytes) = record.removed_qr.as_deref() {
             crate::qr::restore_trashed_bytes(&session.root, &record.row.sha256, qr_bytes)
                 .map_err(|_| restore_failed_error())?;
+            if let Ok(Some(mut kept)) = crate::qr::read_record(&session.root, &record.row.sha256) {
+                if !metadata::same_rel_path(&kept.last_known_rel_path, &restored_rel_path) {
+                    kept.last_known_rel_path = restored_rel_path.clone();
+                    crate::qr::write_record(&session.root, &kept)
+                        .map_err(|_| restore_failed_error())?;
+                }
+            }
         }
         if !super::take_fail_next_index_update() {
             let _ = session.db.restore_removed_row(&restored_row, &ocr_text);

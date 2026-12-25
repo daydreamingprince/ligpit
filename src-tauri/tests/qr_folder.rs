@@ -2080,3 +2080,44 @@ fn qr_picture_filed_as_a_receipt_restores_both_records_through_amount_currency_u
         .iter()
         .any(|record| record.sha256 == sha2 && record.last_known_rel_path == qr_rel2));
 }
+
+#[test]
+fn restoring_a_removed_qr_picture_with_a_taken_name_updates_the_record_path_and_search() {
+    let env = Env::new("qr-folder-remove-taken-record-path");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-7741"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, original_rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let labelled = state
+        .qr_set_labels(&sha, QrKind::Wifi, Some("Sample Home"), None)
+        .expect("save name");
+    let original_path = labelled.last_known_rel_path.clone();
+    assert_eq!(original_path, original_rel);
+    state.remove_file(id).expect("remove QR picture");
+    write_file(&env.path(&original_path), b"another paper now lives here");
+    let restored = state.restore_removed(id).expect("restore with taken name");
+    assert_eq!(restored.restored_name, "changed");
+    assert_ne!(restored.file.path, original_path);
+    let record = read_record(&env.root, &sha)
+        .expect("record reads")
+        .expect("record restored");
+    assert_eq!(
+        record.last_known_rel_path, restored.file.path,
+        "the QR record must follow the restored picture name"
+    );
+    assert!(
+        state
+            .search("Sample Home")
+            .expect("search")
+            .results
+            .iter()
+            .any(|hit| hit.path == restored.file.path),
+        "search finds the restored QR picture at its new path"
+    );
+}

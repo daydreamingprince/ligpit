@@ -1679,3 +1679,28 @@ fn real_system_trash_moves_and_puts_back_an_invented_file() {
         "the file should have left the Trash"
     );
 }
+
+#[test]
+fn restoring_a_taken_name_moves_the_kept_money_record_path_too() {
+    let (env, state) = fixture(
+        mock_engine("Pine Mart\nTOTAL 45.00\nThank you"),
+        "ligpit-remove-money-taken",
+    );
+    let (id, _rel, sha) = import_ready(&state, env.temp.path(), "money.png", 61);
+    let filed = money_file_paper(&state, id, "4500", "PHP", "Pine Mart");
+    let original_path = filed.file.path.clone();
+    state.remove_file(id).expect("remove");
+    write_file(&env.vault_file(&original_path), b"another paper now lives here");
+    let restored = state.restore_removed(id).expect("restore with taken name");
+    assert_eq!(restored.restored_name, "changed");
+    assert_ne!(restored.file.path, original_path);
+    let kept = money::read(&env.root, &sha)
+        .expect("read money")
+        .expect("money record exists");
+    assert_eq!(kept.currency.as_deref(), Some("PHP"));
+    assert_eq!(kept.total_minor.as_deref(), Some("4500"));
+    assert_eq!(
+        kept.last_known_rel_path, restored.file.path,
+        "a kept money record must follow the restored file name"
+    );
+}
