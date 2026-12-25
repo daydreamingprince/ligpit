@@ -220,6 +220,42 @@ describe('the desk', () => {
   });
 });
 
+describe('arriving in a place', () => {
+  it('puts the keyboard where the work starts, never on the way back', async () => {
+    await open({ inbox: two() });
+    await press('u');
+    await waitFor(() => expect(document.querySelector('.coming')?.contains(document.activeElement), `coming: ${document.activeElement?.className}`).toBe(true));
+    expect(document.activeElement?.closest('button')?.textContent ?? '').not.toContain('Back to desk');
+    await press('Escape');
+  });
+
+  it('has the way back first in every shown header, as an open drawer does, and its own keys card', async () => {
+    await open({ inbox: two() });
+    await press('u');
+    const head = await waitFor(() => document.querySelector('.placehead')!);
+    expect(head.firstElementChild!.textContent).toContain('Back to desk');
+    await press('?');
+    expect(screen.getByRole('dialog', { name: 'Keys in Coming Up' })).toBeTruthy();
+    await press('?');
+    await act(async () => fireEvent.click(head.firstElementChild!));
+  });
+
+  it('shows no button, key or other way into Money or QR codes in 0.2', async () => {
+    await open({ inbox: two() });
+    for (const name of ['Money', 'QR codes']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
+    await press('r');
+    await press('q');
+    expect(document.querySelector('.money, .qr')).toBeNull();
+    expect(document.querySelectorAll('a[href*="money"], a[href*="qr"]')).toHaveLength(0);
+    await press('?');
+    const keys = await screen.findByRole('dialog', { name: 'Keys on the desk' });
+    expect(keys).not.toHaveTextContent('Money');
+    expect(keys).not.toHaveTextContent('QR codes');
+  });
+});
+
 describe('a button that goes away when it is used', () => {
   const use = async (element: HTMLElement) => {
     element.focus();

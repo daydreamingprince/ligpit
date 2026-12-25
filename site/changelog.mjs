@@ -49,9 +49,13 @@ function notes(entry, prefix) {
     prefix && jumps.length > 1 ? `<p class="jumps">${jumps.map(s => `<a${known(s) ? ' class="known"' : ''} href="#${prefix}-${slug(s.title)}">${escape(s.title)} <span>${count(s)}</span></a>`).join(' ')}</p>` : '',
     ...entry.sections.map(s => s.forDevelopers
       ? `<details class="section dev">\n<summary>${escape(s.title)}</summary>\n${lists(s)}\n</details>`
-      : `<section class="section${known(s) ? ' known' : ''}">\n<h3${prefix ? ` id="${prefix}-${slug(s.title)}"` : ''}>${escape(s.title)}</h3>\n${lists(s, prefix && `${prefix}-${slug(s.title)}`)}\n</section>`)
+      : `<section class="section${known(s) ? ' known' : ''}">\n<h3${prefix ? ` id="${prefix}-${slug(s.title)}"` : ''}>${escape(s.title)}</h3>\n${lists(s, prefix && `${prefix}-${slug(s.title)}`)}\n</section>`),
+    paragraphs(entry.outro ?? [])
   ].filter(Boolean).join('\n');
 }
+
+/* an Unreleased part with nothing listed, as right after a release, is not shown */
+const versions = log.versions.filter(e => e.date || e.sections.length);
 
 const stamp = e => `<div class="margin" aria-hidden="true"><p class="stamp ${e.date ? 'released' : 'draft'}">${e.date ? dateWords(e.date, true) : 'In progress'}<small>${e.date ? `version ${escape(e.version)}` : 'not released yet'}</small></p></div>`;
 const entry = (e, first) => {
@@ -96,7 +100,7 @@ const page = `<!doctype html>
 <div class="about">
 ${paragraphs(log.intro)}
 </div>
-${log.versions.map((e, i) => entry(e, i === 0)).join('\n')}
+${versions.map((e, i) => entry(e, i === 0)).join('\n')}
 </main>
 <footer class="foot"><nav aria-label="Footer"><a href="/">Home</a><a href="/get/">Get Ligpit</a><a href="/help/">Help</a><a href="/changelog/" aria-current="page">What’s new</a><a href="https://github.com/daydreamingprince/ligpit">Source code</a><a href="https://github.com/sponsors/daydreamingprince">Support</a></nav></footer>
 </body>
@@ -113,9 +117,9 @@ const feed = `<?xml version="1.0" encoding="utf-8"?>
 <id>${SITE}/changelog/</id>
 <link href="${SITE}/changelog/"/>
 <link rel="self" type="application/atom+xml" href="${SITE}/changelog/feed.xml"/>
-<updated>${log.versions.map(when).sort().at(-1)}</updated>
+<updated>${versions.map(when).sort().at(-1)}</updated>
 <author><name>Ligpit</name></author>
-${log.versions.map(e => `<entry>
+${versions.map(e => `<entry>
 <title>${e.date ? `Version ${escape(e.version)}` : 'In progress, not released yet'}</title>
 <id>${SITE}/changelog/#${idOf(e)}</id>
 <link href="${SITE}/changelog/#${idOf(e)}"/>
@@ -126,7 +130,7 @@ ${log.versions.map(e => `<entry>
 `;
 
 /* the home page's row of known problems: the first sentence of each in the newest entry */
-const problems = log.versions[0].sections.filter(known).flatMap(s => [...s.items, ...s.groups.flatMap(g => g.items)])
+const problems = versions[0].sections.filter(known).flatMap(s => [...s.items, ...s.groups.flatMap(g => g.items)])
   .map(item => item.map(t => t.text).join('').split(/(?<=\.)\s/)[0]);
 const row = problems.length ? `<div><dt>Known problem${problems.length > 1 ? 's' : ''}</dt><dd>${problems.map(escape).join(' ')}</dd></div>\n` : '';
 const home = (await readFile(at('./public/index.html'), 'utf8')).replace(/(<!-- known problems: written by site\/changelog\.mjs -->\n)[\s\S]*?(<!-- end known problems -->)/, (_, a, b) => a + row + b);

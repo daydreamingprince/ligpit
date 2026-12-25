@@ -1,6 +1,6 @@
 # Releasing Ligpit
 
-Ligpit is in early development: the app exists, but there is no release yet. This page sets the rules for cutting releases and explains what the release workflow does.
+Ligpit is an early preview. This page sets the rules for cutting releases and explains what the release workflow does.
 
 ## Version numbers
 

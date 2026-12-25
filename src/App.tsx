@@ -22,8 +22,14 @@ import { Slip } from './features/shell/Slip';
 import { TopBar } from './features/shell/TopBar';
 import { isMac } from './features/shell/platform';
 import { ShelfView } from './features/look/ShelfView';
+import { MoneyPage } from './features/money/MoneyPage';
+import { QrView } from './features/qr/QrView';
+import { PLACE_KEYS, isPlaceEnabled, placesFor, type Place } from './features/shell/places';
 import { Preview } from './features/look/Preview';
 import { Search, type Recent } from './features/look/Search';
+import { ComingUp } from './features/reminders/ComingUp';
+import { DeskCalendar } from './features/reminders/DeskCalendar';
+import { createRemindersStore } from './features/reminders/store';
 import { capitalize, titleFromFilename } from './features/desk/format';
 import { onFileDrop, onImportProgress, onOcrProgress, openLink, pickFiles, recentFilings, SHELVES, type AboutLink, type FileView, type Shelf } from './lib/ipc';
 
@@ -147,7 +153,14 @@ function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id
   );
 }
 
-export default function App() {
+interface AppProps {
+  /** Development page only: shows every place and opens a hidden screen for its scenes and browser visits. */
+  dev?: boolean;
+  devPlace?: Place;
+}
+
+export default function App({ dev = false, devPlace }: AppProps = {}) {
+  const places = useMemo(() => placesFor(dev), [dev]);
   const [searching, setSearching] = useState(false);
   const [recent, setRecent] = useState<Recent[]>([]);
   const lastQuery = useRef('');
@@ -176,6 +189,41 @@ export default function App() {
   const [synced, setSynced] = useState(false);
   const [names, setNames] = useState(false);
   const desk = state.phase === 'desk';
+
+  const reminders = useMemo(createRemindersStore, []);
+  // Coming Up, Money and QR codes each take the desk's place, below the same top bar.
+  const [place, setPlace] = useState<Place | null>(dev ? devPlace ?? null : null);
+  const placeOpener = useRef<HTMLElement | null>(null);
+  const leave = useCallback(() => {
+    const from = placeOpener.current;
+    placeOpener.current = null;
+    setPlace(null);
+    // The desk comes back first; the calendar on it is a new element by then.
+    setTimeout(() => {
+      const target = from?.isConnected ? from : from?.matches('.deskcal') ? document.querySelector<HTMLElement>('.deskcal') : null;
+      if (target) target.focus();
+      else focusDesk();
+    });
+  }, []);
+  const go = useCallback((next: Place) => {
+    if (!isPlaceEnabled(next, dev)) return;
+    if (place === next) return leave();
+    if (!place) placeOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setPreview(null);
+    setSearching(false);
+    setOpened(null);
+    store.openMenu(false);
+    // A filing slip offers Undo, which would reach a desk that is out of sight.
+    if (store.getState().slip?.undo) store.hideSlip();
+    setPlace(next);
+  }, [place, leave, store, dev]);
+  useEffect(() => {
+    if (!desk) return;
+    void reminders.load();
+    const again = () => void reminders.load();
+    window.addEventListener('focus', again);
+    return () => window.removeEventListener('focus', again);
+  }, [reminders, desk, state.vaultPath, state.filed, state.touched]);
 
   useEffect(() => {
     if (!searching) return;
@@ -267,7 +315,8 @@ export default function App() {
       const live = store.getState();
       if (command && key === 'k') {
         event.preventDefault();
-        if (live.phase === 'desk') search();
+        // A code filling the screen stays in front until it is closed.
+        if (live.phase === 'desk' && !document.querySelector('.qr [aria-modal="true"]')) search();
         return;
       }
       if (command && key === 'o') {
@@ -278,7 +327,8 @@ export default function App() {
       // In a field or an editable word, Cmd/Ctrl+Z stays that field's own undo.
       if (command && key === 'z' && !event.shiftKey && !event.altKey && !typing(event.target)) {
         event.preventDefault();
-        if (!event.repeat) store.undo();
+        // In a place, Undo belongs to that place: nothing on the hidden desk is changed.
+        if (!event.repeat && !place) store.undo();
         return;
       }
       if (key === 'Escape') setDropping(false);
@@ -286,6 +336,18 @@ export default function App() {
       const single = onDesk(event.target);
       if (key === 'm' && single) {
         if (!event.repeat) void store.toggleMute();
+        return;
+      }
+      // The place keys work from the desk and from every place; a layer on top keeps them.
+      const to = PLACE_KEYS[key] ?? places.find((option) => option.key.toLowerCase() === key)?.id;
+      if (to) {
+        event.preventDefault();
+        if (!event.repeat && !document.querySelector('[role="dialog"]')) go(to);
+        return;
+      }
+      // Each place has its own keys. Money and QR codes close themselves on Escape.
+      if (place) {
+        if (key === 'Escape' && place === 'coming') leave();
         return;
       }
       // The number on a drawer's front. A held key opens nothing twice.
@@ -344,7 +406,7 @@ export default function App() {
     };
     window.addEventListener('keydown', keys);
     return () => window.removeEventListener('keydown', keys);
-  }, [store, search, choose, look, opened, backToDesk, openDrawer]);
+  }, [store, search, choose, look, opened, backToDesk, openDrawer, place, go, leave]);
 
   useEffect(() => {
     const front = () => void store.checkFolder();
@@ -360,7 +422,7 @@ export default function App() {
     if (active instanceof HTMLElement && active.isContentEditable) active.blur();
   };
 
-  const chosen = desk && state.view === 'desk' ? store.current() : null;
+  const chosen = desk && !place && state.view === 'desk' ? store.current() : null;
   const knownNow = papersNow(state.notice?.known ?? [], state.files, state.filed);
   const noticeLines = state.notice
     ? (state.notice.known?.length && !knownNow.length
@@ -377,6 +439,9 @@ export default function App() {
         onMute={() => void store.toggleMute()}
         onSearch={search}
         onAddFiles={() => void choose()}
+        place={place}
+        places={places}
+        onPlace={go}
         onOpenLink={openAboutLink}
       />
       <main className="main">
@@ -447,19 +512,33 @@ export default function App() {
             }}
           />
         )}
-        {desk && opened && <ShelfView shelf={opened} store={store} count={store.drawers().find((d) => d.shelf === opened)!.count} onLook={look} onBack={backToDesk} />}
-        {desk && !opened && <Desk store={store} onPreview={look} onChoose={() => void choose()} />}
+        {desk && place === 'money' && (
+          <MoneyPage onLook={look} onBack={leave} onAnnounce={store.announce} covered={searching || !!preview} revision={state.filed.length + state.touched.n} />
+        )}
+        {desk && place === 'coming' && <ComingUp store={reminders} onBack={leave} onLook={look} />}
+        {desk && place === 'codes' && (
+          <QrView
+            onClose={leave}
+            onAddFiles={() => {
+              leave();
+              void choose();
+            }}
+          />
+        )}
+        {desk && !place && opened && <ShelfView shelf={opened} store={store} count={store.drawers().find((d) => d.shelf === opened)!.count} onLook={look} onBack={backToDesk} />}
+        {desk && !place && !opened && <Desk store={store} onPreview={look} onChoose={() => void choose()} />}
       </main>
-      {desk && (
+      {desk && !place && (
         <>
           <div className="ledge">
+            <DeskCalendar store={reminders} onOpen={() => go('coming')} />
             <FolderNotices vault={state.vaultPath} />
           </div>
           <Drawers drawers={store.drawers()} chosen={chosen?.ready ? chosen.shelf : null} opened={opened} rise={rise} onOpen={openDrawer} got={state.mark} />
         </>
       )}
       <Slip
-        slip={desk ? state.slip : null}
+        slip={desk && !(place && state.slip?.undo) ? state.slip : null}
         onDone={store.hideSlip}
         onUndo={() => {
           store.undo();

@@ -186,6 +186,8 @@ export class DeskStore {
   private line: Promise<unknown> = Promise.resolve();
   /** Puts back the paper just removed: Undo does that before anything older. */
   private back: (() => Promise<void>) | null = null;
+  /** A change the desk does not keep itself, such as a reminder. False means it is gone. */
+  private other: (() => boolean) | null = null;
 
   getState = () => this.state;
   subscribe = (listener: () => void) => {
@@ -292,6 +294,7 @@ export class DeskStore {
     if (!same) {
       this.change = null;
       this.back = null;
+      this.other = null;
     }
     forgetPages();
     if (this.state.phase === 'problem' || this.state.phase === 'missing') this.set({ phase: 'loading' });
@@ -839,6 +842,7 @@ export class DeskStore {
     }
     this.change = null;
     this.back = null;
+    this.other = null;
     const shelf = paper.shelf;
     const id = paper.id;
     const edits = editsForEngine(paper, this.state.edits[id] ?? {});
@@ -977,6 +981,9 @@ export class DeskStore {
       void this.inTurn(back);
       return;
     }
+    const other = this.other;
+    this.other = null;
+    if (other && this.state.phase === 'desk' && other()) return;
     const change = this.change;
     if (change && this.state.phase === 'desk') {
       this.change = null;
@@ -1085,6 +1092,7 @@ export class DeskStore {
     const filings = this.state.filed.filter((f) => f.file.id === id && !f.moved);
     filings.forEach((f) => (f.moved = true));
     if (this.change?.id === id) this.change = null;
+    this.other = null;
     this.back = async () => {
       filings.forEach((f) => (f.moved = false));
       await putBack();
@@ -1151,6 +1159,14 @@ export class DeskStore {
     await this.settle(shelf, 0);
   }
 
+  offerUndo = (undo: () => boolean) => {
+    this.other = undo;
+    if (this.state.slip?.undo) this.hideSlip();
+  };
+
+  /** Something about a filed paper was saved elsewhere: open lists read it again. */
+  reread = (id: number) => this.set({ touched: { n: this.state.touched.n + 1, id } });
+
   /** A filed paper has a new drawer, date or name. */
   async moved(file: FileView) {
     const shelf = file.shelf!;
@@ -1169,6 +1185,7 @@ export class DeskStore {
   changed(id: number, message: string, shelf: Shelf, back: string) {
     this.change = { id, back };
     this.back = null;
+    this.other = null;
     this.markToken += 1;
     this.set({ slip: { id: ++this.counter, message, shelf, ms: 8000, undo: true }, mark: null });
     this.announce(message);

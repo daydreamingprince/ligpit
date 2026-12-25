@@ -139,7 +139,8 @@ test('parses the real CHANGELOG.md', () => {
 
   let parsedItems = 0;
   for (const entry of changelog.versions) {
-    assert.ok(entry.sections.length >= 1, `${entry.version} has no sections`);
+    // Unreleased is empty right after a release.
+    if (entry.version !== 'Unreleased') assert.ok(entry.sections.length >= 1, `${entry.version} has no sections`);
     for (const section of entry.sections) {
       const sectionItems = itemsOf(section);
       assert.ok(sectionItems.length >= 1, `${entry.version} ${section.title} has no items`);
@@ -375,6 +376,22 @@ test('fails on an unknown line with its line number', () => {
 > A quote is not understood.
 `;
   assertFailsWithLine(text, 7, /not supported|unrecognized|unexpected/i);
+});
+
+test('keeps a paragraph after the last list as the closing words', () => {
+  const text = `# Changelog
+
+## [0.1.0] - 2026-12-01
+
+### Added
+
+- One.
+
+Thank you.
+`;
+  assert.deepEqual(parseChangelog(text).versions[0].outro, [{ type: 'text', text: 'Thank you.' }]);
+  assertFailsWithLine(`${text}\n- Two.\n`, 11, /outside a section/i);
+  assertFailsWithLine(text.replace('\n\nThank', '\nThank'), 8, /unrecognized/i);
 });
 
 test('fails on an unknown heading with its line number', () => {

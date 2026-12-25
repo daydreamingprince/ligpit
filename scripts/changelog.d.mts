@@ -23,6 +23,8 @@ export interface ChangelogEntry {
   date: string | null;
   intro: Token[];
   sections: ChangelogSection[];
+  /** A paragraph after the last list, when the entry has one. */
+  outro?: Token[];
 }
 
 export interface LinkReference {

@@ -4,6 +4,8 @@ import { KeysButton } from '../keys/KeysButton';
 import { Icon } from './Icon';
 import { isMac, shortcut } from './platform';
 import { TextSizeButton } from './TextSizeButton';
+import { PLACES, type Place } from './places';
+import './places.css';
 
 interface Props {
   /** First run and a missing folder show the wordmark only. */
@@ -13,10 +15,16 @@ interface Props {
   onSearch: () => void;
   onAddFiles: () => void;
   onOpenLink?: (link: AboutLink) => void | Promise<void>;
+  /** Where the person is; nothing means the desk. */
+  place?: Place | null;
+  /** Goes to a place, or back to the desk from the one already open. */
+  onPlace?: (place: Place) => void;
+  /** Which places to show; the development page shows the hidden ones too. */
+  places?: readonly (typeof PLACES)[number][];
   mac?: boolean;
 }
 
-export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, mac = isMac() }: Props) {
+export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, place, onPlace, places = PLACES, mac = isMac() }: Props) {
   return (
     <header className="top">
       {bare ? <span className="word">Ligpit</span> : <AboutName onOpenLink={onOpenLink} />}
@@ -27,14 +35,35 @@ export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onOpenLink, m
         </>
       ) : (
         <>
-          <button type="button" className="tb" onClick={onSearch}>
+          <button type="button" className="tb" title="Search" aria-label="Search" onClick={onSearch}>
             <Icon name="search" />
-            Search <kbd>{shortcut('K', mac)}</kbd>
+            <span className="tb-word">Search</span> <kbd>{shortcut('K', mac)}</kbd>
           </button>
           <span className="grow" />
-          <button type="button" className="tb" onClick={onAddFiles}>
+          {onPlace && (
+            <nav className="places" aria-label="Places">
+              {places.map(({ id, label, key, icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`tb${id === 'codes' ? ' codes-entry' : ''}`}
+                  data-place={id}
+                  title={label}
+                  // The key is told by aria-keyshortcuts, so the name is the place alone.
+                  aria-label={label}
+                  aria-current={place === id ? 'page' : undefined}
+                  aria-keyshortcuts={key}
+                  onClick={() => onPlace(id)}
+                >
+                  <Icon name={icon} />
+                  <span className="tb-word">{label}</span> <kbd>{key}</kbd>
+                </button>
+              ))}
+            </nav>
+          )}
+          <button type="button" className="tb" title="Add files" aria-label="Add files" onClick={onAddFiles}>
             <Icon name="add" />
-            Add files <kbd>{shortcut('O', mac)}</kbd>
+            <span className="tb-word">Add files</span> <kbd>{shortcut('O', mac)}</kbd>
           </button>
           <button
             type="button"

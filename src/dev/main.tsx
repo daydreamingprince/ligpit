@@ -47,7 +47,7 @@ if (scene) {
     await startTextSize();
     root.render(
       <StrictMode>
-        <App />
+        <App dev devPlace={scene.place} />
       </StrictMode>,
     );
     // Give the window a moment to start listening.

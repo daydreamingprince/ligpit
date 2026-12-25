@@ -5,8 +5,8 @@ import { titleFromFilename } from '../features/desk/format';
 import { FAILURE_MESSAGES, installFakeCore, normalizeRequestedFilename, sanitizeComponent } from './fakeCore';
 import { fake } from './papers';
 import {
-  fileFile, getFile, getPreviewText, listInbox, listShelf, moveFile, onOcrProgress, readAgain, recentFilings,
-  removalCheck, removeFile, renameFile, restoreRemoved, rotateFile, search, shelfSummary, undoFiling, vaultUseExisting,
+  comingUp, doneReminder, fileFile, getFile, getReminderSettings, getPreviewText, listInbox, listReminders, listShelf, moneySetCurrency, moveFile, onOcrProgress, readAgain, recentFilings,
+  removalCheck, removeFile, removeReminder, renameFile, requestNotificationPermission, restoreRemoved, rotateFile, search, setReminder, setReminderNotices, setReminderTimes, shelfSummary, snoozeReminder, suggestFile, undoDone, undoSnooze, undoFiling, vaultUseExisting,
 } from '../lib/ipc';
 
 afterEach(() => clearMocks());
@@ -87,6 +87,7 @@ const refusal = async (work: Promise<unknown>) => {
 };
 
 const png = (id: number, date: string) => fake(id, 'receipt', { date, ext: 'png' });
+const addDaysIso = (iso: string, days: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 
 const steps: { rust: string; run: () => Promise<void> }[] = [
   {
@@ -530,6 +531,200 @@ const steps: { rust: string; run: () => Promise<void> }[] = [
       expect(['queued', 'running']).toContain(restored.file.ocrState);
       await vi.waitFor(async () => expect((await getFile(1)).ocrState).toBe('done'));
       expect((await getPreviewText(1)).text).toContain('Keep this for your records.');
+    },
+  },
+  {
+    rust: 'src-tauri/tests/money_filing.rs::suggest_money_uses_saved_record_first_and_shows_a_guess_without_saving_it',
+    run: async () => {
+      const paper = fake(1, 'receipt');
+      paper.suggestion.money = { totalMinor: '125000', currency: 'PHP', moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
+      const core = installFakeCore({ inbox: [paper] });
+      const before = await suggestFile(1);
+      expect(before.money).toEqual({ totalMinor: '125000', currency: 'PHP', moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false });
+      expect(core.called('money_set_currency')).toHaveLength(0);
+      await fileFile(1, { shelf: 'Receipts' });
+      expect((await suggestFile(1)).money?.currency).toBe('PHP');
+      await fileFile(1, { shelf: 'Receipts' });
+      expect((await suggestFile(1)).money?.totalMinor).toBe('125000');
+    },
+  },
+  {
+    rust: 'src-tauri/tests/money_filing.rs::file_file_saves_typed_money_with_the_paper_and_undo_removes_it',
+    run: async () => {
+      const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+      installFakeCore({ inbox: [paper] });
+      await fileFile(1, { shelf: 'Receipts', totalMinor: '12345', currency: 'php', moneyDirection: 'in' });
+      const saved = (await suggestFile(1)).money!;
+      expect(saved).toMatchObject({ totalMinor: '12345', currency: 'PHP', moneyDirection: 'in', amountNeedsCheck: false, currencyIsGuess: false });
+      await undoFiling(1);
+      expect((await suggestFile(1)).money).toBeNull();
+    },
+  },
+  {
+    rust: 'src-tauri/tests/money_filing.rs::invalid_money_fields_fail_before_anything_changes',
+    run: async () => {
+      const paper = fake(1, 'receipt', { date: '2026-04-18' });
+      installFakeCore({ inbox: [paper] });
+      const before = await suggestFile(1);
+      const cases: [Record<string, unknown>, string][] = [
+        [{ totalMinor: '12.50' }, "That amount isn't valid."],
+        [{ totalMinor: '01' }, "That amount isn't valid."],
+        [{ totalMinor: '+1' }, "That amount isn't valid."],
+        [{ totalMinor: '-0' }, "That amount isn't valid."],
+        [{ totalMinor: '999999999999999999999999' }, "That amount isn't valid."],
+        [{ totalMinor: '1', currency: 'ZZZ' }, "That currency isn't valid."],
+        [{ totalMinor: '1', currency: '' }, "That currency isn't valid."],
+        [{ totalMinor: '1', currency: 'PHP ' }, "That currency isn't valid."],
+        [{ totalMinor: '1', moneyDirection: 'sideways' }, "That money direction isn't valid."],
+      ];
+      for (const [bad, message] of cases) {
+        const error = await refusal(fileFile(1, { shelf: 'Receipts', ...bad } as never));
+        expect(error).toEqual({ code: 'invalidAmount', message });
+        expect(await listInbox()).toHaveLength(1);
+        expect(await suggestFile(1)).toEqual(before);
+      }
+    },
+  },
+  {
+    rust: 'src-tauri/tests/money_filing.rs::undo_restores_previous_money_but_keeps_a_later_change',
+    run: async () => {
+      const first = fake(1, 'receipt', { date: '2026-04-19' });
+      const second = fake(2, 'receipt', { date: '2026-04-20' });
+      installFakeCore({ inbox: [first, second] });
+      await fileFile(1, { shelf: 'Receipts', totalMinor: '700', currency: 'PHP', moneyDirection: 'out' });
+      await undoFiling(1);
+      expect((await suggestFile(1)).money).toBeNull();
+      await fileFile(2, { shelf: 'Receipts', totalMinor: '800', currency: 'PHP', moneyDirection: 'out' });
+      await moneySetCurrency(2, 'JPY');
+      const changed = (await suggestFile(2)).money!;
+      await undoFiling(2);
+      expect((await suggestFile(2)).money).toEqual(changed);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/money_filing.rs::money_set_currency_changes_and_rescales_and_refuses_bad_codes',
+    run: async () => {
+      const paper = fake(1, 'receipt', { date: '2026-04-21' });
+      const inbox = fake(2, 'receipt', { date: '2026-04-21' });
+      installFakeCore({ inbox: [paper, inbox] });
+      expect((await refusal(moneySetCurrency(2, 'PHP'))).code).toBe('notFiled');
+      await fileFile(1, { shelf: 'Receipts', totalMinor: '198000', currency: 'PHP', moneyDirection: 'out' });
+      await moneySetCurrency(1, 'JPY');
+      expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '1980', currency: 'JPY' });
+      await moneySetCurrency(1, null);
+      expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '198000', currency: null });
+      for (const bad of ['ZZZ', '', 'ph', 'PHP ']) {
+        expect(await refusal(moneySetCurrency(1, bad))).toMatchObject({ code: 'invalidAmount', message: "That currency isn't valid." });
+      }
+      expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '198000', currency: null });
+      // Shrinking with a remainder keeps the number and asks for a check.
+      await moneySetCurrency(1, 'PHP');
+      await fileFile(1, { shelf: 'Receipts' });
+      await moneySetCurrency(1, 'KWD');
+      expect((await suggestFile(1)).money).toMatchObject({ totalMinor: '1980000', currency: 'KWD' });
+    },
+  },
+  {
+    rust: 'src-tauri/tests/money_filing.rs::backfill_uses_each_shops_remembered_answer_never_the_usual_currency',
+    run: async () => {
+      const first = fake(1, 'receipt', { date: '2026-04-22', store: 'Pine Mart' });
+      const second = fake(2, 'receipt', { date: '2026-04-22', store: 'pine mart', item: 'Soap' });
+      second.suggestion.money = { totalMinor: '1500', currency: null, moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
+      const guessed = fake(3, 'receipt', { date: '2026-04-22', store: 'Pine Mart', item: 'Tea' });
+      guessed.suggestion.money = { totalMinor: '4500', currency: 'USD', moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: true };
+      installFakeCore({ inbox: [first, second, guessed] });
+      expect((await suggestFile(2)).money?.currency).toBeNull();
+      await fileFile(1, { shelf: 'Receipts', totalMinor: '1000', currency: 'PHP', moneyDirection: 'out' });
+      expect((await suggestFile(2)).money).toMatchObject({ currency: 'PHP', currencyIsGuess: false });
+      expect((await suggestFile(3)).money).toMatchObject({ totalMinor: '4500', currency: 'PHP', currencyIsGuess: false });
+      // Typing only the amount never remembers a shop currency.
+      const third = fake(4, 'receipt', { date: '2026-04-22', store: 'Cedar Cafe', item: 'Coffee' });
+      third.suggestion.money = { totalMinor: '800', currency: null, moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
+      const fourth = fake(5, 'receipt', { date: '2026-04-22', store: 'Cedar Cafe', item: 'Cake' });
+      fourth.suggestion.money = { totalMinor: '900', currency: null, moneyDirection: 'out', amountNeedsCheck: false, currencyIsGuess: false };
+      installFakeCore({ inbox: [third, fourth] });
+      await fileFile(4, { shelf: 'Receipts', totalMinor: '1200', moneyDirection: 'out' });
+      expect((await suggestFile(5)).money?.currency).toBeNull();
+    },
+  },
+  {
+    rust: 'src-tauri/tests/reminder_commands.rs::coming_up_and_list_reminders_return_rows_and_refuse_bad_dates',
+    run: async () => {
+      const items = [
+        { title: 'Overdue item, Acme', shelf: 'Bills' as const, in: -4, note: 'Overdue note' },
+        { title: 'Soon item, Acme', shelf: 'Bills' as const, in: 5, note: 'Soon note' },
+        { title: 'Far item, Acme', shelf: 'Bills' as const, in: 100 },
+      ];
+      installFakeCore({ reminders: { items } });
+      const today = new Date().toLocaleDateString('sv');
+      const soon = await comingUp(today);
+      expect(soon.map((r) => r.title)).toEqual(['Overdue item, Acme', 'Soon item, Acme']);
+      expect(soon[0]).toMatchObject({ state: 'pending', note: 'Overdue note', shelf: 'Bills' });
+      expect(Object.keys(soon[0]!).sort()).toEqual(['dueDate', 'note', 'path', 'sha256', 'shelf', 'state', 'title']);
+      expect((await listReminders(today)).map((r) => r.title)).toEqual(['Overdue item, Acme', 'Soon item, Acme', 'Far item, Acme']);
+      for (const bad of ['not-a-date', '2026-02-30']) {
+        expect(await refusal(comingUp(bad))).toMatchObject({ code: 'invalidDate' });
+        expect(await refusal(listReminders(bad))).toMatchObject({ code: 'invalidDate' });
+      }
+      // A snoozed paper waits for its day, and a done one stays out.
+      const core = installFakeCore({ reminders: { items: items.slice(0, 2) } });
+      const rows = await listReminders(today);
+      await snoozeReminder(rows[1]!.sha256, addDaysIso(today, 3));
+      expect((await listReminders(today)).map((r) => r.title)).toEqual(['Overdue item, Acme']);
+      await doneReminder(rows[0]!.sha256);
+      expect(await listReminders(today)).toEqual([]);
+      await undoDone(rows[0]!.sha256);
+      expect((await listReminders(today)).map((r) => r.title)).toEqual(['Overdue item, Acme']);
+      expect(core.called('undo_done')).toHaveLength(1);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/reminder_commands.rs::reminder_commands_refuse_no_reminder_nothing_to_undo_bad_snooze_and_no_vault',
+    run: async () => {
+      const paper = fake(1, 'bill', { date: '2026-04-22' });
+      installFakeCore({ inbox: [paper] });
+      await fileFile(1, { shelf: 'Bills' });
+      const sha = paper.view.sha256;
+      expect(sha).toMatch(/^[0-9a-f]{64}$/);
+      const today = new Date().toLocaleDateString('sv');
+      expect(await refusal(snoozeReminder(sha, today))).toMatchObject({ code: 'invalidDate', message: 'Choose a date after today.' });
+      expect(await refusal(snoozeReminder(sha, addDaysIso(today, 2)))).toMatchObject({ code: 'noReminder', message: 'This paper has no reminder.' });
+      expect(await refusal(doneReminder(sha))).toMatchObject({ code: 'noReminder' });
+      expect(await refusal(removeReminder(sha))).toMatchObject({ code: 'noReminder' });
+      expect(await refusal(undoDone(sha))).toMatchObject({ code: 'nothingToUndo' });
+      expect(await refusal(undoSnooze(sha))).toMatchObject({ code: 'nothingToUndo' });
+      for (const bad of ['abc', 'A'.repeat(64)]) {
+        expect(await refusal(setReminder(bad, addDaysIso(today, 2), null))).toMatchObject({ code: 'invalidSha' });
+      }
+      expect(await refusal(setReminder(sha, '2026-02-30', null))).toMatchObject({ code: 'invalidDate' });
+      expect(await refusal(setReminder(sha, addDaysIso(today, 2), 'x'.repeat(8 * 1024 + 1)))).toMatchObject({ code: 'invalidNote' });
+      expect(await refusal(setReminder(sha, addDaysIso(today, 2), 'a b'))).toMatchObject({ code: 'invalidNote' });
+      expect(await refusal(setReminder('a'.repeat(64), addDaysIso(today, 2), null))).toMatchObject({ code: 'notFound' });
+      await setReminder(sha, addDaysIso(today, 2), '  Pay at counter  ');
+      expect((await listReminders(today))[0]).toMatchObject({ dueDate: addDaysIso(today, 2), note: 'Pay at counter', state: 'pending' });
+      expect(await refusal(setReminder(sha, 'not-a-date', null))).toMatchObject({ code: 'invalidDate' });
+    },
+  },
+  {
+    rust: 'src-tauri/tests/reminder_notices.rs::settings_commands_save_notices_and_one_kind_and_ask_permission_only_on_request',
+    run: async () => {
+      const core = installFakeCore({ reminders: {} });
+      const initial = await getReminderSettings();
+      expect(initial.notices).toBe(false);
+      expect(initial.permission).toBe('prompt');
+      expect(initial.times.bills).toEqual([{ days: 3 }, { days: 0 }]);
+      expect(core.called('request_notification_permission')).toHaveLength(0);
+      const times = await setReminderTimes('warranties', [{ days: 7 }]);
+      expect(times.times.warranties).toEqual([{ days: 7 }]);
+      expect(times.notices).toBe(false);
+      expect(await refusal(setReminderTimes('unknown' as never, [{ days: 1 }]))).toMatchObject({ code: 'invalidTimes' });
+      expect(await refusal(setReminderTimes('bills', [{ days: 1 }, { days: 1 }]))).toMatchObject({ code: 'invalidTimes' });
+      expect(await refusal(setReminderTimes('ids', [{ days: 3651 }]))).toMatchObject({ code: 'invalidTimes' });
+      expect(await refusal(setReminderTimes('passports', [{ months: 0 }]))).toMatchObject({ code: 'invalidTimes' });
+      expect((await setReminderNotices(true)).notices).toBe(true);
+      expect(core.called('request_notification_permission')).toHaveLength(0);
+      expect(await requestNotificationPermission()).toBe('granted');
+      expect(core.called('request_notification_permission')).toHaveLength(1);
     },
   },
   {

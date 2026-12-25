@@ -17,6 +17,8 @@ export interface Setup {
   mute?: boolean;
   textSize?: number;
   syncKind?: Scenario['syncKind'];
+  /** Opens a hidden screen only for the browser visits of its code. */
+  place?: 'money' | 'codes';
   failures?: Scenario['failures'];
   dropped?: Scenario['dropped'];
   picked?: Scenario['picked'];
@@ -24,6 +26,8 @@ export interface Setup {
   folders?: Scenario['folders'];
   nameTaken?: boolean;
   recent?: Scenario['recent'];
+  /** Puts the pretend codes in the QR view. */
+  codes?: boolean;
   stores?: Scenario['stores'];
   documents?: Scenario['documents'];
   importDelayMs?: Scenario['importDelayMs'];

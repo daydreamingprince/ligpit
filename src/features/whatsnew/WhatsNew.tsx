@@ -155,6 +155,11 @@ function Entry({ entry, only, first }: { entry: ChangelogEntry; only: boolean; f
                 </section>
               ),
             )}
+            {paragraphs(entry.outro ?? []).map((p, i) => (
+              <p key={i}>
+                <Words tokens={p} />
+              </p>
+            ))}
           </div>
         )}
       </div>

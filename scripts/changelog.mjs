@@ -218,6 +218,9 @@ export function parseChangelog(text) {
   let currentSection = null;
   let currentGroup = null;
   let paragraphLines = [];
+  // A paragraph after the last list closes the entry.
+  let closing = false;
+  let afterBlank = false;
 
   const paragraphTokens = () => {
     const tokens = [];
@@ -232,7 +235,11 @@ export function parseChangelog(text) {
     if (paragraphLines.length === 0) return;
     const tokens = paragraphTokens();
     paragraphLines = [];
-    if (currentVersion === null) {
+    if (closing) {
+      const outro = (currentVersion.outro ??= []);
+      if (outro.length > 0) outro.push({ type: 'text', text: '\n\n' });
+      outro.push(...tokens);
+    } else if (currentVersion === null) {
       if (rootIntro.length > 0) rootIntro.push({ type: 'text', text: '\n\n' });
       rootIntro.push(...tokens);
     } else {
@@ -286,6 +293,7 @@ export function parseChangelog(text) {
     };
     currentSection = null;
     currentGroup = null;
+    closing = false;
     versions.push(currentVersion);
   };
 
@@ -294,6 +302,9 @@ export function parseChangelog(text) {
       throw new ChangelogError(`section "${sectionTitle}" appears before a version`, lineNo);
     }
     flushParagraph();
+    if (closing) {
+      throw new ChangelogError(`section "${sectionTitle}" comes after the closing words`, lineNo);
+    }
     currentSection = {
       title: sectionTitle,
       forDevelopers: sectionTitle.toLowerCase() === 'for developers',
@@ -310,8 +321,11 @@ export function parseChangelog(text) {
     const line = rawLine.trim();
     if (line.length === 0) {
       flushParagraph();
+      afterBlank = true;
       continue;
     }
+    const followsBlank = afterBlank;
+    afterBlank = false;
 
     const referenceMatch = /^\[([^\]]+)\]:\s*(.*)$/.exec(line);
     if (referenceMatch) {
@@ -367,7 +381,7 @@ export function parseChangelog(text) {
     }
 
     if (line.startsWith('- ') || line === '-') {
-      if (currentSection === null) {
+      if (currentSection === null || closing) {
         throw new ChangelogError('list item appears outside a section', lineNo);
       }
       const content = line === '-' ? '' : line.slice(2).trim();
@@ -383,7 +397,13 @@ export function parseChangelog(text) {
       continue;
     }
 
-    if (currentSection !== null) {
+    const listed = currentSection !== null
+      && (currentGroup ?? currentSection).items.length > 0;
+    if (!closing && followsBlank && listed && !/^(?:[>*+|_~<]|\d+[.)]\s)/.test(line)) {
+      closing = true;
+    }
+
+    if (currentSection !== null && !closing) {
       const groupMatch = /^\*\*([^*]+)\*\*$/.exec(line);
       if (groupMatch) {
         const groupTitle = groupMatch[1].trim();

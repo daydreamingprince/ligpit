@@ -703,9 +703,10 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
   function place(y) {
     const p = last.pose;
     p.w = tall ? 2 : 2.05; p.h = p.w * 440 / 1200;
-    /* the last sheet is laid down as the reader arrives, not left lying there behind the words before */
-    const laying = knots.length ? smooth(marks.end[1] - H * .75, marks.end[1] - H * .3, y) : 0, on = laying > 0;
-    p.pos.set(0, .016 + (1 - laying) * .7, (tall ? 1.5 : lastZ) + (1 - laying) * .5);
+    /* the last sheet is laid down as the reader arrives, not left lying there behind the words before.
+       A reader may stop anywhere, so it drops a short way, over a short stretch, with its words soon whole */
+    const laying = knots.length ? smooth(marks.end[1] - H * .5, marks.end[1] - H * .3, y) : 0, on = laying > 0;
+    p.pos.set(0, .016 + (1 - laying) * .12, (tall ? 1.5 : lastZ) + (1 - laying) * .1);
     turn(p.q, -Math.PI / 2, 0, 0);
     p.scale = on ? 1 : 0;
     p.light = .5;
@@ -723,7 +724,7 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
     if (next === laid && laying === 1) return;
     laid = next;
     words.style.transform = next === 'off' ? '' : next;
-    words.style.opacity = next === 'off' ? '0' : String(Math.min(1, laying * 1.5));
+    words.style.opacity = next === 'off' ? '0' : String(Math.min(1, laying * 8));
   }
 
   /* the day goes down as the page goes down */
