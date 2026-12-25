@@ -167,7 +167,7 @@ function Entry({ entry, only, first }: { entry: ChangelogEntry; only: boolean; f
   );
 }
 
-export function WhatsNew({ onBack }: { onBack: () => void }) {
+export function WhatsNew({ onBack, backLabel = 'About' }: { onBack: () => void; backLabel?: string }) {
   const screen = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   const [entries, setEntries] = useState<ChangelogEntry[] | 'loading' | 'unreadable'>('loading');
@@ -209,7 +209,7 @@ export function WhatsNew({ onBack }: { onBack: () => void }) {
       <div className="news-bar">
         <button type="button" className="tb" ref={back} onClick={onBack}>
           <svg className="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5" /></svg>
-          About <kbd>Esc</kbd>
+          {backLabel} <kbd>Esc</kbd>
         </button>
       </div>
       <div className="news-page">

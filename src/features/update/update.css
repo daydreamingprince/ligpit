@@ -1,0 +1,73 @@
+/* The update slip: the desk's paper, standing in the ledge beside the day calendar. */
+
+/* The ledge lays out what stands on it side by side, and grows rather than let them overlap. */
+.ledge:has(> .upd) { display: flex; flex-wrap: wrap; align-items: flex-end; column-gap: var(--space-3); height: auto; min-height: var(--ledge-height); padding-inline: var(--space-4); position: relative; z-index: 20; }
+.ledge:has(> .upd) > .deskcal { position: static; order: 2; margin: 0 0 -5px auto; min-width: 0; }
+.upd { order: 1; display: flex; min-width: 0; flex: 1 1 19rem; padding-block: 3px; }
+.upd-aside { flex: 0 0 auto; }
+/* The Undo slip has the ledge while it is up. The keyboard is never taken from under anyone. */
+.win:has(> .slip.on) .upd:not(:focus-within) { visibility: hidden; }
+
+.upd-paper { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--space-4); max-width: 100%; min-height: 36px; padding: 3px 6px 3px var(--space-3); background: var(--color-paper); border-left: 5px solid var(--color-accent); border-radius: 3px; box-shadow: var(--shadow-low), 0 8px 18px -8px rgb(60 45 20 / 0.28); font-size: var(--text-sm); animation: upd-in var(--duration-base) var(--ease-out); }
+@keyframes upd-in { from { opacity: 0; transform: translateY(8px); } }
+.upd-words { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-3); min-width: 0; flex: 1 1 auto; }
+.upd h2 { font-size: var(--text-sm); font-weight: var(--weight-semibold); line-height: var(--leading-tight); }
+.upd p { color: var(--color-ink-secondary); line-height: 1.35; }
+.upd-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1) var(--space-2); margin-left: auto; }
+.upd-acts > button { height: auto; min-height: calc(1rem + 12px); padding-inline: var(--space-3); }
+.upd-link { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--color-accent); border-radius: var(--radius-sm); }
+.upd-link:hover { text-decoration-thickness: 2px; }
+
+/* the question, and anything that did not work, reads as a few lines */
+.upd-ask .upd-words,
+.upd-failed .upd-words { flex: 1 1 15rem; flex-direction: column; }
+.upd-ready .upd-words { flex: 0 1 auto; flex-direction: column; }
+.upd-ask .upd-paper { max-width: 46rem; padding-block: var(--space-2); }
+.upd-ask p { max-width: 62ch; text-wrap: pretty; }
+.upd-ask .upd-acts > button { min-width: 6.5rem; }
+
+/* a thin line of ink along the foot of the slip */
+.upd-downloading .upd-paper { min-width: min(24rem, 100%); padding-bottom: 8px; }
+.upd-line { position: absolute; left: var(--space-3); right: 6px; bottom: 3px; height: 3px; overflow: hidden; border-radius: 2px; background: color-mix(in srgb, var(--color-ink) 14%, transparent); }
+.upd-line i { display: block; height: 100%; background: var(--color-ink); border-radius: 2px; transition: width var(--duration-base) linear; }
+.upd-line.unsized i { width: 30%; animation: upd-run 1.6s ease-in-out infinite alternate; }
+@keyframes upd-run { from { translate: 0; } to { translate: 233%; } }
+
+/* put aside: a small kraft tag */
+.upd-tag { align-self: flex-end; display: inline-flex; align-items: center; gap: var(--space-2); min-height: calc(1rem + 10px); padding: 1px var(--space-3) 1px 10px; background: var(--color-kraft); color: var(--color-kraft-ink); border: 1px solid var(--color-control-border); border-radius: 3px var(--radius-md) var(--radius-md) 3px; box-shadow: var(--shadow-low); font-size: var(--text-xs); font-weight: var(--weight-semibold); }
+.upd-tag::before { content: ''; width: 7px; height: 7px; border-radius: 1px; background: var(--color-accent); }
+.upd-tag:hover { background: var(--color-kraft-pressed); }
+
+/* done: a clean sheet, the same in both themes, and the stamp comes down on it */
+.upd-sheet { display: flex; align-items: center; justify-content: center; min-width: 17rem; min-height: 92px; padding: var(--space-3) var(--space-5); background: var(--color-sheet); color: var(--color-sheet-ink); border-radius: 3px; box-shadow: var(--shadow-sheet); rotate: -0.7deg; animation: upd-in var(--duration-base) var(--ease-out), thud 120ms var(--ease-out) 390ms; }
+.upd-sheet .stamp { position: static; display: block; transform: rotate(-7deg); font-size: 1.125rem; }
+/* the movement of the stamp on a filed paper: down, a little too far, then rest */
+.upd-sheet .stamp { animation: upd-stamp calc(var(--duration-stamp) + var(--duration-hold)) cubic-bezier(0.3, 0.7, 0.4, 1) 300ms backwards; }
+@keyframes upd-stamp { 0% { opacity: 0; transform: rotate(-7deg) scale(1.7); } 56% { opacity: 1; transform: rotate(-7deg) scale(0.94); } }
+@keyframes thud { 40% { translate: 0 3px; } }
+.upd-done.leaving .upd-sheet { animation: none; translate: 0 100%; opacity: 0; clip-path: inset(-40px -40px 100% -40px); transition: translate 300ms var(--ease-drop), opacity 300ms var(--ease-drop), clip-path 300ms var(--ease-drop); }
+
+/* About: compact, so that the smallest window still holds the screen without scrolling */
+.about:has(.upd-about) { padding-block: var(--space-5); }
+.about:has(.upd-about) .about-side { gap: var(--space-3); }
+.about:has(.upd-about) .about-letter { margin-bottom: 0; }
+.upd-about { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2) var(--space-3); background: var(--color-paper); border-radius: 3px; box-shadow: var(--shadow-low); }
+.upd-about .switch { justify-content: space-between; text-align: left; }
+.upd-about > .fine { font-size: var(--text-xs); line-height: 1.35; }
+.upd-about-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.upd-about-foot > div { flex: 1 1 14rem; line-height: 1.35; }
+.upd-about-foot .fine { font-size: var(--text-xs); }
+.upd-result { font-weight: var(--weight-medium); }
+.upd-about-foot button { margin-left: auto; }
+
+@media (forced-colors: active) {
+  .upd-paper,
+  .upd-sheet,
+  .upd-about { border: 1px solid CanvasText; }
+  .upd-paper { border-left-width: 5px; }
+  .upd-line { forced-color-adjust: none; background: Canvas; outline: 1px solid CanvasText; }
+  .upd-line i { background: CanvasText; }
+  .upd-tag::before { forced-color-adjust: none; background: CanvasText; }
+  /* reminders.css loads after contrast.css and would keep the switch in the app's own red */
+  .upd-about .switch[aria-checked='true'] i { background: Highlight; border-color: Highlight; }
+}

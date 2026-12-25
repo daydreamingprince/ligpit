@@ -73,5 +73,17 @@
       "../docs/licenses/native/pdfium/": "licenses/pdfium/",
       "../docs/licenses/THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md"
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "LIGPIT_UPDATE_PUBLIC_KEY_NOT_SET",
+      "endpoints": [
+        "https://github.com/daydreamingprince/ligpit/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

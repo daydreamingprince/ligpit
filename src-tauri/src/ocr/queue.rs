@@ -2582,6 +2582,12 @@ impl OcrQueue {
         lock_state(&self.inner).force_paths.remove(&resolved)
     }
 
+    /// True while any reading is active or queued to run now (not waiting).
+    pub(crate) fn is_active_any(&self) -> bool {
+        let state = lock_state(&self.inner);
+        state.active > 0 || !state.queue.is_empty()
+    }
+
     /// True when this path has a reading queued or running in this session.
     pub fn is_active_for(&self, path: &Path) -> bool {
         let resolved = if path.is_absolute() {
@@ -2686,7 +2692,6 @@ impl OcrQueue {
     }
 
     /// True while any sign-in mark is queued or being saved.
-    #[allow(dead_code)] // The updater asks this before a restart; it joins next.
     pub(crate) fn qr_marks_busy(&self) -> bool {
         self.inner.qr_marks.busy()
     }

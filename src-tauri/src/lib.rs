@@ -27,6 +27,7 @@ pub mod settings;
 pub mod single_instance;
 pub mod sync;
 pub mod trash;
+pub mod updates;
 pub mod vault;
 
 use crate::reminder_settings::ReminderPermission;
@@ -90,6 +91,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .on_page_load(move |webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Finished
                 && start_mode.shows_window()
@@ -161,6 +163,7 @@ pub fn run() {
                 Arc::new(reminder_timer::SystemTimerClock),
             );
             let _ = app.manage(state);
+            let _ = app.manage(commands::updates::UpdateRuntime::default());
 
             let login = Arc::new(login_start::LoginStart::new(login_start::system(
                 app.handle().clone(),
@@ -236,17 +239,41 @@ pub fn run() {
             commands::login_start::window_visibility_get,
             commands::links::open_link,
             commands::search::search,
+            commands::updates::update_state,
+            commands::updates::update_answer,
+            commands::updates::update_set_checking,
+            commands::updates::update_mark_asked,
+            commands::updates::update_check_daily,
+            commands::updates::update_check_now,
+            commands::updates::update_download,
+            commands::updates::update_stop,
+            commands::updates::update_choose_next_open,
+            commands::updates::update_clear_next_open,
+            commands::updates::update_install,
+            commands::updates::update_install_next_open,
+            commands::updates::update_ack_installed,
+            commands::updates::update_open_download_page,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Ligpit");
-    app.run(|app, event| match event {
-        tauri::RunEvent::ExitRequested { .. } => {
+    app.run(|app, event| {
+        if let tauri::RunEvent::ExitRequested { .. } = event {
             if let Some(login) = app.try_state::<Arc<login_start::LoginStart>>() {
                 login.begin_quit();
             }
         }
+        if let tauri::RunEvent::Exit = event {
+            if let Some(runtime) = app.try_state::<commands::updates::UpdateRuntime>() {
+                runtime.stop_current();
+            }
+            if let Some(state) = app.try_state::<Arc<commands::AppState>>() {
+                state.close_for_exit();
+                updates::cleanup_partial_saves(&state.app_data_dir);
+            }
+        }
         #[cfg(target_os = "macos")]
-        tauri::RunEvent::Reopen { .. } => single_instance::show_main_window(app),
-        _ => {}
+        if let tauri::RunEvent::Reopen { .. } = event {
+            single_instance::show_main_window(app);
+        }
     });
 }

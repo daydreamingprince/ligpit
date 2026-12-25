@@ -5,6 +5,7 @@ import { formatMoney, formatNumber } from '../features/money/money';
 import { moneyDemo } from './moneyDemo';
 import { fake, many } from './papers';
 import { reminderScenes } from '../features/reminders/scenes';
+import { updateScenes } from '../features/update/scenes';
 import { manyCodes, SAMPLE_POSTER, SAMPLE_QR, sampleCodes, sampleDrop } from './fakeQr';
 import { longVersion, threeVersions } from './whatsNewSamples';
 
@@ -234,3 +235,6 @@ SCENES['desk-has-code'] = {
   title: 'The desk, a waiting picture with a readable code',
   scenario: { ...desk('warranty'), inbox: [fake(1, 'receipt', { hasQrCode: true }), fake(2, 'bill')] },
 };
+
+// Updates inside the app (version 0.2), drawn only here so far.
+Object.assign(SCENES, updateScenes(desk('warranty')));

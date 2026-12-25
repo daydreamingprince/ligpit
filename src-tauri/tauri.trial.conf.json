@@ -1,0 +1,8 @@
+{
+  "identifier": "app.ligpit.desktop.trial",
+  "plugins": {
+    "updater": {
+      "dangerousInsecureTransportProtocol": true
+    }
+  }
+}

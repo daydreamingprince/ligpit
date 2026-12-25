@@ -24,6 +24,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tempfile::TempDir;
 
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 struct FixedEngine {
     text: String,
 }
@@ -276,6 +284,7 @@ fn read_text(path: &Path) -> String {
 
 #[test]
 fn qr_open_reads_picture_codes_boxes_links_and_keeps_secrets_out_of_debug_and_disk() {
+    let _serial = serial();
     let env = Env::new("qr-commands-open");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let payment = payment_payload("INVENTEDACCOUNT-OPEN-7788", "Ate Joy");
@@ -372,6 +381,7 @@ fn qr_open_reads_picture_codes_boxes_links_and_keeps_secrets_out_of_debug_and_di
 
 #[test]
 fn qr_image_obeys_page_image_limits_and_rotation_and_appears_in_reveal() {
+    let _serial = serial();
     let env = Env::new("qr-commands-image");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
@@ -479,6 +489,7 @@ fn qr_image_obeys_page_image_limits_and_rotation_and_appears_in_reveal() {
 
 #[test]
 fn qr_open_link_rereads_picture_http_https_only_and_never_opens_on_refusal() {
+    let _serial = serial();
     let env = Env::new("qr-commands-link");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let link = link_payload("open-link");
@@ -568,6 +579,7 @@ fn qr_open_link_rereads_picture_http_https_only_and_never_opens_on_refusal() {
 
 #[test]
 fn qr_set_labels_saves_renames_moves_searches_and_undo_restores_everything() {
+    let _serial = serial();
     let env = Env::new("qr-commands-labels");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
@@ -679,6 +691,7 @@ fn qr_set_labels_saves_renames_moves_searches_and_undo_restores_everything() {
 
 #[test]
 fn qr_set_labels_refuses_secret_labels_damaged_or_newer_records_and_missing_pictures() {
+    let _serial = serial();
     let env = Env::new("qr-commands-label-refusal");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let password = "INVENTED-WIFI-PASSWORD-5533";
@@ -814,6 +827,7 @@ fn read_record_existing(root: &Path, sha: &str) -> QrRecord {
 
 #[test]
 fn qr_set_labels_stops_at_each_writing_step_without_half_changes() {
+    let _serial = serial();
     let env = Env::new("qr-commands-label-stops");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let payload = payment_payload("INVENTEDACCOUNT-STOP-7788", "Ate Joy");
@@ -891,6 +905,7 @@ fn qr_set_labels_stops_at_each_writing_step_without_half_changes() {
 
 #[test]
 fn qr_keep_and_not_code_move_with_undo_rebuild_and_refuse_filed_papers() {
+    let _serial = serial();
     let env = Env::new("qr-commands-keep");
     let state = env.ready(FixedEngine::new("Total 25.00"));
 
@@ -1014,6 +1029,7 @@ fn qr_keep_and_not_code_move_with_undo_rebuild_and_refuse_filed_papers() {
 
 #[test]
 fn qr_keep_and_not_code_stop_at_writing_and_leave_no_half_state() {
+    let _serial = serial();
     let env = Env::new("qr-commands-keep-stops");
     let state = env.ready(FixedEngine::new("Total 25.00"));
     let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
@@ -1069,6 +1085,7 @@ fn qr_keep_and_not_code_stop_at_writing_and_leave_no_half_state() {
 
 #[test]
 fn remove_works_on_code_picture_and_restores_the_record_with_undo() {
+    let _serial = serial();
     let env = Env::new("qr-commands-remove");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let payload = payment_payload("INVENTEDACCOUNT-REMOVE-7788", "Ate Joy");
@@ -1095,6 +1112,7 @@ fn remove_works_on_code_picture_and_restores_the_record_with_undo() {
 
 #[test]
 fn search_finds_codes_by_safe_fields_without_schema_bump_and_skips_secrets() {
+    let _serial = serial();
     let env = Env::new("qr-commands-search");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let secret = "INVENTED-WIFI-SEARCH-SECRET-4422";
@@ -1138,6 +1156,7 @@ fn search_finds_codes_by_safe_fields_without_schema_bump_and_skips_secrets() {
 
 #[test]
 fn qr_keep_handles_two_copies_and_rebuild_does_not_undo_hand_choices() {
+    let _serial = serial();
     let env = Env::new("qr-commands-two-copies");
     let state = env.ready(FixedEngine::new("Total 25.00"));
     let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
@@ -1178,6 +1197,7 @@ fn qr_keep_handles_two_copies_and_rebuild_does_not_undo_hand_choices() {
 
 #[test]
 fn qr_moves_stop_after_publishing_and_roll_back() {
+    let _serial = serial();
     let env = Env::new("qr-commands-after-publish");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
@@ -1278,6 +1298,7 @@ fn qr_moves_stop_after_publishing_and_roll_back() {
 
 #[test]
 fn qr_undo_updates_the_record_path_when_the_old_name_is_taken() {
+    let _serial = serial();
     let env = Env::new("qr-commands-undo-collision");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
@@ -1319,6 +1340,7 @@ fn qr_undo_updates_the_record_path_when_the_old_name_is_taken() {
 
 #[test]
 fn undo_takes_back_the_newest_action_after_filing_a_code_picture() {
+    let _serial = serial();
     // Sequence 1: qr_not_code -> file_file -> undo_filing takes back the filing.
     let env = Env::new("qr-undo-newest-not-code");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
@@ -1413,6 +1435,7 @@ fn undo_takes_back_the_newest_action_after_filing_a_code_picture() {
 
 #[test]
 fn failed_filing_after_qr_not_code_keeps_the_qr_undo_usable() {
+    let _serial = serial();
     let env = Env::new("qr-undo-failed-filing");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
@@ -1457,6 +1480,7 @@ fn failed_filing_after_qr_not_code_keeps_the_qr_undo_usable() {
 
 #[test]
 fn qr_action_after_a_filing_is_newest_and_remove_restore_clears_old_actions() {
+    let _serial = serial();
     let env = Env::new("qr-undo-newest-qr");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
@@ -1527,6 +1551,7 @@ fn qr_action_after_a_filing_is_newest_and_remove_restore_clears_old_actions() {
 
 #[test]
 fn search_reads_no_saved_code_records_and_follows_changes_after_rebuild() {
+    let _serial = serial();
     let env = Env::new("qr-search-no-record-reads");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
@@ -1572,6 +1597,7 @@ fn search_reads_no_saved_code_records_and_follows_changes_after_rebuild() {
 
 #[test]
 fn qr_records_say_when_any_sign_in_code_is_present_and_older_records_still_open() {
+    let _serial = serial();
     let env = Env::new("qr-commands-signin-flag");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let account = "INVENTEDACCOUNT-FLAG-7788";
@@ -1671,6 +1697,7 @@ fn qr_records_say_when_any_sign_in_code_is_present_and_older_records_still_open(
 #[test]
 fn desk_suggestion_says_which_waiting_pictures_have_a_readable_code_without_reading_the_picture_again(
 ) {
+    let _serial = serial();
     let env = Env::new("qr-commands-has-code");
     let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let coded_source = env.src("coded.png");

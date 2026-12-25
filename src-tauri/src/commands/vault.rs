@@ -92,7 +92,9 @@ fn move_index_files(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 fn restore_settings(app_data_dir: &Path, previous: &settings::Settings) {
-    let _ = settings::write_settings(app_data_dir, previous);
+    let _ = settings::update_settings_or_repair(app_data_dir, |current| {
+        current.vault_path = previous.vault_path.clone();
+    });
 }
 
 /// Removes only leftover staged or previous index files from an interrupted
@@ -381,10 +383,8 @@ impl AppState {
             let _ = vault_mod::prepare_created_year_dirs(&layout.root);
         }
         let previous_settings = self.read_settings_for_update()?;
-        let mut next_settings = previous_settings.clone();
-        next_settings.vault_path = Some(root.clone());
         if super::take_fail_next_settings_write()
-            || settings::write_settings(&self.app_data_dir, &previous_settings).is_err()
+            || settings::update_settings_or_repair(&self.app_data_dir, |_| {}).is_err()
         {
             return Err(CommandError::new(
                 "settingsWriteFailed",
@@ -411,7 +411,11 @@ impl AppState {
             restore_settings(&self.app_data_dir, &previous_settings);
             return Err(error);
         }
-        if settings::write_settings(&self.app_data_dir, &next_settings).is_err() {
+        if settings::update_settings_or_repair(&self.app_data_dir, |current| {
+            current.vault_path = Some(root.clone());
+        })
+        .is_err()
+        {
             remove_index_files(&stage_path);
             restore_settings(&self.app_data_dir, &previous_settings);
             return Err(CommandError::new(
@@ -553,14 +557,10 @@ impl AppState {
     pub fn set_mute(&self, mute: bool) -> Result<SettingsView, CommandError> {
         self.wait_initialized();
         let _maintenance = self.lock_lifecycle();
-        let mut current = self.read_settings_for_update().map_err(|_| {
-            CommandError::new(
-                "settingsWriteFailed",
-                "Settings couldn't be saved. Try again.",
-            )
-        })?;
-        current.mute = mute;
-        settings::write_settings(&self.app_data_dir, &current).map_err(|_| {
+        let (current, _) = settings::update_settings_or_repair(&self.app_data_dir, |current| {
+            current.mute = mute;
+        })
+        .map_err(|_| {
             CommandError::new(
                 "settingsWriteFailed",
                 "Settings couldn't be saved. Try again.",

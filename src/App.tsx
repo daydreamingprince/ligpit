@@ -33,6 +33,10 @@ import { createRemindersStore } from './features/reminders/store';
 import { capitalize, titleFromFilename } from './features/desk/format';
 import { getFile, onFileDrop, onImportProgress, onOcrProgress, onWindowVisibility, openLink, pickFiles, recentFilings, SHELVES, windowVisibilityGet, type AboutLink, type FileView, type Shelf } from './lib/ipc';
 import { pendingDrop, subscribeDrop } from './features/qr/drop';
+import { UpdateSlip } from './features/update/UpdateSlip';
+import { isRealUpdateSource } from './features/update/real';
+import type { UpdateSource } from './features/update/state';
+import { WhatsNew } from './features/whatsnew/WhatsNew';
 
 const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select, [contenteditable]'));
@@ -176,9 +180,12 @@ interface AppProps {
   /** Development page only: shows every place and opens a hidden screen for its scenes and browser visits. */
   dev?: boolean;
   devPlace?: Place;
+  /** The real update source; only the real app fills this. */
+  updates?: UpdateSource;
 }
 
-export default function App({ dev = false, devPlace }: AppProps = {}) {
+export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
+  const [news, setNews] = useState(false);
   const places = useMemo(() => placesFor(dev), [dev]);
   const [searching, setSearching] = useState(false);
   const [recent, setRecent] = useState<Recent[]>([]);
@@ -208,6 +215,7 @@ export default function App({ dev = false, devPlace }: AppProps = {}) {
   const [synced, setSynced] = useState(false);
   const [names, setNames] = useState(false);
   const [windowShown, setWindowShown] = useState(true);
+  const [visibilityKnown, setVisibilityKnown] = useState(false);
   const wasShown = useRef(true);
   const desk = state.phase === 'desk';
 
@@ -268,6 +276,27 @@ export default function App({ dev = false, devPlace }: AppProps = {}) {
     }
   }, [pendingQr, desk, place, store]);
 
+  // Tell the real update source when the desk is quiet enough for its question
+  // or for a restart, and whether at least one paper has been filed.
+  useEffect(() => {
+    if (!updates || !isRealUpdateSource(updates)) return;
+    const reading = state.progress ? state.progress.running + state.progress.queued > 0 : false;
+    const filing = !!state.adding || reading || state.filed.some((entry) => entry.at === undefined && !entry.undone);
+    const hasFiled = state.filed.length > 0 || store.drawers().some((drawer) => drawer.count > 0);
+    const dialogOpen = typeof document !== 'undefined' && !!document.querySelector(
+      '[role="dialog"], [role="menu"], .preview, .shelfview, .about, .news, .keys-card, .qr-full, .qr-drop, .qr-pick',
+    );
+    const layerOpen = searching || !!preview || !!opened || state.menuOpen || state.view === 'all' || !!place || news || dialogOpen;
+    updates.setContext({
+      ready: state.phase === 'desk',
+      hasFiled,
+      filing,
+      layerOpen,
+      papersBusy: filing,
+      windowShown: visibilityKnown && windowShown,
+    });
+  }, [updates, state.phase, state.adding, state.progress, state.filed, state.files, state.shelves, state.pending, state.view, state.menuOpen, searching, preview, opened, place, news, visibilityKnown, windowShown, store]);
+
   useEffect(() => {
     if (!searching) return;
     let live = true;
@@ -314,11 +343,19 @@ export default function App({ dev = false, devPlace }: AppProps = {}) {
     let stop: (() => void) | null = null;
     windowVisibilityGet()
       .then((shown) => {
-        if (live) setWindowShown(shown);
+        if (live) {
+          setWindowShown(shown);
+          setVisibilityKnown(true);
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (live) setVisibilityKnown(true);
+      });
     onWindowVisibility((shown) => {
-      if (live) setWindowShown(shown);
+      if (live) {
+        setWindowShown(shown);
+        setVisibilityKnown(true);
+      }
     })
       .then((unlisten) => {
         if (live) stop = unlisten;
@@ -528,6 +565,7 @@ export default function App({ dev = false, devPlace }: AppProps = {}) {
         places={places}
         onPlace={go}
         onOpenLink={openAboutLink}
+        updates={updates}
       />
       <main className="main">
         {desk && state.adding && state.addingShown && (
@@ -618,6 +656,14 @@ export default function App({ dev = false, devPlace }: AppProps = {}) {
       {desk && !place && (
         <>
           <div className="ledge">
+            {updates && (
+              <UpdateSlip
+                source={updates}
+                soundOn={() => store.getState().muteKnown && !store.getState().mute}
+                onSeeNews={() => setNews(true)}
+                visible={visibilityKnown && windowShown}
+              />
+            )}
             <DeskCalendar store={reminders} onOpen={() => go('coming')} />
             <FolderNotices vault={state.vaultPath} />
           </div>
@@ -667,6 +713,7 @@ export default function App({ dev = false, devPlace }: AppProps = {}) {
       {desk && preview && <Preview key={preview.id} onChanged={store.turned} id={preview.id} withText={preview.withText} query={preview.query} onClose={() => setPreview(null)} onNoFolder={() => void store.checkFolder()} />}
       {desk && <RemoveLayer store={store} onRemoved={() => setPreview(null)} />}
       <DropOverlay visible={dropping && desk} />
+      {news && <WhatsNew backLabel="Desk" onBack={() => setNews(false)} />}
       <div className="sr" aria-live="polite">
         <span key={state.announcement.id}>{state.announcement.text}</span>
       </div>

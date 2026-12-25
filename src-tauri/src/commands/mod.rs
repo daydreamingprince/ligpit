@@ -31,6 +31,7 @@ pub mod qr;
 pub mod reminders;
 pub mod remove;
 pub mod search;
+pub mod updates;
 pub mod vault;
 
 pub use files::{
@@ -1131,6 +1132,74 @@ impl AppState {
         }
     }
 
+    /// True while a paper is being read, imported, moved or saved.
+    pub(crate) fn papers_busy(&self) -> bool {
+        let reading = self.session_opt().is_some_and(|session| {
+            let progress = session.queue.progress();
+            progress.running + progress.queued > 0
+                || session.queue.is_active_any()
+                || session.queue.qr_marks_busy()
+        });
+        let importing = self.import_gate.try_lock().is_err();
+        let storage = self.storage_gate.try_lock().is_err();
+        reading || importing || storage || self.gates.is_busy()
+    }
+
+    pub(crate) fn close_for_exit(&self) {
+        if let Some(session) = self.session_opt() {
+            session.close();
+        }
+    }
+
+    /// Opens the same Vault again after an install failed before the app
+    /// could be replaced or closed, so the desk keeps working.
+    pub(crate) fn reopen_after_failed_install(&self, root: &Path) -> bool {
+        let _maintenance = self.lock_lifecycle();
+        let old = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.session.take()
+        };
+        drop(old);
+        let root_text = root.to_string_lossy().into_owned();
+        match self.open_session(root.to_path_buf(), false) {
+            Ok((session, mut status)) => {
+                status.vault = Some(root_text);
+                let session_created_year_dirs = vault_mod::read_created_year_dirs(&session.root);
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                inner.session = Some(Arc::new(session));
+                inner.status = status;
+                inner.last_filed = HashMap::new();
+                inner.undo_records = HashMap::new();
+                inner.next_filing_seq = 1;
+                inner.session_created_year_dirs = session_created_year_dirs;
+                inner.shown_names = HashMap::new();
+                inner.own_filenames = HashSet::new();
+                inner.removed = HashMap::new();
+                inner.copied_in = HashSet::new();
+                inner.import_undo = HashMap::new();
+                inner.qr_undo = HashMap::new();
+                true
+            }
+            Err(error) => {
+                self.set_status_no_session(VaultStatus {
+                    state: VaultState::Error,
+                    vault: Some(root_text),
+                    sync_kind: None,
+                    code: Some(error.code),
+                    message: Some(error.message),
+                    recovery: Vec::new(),
+                });
+                false
+            }
+        }
+    }
+
     pub fn wait_until_ocr_idle(&self, timeout: Duration) -> bool {
         match self.session_opt() {
             Some(session) => session.queue.wait_until_idle(timeout),
@@ -1517,6 +1586,21 @@ pub(crate) struct Gates {
 }
 
 impl Gates {
+    pub(crate) fn is_busy(&self) -> bool {
+        let files = self
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !files.is_empty() {
+            return true;
+        }
+        let content = self
+            .content
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        !content.is_empty()
+    }
+
     pub(crate) fn acquire_sha(
         self: &Arc<Self>,
         db: &Db,
@@ -1932,6 +2016,7 @@ pub mod testing {
         static FAIL_NEXT_SETTINGS_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_LIVE_INDEX_MOVE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_QR_RECORD_WRITE: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT_UPDATE_INSTALL: Cell<bool> = const { Cell::new(false) };
         static FILED_AT_CLOCK_OFFSET_US: Cell<i64> = const { Cell::new(0) };
     }
 
@@ -2236,6 +2321,12 @@ pub mod testing {
         FAIL_NEXT_QR_RECORD_WRITE.with(|flag| flag.set(true));
     }
 
+    /// Makes the next update install fail before the installer starts on
+    /// this thread, to prove the marker is undone and the desk keeps working.
+    pub fn fail_next_update_install() {
+        FAIL_NEXT_UPDATE_INSTALL.with(|flag| flag.set(true));
+    }
+
     pub(crate) fn take_fail_next_index_update() -> bool {
         FAIL_NEXT_INDEX_UPDATE.with(|flag| {
             let value = flag.get();
@@ -2299,6 +2390,14 @@ pub mod testing {
             value
         })
     }
+
+    pub(crate) fn take_fail_next_update_install() -> bool {
+        FAIL_NEXT_UPDATE_INSTALL.with(|flag| {
+            let value = flag.get();
+            flag.set(false);
+            value
+        })
+    }
 }
 
 #[cfg(not(debug_assertions))]
@@ -2341,10 +2440,67 @@ pub(crate) fn take_fail_next_qr_record_write() -> bool {
     false
 }
 
+#[cfg(not(debug_assertions))]
+pub(crate) fn take_fail_next_update_install() -> bool {
+    false
+}
+
 #[cfg(debug_assertions)]
 pub(crate) use testing::{
     take_fail_next_import_index_insert, take_fail_next_index_update,
     take_fail_next_live_index_move, take_fail_next_money_write,
     take_fail_next_post_move_metadata_write, take_fail_next_post_move_money_write,
-    take_fail_next_qr_record_write, take_fail_next_settings_write,
+    take_fail_next_qr_record_write, take_fail_next_settings_write, take_fail_next_update_install,
 };
+
+#[cfg(test)]
+mod update_busy_tests {
+    use super::*;
+
+    #[test]
+    fn a_waiting_paper_is_not_busy_and_quit_does_not_wait_for_it() {
+        let temp = tempfile::tempdir().expect("temp");
+        let vault = temp.path().join("vault");
+        std::fs::create_dir_all(&vault).expect("vault");
+        let app_data = temp.path().join("app-data");
+        crate::settings::write_settings(
+            &app_data,
+            &crate::settings::Settings {
+                vault_path: Some(vault.clone()),
+                ..Default::default()
+            },
+        )
+        .expect("settings");
+        let state = Arc::new(AppState::new(
+            &app_data,
+            Arc::new(crate::ocr::UnavailableEngine),
+        ));
+        let source = temp.path().join("invented-paper.png");
+        let image = image::RgbImage::from_pixel(40, 40, image::Rgb([240, 240, 240]));
+        image.save(&source).expect("png");
+        state
+            .import_paths(vec![source.to_string_lossy().into_owned()])
+            .expect("import");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let progress = state.session_opt().expect("session").queue.progress();
+            if progress.waiting > 0 && progress.running == 0 && progress.queued == 0 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "reading did not reach waiting: {progress:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = state.wait_until_money_idle(Duration::from_secs(5));
+        assert!(!state.papers_busy());
+        let started = std::time::Instant::now();
+        state.close_for_exit();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "quit waited for a waiting paper: {:?}",
+            started.elapsed()
+        );
+    }
+}
