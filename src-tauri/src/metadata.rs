@@ -812,6 +812,72 @@ pub(crate) fn atomic_replace_file(path: &Path, bytes: &[u8]) -> Result<(), Metad
     atomic_replace_file_locked(path, bytes)
 }
 
+/// Replaces `path` with `bytes` only when the bytes on disk are still exactly
+/// `expected` just before the rename. Writes and syncs the new file first so
+/// the check is immediately followed by the replace.
+pub(crate) fn atomic_replace_file_if_unchanged(
+    path: &Path,
+    expected: &[u8],
+    bytes: &[u8],
+) -> Result<bool, MetadataError> {
+    let _lock = record_lock(path);
+    let parent = path.parent().ok_or_else(|| MetadataError::Io {
+        path: path.to_path_buf(),
+        source: io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"),
+    })?;
+    let mut last_error = None;
+    for _ in 0..32 {
+        let temp = temp_sibling(path);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&temp) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(source) => return Err(MetadataError::Io { path: temp, source }),
+        };
+        let write_result = (|| -> io::Result<bool> {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            match fs::read(path) {
+                Ok(current) if current == expected => {}
+                Ok(_) => return Ok(false),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(error),
+            }
+            retry_windows_in_use(|| {
+                replace_fault(path)?;
+                replace_file(&temp, path)
+            })?;
+            sync_parent_dir(parent)?;
+            Ok(true)
+        })();
+        match write_result {
+            Ok(replaced) => {
+                if !replaced {
+                    let _ = fs::remove_file(&temp);
+                }
+                return Ok(replaced);
+            }
+            Err(source) => {
+                let _ = fs::remove_file(&temp);
+                last_error = Some(source);
+                break;
+            }
+        }
+    }
+    Err(MetadataError::Io {
+        path: path.to_path_buf(),
+        source: last_error
+            .unwrap_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "no temp file name")),
+    })
+}
+
 fn atomic_replace_file_locked(path: &Path, bytes: &[u8]) -> Result<(), MetadataError> {
     let parent = path.parent().ok_or_else(|| MetadataError::Io {
         path: path.to_path_buf(),
