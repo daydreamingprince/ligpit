@@ -153,16 +153,25 @@ rest of the queue continues.
 put in `QR Codes/<Kind>/` with a name made from safe labels only. Its row has
 no shelf, stays out of Inbox and all six drawer counts, and its safe record is
 written to `.ligpit/qr/<sha256>.json`; ids are kept like any other import so
-one Undo can take back a whole drop. Plain codes, white-on-dark codes, branded
-payment cards, Wi-Fi and contact cards, mostly-code tickets, tall phone
-screenshots and camera photos of a printed code count as mainly a code.
-Receipts, bills, warranties, letters, mostly-text tickets, posters and photos
-without a large clear code stay ordinary Inbox papers. When unsure, a picture
-is ordinary. A picture with several codes of different kinds is filed under
-`Other`; several codes of the same kind keep that kind. A link in place of
-`QR Codes` or a kind folder is refused like a drawer link, and a record saved
-by a newer Ligpit is left byte for byte. `sourceName` is the name of your own
-file as you see it; it is returned as typed and never saved with the record.
+one Undo can take back a whole drop. Pixels only choose a candidate: one
+detected code must fill at least 4% of the picture. Other pictures stay
+ordinary Inbox papers without reading words. For a candidate, the app's own
+text reader looks at the picture off the window thread for at most 3 seconds
+while adding progress keeps moving. Any paper sign sends the picture to Inbox:
+total, amount due, paid, change, balance, deposit, receipt, invoice, OR no.,
+bill, account no., due, warranty, serial, valid until, reference no., job or
+ticket number, a labeled amount of money, or a date of purchase, in English
+and Filipino. If the reader is not ready, is slow, fails, or returns words it
+cannot place, the picture also stays in Inbox; unsure means ordinary. A
+Wi-Fi, contact or payment code with no paper sign is a code; a plain link gets
+a closer look for receipt-like dates, money, long numbers, and words that
+cannot be placed on a code card. The reading is handed to the OCR queue or its
+cache with secrets taken out as before, so a candidate is not read twice. A
+picture with several codes of different kinds is filed under `Other`; several
+codes of the same kind keep that kind. A link in place of `QR Codes` or a kind
+folder is refused like a drawer link, and a record saved by a newer Ligpit is
+left byte for byte. `sourceName` is the name of your own file as you see it;
+it is returned as typed and never saved with the record.
 
 If the copy into Inbox succeeds but the index insert fails, the result is
 `imported` with `path`, `sha256` and `bytes` set, `id` null, `code`
@@ -413,9 +422,11 @@ unsupported types, cloud files that are not downloaded, and files already in
 the Vault each get a plain result and never stop the other paths. Locked PDFs
 are indexed as `needsPassword`. HEIC is accepted on every system; when the
 system decoder is missing the row stays queued and reports `waiting` with a
-plain `ocrDetail`. OCR starts in the background and is not awaited. A taken QR
-name is numbered, never overwritten; a link in place of `QR Codes` or a kind
-folder is refused as a link; a record saved by a newer Ligpit stays untouched.
+plain `ocrDetail`. Normally OCR starts in the background and is not awaited;
+for a QR candidate the import waits at most 3 seconds for its shared reading
+so the queue does not read it again. A taken QR name is numbered, never
+overwritten; a link in place of `QR Codes` or a kind folder is refused as a
+link; a record saved by a newer Ligpit stays untouched.
 
 ```json
 [

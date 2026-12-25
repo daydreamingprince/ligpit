@@ -104,19 +104,34 @@ pub enum CodeCheck {
     CouldNotCheck(DetectError),
 }
 
+/// Result of looking at a picture: codes found, and whether finder marks of a
+/// code were seen even if nothing could be read.
+struct DetectOutcome {
+    codes: Vec<DetectedCode>,
+    marks_seen: bool,
+}
+
 /// Checks one page picture, trying once more on a smaller copy of the same
 /// page when the first check fails.
 pub fn check_codes(image: &DynamicImage) -> CodeCheck {
     #[cfg(debug_assertions)]
     testing::record_finder_run();
-    match detect_codes(image) {
-        Ok(codes) if codes.is_empty() => CodeCheck::NoCodes,
-        Ok(codes) => CodeCheck::Codes(codes),
+    match detect_codes_impl(image, None, false, WIDE_FINDER_LIMITS) {
+        Ok(outcome) if !outcome.codes.is_empty() => CodeCheck::Codes(outcome.codes),
+        Ok(outcome) if !outcome.marks_seen => CodeCheck::NoCodes,
+        Ok(_) => {
+            let smaller = smaller_page_copy(image);
+            match detect_codes_impl(&smaller, None, false, WIDE_FINDER_LIMITS) {
+                Ok(outcome) if !outcome.codes.is_empty() => CodeCheck::Codes(outcome.codes),
+                _ => CodeCheck::CouldNotCheck(DetectError::Failed),
+            }
+        }
         Err(error) => {
             let smaller = smaller_page_copy(image);
-            match detect_codes(&smaller) {
-                Ok(codes) if codes.is_empty() => CodeCheck::NoCodes,
-                Ok(codes) => CodeCheck::Codes(codes),
+            match detect_codes_impl(&smaller, None, false, WIDE_FINDER_LIMITS) {
+                Ok(outcome) if !outcome.codes.is_empty() => CodeCheck::Codes(outcome.codes),
+                Ok(outcome) if outcome.marks_seen => CodeCheck::CouldNotCheck(error),
+                Ok(_) => CodeCheck::NoCodes,
                 Err(_) => CodeCheck::CouldNotCheck(error),
             }
         }
@@ -138,7 +153,7 @@ fn smaller_page_copy(image: &DynamicImage) -> DynamicImage {
 /// Normal and inverted pages are both tried so dark-on-light and light-on-dark
 /// codes are found. Results are capped at [`MAX_CODES`] and [`MAX_PAYLOAD_BYTES`].
 pub fn detect_codes(image: &DynamicImage) -> Result<Vec<DetectedCode>, DetectError> {
-    detect_codes_impl(image, None, false)
+    detect_codes_impl(image, None, false, WIDE_FINDER_LIMITS).map(|outcome| outcome.codes)
 }
 
 /// A quick look at a dropped picture for its main code. Pictures larger than
@@ -147,7 +162,13 @@ pub fn detect_codes(image: &DynamicImage) -> Result<Vec<DetectedCode>, DetectErr
 pub(crate) fn detect_codes_for_classification(
     image: &DynamicImage,
 ) -> Result<Vec<DetectedCode>, DetectError> {
-    detect_codes_impl(image, Some(CLASSIFICATION_LONG_EDGE_PX), true)
+    detect_codes_impl(
+        image,
+        Some(CLASSIFICATION_LONG_EDGE_PX),
+        true,
+        TIGHT_FINDER_LIMITS,
+    )
+    .map(|outcome| outcome.codes)
 }
 
 const CLASSIFICATION_LONG_EDGE_PX: u32 = 720;
@@ -180,10 +201,14 @@ fn detect_codes_impl(
     image: &DynamicImage,
     working_long_edge: Option<u32>,
     parallel_polarities: bool,
-) -> Result<Vec<DetectedCode>, DetectError> {
+    finder_limits: FinderLimits,
+) -> Result<DetectOutcome, DetectError> {
     let (source_width, source_height) = image.dimensions();
     if source_width == 0 || source_height == 0 {
-        return Ok(Vec::new());
+        return Ok(DetectOutcome {
+            codes: Vec::new(),
+            marks_seen: false,
+        });
     }
     #[cfg(debug_assertions)]
     if let Some(error) = testing::injected_error(source_width, source_height) {
@@ -208,11 +233,14 @@ fn detect_codes_impl(
     }
 
     let started = Instant::now();
-    if !may_contain_qr(image, started) {
+    if !may_contain_qr(image, started, finder_limits) {
         if started.elapsed() > MAX_DETECT_TIME {
             return Err(DetectError::TooSlow);
         }
-        return Ok(Vec::new());
+        return Ok(DetectOutcome {
+            codes: Vec::new(),
+            marks_seen: false,
+        });
     }
     let source_pixels = u64::from(source_width).saturating_mul(u64::from(source_height));
     let luma = match working_long_edge {
@@ -234,42 +262,78 @@ fn detect_codes_impl(
         }
         _ => working_luma(image),
     };
+    let mut found = scan_luma_both(&luma, parallel_polarities, started, MAX_CODES)?;
+    if found.is_empty() && started.elapsed() < MAX_DETECT_TIME {
+        // Rqrr's own threshold can miss clean, sharp codes at some scales. A
+        // light blur softens flat edges enough for a second look.
+        #[cfg(debug_assertions)]
+        testing::record_blur_look();
+        let blurred = image::imageops::blur(&luma, 1.0);
+        if let Ok(codes) = scan_luma_both(&blurred, parallel_polarities, started, MAX_CODES) {
+            merge_codes(&mut found, codes);
+        }
+    }
+    if found.is_empty() && started.elapsed() < MAX_DETECT_TIME {
+        // Another scale is a second way past a sharp-edge threshold miss.
+        let width = luma.width();
+        let height = luma.height();
+        let new_width = ((u64::from(width) * 9 + 5) / 10).max(1) as u32;
+        let new_height = ((u64::from(height) * 9 + 5) / 10).max(1) as u32;
+        #[cfg(debug_assertions)]
+        testing::record_scale_look();
+        let scaled = image::imageops::resize(
+            &luma,
+            new_width,
+            new_height,
+            image::imageops::FilterType::Triangle,
+        );
+        if let Ok(codes) = scan_luma_both(&scaled, parallel_polarities, started, MAX_CODES) {
+            merge_codes(&mut found, codes);
+        }
+    }
+    if found.is_empty() && started.elapsed() > MAX_DETECT_TIME {
+        return Err(DetectError::TooSlow);
+    }
+    Ok(DetectOutcome {
+        codes: found,
+        marks_seen: true,
+    })
+}
+
+fn merge_codes(found: &mut Vec<DetectedCode>, codes: Vec<DetectedCode>) {
+    for code in codes {
+        if found.len() >= MAX_CODES {
+            break;
+        }
+        if !found.iter().any(|existing| same_code(existing, &code)) {
+            found.push(code);
+        }
+    }
+}
+
+fn scan_luma_both(
+    luma: &image::ImageBuffer<Luma<u8>, Vec<u8>>,
+    parallel_polarities: bool,
+    started: Instant,
+    limit: usize,
+) -> Result<Vec<DetectedCode>, DetectError> {
     let width = luma.width();
     let height = luma.height();
     let mut found: Vec<DetectedCode> = Vec::new();
-
     if parallel_polarities {
         let (normal, inverted) = std::thread::scope(|scope| {
-            let normal =
-                scope.spawn(|| scan_polarity(&luma, width, height, MAX_CODES, started, false));
-            let inverted =
-                scope.spawn(|| scan_polarity(&luma, width, height, MAX_CODES, started, true));
+            let normal = scope.spawn(|| scan_polarity(luma, width, height, limit, started, false));
+            let inverted = scope.spawn(|| scan_polarity(luma, width, height, limit, started, true));
             (
                 normal.join().unwrap_or(Err(DetectError::Failed)),
                 inverted.join().unwrap_or(Err(DetectError::Failed)),
             )
         });
         if let Ok(codes) = normal {
-            for code in codes {
-                if found.len() >= MAX_CODES {
-                    break;
-                }
-                if !found.iter().any(|existing| same_code(existing, &code)) {
-                    found.push(code);
-                }
-            }
+            merge_codes(&mut found, codes);
         }
         match inverted {
-            Ok(codes) => {
-                for code in codes {
-                    if found.len() >= MAX_CODES {
-                        break;
-                    }
-                    if !found.iter().any(|existing| same_code(existing, &code)) {
-                        found.push(code);
-                    }
-                }
-            }
+            Ok(codes) => merge_codes(&mut found, codes),
             Err(error) => {
                 if found.is_empty() {
                     return Err(error);
@@ -278,7 +342,6 @@ fn detect_codes_impl(
         }
         return Ok(found);
     }
-
     for inverted in [false, true] {
         if started.elapsed() > MAX_DETECT_TIME {
             return Err(DetectError::TooSlow);
@@ -289,7 +352,7 @@ fn detect_codes_impl(
                 pixel.0[0] = 255 - pixel.0[0];
             }
         }
-        let remaining = MAX_CODES.saturating_sub(found.len());
+        let remaining = limit.saturating_sub(found.len());
         if remaining == 0 {
             break;
         }
@@ -314,14 +377,7 @@ fn detect_codes_impl(
                 break;
             }
         };
-        for code in codes {
-            if found.len() >= MAX_CODES {
-                break;
-            }
-            if !found.iter().any(|existing| same_code(existing, &code)) {
-                found.push(code);
-            }
-        }
+        merge_codes(&mut found, codes);
     }
     Ok(found)
 }
@@ -358,7 +414,15 @@ impl SampleSource<'_> {
 /// pattern (blank sheets, ordinary text pictures) skip the full decoder so
 /// reading papers without codes stays fast. A match is only a hint: rqrr
 /// still decides what is really a code.
-fn may_contain_qr(image: &DynamicImage, started: Instant) -> bool {
+#[derive(Clone, Copy)]
+struct FinderLimits {
+    wide: bool,
+}
+
+const WIDE_FINDER_LIMITS: FinderLimits = FinderLimits { wide: true };
+const TIGHT_FINDER_LIMITS: FinderLimits = FinderLimits { wide: false };
+
+fn may_contain_qr(image: &DynamicImage, started: Instant, limits: FinderLimits) -> bool {
     let (width, height) = image.dimensions();
     let (w, h) = (width as usize, height as usize);
     let fallback;
@@ -430,6 +494,7 @@ fn may_contain_qr(image: &DynamicImage, started: Instant) -> bool {
             &found,
             &candidates,
             started,
+            limits,
         );
     } else {
         std::thread::scope(|scope| {
@@ -440,7 +505,7 @@ fn may_contain_qr(image: &DynamicImage, started: Instant) -> bool {
                 scope.spawn(move || {
                     scan_qr_rows(
                         source, w, h, threshold, step_x, step_y, sampled_w, sampled_h, thread,
-                        threads, found, candidates, started,
+                        threads, found, candidates, started, limits,
                     );
                 });
             }
@@ -462,11 +527,13 @@ fn finder_marks_fit(
     first: &FinderCandidate,
     second: &FinderCandidate,
     third: &FinderCandidate,
+    limits: FinderLimits,
 ) -> bool {
     let sizes = [first.center_px, second.center_px, third.center_px];
     let smallest = sizes.iter().copied().fold(f32::INFINITY, f32::min);
     let largest = sizes.iter().copied().fold(0.0_f32, f32::max);
-    if smallest <= 0.0 || largest / smallest > 1.6 {
+    let max_size_ratio = if limits.wide { 2.2 } else { 1.6 };
+    if smallest <= 0.0 || largest / smallest > max_size_ratio {
         return false;
     }
     let points = [(first.x, first.y), (second.x, second.y), (third.x, third.y)];
@@ -485,16 +552,20 @@ fn finder_marks_fit(
         if ul <= 0.0 || wl <= 0.0 {
             continue;
         }
+        let max_leg_ratio = if limits.wide { 1.6 } else { 1.35 };
         let leg_ratio = ul.max(wl) / ul.min(wl);
-        if leg_ratio > 1.35 {
+        if leg_ratio > max_leg_ratio {
             continue;
         }
+        let max_cos = if limits.wide { 0.35 } else { 0.22 };
         let cos = (ux * wx + uy * wy).abs() / (ul * wl);
-        if cos > 0.22 {
+        if cos > max_cos {
             continue;
         }
         let leg = (ul + wl) / 2.0;
-        if leg < finder_width * 1.6 || leg > finder_width * 28.0 {
+        let min_leg = if limits.wide { 1.2 } else { 1.6 };
+        let max_leg = if limits.wide { 60.0 } else { 28.0 };
+        if leg < finder_width * min_leg || leg > finder_width * max_leg {
             continue;
         }
         return true;
@@ -517,6 +588,7 @@ fn scan_qr_rows(
     found: &AtomicBool,
     candidates: &std::sync::Mutex<Vec<FinderCandidate>>,
     started: Instant,
+    limits: FinderLimits,
 ) {
     let mut runs: Vec<(u32, u32)> = Vec::with_capacity(64);
     let mut sy = first_row;
@@ -535,10 +607,10 @@ fn scan_qr_rows(
                 runs.push((sample_index - start, start));
                 if runs.len() >= 5 {
                     let recent = &runs[runs.len() - 5..];
-                    if let Some((center_x, center_px)) = finder_run_center(recent, step_x) {
-                        if let Some(center_y) =
-                            vertical_finder_match(source, w, h, center_x, y, threshold, center_px)
-                        {
+                    if let Some((center_x, center_px)) = finder_run_center(recent, step_x, limits) {
+                        if let Some(center_y) = vertical_finder_match(
+                            source, w, h, center_x, y, threshold, center_px, limits,
+                        ) {
                             if record_finder_candidate(
                                 candidates,
                                 found,
@@ -547,6 +619,7 @@ fn scan_qr_rows(
                                     y: center_y as f32,
                                     center_px: center_px as f32,
                                 },
+                                limits,
                             ) {
                                 return;
                             }
@@ -561,9 +634,9 @@ fn scan_qr_rows(
         runs.push((end - start, start));
         if runs.len() >= 5 {
             let recent = &runs[runs.len() - 5..];
-            if let Some((center_x, center_px)) = finder_run_center(recent, step_x) {
+            if let Some((center_x, center_px)) = finder_run_center(recent, step_x, limits) {
                 if let Some(center_y) =
-                    vertical_finder_match(source, w, h, center_x, y, threshold, center_px)
+                    vertical_finder_match(source, w, h, center_x, y, threshold, center_px, limits)
                 {
                     if record_finder_candidate(
                         candidates,
@@ -573,6 +646,7 @@ fn scan_qr_rows(
                             y: center_y as f32,
                             center_px: center_px as f32,
                         },
+                        limits,
                     ) {
                         return;
                     }
@@ -587,6 +661,7 @@ fn record_finder_candidate(
     candidates: &std::sync::Mutex<Vec<FinderCandidate>>,
     found: &AtomicBool,
     candidate: FinderCandidate,
+    limits: FinderLimits,
 ) -> bool {
     let mut list = candidates
         .lock()
@@ -603,7 +678,7 @@ fn record_finder_candidate(
     }
     for first in 0..list.len() {
         for second in first + 1..list.len() {
-            if finder_marks_fit(&list[first], &list[second], &candidate) {
+            if finder_marks_fit(&list[first], &list[second], &candidate, limits) {
                 found.store(true, Ordering::Relaxed);
                 return true;
             }
@@ -616,7 +691,11 @@ fn record_finder_candidate(
     false
 }
 
-fn finder_run_center(runs: &[(u32, u32)], step_x: usize) -> Option<(usize, usize)> {
+fn finder_run_center(
+    runs: &[(u32, u32)],
+    step_x: usize,
+    limits: FinderLimits,
+) -> Option<(usize, usize)> {
     if runs.len() != 5 {
         return None;
     }
@@ -626,7 +705,11 @@ fn finder_run_center(runs: &[(u32, u32)], step_x: usize) -> Option<(usize, usize
     let d = runs[3].0 as f32;
     let e = runs[4].0 as f32;
     let outer_avg = (a + b + d + e) / 4.0;
-    let tol = outer_avg * 0.45 + 0.5;
+    let tol = if limits.wide {
+        outer_avg * 0.85 + 0.6
+    } else {
+        outer_avg * 0.45 + 0.5
+    };
     if (a - outer_avg).abs() > tol
         || (b - outer_avg).abs() > tol
         || (d - outer_avg).abs() > tol
@@ -634,7 +717,11 @@ fn finder_run_center(runs: &[(u32, u32)], step_x: usize) -> Option<(usize, usize
     {
         return None;
     }
-    let center_tol = outer_avg * 0.8 + 1.0;
+    let center_tol = if limits.wide {
+        outer_avg * 1.6 + 1.0
+    } else {
+        outer_avg * 0.8 + 1.0
+    };
     if (c - 3.0 * outer_avg).abs() > center_tol {
         return None;
     }
@@ -644,6 +731,7 @@ fn finder_run_center(runs: &[(u32, u32)], step_x: usize) -> Option<(usize, usize
     Some(((middle_start + middle_samples / 2) * step_x, center_px))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn vertical_finder_match(
     source: &SampleSource<'_>,
     w: usize,
@@ -652,6 +740,7 @@ fn vertical_finder_match(
     y: usize,
     threshold: u8,
     expected_center_px: usize,
+    limits: FinderLimits,
 ) -> Option<usize> {
     if x >= w || y >= h {
         return None;
@@ -726,7 +815,11 @@ fn vertical_finder_match(
     let d = down[0] as f32;
     let e = down[1] as f32;
     let outer_avg = (a + b + d + e) / 4.0;
-    let tol = outer_avg * 0.45 + 0.5;
+    let tol = if limits.wide {
+        outer_avg * 0.9 + 0.6
+    } else {
+        outer_avg * 0.45 + 0.5
+    };
     if (a - outer_avg).abs() > tol
         || (b - outer_avg).abs() > tol
         || (d - outer_avg).abs() > tol
@@ -734,7 +827,11 @@ fn vertical_finder_match(
     {
         return None;
     }
-    let center_tol = outer_avg * 0.9 + 1.0;
+    let center_tol = if limits.wide {
+        outer_avg * 1.8 + 1.0
+    } else {
+        outer_avg * 0.9 + 1.0
+    };
     if (c - 3.0 * outer_avg).abs() <= center_tol {
         Some((top + bottom) / 2)
     } else {
@@ -878,6 +975,8 @@ pub mod testing {
 
     static FINDER_RUNS: AtomicUsize = AtomicUsize::new(0);
     static DECODER_RUNS: AtomicUsize = AtomicUsize::new(0);
+    static BLUR_LOOKS: AtomicUsize = AtomicUsize::new(0);
+    static SCALE_LOOKS: AtomicUsize = AtomicUsize::new(0);
 
     pub(crate) fn record_finder_run() {
         FINDER_RUNS.fetch_add(1, Ordering::SeqCst);
@@ -901,6 +1000,27 @@ pub mod testing {
 
     pub fn reset_decoder_runs() {
         DECODER_RUNS.store(0, Ordering::SeqCst);
+    }
+
+    pub(crate) fn record_blur_look() {
+        BLUR_LOOKS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn record_scale_look() {
+        SCALE_LOOKS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn blur_looks() -> usize {
+        BLUR_LOOKS.load(Ordering::SeqCst)
+    }
+
+    pub fn scale_looks() -> usize {
+        SCALE_LOOKS.load(Ordering::SeqCst)
+    }
+
+    pub fn reset_fallback_looks() {
+        BLUR_LOOKS.store(0, Ordering::SeqCst);
+        SCALE_LOOKS.store(0, Ordering::SeqCst);
     }
 }
 
@@ -1019,7 +1139,7 @@ mod tests {
     fn ordinary_text_page_is_rejected_before_the_decoder() {
         let page = text_page(1600, 1200);
         assert!(
-            !may_contain_qr(&page, Instant::now()),
+            !may_contain_qr(&page, Instant::now(), WIDE_FINDER_LIMITS),
             "a dense text page has no three finder marks"
         );
     }
@@ -1027,7 +1147,7 @@ mod tests {
     #[test]
     fn a_real_code_passes_the_finder_mark_look() {
         let page = code_page("SAMPLE CODE 8842");
-        assert!(may_contain_qr(&page, Instant::now()));
+        assert!(may_contain_qr(&page, Instant::now(), WIDE_FINDER_LIMITS));
         let codes = detect_codes(&page).expect("detect");
         assert_eq!(codes.len(), 1);
         assert_eq!(codes[0].payload.expose(), b"SAMPLE CODE 8842");

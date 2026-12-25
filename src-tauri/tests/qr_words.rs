@@ -1,0 +1,571 @@
+//! Tests for reading words before filing a QR picture, and for the secret
+//! check when code marks are seen but cannot be read.
+//! Every payload, picture, word and secret below is invented in test code.
+
+mod common;
+
+use common::{read_file, sorted_tree, temp_dir, write_file, WAIT_TIMEOUT};
+use image::{DynamicImage, Rgb, RgbImage};
+use ligpit_lib::commands::{AppState, VaultState};
+use ligpit_lib::intake::ImportStatus;
+use ligpit_lib::ocr::{OcrEngine, OcrError, OcrLine, OcrOutput};
+use qrcode::{types::Color, EcLevel, QrCode};
+use std::collections::HashMap;
+use std::io::Cursor;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+struct WidthTextEngine {
+    text_by_width: HashMap<u32, String>,
+    calls: AtomicUsize,
+    delay: Mutex<Option<Duration>>,
+    fail: bool,
+    unavailable: bool,
+}
+
+impl WidthTextEngine {
+    fn new(items: &[(u32, &str)]) -> Arc<Self> {
+        Arc::new(Self {
+            text_by_width: items
+                .iter()
+                .map(|(width, text)| (*width, text.to_string()))
+                .collect(),
+            calls: AtomicUsize::new(0),
+            delay: Mutex::new(None),
+            fail: false,
+            unavailable: false,
+        })
+    }
+
+    fn with_delay(item: (u32, &str), delay: Duration) -> Arc<Self> {
+        let engine = Self::new(&[item]);
+        *engine.delay.lock().expect("delay lock") = Some(delay);
+        engine
+    }
+
+    fn failing(item: (u32, &str)) -> Arc<Self> {
+        let mut engine = Arc::try_unwrap(Self::new(&[item]))
+            .ok()
+            .expect("single owner");
+        engine.fail = true;
+        Arc::new(engine)
+    }
+
+    fn unavailable(item: (u32, &str)) -> Arc<Self> {
+        let mut engine = Arc::try_unwrap(Self::new(&[item]))
+            .ok()
+            .expect("single owner");
+        engine.unavailable = true;
+        Arc::new(engine)
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl OcrEngine for WidthTextEngine {
+    fn ocr_image(&self, image: &DynamicImage) -> ligpit_lib::ocr::Result<OcrOutput> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(delay) = *self.delay.lock().expect("delay lock") {
+            std::thread::sleep(delay);
+        }
+        if self.unavailable {
+            return Err(OcrError::Unavailable);
+        }
+        if self.fail {
+            return Err(OcrError::Engine);
+        }
+        let text = self
+            .text_by_width
+            .get(&image.width())
+            .cloned()
+            .unwrap_or_default();
+        Ok(OcrOutput {
+            text: text.clone(),
+            lines: if text.is_empty() {
+                Vec::new()
+            } else {
+                text.lines()
+                    .map(|line| OcrLine {
+                        text: line.to_string(),
+                        bbox: None,
+                        confidence: Some(0.9),
+                    })
+                    .collect()
+            },
+            engine: "mock".to_string(),
+            duration_ms: 1,
+        })
+    }
+}
+
+fn qr_colors(payload: &str) -> (QrCode, Vec<Color>) {
+    let code = QrCode::with_error_correction_level(payload.as_bytes(), EcLevel::Q)
+        .expect("invented QR encodes");
+    let colors = code.to_colors();
+    (code, colors)
+}
+
+fn draw_qr(image: &mut RgbImage, payload: &str, module: u32, left: u32, top: u32) {
+    let (code, colors) = qr_colors(payload);
+    let modules = code.width() as u32;
+    let quiet = 4u32;
+    let total = modules + quiet * 2;
+    for my in 0..total {
+        for mx in 0..total {
+            let dark = mx >= quiet
+                && my >= quiet
+                && mx < modules + quiet
+                && my < modules + quiet
+                && colors[((my - quiet) * modules + (mx - quiet)) as usize] == Color::Dark;
+            if !dark {
+                continue;
+            }
+            for dy in 0..module {
+                for dx in 0..module {
+                    let px = left + mx * module + dx;
+                    let py = top + my * module + dy;
+                    if px < image.width() && py < image.height() {
+                        image.put_pixel(px, py, Rgb([10, 10, 10]));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn paper_with_code(width: u32, payload: &str) -> RgbImage {
+    let height = width + 160;
+    let mut page = RgbImage::from_pixel(width, height, Rgb([250, 250, 250]));
+    let (code, _) = qr_colors(payload);
+    let module = 4u32;
+    let side = (code.width() as u32 + 8) * module;
+    let left = width.saturating_sub(side) / 2;
+    let top = height.saturating_sub(side + 12);
+    draw_qr(&mut page, payload, module, left, top);
+    page
+}
+
+fn png_bytes(image: &RgbImage) -> Vec<u8> {
+    let mut cursor = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(image.clone())
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .expect("PNG encodes");
+    cursor.into_inner()
+}
+
+fn setup(engine: Arc<dyn OcrEngine + Send + Sync>) -> (tempfile::TempDir, AppState, PathBuf) {
+    let temp = temp_dir("qr-words");
+    let app_data = temp.path().join("app-data");
+    let root = temp.path().join("Vault");
+    let state = AppState::new(&app_data, engine);
+    state.vault_choose(&root).expect("choose vault");
+    assert_eq!(state.vault_status().state, VaultState::Ready);
+    (temp, state, root)
+}
+
+fn import_one(
+    state: &AppState,
+    temp: &tempfile::TempDir,
+    name: &str,
+    image: &RgbImage,
+) -> ligpit_lib::intake::ImportedFile {
+    let source = temp.path().join("source").join(name);
+    write_file(&source, &png_bytes(image));
+    let mut results = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import should answer");
+    assert_eq!(results.len(), 1);
+    results.pop().expect("one result")
+}
+
+fn payment_payload(account: &str, name: &str) -> String {
+    let tlv = |id: &str, value: &str| format!("{id}{:02}{value}", value.len());
+    let mut body = String::new();
+    body.push_str(&tlv("00", "01"));
+    body.push_str(&tlv("01", "12"));
+    body.push_str(&tlv(
+        "26",
+        &format!("{}{}", tlv("00", "com.example.pay"), tlv("01", account)),
+    ));
+    body.push_str(&tlv("53", "608"));
+    body.push_str(&tlv("58", "PH"));
+    body.push_str(&tlv("59", name));
+    body.push_str(&tlv("60", "Quezon City"));
+    let with_header = format!("{body}6304");
+    let mut crc: u16 = 0xFFFF;
+    for byte in with_header.as_bytes() {
+        crc ^= u16::from(*byte) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
+        }
+    }
+    format!("{with_header}{crc:04X}")
+}
+
+fn wifi_payload(ssid: &str, password: &str) -> String {
+    format!("WIFI:T:WPA;S:{ssid};P:{password};H:false;;")
+}
+
+#[test]
+fn every_short_paper_sign_keeps_a_candidate_in_inbox() {
+    let patterns = [
+        ("coffee", "KAPE NI JUAN\nCoffee 120.00\nMuffin 85.00\nTotal 205.00\nApril 10 2026"),
+        ("sent", "Payment sent\nAmount ₱500.00\nDate Apr 10 2026\nReference No. 778899"),
+        ("parking", "PARKING TICKET\nTicket No. 12345\nIn 08:00 Out 10:00\nPaid 60.00"),
+        ("warranty", "WARRANTY CARD\nSerial No. ABC123\nValid until 2027-01-01"),
+        ("water", "WATER BILL\nAccount No. 001122\nDue Date 2026-04-30\nAmount Due ₱450.00"),
+        ("library", "LIBRARY CARD\nBorrower: Invented Person\nDue Date 2026-05-01"),
+        ("repair", "REPAIR SLIP\nDeposit 100.00\nBalance 250.00\nDate 2026-04-10"),
+        ("hardware", "HARDWARE RECEIPT\nScrews 25.00\nNails 30.00\nPaint 180.00\nBrush 45.00\nTotal 280.00\nCash 500.00\nChange 220.00\nOR No. 12345\nDate of purchase 2026-04-10"),
+        ("filipino_receipt", "RESIBO NG KAPE\nKabuuang Halaga 205.00\nPetsa ng Pagbili 2026-04-10"),
+        ("filipino_water", "SINGIL SA TUBIG\nNumero ng Account 001122\nTakdang Petsa 2026-04-30\nHalagang Dapat Bayaran 450.00"),
+        ("filipino_warranty", "GARANTIYA\nSerial 12345\nValid Hanggang 2027-01-01"),
+        ("filipino_repair", "REPAIR SLIP\nDeposito 100.00\nBalanse 250.00"),
+        ("filipino_paid", "Bayad na 100.00\nSukli 20.00"),
+        ("total", "Total 12.00"),
+        ("amount_due", "Amount due 25.00"),
+        ("paid", "Paid 50.00"),
+        ("change", "Change 10.00"),
+        ("balance", "Balance 100.00"),
+        ("deposit", "Deposit 50.00"),
+        ("receipt", "Receipt"),
+        ("invoice", "Invoice"),
+        ("or_no", "OR No. 7788"),
+        ("bill", "Bill"),
+        ("account_no", "Account No. 4455"),
+        ("due", "Due 2026-05-01"),
+        ("warranty_word", "Warranty"),
+        ("serial", "Serial X123"),
+        ("valid_until", "Valid until 2027-01-01"),
+        ("reference_no", "Reference No. 9911"),
+        ("ticket_no", "Ticket No. 2233"),
+        ("job_no", "Job No. 4455"),
+        ("purchase_date", "Date of purchase 2026-04-10"),
+        ("amount_label", "Amount ₱250.00"),
+        ("amount_label_en", "Fee 25.00"),
+        ("filipino_amount_label", "Halaga 250.00"),
+    ];
+    let mut items: Vec<(u32, &str)> = Vec::new();
+    let payload = "https://example.test/invented-paper-code";
+    let mut widths = Vec::new();
+    for (index, (name, text)) in patterns.iter().enumerate() {
+        let width = 300 + index as u32;
+        widths.push((name, width));
+        items.push((width, *text));
+    }
+    let engine = WidthTextEngine::new(&items);
+    let (temp, state, _root) = setup(engine.clone());
+    for (name, width) in widths {
+        let image = paper_with_code(width, payload);
+        let result = import_one(&state, &temp, &format!("{name}.png"), &image);
+        assert_eq!(result.status, ImportStatus::Imported, "{name}: {result:?}");
+        assert!(
+            !result.in_qr_codes,
+            "{name}: short paper must stay in Inbox: {result:?}"
+        );
+        assert!(
+            result
+                .path
+                .as_deref()
+                .is_some_and(|p| p.starts_with("Inbox/")),
+            "{name}: {result:?}"
+        );
+    }
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+}
+
+#[test]
+fn code_card_words_go_to_qr_codes() {
+    let wifi = wifi_payload("Sample Home", "Sample Pass 77");
+    let payment = payment_payload("INVENTEDACCOUNT-7788", "Ate Joy");
+    let contact =
+        "BEGIN:VCARD\nVERSION:3.0\nFN:Invented Person\nORG:Invented Shop\nTEL:555-0100\nEND:VCARD";
+    let link = "https://example.test/invented-menu";
+    let items = [
+        (
+            320u32,
+            "Guest Wi-Fi\nPassword below",
+            wifi.as_str(),
+            "Wi-Fi",
+        ),
+        (
+            321u32,
+            "Pay here,\nall banks and wallets",
+            payment.as_str(),
+            "Payment",
+        ),
+        (322u32, "Scan to connect\nInvented Shop", contact, "Contact"),
+        (323u32, "Scan for our menu", link, "Link"),
+        (324u32, "", link, "Link"),
+    ];
+    let engine = WidthTextEngine::new(
+        &items
+            .iter()
+            .map(|(width, text, _, _)| (*width, *text))
+            .collect::<Vec<_>>(),
+    );
+    let (temp, state, root) = setup(engine.clone());
+    for (width, _text, payload, kind) in items {
+        let (code, colors) = qr_colors(payload);
+        let module = 4u32;
+        let side = (code.width() as u32 + 8) * module;
+        let mut page = RgbImage::from_pixel(width, side + 24, Rgb([250, 250, 250]));
+        draw_qr(&mut page, payload, module, 12, 12);
+        let _ = colors;
+        let result = import_one(&state, &temp, &format!("{kind}-{width}.png"), &page);
+        assert_eq!(result.status, ImportStatus::Imported, "{kind}: {result:?}");
+        assert!(
+            result.in_qr_codes,
+            "{kind}: code card should go to QR Codes: {result:?}"
+        );
+        assert!(
+            result
+                .path
+                .as_deref()
+                .is_some_and(|path| path.starts_with(&format!("QR Codes/{kind}/"))),
+            "{kind}: {result:?}"
+        );
+        assert!(root.join(result.path.as_deref().unwrap()).is_file());
+    }
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(engine.calls(), items.len(), "each candidate is read once");
+}
+
+#[test]
+fn unready_or_failed_reader_keeps_a_candidate_in_inbox() {
+    let payload = "https://example.test/invented-unready";
+    let unavailable = WidthTextEngine::unavailable((350, "Guest Wi-Fi"));
+    let (temp, state, _) = setup(unavailable.clone());
+    let result = import_one(
+        &state,
+        &temp,
+        "unavailable.png",
+        &paper_with_code(350, payload),
+    );
+    assert!(
+        !result.in_qr_codes,
+        "reader unavailable means Inbox: {result:?}"
+    );
+    assert!(result
+        .path
+        .as_deref()
+        .is_some_and(|p| p.starts_with("Inbox/")));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        unavailable.calls(),
+        1,
+        "an unavailable reading is not called twice"
+    );
+
+    let failing = WidthTextEngine::failing((351, "Guest Wi-Fi"));
+    let (temp, state, _) = setup(failing.clone());
+    let result = import_one(&state, &temp, "failing.png", &paper_with_code(351, payload));
+    assert!(
+        !result.in_qr_codes,
+        "reader failure means Inbox: {result:?}"
+    );
+    assert!(result
+        .path
+        .as_deref()
+        .is_some_and(|p| p.starts_with("Inbox/")));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(failing.calls(), 1, "a failed reading is not called twice");
+}
+
+#[test]
+fn slow_reader_decides_inbox_within_three_seconds_and_is_read_once() {
+    let payload = wifi_payload("Sample Home", "Sample Pass 77");
+    let engine = WidthTextEngine::with_delay((360, "Guest Wi-Fi"), Duration::from_millis(3600));
+    let (temp, state, _) = setup(engine.clone());
+    let source = temp.path().join("source").join("slow.png");
+    write_file(&source, &png_bytes(&paper_with_code(360, &payload)));
+    let started = Instant::now();
+    let mut results = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("slow reader import answers");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(3400),
+        "decision must not wait past three seconds plus a little overhead: {elapsed:?}"
+    );
+    let result = results.pop().expect("one result");
+    assert!(!result.in_qr_codes, "slow reader means Inbox: {result:?}");
+    assert!(result
+        .path
+        .as_deref()
+        .is_some_and(|p| p.starts_with("Inbox/")));
+    assert!(
+        state.wait_until_ocr_idle(Duration::from_secs(8)),
+        "the one reading finishes in the background"
+    );
+    assert_eq!(
+        engine.calls(),
+        1,
+        "the slow candidate must not be read a second time"
+    );
+}
+
+#[test]
+fn candidate_reading_is_handed_to_the_queue_and_secrets_are_taken_out() {
+    let secret = "INVENTED-WIFI-PASSWORD-5533";
+    let wifi = wifi_payload("Sample Home", secret);
+    let paper_words = "Total 25.00\nThank you";
+    let card_words = format!("Guest Wi-Fi\nPassword below\n{secret}\nConnect here");
+    let engine = WidthTextEngine::new(&[(370, paper_words), (371, &card_words)]);
+    let (temp, state, root) = setup(engine.clone());
+    let paper = import_one(
+        &state,
+        &temp,
+        "paper.png",
+        &paper_with_code(370, "https://example.test/invented-paper"),
+    );
+    assert!(!paper.in_qr_codes);
+    let card = import_one(&state, &temp, "card.png", &paper_with_code(371, &wifi));
+    assert!(card.in_qr_codes, "{card:?}");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        engine.calls(),
+        2,
+        "each candidate is read once, not once for deciding and again for the queue"
+    );
+    let paper_id = paper.id.expect("paper id");
+    let preview = state.get_preview_text(paper_id).expect("preview");
+    assert!(preview.text.contains("Total 25.00"), "{}", preview.text);
+    for path in sorted_tree(&root) {
+        if path.is_file() {
+            let bytes = read_file(&path);
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(
+                !text.contains(secret),
+                "secret leaked into {}",
+                path.display()
+            );
+        }
+    }
+}
+
+fn finder_only_page() -> RgbImage {
+    let mut page = RgbImage::from_pixel(360, 360, Rgb([250, 250, 250]));
+    let pattern = [
+        [1u8, 1, 1, 1, 1, 1, 1],
+        [1, 0, 0, 0, 0, 0, 1],
+        [1, 0, 1, 1, 1, 0, 1],
+        [1, 0, 1, 1, 1, 0, 1],
+        [1, 0, 1, 1, 1, 0, 1],
+        [1, 0, 0, 0, 0, 0, 1],
+        [1, 1, 1, 1, 1, 1, 1],
+    ];
+    let module = 6u32;
+    for (left, top) in [(36u32, 36u32), (278, 36), (36, 278)] {
+        for (row, cells) in pattern.iter().enumerate() {
+            for (col, dark) in cells.iter().enumerate() {
+                if *dark == 0 {
+                    continue;
+                }
+                for dy in 0..module {
+                    for dx in 0..module {
+                        page.put_pixel(
+                            left + col as u32 * module + dx,
+                            top + row as u32 * module + dy,
+                            Rgb([10, 10, 10]),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    page
+}
+
+#[test]
+fn marks_seen_but_unreadable_clears_saved_words_like_a_secret() {
+    let secret = "INVENTED-SETUP-KEY-8826";
+    let engine =
+        WidthTextEngine::new(&[(360, &format!("Setup key {secret}\nWithheld safe words"))]);
+    let (temp, state, _root) = setup(engine);
+    let result = import_one(&state, &temp, "marks.png", &finder_only_page());
+    let id = result.id.expect("id");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let preview = state.get_preview_text(id).expect("preview");
+    assert_eq!(preview.state, ligpit_lib::commands::OcrState::Done);
+    assert_eq!(preview.text, "");
+    assert!(state.search(secret).expect("search secret").is_empty());
+    assert!(state
+        .search("Withheld")
+        .expect("search withheld")
+        .is_empty());
+}
+
+#[test]
+fn slow_candidate_keeps_adding_progress_moving() {
+    let payload = wifi_payload("Sample Home", "Sample Pass 77");
+    let engine = WidthTextEngine::with_delay((361, "Guest Wi-Fi"), Duration::from_millis(450));
+    let temp = temp_dir("qr-words-progress");
+    let app_data = temp.path().join("app-data");
+    let root = temp.path().join("Vault");
+    let events: Arc<Mutex<Vec<(Instant, ligpit_lib::commands::ImportProgressPayload)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    let sink: ligpit_lib::commands::ImportProgressSink = Arc::new(move |payload| {
+        sink_events
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((Instant::now(), payload));
+    });
+    let state = AppState::new_with_sinks(&app_data, engine, Arc::new(|_| {}), sink);
+    state.vault_choose(&root).expect("choose vault");
+    let source = temp.path().join("source").join("progress.png");
+    write_file(&source, &png_bytes(&paper_with_code(361, &payload)));
+    let results = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import answers");
+    assert!(results[0].in_qr_codes, "{results:?}");
+    let captured = events.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    assert!(
+        captured.len() >= 3,
+        "heartbeat progress should keep arriving during the reading: {captured:?}"
+    );
+    assert!(captured
+        .iter()
+        .all(|(_, payload)| payload.total == 1 && payload.done <= 1));
+    let last = captured.last().expect("last progress");
+    assert_eq!(last.1.done, 1);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+}
+
+#[test]
+fn plain_link_with_words_it_cannot_place_stays_in_inbox() {
+    let link = "https://example.test/invented-link";
+    let engine = WidthTextEngine::new(&[
+        (380, "Payment sent"),
+        (381, "Visit us 2026-04-10"),
+        (382, "Scan for our menu"),
+    ]);
+    let (temp, state, _) = setup(engine);
+    for (width, expected_qr) in [(380u32, false), (381, false), (382, true)] {
+        let result = import_one(
+            &state,
+            &temp,
+            &format!("link-{width}.png"),
+            &paper_with_code(width, link),
+        );
+        assert_eq!(result.in_qr_codes, expected_qr, "{width}: {result:?}");
+        assert_eq!(
+            result
+                .path
+                .as_deref()
+                .is_some_and(|p| p.starts_with("QR Codes/")),
+            expected_qr,
+            "{width}: {result:?}"
+        );
+    }
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+}

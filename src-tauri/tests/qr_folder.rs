@@ -498,12 +498,17 @@ fn assert_tree_has_no_bytes(root: &Path, secret: &str) {
 #[test]
 fn mainly_code_pictures_go_to_qr_codes_and_receipts_stay_ordinary() {
     let env = Env::new("qr-folder-mainly-code");
-    let state = env.ready(FixedEngine::new("INVENTED RECEIPT WORDS 1234"));
-
     let wifi_secret = "INVENTED-WIFI-PASSWORD-5533";
     let wifi_payload = wifi_payload("Sample Home", wifi_secret);
     let wifi_source = env.src("invented-photo.png");
-    write_source(&wifi_source, &png_bytes(&square_qr_image(&wifi_payload, 5)));
+    let wifi_image = square_qr_image(&wifi_payload, 5);
+    let wifi_width = wifi_image.width();
+    let engine = WidthEngine::new(&[
+        (wifi_width, "Guest Wi-Fi\nPassword below"),
+        (600, "Coffee 120.00\nTotal 205.00\nApril 10 2026\nReceipt"),
+    ]);
+    let state = env.ready(engine);
+    write_source(&wifi_source, &png_bytes(&wifi_image));
 
     let small_receipt = env.src("invented-receipt.png");
     write_source(
@@ -634,7 +639,7 @@ fn secrets_never_reach_saved_files_after_drop_rebuild_remove_and_undo() {
     let engine = WidthEngine::new(&[
         (width_wifi, "Network password INVENTED-WIFI-PASSWORD-5533"),
         (width_signin, "Sign-in secret INVENTEDOTPSECRET9911"),
-        (width_payment, "Receipt words 125.50"),
+        (width_payment, "Payment card words"),
     ]);
     let state = env.ready(engine);
 
@@ -762,7 +767,7 @@ fn secrets_never_reach_saved_files_after_drop_rebuild_remove_and_undo() {
 #[test]
 fn scan_and_rebuild_return_the_same_codes_and_never_move_hand_placed_pictures() {
     let env = Env::new("qr-folder-scan-rebuild");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
 
     let wifi_payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
     let source = env.src("photo.png");
@@ -849,7 +854,7 @@ fn scan_and_rebuild_return_the_same_codes_and_never_move_hand_placed_pictures() 
 #[test]
 fn taken_qr_names_are_numbered_and_newer_records_are_left_as_they_are() {
     let env = Env::new("qr-folder-collision-newer");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
 
     let first_source = env.src("first.png");
@@ -909,7 +914,7 @@ fn taken_qr_names_are_numbered_and_newer_records_are_left_as_they_are() {
 #[test]
 fn links_in_place_of_qr_folders_are_refused() {
     let env = Env::new("qr-folder-links");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let payload = payment_payload("INVENTEDACCOUNT-7788", "Ate Joy");
     let source_bytes = png_bytes(&square_qr_image(&payload, 5));
 
@@ -958,7 +963,7 @@ fn links_in_place_of_qr_folders_are_refused() {
 #[test]
 fn one_undo_returns_the_whole_drop_and_removes_created_folders_only() {
     let env = Env::new("qr-folder-undo");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let photo_source = env.src("ordinary-photo.png");
     let photo_bytes = png_bytes(&RgbImage::from_fn(24, 24, |x, y| {
         Rgb([(x * 7) as u8, (y * 11) as u8, 80])
@@ -1042,7 +1047,7 @@ fn one_undo_returns_the_whole_drop_and_removes_created_folders_only() {
 #[test]
 fn changed_copy_stays_and_undo_says_so() {
     let env = Env::new("qr-folder-undo-changed");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let link_source = env.src("link.png");
     let link_bytes = png_bytes(&square_qr_image("https://example.test/invented-only", 5));
     write_source(&link_source, &link_bytes);
@@ -1104,7 +1109,7 @@ fn changed_copy_stays_and_undo_says_so() {
 #[test]
 fn qr_list_returns_only_records_whose_picture_is_present_with_safe_fields() {
     let env = Env::new("qr-folder-list");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let wifi_source = env.src("wifi.png");
     let wifi_sha_payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
     write_source(
@@ -1238,7 +1243,7 @@ fn old_folder_opens_unchanged_without_qr_folders_or_schema_bump() {
 #[test]
 fn basket_remove_takes_qr_record_after_trash_and_restores_it_byte_for_byte() {
     let env = Env::new("qr-folder-remove");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let source = env.src("wifi.png");
     let bytes = png_bytes(&square_qr_image(
         &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533"),
@@ -1289,7 +1294,7 @@ fn basket_remove_takes_qr_record_after_trash_and_restores_it_byte_for_byte() {
 #[test]
 fn basket_remove_keeps_qr_record_when_another_copy_exists() {
     let env = Env::new("qr-folder-remove-other-copy");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let source = env.src("wifi.png");
     let bytes = png_bytes(&square_qr_image(
         &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533"),
@@ -1332,7 +1337,7 @@ fn basket_remove_keeps_qr_record_when_another_copy_exists() {
 #[test]
 fn basket_remove_takes_money_record_after_trash_and_restores_it_byte_for_byte() {
     let env = Env::new("qr-folder-remove-money");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let source = env.src("ordinary.png");
     let bytes = png_bytes(&RgbImage::from_fn(24, 24, |x, y| {
         Rgb([(x * 5) as u8, (y * 7) as u8, 120])
@@ -1384,7 +1389,7 @@ fn basket_remove_takes_money_record_after_trash_and_restores_it_byte_for_byte() 
 #[test]
 fn crash_after_qr_copy_before_record_is_repaired_on_next_open() {
     let env = Env::new("qr-folder-crash-copy");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let payload = payment_payload("INVENTEDACCOUNT-7788", "Ate Joy");
     let bytes = png_bytes(&square_qr_image(&payload, 5));
     let rel = "QR Codes/Payment/Ate-Joy_QR.png";
@@ -1397,7 +1402,7 @@ fn crash_after_qr_copy_before_record_is_repaired_on_next_open() {
     drop(state);
 
     // Next opening: the copy is present but neither record nor index row is.
-    let reopened = env.open(FixedEngine::new("INVENTED TEXT 1234"));
+    let reopened = env.open(FixedEngine::new("SCAN FOR MENU"));
     reopened.vault_use_existing(&env.root).expect("vault opens");
     assert!(reopened.wait_until_ocr_idle(WAIT_TIMEOUT));
     assert_eq!(read_file(&path), bytes, "no file is lost or changed");
@@ -1417,7 +1422,7 @@ fn crash_after_qr_copy_before_record_is_repaired_on_next_open() {
     assert!(reopened.list_inbox().expect("inbox").is_empty());
 
     // A second opening still finds exactly one copy and one row.
-    let again = env.open(FixedEngine::new("INVENTED TEXT 1234"));
+    let again = env.open(FixedEngine::new("SCAN FOR MENU"));
     again.vault_use_existing(&env.root).expect("vault reopens");
     assert!(again.wait_until_ocr_idle(WAIT_TIMEOUT));
     let files: Vec<PathBuf> = sorted_tree(&env.root.join("QR Codes"))
@@ -1431,7 +1436,7 @@ fn crash_after_qr_copy_before_record_is_repaired_on_next_open() {
 #[test]
 fn crash_after_qr_record_before_index_is_repaired_on_next_open() {
     let env = Env::new("qr-folder-crash-record");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let payload = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
     let bytes = png_bytes(&square_qr_image(&payload, 5));
     let rel = "QR Codes/Wi-Fi/Sample-Home_QR.png";
@@ -1447,7 +1452,7 @@ fn crash_after_qr_record_before_index_is_repaired_on_next_open() {
     drop(state);
 
     // Next opening: picture and record exist, but the index has no row yet.
-    let reopened = env.open(FixedEngine::new("INVENTED TEXT 1234"));
+    let reopened = env.open(FixedEngine::new("SCAN FOR MENU"));
     reopened.vault_use_existing(&env.root).expect("vault opens");
     assert!(reopened.wait_until_ocr_idle(WAIT_TIMEOUT));
     assert_eq!(read_file(&path), bytes);
@@ -1554,7 +1559,7 @@ fn branded_payment_card() -> RgbImage {
 #[test]
 fn camera_photo_of_printed_code_is_filed_under_qr_codes() {
     let env = Env::new("qr-real-camera-photo");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let source = env.src("invented-camera-photo.jpg");
     let bytes = jpeg_bytes(&camera_photo_of_printed_code(), 76);
     assert!(
@@ -1570,7 +1575,7 @@ fn camera_photo_of_printed_code_is_filed_under_qr_codes() {
 #[test]
 fn branded_payment_card_counts_as_mainly_a_code() {
     let env = Env::new("qr-real-branded-card");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     for (name, bytes) in [
         ("card.png", png_bytes(&branded_payment_card())),
         ("card.jpg", jpeg_bytes(&branded_payment_card(), 82)),
@@ -1596,7 +1601,7 @@ fn two_codes_page(first: &str, second: &str) -> RgbImage {
 #[test]
 fn several_codes_of_different_kinds_get_the_other_kind() {
     let env = Env::new("qr-real-multi-kind");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let source = env.src("two-kinds.png");
     let payment = payment_payload("INVENTEDACCOUNT-7788", "Ate Joy");
     let wifi = wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533");
@@ -1613,7 +1618,7 @@ fn several_codes_of_different_kinds_get_the_other_kind() {
 #[test]
 fn several_codes_of_the_same_kind_keep_that_kind() {
     let env = Env::new("qr-real-multi-same-kind");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let source = env.src("two-wifi.png");
     let first = wifi_payload("First Home", "INVENTED-WIFI-PASSWORD-1111");
     let second = wifi_payload("Second Home", "INVENTED-WIFI-PASSWORD-2222");
@@ -1634,7 +1639,7 @@ fn several_codes_of_the_same_kind_keep_that_kind() {
 #[test]
 fn removal_succeeds_and_undo_restores_when_qr_record_cannot_be_taken() {
     let env = Env::new("qr-remove-record-fails");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let source = env.src("wifi.png");
     let bytes = png_bytes(&square_qr_image(
         &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533"),
@@ -1666,7 +1671,7 @@ fn removal_succeeds_and_undo_restores_when_qr_record_cannot_be_taken() {
 #[test]
 fn removal_succeeds_when_money_record_cannot_be_taken_and_trash_location_is_unknown() {
     let env = Env::new("qr-remove-money-silent");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let source = env.src("ordinary.png");
     let bytes = png_bytes(&RgbImage::from_fn(24, 24, |x, y| {
         Rgb([(x * 5) as u8, (y * 7) as u8, 120])
@@ -1701,7 +1706,7 @@ fn removal_succeeds_when_money_record_cannot_be_taken_and_trash_location_is_unkn
 #[test]
 fn undo_import_deletes_copy_itself_when_original_is_still_there() {
     let env = Env::new("qr-undo-original-present");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let source = env.src("ordinary.png");
     let bytes = png_bytes(&RgbImage::from_fn(24, 24, |x, y| {
         Rgb([(x * 5) as u8, (y * 7) as u8, 120])
@@ -1727,7 +1732,7 @@ fn undo_import_deletes_copy_itself_when_original_is_still_there() {
 #[test]
 fn undo_import_uses_trash_when_original_changed_and_never_deletes_last_copy() {
     let env = Env::new("qr-undo-original-changed");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let source = env.src("ordinary.png");
     let bytes = png_bytes(&RgbImage::from_fn(24, 24, |x, y| {
         Rgb([(x * 5) as u8, (y * 7) as u8, 120])
@@ -1751,7 +1756,7 @@ fn undo_import_uses_trash_when_original_changed_and_never_deletes_last_copy() {
 #[test]
 fn undo_import_keeps_copy_and_says_no_trash_when_original_is_gone() {
     let env = Env::new("qr-undo-no-trash");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let source = env.src("wifi.png");
     let bytes = png_bytes(&square_qr_image(
         &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-5533"),
@@ -1788,7 +1793,7 @@ fn undo_import_keeps_copy_and_says_no_trash_when_original_is_gone() {
 #[test]
 fn undo_import_message_separates_changed_copies_from_unthrown_copies() {
     let env = Env::new("qr-undo-mixed-reasons");
-    let state = env.ready(FixedEngine::new("INVENTED TEXT 1234"));
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
     let mut sources = Vec::new();
     for (index, shade) in [20u8, 80u8, 140u8].into_iter().enumerate() {
         let source = env.src(&format!("ordinary-{index}.png"));

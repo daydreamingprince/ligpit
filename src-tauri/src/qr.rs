@@ -13,11 +13,13 @@ use crate::fsops::{self, EntryKind};
 use crate::metadata;
 use crate::paths;
 use chrono::{NaiveDate, NaiveDateTime};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 use thiserror::Error;
 
 /// Payloads longer than this are treated as Other without parsing.
@@ -2921,27 +2923,10 @@ pub fn read_record(vault: &Path, sha256: &str) -> Result<Option<QrRecord>, QrSto
 /// Top folder for pictures that are mainly a QR code. Not a seventh drawer.
 pub(crate) const QR_CODES_FOLDER: &str = "QR Codes";
 
-// A page is mainly a code when detected code polygons cover at least this much
-// of the page and the rest of the page does not look like paper full of small
-// text. Each code box is padded by 21% of its side to include the quiet zone.
-// When in doubt the picture stays ordinary paper.
+// A picture is only a candidate when one detected code polygon fills at
+// least this much of the page. Everything else stays ordinary paper without
+// reading any words. Words read from a candidate then decide.
 const MIN_CODE_AREA_FRACTION: f64 = 0.04;
-const CODE_QUIET_PAD_FRACTION: f32 = 0.21;
-
-// Text is measured on a small copy of the page. Thin strokes stand out from
-// their local background, then form short horizontal bands with several ink
-// runs. Flat blocks, colour, pictures and sensor noise do not form many such
-// bands. The numbers are tuned only on the choose half of the invented
-// picture test set.
-const TEXT_ANALYSIS_LONG_SIDE: u32 = 600;
-const TEXT_HIGH_PASS_RADIUS: i32 = 2;
-const TEXT_INK_DIFFERENCE: u8 = 24;
-const TEXT_MIN_ROW_INK_FRACTION: f64 = 0.02;
-const TEXT_MIN_ROW_INK_PIXELS: u32 = 4;
-const TEXT_MIN_ROW_RUNS: u32 = 2;
-const TEXT_MAX_LINE_HEIGHT: u32 = 36;
-const TEXT_MIN_LINE_RUNS: f32 = 1.8;
-const MAX_OTHER_TEXT_LINES: usize = 12;
 
 pub(crate) fn kind_folder_name(kind: QrKind) -> String {
     paths::sanitize_component(kind.display_name())
@@ -2979,8 +2964,12 @@ fn polygon_area(corners: &[[f32; 2]; 4]) -> f64 {
     (twice.abs() * 0.5).clamp(0.0, 1.0)
 }
 
-pub(crate) struct ClassifiedPicture {
+/// A candidate picture whose code fills enough of the page, together with
+/// the decoded image and codes so the reading can be handed to the queue.
+pub(crate) struct QrCandidate {
     pub(crate) understanding: Understanding,
+    pub(crate) image: Arc<image::DynamicImage>,
+    pub(crate) codes: Vec<crate::qr_detect::DetectedCode>,
 }
 
 /// Understands the picture's codes together. One code keeps its kind; several
@@ -2997,37 +2986,6 @@ fn understanding_for_codes(codes: &[crate::qr_detect::DetectedCode]) -> Option<U
         understanding.kind = QrKind::Other;
     }
     Some(understanding)
-}
-
-struct PictureMeasure {
-    understanding: Understanding,
-    code_area: f64,
-    text_lines: usize,
-}
-
-fn code_boxes(codes: &[crate::qr_detect::DetectedCode]) -> Vec<(f32, f32, f32, f32)> {
-    codes
-        .iter()
-        .map(|code| {
-            let mut min_x = f32::MAX;
-            let mut min_y = f32::MAX;
-            let mut max_x = f32::MIN;
-            let mut max_y = f32::MIN;
-            for corner in code.corners {
-                min_x = min_x.min(corner[0]);
-                min_y = min_y.min(corner[1]);
-                max_x = max_x.max(corner[0]);
-                max_y = max_y.max(corner[1]);
-            }
-            let pad = CODE_QUIET_PAD_FRACTION * (max_x - min_x).max(max_y - min_y);
-            (
-                (min_x - pad).max(0.0),
-                (min_y - pad).max(0.0),
-                (max_x + pad).min(1.0),
-                (max_y + pad).min(1.0),
-            )
-        })
-        .collect()
 }
 
 fn fill_luma_grid(
@@ -3168,151 +3126,28 @@ pub(crate) fn luma_grid(image: &image::DynamicImage, grid_w: u32, grid_h: u32) -
     grid
 }
 
-fn paper_text_lines(image: &image::DynamicImage, boxes: &[(f32, f32, f32, f32)]) -> usize {
-    let (width, height) = (image.width(), image.height());
-    if width == 0 || height == 0 {
-        return 0;
-    }
-    let (grid_w, grid_h) = if width.max(height) <= TEXT_ANALYSIS_LONG_SIDE {
-        (width, height)
-    } else if width >= height {
-        (
-            TEXT_ANALYSIS_LONG_SIDE.max(1),
-            ((u64::from(height) * u64::from(TEXT_ANALYSIS_LONG_SIDE) + u64::from(width) / 2)
-                / u64::from(width))
-            .max(1) as u32,
-        )
-    } else {
-        (
-            ((u64::from(width) * u64::from(TEXT_ANALYSIS_LONG_SIDE) + u64::from(height) / 2)
-                / u64::from(height))
-            .max(1) as u32,
-            TEXT_ANALYSIS_LONG_SIDE.max(1),
-        )
-    };
-    let (gw, gh) = (grid_w as usize, grid_h as usize);
-    let grid = luma_grid(image, grid_w, grid_h);
-    let stride = gw + 1;
-    let mut integral = vec![0u64; (gw + 1) * (gh + 1)];
-    for y in 0..gh {
-        let mut row_sum = 0u64;
-        for x in 0..gw {
-            row_sum += u64::from(grid[y * gw + x]);
-            integral[(y + 1) * stride + x + 1] = integral[y * stride + x + 1] + row_sum;
-        }
-    }
-    let radius = TEXT_HIGH_PASS_RADIUS;
-    let mut outside = vec![0u32; gh];
-    let mut row_ink = vec![0u32; gh];
-    let mut row_runs = vec![0u32; gh];
-    for gy in 0..gh {
-        let fy = (gy as f32 + 0.5) / gh as f32;
-        let mut previous_ink = false;
-        for gx in 0..gw {
-            let fx = (gx as f32 + 0.5) / gw as f32;
-            let in_code = boxes.iter().any(|(left, top, right, bottom)| {
-                fx >= *left && fx <= *right && fy >= *top && fy <= *bottom
-            });
-            if in_code {
-                previous_ink = false;
-                continue;
-            }
-            outside[gy] += 1;
-            let x0 = (gx as i32 - radius).max(0) as usize;
-            let y0 = (gy as i32 - radius).max(0) as usize;
-            let x1 = ((gx as i32 + radius + 1) as usize).min(gw);
-            let y1 = ((gy as i32 + radius + 1) as usize).min(gh);
-            let sum = integral[y1 * stride + x1] + integral[y0 * stride + x0]
-                - integral[y1 * stride + x0]
-                - integral[y0 * stride + x1];
-            let area = ((x1 - x0) * (y1 - y0)).max(1) as u64;
-            let mean = (sum / area) as u8;
-            let is_ink = grid[gy * gw + gx].abs_diff(mean) > TEXT_INK_DIFFERENCE;
-            if is_ink {
-                row_ink[gy] += 1;
-                if !previous_ink {
-                    row_runs[gy] += 1;
-                }
-            }
-            previous_ink = is_ink;
-        }
-    }
-    let mut active = vec![false; gh];
-    for gy in 0..gh {
-        if outside[gy] < 12 {
-            continue;
-        }
-        let ink_fraction = f64::from(row_ink[gy]) / f64::from(outside[gy]);
-        active[gy] = row_ink[gy] >= TEXT_MIN_ROW_INK_PIXELS
-            && ink_fraction >= TEXT_MIN_ROW_INK_FRACTION
-            && row_runs[gy] >= TEXT_MIN_ROW_RUNS;
-    }
-    let mut lines = 0usize;
-    let mut gy = 0usize;
-    while gy < gh {
-        if !active[gy] {
-            gy += 1;
-            continue;
-        }
-        let start = gy;
-        let mut runs = 0u32;
-        while gy < gh && active[gy] {
-            runs += row_runs[gy];
-            gy += 1;
-        }
-        let band_height = (gy - start) as u32;
-        if band_height <= TEXT_MAX_LINE_HEIGHT
-            && runs as f32 / band_height as f32 >= TEXT_MIN_LINE_RUNS
-        {
-            lines += 1;
-        }
-    }
-    lines
-}
-
-fn analyze_decoded_picture(image: &image::DynamicImage) -> Option<PictureMeasure> {
+fn analyze_candidate_picture(
+    image: &image::DynamicImage,
+) -> Option<(Understanding, Vec<crate::qr_detect::DetectedCode>)> {
     let codes = crate::qr_detect::detect_codes_for_classification(image).ok()?;
     if codes.is_empty() {
         return None;
     }
-    let total_code_area: f64 = codes
+    let enough = codes
         .iter()
         .map(|code| polygon_area(&code.corners))
-        .sum::<f64>()
-        .clamp(0.0, 1.0);
-    if !total_code_area.is_finite() {
+        .any(|area| area.is_finite() && area >= MIN_CODE_AREA_FRACTION);
+    if !enough {
         return None;
     }
-    let boxes = code_boxes(&codes);
     let understanding = understanding_for_codes(&codes)?;
-    let text_lines = if total_code_area >= MIN_CODE_AREA_FRACTION {
-        paper_text_lines(image, &boxes)
-    } else {
-        0
-    };
-    Some(PictureMeasure {
-        understanding,
-        code_area: total_code_area,
-        text_lines,
-    })
+    Some((understanding, codes))
 }
 
-fn classify_decoded_picture(image: &image::DynamicImage) -> Option<ClassifiedPicture> {
-    let measure = analyze_decoded_picture(image)?;
-    if measure.code_area < MIN_CODE_AREA_FRACTION {
-        return None;
-    }
-    if measure.text_lines >= MAX_OTHER_TEXT_LINES {
-        return None;
-    }
-    Some(ClassifiedPicture {
-        understanding: measure.understanding,
-    })
-}
-
-/// Returns how a dropped picture's main code is understood when the picture
-/// is mainly a code. Ordinary photos and unsure pictures return `None`.
-pub(crate) fn classify_dropped_picture(path: &Path) -> Option<ClassifiedPicture> {
+/// Returns the decoded candidate when one code fills enough of the picture.
+/// Ordinary photos and pages with only a small code return `None` without
+/// reading any words.
+pub(crate) fn find_qr_candidate(path: &Path) -> Option<QrCandidate> {
     let ext = path
         .extension()
         .and_then(|value| value.to_str())
@@ -3345,27 +3180,192 @@ pub(crate) fn classify_dropped_picture(path: &Path) -> Option<ClassifiedPicture>
         return None;
     }
     let image = crate::decode::decode_bytes(&bytes).ok()?;
-    classify_decoded_picture(&image)
+    let (understanding, codes) = analyze_candidate_picture(&image)?;
+    Some(QrCandidate {
+        understanding,
+        image: Arc::new(image),
+        codes,
+    })
 }
 
-/// A small read-only probe used by the picture test set to tune the rule on
-/// its choose half. It never saves or logs payload details.
+/// A small read-only probe used by the picture test helpers. It never saves
+/// or logs payload details.
 #[doc(hidden)]
 pub fn probe_picture_classification(path: &Path) -> Option<(f64, usize, String)> {
     let bytes = fs::read(path).ok()?;
     let image = crate::decode::decode_bytes(&bytes).ok()?;
-    let measure = analyze_decoded_picture(&image)?;
-    Some((
-        measure.code_area,
-        measure.text_lines,
-        measure.understanding.kind.as_str().to_string(),
-    ))
+    let codes = crate::qr_detect::detect_codes_for_classification(&image).ok()?;
+    let area = codes
+        .iter()
+        .map(|code| polygon_area(&code.corners))
+        .fold(0.0f64, f64::max);
+    let understanding = understanding_for_codes(&codes)?;
+    Some((area, 0, understanding.kind.as_str().to_string()))
 }
 
-/// Test helper: true when the picture would be filed under QR Codes.
+/// Test helper: true when the picture is a pixel candidate for QR Codes.
 #[doc(hidden)]
 pub fn is_mainly_code_picture(path: &Path) -> bool {
-    classify_dropped_picture(path).is_some()
+    find_qr_candidate(path).is_some()
+}
+
+static PAPER_SIGN_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        r"\btotal\b",
+        r"\bkabuuan(?:g)?(?:\s+halaga)?\b",
+        r"\bamount\s+due\b",
+        r"\bhalagang\s+dapat\s+bayaran\b",
+        r"\bkailangang\s+bayaran\b",
+        r"\bpaid\b",
+        r"\bbayad\s+na\b",
+        r"\bnabayaran\b",
+        r"\bchange\b",
+        r"\bsukli\b",
+        r"\bbalance\b",
+        r"\bbalanse\b",
+        r"\bnatitira(?:ng\s+halaga)?\b",
+        r"\bdeposit\b",
+        r"\bdeposito\b",
+        r"\bpaunang\s+bayad\b",
+        r"\breceipt\b",
+        r"\bresibo\b",
+        r"\bpayment\s+sent\b",
+        r"\bmoney\s+sent\b",
+        r"\bsent\s+successfully\b",
+        r"\bnaipadala\b",
+        r"\bipinadala\b",
+        r"\blibrary\s+card\b",
+        r"\bborrower\b",
+        r"\bopisyal\s+na\s+resibo\b",
+        r"\binvoice\b",
+        r"\bor\.?\s*(?:no\.?|number|num|#)",
+        r"\bo\.?\s*r\.?\s*(?:no\.?|number|num|#)",
+        r"\bbill\b",
+        r"\bbilling\b",
+        r"\bsingil\b",
+        r"\baccount\s*(?:no\.?|number|num|#)",
+        r"\bacct\.?\s*(?:no\.?|number|num|#)",
+        r"\bnumero\s+ng\s+account\b",
+        r"\bdue\b",
+        r"\boverdue\b",
+        r"\btakdang\s+petsa\b",
+        r"\bdapat\s+bayaran\b",
+        r"\bhuling\s+araw\b",
+        r"\bwarrant(?:y|ies)\b",
+        r"\bguarantee[ds]?\b",
+        r"\bgarantiya\b",
+        r"\bserial\b",
+        r"\bs\s*/\s*n\b",
+        r"\bnumero\s+ng\s+serye\b",
+        r"\bvalid\s+(?:until|thru|through|to)\b",
+        r"\bvalidity\b",
+        r"\bexpir(?:es|y|ation)\b",
+        r"\bvalid\s+hanggang\b",
+        r"\bref(?:erence)?\s*(?:no\.?|number|num|#)",
+        r"\breference\s*:",
+        r"\bref\s*:",
+        r"\bref(?:erence)?\s+[a-z0-9-]*\d",
+        r"\b(?:job|ticket)\s*(?:no\.?|number|num|#)",
+        r"\bjob\s+order\b",
+        r"\bnumero\s+ng\s+(?:trabaho|tiket)\b",
+        r"\bdate\s+of\s+purchase\b",
+        r"\bpurchase\s+date\b",
+        r"\bpetsa\s+ng\s+pagbili\b",
+        r"\bbinili\s+noong\b",
+        r"\bbought\s+on\b",
+        r"\b(?:total|subtotal|amount|balance|paid|payable|due|deposit|change|cash|price|fee|cost|charge|discount|tax|vat|tip|payment|bayad|halaga|kabuuan|sukli|balanse|deposito|gastos|singil|presyo|tawad)\b[^a-z0-9]{0,16}(?:₱|\$|€|£|¥|php|usd|sgd|aud|cad|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)?\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?",
+    ]
+    .into_iter()
+    .map(|pattern| Regex::new(pattern).expect("paper sign pattern compiles"))
+    .collect()
+});
+
+fn has_paper_sign(text: &str) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    let normalized: String = {
+        let lowered = text.to_lowercase();
+        let mut out = String::with_capacity(lowered.len());
+        let mut in_space = false;
+        for ch in lowered.chars() {
+            if ch.is_whitespace() {
+                if !in_space {
+                    out.push(' ');
+                    in_space = true;
+                }
+            } else {
+                out.push(ch);
+                in_space = false;
+            }
+        }
+        out
+    };
+    if PAPER_SIGN_PATTERNS
+        .iter()
+        .any(|pattern| pattern.is_match(&normalized))
+    {
+        return true;
+    }
+    let suggestion = crate::rules::suggest(crate::rules::SuggestInput {
+        filename: "",
+        text,
+        today: chrono::Local::now().date_naive(),
+        date_order: crate::rules::system_date_order(),
+        exif_date: None,
+        modified_date: None,
+    });
+    if suggestion.shelf.is_some() || suggestion.doc_kind != crate::rules::DocKind::Unknown {
+        return true;
+    }
+    let reading = crate::amounts::read_total(
+        text,
+        crate::amounts::DocumentKind::Receipt,
+        &crate::amounts::ReadContext::default(),
+    );
+    reading.total_minor.is_some()
+        && !matches!(reading.reason, "unlabeled_amount" | "no_total_label")
+}
+
+static LINK_CARD_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:scan|menu|website|site|visit|open|page|details|learn|more|follow|join|download|app|book|table|view|gallery|tap|info|shop|online|event|map|connect|link|code|contact|save|call|email|order|directions|location|review|rate|whatsapp|instagram|facebook|tiktok|youtube|browse|explore|discover|start|chat|help|support)\b")
+        .expect("link card words pattern compiles")
+});
+
+static LINK_PAPER_DATA_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        r"\b\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}\b",
+        r"(?:₱|\$|€|£|¥)\s*\d",
+        r"\b(?:php|usd|sgd|aud|cad|eur|gbp|jpy|cny|inr|idr|myr|thb|vnd|krw|aed|sar|chf|mxn|brl|zar)\.?\s*\d",
+        r"\b\d{6,}\b",
+        r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}\b",
+    ]
+    .into_iter()
+    .map(|pattern| Regex::new(pattern).expect("link paper data pattern compiles"))
+    .collect()
+});
+
+/// Decides whether a candidate picture is a code after its words were read.
+/// Any paper sign sends it to Inbox. A plain link gets a closer look at
+/// receipt-like dates, money and long numbers, since shops print links on
+/// receipts; clear code kinds with no paper sign are codes.
+pub(crate) fn words_allow_code(kind: QrKind, text: &str) -> bool {
+    if has_paper_sign(text) {
+        return false;
+    }
+    if kind == QrKind::Link && text.chars().any(|ch| ch.is_alphanumeric()) {
+        let normalized = text.to_lowercase();
+        let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
+        if lines > 3
+            || LINK_PAPER_DATA_PATTERNS
+                .iter()
+                .any(|pattern| pattern.is_match(&normalized))
+            || !LINK_CARD_WORDS.is_match(&normalized)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Makes the safe record for a picture already inside QR Codes, using the

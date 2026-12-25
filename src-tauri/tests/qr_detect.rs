@@ -549,3 +549,133 @@ fn retry_on_a_smaller_copy_can_find_a_code_after_the_first_attempt_fails() {
     }
     qr_testing::clear();
 }
+
+fn draw_scaled_qr(width: u32, payload: &str, level: EcLevel) -> RgbImage {
+    let code = QrCode::with_error_correction_level(payload.as_bytes(), level).expect("QR encodes");
+    let modules = code.width();
+    let colors = code.to_colors();
+    let total = modules as u32 + 8;
+    let mut image = RgbImage::from_pixel(width, width, Rgb([250, 250, 250]));
+    for y in 0..width {
+        let my = ((y as u64 * total as u64) / width as u64) as usize;
+        for x in 0..width {
+            let mx = ((x as u64 * total as u64) / width as u64) as usize;
+            let dark = mx >= 4
+                && my >= 4
+                && mx < modules + 4
+                && my < modules + 4
+                && colors[(my - 4) * modules + (mx - 4)] == Color::Dark;
+            if dark {
+                image.put_pixel(x, y, Rgb([10, 10, 10]));
+            }
+        }
+    }
+    image
+}
+
+fn draw_finder_only_page() -> RgbImage {
+    let mut page = RgbImage::from_pixel(360, 360, Rgb([250, 250, 250]));
+    let pattern = [
+        [1u8, 1, 1, 1, 1, 1, 1],
+        [1, 0, 0, 0, 0, 0, 1],
+        [1, 0, 1, 1, 1, 0, 1],
+        [1, 0, 1, 1, 1, 0, 1],
+        [1, 0, 1, 1, 1, 0, 1],
+        [1, 0, 0, 0, 0, 0, 1],
+        [1, 1, 1, 1, 1, 1, 1],
+    ];
+    let module = 6u32;
+    let places = [(36u32, 36u32), (278, 36), (36, 278)];
+    for (left, top) in places {
+        for (row, cells) in pattern.iter().enumerate() {
+            for (col, dark) in cells.iter().enumerate() {
+                if *dark == 0 {
+                    continue;
+                }
+                for dy in 0..module {
+                    for dx in 0..module {
+                        page.put_pixel(
+                            left + col as u32 * module + dx,
+                            top + row as u32 * module + dy,
+                            Rgb([10, 10, 10]),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    page
+}
+
+fn stretch_nearest(image: &RgbImage, factor_x: f32) -> RgbImage {
+    let width = ((image.width() as f32 * factor_x).round() as u32).max(1);
+    let mut out = RgbImage::new(width, image.height());
+    for x in 0..width {
+        let sx = (((x as f32 + 0.5) / factor_x - 0.5).round() as i32)
+            .clamp(0, image.width() as i32 - 1) as u32;
+        for y in 0..image.height() {
+            out.put_pixel(x, y, *image.get_pixel(sx, y));
+        }
+    }
+    out
+}
+
+#[test]
+fn sharp_scaled_codes_at_157_q_and_171_h_are_read() {
+    let payload = "https://example.test/invented-matrix-code";
+    for (width, level) in [(157u32, EcLevel::Q), (171, EcLevel::H)] {
+        let image = draw_scaled_qr(width, payload, level);
+        let codes = detect_codes(&DynamicImage::ImageRgb8(image)).expect("picture accepted");
+        assert_eq!(
+            payloads(&codes),
+            vec![payload.as_bytes().to_vec()],
+            "width {width} level {level:?}"
+        );
+    }
+}
+
+#[test]
+fn wide_finder_limits_keep_a_tilted_wifi_code_read() {
+    let payload = "WIFI:T:WPA;S:Sample Home;P:Sample Pass 77;;";
+    let bits = qr_bits(payload);
+    let size = qr_size(&bits, 5);
+    let mut page = blank_page(size, size);
+    draw_qr_bits(&mut page, &bits, 0, 0, 5, false);
+    let stretched = stretch_nearest(&page, 1.4);
+    let check = check_codes(&DynamicImage::ImageRgb8(stretched));
+    match check {
+        CodeCheck::Codes(codes) => {
+            assert_eq!(payloads(&codes), vec![payload.as_bytes().to_vec()]);
+        }
+        other => panic!("stretched Wi-Fi code should be read: {other:?}"),
+    }
+}
+
+#[test]
+fn marks_seen_but_unreadable_reports_could_not_check() {
+    let image = draw_finder_only_page();
+    let check = check_codes(&DynamicImage::ImageRgb8(image));
+    assert!(
+        matches!(check, CodeCheck::CouldNotCheck(_)),
+        "three finder marks with no readable code must be could-not-check, got {check:?}"
+    );
+}
+
+#[test]
+fn marks_seen_but_unreadable_checks_each_second_look_and_stays_could_not_check() {
+    qr_testing::reset_fallback_looks();
+    let image = draw_finder_only_page();
+    let check = check_codes(&DynamicImage::ImageRgb8(image));
+    assert!(
+        matches!(check, CodeCheck::CouldNotCheck(_)),
+        "marks with no readable code must stay could-not-check after the second looks: {check:?}"
+    );
+    assert!(
+        qr_testing::blur_looks() >= 1,
+        "the light-blur second look must have run"
+    );
+    assert!(
+        qr_testing::scale_looks() >= 1,
+        "the other-scale second look must have run"
+    );
+}

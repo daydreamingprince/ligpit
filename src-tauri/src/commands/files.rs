@@ -31,6 +31,7 @@ use tauri::State;
 
 const MAX_EXIF_READ_BYTES: u64 = 8 * 1024 * 1024;
 const IMPORT_PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+const CANDIDATE_READ_TIMEOUT: Duration = Duration::from_secs(3);
 
 struct QrRecordWrite {
     wrote: bool,
@@ -87,6 +88,16 @@ impl<'a> ImportProgress<'a> {
             }
         }
         self.send(done);
+    }
+
+    fn heartbeat(&mut self, done: usize) {
+        let waited = match self.last_sent {
+            Some(last) => last.elapsed(),
+            None => self.started.elapsed(),
+        };
+        if waited >= IMPORT_PROGRESS_INTERVAL {
+            self.send(done);
+        }
     }
 }
 
@@ -1712,10 +1723,25 @@ impl AppState {
                 .to_ascii_lowercase();
             let mut created_dirs: Vec<String> = Vec::new();
             let mut qr_record_details: Option<QrRecordWrite> = None;
-            let (mut result, published, qr_understanding) = if let Some(classified) =
-                crate::qr::classify_dropped_picture(&source)
+            let candidate = crate::qr::find_qr_candidate(&source);
+            let wants_qr = if let Some(candidate) = candidate.as_ref() {
+                let words = session.queue.read_candidate_words(
+                    &pre_hash,
+                    Arc::clone(&candidate.image),
+                    candidate.codes.clone(),
+                    CANDIDATE_READ_TIMEOUT,
+                    &mut || progress.heartbeat(processed),
+                );
+                words.is_some_and(|words| {
+                    crate::qr::words_allow_code(candidate.understanding.kind, &words)
+                })
+            } else {
+                false
+            };
+            let (mut result, published, qr_understanding) = if let (true, Some(candidate)) =
+                (wants_qr, candidate.as_ref())
             {
-                let understanding = &classified.understanding;
+                let understanding = &candidate.understanding;
                 let kind_folder = crate::qr::kind_folder_name(understanding.kind);
                 let folder_rel = format!("{}/{}", crate::qr::QR_CODES_FOLDER, kind_folder);
                 let root_dir = session.root.join(crate::qr::QR_CODES_FOLDER);
@@ -1758,7 +1784,7 @@ impl AppState {
                 result.sha256 = Some(published.sha256.clone());
                 result.bytes = Some(published.bytes);
                 result.in_qr_codes = true;
-                (result, published, Some(classified))
+                (result, published, Some(understanding.clone()))
             } else {
                 let (result, published) = intake::import_local_file_detailed(&source, &inbox_dir);
                 let Some(published) = published else {
@@ -1778,8 +1804,7 @@ impl AppState {
             let sha = published.sha256.clone();
             let bytes = published.bytes;
 
-            if let Some(classified) = qr_understanding.as_ref() {
-                let understanding = &classified.understanding;
+            if let Some(understanding) = qr_understanding.as_ref() {
                 let record_file = crate::qr::record_path(&session.root, &sha);
                 let record_dir_was_missing = matches!(
                     fsops::entry_kind_no_follow(&crate::qr::qr_dir(&session.root)),

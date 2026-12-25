@@ -167,6 +167,119 @@ impl CodeCheckAccumulator {
     }
 }
 
+#[derive(Clone)]
+struct CandidateReady {
+    reading: Reading,
+    codes: Vec<DetectedCode>,
+    words: String,
+}
+
+enum CandidateReadState {
+    Running,
+    Done(Option<CandidateReady>),
+    Failed(OcrError),
+}
+
+struct CandidateRead {
+    state: Mutex<CandidateReadState>,
+    changed: Condvar,
+}
+
+fn start_candidate_read(
+    inner: &Arc<Inner>,
+    entry: Arc<CandidateRead>,
+    image: Arc<image::DynamicImage>,
+    codes: Vec<DetectedCode>,
+) {
+    let engine = Arc::clone(&inner.engine);
+    let thread_entry = Arc::clone(&entry);
+    let spawned = std::thread::Builder::new()
+        .name("ligpit-qr-words".to_string())
+        .spawn(move || {
+            let ready = match engine.ocr_image(&image) {
+                Ok(output) => {
+                    let usable = ocr::alnum_count(&output.text) >= ocr::MIN_TEXT_ALNUM;
+                    let reading = Reading::from_done(output, false, None);
+                    let check = CodeCheckOutcome::Checked(codes.clone());
+                    let sanitized = sanitize_reading(reading, &check);
+                    let words = sanitized.text.clone();
+                    let reading = if usable {
+                        sanitized
+                    } else {
+                        Reading::no_text(None, None)
+                    };
+                    Ok(CandidateReady {
+                        reading,
+                        codes,
+                        words,
+                    })
+                }
+                Err(error) => Err(error),
+            };
+            let mut state = thread_entry
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *state = match ready {
+                Ok(ready) => CandidateReadState::Done(Some(ready)),
+                Err(error) => CandidateReadState::Failed(error),
+            };
+            thread_entry.changed.notify_all();
+        });
+    if spawned.is_err() {
+        let mut state = entry
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *state = CandidateReadState::Failed(OcrError::Engine);
+        entry.changed.notify_all();
+    }
+}
+
+fn take_candidate_ready(inner: &Inner, sha256: &str) -> Option<Result<CandidateReady, OcrError>> {
+    let entry = {
+        let map = inner
+            .candidate_reads
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(map.get(sha256)?)
+    };
+    let mut state = entry
+        .state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+        match &mut *state {
+            CandidateReadState::Running => {
+                state = entry
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+            CandidateReadState::Done(ready) => {
+                let result = ready.clone();
+                drop(state);
+                inner
+                    .candidate_reads
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(sha256);
+                return result.map(Ok);
+            }
+            CandidateReadState::Failed(error) => {
+                let error = std::mem::replace(error, OcrError::Engine);
+                drop(state);
+                inner
+                    .candidate_reads
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(sha256);
+                return Some(Err(error));
+            }
+        }
+    }
+}
+
 fn rotation_header(degrees: i32) -> Option<i32> {
     let normalized = degrees.rem_euclid(360);
     if normalized == 0 {
@@ -430,6 +543,7 @@ struct Inner {
     clock: Arc<dyn Clock>,
     state: Mutex<State>,
     changed: Condvar,
+    candidate_reads: Mutex<HashMap<String, Arc<CandidateRead>>>,
 }
 
 fn lock_state(inner: &Inner) -> MutexGuard<'_, State> {
@@ -1368,7 +1482,13 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         let state = lock_state(inner);
         state.force_paths.contains(&job.path)
     };
-    let cached = if force {
+    let candidate_outcome = if force {
+        take_candidate_ready(inner, &sha256);
+        None
+    } else {
+        take_candidate_ready(inner, &sha256)
+    };
+    let cached = if force || candidate_outcome.is_some() {
         None
     } else {
         cached_reading_current(&inner.vault, &sha256).or_else(|| {
@@ -1381,7 +1501,12 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
     };
     let mut slept_during_reading = false;
     let mut code_check = CodeCheckOutcome::NotChecked;
-    let reading = if let Some(cached) = cached {
+    let reading = if let Some(Ok(candidate)) = candidate_outcome {
+        code_check = CodeCheckOutcome::Checked(candidate.codes);
+        Ok(candidate.reading)
+    } else if let Some(Err(error)) = candidate_outcome {
+        Err(error)
+    } else if let Some(cached) = cached {
         code_check = if metadata::code_check_is_current(cached.code_check) {
             CodeCheckOutcome::Checked(Vec::new())
         } else {
@@ -1803,6 +1928,7 @@ impl OcrQueue {
             clock,
             state: Mutex::new(State::new()),
             changed: Condvar::new(),
+            candidate_reads: Mutex::new(HashMap::new()),
         });
         let queue = Self { inner };
         for index in 0..MAX_OCR_WORKERS {
@@ -1874,6 +2000,66 @@ impl OcrQueue {
             })
             .collect();
         schedule_jobs(&self.inner, jobs);
+    }
+
+    /// Reads a candidate picture for deciding whether it is mainly a code.
+    /// The reading runs on a background thread and is kept for the queue so
+    /// the same picture is not handed to the reader twice. `None` means the
+    /// reader was not ready, failed, or did not finish before `timeout`.
+    pub(crate) fn read_candidate_words(
+        &self,
+        sha256: &str,
+        image: Arc<image::DynamicImage>,
+        codes: Vec<DetectedCode>,
+        timeout: Duration,
+        on_wait: &mut dyn FnMut(),
+    ) -> Option<String> {
+        let (entry, spawn) = {
+            let mut map = self
+                .inner
+                .candidate_reads
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(existing) = map.get(sha256) {
+                (Arc::clone(existing), None)
+            } else {
+                let entry = Arc::new(CandidateRead {
+                    state: Mutex::new(CandidateReadState::Running),
+                    changed: Condvar::new(),
+                });
+                map.insert(sha256.to_string(), Arc::clone(&entry));
+                (entry, Some((image, codes)))
+            }
+        };
+        if let Some((image, codes)) = spawn {
+            start_candidate_read(&self.inner, Arc::clone(&entry), image, codes);
+        }
+        let started = Instant::now();
+        let mut state = entry
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            match &*state {
+                CandidateReadState::Done(Some(ready)) => {
+                    return Some(ready.words.clone());
+                }
+                CandidateReadState::Done(None) | CandidateReadState::Failed(_) => return None,
+                CandidateReadState::Running => {
+                    let elapsed = started.elapsed();
+                    if elapsed >= timeout {
+                        return None;
+                    }
+                    on_wait();
+                    let wait = (timeout - elapsed).min(Duration::from_millis(100));
+                    let (next, _) = entry
+                        .changed
+                        .wait_timeout(state, wait)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state = next;
+                }
+            }
+        }
     }
 
     /// Schedules every row currently marked `queued` in the index.
