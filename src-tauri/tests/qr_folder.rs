@@ -2312,3 +2312,210 @@ fn a_payment_account_read_by_ocr_is_not_saved_anywhere() {
     let view = state.get_file(id).expect("row");
     assert_eq!(view.sha256, sha);
 }
+
+struct SecondReadGateEngine {
+    text: String,
+    state: std::sync::Mutex<(usize, bool, bool)>,
+    changed: std::sync::Condvar,
+}
+
+impl SecondReadGateEngine {
+    fn new(text: &str) -> Arc<Self> {
+        Arc::new(Self {
+            text: text.to_string(),
+            state: std::sync::Mutex::new((0, false, false)),
+            changed: std::sync::Condvar::new(),
+        })
+    }
+
+    fn arm_block(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.1 = true;
+        self.changed.notify_all();
+    }
+
+    fn wait_blocked(&self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        while !state.2 {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next, _) = self
+                .changed
+                .wait_timeout(state, deadline - now)
+                .unwrap_or_else(|p| p.into_inner());
+            state = next;
+        }
+        true
+    }
+
+    fn release(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.1 = false;
+        self.changed.notify_all();
+    }
+}
+
+impl OcrEngine for SecondReadGateEngine {
+    fn ocr_image(&self, _image: &DynamicImage) -> ligpit_lib::ocr::Result<OcrOutput> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.0 += 1;
+        if state.0 > 1 {
+            state.2 = true;
+            self.changed.notify_all();
+            while state.1 {
+                state = self.changed.wait(state).unwrap_or_else(|p| p.into_inner());
+            }
+            state.2 = false;
+        }
+        let text = self.text.clone();
+        Ok(OcrOutput {
+            text: text.clone(),
+            lines: vec![OcrLine {
+                text,
+                bbox: None,
+                confidence: Some(0.9),
+            }],
+            engine: "mock".to_string(),
+            duration_ms: 1,
+        })
+    }
+}
+
+#[test]
+fn trash_and_restore_while_reading_keeps_amount_reminder_and_qr_record() {
+    let env = Env::new("qr-folder-remove-restore-reading");
+    let engine = SecondReadGateEngine::new("SCAN FOR MENU");
+    let state = env.ready(Arc::clone(&engine) as _);
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-7746"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, _rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let labelled = state
+        .qr_set_labels(&sha, QrKind::Wifi, Some("Sample Home"), None)
+        .expect("save QR name");
+    let filed = state
+        .file_file(
+            id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                date: Some("2026-04-10".to_string()),
+                store: Some("Corner Shop".to_string()),
+                item: Some("Lamp".to_string()),
+                total_minor: Some("125000".to_string()),
+                currency: Some("PHP".to_string()),
+                money_direction: Some("out".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("file QR receipt");
+    let due = (chrono::Local::now().date_naive() + chrono::Days::new(4))
+        .format("%Y-%m-%d")
+        .to_string();
+    state
+        .set_reminder(sha.clone(), &due, Some("Keep this reminder"))
+        .expect("set reminder");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(state.wait_until_money_idle(WAIT_TIMEOUT));
+    let filed_path = filed.file.path.clone();
+    let qr_record = read_record(&env.root, &sha)
+        .expect("record reads")
+        .expect("record exists");
+    assert_eq!(qr_record.last_known_rel_path, filed_path);
+
+    engine.arm_block();
+    state.read_again(id).expect("start reading again");
+    assert!(
+        engine.wait_blocked(WAIT_TIMEOUT),
+        "the second reading should be blocked"
+    );
+    state.remove_file(id).expect("remove while reading");
+    let restored = state.restore_removed(id).expect("restore while reading");
+    assert_eq!(restored.file.path, filed_path);
+    engine.release();
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(state.wait_until_money_idle(WAIT_TIMEOUT));
+
+    let view = state.get_file(id).expect("restored row");
+    assert_eq!(view.store.as_deref(), Some("Corner Shop"));
+    assert_eq!(view.item.as_deref(), Some("Lamp"));
+    assert_eq!(view.due_date.as_deref(), Some(due.as_str()));
+    assert_eq!(view.reminder_note.as_deref(), Some("Keep this reminder"));
+    let money_record = ligpit_lib::money::read(&env.root, &sha)
+        .expect("money reads")
+        .expect("money kept");
+    assert_eq!(money_record.total_minor.as_deref(), Some("125000"));
+    assert_eq!(money_record.currency.as_deref(), Some("PHP"));
+    assert_eq!(money_record.last_known_rel_path, filed_path);
+    let qr_after = read_record(&env.root, &sha)
+        .expect("record reads")
+        .expect("record kept");
+    assert_eq!(qr_after.last_known_rel_path, filed_path);
+    let today = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+    assert!(state
+        .coming_up(&today)
+        .expect("coming up")
+        .iter()
+        .any(|row| row.sha256 == sha));
+    let _ = labelled;
+}
+
+#[test]
+fn restoring_a_trashed_qr_copy_keeps_a_newer_shared_record_from_a_new_copy() {
+    let env = Env::new("qr-folder-restore-keeps-newer-record");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src("wifi.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload("Sample Home", "INVENTED-WIFI-PASSWORD-7747"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, old_rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    state
+        .qr_set_labels(&sha, QrKind::Contact, Some("First Label"), None)
+        .expect("first label");
+    state.remove_file(id).expect("remove first copy");
+    assert!(!record_path(&env.root, &sha).exists());
+
+    let second_source = env.src("wifi-second.png");
+    write_source(&second_source, &bytes);
+    let (second_id, _second_rel, second_sha, second_in_qr) = import_one(&state, &second_source);
+    assert!(second_in_qr);
+    assert_eq!(second_sha, sha);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let second_record = state
+        .qr_set_labels(&sha, QrKind::Contact, Some("Second Label"), None)
+        .expect("new copy gets a new label");
+    assert_eq!(second_record.person_label.as_deref(), Some("Second Label"));
+    let second_path = state.get_file(second_id).expect("second row").path;
+
+    let restored = state.restore_removed(id).expect("restore first copy");
+    assert_ne!(restored.file.path, second_path);
+    let kept = read_record(&env.root, &sha)
+        .expect("record reads")
+        .expect("record kept");
+    assert_eq!(
+        kept.person_label.as_deref(),
+        Some("Second Label"),
+        "restoring the old copy must not overwrite the shared record changed since"
+    );
+    assert_eq!(kept.last_known_rel_path, second_path);
+    assert_eq!(read_file(&env.path(&restored.file.path)), bytes);
+    assert_eq!(read_file(&env.path(&second_path)), bytes);
+    assert!(state
+        .search("Second Label")
+        .expect("search")
+        .results
+        .iter()
+        .any(|hit| hit.path == second_path || hit.path == restored.file.path));
+    let _ = old_rel;
+}

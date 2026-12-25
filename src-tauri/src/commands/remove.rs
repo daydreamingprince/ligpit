@@ -531,6 +531,11 @@ impl AppState {
         let qr_file = crate::qr::record_path(&session.root, &record.row.sha256);
         let money_file_existed = fs::symlink_metadata(&money_file).is_ok();
         let qr_file_existed = fs::symlink_metadata(&qr_file).is_ok();
+        // A shared record that exists again (a new copy, newer labels or a
+        // newer record from another Ligpit) is left alone and never rolled
+        // back by restoring an older trashed copy.
+        let restore_money_bytes = restored_money.is_some() && !money_file_existed;
+        let restore_qr_bytes = restored_qr.is_some() && !qr_file_existed;
         let restore_shop = metadata::read_metadata(&session.root, &record.row.sha256)
             .ok()
             .flatten()
@@ -545,19 +550,23 @@ impl AppState {
         // full record folder then fails cleanly with the picture still safe
         // in the Trash and the removal Undo still usable.
         let mut money_written_before_move = false;
-        if let Some(money_bytes) = restored_money {
-            crate::money::restore_trashed_bytes(&session.root, &record.row.sha256, money_bytes)
-                .map_err(|_| restore_failed_error())?;
-            money_written_before_move = true;
+        if restore_money_bytes {
+            if let Some(money_bytes) = restored_money {
+                crate::money::restore_trashed_bytes(&session.root, &record.row.sha256, money_bytes)
+                    .map_err(|_| restore_failed_error())?;
+                money_written_before_move = true;
+            }
         }
-        if let Some(qr_bytes) = restored_qr {
-            if crate::qr::restore_trashed_bytes(&session.root, &record.row.sha256, qr_bytes)
-                .is_err()
-            {
-                if money_written_before_move && !money_file_existed {
-                    let _ = crate::money::remove(&session.root, &record.row.sha256);
+        if restore_qr_bytes {
+            if let Some(qr_bytes) = restored_qr {
+                if crate::qr::restore_trashed_bytes(&session.root, &record.row.sha256, qr_bytes)
+                    .is_err()
+                {
+                    if money_written_before_move && !money_file_existed {
+                        let _ = crate::money::remove(&session.root, &record.row.sha256);
+                    }
+                    return Err(restore_failed_error());
                 }
-                return Err(restore_failed_error());
             }
         }
 
@@ -591,7 +600,7 @@ impl AppState {
                 if money_written_before_move && !money_file_existed {
                     let _ = crate::money::remove(&session.root, &record.row.sha256);
                 }
-                if restored_qr.is_some() && !qr_file_existed {
+                if restore_qr_bytes && !qr_file_existed {
                     let _ = fs::remove_file(&qr_file);
                 }
                 return Err(error);
@@ -652,7 +661,7 @@ impl AppState {
             }
         }
 
-        if restored_money.is_some() {
+        if restore_money_bytes {
             if let Ok(Some(mut kept)) = crate::money::read(&session.root, &record.row.sha256) {
                 if !metadata::same_rel_path(&kept.last_known_rel_path, &restored_rel_path) {
                     kept.last_known_rel_path = restored_rel_path.clone();
@@ -671,7 +680,7 @@ impl AppState {
                 }
             }
         }
-        if restored_qr.is_some() {
+        if restore_qr_bytes {
             if let Ok(Some(mut kept)) = crate::qr::read_record(&session.root, &record.row.sha256) {
                 if !metadata::same_rel_path(&kept.last_known_rel_path, &restored_rel_path) {
                     kept.last_known_rel_path = restored_rel_path.clone();
