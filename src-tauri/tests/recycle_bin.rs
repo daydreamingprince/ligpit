@@ -107,6 +107,8 @@ fn put_back_file(binned: &Path, original: &Path) -> std::io::Result<()> {
     if let Ok(meta) = fs::symlink_metadata(binned) {
         if meta.permissions().readonly() {
             let mut permissions = meta.permissions();
+            // Windows only: this clears the read-only attribute, nothing else.
+            #[allow(clippy::permissions_set_readonly_false)]
             permissions.set_readonly(false);
             let _ = fs::set_permissions(binned, permissions);
         }
@@ -604,14 +606,14 @@ fn long_path_file_is_recycled_and_restored() {
         other => panic!("long path should be recycled: {other:?}"),
     };
     assert_eq!(fs::read(&binned).expect("binned long bytes"), bytes);
-    assert!(fs::symlink_metadata(&partner_path(&binned)).is_ok());
+    assert!(fs::symlink_metadata(partner_path(&binned)).is_ok());
     put_back_file(&binned, &file).expect("put long path file back");
     guard.restored();
     assert_eq!(
         fs::read(extended_path(&file)).expect("long path restored"),
         bytes
     );
-    assert!(fs::symlink_metadata(&partner_path(&binned)).is_err());
+    assert!(fs::symlink_metadata(partner_path(&binned)).is_err());
 }
 
 #[test]
