@@ -1,6 +1,7 @@
 //! Reminder commands: Coming Up, the full open list and reminder edits.
 
 use super::{AppState, CommandError, VaultSession, NOT_FOUND_MESSAGE};
+use crate::fsops::{self, EntryKind};
 use crate::metadata::{self, MetadataError};
 use crate::reminder_settings::{
     load_settings, validate_leads, write_settings, Lead, ReminderKind, ReminderPermission,
@@ -418,6 +419,11 @@ impl AppState {
         op: impl FnOnce(&mut Reminders) -> Result<(), ReminderError>,
     ) -> Result<(), CommandError> {
         let session = self.session()?;
+        match fsops::entry_kind_no_follow(&session.root) {
+            Ok(Some(EntryKind::Dir)) => {}
+            Ok(Some(EntryKind::Link)) => return Err(CommandError::outside_vault()),
+            _ => return Err(CommandError::vault_missing()),
+        }
         if locate {
             let found = locate_paper_for_write(&session, sha256)?;
             if found.is_none() && require_found {

@@ -1501,3 +1501,28 @@ fn vault_switch_during_a_paused_rename_reports_vault_changed_and_leaves_old_vaul
         "the late call must not move a file in the old vault"
     );
 }
+
+#[test]
+fn setting_a_reminder_when_the_vault_drive_is_gone_says_vault_missing_and_changes_nothing() {
+    let _serial = test_lock();
+    let fx = new_fixture("ligpit-reminder-missing-vault");
+    let (id, _, sha) = import_ready(&fx, "missing-vault.png", 28);
+    file_everything(&fx.state, id, "Bills", "missing-vault.png");
+    let due = future_day(4);
+    fx.state
+        .set_reminder(sha.clone(), &due, Some("Before unplug"))
+        .expect("set before unplug");
+    let before = metadata_of(&fx.root, &sha);
+    let moved = fx.root.parent().expect("temp").join("DetachedVault");
+    std::fs::rename(&fx.root, &moved).expect("unplug vault");
+    let other_due = future_day(9);
+    let result = fx
+        .state
+        .set_reminder(sha.clone(), &other_due, Some("While unplugged"));
+    std::fs::rename(&moved, &fx.root).expect("replug vault");
+    let error = result.expect_err("reminder cannot be saved while the vault is gone");
+    assert_eq!(error.code, "vaultMissing", "{error:?}");
+    let after = metadata_of(&fx.root, &sha);
+    assert_eq!(after.due_date, before.due_date);
+    assert_eq!(after.reminder_note, before.reminder_note);
+}
