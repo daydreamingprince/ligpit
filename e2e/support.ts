@@ -12,6 +12,8 @@ export interface InboxSetup {
 
 export interface Setup {
   status?: Scenario['status'];
+  windowVisible?: Scenario['windowVisible'];
+  reminders?: Scenario['reminders'];
   inbox?: InboxSetup[];
   shelves?: Scenario['shelves'];
   mute?: boolean;
@@ -113,6 +115,10 @@ export async function devRelease(page: Page, cmd: string) {
 
 export async function devFail(page: Page, cmd: string, code: string | null) {
   await page.evaluate(({ name, value }) => window.ligpitDev!.fail(name, value), { name: cmd, value: code });
+}
+
+export async function devSetWindowVisible(page: Page, visible: boolean) {
+  await page.evaluate((shown) => window.ligpitDev!.setWindowVisible(shown), visible);
 }
 
 export async function devSetStatus(page: Page, status: Record<string, unknown>) {

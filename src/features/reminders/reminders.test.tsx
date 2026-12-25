@@ -153,8 +153,8 @@ describe('the list', () => {
     start({ shelves: DRAWERS, reminders: { items: ITEMS } });
     await openList();
     fireEvent.click(screen.getByRole('button', { name: 'When to tell you' }));
-    fireEvent.keyDown(await screen.findByRole('switch'), { key: 'Escape' });
-    expect(screen.queryByRole('switch')).toBeNull();
+    fireEvent.keyDown(await screen.findByRole('switch', { name: 'Show notices on this computer' }), { key: 'Escape' });
+    expect(screen.queryByRole('heading', { name: 'When to tell you' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /^Juniper Home kettle warranty/ }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.keyDown(dialog, { key: 'Escape' });
@@ -236,7 +236,7 @@ describe('notices', () => {
   const sheet = async () => {
     await openList();
     fireEvent.click(screen.getByRole('button', { name: 'When to tell you' }));
-    return screen.findByRole('switch');
+    return screen.findByRole('switch', { name: 'Show notices on this computer' });
   };
 
   it('asks the system only after notices are turned on', async () => {

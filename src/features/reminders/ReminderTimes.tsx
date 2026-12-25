@@ -38,15 +38,19 @@ export const DENIED =
   'Desktop notifications are off for Ligpit. Reminders still show here. You can turn them on in your system settings.';
 
 /** When to be told, for each kind of paper, on a sheet beside the list. */
+export const HIDDEN_START_LINE = 'Ligpit starts hidden and stays offline, so notices can reach you.';
+
 export function ReminderTimes({ store, onClose }: { store: RemindersStore; onClose: () => void }) {
-  const { settings, asking } = useReminders(store);
+  const { settings, asking, login, loginBusy, loginError } = useReminders(store);
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     title.current?.focus();
     void store.loadSettings();
+    void store.loadLogin();
   }, [store]);
   const on = !!settings?.notices;
   const blocked = on && settings.permission === 'denied';
+  const loginOn = !!login?.enabled;
   return (
     <section
       className="times"
@@ -75,6 +79,20 @@ export function ReminderTimes({ store, onClose }: { store: RemindersStore; onClo
                 : on && settings.permission === 'granted'
                   ? 'On. Notices appear only while Ligpit is running.'
                   : 'Notices appear only while Ligpit is running. Reminders show in this list either way.'}
+          </p>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={loginOn}
+            aria-disabled={loginBusy || !login}
+            className="switch"
+            onClick={() => void store.setLogin(!loginOn)}
+          >
+            <span>Start when I log in</span>
+            <i aria-hidden="true" />
+          </button>
+          <p className={loginError ? 'times-blocked' : 'fine'} role="status">
+            {loginError ?? HIDDEN_START_LINE}
           </p>
           <ul>
             {KINDS.map(([kind, name, shelf]) => {

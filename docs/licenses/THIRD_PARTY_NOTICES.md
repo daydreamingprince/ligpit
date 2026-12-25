@@ -3059,6 +3059,7 @@ These crates are built into Ligpit for the macOS (Apple Silicon) and Windows (x6
 | `tracing` | 0.1.45 | MIT |
 | `tracing-attributes` | 0.1.32 | MIT |
 | `tracing-core` | 0.1.37 | MIT |
+| `tray-icon` | 0.27.0 | MIT OR Apache-2.0 |
 | `typeid` | 1.0.3 | MIT OR Apache-2.0 |
 | `typenum` | 1.20.1 | MIT OR Apache-2.0 |
 | `unicode-bidi` | 0.3.18 | MIT OR Apache-2.0 |

@@ -45,6 +45,9 @@ body {
 .win:focus,
 .win:focus-visible { outline: none; }
 
+/* Started at login or closed to the tray: nothing in the hidden window draws or animates. */
+html[data-window-hidden='true'] .win { display: none; }
+
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; text-align: inherit; }
 button:disabled { cursor: default; }
 ul { list-style: none; }

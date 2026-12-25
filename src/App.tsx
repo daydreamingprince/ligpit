@@ -31,7 +31,7 @@ import { ComingUp } from './features/reminders/ComingUp';
 import { DeskCalendar } from './features/reminders/DeskCalendar';
 import { createRemindersStore } from './features/reminders/store';
 import { capitalize, titleFromFilename } from './features/desk/format';
-import { onFileDrop, onImportProgress, onOcrProgress, openLink, pickFiles, recentFilings, SHELVES, type AboutLink, type FileView, type Shelf } from './lib/ipc';
+import { onFileDrop, onImportProgress, onOcrProgress, onWindowVisibility, openLink, pickFiles, recentFilings, SHELVES, windowVisibilityGet, type AboutLink, type FileView, type Shelf } from './lib/ipc';
 
 const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select, [contenteditable]'));
@@ -188,6 +188,8 @@ export default function App({ dev = false, devPlace }: AppProps = {}) {
   const [rise, setRise] = useState(false);
   const [synced, setSynced] = useState(false);
   const [names, setNames] = useState(false);
+  const [windowShown, setWindowShown] = useState(true);
+  const wasShown = useRef(true);
   const desk = state.phase === 'desk';
 
   const reminders = useMemo(createRemindersStore, []);
@@ -266,8 +268,50 @@ export default function App({ dev = false, devPlace }: AppProps = {}) {
     };
   }, [store]);
 
+  useEffect(() => {
+    let live = true;
+    let stop: (() => void) | null = null;
+    windowVisibilityGet()
+      .then((shown) => {
+        if (live) setWindowShown(shown);
+      })
+      .catch(() => {});
+    onWindowVisibility((shown) => {
+      if (live) setWindowShown(shown);
+    })
+      .then((unlisten) => {
+        if (live) stop = unlisten;
+        else unlisten();
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, []);
+
+  // While started at login or closed to the tray, nothing in the hidden window draws.
+  useEffect(() => {
+    const root = document.documentElement;
+    if (windowShown) {
+      delete root.dataset.windowHidden;
+      if (!wasShown.current && (document.activeElement === null || document.activeElement === document.body)) {
+        focusDesk();
+      }
+    } else {
+      root.dataset.windowHidden = 'true';
+    }
+    wasShown.current = windowShown;
+    return () => {
+      delete root.dataset.windowHidden;
+    };
+  }, [windowShown]);
+
   // Opening the sound device blocks for a moment, so do it early and between animations.
-  useEffect(() => listenForSound(() => store.getState().muteKnown && !store.getState().mute), [store]);
+  useEffect(() => {
+    if (!windowShown) return;
+    return listenForSound(() => store.getState().muteKnown && !store.getState().mute);
+  }, [store, windowShown]);
   useEffect(() => {
     if (desk) focusDesk();
   }, [desk]);

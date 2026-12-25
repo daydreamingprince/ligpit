@@ -360,6 +360,21 @@ impl AppState {
         self.get_reminder_settings()
     }
 
+    /// Shows the one-time reminder that Ligpit keeps running after the window is hidden.
+    /// Returns true only when the notice was shown now.
+    pub fn first_hide_hint_once(&self) -> bool {
+        let loaded = load_settings(&self.app_data_dir);
+        let marker = self
+            .app_data_dir
+            .join(crate::login_start::HIDE_HINT_MARKER_FILE);
+        crate::login_start::show_hide_hint_once(
+            loaded.settings.notices,
+            self.reminder_system.permission(),
+            &marker,
+            |notice| self.reminder_system.notify(notice),
+        )
+    }
+
     pub fn set_reminder_times(
         &self,
         kind: impl AsRef<str>,

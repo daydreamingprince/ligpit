@@ -8,6 +8,7 @@ pub mod decode;
 pub mod fsops;
 pub mod intake;
 pub mod leftovers;
+pub mod login_start;
 pub mod memory;
 pub mod metadata;
 pub mod money;
@@ -31,6 +32,7 @@ pub mod vault;
 use crate::reminder_settings::ReminderPermission;
 use crate::reminder_timer::{PermissionAsker, ReminderNotificationSystem};
 use crate::reminders::{Notice, Notifier};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
 use tauri_plugin_notification::{NotificationExt, PermissionState as PluginPermissionState};
@@ -64,8 +66,21 @@ impl PermissionAsker for DesktopNotifications {
     }
 }
 
+fn hide_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    if let Some(visibility) = app.try_state::<login_start::WindowVisibility>() {
+        visibility.set_shown(false);
+    }
+    let _ = app.emit(login_start::WINDOW_VISIBILITY_EVENT, false);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let start_mode = login_start::StartMode::from_args(std::env::args_os().skip(1));
+    let first_page_shown = Arc::new(AtomicBool::new(false));
+    let page_flag = Arc::clone(&first_page_shown);
     let app = tauri::Builder::default()
         .plugin(single_instance::plugin())
         .plugin(tauri_plugin_dialog::init())
@@ -75,12 +90,42 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
-        .setup(|app| {
-            #[cfg(desktop)]
-            app.handle().plugin(tauri_plugin_autostart::init(
-                tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-                None,
-            ))?;
+        .on_page_load(move |webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished
+                && start_mode.shows_window()
+                && webview.label() == "main"
+                && !page_flag.swap(true, Ordering::SeqCst)
+            {
+                single_instance::show_main_window(webview.app_handle());
+            }
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                let Some(login) = app.try_state::<Arc<login_start::LoginStart>>() else {
+                    return;
+                };
+                if !login.should_hide_on_close() {
+                    return;
+                }
+                api.prevent_close();
+                hide_main_window(app);
+                if let Some(state) = app.try_state::<Arc<commands::AppState>>() {
+                    state.first_hide_hint_once();
+                }
+            }
+        })
+        .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            app.handle().plugin(
+                tauri_plugin_autostart::Builder::new()
+                    .app_name("Ligpit")
+                    .arg(login_start::HIDDEN_START_ARG)
+                    .build(),
+            )?;
 
             let app_data_dir = app.path().app_data_dir()?;
             #[cfg(target_os = "macos")]
@@ -116,6 +161,19 @@ pub fn run() {
                 Arc::new(reminder_timer::SystemTimerClock),
             );
             let _ = app.manage(state);
+
+            let login = Arc::new(login_start::LoginStart::new(login_start::system(
+                app.handle().clone(),
+            )));
+            if start_mode.shows_window() {
+                let _ = login.repair_on_normal_open();
+            }
+            let login_enabled = login.is_enabled().unwrap_or(false);
+            app.manage(Arc::clone(&login));
+            app.manage(login_start::WindowVisibility::new(
+                start_mode.shows_window(),
+            ));
+            login_start::sync_windows_tray(app.handle(), login_enabled);
 
             Ok(())
         })
@@ -165,17 +223,22 @@ pub fn run() {
             commands::reminders::set_reminder_notices,
             commands::reminders::set_reminder_times,
             commands::reminders::request_notification_permission,
+            commands::login_start::login_start_get,
+            commands::login_start::login_start_set,
+            commands::login_start::window_visibility_get,
             commands::links::open_link,
             commands::search::search,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Ligpit");
-    app.run(|app, event| {
-        #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { .. } = event {
-            single_instance::show_main_window(app);
+    app.run(|app, event| match event {
+        tauri::RunEvent::ExitRequested { .. } => {
+            if let Some(login) = app.try_state::<Arc<login_start::LoginStart>>() {
+                login.begin_quit();
+            }
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (app, event);
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { .. } => single_instance::show_main_window(app),
+        _ => {}
     });
 }

@@ -9,7 +9,7 @@
 
 #[cfg(any(target_os = "macos", test))]
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 /// Shows the main window of the running app and brings it to the front.
 pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
@@ -20,6 +20,10 @@ pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         bring_to_front(&window);
     }
+    if let Some(visibility) = app.try_state::<crate::login_start::WindowVisibility>() {
+        visibility.set_shown(true);
+    }
+    let _ = app.emit(crate::login_start::WINDOW_VISIBILITY_EVENT, true);
 }
 
 /// Restores a hidden or minimised window and gives it the keyboard.

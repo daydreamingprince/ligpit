@@ -84,6 +84,18 @@ export const setReminderTimes = (kind: ReminderKind, before: Lead[]) =>
 export const requestNotificationPermission = () =>
   invoke<PermissionState>('request_notification_permission');
 
+/** The computer's live login start answer. No saved copy lives in the app. */
+export interface LoginStartState {
+  enabled: boolean;
+}
+export const getLoginStart = () => invoke<LoginStartState>('login_start_get');
+export const setLoginStart = (enabled: boolean) =>
+  invoke<LoginStartState>('login_start_set', { enabled });
+/** Whether the main window is shown right now. */
+export const windowVisibilityGet = () => invoke<boolean>('window_visibility_get');
+export const onWindowVisibility = (handler: (shown: boolean) => void) =>
+  listen<boolean>('window-visibility', (event) => handler(event.payload));
+
 export type DocKind = 'receipt' | 'warranty' | 'bill' | 'id' | 'medical' | 'letter' | 'unknown';
 
 export interface DescribedFile {

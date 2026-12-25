@@ -1498,6 +1498,42 @@ Returns `invalidTimes` for an unknown kind, a repeated lead, more than 16
 leads, days over 3650 or months outside 1 to 120, with nothing changed.
 Returns `settingsFailed` for a damaged or newer file, leaving it untouched.
 
+### `login_start_get()`
+
+Returns `{ enabled }` read live from the computer's per-user login startup entry
+every time it is called. The app keeps no saved copy of the switch. The window
+calls this command each time the "When to tell you" panel opens. The frontend
+uses only `login_start_get` and `login_start_set`; the autostart plugin's own
+commands are never allowed in `capabilities/default.json`.
+
+### `login_start_set(enabled)`
+
+Returns `{ enabled }` with the live state the computer reports after the change.
+Enabling adds one entry for the current user only, with no administrator
+rights, and starts Ligpit with `--ligpit-hidden`. Disabling removes that entry
+fully. If the computer refuses, the command fails with `code: "loginStartRefused"`
+and message `"Your computer didn't allow that change."`; the switch then calls
+`login_start_get` again and shows the real state. On a Mac the app must be in
+`/Applications` to register: an app opened from a disk image or a translocated
+folder fails with `code: "notInApplications"` and message `"Ligpit must be in
+Applications first."` No install, update or first run adds the entry without a
+press of this switch; on a normal open with the switch already on, a missing or
+stale entry (app moved, replaced, or missing `--ligpit-hidden`) is repaired.
+
+### `window_visibility_get()`
+
+Returns whether the main window is currently shown. When Ligpit starts at login
+with `--ligpit-hidden`, it stays hidden and `window_visibility_get()` is
+`false`; no window is shown, focused, or used to play a sound. The Vault opens
+and notices run. A normal open always shows the window, including when a hidden
+instance is already running (the reopen event and single-instance handoff call
+the same show path). When the login switch is on, closing the window hides it
+instead of quitting; the Mac keeps its Dock icon and Quit, and Windows shows a
+notification-area icon with "Open Ligpit" and "Quit Ligpit". Quitting is never
+held up. The first hide shows the system notice `"Ligpit is still running so
+notices can reach you."` once, and only when notices are allowed; a marker file
+`login-start-hint` in app data remembers it was shown.
+
 ### `request_notification_permission()`
 
 No arguments. Result: `granted`, `denied` or `prompt`. This is the only place
@@ -1566,10 +1602,17 @@ denied, it waits without waking. It makes no per-second or per-minute polling
 and stops promptly when the folder closes or changes. After a long break it
 sends one summary notice instead of many. Notice text carries only each
 paper's title and due date, never an amount, QR text, note or path. Notices
-appear only while Ligpit is running; starting at login and running with the
-window closed are not part of this version.
+appear only while Ligpit is running. Starting at login and running with the
+window closed follow `login_start_get`, `login_start_set`, and
+`window_visibility_get` above.
 
 ## Events
+
+### `window-visibility`
+
+Sent to the window with a boolean payload when the main window is hidden
+(`false`) or shown again (`true`). While `false` the window does not draw or
+run animations, and its sound listeners are stopped until it is shown again.
 
 ### `ocr-progress`
 

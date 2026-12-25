@@ -2,10 +2,11 @@
 import { useSyncExternalStore } from 'react';
 import { listInbox, listShelf } from '../../lib/ipc';
 import { shortDate, todayIso } from './dates';
+import { getLoginStart } from '../../lib/ipc';
 import {
-  comingUp, doneReminder, getReminderSettings, listReminders, requestNotificationPermission, setReminder,
+  comingUp, doneReminder, getReminderSettings, listReminders, requestNotificationPermission, setLoginStart, setReminder,
   setReminderNotices, setReminderTimes, snoozeReminder, undoDone, undoSnooze,
-  type Lead, type ReminderKind, type ReminderRow, type ReminderSettings,
+  type Lead, type LoginStartState, type ReminderKind, type ReminderRow, type ReminderSettings,
 } from './ipc';
 
 export interface Message {
@@ -23,14 +24,22 @@ export interface RemindersState {
   failed: boolean;
   settings: ReminderSettings | null;
   asking: boolean;
+  /** The live system login start answer, read each time the panel opens. */
+  login: LoginStartState | null;
+  loginBusy: boolean;
+  loginError: string | null;
   message: Message | null;
 }
 
 export const CHANGE_FAILED = 'That couldn’t be saved. Your files are unchanged. Try again.';
+export const LOGIN_START_REFUSED = "Your computer didn't allow that change.";
+export const LOGIN_START_NOT_IN_APPLICATIONS = 'Ligpit must be in Applications first.';
+export const LOGIN_START_UNREADABLE = "Ligpit couldn't read that setting.";
 
 export class RemindersStore {
   private state: RemindersState = {
-    today: todayIso(), rows: null, soon: [], failed: false, settings: null, asking: false, message: null,
+    today: todayIso(), rows: null, soon: [], failed: false, settings: null, asking: false,
+    login: null, loginBusy: false, loginError: null, message: null,
   };
   private listeners = new Set<() => void>();
   private counter = 0;
@@ -70,6 +79,32 @@ export class RemindersStore {
       this.set({ settings: await getReminderSettings() });
     } catch {
       this.set({ settings: null });
+    }
+  };
+
+  /** Reads the computer's live login start state. Called each time the panel opens. */
+  loadLogin = async () => {
+    try {
+      this.set({ login: await getLoginStart(), loginError: null });
+    } catch {
+      this.set({ login: null, loginError: LOGIN_START_UNREADABLE });
+    }
+  };
+
+  setLogin = async (enabled: boolean) => {
+    if (this.state.loginBusy || !this.state.login) return;
+    this.set({ loginBusy: true, loginError: null });
+    try {
+      this.set({ login: await setLoginStart(enabled) });
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      this.set({
+        loginError: code === 'notInApplications' ? LOGIN_START_NOT_IN_APPLICATIONS : LOGIN_START_REFUSED,
+      });
+      const actual = await getLoginStart().catch(() => null);
+      this.set({ login: actual });
+    } finally {
+      this.set({ loginBusy: false });
     }
   };
 

@@ -5,8 +5,8 @@ import { titleFromFilename } from '../features/desk/format';
 import { FAILURE_MESSAGES, installFakeCore, normalizeRequestedFilename, sanitizeComponent } from './fakeCore';
 import { fake } from './papers';
 import {
-  comingUp, doneReminder, fileFile, getFile, getReminderSettings, getPreviewText, listInbox, listReminders, listShelf, moneyGet, moneySet, moneySetCurrency, moneyUndo, moveFile, onOcrProgress, readAgain, recentFilings,
-  removalCheck, removeFile, removeReminder, renameFile, requestNotificationPermission, restoreRemoved, rotateFile, search, setReminder, setReminderNotices, setReminderTimes, shelfSummary, snoozeReminder, suggestFile, undoDone, undoSnooze, undoFiling, vaultUseExisting,
+  comingUp, doneReminder, fileFile, getFile, getLoginStart, getReminderSettings, getPreviewText, listInbox, listReminders, listShelf, moneyGet, moneySet, moneySetCurrency, moneyUndo, moveFile, onOcrProgress, readAgain, recentFilings,
+  removalCheck, removeFile, removeReminder, renameFile, requestNotificationPermission, restoreRemoved, rotateFile, search, setLoginStart, setReminder, setReminderNotices, setReminderTimes, shelfSummary, snoozeReminder, suggestFile, undoDone, undoSnooze, undoFiling, vaultUseExisting,
 } from '../lib/ipc';
 
 afterEach(() => clearMocks());
@@ -858,6 +858,42 @@ const steps: { rust: string; run: () => Promise<void> }[] = [
       expect(core.called('request_notification_permission')).toHaveLength(0);
       expect(await requestNotificationPermission()).toBe('granted');
       expect(core.called('request_notification_permission')).toHaveLength(1);
+    },
+  },
+  {
+    rust: 'src-tauri/tests/login_start.rs::login_start_reads_live_state_from_the_system_each_time',
+    run: async () => {
+      const seed = { loginStart: false };
+      installFakeCore({ reminders: seed });
+      expect(await getLoginStart()).toEqual({ enabled: false });
+      seed.loginStart = true;
+      expect(await getLoginStart()).toEqual({ enabled: true });
+      expect(await setLoginStart(false)).toEqual({ enabled: false });
+      expect(await getLoginStart()).toEqual({ enabled: false });
+      expect(await setLoginStart(true)).toEqual({ enabled: true });
+      seed.loginStart = false;
+      expect(await getLoginStart()).toEqual({ enabled: false });
+    },
+  },
+  {
+    rust: 'src-tauri/tests/login_start.rs::login_start_refuses_and_keeps_the_real_state_when_the_system_says_no',
+    run: async () => {
+      const seed = { loginStart: false };
+      const core = installFakeCore({ reminders: seed });
+      core.fail('login_start_set', 'loginStartRefused');
+      expect(await refusal(setLoginStart(true))).toEqual({
+        code: 'loginStartRefused',
+        message: "Your computer didn't allow that change.",
+      });
+      expect(await getLoginStart()).toEqual({ enabled: false });
+      core.fail('login_start_set', 'notInApplications');
+      expect(await refusal(setLoginStart(true))).toEqual({
+        code: 'notInApplications',
+        message: 'Ligpit must be in Applications first.',
+      });
+      seed.loginStart = true;
+      core.fail('login_start_set', null);
+      expect(await setLoginStart(false)).toEqual({ enabled: false });
     },
   },
   {

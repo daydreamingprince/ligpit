@@ -183,6 +183,8 @@ Your papers stay in the folder you chose when you remove the app.
 
 **Mac:**
 
+If you turned on **Start when I log in**, open Ligpit, open **When to tell you**, and turn it off before you delete Ligpit. That removes the login entry. Then:
+
 1. Quit Ligpit (press **Command-Q** while it is open).
 2. Open **Finder**, then **Applications**.
 3. Drag **Ligpit** to the Trash and empty the Trash.

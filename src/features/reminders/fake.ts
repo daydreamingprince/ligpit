@@ -18,6 +18,8 @@ export interface FakeReminders {
   permission?: PermissionState;
   /** What the system answers when asked. */
   answer?: PermissionState;
+  /** The pretend computer's live login start entry. Tests may change it directly. */
+  loginStart?: boolean;
 }
 
 /** The proposed times, waiting for the owner's yes. This is the one place they are written. */
@@ -355,6 +357,11 @@ export function fakeReminders(seed: FakeReminders = {}, listShelf: (shelf: Shelf
       const permission = seed.answer ?? 'granted';
       settings = { ...settings, permission };
       return permission;
+    },
+    login_start_get: () => ({ enabled: seed.loginStart === true }),
+    login_start_set: (a: Record<string, unknown>) => {
+      seed.loginStart = a.enabled === true;
+      return { enabled: seed.loginStart === true };
     },
   };
 }

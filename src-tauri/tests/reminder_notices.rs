@@ -2172,3 +2172,55 @@ fn reminder_moments_passing_while_the_app_was_off_are_announced_after_restart() 
         .expect("once only");
     assert_eq!(report, TickReport::default());
 }
+
+#[test]
+fn first_hide_hint_uses_reminders_permission_and_shows_once() {
+    let _guard = test_lock();
+    let fixture = new_fixture_at(
+        "ligpit-notices-first-hide-hint",
+        local(0, 2026, 3, 14, 8, 0),
+        ReminderPermission::Granted,
+    );
+    assert_eq!(
+        fixture
+            .state
+            .request_notification_permission()
+            .expect("permission"),
+        ReminderPermission::Granted
+    );
+    assert!(!fixture.state.first_hide_hint_once());
+    assert!(!fixture.app_data.join("login-start-hint").exists());
+    fixture
+        .state
+        .set_reminder_notices(true)
+        .expect("notices on");
+    let before = fixture.calls.load(Ordering::SeqCst);
+    assert!(fixture.state.first_hide_hint_once());
+    let notices = recorded(&fixture.notices);
+    let hint = notices
+        .iter()
+        .find(|notice| notice.body == "Ligpit is still running so notices can reach you.")
+        .expect("hint shown");
+    assert_eq!(hint.title, "Ligpit");
+    assert!(fixture.app_data.join("login-start-hint").exists());
+    assert!(fixture.calls.load(Ordering::SeqCst) > before);
+    let after_first = fixture.calls.load(Ordering::SeqCst);
+    assert!(!fixture.state.first_hide_hint_once());
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), after_first);
+
+    let denied = new_fixture_at(
+        "ligpit-notices-first-hide-denied",
+        local(0, 2026, 3, 14, 8, 0),
+        ReminderPermission::Denied,
+    );
+    assert_eq!(
+        denied
+            .state
+            .request_notification_permission()
+            .expect("permission"),
+        ReminderPermission::Denied
+    );
+    denied.state.set_reminder_notices(true).expect("notices on");
+    assert!(!denied.state.first_hide_hint_once());
+    assert!(!denied.app_data.join("login-start-hint").exists());
+}

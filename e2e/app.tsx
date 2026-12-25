@@ -27,6 +27,8 @@ const inbox = setup.inbox?.map((entry) => {
 
 const scenario: Scenario = {
   status: setup.status,
+  windowVisible: setup.windowVisible,
+  reminders: setup.reminders,
   inbox,
   shelves: setup.shelves,
   mute: setup.mute,

@@ -15,6 +15,8 @@ export type FakeFailure = string | { code: string; message?: string; after?: boo
 
 export interface Scenario {
   status?: Partial<VaultStatus>;
+  /** Whether the pretend main window is shown. False mirrors a login start. */
+  windowVisible?: boolean;
   inbox?: FakePaper[];
   /** Files already in the drawers, per drawer, with the last filename. */
   shelves?: [number, string | null][];
@@ -72,6 +74,7 @@ export interface FakeCore {
   /** Adds a name taken by another program after the first suggestion was shown. */
   externalTake: (shelf: Shelf, year: number, filename: string) => void;
   setStatus: (status: Partial<VaultStatus>) => void;
+  setWindowVisible: (visible: boolean) => Promise<void>;
   inbox: () => number[];
 }
 
@@ -111,6 +114,9 @@ export const FAILURE_MESSAGES: Record<string, string> = {
   searchFailed: 'Search isn’t ready. Try again in a moment.',
   settingsWriteFailed: "Settings couldn't be saved. Try again.",
   openFailed: "Couldn't open that link.",
+  loginStartRefused: "Your computer didn't allow that change.",
+  notInApplications: 'Ligpit must be in Applications first.',
+  loginStartUnavailable: "Ligpit couldn't read that setting.",
 };
 const failure = (code: string, message = FAILURE_MESSAGES[code] ?? 'Fake failure.') => Promise.reject({ code, message });
 /** Operations whose Rust error text differs from the shared sentence for the same code. */
@@ -941,6 +947,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     setStatus: (next) => {
       status = { ...status, ...next };
     },
+    setWindowVisible: (visible) => emit('window-visibility', visible),
     inbox: () => inbox.map((f) => f.id),
   };
 
@@ -962,6 +969,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   ];
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     ...fakeReminders(scenario.reminders, reminderFiles),
+    window_visibility_get: () => scenario.windowVisible ?? true,
     vault_status: () => status,
     vault_inspect: (a): VaultInspect => ({
       path: a.path as string, exists: false, writable: true, hasFiles: false, isVault: false,
