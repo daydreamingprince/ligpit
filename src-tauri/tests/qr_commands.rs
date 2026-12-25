@@ -609,6 +609,9 @@ fn qr_set_labels_saves_renames_moves_searches_and_undo_restores_everything() {
     assert_eq!(saved.last_known_rel_path, new_rel);
     assert!(!env.path(&old_rel).exists());
     assert_eq!(read_file(&env.path(new_rel)), old_bytes);
+    // The renamed picture is checked again. Until that answer is saved, the
+    // record says "may hold a sign-in code", so wait before comparing it all.
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
     assert_eq!(
         read_record(&env.root, &sha).expect("read").expect("record"),
         saved
