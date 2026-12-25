@@ -36,6 +36,9 @@ pub mod testing {
         pub pre_seen: bool,
         pub refused: bool,
         pub post_seen: bool,
+        /// Raw HRESULT returned by DeleteItem/PerformOperations.
+        pub operation_hr: Option<i32>,
+        /// Raw HRESULT reported to PostDeleteItem.
         pub hr_delete: Option<i32>,
         pub new_item: Option<PathBuf>,
     }
@@ -57,6 +60,12 @@ pub mod testing {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    pub(crate) fn clear_last_bin_answer() {
+        *LAST_BIN_ANSWER
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
     pub(crate) fn record_bin_answer(answer: BinAnswer) {
@@ -163,11 +172,14 @@ mod platform {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
     use windows::core::{Error, HRESULT, PCWSTR, PWSTR};
-    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+    };
     use windows::Win32::Storage::FileSystem::{
-        GetDiskFreeSpaceExW, GetDriveTypeW, GetFileAttributesW, GetVolumeInformationW,
+        CreateFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileAttributesW, GetVolumeInformationW,
         GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, QueryDosDeviceW, SetFileAttributesW,
-        FILE_ATTRIBUTE_READONLY, FILE_FLAGS_AND_ATTRIBUTES,
+        DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_FLAGS_AND_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx,
@@ -179,7 +191,8 @@ mod platform {
     use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
     use windows::Win32::UI::Shell::{
         FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
-        IShellItem, SHCreateItemFromParsingName, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO,
+        IShellItem, SHCreateItemFromParsingName, COPYENGINE_E_SHARING_VIOLATION_DEST,
+        COPYENGINE_E_SHARING_VIOLATION_SRC, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO,
         FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SIGDN_FILESYSPATH,
         TSF_DELETE_RECYCLE_IF_POSSIBLE,
     };
@@ -609,14 +622,54 @@ mod platform {
     }
 
     fn sharing_violation(code: HRESULT) -> bool {
-        matches!(code.0 as u32 & 0xffff, 32 | 33 | 1224)
+        // Values from the windows 0.101.0 crate (Win32::UI::Shell), matching
+        // COPYENGINE_E_SHARING_VIOLATION_SRC/DEST in Microsoft's sherrors.h.
+        code == COPYENGINE_E_SHARING_VIOLATION_SRC
+            || code == COPYENGINE_E_SHARING_VIOLATION_DEST
+            || matches!(code.0 as u32 & 0xffff, 32 | 33 | 1224)
     }
 
-    fn map_error(error: Error) -> TrashError {
-        if sharing_violation(error.code()) {
+    /// Opens the file once for delete access with every share allowed, then
+    /// closes it straight away. It never deletes or writes to the file. A
+    /// sharing violation here means another program is still holding it.
+    fn probe_delete_sharing_violation(path: &Path) -> bool {
+        let Some(wide_path) = extended_wide(path) else {
+            return false;
+        };
+        match unsafe {
+            CreateFileW(
+                PCWSTR(wide_path.as_ptr()),
+                DELETE.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        } {
+            Ok(handle) => {
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                false
+            }
+            Err(error) => sharing_violation(error.code()),
+        }
+    }
+
+    fn failed_after_operation(path: &Path) -> TrashError {
+        if file_metadata(path).is_some() && probe_delete_sharing_violation(path) {
             TrashError::InUse
         } else {
             TrashError::Failed
+        }
+    }
+
+    fn map_error_for_path(error: Error, path: &Path) -> TrashError {
+        if sharing_violation(error.code()) {
+            TrashError::InUse
+        } else {
+            failed_after_operation(path)
         }
     }
 
@@ -655,7 +708,7 @@ mod platform {
                 CLSCTX_INPROC_SERVER,
             )
         }
-        .map_err(map_error)?;
+        .map_err(|error| map_error_for_path(error, path))?;
         unsafe {
             operation.SetOperationFlags(
                 FOF_ALLOWUNDO
@@ -665,14 +718,14 @@ mod platform {
                     | FOF_NOERRORUI,
             )
         }
-        .map_err(map_error)?;
+        .map_err(|error| map_error_for_path(error, path))?;
         let item =
             shell_item_for(&ordinary, &extended).map_err(|(first_error, second_error)| {
-                let mapped = map_error(first_error);
+                let mapped = map_error_for_path(first_error, path);
                 if mapped == TrashError::InUse {
                     mapped
                 } else {
-                    map_error(second_error)
+                    map_error_for_path(second_error, path)
                 }
             })?;
         let state = Arc::new(Mutex::new(SinkState::default()));
@@ -686,6 +739,11 @@ mod platform {
                 operation.PerformOperations()
             }
         })();
+        #[cfg(debug_assertions)]
+        let operation_hr = Some(match &operation_result {
+            Ok(()) => 0,
+            Err(error) => error.code().0,
+        });
         let state_snapshot = state.lock().unwrap_or_else(|p| p.into_inner());
         let pre_seen = state_snapshot.pre_seen;
         #[cfg(debug_assertions)]
@@ -705,6 +763,7 @@ mod platform {
             pre_seen,
             refused,
             post_seen,
+            operation_hr,
             hr_delete: hr_delete_raw,
             new_item: new_item.clone(),
         });
@@ -717,23 +776,23 @@ mod platform {
                     return Err(TrashError::InUse);
                 }
             }
-            return Err(map_error(error));
+            return Err(map_error_for_path(error, path));
         }
         let aborted = unsafe { operation.GetAnyOperationsAborted() }
-            .map_err(map_error)?
+            .map_err(|error| map_error_for_path(error, path))?
             .as_bool();
         if !pre_seen {
-            return Err(TrashError::Failed);
+            return Err(failed_after_operation(path));
         }
         if aborted {
-            return Err(TrashError::Failed);
+            return Err(failed_after_operation(path));
         }
         if let Some(hr) = hr_delete {
             if hr.0 < 0 {
                 return Err(if sharing_violation(hr) {
                     TrashError::InUse
                 } else {
-                    TrashError::Failed
+                    failed_after_operation(path)
                 });
             }
         }
@@ -741,7 +800,11 @@ mod platform {
             return Err(TrashError::Failed);
         }
         if file_metadata(path).is_some() {
-            return Err(TrashError::Failed);
+            return Err(if probe_delete_sharing_violation(path) {
+                TrashError::InUse
+            } else {
+                TrashError::Failed
+            });
         }
         let Some(new_path) = new_item else {
             // Windows returns no new item when the delete was permanent, not
@@ -828,6 +891,8 @@ mod platform {
         }
 
         fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
+            #[cfg(debug_assertions)]
+            super::testing::clear_last_bin_answer();
             let _ = local_drive_parts(path).ok_or(TrashError::Unavailable)?;
             let meta = file_metadata(path).ok_or(TrashError::Failed)?;
             if !meta.file_type().is_file() {

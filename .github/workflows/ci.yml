@@ -148,7 +148,7 @@ jobs:
       - name: Test Rust
         env:
           LIGPIT_BIN_SETTINGS_TEST: "1"
-        run: cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml -- --nocapture
       - name: Build Tauri app
         run: npm run tauri build -- --bundles nsis
       - name: Install the NSIS package and run the packaged PDF check

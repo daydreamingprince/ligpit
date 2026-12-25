@@ -249,6 +249,39 @@ fn assert_code(error: CommandError, code: &str) {
     assert_eq!(error.code, code, "{error:?}");
 }
 
+#[cfg(debug_assertions)]
+fn hresult_text(value: Option<i32>) -> String {
+    match value {
+        Some(raw) => format!("0x{:08x} ({raw})", raw as u32),
+        None => "none".to_string(),
+    }
+}
+
+#[cfg(debug_assertions)]
+fn bin_answer_details() -> String {
+    let Some(answer) = ligpit_lib::trash::testing::last_bin_answer() else {
+        return " operation_hr=none post_delete_hr=none".to_string();
+    };
+    let flags =
+        |value: Option<u32>| value.map_or_else(|| "none".to_string(), |raw| format!("0x{raw:08x}"));
+    format!(
+        " operation_hr={} post_delete_hr={} pre_flags={} post_flags={} pre_seen={} refused={} post_seen={} new_item={:?}",
+        hresult_text(answer.operation_hr),
+        hresult_text(answer.hr_delete),
+        flags(answer.pre_flags),
+        flags(answer.post_flags),
+        answer.pre_seen,
+        answer.refused,
+        answer.post_seen,
+        answer.new_item,
+    )
+}
+
+#[cfg(not(debug_assertions))]
+fn bin_answer_details() -> String {
+    String::new()
+}
+
 static BIN_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn bin_test_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -586,11 +619,12 @@ fn recycle_bin_remove_restore_keeps_bytes_and_removes_its_metadata_partner() {
     let partner = partner_path(&binned);
     let binned_readonly = fs::metadata(&binned).is_ok_and(|meta| meta.permissions().readonly());
     eprintln!(
-        "WINDOWS ANSWER remove: binned={} partner={} partner_exists={} readonly={}",
+        "WINDOWS ANSWER remove: binned={} partner={} partner_exists={} readonly={}{}",
         binned.display(),
         partner.display(),
         fs::symlink_metadata(&partner).is_ok(),
-        binned_readonly
+        binned_readonly,
+        bin_answer_details()
     );
     assert!(
         binned
@@ -624,8 +658,9 @@ fn recycle_bin_remove_restore_keeps_bytes_and_removes_its_metadata_partner() {
     );
     guard.restored();
     eprintln!(
-        "WINDOWS ANSWER restore: original={} hash={sha}",
-        original.display()
+        "WINDOWS ANSWER restore: original={} hash={sha}{}",
+        original.display(),
+        bin_answer_details()
     );
 }
 
@@ -664,9 +699,10 @@ fn removed_paper_stays_gone_after_restart_and_its_kept_records_remain() {
     let mut guard = RestoreGuard::new(original.clone());
     guard.remember(binned.clone());
     eprintln!(
-        "WINDOWS ANSWER restart remove: binned={} partner_exists={}",
+        "WINDOWS ANSWER restart remove: binned={} partner_exists={}{}",
         binned.display(),
-        fs::symlink_metadata(&partner).is_ok()
+        fs::symlink_metadata(&partner).is_ok(),
+        bin_answer_details()
     );
 
     let app_data = temp.path().join("app-data");
@@ -761,9 +797,10 @@ fn two_files_with_the_same_name_keep_their_own_bytes_and_partners() {
             "missing partner {partner:?}"
         );
         eprintln!(
-            "WINDOWS ANSWER same-name: binned={} partner={}",
+            "WINDOWS ANSWER same-name: binned={} partner={}{}",
             path.display(),
-            partner.display()
+            partner.display(),
+            bin_answer_details()
         );
     }
     assert!(binned
@@ -830,10 +867,11 @@ fn read_only_file_is_recycled_and_restored_with_its_bytes() {
     let mut guard = RestoreGuard::new(original.clone());
     guard.remember(binned.clone());
     eprintln!(
-        "WINDOWS ANSWER read-only remove: binned={} bytes_match={} bin_readonly={}",
+        "WINDOWS ANSWER read-only remove: binned={} bytes_match={} bin_readonly={}{}",
         binned.display(),
         fs::read(&binned).ok().as_deref() == Some(bytes.as_slice()),
-        fs::metadata(&binned).is_ok_and(|m| m.permissions().readonly())
+        fs::metadata(&binned).is_ok_and(|m| m.permissions().readonly()),
+        bin_answer_details()
     );
     assert_eq!(fs::read(&binned).expect("binned bytes"), bytes);
     assert!(fs::symlink_metadata(&partner).is_ok());
@@ -869,7 +907,10 @@ fn held_open_file_returns_in_use_and_stays_unchanged() {
     let trash = system_trash();
     let can = trash.can_trash(&file);
     let result = trash.trash(&file);
-    eprintln!("WINDOWS ANSWER held open: can_trash={can} result={result:?}");
+    eprintln!(
+        "WINDOWS ANSWER held open: can_trash={can} result={result:?}{}",
+        bin_answer_details()
+    );
     assert!(
         matches!(result, Err(TrashError::InUse)),
         "held open file should be InUse: {result:?}"
@@ -904,8 +945,9 @@ fn long_path_file_is_recycled_and_restored() {
         guard.remember(path.clone());
     }
     eprintln!(
-        "WINDOWS ANSWER long path ({} chars): can_trash={can} result={result:?}",
-        file.to_string_lossy().len()
+        "WINDOWS ANSWER long path ({} chars): can_trash={can} result={result:?}{}",
+        file.to_string_lossy().len(),
+        bin_answer_details()
     );
     assert!(
         can,
@@ -941,7 +983,10 @@ fn name_in_another_script_is_recycled_and_restored() {
     if let Ok(Some(path)) = &result {
         guard.remember(path.clone());
     }
-    eprintln!("WINDOWS ANSWER other script name: can_trash={can} result={result:?}");
+    eprintln!(
+        "WINDOWS ANSWER other script name: can_trash={can} result={result:?}{}",
+        bin_answer_details()
+    );
     assert!(can);
     let binned = match &result {
         Ok(Some(path)) => path.clone(),
@@ -972,7 +1017,10 @@ fn extended_path_prefix_is_recycled_and_restored() {
     if let Ok(Some(path)) = &result {
         guard.remember(path.clone());
     }
-    eprintln!("WINDOWS ANSWER extended path: can_trash={can} result={result:?}");
+    eprintln!(
+        "WINDOWS ANSWER extended path: can_trash={can} result={result:?}{}",
+        bin_answer_details()
+    );
     assert!(can, "extended local drive path should have a Recycle Bin");
     let binned = match &result {
         Ok(Some(path)) => path.clone(),
@@ -998,7 +1046,10 @@ fn subst_and_unc_paths_are_refused_and_stay_in_place() {
     let unc_path = PathBuf::from(&unc);
     let unc_can = trash.can_trash(&unc_path);
     let unc_result = trash.trash(&unc_path);
-    eprintln!("WINDOWS ANSWER UNC: path=\"{unc}\" can_trash={unc_can} result={unc_result:?}");
+    eprintln!(
+        "WINDOWS ANSWER UNC: path=\"{unc}\" can_trash={unc_can} result={unc_result:?}{}",
+        bin_answer_details()
+    );
     assert!(!unc_can, "UNC path must not offer removal");
     assert!(
         matches!(unc_result, Err(TrashError::Unavailable)),
@@ -1024,8 +1075,9 @@ fn subst_and_unc_paths_are_refused_and_stay_in_place() {
     let subst_can = trash.can_trash(&subst_path);
     let subst_result = trash.trash(&subst_path);
     eprintln!(
-        "WINDOWS ANSWER subst: path=\"{}\" can_trash={subst_can} result={subst_result:?}",
-        subst_path.display()
+        "WINDOWS ANSWER subst: path=\"{}\" can_trash={subst_can} result={subst_result:?}{}",
+        subst_path.display(),
+        bin_answer_details()
     );
     assert!(!subst_can, "subst drive must not offer removal");
     assert!(
@@ -1060,7 +1112,8 @@ fn bin_switched_off_by_nuke_on_delete_refuses_and_leaves_bytes() {
     let result = trash.trash(&file);
     let survives = file.exists();
     eprintln!(
-        "WINDOWS ANSWER NukeOnDelete=1: can_trash={can} result={result:?} survives={survives}"
+        "WINDOWS ANSWER NukeOnDelete=1: can_trash={can} result={result:?} survives={survives}{}",
+        bin_answer_details()
     );
     assert!(!can, "bin switched off must not offer removal");
     assert!(
@@ -1089,8 +1142,9 @@ fn paper_larger_than_max_capacity_refuses_and_leaves_bytes() {
     let result = trash.trash(&file);
     let survives = file.exists();
     eprintln!(
-        "WINDOWS ANSWER MaxCapacity=1 file_bytes={}: can_trash={can} result={result:?} survives={survives}",
-        bytes.len()
+        "WINDOWS ANSWER MaxCapacity=1 file_bytes={}: can_trash={can} result={result:?} survives={survives}{}",
+        bytes.len(),
+        bin_answer_details()
     );
     assert!(
         !can,
@@ -1114,13 +1168,14 @@ fn print_second_guard_answer(
     let flags =
         |value: Option<u32>| value.map_or_else(|| "none".to_string(), |raw| format!("0x{raw:08x}"));
     eprintln!(
-        "WINDOWS ANSWER second guard {label}: pre_flags={} post_flags={} pre_seen={} refused={} post_seen={} hr_delete={:?} new_item={:?} result={result:?} survives={survives}",
+        "WINDOWS ANSWER second guard {label}: pre_flags={} post_flags={} pre_seen={} refused={} post_seen={} operation_hr={} post_delete_hr={} new_item={:?} result={result:?} survives={survives}",
         flags(answer.as_ref().and_then(|item| item.pre_flags)),
         flags(answer.as_ref().and_then(|item| item.post_flags)),
         answer.as_ref().is_some_and(|item| item.pre_seen),
         answer.as_ref().is_some_and(|item| item.refused),
         answer.as_ref().is_some_and(|item| item.post_seen),
-        answer.as_ref().and_then(|item| item.hr_delete),
+        hresult_text(answer.as_ref().and_then(|item| item.operation_hr)),
+        hresult_text(answer.as_ref().and_then(|item| item.hr_delete)),
         answer.as_ref().and_then(|item| item.new_item.as_deref()),
     );
     if !survives {
@@ -1203,7 +1258,8 @@ fn no_recycle_files_policy_for_current_user_refuses_and_leaves_bytes() {
     let result = trash.trash(&file);
     let survives = file.exists();
     eprintln!(
-        "WINDOWS ANSWER NoRecycleFiles=1: can_trash={can} result={result:?} survives={survives}"
+        "WINDOWS ANSWER NoRecycleFiles=1: can_trash={can} result={result:?} survives={survives}{}",
+        bin_answer_details()
     );
     assert!(!can, "NoRecycleFiles policy must not offer removal");
     assert!(
@@ -1240,8 +1296,9 @@ fn full_bin_makes_room_and_recycles_newest_paper_with_bytes() {
         let can = trash.can_trash(&path);
         let result = trash.trash(&path);
         eprintln!(
-            "WINDOWS ANSWER full bin file {index} (1 MB): can_trash={can} result={result:?} original_exists={}",
-            path.exists()
+            "WINDOWS ANSWER full bin file {index} (1 MB): can_trash={can} result={result:?} original_exists={}{}",
+            path.exists(),
+            bin_answer_details()
         );
         assert!(can, "full bin must still offer removal for file {index}");
         let binned = match result {
@@ -1272,8 +1329,9 @@ fn full_bin_makes_room_and_recycles_newest_paper_with_bytes() {
         .filter(|path| fs::symlink_metadata(path).is_ok())
         .count();
     eprintln!(
-        "WINDOWS ANSWER full bin: newest={} surviving_own={surviving} of 4",
-        newest.display()
+        "WINDOWS ANSWER full bin: newest={} surviving_own={surviving} of 4{}",
+        newest.display(),
+        bin_answer_details()
     );
     drop(guards);
 }
