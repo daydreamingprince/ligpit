@@ -441,6 +441,50 @@ describe('putting a picture back on the desk and real refusals', () => {
     await waitFor(() => expect(document.activeElement).toHaveClass('qr-row'));
   });
 
+  it('puts focus on the next and restored rows when the frame runs before React redraws the list', async () => {
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
+    try {
+      const { core } = open();
+      await type('school');
+      const button = await screen.findByRole('button', { name: 'This is not a code' });
+      await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(button);
+      await waitFor(() => expect(core.called('qr_not_code')).toHaveLength(1));
+      const id = core.called('qr_not_code')[0]!.id;
+      await waitFor(() => expect(document.activeElement).toHaveClass('qr-row'));
+      expect(document.activeElement).not.toBe(document.body);
+
+      fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+      await waitFor(() => expect(core.called('undo_filing')).toEqual([{ id }]));
+      expect(await screen.findByRole('button', { name: /Sample School/ })).toBeTruthy();
+      await waitFor(() => expect(document.activeElement).toHaveTextContent('Sample School'));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('focuses the edit field and the Change button when the frame runs before React redraws', async () => {
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
+    try {
+      open();
+      await type('school');
+      fireEvent.click(await screen.findByRole('button', { name: 'Change the name or kind' }));
+      const input = await screen.findByLabelText('Name');
+      await waitFor(() => expect(document.activeElement).toBe(input));
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      const change = await screen.findByRole('button', { name: 'Change the name or kind' });
+      await waitFor(() => expect(document.activeElement).toBe(change));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('shows a refused label in plain words and leaves the name alone', async () => {
     installFakeCore({ qr: sampleCodes(), failures: { qr_set_labels: { code: 'invalidLabel', message: 'A name can’t include something secret from this code.' } } });
     render(<QrView onClose={() => {}} onAddFiles={() => {}} />);
