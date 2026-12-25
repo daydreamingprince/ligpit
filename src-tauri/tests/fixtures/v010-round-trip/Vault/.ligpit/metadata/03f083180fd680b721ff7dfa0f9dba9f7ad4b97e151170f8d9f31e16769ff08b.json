@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "sha256": "03f083180fd680b721ff7dfa0f9dba9f7ad4b97e151170f8d9f31e16769ff08b",
+  "last_known_rel_path": "Important/2026/letter.png",
+  "store": "Example Post",
+  "item": "Invented Letter",
+  "date": "2026-07-04",
+  "due_date": "2027-01-05",
+  "reminder_note": "Invented reminder C",
+  "state": "pending",
+  "snoozed_until": null,
+  "filed_at_us": 1798103875028949
+}

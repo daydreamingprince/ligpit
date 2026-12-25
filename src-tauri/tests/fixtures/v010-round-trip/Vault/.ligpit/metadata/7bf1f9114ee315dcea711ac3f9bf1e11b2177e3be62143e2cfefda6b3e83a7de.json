@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "sha256": "7bf1f9114ee315dcea711ac3f9bf1e11b2177e3be62143e2cfefda6b3e83a7de",
+  "last_known_rel_path": "Medical/2026/fan.png",
+  "store": "Corner Shop",
+  "item": "Invented Fan",
+  "date": "2026-08-05",
+  "due_date": null,
+  "reminder_note": null,
+  "state": "none",
+  "snoozed_until": null,
+  "filed_at_us": 1798103875064755,
+  "rotated_deg": 270
+}

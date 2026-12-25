@@ -10,6 +10,7 @@ use crate::money::{self, DocKind, MoneyRecord, MoneySource};
 use crate::rules::{self, DocKind as RuleDocKind, SuggestInput};
 use chrono::{Local, NaiveDate};
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -124,6 +125,21 @@ pub(crate) fn read_finished_text(vault: &Path, sha256: &str) -> Option<String> {
 
 pub(crate) fn read_text(vault: &Path, sha256: &str) -> String {
     read_ocr_text_for_money(vault, sha256).0
+}
+
+/// Whether the saved reading is at least as new as the money record. Equal
+/// times are checked too, so a fast write on a coarse clock is not missed.
+fn saved_reading_is_newer(root: &Path, sha256: &str) -> bool {
+    let Ok(reading) = fs::metadata(metadata::ocr_path(root, sha256)) else {
+        return false;
+    };
+    let Ok(money) = fs::metadata(money::record_path(root, sha256)) else {
+        return false;
+    };
+    match (reading.modified(), money.modified()) {
+        (Ok(reading_time), Ok(money_time)) => reading_time >= money_time,
+        _ => false,
+    }
 }
 
 enum WorkerMessage {
@@ -479,8 +495,9 @@ fn fill_shop_answer(
     }
 }
 
-/// Fills a money record for one named paper under the usual gates, reading
-/// everything again after taking them. A badly damaged record is left alone.
+/// Fills or updates a money record for one named paper under the usual
+/// gates, reading everything again after taking them. A badly damaged record
+/// is left alone.
 fn fill_named(
     root: &Path,
     db: &Arc<Db>,
@@ -502,25 +519,28 @@ fn fill_named(
     if cancel.load(Ordering::SeqCst) {
         return;
     }
-    let Ok(rows) = db.files_by_sha(sha256) else {
-        return;
-    };
-    let Some(row) = rows
-        .into_iter()
-        .find(|row| row.shelf.is_some() && metadata::is_valid_rel_path(&row.vault_rel_path))
-    else {
-        return;
-    };
-    if matches!(row.ocr_state.as_str(), "queued" | "running") {
-        return;
-    }
     let Ok(existing) = money::read(root, sha256) else {
         return;
     };
-    if existing
-        .as_ref()
-        .is_some_and(|record| record.total_minor.is_some())
-    {
+    let Ok(rows) = db.files_by_sha(sha256) else {
+        return;
+    };
+    let row = rows
+        .iter()
+        .find(|row| row.shelf.is_some() && metadata::is_valid_rel_path(&row.vault_rel_path))
+        .cloned()
+        .or_else(|| {
+            if existing.is_some() {
+                rows.into_iter()
+                    .find(|row| metadata::is_valid_rel_path(&row.vault_rel_path))
+            } else {
+                None
+            }
+        });
+    let Some(row) = row else {
+        return;
+    };
+    if matches!(row.ocr_state.as_str(), "queued" | "running") {
         return;
     }
     let Some(text) = read_finished_text(root, sha256) else {
@@ -559,13 +579,10 @@ fn fill_named(
             let _ = money::write(root, &record);
         }
         Some(mut record) => {
-            if record.total_minor.is_some() {
-                return;
-            }
             let Some(reading) = reading else {
                 return;
             };
-            if money::fill_missing_amount(&mut record, &reading, doc_kind) {
+            if money::apply_new_reading(&mut record, &reading, doc_kind, shop_currency.as_deref()) {
                 let _ = money::write(root, &record);
             }
         }
@@ -584,9 +601,8 @@ pub(crate) fn suggestion_for_parts(filename: &str, text: &str, mtime_ms: i64) ->
 }
 
 /// The backfill part of the background job. Stops at the next paper when
-/// `cancel` is set. Existing untyped records are filled only when their shop
-/// has a remembered answer; new records use that answer and never the usual
-/// currency.
+/// `cancel` is set. Existing read records follow a newer saved reading, and
+/// open records use a remembered shop answer; typed values are left alone.
 fn run_backfill(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<AtomicBool>) {
     let Ok(rows) = db.files() else {
         return;
@@ -603,17 +619,24 @@ fn run_backfill(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<Atom
         if matches!(row.ocr_state.as_str(), "queued" | "running") {
             continue;
         }
-        let existing = match money::read(root, &row.sha256) {
+        let existing = match money::cached_record_or_read(root, &row.sha256) {
             Ok(Some(record)) => Some(record),
             Ok(None) => None,
             Err(_) => continue,
         };
         if let Some(record) = existing.as_ref() {
-            if record.source == MoneySource::Typed || record.currency.is_some() {
+            if !record.has_read_fields() {
                 continue;
             }
-            let store = store_for_sha(root, db, &row.sha256);
-            if typed_currency_choices(root, store.as_deref()).0.is_none() {
+            let newer_reading = saved_reading_is_newer(root, &row.sha256);
+            let needs_shop_answer =
+                if !newer_reading && record.currency.is_none() && !record.currency_is_typed() {
+                    let store = store_for_sha(root, db, &row.sha256);
+                    typed_currency_choices(root, store.as_deref()).0.is_some()
+                } else {
+                    false
+                };
+            if !newer_reading && !needs_shop_answer {
                 continue;
             }
         }
@@ -646,17 +669,42 @@ fn run_backfill(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<Atom
             break;
         }
         let store = store_for_sha(root, db, &current.sha256);
+        let shop_answer = typed_currency_choices(root, store.as_deref()).0;
         if let Some(mut record) = existing {
-            if record.source == MoneySource::Typed || record.currency.is_some() {
+            if !record.has_read_fields() {
                 continue;
             }
-            let Some(currency) = typed_currency_choices(root, store.as_deref()).0 else {
-                continue;
+            let filename = basename(&current.vault_rel_path);
+            let choices = CurrencyChoices {
+                shop_currency: shop_answer.as_deref(),
+                usual_currency: None,
             };
-            if money::set_backfill_currency(&mut record, Some(&currency)).is_err() {
-                continue;
+            let mut changed = false;
+            if saved_reading_is_newer(root, &current.sha256) {
+                if let Some(text) = read_finished_text(root, &current.sha256) {
+                    let suggestion = suggestion_for_parts(filename, &text, current.mtime_ms);
+                    if let Some(reading) =
+                        read_money_from_text(&text, suggestion.doc_kind, &choices)
+                    {
+                        changed = money::apply_new_reading(
+                            &mut record,
+                            &reading,
+                            money_doc_kind(suggestion.doc_kind),
+                            shop_answer.as_deref(),
+                        );
+                    }
+                }
             }
-            let _ = money::write(root, &record);
+            if !changed && record.currency.is_none() && !record.currency_is_typed() {
+                if let Some(currency) = shop_answer.as_deref() {
+                    if money::set_backfill_currency(&mut record, Some(currency)).is_ok() {
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                let _ = money::write(root, &record);
+            }
             drop(gates);
             continue;
         }
@@ -668,7 +716,6 @@ fn run_backfill(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<Atom
         if amount_kind_for_doc(suggestion.doc_kind).is_none() {
             continue;
         }
-        let shop_answer = typed_currency_choices(root, store.as_deref()).0;
         let choices = CurrencyChoices {
             shop_currency: shop_answer.as_deref(),
             usual_currency: None,

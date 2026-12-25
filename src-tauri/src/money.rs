@@ -79,6 +79,13 @@ pub struct MoneyRecord {
     pub money_direction: Option<MoneyDirection>,
     pub amount_needs_check: bool,
     pub source: MoneySource,
+    /// Whether the amount is fixed by hand. Missing means "yes" for an old
+    /// typed record and "no" for a read or backfill record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_typed: Option<bool>,
+    /// Whether the currency was chosen by hand. Missing is read the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency_typed: Option<bool>,
     /// Fields written by a newer Ligpit that this version does not know.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -103,6 +110,8 @@ impl MoneyRecord {
             money_direction: None,
             amount_needs_check: false,
             source,
+            total_typed: None,
+            currency_typed: None,
             extra: Default::default(),
         }
     }
@@ -171,8 +180,29 @@ impl MoneyRecord {
             money_direction: reading.money_direction.map(MoneyDirection::from),
             amount_needs_check,
             source,
+            total_typed: None,
+            currency_typed: None,
             extra: Default::default(),
         }
+    }
+
+    /// Whether the saved amount was typed or confirmed by a person. Old
+    /// typed records without the newer markers count as fixed.
+    pub(crate) fn total_is_typed(&self) -> bool {
+        self.total_typed
+            .unwrap_or(self.source == MoneySource::Typed)
+    }
+
+    /// Whether the saved currency was chosen by a person. Old typed records
+    /// without the newer markers count as fixed.
+    pub(crate) fn currency_is_typed(&self) -> bool {
+        self.currency_typed
+            .unwrap_or(self.source == MoneySource::Typed)
+    }
+
+    /// Whether a newer reading may replace the saved amount or currency.
+    pub(crate) fn has_read_fields(&self) -> bool {
+        !self.total_is_typed() || !self.currency_is_typed()
     }
 
     pub fn set_currency(&mut self, currency: Option<&str>) -> Result<(), MoneyError> {
@@ -437,6 +467,8 @@ fn validate_record_fields(record: &MoneyRecord, path: &Path) -> Result<(), Money
         "money_direction",
         "amount_needs_check",
         "source",
+        "total_typed",
+        "currency_typed",
     ];
     if record
         .extra
@@ -1315,6 +1347,22 @@ fn typed_answer_time(record: &MoneyRecord) -> Option<i64> {
         .and_then(serde_json::Value::as_i64)
 }
 
+/// Returns a valid record already loaded for this session, falling back to
+/// reading it when the list is absent, has no record, or could not read it.
+/// Backfill uses this only for its first cheap skip check and reads the record
+/// again under the paper's gates before writing.
+pub(crate) fn cached_record_or_read(
+    vault: &Path,
+    sha256: &str,
+) -> Result<Option<MoneyRecord>, MoneyError> {
+    if let Some(Some(record)) =
+        active_choice_cache(vault).and_then(|cache| cache.cached_record(sha256))
+    {
+        return Ok(Some(record));
+    }
+    read(vault, sha256)
+}
+
 /// The saved record for suggestions, taken from the list read once per
 /// session. A scan or folder change clears the list.
 pub(crate) fn suggestion_record(vault: &Path, sha256: &str) -> Option<MoneyRecord> {
@@ -1397,57 +1445,82 @@ pub(crate) fn remembered_shop_currency(vault: &Path, shop_key: &str) -> Option<S
     active_choice_cache(vault).and_then(|cache| cache.shop_currency_for_key(shop_key))
 }
 
-/// Fills an amount from a finished reading into a record that is waiting for
-/// it. A typed record keeps its chosen currency, place count and direction;
-/// only the amount (and any needed doubt mark) is filled in.
-pub(crate) fn fill_missing_amount(
+/// Whether `after` differs from `before` only in values a newer reading may
+/// replace. Used so Undo treats an automatic reading refresh as no later
+/// hand edit and restores what was there before filing.
+pub(crate) fn automatic_reading_change_only(before: &MoneyRecord, after: &MoneyRecord) -> bool {
+    if before.source != after.source || !before.has_read_fields() {
+        return false;
+    }
+    if before.total_is_typed() != after.total_is_typed()
+        || before.currency_is_typed() != after.currency_is_typed()
+    {
+        return false;
+    }
+    if before.total_is_typed() && before.total_minor != after.total_minor {
+        return false;
+    }
+    if before.currency_is_typed() && before.currency != after.currency {
+        return false;
+    }
+    before.version == after.version
+        && before.sha256 == after.sha256
+        && before.kind_type == after.kind_type
+        && before.extra == after.extra
+}
+
+/// Applies the newest finished reading to a record that is not wholly typed.
+/// Read amounts and currencies are replaced together with the doubt mark;
+/// typed values stay fixed, and a chosen paper or shop currency wins.
+pub(crate) fn apply_new_reading(
     record: &mut MoneyRecord,
     reading: &AmountReading,
     doc_kind: DocKind,
+    shop_currency: Option<&str>,
 ) -> bool {
-    if reading.total_minor.is_none() {
+    let total_fixed = record.total_is_typed();
+    let currency_fixed = record.currency_is_typed();
+    if total_fixed && currency_fixed {
         return false;
     }
-    let filled = MoneyRecord::from_reading(
+    let source = record.source;
+    let reading_source = if source == MoneySource::Typed {
+        MoneySource::Read
+    } else {
+        source
+    };
+    let mut fresh = MoneyRecord::from_reading_source(
         record.sha256.clone(),
         record.last_known_rel_path.clone(),
         doc_kind,
         reading,
+        reading_source,
     );
-    if record.source == MoneySource::Typed {
-        if record.total_minor.is_some() {
-            return false;
-        }
-        if let Some(currency) = record.currency.clone() {
-            let mut converted = filled;
-            if set_currency(&mut converted, Some(&currency)).is_err() {
-                return false;
-            }
-            let Some(total) = converted.total_minor else {
-                return false;
-            };
-            record.total_minor = Some(total);
-            record.amount_needs_check = record.amount_needs_check || converted.amount_needs_check;
-            return true;
-        }
-        record.total_minor = filled.total_minor;
-        record.places = filled.places;
-        record.amount_needs_check = record.amount_needs_check || filled.amount_needs_check;
-        return true;
-    }
-    if record.total_minor.is_some() {
+    fresh.source = source;
+    let keep_currency = currency_fixed
+        || shop_currency.is_some_and(|code| record.currency.as_deref() == Some(code));
+    if keep_currency && set_currency(&mut fresh, record.currency.as_deref()).is_err() {
         return false;
     }
-    let mut updated = filled;
-    updated.doc_kind = record.doc_kind;
-    if updated.money_direction.is_none() {
-        updated.money_direction = record.money_direction;
+    if total_fixed {
+        fresh.total_minor = record.total_minor.clone();
+        fresh.places = record.places;
+        fresh.amount_needs_check = record.amount_needs_check;
     }
-    if updated.extra.is_empty() {
-        updated.extra = record.extra.clone();
+    if source == MoneySource::Typed || fresh.money_direction.is_none() {
+        fresh.money_direction = record.money_direction;
     }
-    *record = updated;
-    true
+    fresh.kind_type = record.kind_type.clone();
+    fresh.extra = record.extra.clone();
+    fresh.total_typed = record.total_typed;
+    fresh.currency_typed = record.currency_typed;
+    fresh.source = source;
+    if fresh == *record {
+        false
+    } else {
+        *record = fresh;
+        true
+    }
 }
 
 fn windows_in_use(error: &io::Error) -> bool {
@@ -1603,6 +1676,18 @@ fn set_currency_impl(
     currency: Option<&str>,
     mark_source_typed: bool,
 ) -> Result<(), MoneyError> {
+    let mut working = record.clone();
+    set_currency_inner(&mut working, currency, mark_source_typed)?;
+    *record = working;
+    Ok(())
+}
+
+fn set_currency_inner(
+    record: &mut MoneyRecord,
+    currency: Option<&str>,
+    mark_source_typed: bool,
+) -> Result<(), MoneyError> {
+    let was_source_typed = record.source == MoneySource::Typed;
     let (new_currency, new_places) = match currency {
         None => (None, 2u8),
         Some(raw) => {
@@ -1621,6 +1706,9 @@ fn set_currency_impl(
     }
     if new_currency.is_none() {
         clear_typed_answer(record);
+        if was_source_typed {
+            record.currency_typed = Some(false);
+        }
     }
     if record.places > MAX_PLACES {
         return Err(MoneyError::InvalidField {
@@ -1629,6 +1717,12 @@ fn set_currency_impl(
         });
     }
     let mark_typed = mark_source_typed && new_currency.is_some();
+    if mark_typed {
+        if !was_source_typed && record.total_typed.is_none() {
+            record.total_typed = Some(false);
+        }
+        record.currency_typed = Some(true);
+    }
     let Some(total) = record.total_minor.as_deref() else {
         record.currency = new_currency;
         record.places = new_places;
@@ -1767,10 +1861,28 @@ fn carry_over_record(
     Ok(Some(copied))
 }
 
+/// Whether two metadata records are the same paper history apart from the
+/// content hash and current path. An older Ligpit leaves the earlier record
+/// beside the new one after an outside content change.
+fn metadata_is_earlier_copy(old: &metadata::Metadata, new: &metadata::Metadata) -> bool {
+    let mut old = old.clone();
+    let mut new = new.clone();
+    old.sha256.clear();
+    new.sha256.clear();
+    old.last_known_rel_path.clear();
+    new.last_known_rel_path.clear();
+    old == new
+}
+
 /// Conservative check used by recovery: a valid metadata record for another
 /// hash whose path matches, or any record that cannot be read safely, means
 /// metadata cannot prove who owns the path, so nothing is carried over.
-fn metadata_could_own_path(vault: &Path, normalized_rel_path: &str, except_sha256: &str) -> bool {
+fn metadata_other_owner_blocks_path(
+    vault: &Path,
+    normalized_rel_path: &str,
+    new_sha256: &str,
+    new_metadata: &metadata::Metadata,
+) -> bool {
     let dir = metadata::metadata_dir(vault);
     match fs::symlink_metadata(&dir) {
         Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
@@ -1793,12 +1905,16 @@ fn metadata_could_own_path(vault: &Path, normalized_rel_path: &str, except_sha25
         let Some(stem) = name.strip_suffix(".json") else {
             continue;
         };
-        if stem == except_sha256 || !metadata::is_valid_sha256(stem) {
+        if stem == new_sha256 || !metadata::is_valid_sha256(stem) {
             continue;
         }
         match metadata::read_metadata(vault, stem) {
             Ok(Some(record)) => {
+                let same_history = metadata_is_earlier_copy(&record, new_metadata)
+                    || (record.filed_at_us.is_some()
+                        && record.filed_at_us == new_metadata.filed_at_us);
                 if metadata::normalize_rel_path(&record.last_known_rel_path) == normalized_rel_path
+                    && !same_history
                 {
                     return true;
                 }
@@ -1817,6 +1933,12 @@ fn metadata_could_own_path(vault: &Path, normalized_rel_path: &str, except_sha25
 /// unique typed orphan whose hash is held by no paper and whose path matches
 /// exactly one present paper is copied with [`carry_over`]. If two records or
 /// two papers could claim the same path, nothing is guessed or changed.
+///
+/// QR records are deliberately not recovered here. A changed picture at the
+/// same path may hold a different code, so moving an old label or details to
+/// the new picture could show one person's name on someone else's code. A
+/// changed code picture is read afresh and the old record stays untouched;
+/// the old label or details is lost, which is the safer loss.
 pub fn recover_left_behind(
     vault: &Path,
     papers: &[(&str, &str)],
@@ -1843,24 +1965,35 @@ pub fn recover_left_behind(
         if present_hashes.contains(record.sha256.as_str()) {
             continue;
         }
-        let key = metadata::normalize_rel_path(&record.last_known_rel_path);
-        let Some(owners) = papers_by_path.get(&key) else {
-            continue;
+        let record_key = metadata::normalize_rel_path(&record.last_known_rel_path);
+        let key = match papers_by_path.get(&record_key) {
+            Some(owners) if owners.len() == 1 => record_key,
+            Some(_) => continue,
+            None => {
+                // v0.1 moves and renames update details but leave money and QR
+                // record paths pointing at the old place. Follow the old
+                // details record for this same hash when the old path is empty.
+                let old_metadata = match metadata::read_metadata(vault, &record.sha256) {
+                    Ok(Some(metadata)) => metadata,
+                    _ => continue,
+                };
+                if !metadata::is_valid_rel_path(&old_metadata.last_known_rel_path) {
+                    continue;
+                }
+                let metadata_key = metadata::normalize_rel_path(&old_metadata.last_known_rel_path);
+                if metadata_key == record_key {
+                    continue;
+                }
+                match papers_by_path.get(&metadata_key) {
+                    Some(owners) if owners.len() == 1 => metadata_key,
+                    _ => continue,
+                }
+            }
         };
-        if owners.len() != 1 {
-            continue;
-        }
         candidates.entry(key).or_default().push(record);
     }
     let mut copied = Vec::new();
     for (key, candidates_for_path) in candidates {
-        if candidates_for_path.len() != 1 {
-            continue;
-        }
-        let record = candidates_for_path[0];
-        if record.source != MoneySource::Typed {
-            continue;
-        }
         let Some(owners) = papers_by_path.get(&key) else {
             continue;
         };
@@ -1868,23 +2001,73 @@ pub fn recover_left_behind(
             continue;
         }
         let (new_sha256, new_rel_path) = owners[0];
-        // Only carry over when the details really moved: the old metadata
-        // record is gone, the new hash has a detailed record at the same path,
-        // and no other metadata record still claims that path.
-        let old_metadata_gone = matches!(metadata::read_metadata(vault, &record.sha256), Ok(None));
-        if !old_metadata_gone {
-            continue;
-        }
-        let new_metadata_moved = match metadata::read_metadata(vault, new_sha256) {
-            Ok(Some(metadata)) => {
-                metadata::normalize_rel_path(&metadata.last_known_rel_path) == key
+        let new_metadata = match metadata::read_metadata(vault, new_sha256) {
+            Ok(Some(metadata))
+                if metadata::normalize_rel_path(&metadata.last_known_rel_path) == key =>
+            {
+                metadata
             }
-            _ => false,
+            _ => continue,
         };
-        if !new_metadata_moved {
-            continue;
+        let mut compatible: Vec<(&MoneyRecord, Option<std::time::SystemTime>)> = Vec::new();
+        for record in candidates_for_path {
+            if record.source != MoneySource::Typed {
+                continue;
+            }
+            let old_metadata = match metadata::read_metadata(vault, &record.sha256) {
+                Ok(metadata) => metadata,
+                Err(_) => continue,
+            };
+            let modified = if let Some(old_metadata) = &old_metadata {
+                if metadata::normalize_rel_path(&old_metadata.last_known_rel_path) != key
+                    || !metadata_is_earlier_copy(old_metadata, &new_metadata)
+                {
+                    continue;
+                }
+                fs::metadata(metadata::metadata_path(vault, &record.sha256))
+                    .and_then(|meta| meta.modified())
+                    .ok()
+            } else {
+                None
+            };
+            compatible.push((record, modified));
         }
-        if metadata_could_own_path(vault, &key, new_sha256) {
+        let record = match compatible.len() {
+            0 => continue,
+            1 => compatible[0].0,
+            _ => {
+                let mut newest: Option<std::time::SystemTime> = None;
+                let mut newest_record = None;
+                let mut tied = false;
+                for (candidate, modified) in &compatible {
+                    let Some(modified) = modified else {
+                        tied = true;
+                        break;
+                    };
+                    match newest {
+                        None => {
+                            newest = Some(*modified);
+                            newest_record = Some(*candidate);
+                        }
+                        Some(current) if *modified > current => {
+                            newest = Some(*modified);
+                            newest_record = Some(*candidate);
+                            tied = false;
+                        }
+                        Some(current) if *modified == current => tied = true,
+                        _ => {}
+                    }
+                }
+                if tied {
+                    continue;
+                }
+                let Some(record) = newest_record else {
+                    continue;
+                };
+                record
+            }
+        };
+        if metadata_other_owner_blocks_path(vault, &key, new_sha256, &new_metadata) {
             continue;
         }
         if let Some(new_record) =

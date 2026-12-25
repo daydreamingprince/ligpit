@@ -270,9 +270,12 @@ amount. `currency` is a three-letter ISO 4217 code (uppercased) or an empty
 string is invalid; when `totalMinor` is also present it is taken to be in that
 currency's scale, otherwise the saved amount is rescaled. `moneyDirection` is
 `out`, `in` or `notPayment`. Invalid values return `invalidAmount` before
-anything changes. Any money edit makes the saved record `typed`, so reading or
-backfill never replaces it, but only choosing a currency counts as a currency
-answer for the shop and the usual currency.
+anything changes. A money edit makes the saved record `typed`, but it fixes
+only the values the person typed or confirmed. An amount or currency that came
+from reading or backfill follows the newest finished reading of the same
+content, together with its "check this" mark; a chosen paper currency or a
+remembered shop currency still wins. Only choosing a currency counts as a
+currency answer for the shop and the usual currency.
 
 The window sends `currency` only when the person chooses a currency or
 explicitly confirms the currency shown for a guessed paper
@@ -671,12 +674,18 @@ the file and metadata are still correct after a rebuild and the command returns
 `indexFailed`. A file still being read can be filed, and its OCR result lands on
 the new row by content hash. Money edits are checked and saved with the paper.
 When no amount was typed, a paper with no finished reading gets no money record
-yet; when its reading finishes, an amount is filled in if it is still filed. A
-reading that finishes while the paper is being filed is filled in after filing
-without reopening the folder. A finished reading that truly has no amount may
-keep an empty record so it is not read again. A damaged or newer money record
-never blocks filing: it is left byte-for-byte untouched and the paper still
-files. Only choosing a currency in `FileEdits` (a non-empty `currency`) counts as a
+yet; when its reading finishes, an amount is filled in if it is still filed, or
+an existing read record is updated. A reading that finishes while the paper is
+being filed is filled in after filing without reopening the folder. Turning the
+paper, "Read again" and any later finished reading replace a read or backfill
+amount and currency together with the check mark; if the new words have no
+amount the old read amount is removed. Typed or confirmed values stay fixed and
+a new reading that disagrees leaves them quietly. A chosen paper currency or a
+remembered shop currency still wins. If the app closes before an update is
+written, the next opening finishes it from the saved reading. A finished
+reading that truly has no amount may keep an empty record so it is not read
+again. A damaged or newer money record never blocks filing: it is left
+byte-for-byte untouched and the paper still files. Only choosing a currency in `FileEdits` (a non-empty `currency`) counts as a
 currency answer; correcting only the amount or direction does not, even when
 the paper has its own clear sign or was shown with a guessed currency. Choosing
 a currency remembers it for the normalised shop in this folder and sends a
@@ -773,9 +782,10 @@ empty, it is removed; drawer folders are never removed. The command is safe
 for a double call, for undo right after `file_file`, `move_file` or
 `rename_file` returns, for undo while another paper is being moved, and for
 filing the same paper again after undo. Undo also puts back or removes the
-money record written by filing; if the money record was changed after filing
-it is kept, and a damaged or newer money record is left untouched while the
-paper still returns to Inbox. If the undone filing supplied a shop's remembered
+money record written by filing; if the money record was changed by hand after
+filing it is kept, while an automatic reading refresh is not a later change and
+is restored exactly. A damaged or newer money record is left untouched while
+the paper still returns to Inbox. If the undone filing supplied a shop's remembered
 currency and no other filed paper still carries that answer, the shop asks
 again, and a background fill job for that answer stops at its next check;
 papers already filled stay as they are. If the move back succeeds but the
@@ -830,13 +840,14 @@ Result: none (`null` on the wire).
 
 The record is rescaled to the new currency's decimal places using whole-number
 arithmetic; a change that cannot be exact keeps the old total and places and
-sets `amountNeedsCheck`. Choosing a non-null currency makes the answer
-`typed`, so reading or backfill never replaces it, except that a later reading
-fills in a missing amount while keeping the chosen currency. It also records a
-new currency-choice time for that paper's normalised shop in this folder for
-later papers, and sends the folder's background money worker to fill older
-untyped papers for that shop that have none, rescaling their amounts by the
-same rule. Choosing the same currency again still records a new answer time
+sets `amountNeedsCheck`. Choosing a non-null currency fixes the chosen
+currency, so a later reading never replaces it, while a read amount still
+follows the newest reading rescaled to that currency, together with its check
+mark. A later reading fills in a missing amount while keeping the chosen
+currency. It also records a new currency-choice time for that paper's
+normalised shop in this folder for later papers, and sends the folder's
+background money worker to fill older untyped papers for that shop that have
+none, rescaling their amounts by the same rule. Choosing the same currency again still records a new answer time
 and sends the fill. The worker takes each paper's gates, re-reads the record
 and shop, and writes only while the answer is still current, the record still
 exists, is still untyped and still has no currency; a newer answer, Undo before
@@ -844,10 +855,11 @@ its turn, removing the record, a typed amount or closing wins, and remaining
 work finishes on the next opening using the remembered answer. Choosing `null`
 does not count as an answer: it clears the currency and its choice-time marker
 without changing the record's source, and when there is no saved record it
-changes nothing. A filed paper with no saved record starts from its saved
-reading, just as `file_file` does; if its reading has not finished, the record
-keeps the chosen currency and no amount, and the later reading fills in only
-the amount. Invalid codes return `invalidAmount` and change nothing. The
+changes nothing. A read amount still follows later readings, and a later
+reading may supply a currency again. A filed paper with no saved record starts
+from its saved reading, just as `file_file` does; if its reading has not
+finished, the record keeps the chosen currency and no amount, and the later
+reading fills in the amount. Invalid codes return `invalidAmount` and change nothing. The
 command takes the file gates for every index row with the same content hash in
 ascending id order, then the content gate, then the shared folder lock, before
 writing. Only filed papers can be changed; an unfiled paper with no saved
@@ -1585,8 +1597,10 @@ newer Ligpit. Turning notices on, whether for the first time or again after
 they were turned off, marks every lead whose 09:00 moment has already passed
 (including moments that passed while notices were off) as announced without
 showing a notice; future leads still announce and the papers still appear in
-Coming Up. Turning notices off remembers that a turn-on must mark reached
-leads silently. This command does not ask for system permission.
+Coming Up. Turning notices off clears the started flag for every folder
+recorded on this computer, not only the open one, so whichever folder is
+opened after the next turn-on marks reached leads silently too. This command
+does not ask for system permission.
 
 ### `set_reminder_times(kind, before)`
 
@@ -1641,13 +1655,21 @@ details), the first tick or notice-marks read uses its own clock time as the
 fallback start time and stores it in that computer's notice mark; old leads
 stay silent without a storm, while a future lead still announces, and
 computers or rebuilds with no mark each make the same silent first
-observation. A reminder that existed before its lead's moment still announces
-if the computer was off or asleep across that moment. When a
+observation. If a saved, fallback or Undo start time lies more than one day
+ahead of the present clock (for example a computer clock that was a year
+ahead when the paper was filed and later corrected), the first tick or timer
+check replaces it once with the present time in the notice mark only, never in
+the paper's saved details; a start time exactly one day ahead is kept. This
+keeps real later leads from being silenced forever, and the timer and tick
+make the same correction. A reminder that existed before its lead's moment
+still announces if the computer was off or asleep across that moment. When a
 snooze ends, only leads whose moment has passed are marked announced; the
 snooze gets one notice even if it ends on a lead morning, and later leads
 including the day itself still come. Turning notices off clears
-`notices_started`, so turning them back on uses the same silent backfill as
-the first turn-on for every moment that passed while they were off.
+`notices_started` for every folder in the notice file, so turning them back on
+uses the same silent backfill as the first turn-on for every moment that
+passed while they were off, whichever folder is opened next and across app
+restarts.
 
 One decision function (`decide_paper`) decides whether a paper is announced
 now, whether its mark changes quietly, and when it can next need attention;
@@ -1720,3 +1742,18 @@ long reading to finish, so running calls do not keep the index file open. The
 macOS Vision helper starts on the first reading, is reused for the session, and
 exits when its stdin closes; quitting or switching the Vault does not wait for
 a helper timeout.
+
+When opening a Vault, existing read and backfill money records follow a saved
+reading that is newer than the money record; typed or confirmed values stay
+fixed. A changed OCR check header without changed words is not a newer reading
+and keeps the OCR file's old time, so opening an unchanged folder does not
+rewrite money records. An update interrupted by closing finishes on the next
+opening. A typed money record left behind because an older Ligpit moved a
+paper's details to a new content hash without moving the money record is
+copied to the new hash with `amountNeedsCheck: true`; the old record stays
+untouched, and nothing is copied when two papers or two records could own the
+same path. QR records are never recovered this way. A changed picture at the
+same path may hold a different code, and copying the old record would show the
+old person's name or details on someone else's code. A changed code picture is
+read afresh; its old label or details stays with the old record and is not
+moved to the new code, which is the safer loss.
