@@ -184,11 +184,7 @@ fn q91e_fixture_split_and_shape() {
                     paper.id
                 );
             } else {
-                assert_eq!(
-                    paper.expected.amount_minor, None,
-                    "{} ask answer",
-                    paper.id
-                );
+                assert_eq!(paper.expected.amount_minor, None, "{} ask answer", paper.id);
             }
             let _ = paper.expected.first_total_minor;
         }

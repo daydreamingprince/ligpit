@@ -7199,6 +7199,427 @@ enum SimpleResolution {
     Ask(Option<i64>, &'static str),
 }
 
+fn line_is_left_on_card_balance(words: &[String]) -> bool {
+    if words
+        .windows(2)
+        .any(|window| window[0] == "remaining" && matches!(window[1].as_str(), "load" | "loads"))
+    {
+        return true;
+    }
+    if !line_has_balance_word(words) {
+        return false;
+    }
+    words_have_any(
+        words,
+        &[
+            "rfid",
+            "card",
+            "cards",
+            "wallet",
+            "available",
+            "load",
+            "gcash",
+            "maya",
+            "paymaya",
+            "ewallet",
+        ],
+    ) || words.windows(2).any(|window| window[0] == "new")
+}
+
+fn line_has_card_activity_word(words: &[String]) -> bool {
+    words_have_any(
+        words,
+        &[
+            "toll",
+            "tolls",
+            "load",
+            "loads",
+            "reload",
+            "reloads",
+            "topup",
+            "cashin",
+            "fare",
+            "fares",
+            "gift",
+            "giftcard",
+            "giftcards",
+        ],
+    ) || words_have_pair(words, "top", "up")
+        || words_have_pair(words, "cash", "in")
+}
+
+const LOCAL_PAYMENT_NAMES: &[&str] = &[
+    "gcash",
+    "maya",
+    "paymaya",
+    "grabpay",
+    "paypal",
+    "ewallet",
+    "cash",
+    "card",
+    "cards",
+    "visa",
+    "mastercard",
+    "debit",
+    "credit",
+];
+
+fn line_has_fee_or_tax_word(words: &[String]) -> bool {
+    words_have_any(
+        words,
+        &[
+            "fee",
+            "fees",
+            "tax",
+            "taxes",
+            "vat",
+            "surcharge",
+            "surcharges",
+            "service",
+            "charge",
+            "charges",
+        ],
+    )
+}
+
+fn card_balance_resolution(
+    kind: DocumentKind,
+    infos: &[LineInfo],
+    parse_code: &str,
+    exponent: u8,
+    style: SepStyle,
+) -> Option<SimpleResolution> {
+    if !matches!(
+        kind,
+        DocumentKind::Receipt | DocumentKind::PaymentScreenshot
+    ) {
+        return None;
+    }
+    let has_left_balance = infos
+        .iter()
+        .any(|info| !info.amounts.is_empty() && line_is_left_on_card_balance(&line_words(info)));
+    if !has_left_balance {
+        return None;
+    }
+    let mut activity_values = Vec::new();
+    let mut settlement_values = Vec::new();
+    let mut extra_sum = 0i64;
+    for info in infos {
+        if info.amounts.is_empty() {
+            continue;
+        }
+        let words = line_words(info);
+        if line_has_balance_word(&words)
+            || line_is_left_on_card_balance(&words)
+            || line_has_change_word(&words)
+        {
+            continue;
+        }
+        let Some(value) = parsed_line_value(info, parse_code, exponent, style) else {
+            continue;
+        };
+        if value <= 0 {
+            continue;
+        }
+        let activity = line_has_card_activity_word(&words);
+        let settlement = line_has_payment_word(&words)
+            || words_have_any(&words, LOCAL_PAYMENT_NAMES)
+            || words_have_any(
+                &words,
+                &["total", "grand", "paid", "payment", "received", "amount"],
+            )
+            || info.spans.iter().any(|span| {
+                span.kind != LabelKind::Excluded
+                    && matches!(
+                        span.kind,
+                        LabelKind::Total
+                            | LabelKind::TotalCharged
+                            | LabelKind::AmountDue
+                            | LabelKind::AmountPaid
+                            | LabelKind::Received
+                            | LabelKind::NetPay
+                    )
+            });
+        if activity {
+            activity_values.push(value);
+        } else if settlement {
+            settlement_values.push(value);
+        } else if line_has_fee_or_tax_word(&words) {
+            extra_sum += value;
+        }
+    }
+    let activity_unique = unique_values(&activity_values);
+    let settlement_unique = unique_values(&settlement_values);
+    let expected = activity_values.iter().sum::<i64>() + extra_sum;
+    if !settlement_unique.is_empty() {
+        if settlement_unique.len() == 1
+            && (activity_unique.is_empty() || settlement_unique[0] == expected)
+        {
+            return Some(SimpleResolution::Sure(
+                settlement_unique[0],
+                "card_balance_paid",
+            ));
+        }
+        return Some(SimpleResolution::Ask(None, "card_balance_unproven"));
+    }
+    if activity_unique.len() == 1 {
+        return Some(SimpleResolution::Sure(
+            activity_unique[0],
+            "card_balance_paid",
+        ));
+    }
+    Some(SimpleResolution::Ask(None, "card_balance_unproven"))
+}
+
+fn line_is_patient_share(words: &[String]) -> bool {
+    words.windows(2).any(|window| {
+        matches!(
+            (window[0].as_str(), window[1].as_str()),
+            ("patient", "pays")
+                | ("patient", "pay")
+                | ("patient", "share")
+                | ("member", "pays")
+                | ("member", "pay")
+                | ("member", "share")
+                | ("your", "share")
+                | ("customer", "pays")
+                | ("customer", "pay")
+                | ("customer", "share")
+                | ("co", "pay")
+        )
+    }) || words.iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "copay" | "copays" | "copayment" | "copayments"
+        )
+    })
+}
+
+fn line_is_coverage_share(words: &[String]) -> bool {
+    if line_is_patient_share(words) {
+        return false;
+    }
+    words_have_any(
+        words,
+        &[
+            "coverage",
+            "coverages",
+            "covered",
+            "hmo",
+            "philhealth",
+            "medicare",
+            "insurance",
+            "insurer",
+            "company",
+            "employer",
+            "share",
+            "scholarship",
+            "scholarships",
+            "grant",
+            "grants",
+            "subsidy",
+            "subsidies",
+            "aid",
+            "assistance",
+        ],
+    )
+}
+
+fn patient_share_resolution(
+    kind: DocumentKind,
+    infos: &[LineInfo],
+    parse_code: &str,
+    exponent: u8,
+    style: SepStyle,
+) -> Option<SimpleResolution> {
+    if !matches!(
+        kind,
+        DocumentKind::Bill | DocumentKind::Invoice | DocumentKind::Receipt
+    ) {
+        return None;
+    }
+    let mut share_lines: Vec<(usize, i64)> = Vec::new();
+    for (line_index, info) in infos.iter().enumerate() {
+        if info.amounts.is_empty() {
+            continue;
+        }
+        let words = line_words(info);
+        if !line_is_patient_share(&words) {
+            continue;
+        }
+        if let Some(value) = parsed_line_value(info, parse_code, exponent, style) {
+            if value > 0 {
+                share_lines.push((line_index, value));
+            }
+        }
+    }
+    let &(share_index, share_value) = share_lines.last()?;
+    let base = infos.iter().enumerate().find_map(|(line_index, info)| {
+        if line_index == share_index || info.amounts.is_empty() {
+            return None;
+        }
+        let words = line_words(info);
+        if line_is_patient_share(&words) {
+            return None;
+        }
+        let total_like = info.spans.iter().any(|span| {
+            span.kind != LabelKind::Excluded
+                && matches!(
+                    span.kind,
+                    LabelKind::Total | LabelKind::TotalCharged | LabelKind::AmountDue
+                )
+        }) || words.iter().any(|word| is_total_word(word));
+        if !total_like {
+            return None;
+        }
+        parsed_line_value(info, parse_code, exponent, style)
+            .filter(|value| *value > 0)
+            .map(|value| (line_index, value))
+    });
+    let Some((base_index, base_value)) = base else {
+        return Some(SimpleResolution::Ask(None, "patient_share_unproven"));
+    };
+    let mut coverage_sum = 0i64;
+    let mut coverages = 0usize;
+    for (line_index, info) in infos.iter().enumerate() {
+        if line_index == base_index || line_index == share_index || info.amounts.is_empty() {
+            continue;
+        }
+        let words = line_words(info);
+        if line_is_patient_share(&words) || words.iter().any(|word| is_total_word(word)) {
+            continue;
+        }
+        if !line_is_coverage_share(&words) {
+            continue;
+        }
+        if let Some(value) = parsed_line_value(info, parse_code, exponent, style) {
+            if value > 0 {
+                coverage_sum += value;
+                coverages += 1;
+            }
+        }
+    }
+    if coverages == 0 {
+        return Some(SimpleResolution::Ask(None, "patient_share_unproven"));
+    }
+    if base_value > share_value && base_value - coverage_sum == share_value {
+        Some(SimpleResolution::Sure(share_value, "patient_share"))
+    } else {
+        Some(SimpleResolution::Ask(None, "patient_share_unproven"))
+    }
+}
+
+fn line_is_points_or_voucher_used(words: &[String]) -> bool {
+    let points = words_have_any(words, &["point", "points"])
+        && words_have_any(
+            words,
+            &["used", "redeemed", "redeem", "applied", "deducted"],
+        );
+    let voucher = words_have_any(words, &["voucher", "vouchers", "coupon", "coupons"]);
+    let gift_certificate = words.windows(2).any(|window| {
+        window[0] == "gift" && matches!(window[1].as_str(), "certificate" | "certificates")
+    }) || words_have_any(words, &["giftcertificate", "giftcert"]);
+    points || voucher || gift_certificate
+}
+
+fn points_voucher_resolution(
+    kind: DocumentKind,
+    infos: &[LineInfo],
+    parse_code: &str,
+    exponent: u8,
+    style: SepStyle,
+) -> Option<SimpleResolution> {
+    if matches!(
+        kind,
+        DocumentKind::Payslip
+            | DocumentKind::Refund
+            | DocumentKind::Quotation
+            | DocumentKind::Other
+    ) {
+        return None;
+    }
+    let base = infos.iter().enumerate().find_map(|(line_index, info)| {
+        if info.amounts.is_empty() {
+            return None;
+        }
+        let words = line_words(info);
+        if line_is_points_or_voucher_used(&words) {
+            return None;
+        }
+        let total_like = info.spans.iter().any(|span| {
+            span.kind != LabelKind::Excluded
+                && matches!(
+                    span.kind,
+                    LabelKind::Total | LabelKind::TotalCharged | LabelKind::AmountDue
+                )
+        }) || words.iter().any(|word| is_total_word(word));
+        if !total_like {
+            return None;
+        }
+        parsed_line_value(info, parse_code, exponent, style)
+            .filter(|value| *value > 0)
+            .map(|value| (line_index, value))
+    })?;
+    let (base_index, base_value) = base;
+    let mut used_sum = 0i64;
+    let mut used_count = 0usize;
+    let mut lower_values = Vec::new();
+    for (line_index, info) in infos.iter().enumerate() {
+        if line_index <= base_index || info.amounts.is_empty() {
+            continue;
+        }
+        let words = line_words(info);
+        if line_has_change_word(&words) || line_has_installment_word(&words) {
+            continue;
+        }
+        if line_is_points_or_voucher_used(&words) {
+            if let Some(value) = parsed_line_value(info, parse_code, exponent, style) {
+                if value > 0 {
+                    used_sum += value;
+                    used_count += 1;
+                }
+            }
+            continue;
+        }
+        if line_has_balance_word(&words) || line_has_deposit_word(&words) {
+            continue;
+        }
+        let is_settlement = line_has_payment_word(&words)
+            || words_have_any(&words, LOCAL_PAYMENT_NAMES)
+            || words_have_any(&words, &["paid", "payment", "total"])
+            || info.spans.iter().any(|span| {
+                span.kind != LabelKind::Excluded
+                    && matches!(
+                        span.kind,
+                        LabelKind::AmountPaid
+                            | LabelKind::Received
+                            | LabelKind::Payment
+                            | LabelKind::AmountDue
+                    )
+            });
+        if !is_settlement {
+            continue;
+        }
+        if let Some(value) = parsed_line_value(info, parse_code, exponent, style) {
+            if value > 0 && value < base_value {
+                lower_values.push(value);
+            }
+        }
+    }
+    if used_count == 0 {
+        return None;
+    }
+    let lower_unique = unique_values(&lower_values);
+    if lower_unique.len() == 1 && used_sum > 0 && base_value - used_sum == lower_unique[0] {
+        Some(SimpleResolution::Sure(
+            lower_unique[0],
+            "points_voucher_paid",
+        ))
+    } else {
+        Some(SimpleResolution::Ask(None, "points_voucher_unproven"))
+    }
+}
+
 fn post_total_discount_resolution(
     infos: &[LineInfo],
     parse_code: &str,
@@ -7719,8 +8140,9 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
     let cash_delta = cash_change_delta(&infos, parse_code, exponent, style);
 
     // Choice order: (1) ticket/fare breakdown, (2) post-total discounts,
-    // (3) bill total less payments/coverages, (4) strong labeled candidate
-    // (statement minimum proof inside), (5) unlabeled settlement fallback.
+    // (3) money left on a card, patient shares, points or vouchers used,
+    // (4) bill total less payments/coverages, (5) strong labeled candidate
+    // (statement minimum proof inside), (6) unlabeled settlement fallback.
     let simple_reading = |outcome: Option<i64>,
                           direction: MoneyDirection,
                           force_check: bool,
@@ -7751,27 +8173,28 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
             FareResolution::Ask => simple_reading(None, fare_direction, true, "fare_unreconciled"),
         };
     }
+    let finish_simple = |resolution: SimpleResolution| match resolution {
+        SimpleResolution::Sure(amount, reason) => {
+            simple_reading(Some(amount), direction, false, reason)
+        }
+        SimpleResolution::Ask(amount, reason) => simple_reading(amount, direction, true, reason),
+    };
     if let Some(resolution) =
         post_total_discount_resolution(&infos, parse_code, exponent, style, cash_delta)
     {
-        return match resolution {
-            SimpleResolution::Sure(amount, reason) => {
-                simple_reading(Some(amount), direction, false, reason)
-            }
-            SimpleResolution::Ask(amount, reason) => {
-                simple_reading(amount, direction, true, reason)
-            }
-        };
+        return finish_simple(resolution);
+    }
+    if let Some(resolution) = card_balance_resolution(kind, &infos, parse_code, exponent, style) {
+        return finish_simple(resolution);
+    }
+    if let Some(resolution) = patient_share_resolution(kind, &infos, parse_code, exponent, style) {
+        return finish_simple(resolution);
+    }
+    if let Some(resolution) = points_voucher_resolution(kind, &infos, parse_code, exponent, style) {
+        return finish_simple(resolution);
     }
     if let Some(resolution) = bill_balance_resolution(kind, &infos, parse_code, exponent, style) {
-        return match resolution {
-            SimpleResolution::Sure(amount, reason) => {
-                simple_reading(Some(amount), direction, false, reason)
-            }
-            SimpleResolution::Ask(amount, reason) => {
-                simple_reading(amount, direction, true, reason)
-            }
-        };
+        return finish_simple(resolution);
     }
 
     // Strong labeled candidate: highest priority label wins; statement balances
