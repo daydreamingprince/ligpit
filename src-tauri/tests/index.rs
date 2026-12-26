@@ -147,6 +147,104 @@ fn schema_has_exact_fields_wal_and_migrations() {
     assert_eq!(index_in_vault, 0);
 }
 
+const V010_SCHEMA_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS files (
+  id INTEGER PRIMARY KEY,
+  vault_rel_path TEXT NOT NULL UNIQUE,
+  sha256 TEXT NOT NULL,
+  bytes INTEGER NOT NULL, mtime_ms INTEGER NOT NULL,
+  ext TEXT NOT NULL, shelf TEXT, year INTEGER,
+  date_text TEXT, store_text TEXT, item_text TEXT,
+  due_date TEXT, reminder_note TEXT,
+  state TEXT,
+  snoozed_until TEXT,
+  ocr_state TEXT NOT NULL,
+  ocr_engine TEXT, rotated_deg INTEGER NOT NULL DEFAULT 0,
+  filed_at_us INTEGER
+);
+CREATE INDEX IF NOT EXISTS files_sha ON files(sha256);
+CREATE TABLE IF NOT EXISTS reminders (
+  id INTEGER PRIMARY KEY,
+  sha256 TEXT NOT NULL, due_date TEXT NOT NULL, note TEXT,
+  state TEXT NOT NULL, snoozed_until TEXT,
+  UNIQUE(sha256, due_date)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
+  file_id UNINDEXED, name, ocr_text,
+  tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TABLE IF NOT EXISTS record_stamps (
+  sha256 TEXT PRIMARY KEY,
+  metadata_mtime_ns INTEGER, metadata_size INTEGER, metadata_valid INTEGER NOT NULL DEFAULT 1,
+  metadata_rel_path TEXT, metadata_has_rotation INTEGER NOT NULL DEFAULT 0,
+  ocr_mtime_ns INTEGER, ocr_size INTEGER, ocr_valid INTEGER NOT NULL DEFAULT 1
+);
+"#;
+
+#[test]
+fn index_opened_by_this_build_stays_at_version_3_for_v010() {
+    let fixture = fixture("ligpit-index-v010-going-back");
+    write_file(
+        &fixture
+            .vault
+            .join("Receipts")
+            .join("2026")
+            .join("2026-03-14_acme.pdf"),
+        b"synthetic receipt bytes",
+    );
+    let db = open_db(&fixture);
+    vault::rebuild_index(&fixture.vault, &db).expect("rebuild index");
+    let conn = rusqlite::Connection::open(db.path()).expect("inspect connection");
+
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("user version");
+    assert_eq!(SCHEMA_VERSION, 3);
+    assert_eq!(
+        version, 3,
+        "an index opened by this build must stay at version 3"
+    );
+    let old_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'qr_search_marks'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count old marks table");
+    assert_eq!(old_table, 0, "the old marks table is not kept");
+    let new_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'qr_search_marks_2'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count new marks table");
+    assert_eq!(new_table, 1, "the new marks table exists");
+
+    // Exact v0.1.0 schema creation and opening checks
+    // (`git show v0.1.0:src-tauri/src/db.rs`).
+    conn.execute_batch(V010_SCHEMA_SQL)
+        .expect("v0.1.0 schema creation statements still succeed");
+    let files_query = "SELECT id, vault_rel_path, sha256, bytes, mtime_ms, ext, shelf, year, date_text, store_text, item_text, due_date, reminder_note, state, snoozed_until, ocr_state, ocr_engine, rotated_deg, filed_at_us FROM files LIMIT 0";
+    for query in [
+        files_query,
+        "SELECT id, sha256, due_date, note, state, snoozed_until FROM reminders LIMIT 0",
+        "SELECT file_id, name, ocr_text FROM files_fts LIMIT 0",
+    ] {
+        conn.prepare(query)
+            .unwrap_or_else(|error| panic!("v0.1.0 check failed for {query}: {error}"));
+    }
+    conn.execute(
+        "INSERT INTO files_fts(files_fts) VALUES('integrity-check')",
+        [],
+    )
+    .expect("v0.1.0 FTS integrity check still succeeds");
+    let version_after: i32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("user version after v0.1.0 checks");
+    assert_eq!(version_after, 3);
+}
+
 #[test]
 fn rebuild_restores_rows_metadata_ocr_and_reminders_after_deleting_index() {
     let fixture = fixture("ligpit-index-rebuild");

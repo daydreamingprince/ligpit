@@ -654,7 +654,7 @@ fn qr_set_labels_saves_renames_moves_searches_and_undo_restores_everything() {
         .expect("index")
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("version");
-    assert_eq!(version, db::SCHEMA_VERSION, "no extra index schema bump");
+    assert_eq!(version, 3, "no index schema bump");
 
     // Undo puts the old name, kind, record and folder back.
     state.undo_filing(id).expect("undo labels");
@@ -1170,7 +1170,7 @@ fn search_finds_codes_by_safe_fields_without_schema_bump_and_skips_secrets() {
     let version: i32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, db::SCHEMA_VERSION);
+    assert_eq!(version, 3);
     let _ = sha;
 }
 

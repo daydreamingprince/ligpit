@@ -861,7 +861,7 @@ fn opening_a_folder_with_an_older_index_removes_a_leaked_qr_amount() {
         )
         .expect("inject old stamp");
     assert_eq!(changed_stamp, 1);
-    conn.execute("DROP TABLE qr_search_marks", [])
+    conn.execute("DROP TABLE qr_search_marks_2", [])
         .expect("drop clean search marks written by this build");
     drop(conn);
 
@@ -1413,7 +1413,7 @@ fn qr_list_returns_only_records_whose_picture_is_present_with_safe_fields() {
 }
 
 // ---------------------------------------------------------------------------
-// Point 7: old folders open unchanged and keep the current schema version
+// Point 7: old folders open unchanged and keep schema version 3
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1466,13 +1466,13 @@ fn old_folder_opens_unchanged_without_qr_folders_or_schema_bump() {
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0].path, filed_path);
     assert!(reopened.vault_status().recovery.is_empty());
-    assert_eq!(db::SCHEMA_VERSION, 4);
+    assert_eq!(db::SCHEMA_VERSION, 3);
     let conn = rusqlite::Connection::open(db::index_path(&env.app_data))
         .expect("open index to read schema version");
     let version: i32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("read schema version");
-    assert_eq!(version, db::SCHEMA_VERSION);
+    assert_eq!(version, 3);
     let scan = vault::scan_vault(&env.root).expect("scan old vault");
     assert!(scan.migrations.is_empty());
     assert!(scan
@@ -1637,7 +1637,8 @@ fn old_index_kind_words_refresh_once_when_reopened_and_later_opens_read_no_recor
     drop(state);
 
     // An ordinary open wrote clean stamps and marks. Put the old build's kind
-    // words back into the index and mark it as the older schema version.
+    // words back, rename the marks table back to its old name, and keep the
+    // index at schema version 3.
     let db_path = env.app_data.join("index.sqlite3");
     {
         let db = db::Db::open(&env.app_data).expect("open index");
@@ -1660,6 +1661,11 @@ fn old_index_kind_words_refresh_once_when_reopened_and_later_opens_read_no_recor
             [],
         )
         .expect("rewrite old stamp words");
+        conn.execute(
+            "ALTER TABLE qr_search_marks_2 RENAME TO qr_search_marks",
+            [],
+        )
+        .expect("rename marks table to its old name");
         let old_words: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM qr_record_stamps WHERE search_text LIKE '%Sign-in code%' OR search_text LIKE '%Other%'",
@@ -1668,6 +1674,22 @@ fn old_index_kind_words_refresh_once_when_reopened_and_later_opens_read_no_recor
             )
             .expect("count old kind words");
         assert_eq!(old_words, 2, "the fixture should hold the old kind words");
+        let old_marks: i64 = conn
+            .query_row("SELECT COUNT(*) FROM qr_search_marks", [], |row| row.get(0))
+            .expect("count old marks");
+        assert_eq!(old_marks, 2, "the old marks table should hold both marks");
+        let version: i32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("read old schema version");
+        assert_eq!(version, 3, "the fixture starts at version 3");
+        let new_table: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'qr_search_marks_2'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count new marks table");
+        assert_eq!(new_table, 0, "the old index has only the old table");
     }
 
     // The first ordinary open re-reads each record once and rewrites the words.
@@ -1677,7 +1699,7 @@ fn old_index_kind_words_refresh_once_when_reopened_and_later_opens_read_no_recor
     assert_eq!(
         ligpit_lib::qr::testing::record_reads(),
         2,
-        "the first open after the schema bump re-reads each QR record once"
+        "the first open with only the old marks table re-reads each QR record once"
     );
     let answer = reopened.search("login").expect("search login after reopen");
     assert!(
@@ -1696,10 +1718,26 @@ fn old_index_kind_words_refresh_once_when_reopened_and_later_opens_read_no_recor
     let version: i32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("schema version");
-    assert_eq!(version, db::SCHEMA_VERSION);
-    assert!(
-        version > 3,
-        "the index schema should bump for the new words"
+    assert_eq!(version, 3, "the index schema must stay at version 3");
+    let old_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'qr_search_marks'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("check old marks table dropped");
+    assert_eq!(
+        old_table, 0,
+        "the old marks table should be dropped on open"
+    );
+    let new_marks: i64 = conn
+        .query_row("SELECT COUNT(*) FROM qr_search_marks_2", [], |row| {
+            row.get(0)
+        })
+        .expect("count new marks");
+    assert_eq!(
+        new_marks, 2,
+        "the first open should write trusted marks to the new table"
     );
     for (id, sha, old_word, new_word) in [
         (login_id, &login_sha, "Sign-in code", "Login code"),
