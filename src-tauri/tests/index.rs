@@ -4,6 +4,8 @@ use common::{entry_names, read_file, sorted_tree, temp_dir, write_file};
 use ligpit_lib::db::{self, Db, SCHEMA_VERSION};
 use ligpit_lib::fsops;
 use ligpit_lib::metadata::{self, Metadata};
+use ligpit_lib::money::{self, DocKind, MoneyDirection, MoneyRecord, MoneySource};
+use ligpit_lib::qr::{self, Marks, QrKind, QrRecord, QR_RECORD_VERSION};
 use ligpit_lib::search;
 use ligpit_lib::vault::{self, IssueKind};
 use std::fs;
@@ -820,6 +822,108 @@ fn deleting_ligpit_rebuilds_from_file_names_and_requeues_ocr() {
     assert_eq!(rows[0].ocr_state, "queued");
     assert_eq!(rows[0].store_text, None);
     assert_eq!(search::search(&db, "acme").expect("search").len(), 1);
+}
+
+#[test]
+fn losing_ligpit_keeps_papers_but_loses_details_amounts_reminders_qr_and_turn() {
+    let fixture = fixture("ligpit-index-lose-ligpit");
+    let rel = "Receipts/2026/2026-03-14_acme.pdf";
+    let document = fixture.vault.join(rel);
+    write_file(&document, b"synthetic receipt bytes");
+    let hash = hash_file(&document);
+    let mut meta = metadata_for(&hash, rel);
+    meta.rotated_deg = Some(90);
+    metadata::write_metadata(&fixture.vault, &meta).expect("metadata");
+    metadata::write_ocr_record_with_rotation(
+        &fixture.vault,
+        &hash,
+        &metadata::OcrRecord {
+            engine: Some("vision".to_string()),
+            state: "done".to_string(),
+            text: "ACME HARDWARE TOTAL 42.10".to_string(),
+        },
+        Some(90),
+    )
+    .expect("ocr");
+    let mut money_record = MoneyRecord::new(&hash, rel, DocKind::Receipt, MoneySource::Typed);
+    money_record.total_minor = Some("124000".to_string());
+    money_record.places = 2;
+    money_record.currency = Some("PHP".to_string());
+    money_record.money_direction = Some(MoneyDirection::Out);
+    money::write(&fixture.vault, &money_record).expect("money");
+    let qr_record = QrRecord {
+        version: QR_RECORD_VERSION,
+        sha256: hash.clone(),
+        last_known_rel_path: rel.to_string(),
+        kind: QrKind::Link,
+        person_label: None,
+        app_label: None,
+        masked_details: vec!["invented.example".to_string()],
+        marks: Marks::default(),
+        contains_sign_in_code: Some(false),
+    };
+    qr::write_record(&fixture.vault, &qr_record).expect("qr");
+
+    let db = open_db(&fixture);
+    let report = vault::rebuild_index(&fixture.vault, &db).expect("initial rebuild");
+    assert_eq!(report.files_indexed, 1);
+    assert_eq!(report.reminders, 1);
+    assert_eq!(report.requeued_ocr, 0);
+    assert_eq!(db.files().expect("files")[0].rotated_deg, 90);
+    assert_eq!(db.reminders().expect("reminders").len(), 1);
+    assert_eq!(search::search(&db, "HARDWARE").expect("search").len(), 1);
+    assert!(money::read(&fixture.vault, &hash)
+        .expect("money read")
+        .is_some());
+    assert!(qr::read_record(&fixture.vault, &hash)
+        .expect("qr read")
+        .is_some());
+    assert!(metadata::read_metadata(&fixture.vault, &hash)
+        .expect("metadata read")
+        .is_some());
+
+    fs::remove_dir_all(fixture.vault.join(".ligpit")).expect("remove ligpit");
+    let report = vault::rebuild_index(&fixture.vault, &db).expect("rebuild without ligpit");
+    assert_eq!(report.files_indexed, 1);
+    assert_eq!(report.reminders, 0);
+    assert!(report.complete);
+    assert!(report.issues.is_empty(), "issues: {:?}", report.issues);
+    assert_eq!(
+        read_file(&document),
+        b"synthetic receipt bytes",
+        "the paper itself stays"
+    );
+    let rows = db.files().expect("files after ligpit lost");
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.sha256, hash);
+    assert_eq!(row.store_text, None);
+    assert_eq!(row.due_date, None);
+    assert_eq!(row.reminder_note, None);
+    assert_eq!(row.snoozed_until, None);
+    assert_eq!(row.rotated_deg, 0);
+    assert_eq!(row.ocr_state, "queued");
+    assert_eq!(row.ocr_engine, None);
+    assert!(db
+        .reminders()
+        .expect("reminders after ligpit lost")
+        .is_empty());
+    assert!(metadata::read_metadata(&fixture.vault, &hash)
+        .expect("metadata read")
+        .is_none());
+    assert!(money::read(&fixture.vault, &hash)
+        .expect("money read")
+        .is_none());
+    assert!(qr::read_record(&fixture.vault, &hash)
+        .expect("qr read")
+        .is_none());
+    assert!(search::search(&db, "HARDWARE")
+        .expect("old words search")
+        .is_empty());
+    assert_eq!(
+        search::search(&db, "acme").expect("file name search").len(),
+        1
+    );
 }
 
 #[test]

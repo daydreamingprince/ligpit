@@ -123,3 +123,63 @@ test('the currency question works by keyboard alone', async ({ page }) => {
   await expect(page.getByRole('textbox', { name: /^Amount/ })).toHaveText('₱1,240.00');
   await expect(page.locator('.sentence')).toContainText('for ₱1,240.00.');
 });
+
+test('the year view never breaks an amount inside a number at any text size or window width', async ({ page }) => {
+  test.setTimeout(240_000);
+  const widths = [
+    { width: 960, height: 640 },
+    { width: 1200, height: 780 },
+    { width: 1440, height: 900 },
+  ];
+  for (const viewport of widths) {
+    await page.setViewportSize(viewport);
+    for (const size of [100, 150, 200]) {
+      for (const theme of ['light', 'dark']) {
+        for (const scene of ['money-year', 'money-year-large']) {
+          await page.goto(`/dev.html?scene=${scene}&theme=${theme}`);
+          if (size !== 100) await page.evaluate((value) => (document.documentElement.style.fontSize = `${value}%`), size);
+          await expect(page.locator('.year-strips')).toBeVisible();
+          await page.evaluate(() => document.fonts.ready);
+          await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          const broken = await page.evaluate(() => {
+            const found: string[] = [];
+            for (const month of document.querySelectorAll<HTMLElement>('.year-strips li')) {
+              const amount = month.querySelector<HTMLElement>('.year-amount');
+              if (!amount) continue;
+              const box = month.getBoundingClientRect();
+              const label = (amount.textContent ?? '').trim();
+              const walker = document.createTreeWalker(amount, NodeFilter.SHOW_TEXT);
+              while (walker.nextNode()) {
+                const node = walker.currentNode as Text;
+                const text = node.textContent ?? '';
+                for (const match of text.matchAll(/[0-9][0-9,.]*/g)) {
+                  const start = match.index ?? 0;
+                  const tops = new Set<number>();
+                  for (let i = 0; i < match[0].length; i += 1) {
+                    const range = document.createRange();
+                    range.setStart(node, start + i);
+                    range.setEnd(node, start + i + 1);
+                    const rect = range.getBoundingClientRect();
+                    if (rect.width < 1 || rect.height < 1) continue;
+                    tops.add(Math.round(rect.top));
+                    if (rect.left < box.left - 1 || rect.right > box.right + 1) {
+                      found.push(`amount ${label} does not fit its month at ${Math.round(rect.left)}..${Math.round(rect.right)} outside ${Math.round(box.left)}..${Math.round(box.right)}`);
+                    }
+                  }
+                  if (tops.size > 1) found.push(`amount ${label} breaks inside the number`);
+                }
+              }
+            }
+            return found;
+          });
+          const where = `${scene} ${theme} ${viewport.width}x${viewport.height} ${size}% text`;
+          expect(broken, where).toEqual([]);
+          expect(await layoutIssues(page), where).toEqual([]);
+          if (scene === 'money-year-large') {
+            await expect(page.locator('.year-amount').first()).toHaveText('1,234,567.89');
+          }
+        }
+      }
+    }
+  }
+});

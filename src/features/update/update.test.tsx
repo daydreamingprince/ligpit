@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { vi } from 'vitest';
 import { AboutUpdates } from './AboutUpdates';
 import { pretendSource } from './pretend';
-import { next, START } from './state';
+import { next, START, type UpdateAction } from './state';
 import { DONE_MS, UpdateSlip } from './UpdateSlip';
 
 afterEach(cleanup);
@@ -56,6 +56,14 @@ describe('updates', () => {
   });
 
 
+  it('shows the no-update slip with the newest-version line and a look-again button', () => {
+    const source = pretendSource({ phase: { kind: 'failed', version: '0.3', why: 'noUpdate', aside: false } });
+    render(<UpdateSlip source={source} onSeeNews={() => {}} windows={false} />);
+    expect(screen.getByRole('heading', { name: 'There is no update to get' })).toBeInTheDocument();
+    expect(screen.getByText('You have the newest version. Nothing on your computer has changed.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Look again' })).toBeInTheDocument();
+  });
+
   it('says when Ligpit asks GitHub, keeps the paper sentence, and does not blame the internet for a failed look', () => {
     const asking = pretendSource({ phase: { kind: 'ask' } });
     const ask = render(<UpdateSlip source={asking} onSeeNews={() => {}} windows={false} />);
@@ -81,6 +89,37 @@ describe('updates', () => {
     render(<AboutUpdates source={look} />);
     expect(screen.getByText('Ligpit couldn’t reach GitHub. Try again later.')).toBeInTheDocument();
     expect(screen.queryByText(/no internet/i)).toBeNull();
+  });
+
+  it('lets Check now ask once while checking is off without turning checking on', () => {
+    const actions: UpdateAction[] = [];
+    const base = pretendSource({ checking: false, asked: true });
+    const source = {
+      ...base,
+      send: (action: UpdateAction) => {
+        actions.push(action);
+        base.send(action);
+      },
+    };
+    render(<AboutUpdates source={source} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Check now' }));
+    expect(actions).toEqual([{ type: 'checkNow' }]);
+    expect(source.getState().checking).toBe(false);
+  });
+
+  it('does not call an update ready in About while it is downloading or after a failed download', () => {
+    for (const phase of [
+      { kind: 'downloading' as const, version: '0.3', received: 1, total: null },
+      { kind: 'failed' as const, version: '0.3', why: 'offline' as const, aside: false },
+    ]) {
+      const source = pretendSource({ phase });
+      const view = render(<AboutUpdates source={source} />);
+      expect(screen.getByRole('status').textContent).not.toMatch(/is ready/);
+      view.unmount();
+    }
+    const ready = pretendSource({ phase: { kind: 'ready', version: '0.3', choice: 'none' } });
+    render(<AboutUpdates source={ready} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Ligpit 0.3 is ready. It is on your desk.');
   });
 
   it('shows nothing while the window is hidden and starts the Updated to stamp only when shown', async () => {

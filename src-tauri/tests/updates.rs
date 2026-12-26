@@ -1736,3 +1736,17 @@ fn installed_0_2_keeps_a_verified_cached_update_when_latest_manifest_is_missing_
         assert!(updates::pending_pkg_path(&app_data).is_file(), "{label}");
     }
 }
+
+#[test]
+fn choosing_next_open_without_a_kept_update_is_refused_and_saves_nothing() {
+    let temp = temp_dir("updates-next-open-none");
+    let app_data = temp.path().join("app-data");
+    let error = updates::set_next_open(&app_data, true).expect_err("no kept update to use");
+    assert_eq!(error.code(), "noUpdate");
+    assert!(
+        !settings::read_settings(&app_data)
+            .expect("settings")
+            .updates_next_open
+    );
+    updates::set_next_open(&app_data, false).expect("clearing a next-open choice works");
+}

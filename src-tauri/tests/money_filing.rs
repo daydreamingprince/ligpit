@@ -506,6 +506,48 @@ fn suggest_money_uses_saved_record_first_and_shows_a_guess_without_saving_it() {
 }
 
 #[test]
+fn warranty_card_reads_its_total_and_currency_and_can_be_changed_later() {
+    let _serial = test_lock();
+    let text = "APPLIANCE WARRANTY CARD\nModel: WM-SAMPLE\nSerial 000111222\nPurchased 01 Dec 2026\nPrice Paid ₱18,500.00\nWarranty 1 year";
+    let fx = fixture_with(TestEngine::fixed(text), "ligpit-money-warranty");
+    let (id, _, sha) = import_ready(&fx, "warranty.png", 21);
+    let suggestion = fx.state.suggest_file(id).expect("warranty suggestion");
+    assert_eq!(suggestion.shelf.as_deref(), Some("Warranties"));
+    assert_eq!(suggestion.doc_kind, "warranty");
+    let money = suggestion.money.expect("warranty amount shown");
+    assert_eq!(money.total_minor.as_deref(), Some("1850000"));
+    assert_eq!(money.currency.as_deref(), Some("PHP"));
+    assert!(!money.currency_is_guess);
+    assert!(
+        money::read(&fx.root, &sha).expect("read").is_none(),
+        "showing the suggested amount must not save a record"
+    );
+
+    let result = file_paper(&fx.state, id, shelf_only("Warranties"));
+    assert!(result.file.path.starts_with("Warranties/2026/"));
+    assert!(result.file.path.ends_with(".png"));
+    let saved = money::read(&fx.root, &sha)
+        .expect("read")
+        .expect("saved warranty amount");
+    assert_eq!(saved.total_minor.as_deref(), Some("1850000"));
+    assert_eq!(saved.currency.as_deref(), Some("PHP"));
+    assert_eq!(saved.money_direction, Some(MoneyDirection::Out));
+
+    let changed = fx
+        .state
+        .money_set(id, Some("1750000"), None, None)
+        .expect("change warranty amount later");
+    let changed_money = changed.money.expect("changed warranty amount");
+    assert_eq!(changed_money.total_minor.as_deref(), Some("1750000"));
+    assert_eq!(changed_money.currency.as_deref(), Some("PHP"));
+    let after = money::read(&fx.root, &sha)
+        .expect("read")
+        .expect("changed warranty record");
+    assert_eq!(after.total_minor.as_deref(), Some("1750000"));
+    assert_eq!(after.source, MoneySource::Typed);
+}
+
+#[test]
 fn file_file_saves_typed_money_with_the_paper_and_undo_removes_it() {
     let _serial = test_lock();
     let fx = fixture_with(TestEngine::fixed(RECEIPT_TEXT), "ligpit-money-file");

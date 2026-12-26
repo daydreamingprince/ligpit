@@ -18,7 +18,7 @@ export function lookedWords(at: string | null, now = new Date()) {
 
 export function AboutUpdates({ source }: { source: UpdateSource }) {
   const { checking, lastChecked, look, phase } = useUpdate(source);
-  const newer = 'version' in phase && phase.kind !== 'done' ? phase.version : null;
+  const newer = phase.kind === 'available' || phase.kind === 'ready' ? phase.version : null;
   const result = look === 'looking'
     ? 'Looking…'
     : look === 'noInternet'
