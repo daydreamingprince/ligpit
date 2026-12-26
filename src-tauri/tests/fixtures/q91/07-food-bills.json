@@ -1,0 +1,204 @@
+[
+  {
+    "id": "q91-061",
+    "country": "IT",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [
+      "amount_next_line"
+    ],
+    "date_order": "dmy",
+    "text": "PIZZERIA VESUVIO\nNapoli\nData 14/03/2025\n\nPizza margherita         8,50\nPizza diavola           10,50\nCoperto 2 persone        4,00\nBirra media              6,50\nTotale parziale         29,50\nIVA 10% inclusa\nTOTALE\n29,50 EUR\nContanti                50,00\nResto                   20,50\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2950,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "TOTALE has 29,50 EUR on the next line with IVA included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-062",
+    "country": "PL",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [
+      "amount_next_line"
+    ],
+    "date_order": "dmy",
+    "text": "RESTAURACJA POD LIPĄ\nKraków\nData: 14/03/2025\n\nPierogi ruskie           18,00\nŻurek                    16,00\nKotlet schabowy          28,00\nNapoje                   12,00\nRazem                    74,00\nPTU 8% wliczony           5,48\nNapiwek                  10,00\nRazem z napiwkiem\n84,00 zł\nZapłacono                84,00\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 8400,
+      "currency": "PLN",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Razem z napiwkiem has 84,00 zł on the next line after the 10,00 tip with PTU included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-063",
+    "country": "NL",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "TAXI CENTRALE UTRECHT\nDatum: 14-03-2025\n\nRitprijs               € 34,50\nFooi                   €  3,50\nTotaal                 € 38,00\nBTW inbegrepen\nPin                    € 38,00\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 3800,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Totaal € 38,00 includes the 3,50 tip and BTW.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-064",
+    "country": "SE",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [
+      "broken_lines"
+    ],
+    "date_order": "dmy",
+    "text": "SJ TÅG AB\nBiljett Stockholm–Göteborg\nDatum: 14/03/2025\n\nBiljett                1 045,00 kr\nBokningsavgift            50,00 kr\nTot\nalt                    1 095,00 kr\nMoms 6% ingår             61,98 kr\nKort                   1 095,00 kr\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 109500,
+      "currency": "SEK",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Totalt is split across two lines; 1 095,00 kr uses a space thousands separator with moms included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-065",
+    "country": "DK",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "CAFÉ NYHAVN\nKøbenhavn\nDato: 14/03/2025\n\nKaffe                    42,00\nKage                     38,00\nSandwich                 65,00\nI alt                   145,00 kr.\nMoms 25% inkluderet\nKontant                 200,00 kr.\nByttepenge               55,00 kr.\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 14500,
+      "currency": "DKK",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "I alt is 145,00 kr. with moms included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-066",
+    "country": "TR",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "ANKARA LOKANTASI\nTarih: 14/03/2025\n\nKebap                   280,00 TL\nÇorba                    75,00 TL\nİçecek                   45,00 TL\nToplam                  400,00 TL\nKDV dahil\nBahşiş                   35,00 TL\nÖdenen                  435,00 TL\nNakit                   500,00 TL\nPara üstü                65,00 TL\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 43500,
+      "currency": "TRY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Ödenen 435,00 TL is the amount paid including the 35,00 tip; KDV is included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-067",
+    "country": "AE",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "DUBAI TAXI\nDate: 14/03/2025\n\nMeter fare             AED 42.50\nBooking fee            AED  5.00\nVAT 5% included\nTotal                  AED 47.50\nCard                   AED 47.50\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4750,
+      "currency": "AED",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total AED 47.50 includes the booking fee and VAT.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-068",
+    "country": "TH",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [
+      "amount_next_line"
+    ],
+    "date_order": "dmy",
+    "text": "ร้านอาหารแม่น้ำ\nวันที่ 14 มีนาคม 2568\n\nค่าอาหาร                 640.00 บาท\nค่าบริการ 10%             64.00 บาท\nรวมทั้งสิ้น\n704.00 บาท\nภาษีมูลค่าเพิ่ม 7% รวมแล้ว    46.05 บาท\nชำระโดยบัตร              704.00 บาท\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 70400,
+      "currency": "THB",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "รวมทั้งสิ้น has 704.00 baht on the next line after the 10% service charge; VAT is included and the year is Buddhist 2568.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-069",
+    "country": "GB",
+    "kind": "bill",
+    "group": "household_bill",
+    "faults": [
+      "amount_next_line"
+    ],
+    "date_order": "dmy",
+    "text": "CLEARLINE MOBILE\nBill date: 14/03/2025\n\nPrevious balance          £18.00\nPayment received         -£18.00\nMonthly plan              £15.00\nOut of bundle charges      £4.50\nVAT 20%                    £3.90\nTotal due\n£23.40\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2340,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total due is £23.40 on the line after its label with 20% VAT added after the old balance was paid.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-070",
+    "country": "FR",
+    "kind": "bill",
+    "group": "household_bill",
+    "faults": [
+      "two_columns"
+    ],
+    "date_order": "dmy",
+    "text": "EAU DE LA LOIRE\nFacture d'eau\nDate: 14/03/2025\n\nAncien solde\nConsommation\nTVA 5,5 %\nTotal à payer\n56,90 €\n74,10 €\n7,21 €\n138,21 EUR\nPrélèvement automatique\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 13821,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Labels and amounts are read as two columns; Total à payer is 138,21 EUR including the old solde and TVA.",
+      "expected_date": "2025-03-14"
+    }
+  }
+]

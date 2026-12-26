@@ -1,0 +1,203 @@
+[
+  {
+    "id": "q91-011",
+    "country": "JP",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [],
+    "date_order": "ymd",
+    "text": "ドラッグストア さくら\n東京都新宿区西新宿1-2-3\n令和7年3月14日 11:20\n\nのど飴          2個    ¥620\nビタミン剤             ¥2,860\n合計                   ¥3,480\n内消費税等               ¥316\nお預り                 ¥5,000\nお釣り                 ¥1,520\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 3480,
+      "currency": "JPY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "合計 is ¥3,480 in zero-decimal yen; the date is Reiwa 7, 2025.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-012",
+    "country": "KR",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [],
+    "date_order": "ymd",
+    "text": "행복마트\n서울시 마포구 월드컵로 10\n2025년 3월 14일 14:32\n\n라면 5입              6,500원\n우유 1L               2,800원\n과일 세트            15,200원\n합계                 24,500원\n부가세 포함           2,227원\n카드 결제            24,500원\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 24500,
+      "currency": "KRW",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "합계 is 24,500 zero-decimal won with 부가세 포함.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-013",
+    "country": "CN",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [
+      "amount_next_line"
+    ],
+    "date_order": "ymd",
+    "text": "永康超市\n上海市徐汇区漕溪路88号\n日期 2025年3月14日\n\n大米 5kg                 39.90\n鸡蛋 10枚                12.80\n青菜                     8.50\n总计\nCNY 61.20\n其中增值税已包含          7.04\n微信支付                 61.20\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 6120,
+      "currency": "CNY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "总计 label has CNY 61.20 on the next line; VAT is included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-014",
+    "country": "IN",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [
+      "broken_lines",
+      "amount_next_line"
+    ],
+    "date_order": "dmy",
+    "text": "SRI BALAJI ELECTRONICS\nMG Road, Bengaluru\nDate: 14/03/2025\n\nLED Television 55 inch ₹1,23,456.00\nPrice before tax       ₹1,23,456.00\nCGST 9%                 ₹11,111.04\nSGST 9%                 ₹11,111.04\nTo\ntal invoice\n₹1,45,678.08\nPaid by UPI             ₹1,45,678.08\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 14567808,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Indian grouping with tax added; the broken Total invoice label is followed by ₹1,45,678.08.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-015",
+    "country": "ID",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "TOKO SUMBER REJEKI\nJl. Merdeka 45, Bandung\n14/03/2025\n\nBeras 5 kg            Rp 75.000\nMinyak goreng 2L      Rp 38.000\nSabun mandi           Rp 12.000\nTotal                 Rp 125.000\nPPN 11% termasuk      Rp 12.387\nTunai                 Rp 150.000\nKembali                Rp 25.000\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12500000,
+      "currency": "IDR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total is Rp 125.000; rupiah uses two ISO minor digits so minor units are 12500000.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-016",
+    "country": "PH",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [
+      "o_for_zero"
+    ],
+    "date_order": "mdy",
+    "text": "TINDAHAN NI ALING NENA\nSari-sari Store\nBrgy. San Isidro, Laguna\n03/14/2025 08:15 AM\n\nBigas 1 kilo              ₱55.00\nSabon                     ₱18.50\nKape 3-in-1              ₱12.00\nTotal                    ₱85.5O\nVAT included               ₱9.16\nCash                    ₱100.00\nSukli                     ₱14.50\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 8550,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "The total reads 85.5O with letter O for zero; the items and change confirm ₱85.50.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-017",
+    "country": "VN",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "SIÊU THỊ AN KHANG\n123 Lê Lợi, TP. Hồ Chí Minh\nNgày 14/03/2025\n\nGạo 5 kg                135.000 đ\nDầu ăn 1 L               48.000 đ\nRau củ                   27.000 đ\nTổng cộng               210.000 đ\nThuế GTGT 8% đã gồm      15.556 đ\nTiền mặt                300.000 đ\nTiền thừa                90.000 đ\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 210000,
+      "currency": "VND",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Tổng cộng is 210.000 zero-decimal đồng with VAT included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-018",
+    "country": "BR",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [
+      "broken_lines"
+    ],
+    "date_order": "dmy",
+    "text": "MERCADO BOM PREÇO\nAv. Brasil 500, São Paulo\nData 14/03/2025\n\nCafé 500g                R$ 18,90\nArroz 5kg                R$ 42,50\nFeijão 1kg               R$ 12,40\nSabão em pó              R$ 24,90\nSubtotal                 R$ 98,70\nDesconto                  -R$ 8,70\nTota\nl a pagar                R$ 90,00\nICMS incluído             R$ 16,20\nDinheiro                 R$ 100,00\nTroco                     R$ 10,00\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 9000,
+      "currency": "BRL",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total a pagar is split across two lines and reads R$ 90,00 with ICMS included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-019",
+    "country": "MX",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "FARMACIA SAN MIGUEL\nAv. Juárez 210, Guadalajara\n14/03/2025\n\nAnalgésico 500 mg        $120.50\nJarabe                   $85.00\nVitaminas               $250.00\nTotal MXN               $455.50\nIVA 16% incluido         $62.83\nEfectivo                $500.00\nCambio                   $44.50\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 45550,
+      "currency": "MXN",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total MXN $455.50 is explicit in Mexican pesos with IVA included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-020",
+    "country": "US",
+    "kind": "refund",
+    "group": "shop",
+    "faults": [],
+    "date_order": "mdy",
+    "text": "GLOBAL BOOKS ONLINE\nReturn confirmation\nDate: 03/14/2025\n\nRefund amount             $18.50\nRefunded to original payment method\n",
+    "choices": {
+      "usual_currency": "USD"
+    },
+    "expected": {
+      "amount_minor": 1850,
+      "currency": "USD",
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": true,
+      "why": "Bare dollar sign has no country clue; with usual currency USD it is a marked guess and the refund comes in.",
+      "expected_date": "2025-03-14"
+    }
+  }
+]

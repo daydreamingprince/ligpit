@@ -1,0 +1,210 @@
+[
+  {
+    "id": "q91-051",
+    "country": "ES",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [
+      "amount_next_line"
+    ],
+    "date_order": "dmy",
+    "text": "EL CORTE LOCAL\nCalle Real 10, Sevilla\nFecha: 14/03/2025\n\nCamisa                  19,90\nPantalón                35,00\nCinturón                14,00\nTOTAL (IVA incluido)\n68,90 €\nEfectivo               100,00\nCambio                  31,10\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 6890,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "TOTAL (IVA incluido) has 68,90 € on the line below it.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-052",
+    "country": "PT",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [
+      "broken_lines"
+    ],
+    "date_order": "dmy",
+    "text": "FARMÁCIA CENTRAL\nLisboa\nData 14-03-2025\n\nAnalgésico               6,45\nVitamina C               9,80\nProtetor solar          24,00\nTota\nl                       40,25 EUR\nIVA 23% incluído         7,52\nMultibanco              40,25\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4025,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total is split across two lines and reads 40,25 EUR with IVA included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-053",
+    "country": "BE",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [
+      "o_for_zero"
+    ],
+    "date_order": "dmy",
+    "text": "BAKKERIJ PEETERS\nAntwerpen\nDatum: 14/03/2025\n\nBrood                    3,20\nKoffiekoeken             6,40\nTaart                   12,4O\nTotaal                  22,00 EUR\nBtw 6% inbegrepen        1,25\nContant                 50,00\nWisselgeld              28,00\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2200,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Taart reads 12,4O with letter O for zero; the lines confirm 22,00 EUR with btw included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-054",
+    "country": "CH",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "UHRENHAUS BERN\nMarktgasse 12, Bern\nDatum: 14.03.2025\n\nArmbanduhr             CHF 1'189.56\nLederarmband             CHF 45.00\nZwischensumme          CHF 1'234.56\nTotal                  CHF 1'234.56\nMwSt. 8.1% inbegriffen    CHF 92.51\nKarte                  CHF 1'234.56\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123456,
+      "currency": "CHF",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total CHF 1'234.56 uses Swiss apostrophe grouping and includes MwSt.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-055",
+    "country": "JP",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [
+      "broken_lines"
+    ],
+    "date_order": "ymd",
+    "text": "ホームセンター みどり\n令和7年3月14日\n\n園芸用土 2袋            ¥1,580\nプランター              ¥2,400\nハンマー                ¥3,465\n延長コード              ¥4,900\n合\n計                   ¥12,345\nお預り                 ¥20,000\nお釣り                  ¥7,655\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12345,
+      "currency": "JPY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "合計 is split over two lines and reads ¥12,345 zero-decimal yen for Reiwa 7.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-056",
+    "country": "KR",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [
+      "broken_lines"
+    ],
+    "date_order": "ymd",
+    "text": "온누리약국\n서울시 강남구 테헤란로 20\n2025년 3월 14일\n\n감기약                12,000원\n비타민                 6,000원\n합\n계                  18,000원\n부가세 포함            1,636원\n현금                  20,000원\n거스름돈               2,000원\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 18000,
+      "currency": "KRW",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "합계 is split over two lines and reads 18,000 zero-decimal won with 부가세 포함.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-057",
+    "country": "IN",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [
+      "two_columns"
+    ],
+    "date_order": "dmy",
+    "text": "MODERN BOOK DEPOT\nConnaught Place, New Delhi\nDate: 14/03/2025\n\nNotebooks\nNovel\nAtlas\nSubtotal\nCGST 6%\nSGST 6%\nTotal\n₹450.00\n₹295.00\n₹785.00\n₹1,530.00\n₹91.80\n₹91.80\n₹1,713.60\nPaid by card ₹1,713.60\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 171360,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Labels and rupee amounts are read as two columns; Total is ₹1,713.60 after CGST and SGST were added.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-058",
+    "country": "PH",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [
+      "o_for_zero"
+    ],
+    "date_order": "mdy",
+    "text": "MERCADO HARDWARE\nBatangas City\n03/14/2025\n\nPaint 4L               ₱1,250.00\nBrush                    ₱95.00\nNails 1kg                ₱120.00\nTotal                  ₱1,465.OO\nVAT included             ₱156.96\nCash                   ₱2,000.00\nChange                   ₱535.00\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 146500,
+      "currency": "PHP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "The total reads ₱1,465.OO with letters O for zero; the items confirm ₱1,465.00 with VAT included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-059",
+    "country": "MX",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [
+      "amount_next_line"
+    ],
+    "date_order": "dmy",
+    "text": "ABARROTES LA LUNA\nPuebla\nFecha: 14/03/2025\n\nDespensa básica          $980.00\nBebidas                  $180.00\nLimpieza                  $74.56\nTotal\n$1,234.56\nIVA 16% incluido         $170.28\nEfectivo               $1,500.00\nCambio                   $265.44\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123456,
+      "currency": "MXN",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total has $1,234.56 on the next line; the Puebla address and IVA make it Mexican pesos.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-060",
+    "country": "AU",
+    "kind": "receipt",
+    "group": "shop",
+    "faults": [
+      "broken_lines"
+    ],
+    "date_order": "dmy",
+    "text": "HARBOUR HARDWARE\nSydney, NSW\nDate: 14/03/2025\n\nCordless drill           $189.00\nDrill bits                $45.00\nGarden hose               $32.50\nGST included              $24.23\nTot\nal incl. GST             $266.50\nCard                     $266.50\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 26650,
+      "currency": "AUD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total incl. GST is split across two lines; the Sydney address and GST settle Australian dollars at $266.50.",
+      "expected_date": "2025-03-14"
+    }
+  }
+]

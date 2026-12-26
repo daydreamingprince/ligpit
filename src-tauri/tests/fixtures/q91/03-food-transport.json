@@ -1,0 +1,198 @@
+[
+  {
+    "id": "q91-021",
+    "country": "FR",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "BISTROT DES ARTS\nParis\nDate: 14/03/2025\n\nSoupe du jour             9,50\nSteak frites             24,00\nDessert                   7,50\nSous-total               41,00\nTVA 10% incluse           3,73\nPourboire                 5,00\nTOTAL À RÉGLER           46,00 EUR\nEspèces                  50,00\nRendu                     4,00\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4600,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "TOTAL À RÉGLER includes the 5,00 tip and reads 46,00 EUR with TVA included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-022",
+    "country": "IT",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [
+      "amount_next_line"
+    ],
+    "date_order": "dmy",
+    "text": "TRATTORIA DA MARCO\nVia Napoli 12, Roma\nData 14/03/2025\n\nCoperto 2 persone          4,00\nPasta cacio e pepe        14,00\nBistecca                  28,00\nVino della casa            8,00\nTotale parziale           54,00\nIVA 10% inclusa\nTOTALE\n54,00 EUR\nContanti                  60,00\nResto                      6,00\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 5400,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "TOTALE has 54,00 EUR on the next line; IVA is included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-023",
+    "country": "DE",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "TAXI BERLIN GMBH\nDatum: 14.03.2025\n\nFahrpreis                24,60 EUR\nTrinkgeld                 2,40 EUR\nGesamtbetrag             27,00 EUR\nBar gegeben              30,00\nRückgeld                  3,00\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 2700,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Gesamtbetrag 27,00 EUR includes the 2,40 tip.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-024",
+    "country": "FR",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "AIR FRANCE — REÇU ÉLECTRONIQUE\nBillet Paris–Montréal\nDate d'émission: 14/03/2025\n\nTarif aller-retour       210,00 EUR\nFrais de dossier          15,00 EUR\nTotal débité             225,00 EUR\nÉquivalent USD           246,00 USD\nBagage cabine inclus\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 22500,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Two currencies are shown, but Total débité is clearly 225,00 EUR; USD is only an equivalent.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-025",
+    "country": "GB",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "THE OLD OAK\nOxford\nDate 14/03/2025\n\nFish and chips           14.50\nSteak pie                16.50\nDrinks                    9.00\nSubtotal                 40.00\nVAT 20% included          6.67\nService 10%               4.00\nTotal                    44.00 GBP\nCash                     50.00\nChange                    6.00\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 4400,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total 44.00 GBP includes the 10% service charge and VAT.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-026",
+    "country": "TH",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [
+      "o_for_zero"
+    ],
+    "date_order": "dmy",
+    "text": "ร้านก๋วยเตี๋ยวป้าแดง\n14/03/2025\n\nก๋วยเตี๋ยวเนื้อ 2 ชาม      145.00\nน้ำดื่ม 2 ขวด              40.00\nรวมทั้งสิ้น               185.0O บาท\nภาษีมูลค่าเพิ่ม 7% รวมแล้ว   12.10\nรับเงิน                  500.00 บาท\nทอน                      315.00 บาท\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 18500,
+      "currency": "THB",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "รวมทั้งสิ้น reads 185.0O with letter O for zero; the lines confirm 185.00 baht with VAT included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-027",
+    "country": "TR",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [
+      "lost_decimal"
+    ],
+    "date_order": "dmy",
+    "text": "İSTANBUL TAKSİ\nTarih: 14/03/2025\n\nAçılış ücreti             45,00 TL\nMesafe                    86,50 TL\nToplam                    13150 TL\nKDV dahil\nNakit                     200,00 TL\nPara üstü                  68,50 TL\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 13150,
+      "currency": "TRY",
+      "direction": "out",
+      "needs_check": true,
+      "currency_is_guess": false,
+      "why": "The printed total 13150 lost its decimal comma; 45,00 + 86,50 and the 68,50 change show it means 131,50 TL, so keep it marked for a check.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-028",
+    "country": "AE",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "AL NOOR RESTAURANT\nDubai\nDate: 14/03/2025\n\nMixed grill              85.00\nArabic salad             20.00\nWater                     7.50\nSubtotal                112.50\nVAT 5% included           5.36\nTotal                   112.50 AED\nCash                    150.00\nChange                   37.50\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 11250,
+      "currency": "AED",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total 112.50 AED has VAT included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-029",
+    "country": "SA",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "مطعم الأصيل\nالرياض\nالتاريخ 14/03/2025\n\nكبسة لحم                95.00\nسلطة                    15.00\nمشروب                    5.00\nالمجموع                 115.00\nضريبة القيمة المضافة 15% مشمولة  15.00\nالإجمالي                115.00 ريال\nنقداً                   150.00\nالباقي                   35.00\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 11500,
+      "currency": "SAR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "الإجمالي is 115.00 ريال with VAT included.",
+      "expected_date": "2025-03-14"
+    }
+  },
+  {
+    "id": "q91-030",
+    "country": "KE",
+    "kind": "receipt",
+    "group": "food_transport",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "RIFT VALLEY SHUTTLE\nNakuru – Nairobi\nDate: 14/03/25\n\nFare                     KSh 150.00\nPaid                     KSh 200.00\nChange                    KSh 50.00\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 15000,
+      "currency": "KES",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Fare is KSh 150.00; the two-digit year 25 is 2025.",
+      "expected_date": "2025-03-14"
+    }
+  }
+]
