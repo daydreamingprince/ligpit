@@ -1,5 +1,6 @@
 .remove-ask { display: inline-flex; align-items: center; gap: 7px; min-height: var(--control-height); padding: 0 10px; border-radius: var(--radius-md); font-size: var(--text-sm); color: var(--color-ink-secondary); white-space: nowrap; }
 .remove-ask:hover { background: var(--color-paper); color: var(--color-ink); }
+.sheet-wrap .remove-ask { color: var(--color-ink); }
 .sheet-wrap > .remove-ask { margin-top: -6px; }
 .filed > .remove-ask, .filed-scroll > .remove-ask { align-self: flex-start; margin: var(--space-5) 0 0 -10px; }
 .preview-name > .remove-ask { margin-left: -10px; }

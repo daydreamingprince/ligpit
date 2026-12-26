@@ -1,0 +1,31 @@
+// The five owner-approved contrast fixes, measured on rendered pixels.
+import { expect, test, type Page } from '@playwright/test';
+import { measureTextContrast } from './realContrast';
+
+test.use({ viewport: { width: 1200, height: 780 }, deviceScaleFactor: 2 });
+
+async function openScene(page: Page, scene: string, theme: 'light' | 'dark', size = 100) {
+  await page.clock.setFixedTime(new Date('2026-12-20T10:00:00Z'));
+  await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
+  await page.goto(`/dev.html?scene=${scene}&theme=${theme}&size=${size}&predraw`);
+  await page.waitForFunction(() => Boolean(window.ligpitDev));
+  await page.waitForTimeout(700);
+  await page.evaluate(() => Promise.all(document.getAnimations()
+    .filter((animation) => animation.effect?.getTiming().iterations !== Infinity)
+    .map((animation) => animation.finished.catch(() => {}))));
+}
+
+async function ratios(page: Page, match: (selector: string, text: string) => boolean) {
+  const report = await measureTextContrast(page);
+  return report.measurements
+    .filter((item) => match(item.selector, item.text))
+    .map((item) => ({ selector: item.selector, text: item.text, ratio: item.ratio }));
+}
+
+test('light desk Remove… is readable over the paper shadow', async ({ page }) => {
+  await openScene(page, 'four', 'light');
+  const got = await ratios(page, (selector, text) => selector.includes('remove-ask') || text.includes('Remove'));
+  console.log('Q95 spot1', JSON.stringify(got));
+  expect(got.length).toBeGreaterThan(0);
+  for (const item of got) expect(item.ratio, `${item.selector} "${item.text}"`).toBeGreaterThanOrEqual(4.5);
+});
