@@ -3639,7 +3639,13 @@ impl AppState {
                 "This file changed, so nothing was changed.",
             ));
         }
+        #[cfg(debug_assertions)]
+        if let Some(pause) = super::testing::take_money_set_currency_pause_for(&row.vault_rel_path)
+        {
+            pause.enter_and_wait();
+        }
         let _storage = self.lock_storage();
+        self.ensure_session_current(&session)?;
         let existing = money::read(&session.root, &row.sha256).map_err(map_money_read_error)?;
         let mut record = match existing {
             Some(record) => record,

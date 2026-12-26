@@ -2237,6 +2237,7 @@ pub mod testing {
     static CHANGED_FILING_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
     static EDIT_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
     static UNDO_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
+    static MONEY_SET_CURRENCY_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
 
     pub fn pause_next_page_image(marker: &str) -> Arc<PauseGate> {
         let gate = Arc::new(PauseGate::new());
@@ -2395,6 +2396,25 @@ pub mod testing {
 
     pub(crate) fn take_undo_pause_for(path: &str) -> Option<Arc<PauseGate>> {
         let mut slot = UNDO_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
+        let index = slot
+            .iter()
+            .position(|(_, marker)| path.contains(marker.as_str()))?;
+        Some(slot.remove(index).0)
+    }
+
+    pub fn pause_next_money_set_currency(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        MONEY_SET_CURRENCY_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub(crate) fn take_money_set_currency_pause_for(path: &str) -> Option<Arc<PauseGate>> {
+        let mut slot = MONEY_SET_CURRENCY_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let index = slot
             .iter()
             .position(|(_, marker)| path.contains(marker.as_str()))?;

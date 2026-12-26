@@ -922,6 +922,46 @@ fn identical_copies_share_one_record_and_money_edits_show_for_both() {
 }
 
 #[test]
+fn vault_switch_while_money_set_currency_waits_after_its_checks_leaves_old_vault_untouched() {
+    let _serial = test_lock();
+    let fx = fixture_with(
+        TestEngine::fixed(RECEIPT_TEXT),
+        "ligpit-money-currency-late-switch",
+    );
+    let (id, _, sha) = import_ready(&fx, "receipt.png", 31);
+    file_paper(
+        &fx.state,
+        id,
+        money_edits("Receipts", "198000", Some("PHP"), Some("out")),
+    );
+    assert!(fx.state.wait_until_money_idle(WAIT_TIMEOUT));
+    let record_path = money::record_path(&fx.root, &sha);
+    let before = read_file(&record_path);
+
+    let pause = ligpit_lib::commands::testing::pause_next_money_set_currency("receipt.png");
+    let currency_state = Arc::clone(&fx.state);
+    let currency_thread =
+        std::thread::spawn(move || currency_state.money_set_currency(id, Some("JPY")));
+    assert!(
+        pause.wait_started(WAIT_TIMEOUT),
+        "currency change should pause"
+    );
+
+    let other_root = fx.temp.path().join("OtherVault");
+    let switched = fx.state.vault_choose(&other_root).expect("switch away");
+    assert_eq!(PathBuf::from(switched.vault), other_root);
+    pause.release();
+    let result = currency_thread.join().expect("currency join");
+    assert_eq!(
+        read_file(&record_path),
+        before,
+        "a late money_set_currency must not change the old vault's money record after switching"
+    );
+    let error = result.expect_err("late money_set_currency must fail");
+    assert_eq!(error.code, "vaultChanged");
+}
+
+#[test]
 fn money_set_currency_changes_and_rescales_and_refuses_bad_codes() {
     let _serial = test_lock();
     let fx = fixture_with(TestEngine::fixed(RECEIPT_TEXT), "ligpit-money-set");
