@@ -11,7 +11,6 @@ use ligpit_lib::fsops;
 use ligpit_lib::metadata::{self, Metadata};
 use ligpit_lib::ocr::{OcrEngine, OcrLine, OcrOutput};
 use ligpit_lib::vault;
-#[cfg(unix)]
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
