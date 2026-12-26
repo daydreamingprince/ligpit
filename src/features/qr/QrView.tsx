@@ -184,6 +184,11 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
   }, [focusFree]);
 
   useEffect(() => {
+    if (state.status !== 'failed') return;
+    root.current?.querySelector<HTMLElement>('.qr-whole .primary')?.focus();
+  }, [state.status]);
+
+  useEffect(() => {
     if (initialApplied.current || state.status !== 'ready' || !initialSha) return;
     const target = state.records.find((record) => record.sha256 === initialSha);
     if (!target) return;
@@ -770,7 +775,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
           onClose={leave}
         />
       )}
-      <Slip slip={said} onDone={hush} onUndo={() => void takeBack()} />
+      <Slip slip={said} onDone={hush} onUndo={() => void takeBack()} live />
     </div>
   );
 }
@@ -827,6 +832,10 @@ function Words({
 }: WordsProps) {
   const [note, setNote] = useState<string | null>(null);
   const [fullAddress, setFullAddress] = useState(false);
+  const openLink = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (fullAddress) openLink.current?.focus();
+  }, [fullAddress]);
   const codes = opened && opened !== 'failed' ? opened.codes : [];
   const link = (codes[at] ?? codes[0])?.link ?? null;
   const unread = !!opened && opened !== 'failed' && !codes.length;
@@ -846,7 +855,7 @@ function Words({
     </button>
   );
   const notCodeButton = (
-    <button type="button" className="tb qr-not-code" disabled={!canNotCode || moving} onClick={onNotCode}>
+    <button type="button" className="tb qr-not-code" disabled={!canNotCode} aria-disabled={!canNotCode || moving} onClick={() => canNotCode && !moving && onNotCode()}>
       This is not a code
     </button>
   );
@@ -958,7 +967,7 @@ function Words({
               Show the full address
             </button>
           )}
-          <button type="button" className="secondary" onClick={open}>
+          <button ref={openLink} type="button" className="secondary" onClick={open}>
             Open this link
           </button>
           <p role="status" className="qr-facts">

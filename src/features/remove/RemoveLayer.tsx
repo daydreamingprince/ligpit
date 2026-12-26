@@ -33,6 +33,7 @@ function Ask({ question, busy, onRemove, onKeep }: { question: Question; busy: b
         className="remove-card"
         role="alertdialog"
         aria-modal="true"
+        aria-busy={busy}
         aria-labelledby="remove-title"
         aria-describedby="remove-words"
         {...layer}
@@ -57,6 +58,7 @@ function Ask({ question, busy, onRemove, onKeep }: { question: Question; busy: b
             </>
           )}
         </div>
+        <p className="sr" role="status">{busy ? 'Removing…' : ''}</p>
         <div className="remove-acts">
           <button ref={keep} type="button" className="secondary" aria-disabled={busy} onClick={onKeep}>
             {canTrash ? words.keep : words.close}
@@ -148,7 +150,10 @@ export function RemoveLayer({ store, onRemoved }: { store: DeskStore; onRemoved:
         picture?.drop();
         setBusy(false);
         const code = errorCode(error);
-        if (code === 'noTrash') return setQuestion((now) => now && { ...now, canTrash: false });
+        if (code === 'noTrash') {
+          store.announce(words.noBin());
+          return setQuestion((now) => now && { ...now, canTrash: false });
+        }
         setQuestion(null);
         store.say(code === 'fileMissing' || code === 'notFound' ? words.gone : words.failed, undefined, 12_000);
         return void store.reload();

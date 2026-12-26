@@ -116,7 +116,7 @@ export async function auditPage(page: Page): Promise<AuditIssue[]> {
         if (modal !== 'true') issues.push({ kind: 'role', selector: describe(el), detail: 'dialog without aria-modal="true"' });
         if (!nameOf(el)) issues.push({ kind: 'name', selector: describe(el), detail: 'dialog has no accessible name' });
       }
-      if (role === 'combobox') {
+      if (role === 'combobox' && !el.matches('select')) {
         if (!el.hasAttribute('aria-expanded')) issues.push({ kind: 'role', selector: describe(el), detail: 'combobox without aria-expanded' });
         if (!el.hasAttribute('aria-controls')) issues.push({ kind: 'role', selector: describe(el), detail: 'combobox without aria-controls' });
       }

@@ -380,7 +380,7 @@ export function Sentence(props: Props) {
             {reading && slowRead && <p className="note"><Icon name="info" /><span>{NOTES.slowFirstRead}</span></p>}
           </div>
           {!reading && note && (
-            <p className="note">
+            <p className="note" role={unread || edits.badAmount !== undefined ? 'alert' : undefined}>
               <Icon name={paper.state === 'locked' && !unread ? 'lock' : 'info'} />
               <span>{note}</span>
             </p>

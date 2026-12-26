@@ -134,7 +134,7 @@ function Menu({ money, at, onEdit, onClose }: Omit<Props, 'inline'> & { at: DOMR
   };
 
   return (
-    <div ref={menu} className="pop cur-menu" role="dialog" aria-label="Currency and direction" onKeyDown={keys} onMouseDown={(e) => e.stopPropagation()}>
+    <div ref={menu} className="pop cur-menu" role="dialog" aria-modal="true" aria-label="Currency and direction" onKeyDown={keys} onMouseDown={(e) => e.stopPropagation()}>
       <div role="group" aria-label="Currency" className="cur-grid">
         {codes.map((code) => (
           <button key={code} type="button" data-code={code} aria-pressed={money.currency === code} onClick={() => { onEdit({ currency: code, badAmount: undefined }); onClose(); }}>

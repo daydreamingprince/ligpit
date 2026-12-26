@@ -21,7 +21,8 @@
 
 /* ----- the page ----- */
 .money { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--color-desk); font-variant-numeric: tabular-nums; }
-.money:focus, .money:focus-visible { outline: none; }
+.money:focus:not(:focus-visible) { outline: none; }
+.money:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: -4px; }
 .money-when { display: flex; align-items: center; gap: 2px; }
 .money-when span { min-width: 132px; text-align: center; font-weight: var(--weight-semibold); }
 .money .slip { left: 50% !important; translate: -50% 0; }
@@ -58,6 +59,7 @@
   -webkit-mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) bottom / 18px 51% repeat-x, conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg) top / 18px 51% repeat-x;
   mask: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) bottom / 18px 51% repeat-x, conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg) top / 18px 51% repeat-x; }
 .rc :focus-visible { outline-color: #B24C32; }
+.rc .rc-line:focus-visible { outline-offset: -2px; }
 .rc hr { border: 0; border-top: 1px dashed rgb(35 31 26 / 0.42); margin: 12px 0; }
 .rc h2 { font-size: inherit; font-weight: var(--weight-regular); }
 .rc-head, .rc-foot, .rc-blank { text-align: center; }

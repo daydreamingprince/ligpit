@@ -261,3 +261,48 @@ describe('notices', () => {
     expect(core.called('set_reminder_times')[0]).toEqual({ kind: 'warranties', before: [{ days: 7 }] });
   });
 });
+
+it('keeps the keyboard on the row trigger when putting off or changing the date fails', async () => {
+  const core = start({ reminders: { items: ITEMS }, failures: { snooze_reminder: 'metadataFailed', set_reminder: 'metadataFailed' } });
+  await openList();
+  const later = await screen.findByRole('button', { name: 'Remind me later: Juniper Home kettle warranty' });
+  fireEvent.click(later);
+  const option = await screen.findByRole('button', { name: /In 3 days/ });
+  option.focus();
+  fireEvent.click(option);
+  await waitFor(() => expect(core.called('snooze_reminder')).toHaveLength(1));
+  await waitFor(() => expect(screen.getByText(/couldn’t be saved/)).toBeTruthy());
+  expect(later).toHaveFocus();
+
+  const change = screen.getByRole('button', { name: 'Change the date: Northlight power bill' });
+  fireEvent.click(change);
+  fireEvent.change(screen.getByLabelText('Right date'), { target: { value: addDays(todayIso(), 2) } });
+  const save = screen.getByRole('button', { name: 'Save date' });
+  save.focus();
+  fireEvent.click(save);
+  await waitFor(() => expect(core.called('set_reminder')).toHaveLength(1));
+  await waitFor(() => expect(change).toHaveFocus());
+});
+
+it('gives the empty list a region name and takes the keyboard there', async () => {
+  start();
+  await openList();
+  await screen.findByText('Nothing to remind you about.');
+  expect(screen.getByRole('region', { name: 'Coming Up' })).toHaveFocus();
+});
+
+it('changes a reminder time with the arrow keys on the select', async () => {
+  const core = start({ reminders: {} });
+  await openList();
+  fireEvent.click(screen.getByRole('button', { name: 'When to tell you' }));
+  await screen.findByRole('switch', { name: 'Show notices on this computer' });
+  const select = screen.getByLabelText('Warranties') as HTMLSelectElement;
+  const before = select.value;
+  select.focus();
+  fireEvent.keyDown(select, { key: 'ArrowDown' });
+  await waitFor(() => expect(core.called('set_reminder_times')[0]).toEqual({ kind: 'warranties', before: [{ days: 90 }] }));
+  await waitFor(() => expect(select.value).not.toBe(before));
+  expect(select).toHaveFocus();
+  fireEvent.keyDown(select, { key: 'ArrowUp' });
+  await waitFor(() => expect(core.called('set_reminder_times')[1]).toEqual({ kind: 'warranties', before: [{ days: 30 }] }));
+});

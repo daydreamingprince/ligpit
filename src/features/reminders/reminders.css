@@ -27,6 +27,7 @@
 .win:has(.shelfview) .deskcal .leaf-day { margin-top: 1px; }
 .win:has(.shelfview) .deskcal-slip { margin-left: -3px; }
 .deskcal:hover .leaf { transform: rotate(-6deg) translateY(-3px); }
+.deskcal:focus-visible { box-shadow: 0 0 0 4px var(--color-sheet); }
 
 /* ---------- the list: pages and slips laid out on the desk ---------- */
 .coming { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--color-desk); }
@@ -70,6 +71,7 @@
 .due-more form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .due-more label { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
 .due-more input, .times select { font: inherit; color: var(--color-ink); background: var(--color-paper); border: 1px solid var(--color-control-border); border-radius: var(--radius-md); height: var(--control-height); padding: 0 var(--space-2); }
+.due-more input:focus { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
 
 /* Paid: the ink stamp comes down, the slip takes the weight, then it is lifted off. */
 .due-stamp.stamp { left: 56%; top: 50%; font-size: 20px; pointer-events: none; color: var(--c, var(--color-ink)); border-color: currentColor; box-shadow: inset 0 0 0 1px currentColor; background: color-mix(in srgb, var(--color-paper) 82%, transparent); }
@@ -95,8 +97,9 @@
 
 /* ---------- when to tell you ---------- */
 .times { flex: none; width: min(22.5rem, 44vw); align-self: flex-start; max-height: calc(100% - var(--space-4)); overflow-y: auto; scrollbar-width: thin; background: var(--color-paper); border-radius: var(--radius-sm); box-shadow: var(--shadow-sheet); padding: var(--space-4) var(--space-4) var(--space-3); display: flex; flex-direction: column; gap: var(--space-3); margin-top: 2px; }
-.times h2 { font-size: var(--text-lg); font-weight: var(--weight-semibold); }
-.times h2:focus { outline: none; }
+.times h2 { font-size: var(--text-lg); font-weight: var(--weight-semibold); align-self: flex-start; }
+.times h2:focus:not(:focus-visible) { outline: none; }
+.times h2:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: 2px; }
 .times ul { display: flex; flex-direction: column; }
 .times li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); padding: 6px 0; border-top: 1px solid var(--color-hairline); }
 .times label { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
@@ -137,4 +140,5 @@
 .reminder-said { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); font-size: var(--text-sm); }
 .reminder-said:empty { display: none; }
 
-.coming:focus { outline: none; }
+.coming:focus:not(:focus-visible) { outline: none; }
+.coming:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: -4px; }

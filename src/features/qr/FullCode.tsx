@@ -19,10 +19,11 @@ interface Props {
 /** White in both themes, with a white edge, so a phone can read it. Nothing moves and nothing covers the code. */
 export function FullCode({ store, sha256, crop, name, others, marks, onClose }: Props) {
   const root = useRef<HTMLDivElement>(null);
-  useEffect(() => root.current?.focus(), []);
+  const close = useRef<HTMLButtonElement>(null);
+  useEffect(() => (close.current ?? root.current)?.focus(), []);
   return (
     <div className="qr-full" role="dialog" aria-modal="true" aria-label={name} tabIndex={-1} ref={root}>
-      <button type="button" className="qr-full-close" onClick={onClose}>
+      <button ref={close} type="button" className="qr-full-close" onClick={onClose}>
         Close <kbd>Esc</kbd>
       </button>
       <CodePicture store={store} sha256={sha256} crop={crop} maxPx={FULL_PX} sealed={false} edge />

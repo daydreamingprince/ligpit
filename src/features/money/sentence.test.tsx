@@ -172,3 +172,16 @@ it('starts the currency menu on the first currency, a guess, or the known one', 
     cleanup();
   }
 });
+
+it('marks the currency menu as a modal dialog', () => {
+  render(<Harness paper={receipt()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'PHP, money out. Change' }));
+  expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'true');
+});
+
+it('announces an amount it cannot read', () => {
+  render(<Harness paper={receipt()} />);
+  type('about ten');
+  const words = screen.getByText(/can’t read that amount/);
+  expect(words.closest('[role="alert"]')).not.toBeNull();
+});

@@ -58,8 +58,6 @@ const focusSentence = () => {
   const say = document.querySelector<HTMLElement>('.say');
   if (!say) return focusDesk();
   say.tabIndex = -1;
-  // It is a place to stand, not a control, so it has no ring.
-  say.style.outline = 'none';
   say.focus();
 };
 

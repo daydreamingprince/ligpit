@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { clearMocks } from '@tauri-apps/api/mocks';
 import { installFakeCore } from '../../dev/fakeCore';
 import { moneyDemo } from '../../dev/moneyDemo';
@@ -86,4 +86,47 @@ it('asks about three papers with no currency at a time, and says how many wait',
 it('says what to do when nothing is filed', async () => {
   await open(moneyDemo([]));
   expect(screen.getByText(/Drop a receipt or bill/)).toBeTruthy();
+});
+
+it('keeps focus in the page on a control after answers, take-back, month, year and direction changes', async () => {
+  const { core } = await open();
+  await waitFor(() => expect(document.activeElement).toHaveClass('rc-line'));
+
+  fireEvent.keyDown(window, { key: 'ArrowRight' });
+  await waitFor(() => expect(document.activeElement).toMatchObject({ tagName: 'BUTTON' }));
+  expect(document.activeElement).not.toBe(document.body);
+  fireEvent.keyDown(window, { key: 'ArrowLeft' });
+  await waitFor(() => expect(document.activeElement).toHaveClass('rc-line'));
+
+  fireEvent.keyDown(window, { key: 'y' });
+  await waitFor(() => expect(document.activeElement?.closest('.year-strips')).not.toBeNull());
+  expect(document.activeElement?.tagName).toBe('BUTTON');
+  fireEvent.keyDown(window, { key: 'y' });
+  await waitFor(() => expect(document.activeElement).toHaveClass('rc-line'));
+
+  fireEvent.keyDown(window, { key: 'i' });
+  await waitFor(() => expect(document.activeElement).toHaveClass('rc-line'));
+  fireEvent.keyDown(window, { key: 'i' });
+  await waitFor(() => expect(document.activeElement).toHaveClass('rc-line'));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Philippine Peso' }));
+  await waitFor(() => expect(core.called('money_set_currency')).toHaveLength(1));
+  await waitFor(() => {
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).not.toHaveClass('money');
+  });
+
+  fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+  await waitFor(() => expect(core.called('money_set_currency')).toHaveLength(2));
+  await waitFor(() => {
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).not.toHaveClass('money');
+  });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Yes, count it once' }));
+  await waitFor(() => expect(core.called('money_decide_double')).toHaveLength(1));
+  await waitFor(() => {
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).not.toHaveClass('money');
+  });
 });

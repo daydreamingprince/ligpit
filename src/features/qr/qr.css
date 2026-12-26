@@ -1,6 +1,7 @@
 /* QR codes: the desk's papers, one shape per kind. */
 .qr { flex: 1; min-height: 0; position: relative; background: var(--color-window); }
-.qr:focus, .qr:focus-visible { outline: none; }
+.qr:focus:not(:focus-visible) { outline: none; }
+.qr:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: -4px; }
 .qr-base { height: 100%; display: flex; flex-direction: column; }
 .qr-count { color: var(--color-ink-secondary); font-size: var(--text-sm); }
 .qr-findbox { display: flex; align-items: center; gap: var(--space-2); width: min(26rem, 100%); flex: 1 1 14rem; max-width: 26rem; min-height: 34px; padding: 0 var(--space-3); background: var(--color-paper); border: 1px solid var(--color-control-border); border-radius: var(--radius-md); }
@@ -112,6 +113,9 @@
 .qr-kind[aria-pressed='true'] { background: var(--color-ink); color: var(--color-window); font-weight: var(--weight-semibold); }
 .qr-edit label { display: flex; flex-direction: column; gap: 4px; font-weight: var(--weight-semibold); }
 .qr-edit input { height: 36px; font: inherit; font-weight: var(--weight-regular); color: inherit; background: var(--color-paper); border: 1px solid var(--color-control-border); border-radius: var(--radius-sm); padding: 0 var(--space-3); }
+.qr-edit [aria-disabled='true'] { cursor: default; }
+.qr-edit .secondary[aria-disabled='true'] { background: transparent; color: var(--color-ink-secondary); border: 1px dashed var(--color-control-border); box-shadow: none; }
+.qr-not-code[aria-disabled='true'] { cursor: default; }
 
 .qr-whole { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3); text-align: center; padding: var(--space-5); background: var(--color-desk); }
 .qr-whole h2 { font-size: var(--text-xl); font-weight: var(--weight-semibold); }

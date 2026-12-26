@@ -30,22 +30,23 @@ export function EditLabels({ store, record, onDone, onChanged }: { store: QrStor
     );
   };
   return (
-    <form className="qr-edit" onSubmit={save}>
+    <form className="qr-edit" aria-busy={busy} onSubmit={save}>
+      <p className="sr" role="status">{busy ? 'Saving…' : ''}</p>
       <fieldset>
         <legend>Kind</legend>
         {KINDS.map((k) => (
-          <button key={k} type="button" className={`qr-kind k-${k}`} aria-pressed={k === kind} disabled={busy} onClick={() => setKind(k)}>
+          <button key={k} type="button" className={`qr-kind k-${k}`} aria-pressed={k === kind} aria-disabled={busy} onClick={() => !busy && setKind(k)}>
             {KIND_NAME[k]}
           </button>
         ))}
       </fieldset>
       <label>
         Name
-        <input dir="auto" value={person} maxLength={80} autoComplete="off" disabled={busy} onChange={(e) => setPerson(e.target.value)} />
+        <input dir="auto" value={person} maxLength={80} autoComplete="off" readOnly={busy} aria-disabled={busy} onChange={(e) => !busy && setPerson(e.target.value)} />
       </label>
       <label>
         App
-        <input dir="auto" value={app} maxLength={80} autoComplete="off" disabled={busy} onChange={(e) => setApp(e.target.value)} />
+        <input dir="auto" value={app} maxLength={80} autoComplete="off" readOnly={busy} aria-disabled={busy} onChange={(e) => !busy && setApp(e.target.value)} />
       </label>
       {failed && (
         <p className="qr-note" role="alert">
@@ -53,10 +54,10 @@ export function EditLabels({ store, record, onDone, onChanged }: { store: QrStor
         </p>
       )}
       <div className="qr-acts">
-        <button type="submit" className="primary" disabled={busy}>
+        <button type="submit" className="primary" aria-disabled={busy}>
           Save
         </button>
-        <button type="button" className="secondary" disabled={busy} onClick={onDone}>
+        <button type="button" className="secondary" aria-disabled={busy} onClick={() => !busy && onDone()}>
           Cancel
         </button>
       </div>

@@ -101,7 +101,23 @@ export function ReminderTimes({ store, onClose }: { store: RemindersStore; onClo
               return (
                 <li key={kind} className={`p-${shelf}`}>
                   <label htmlFor={`lead-${kind}`}>{name}</label>
-                  <select id={`lead-${kind}`} value={now} onChange={(e) => void store.setTimes(kind, JSON.parse(e.target.value) as Lead[])}>
+                  <select
+                    id={`lead-${kind}`}
+                    value={now}
+                    onChange={(e) => void store.setTimes(kind, JSON.parse(e.target.value) as Lead[])}
+                    onKeyDown={(event) => {
+                      if (event.metaKey || event.ctrlKey || event.altKey) return;
+                      const at = choices.findIndex((choice) => JSON.stringify(choice) === now);
+                      let next = -1;
+                      if (event.key === 'ArrowDown') next = Math.min(choices.length - 1, at + 1);
+                      else if (event.key === 'ArrowUp') next = Math.max(0, at - 1);
+                      else if (event.key === 'Home') next = 0;
+                      else if (event.key === 'End') next = choices.length - 1;
+                      if (next < 0) return;
+                      event.preventDefault();
+                      if (next !== at) void store.setTimes(kind, choices[next]!);
+                    }}
+                  >
                     {choices.map((c) => (
                       <option key={JSON.stringify(c)} value={JSON.stringify(c)}>{leadWords(c)}</option>
                     ))}

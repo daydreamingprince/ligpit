@@ -448,7 +448,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
             {extraKey && <>{' '}<span>{sentence(extraKey)}</span></>}
           </p>
           {showAmount && moneyNote && (
-            <p className="note">
+            <p className="note" role={badAmount ? 'alert' : undefined}>
               <Icon name="info" />
               <span>{moneyNote}</span>
             </p>
