@@ -12,7 +12,9 @@ use ligpit_lib::money;
 use ligpit_lib::ocr::{OcrEngine, OcrLine, OcrOutput};
 use ligpit_lib::qr::{self, QrKind};
 use ligpit_lib::settings;
-use ligpit_lib::updates::{self, FoundRelease, UpdateError, UpdatePolicy};
+use ligpit_lib::updates::{self, UpdatePolicy};
+#[cfg(unix)]
+use ligpit_lib::updates::{FoundRelease, UpdateError};
 use ligpit_lib::vault::{IssueKind, VaultIssue};
 use std::fs;
 use std::io::Cursor;
