@@ -10,7 +10,7 @@
 //! special drawing rights) are omitted because they are not payable totals in
 //! minor units.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
@@ -3043,6 +3043,30 @@ static SORTED_LABEL_PHRASES: LazyLock<Vec<(&'static [&'static str], LabelKind)>>
         phrases
     });
 
+static EXCLUSION_BY_FIRST: LazyLock<HashMap<&'static str, Vec<(usize, &'static [&'static str])>>> =
+    LazyLock::new(|| {
+        let mut map: HashMap<&'static str, Vec<(usize, &'static [&'static str])>> = HashMap::new();
+        for (index, phrase) in EXCLUSION_PHRASES.iter().enumerate() {
+            if let Some(first) = phrase.first() {
+                map.entry(first).or_default().push((index, phrase));
+            }
+        }
+        map
+    });
+
+static LABEL_BY_FIRST: LazyLock<
+    HashMap<&'static str, Vec<(usize, &'static [&'static str], LabelKind)>>,
+> = LazyLock::new(|| {
+    let mut map: HashMap<&'static str, Vec<(usize, &'static [&'static str], LabelKind)>> =
+        HashMap::new();
+    for (index, (phrase, kind)) in SORTED_LABEL_PHRASES.iter().enumerate() {
+        if let Some(first) = phrase.first() {
+            map.entry(first).or_default().push((index, phrase, *kind));
+        }
+    }
+    map
+});
+
 static JOINED_LABEL_SUFFIXES: LazyLock<Vec<String>> = LazyLock::new(|| {
     let mut suffixes = Vec::new();
     for (phrase, _) in LABEL_PHRASES {
@@ -4138,8 +4162,11 @@ const TOTAL_QUALIFIER_WORDS: &[&str] = &[
     "연간",
 ];
 
+static TOTAL_WORD_SET: LazyLock<HashSet<&'static str>> =
+    LazyLock::new(|| TOTAL_WORD_FORMS.iter().copied().collect());
+
 fn is_total_word(word: &str) -> bool {
-    TOTAL_WORD_FORMS.contains(&word)
+    TOTAL_WORD_SET.contains(word)
 }
 
 fn contains_total_word(word: &str) -> bool {
@@ -4981,6 +5008,14 @@ fn exclusion_follows_after_word(filtered: &[(usize, String)], start: usize) -> b
 
 fn find_spans_for(tokens: &[String], kind: Option<DocumentKind>) -> Vec<Span> {
     let ignored_count_tokens = count_unit_indices(tokens);
+    find_spans_with_ignored(tokens, kind, &ignored_count_tokens)
+}
+
+fn find_spans_with_ignored(
+    tokens: &[String],
+    kind: Option<DocumentKind>,
+    ignored_count_tokens: &[usize],
+) -> Vec<Span> {
     let mut filtered: Vec<(usize, String)> = Vec::new();
     let mut paren_depth = 0usize;
     let mut in_incl_tail = false;
@@ -5018,12 +5053,16 @@ fn find_spans_for(tokens: &[String], kind: Option<DocumentKind>) -> Vec<Span> {
     }
     let mut excluded = vec![false; filtered.len()];
     let mut spans = Vec::new();
-    for phrase in EXCLUSION_PHRASES {
-        let len = phrase.len();
-        if len == 0 || filtered.len() < len {
+    let mut exclusion_matches: Vec<(usize, usize)> = Vec::new();
+    for (start, (_, word)) in filtered.iter().enumerate() {
+        let Some(candidates) = EXCLUSION_BY_FIRST.get(word.as_str()) else {
             continue;
-        }
-        for start in 0..=filtered.len() - len {
+        };
+        for &(phrase_index, phrase) in candidates {
+            let len = phrase.len();
+            if start + len > filtered.len() {
+                continue;
+            }
             if (*phrase == ["purchase"]
                 || *phrase == ["purchases"]
                 || *phrase == ["deposit"]
@@ -5057,19 +5096,25 @@ fn find_spans_for(tokens: &[String], kind: Option<DocumentKind>) -> Vec<Span> {
             }
             if phrase
                 .iter()
+                .skip(1)
                 .enumerate()
-                .all(|(offset, word)| filtered[start + offset].1 == *word)
+                .all(|(offset, word)| filtered[start + offset + 1].1 == *word)
             {
-                for offset in 0..len {
-                    excluded[start + offset] = true;
-                }
-                spans.push(Span {
-                    start: filtered[start].0,
-                    end: filtered[start + len - 1].0,
-                    kind: LabelKind::Excluded,
-                });
+                exclusion_matches.push((phrase_index, start));
             }
         }
+    }
+    exclusion_matches.sort_unstable();
+    for (phrase_index, start) in exclusion_matches {
+        let len = EXCLUSION_PHRASES[phrase_index].len();
+        for offset in 0..len {
+            excluded[start + offset] = true;
+        }
+        spans.push(Span {
+            start: filtered[start].0,
+            end: filtered[start + len - 1].0,
+            kind: LabelKind::Excluded,
+        });
     }
     for index in 0..filtered.len() {
         if excluded[index] {
@@ -5315,30 +5360,38 @@ fn find_spans_for(tokens: &[String], kind: Option<DocumentKind>) -> Vec<Span> {
             }
         }
     }
-    for (phrase, kind) in SORTED_LABEL_PHRASES.iter() {
-        let len = phrase.len();
-        if len == 0 || filtered.len() < len {
+    let mut label_candidates: Vec<(usize, usize, &'static [&'static str], LabelKind)> = Vec::new();
+    for (start, (_, word)) in filtered.iter().enumerate() {
+        let Some(candidates) = LABEL_BY_FIRST.get(word.as_str()) else {
             continue;
-        }
-        for start in 0..=filtered.len() - len {
-            let matches = phrase.iter().enumerate().all(|(offset, word)| {
-                filtered[start + offset].1 == *word
-                    && !excluded[start + offset]
-                    && !claimed[start + offset]
-            });
-            if matches
-                && !(*kind == LabelKind::Fare && filtered_line_is_fare_difference(&filtered))
-                && !(is_bare_month_label(phrase) && start > 0)
-            {
-                for offset in 0..len {
-                    claimed[start + offset] = true;
-                }
-                spans.push(Span {
-                    start: filtered[start].0,
-                    end: filtered[start + len - 1].0,
-                    kind: *kind,
-                });
+        };
+        for &(phrase_index, phrase, kind) in candidates {
+            if start + phrase.len() <= filtered.len() {
+                label_candidates.push((phrase_index, start, phrase, kind));
             }
+        }
+    }
+    label_candidates.sort_unstable_by_key(|candidate| (candidate.0, candidate.1));
+    for (_, start, phrase, kind) in label_candidates {
+        let len = phrase.len();
+        let matches = !excluded[start]
+            && !claimed[start]
+            && phrase.iter().skip(1).enumerate().all(|(offset, word)| {
+                let index = start + offset + 1;
+                filtered[index].1 == *word && !excluded[index] && !claimed[index]
+            });
+        if matches
+            && !(kind == LabelKind::Fare && filtered_line_is_fare_difference(&filtered))
+            && !(is_bare_month_label(phrase) && start > 0)
+        {
+            for offset in 0..len {
+                claimed[start + offset] = true;
+            }
+            spans.push(Span {
+                start: filtered[start].0,
+                end: filtered[start + len - 1].0,
+                kind,
+            });
         }
     }
     let first_amount_token = tokens
@@ -5393,8 +5446,8 @@ fn build_line_infos_for(text: &str, kind: Option<DocumentKind>) -> Vec<LineInfo>
         if tokens.is_empty() {
             continue;
         }
-        let spans = find_spans_for(&tokens, kind);
         let ignored_count_tokens = count_unit_indices(&tokens);
+        let spans = find_spans_with_ignored(&tokens, kind, &ignored_count_tokens);
         let mut amounts = Vec::new();
         for (token_index, token) in tokens.iter().enumerate() {
             if ignored_count_tokens.contains(&token_index) {
@@ -6580,7 +6633,9 @@ fn line_has_negative_sign(info: &LineInfo) -> bool {
     }
     info.tokens.iter().any(|token| {
         let trimmed = token.trim();
-        trimmed.starts_with('-') || trimmed.starts_with('−') || trimmed.starts_with('–')
+        trimmed.starts_with('-')
+            || trimmed.starts_with('−')
+            || trimmed.starts_with('–')
             || (trimmed.starts_with('(') && !trimmed.ends_with(')'))
     })
 }
@@ -6822,21 +6877,8 @@ const REFUND_WORDS: &[&str] = &[
 ];
 
 const REFUND_TRIP_WORDS: &[&str] = &[
-    "fare",
-    "fares",
-    "ticket",
-    "tickets",
-    "trip",
-    "journey",
-    "flight",
-    "bus",
-    "train",
-    "ferry",
-    "route",
-    "leg",
-    "tarifa",
-    "billete",
-    "billet",
+    "fare", "fares", "ticket", "tickets", "trip", "journey", "flight", "bus", "train", "ferry",
+    "route", "leg", "tarifa", "billete", "billet",
 ];
 
 fn line_has_refund_word(words: &[String]) -> bool {
@@ -6851,8 +6893,7 @@ fn line_has_refund_word(words: &[String]) -> bool {
     if strong_refund {
         return true;
     }
-    words_have_any(words, &["return", "returns"])
-        && !words_have_any(words, REFUND_TRIP_WORDS)
+    words_have_any(words, &["return", "returns"]) && !words_have_any(words, REFUND_TRIP_WORDS)
 }
 
 fn unique_values(values: &[i64]) -> Vec<i64> {
@@ -7025,9 +7066,7 @@ fn fare_total_resolution(
         let all_totals_ok = total_targets.iter().all(|&value| value == parts);
         let all_payments_ok = payment_targets.iter().all(|&value| {
             value == parts
-                || (change_sum > 0
-                    && value > parts
-                    && value.checked_sub(change_sum) == Some(parts))
+                || (change_sum > 0 && value > parts && value.checked_sub(change_sum) == Some(parts))
         });
         if all_totals_ok && all_payments_ok {
             return Some(FareResolution::Sure(parts));
@@ -7815,7 +7854,14 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
             if info.amounts.is_empty() {
                 words_have_any(
                     &words,
-                    &["change", "sukli", "wechselgeld", "cambio", "retour", "vraceno"],
+                    &[
+                        "change",
+                        "sukli",
+                        "wechselgeld",
+                        "cambio",
+                        "retour",
+                        "vraceno",
+                    ],
                 ) && !line_has_change_cost(&words)
             } else {
                 line_has_change_word(&words)
