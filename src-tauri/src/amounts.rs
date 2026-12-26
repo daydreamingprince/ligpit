@@ -3043,22 +3043,21 @@ static SORTED_LABEL_PHRASES: LazyLock<Vec<(&'static [&'static str], LabelKind)>>
         phrases
     });
 
-static EXCLUSION_BY_FIRST: LazyLock<HashMap<&'static str, Vec<(usize, &'static [&'static str])>>> =
-    LazyLock::new(|| {
-        let mut map: HashMap<&'static str, Vec<(usize, &'static [&'static str])>> = HashMap::new();
-        for (index, phrase) in EXCLUSION_PHRASES.iter().enumerate() {
-            if let Some(first) = phrase.first() {
-                map.entry(first).or_default().push((index, phrase));
-            }
-        }
-        map
-    });
+type ExclusionBucket = Vec<(usize, &'static [&'static str])>;
+type LabelBucket = Vec<(usize, &'static [&'static str], LabelKind)>;
 
-static LABEL_BY_FIRST: LazyLock<
-    HashMap<&'static str, Vec<(usize, &'static [&'static str], LabelKind)>>,
-> = LazyLock::new(|| {
-    let mut map: HashMap<&'static str, Vec<(usize, &'static [&'static str], LabelKind)>> =
-        HashMap::new();
+static EXCLUSION_BY_FIRST: LazyLock<HashMap<&'static str, ExclusionBucket>> = LazyLock::new(|| {
+    let mut map: HashMap<&'static str, ExclusionBucket> = HashMap::new();
+    for (index, phrase) in EXCLUSION_PHRASES.iter().enumerate() {
+        if let Some(first) = phrase.first() {
+            map.entry(first).or_default().push((index, phrase));
+        }
+    }
+    map
+});
+
+static LABEL_BY_FIRST: LazyLock<HashMap<&'static str, LabelBucket>> = LazyLock::new(|| {
+    let mut map: HashMap<&'static str, LabelBucket> = HashMap::new();
     for (index, (phrase, kind)) in SORTED_LABEL_PHRASES.iter().enumerate() {
         if let Some(first) = phrase.first() {
             map.entry(first).or_default().push((index, phrase, *kind));
