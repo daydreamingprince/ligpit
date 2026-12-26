@@ -3436,8 +3436,9 @@ pub mod testing {
 
     impl ActiveGuard {
         pub(super) fn start_walk() -> Self {
-            SEARCH_WALKS.fetch_add(1, Ordering::SeqCst);
+            // Active first: a test waits for "started and no longer active".
             ACTIVE_SEARCHES.fetch_add(1, Ordering::SeqCst);
+            SEARCH_WALKS.fetch_add(1, Ordering::SeqCst);
             Self
         }
     }
