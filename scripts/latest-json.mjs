@@ -44,7 +44,7 @@ export function expectedUpdaterFile(version, target) {
     throw new LatestJsonError(`"${version}" is not a valid version`);
   }
   return target === TARGETS.darwin
-    ? `Ligpit_${version}_aarch64.app.tar.gz`
+    ? 'Ligpit.app.tar.gz'
     : `Ligpit_${version}_x64-setup.exe`;
 }
 

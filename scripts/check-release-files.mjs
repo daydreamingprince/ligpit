@@ -11,8 +11,8 @@ import { isValidSemver } from './check-version.mjs';
 export function expectedReleaseFiles(version, stage = 'final') {
   if (!isValidSemver(version)) throw new Error(`"${version}" is not a valid version`);
   const files = [
-    `Ligpit_${version}_aarch64.app.tar.gz`,
-    `Ligpit_${version}_aarch64.app.tar.gz.sig`,
+    'Ligpit.app.tar.gz',
+    'Ligpit.app.tar.gz.sig',
     `Ligpit_${version}_aarch64.dmg`,
     `Ligpit_${version}_x64-setup.exe`,
     `Ligpit_${version}_x64-setup.exe.sig`,

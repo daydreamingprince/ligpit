@@ -31,8 +31,8 @@ function withRelease(run, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ligpit-latest-json-'));
   try {
     const version = options.version ?? '0.2.0';
-    writeFileSync(join(dir, 'Ligpit_0.2.0_aarch64.app.tar.gz'), 'mac package');
-    writeFileSync(join(dir, 'Ligpit_0.2.0_aarch64.app.tar.gz.sig'), fakeSignature(options.macVersion ?? version, 'Ligpit_0.2.0_aarch64.app.tar.gz'));
+    writeFileSync(join(dir, 'Ligpit.app.tar.gz'), 'mac package');
+    writeFileSync(join(dir, 'Ligpit.app.tar.gz.sig'), fakeSignature(options.macVersion ?? version, 'Ligpit.app.tar.gz'));
     writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.exe'), 'windows package');
     writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.exe.sig'), fakeSignature(options.winVersion ?? version, 'Ligpit_0.2.0_x64-setup.exe'));
     return run(dir);
@@ -50,13 +50,13 @@ test('builds one latest.json with version, date, notes, addresses and signatures
     assert.deepEqual(Object.keys(manifest.platforms).sort(), ['darwin-aarch64', 'windows-x86_64']);
     assert.equal(
       manifest.platforms['darwin-aarch64'].url,
-      'https://github.com/daydreamingprince/ligpit/releases/download/v0.2.0/Ligpit_0.2.0_aarch64.app.tar.gz',
+      'https://github.com/daydreamingprince/ligpit/releases/download/v0.2.0/Ligpit.app.tar.gz',
     );
     assert.equal(
       manifest.platforms['windows-x86_64'].url,
       'https://github.com/daydreamingprince/ligpit/releases/download/v0.2.0/Ligpit_0.2.0_x64-setup.exe',
     );
-    assert.equal(manifest.platforms['darwin-aarch64'].signature, fakeSignature('0.2.0', 'Ligpit_0.2.0_aarch64.app.tar.gz'));
+    assert.equal(manifest.platforms['darwin-aarch64'].signature, fakeSignature('0.2.0', 'Ligpit.app.tar.gz'));
     assert.equal(verifyLatestJson(manifest, dir, { version: '0.2.0' }), true);
   });
 });
@@ -84,7 +84,7 @@ test('verify refuses a wrong address, wrong signature, wrong version or missing 
     const wrongVersion = structuredClone(manifest);
     wrongVersion.version = '0.3.0';
     assert.throws(() => verifyLatestJson(wrongVersion, dir, { version: '0.2.0' }), /version/);
-    rmSync(join(dir, 'Ligpit_0.2.0_aarch64.app.tar.gz'));
+    rmSync(join(dir, 'Ligpit.app.tar.gz'));
     assert.throws(() => verifyLatestJson(manifest, dir, { version: '0.2.0' }), /missing|expected one/);
   });
 });
@@ -107,8 +107,8 @@ test('CLI writes and verifies latest.json and the signing CLI names its version'
     const notesFile = join(dir, 'release-notes.md');
     const out = join(dir, 'latest.json');
     writeFileSync(notesFile, notes);
-    writeFileSync(join(dir, 'Ligpit_0.2.0_aarch64.app.tar.gz'), 'mac package');
-    writeFileSync(join(dir, 'Ligpit_0.2.0_aarch64.app.tar.gz.sig'), fakeSignature('0.2.0', 'Ligpit_0.2.0_aarch64.app.tar.gz'));
+    writeFileSync(join(dir, 'Ligpit.app.tar.gz'), 'mac package');
+    writeFileSync(join(dir, 'Ligpit.app.tar.gz.sig'), fakeSignature('0.2.0', 'Ligpit.app.tar.gz'));
     writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.exe'), 'windows package');
     writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.exe.sig'), fakeSignature('0.2.0', 'Ligpit_0.2.0_x64-setup.exe'));
     const script = join(repoRoot, 'scripts', 'latest-json.mjs');
@@ -223,7 +223,7 @@ function signWith(key, file, version) {
 test('latest.json carries each updater file size and verify refuses a size that does not match', () => {
   withRelease((dir) => {
     const manifest = buildLatestJson({ assetsDir: dir, version: '0.2.0', date: '2026-12-25T12:00:00Z', notes });
-    const macFile = join(dir, 'Ligpit_0.2.0_aarch64.app.tar.gz');
+    const macFile = join(dir, 'Ligpit.app.tar.gz');
     const winFile = join(dir, 'Ligpit_0.2.0_x64-setup.exe');
     assert.equal(manifest.platforms['darwin-aarch64'].size, statSync(macFile).size);
     assert.equal(manifest.platforms['windows-x86_64'].size, statSync(winFile).size);
@@ -235,7 +235,7 @@ test('latest.json carries each updater file size and verify refuses a size that 
 
 test('refuses a signature made for another file even when the version is right', () => {
   withRelease((dir) => {
-    const mac = join(dir, 'Ligpit_0.2.0_aarch64.app.tar.gz');
+    const mac = join(dir, 'Ligpit.app.tar.gz');
     writeFileSync(`${mac}.sig`, fakeSignature('0.2.0', 'Another_0.2.0_aarch64.app.tar.gz'));
     assert.throws(
       () => buildLatestJson({ assetsDir: dir, version: '0.2.0', date: '2026-12-25T12:00:00Z', notes }),
@@ -248,7 +248,7 @@ test('checks signatures against the app public key and refuses a changed file or
   const work = mkdtempSync(join(tmpdir(), 'ligpit-latest-crypto-'));
   try {
     const { key, public: publicKey } = makeThrowawayKey(work);
-    const mac = join(work, 'Ligpit_0.2.0_aarch64.app.tar.gz');
+    const mac = join(work, 'Ligpit.app.tar.gz');
     const win = join(work, 'Ligpit_0.2.0_x64-setup.exe');
     writeFileSync(mac, 'mac package bytes');
     writeFileSync(win, 'windows package bytes');
@@ -289,7 +289,7 @@ test('checks signatures against the app public key and refuses a changed file or
   }
 });
 
-test('refuses updater archives whose names do not match the release version', () => {
+test('refuses updater archives with an unexpected name', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ligpit-latest-names-'));
   try {
     writeFileSync(join(dir, 'Other_0.2.0_aarch64.app.tar.gz'), 'mac package');
@@ -298,7 +298,7 @@ test('refuses updater archives whose names do not match the release version', ()
     writeFileSync(join(dir, 'Ligpit_0.2.0_x64-setup.exe.sig'), fakeSignature('0.2.0', 'Ligpit_0.2.0_x64-setup.exe'));
     assert.throws(
       () => buildLatestJson({ assetsDir: dir, version: '0.2.0', date: '2026-12-25T12:00:00Z', notes }),
-      /expected.*Ligpit_0\.2\.0_aarch64\.app\.tar\.gz|file name/i,
+      /expected Ligpit\.app\.tar\.gz|file name/i,
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -312,7 +312,7 @@ test('CLI verifies signatures with the public key config and checks the tag', ()
     const notesFile = join(work, 'notes.md');
     const out = join(work, 'latest.json');
     writeFileSync(notesFile, notes);
-    const mac = join(work, 'Ligpit_0.2.0_aarch64.app.tar.gz');
+    const mac = join(work, 'Ligpit.app.tar.gz');
     const win = join(work, 'Ligpit_0.2.0_x64-setup.exe');
     writeFileSync(mac, 'mac package bytes');
     writeFileSync(win, 'windows package bytes');
