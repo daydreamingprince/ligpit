@@ -39,3 +39,13 @@ test('light About addresses are readable beside the letter shadow', async ({ pag
     for (const item of got) expect(item.ratio, `${scene} ${item.selector}`).toBeGreaterThanOrEqual(4.5);
   }
 });
+
+test('dark About Support Ligpit stays readable above the letter shadow', async ({ page }) => {
+  for (const scene of ['about', 'update-about-on']) {
+    await openScene(page, scene, 'dark');
+    const got = await ratios(page, (selector, text) => selector.includes('button.primary.large') && text.includes('Support Ligpit'));
+    console.log('Q95 spot3', scene, JSON.stringify(got));
+    expect(got.length, scene).toBe(1);
+    expect(got[0]!.ratio, scene).toBeGreaterThanOrEqual(4.5);
+  }
+});
