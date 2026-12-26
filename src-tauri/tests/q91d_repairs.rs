@@ -263,13 +263,14 @@ fn q91d_working_report() {
         for paper in working(&papers, rule) {
             let got = read(paper);
             println!(
-                "Q91D WORKING DETAIL {} expected amount={:?} asks={} got amount={:?} check={} currency={:?}",
+                "Q91D WORKING DETAIL {} expected amount={:?} asks={} got amount={:?} check={} currency={:?} reason={}",
                 paper.id,
                 paper.expected.amount_minor,
                 paper.expected.asks,
                 got.total_minor,
                 got.amount_needs_check,
-                got.currency
+                got.currency,
+                got.reason
             );
         }
         totals = (
