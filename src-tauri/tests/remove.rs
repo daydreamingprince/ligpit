@@ -2233,3 +2233,18 @@ fn removal_keeps_records_when_a_copy_folder_cannot_be_listed() {
     drop(guard);
     undo_removal_brings_records_back(&env, &state, id, &rel, &sha, &money_before, &qr_before);
 }
+
+#[test]
+fn removal_and_undo_with_a_missing_shelf_folder_take_and_restore_records() {
+    let env = Env::new("ligpit-remove-missing-shelf");
+    let engine = mock_engine("DOUBT TOKEN 4107");
+    let (state, id, rel, sha, money_before, qr_before) = setup_removal_doubt(&env, engine, 47);
+    let empty_shelf = env.root.join("Medical");
+    assert!(empty_shelf.is_dir());
+    fs::remove_dir(&empty_shelf).expect("delete an empty shelf folder");
+    assert!(!empty_shelf.exists());
+    assert_eq!(state.removal_check(id).expect("check").other_copies, 0);
+    state.remove_file(id).expect("remove the only copy");
+    assert_removal_records(&env, &sha, &money_before, &qr_before, false);
+    undo_removal_brings_records_back(&env, &state, id, &rel, &sha, &money_before, &qr_before);
+}

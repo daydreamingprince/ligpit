@@ -3534,3 +3534,15 @@ fn undo_import_wrong_doubt_leftovers_are_harmless_and_found_on_reimport() {
         ocr_before
     );
 }
+
+#[test]
+fn undo_import_with_a_missing_shelf_folder_removes_saved_reading() {
+    let env = Env::new("qr-undo-missing-shelf");
+    let (state, id, rel, sha, qr_before, ocr_before) = setup_undo_import_doubt(&env, 5206);
+    let empty_shelf = env.root.join("Medical");
+    assert!(empty_shelf.is_dir());
+    fs::remove_dir(&empty_shelf).expect("delete an empty shelf folder");
+    assert!(!empty_shelf.exists());
+    assert_undo_import_result(&env, &state, id, &rel, &sha, &qr_before, &ocr_before, false);
+    assert!(!ligpit_lib::metadata::ocr_path(&env.root, &sha).exists());
+}

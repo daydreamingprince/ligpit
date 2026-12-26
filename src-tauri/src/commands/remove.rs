@@ -241,7 +241,7 @@ pub(crate) fn count_other_vault_copies(
     expected_bytes: u64,
     sha256: &str,
 ) -> usize {
-    other_vault_copies(session, exclude_rel_path, expected_bytes, sha256, false)
+    other_vault_copies(session, exclude_rel_path, expected_bytes, sha256)
 }
 
 /// Whether dropping saved records for this paper could lose details another
@@ -277,8 +277,10 @@ pub(crate) fn another_copy_may_need_records(
         match fsops::entry_kind_no_follow(&full) {
             Ok(None) => continue,
             Ok(Some(EntryKind::File)) => {
-                let Ok(meta) = fs::symlink_metadata(&full) else {
-                    return true;
+                let meta = match fs::symlink_metadata(&full) {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => return true,
                 };
                 if !meta.is_file() {
                     return true;
@@ -289,9 +291,15 @@ pub(crate) fn another_copy_may_need_records(
                 match fsops::sha256_file(&full) {
                     Ok(actual) if actual == sha256 => return true,
                     Ok(_) => continue,
+                    Err(fsops::FsError::Hash { source, .. })
+                        if source.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        continue
+                    }
                     Err(_) => return true,
                 }
             }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Ok(Some(_)) | Err(_) => return true,
         }
     }
@@ -309,17 +317,20 @@ pub(crate) fn another_copy_may_need_records(
             stack.push((qr_root, crate::qr::QR_CODES_FOLDER.to_string()));
         }
         Ok(None) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Ok(Some(_)) | Err(_) => return true,
     }
 
     while let Some((dir, prefix)) = stack.pop() {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => return true,
         };
         for entry in entries {
             let entry = match entry {
                 Ok(entry) => entry,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => return true,
             };
             let name = entry.file_name();
@@ -340,12 +351,14 @@ pub(crate) fn another_copy_may_need_records(
                 Ok(file_type) if file_type.is_dir() => EntryKind::Dir,
                 Ok(file_type) if file_type.is_file() => EntryKind::File,
                 Ok(_) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => return true,
             };
             #[cfg(windows)]
             let kind = match fsops::entry_kind_no_follow(&path) {
                 Ok(Some(kind)) => kind,
                 Ok(None) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => return true,
             };
             if kind == EntryKind::Dir {
@@ -359,6 +372,7 @@ pub(crate) fn another_copy_may_need_records(
             }
             let meta = match fs::symlink_metadata(&path) {
                 Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => return true,
             };
             if !meta.is_file() {
@@ -389,6 +403,11 @@ pub(crate) fn another_copy_may_need_records(
             match fsops::sha256_file(&path) {
                 Ok(actual) if actual == sha256 => return true,
                 Ok(_) => continue,
+                Err(fsops::FsError::Hash { source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    continue
+                }
                 Err(_) => return true,
             }
         }
@@ -401,7 +420,6 @@ fn other_vault_copies(
     exclude_rel_path: &str,
     expected_bytes: u64,
     sha256: &str,
-    stop_after_first: bool,
 ) -> usize {
     if check_root(session).is_err() {
         return 0;
@@ -427,6 +445,7 @@ fn other_vault_copies(
     }
     let mut count = 0usize;
     while let Some((dir, prefix)) = stack.pop() {
+        // A missing or unreadable folder has no proved copy to count.
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
@@ -493,9 +512,6 @@ fn other_vault_copies(
             }
             if fsops::sha256_file(&path).ok().as_deref() == Some(sha256) {
                 count += 1;
-                if stop_after_first {
-                    return count;
-                }
             }
         }
     }
