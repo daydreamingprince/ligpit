@@ -6951,7 +6951,14 @@ fn line_has_vat_exempt_word(words: &[String]) -> bool {
 
 const TICKET_TRANSPORT_WORDS: &[&str] = &[
     "fare", "fares", "airfare", "bus", "jeepney", "ferry", "rail", "railway", "train", "transit",
-    "shuttle", "taxi", "cab", "toll", "parking", "pamasahe", "pasahe", "boarding",
+    "shuttle", "taxi", "cab", "pamasahe", "pasahe", "boarding",
+];
+
+const PARKING_TOLL_WORDS: &[&str] = &["parking", "toll"];
+
+const PARKING_PROOF_WORDS: &[&str] = &[
+    "fee", "fees", "rate", "rates", "ticket", "tickets", "plate", "plates", "hours", "hour", "hrs",
+    "km", "kms", "vehicle", "car", "van", "motor", "truck", "entry", "exit",
 ];
 
 const TICKET_CONTEXT_WORDS: &[&str] = &[
@@ -7039,6 +7046,8 @@ fn has_ticket_context(infos: &[LineInfo]) -> bool {
         let words = line_words(info);
         words_have_any(&words, TICKET_TRANSPORT_WORDS)
             || words_have_any(&words, TICKET_CONTEXT_WORDS)
+            || (words_have_any(&words, PARKING_TOLL_WORDS)
+                && words_have_any(&words, PARKING_PROOF_WORDS))
     })
 }
 
