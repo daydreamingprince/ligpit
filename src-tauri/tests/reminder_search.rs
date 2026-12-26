@@ -107,6 +107,14 @@ fn new_fixture(prefix: &str) -> Fixture {
     }
 }
 
+/// Closes the whole app this fixture opened to build the index. Its own
+/// reminder timer would otherwise search the same folder beside the test, and
+/// on a slow machine find the renamed paper, or send its notice, first.
+fn close_app(fixture: &mut Fixture) {
+    let unused = fixture._temp.path().join("unused-app-data");
+    fixture.state = Arc::new(AppState::new(&unused, Arc::new(QuietEngine)));
+}
+
 fn add_paper(fixture: &Fixture, rel: &str, marker: u64, bytes: u64, due: Option<&str>) -> String {
     let path = fixture.root.join(rel);
     write_sparse_paper(&path, marker, bytes);
@@ -523,7 +531,7 @@ struct TimerHarness {
 }
 
 fn renamed_timer_harness(prefix: &str, marker: u64) -> TimerHarness {
-    let fixture = new_fixture(prefix);
+    let mut fixture = new_fixture(prefix);
     let due = date_text(today());
     let sha = add_paper(
         &fixture,
@@ -533,6 +541,7 @@ fn renamed_timer_harness(prefix: &str, marker: u64) -> TimerHarness {
         Some(&due),
     );
     fixture.state.rebuild_index().expect("index");
+    close_app(&mut fixture);
     rename_paper(
         &fixture,
         "Bills/2026/old-locked.pdf",
@@ -582,7 +591,7 @@ impl TimerHarness {
 #[test]
 fn timer_keeps_waking_while_a_renamed_reminder_is_being_found() {
     let _serial = test_lock();
-    let fixture = new_fixture("ligpit-reminders-search-timer");
+    let mut fixture = new_fixture("ligpit-reminders-search-timer");
     let due = date_text(today());
     let sha = add_paper(
         &fixture,
@@ -592,6 +601,7 @@ fn timer_keeps_waking_while_a_renamed_reminder_is_being_found() {
         Some(&due),
     );
     fixture.state.rebuild_index().expect("index");
+    close_app(&mut fixture);
     rename_paper(
         &fixture,
         "Bills/2026/old-search-timer.pdf",
