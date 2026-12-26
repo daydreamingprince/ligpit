@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
+import { version } from '../../../package.json';
 import type { AboutLink } from '../../lib/ipc';
 import type { UpdateSource } from '../update/state';
 import { AboutScreen } from './AboutScreen';
@@ -9,11 +10,11 @@ export function AboutName({ onOpenLink = () => {}, updates }: { onOpenLink?: (li
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" className="word about-name" aria-haspopup="dialog" aria-label="About Ligpit" onClick={(event) => {
+      <button type="button" className="word about-name" aria-haspopup="dialog" aria-label={`About Ligpit, version ${version}`} onClick={(event) => {
         event.currentTarget.focus(); // WebKit does not focus a clicked button, and Escape returns here
         setOpen(true);
       }}>
-        Ligpit
+        Ligpit<span className="about-name-mark" aria-hidden="true" /><span className="about-name-version">{version}</span>
       </button>
       {open && createPortal(<AboutScreen onClose={() => setOpen(false)} onOpenLink={onOpenLink} updates={updates} />, document.body)}
     </>

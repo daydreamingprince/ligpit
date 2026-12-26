@@ -1,5 +1,13 @@
 .about-name { border-radius: var(--radius-sm); padding: 2px 4px; margin-left: -4px; }
 .about-name:hover { background: var(--color-paper); }
+/* The red square stays directly after the name, before the version number. */
+.word.about-name::after { content: none; }
+.about-name-mark { display: inline-block; width: 7px; height: 7px; background: var(--color-accent); border-radius: 1px; margin-left: 2px; }
+.about-name-version { margin-left: calc(var(--space-1) + 0.25rem); font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: var(--weight-regular); font-size: var(--text-xs); letter-spacing: normal; color: var(--color-ink-secondary); vertical-align: baseline; }
+/* The number goes first when room is short, before any button loses its word. */
+@container (max-width: 72rem) {
+  .about-name-version { display: none; }
+}
 
 .about { position: fixed; inset: 0; z-index: 70; display: flex; overflow: auto; padding: var(--space-6); background: var(--color-desk); animation: fade var(--duration-base) var(--ease-out); }
 .about:focus { outline: none; }

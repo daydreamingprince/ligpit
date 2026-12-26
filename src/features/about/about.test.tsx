@@ -1,4 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { version } from '../../../package.json';
+import type { UpdateSource } from '../update/state';
 import { AboutName } from './AboutName';
 
 afterEach(cleanup);
@@ -8,9 +10,56 @@ const EXACT =
 
 const open = (onOpenLink = vi.fn()) => {
   render(<AboutName onOpenLink={onOpenLink} />);
-  fireEvent.click(screen.getByRole('button', { name: 'About Ligpit' }));
+  fireEvent.click(screen.getByRole('button', { name: /^About Ligpit/ }));
   return onOpenLink;
 };
+
+describe('the name button', () => {
+  it('shows the version beside the name in one button and says both', () => {
+    render(<AboutName />);
+    const button = screen.getByRole('button', { name: `About Ligpit, version ${version}` });
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(button).toHaveAttribute('aria-haspopup', 'dialog');
+    const mark = button.querySelector('.about-name-mark');
+    const number = button.querySelector('.about-name-version');
+    expect(mark).not.toBeNull();
+    expect(number).toBeVisible();
+    expect(number).toHaveTextContent(version);
+    expect(mark!.previousSibling?.textContent).toBe('Ligpit');
+    expect(mark!.compareDocumentPosition(number!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('opens About when the version number is clicked and returns focus to the button', () => {
+    render(<AboutName />);
+    const button = screen.getByRole('button', { name: `About Ligpit, version ${version}` });
+    fireEvent.click(button.querySelector('.about-name-version')!);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toBeVisible();
+    expect(dialog.querySelector('.about-version')).toHaveTextContent(`Version ${version}`);
+    fireEvent.keyDown(dialog.querySelector('.about-close')!, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(button).toHaveFocus();
+  });
+
+  it('shows the running version, never the one waiting for the next open', () => {
+    const updates: UpdateSource = {
+      getState: () => ({
+        phase: { kind: 'ready', version: '9.9.9', choice: 'nextOpen' },
+        checking: true,
+        asked: true,
+        lastChecked: null,
+        look: 'none',
+        papersBusy: false,
+      }),
+      subscribe: () => () => {},
+      send: () => {},
+    };
+    render(<AboutName updates={updates} />);
+    const button = screen.getByRole('button', { name: `About Ligpit, version ${version}` });
+    expect(button.querySelector('.about-name-version')).toHaveTextContent(version);
+    expect(button).not.toHaveTextContent('9.9.9');
+  });
+});
 
 describe('About', () => {
   it('shows the message exactly as written', () => {
@@ -43,7 +92,7 @@ describe('About', () => {
     fireEvent.keyDown(screen.getByRole('button', { name: /Close/ }), { key: 'Escape' });
     window.removeEventListener('keydown', outside);
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.getByRole('button', { name: 'About Ligpit' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: /^About Ligpit/ })).toHaveFocus();
     expect(outside).not.toHaveBeenCalled();
   });
 });
