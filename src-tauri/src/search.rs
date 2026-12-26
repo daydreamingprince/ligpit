@@ -368,12 +368,6 @@ pub(crate) fn qr_record_search_text(record: &crate::qr::QrRecord) -> String {
     parts.push(record.kind.display_name().to_string());
     parts.push(record.kind.as_str().to_string());
     parts.extend(record.masked_details.iter().cloned());
-    if let Some(amount) = &record.marks.fixed_amount {
-        parts.push(amount.amount.clone());
-        if let Some(currency) = &amount.currency {
-            parts.push(currency.clone());
-        }
-    }
     if let Some(expiry) = &record.marks.expiry {
         parts.push(expiry.clone());
     }

@@ -792,6 +792,35 @@ fn secrets_never_reach_saved_files_after_drop_rebuild_remove_and_undo() {
     }
 }
 
+#[test]
+fn decoded_payment_amount_never_enters_search_or_app_data() {
+    let env = Env::new("qr-folder-payment-amount-search");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let amount = "125.50";
+    let payload = payment_payload("INVENTEDACCOUNT-AMOUNT-7788", "Ate Joy");
+    assert!(payload.contains(amount));
+    let source = env.src("payment.png");
+    write_source(&source, &png_bytes(&square_qr_image(&payload, 5)));
+    let (_id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    state.rebuild_index().expect("rebuild");
+
+    let found = state.search(amount).expect("search amount");
+    assert!(
+        found.results.iter().all(|hit| hit.path != rel),
+        "decoded QR amount must not make the picture findable: {found:?}"
+    );
+    assert_tree_has_no_bytes(&env.app_data, amount);
+
+    let safe = state.search("Ate Joy").expect("search safe label");
+    assert!(
+        safe.results.iter().any(|hit| hit.path == rel),
+        "safe label must stay searchable: {safe:?}"
+    );
+    let _ = sha;
+}
+
 // ---------------------------------------------------------------------------
 // Point 3: scan, rebuild, counts, and pictures placed by hand
 // ---------------------------------------------------------------------------
