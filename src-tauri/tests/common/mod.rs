@@ -232,8 +232,23 @@ pub fn write_file(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).expect("file should be written");
 }
 
+/// Windows refuses to read a file while another handle has part of it locked,
+/// which the index does for a moment while it writes. Such a read is tried
+/// again for up to ten seconds, and still fails when the lock stays.
 pub fn read_file(path: &Path) -> Vec<u8> {
-    fs::read(path).expect("file should be readable")
+    let started = std::time::Instant::now();
+    loop {
+        match fs::read(path) {
+            Err(error)
+                if cfg!(windows)
+                    && matches!(error.raw_os_error(), Some(32 | 33))
+                    && started.elapsed() < Duration::from_secs(10) =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result.expect("file should be readable"),
+        }
+    }
 }
 
 pub fn entry_names(dir: &Path) -> Vec<String> {
