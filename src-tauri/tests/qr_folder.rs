@@ -19,6 +19,7 @@ use ligpit_lib::qr::{qr_dir, read_record, record_path, understand, QrKind, QrSto
 use ligpit_lib::trash::{Trash, TrashError};
 use ligpit_lib::vault;
 use qrcode::{types::Color, EcLevel, QrCode};
+use rusqlite::OptionalExtension;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Cursor;
@@ -2857,4 +2858,691 @@ fn wifi_short_or_ordinary_password_is_still_hidden_from_read_text() {
             }
         }
     }
+}
+
+fn helper_row_counts(app_data: &Path, sha: &str) -> (i64, i64, i64) {
+    let conn = rusqlite::Connection::open(db::index_path(app_data)).expect("open index");
+    let count = |table: &str| -> i64 {
+        conn.query_row(
+            &format!("SELECT COUNT(*) FROM {table} WHERE sha256 = ?1"),
+            [sha],
+            |row| row.get(0),
+        )
+        .expect("count helper rows")
+    };
+    (
+        count("record_stamps"),
+        count("ocr_code_marks"),
+        count("qr_record_stamps"),
+    )
+}
+
+fn labelled_wifi_picture(env: &Env, state: &AppState, label: &str) -> (i64, String, String) {
+    let source = env.src("forget-helper.png");
+    let bytes = png_bytes(&square_qr_image(
+        &wifi_payload(label, "INVENTED-FORGOT-PASSWORD-4422"),
+        5,
+    ));
+    write_source(&source, &bytes);
+    let (id, rel, sha, in_qr) = import_one(state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let labelled = state
+        .qr_set_labels(&sha, QrKind::Wifi, Some(label), None)
+        .expect("save label");
+    assert_eq!(labelled.person_label.as_deref(), Some(label));
+    (id, rel, sha)
+}
+
+#[test]
+fn removed_qr_picture_forgets_helper_rows_and_undo_finds_its_label_again() {
+    let env = Env::new("ligpit-q88-forget-remove");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let label = "Sample Home";
+    let (id, rel, sha) = labelled_wifi_picture(&env, &state, label);
+    drop(state);
+    let state = env.open(FixedEngine::new("SCAN FOR MENU"));
+    assert_eq!(state.vault_status().state, VaultState::Ready);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let before = helper_row_counts(&env.app_data, &sha);
+    assert!(
+        before.0 > 0 && before.1 > 0 && before.2 > 0,
+        "all three helper rows should exist before removal: {before:?}"
+    );
+
+    state.remove_file(id).expect("remove QR picture");
+    assert_eq!(
+        helper_row_counts(&env.app_data, &sha),
+        (0, 0, 0),
+        "removing the picture must forget its stamps, code mark and QR label"
+    );
+    assert!(
+        state
+            .search(label)
+            .expect("search after remove")
+            .results
+            .is_empty(),
+        "the removed picture's label must not remain searchable"
+    );
+
+    let restored = state.restore_removed(id).expect("restore QR picture");
+    assert_eq!(restored.file.path, rel);
+    assert!(
+        state
+            .search(label)
+            .expect("search after undo")
+            .results
+            .iter()
+            .any(|hit| hit.id == id && hit.path == rel),
+        "Undo restores the picture and its label is searchable again"
+    );
+}
+
+#[test]
+fn qr_removed_by_hand_forgets_helper_rows_on_a_complete_scan() {
+    let env = Env::new("ligpit-q88-forget-by-hand");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let label = "Sample Home";
+    let (_id, rel, sha) = labelled_wifi_picture(&env, &state, label);
+    drop(state);
+    let state = env.open(FixedEngine::new("SCAN FOR MENU"));
+    assert_eq!(state.vault_status().state, VaultState::Ready);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let before = helper_row_counts(&env.app_data, &sha);
+    assert!(
+        before.0 > 0 && before.1 > 0 && before.2 > 0,
+        "all three helper rows should exist before the hand delete: {before:?}"
+    );
+    drop(state);
+
+    fs::remove_file(env.path(&rel)).expect("delete picture outside Ligpit");
+    let state = env.open(FixedEngine::new("SCAN FOR MENU"));
+    assert_eq!(state.vault_status().state, VaultState::Ready);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        helper_row_counts(&env.app_data, &sha),
+        (0, 0, 0),
+        "a complete scan must forget helper rows of a picture removed by hand"
+    );
+    assert!(state
+        .search(label)
+        .expect("search after hand delete")
+        .results
+        .is_empty());
+}
+
+#[test]
+fn partial_scan_removes_no_helper_rows_for_a_gone_qr_picture() {
+    let env = Env::new("ligpit-q88-forget-partial");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let label = "Sample Home";
+    let (_id, rel, sha) = labelled_wifi_picture(&env, &state, label);
+    drop(state);
+    let state = env.open(FixedEngine::new("SCAN FOR MENU"));
+    assert_eq!(state.vault_status().state, VaultState::Ready);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let before = helper_row_counts(&env.app_data, &sha);
+    assert!(
+        before.0 > 0 && before.1 > 0 && before.2 > 0,
+        "all three helper rows should exist before the partial scan: {before:?}"
+    );
+    drop(state);
+
+    fs::remove_file(env.path(&rel)).expect("delete picture outside Ligpit");
+    let blocked = env.root.join("Inbox").join("blocked-for-partial-scan");
+    fs::create_dir_all(&blocked).expect("blocked folder");
+    write_file(&blocked.join("inside.png"), b"invented bytes");
+    let db = db::Db::open(&env.app_data).expect("open index");
+    #[cfg(debug_assertions)]
+    vault::testing::fail_read_dir_for(&blocked, std::io::ErrorKind::NotFound);
+    let report = vault::reconcile_index(&env.root, &db).expect("partial reconcile");
+    #[cfg(debug_assertions)]
+    vault::testing::clear();
+    assert!(!report.complete, "the scan must be partial");
+    assert_eq!(
+        helper_row_counts(&env.app_data, &sha),
+        before,
+        "an incomplete scan must not remove any helper rows"
+    );
+    drop(db);
+
+    let state = env.open(FixedEngine::new("SCAN FOR MENU"));
+    assert_eq!(state.vault_status().state, VaultState::Ready);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        helper_row_counts(&env.app_data, &sha),
+        (0, 0, 0),
+        "the next complete scan removes the helper rows"
+    );
+}
+
+#[test]
+fn qr_not_code_forgets_the_label_stamp_and_undo_restores_search() {
+    let env = Env::new("ligpit-q88-forget-not-code");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let label = "Sample Home";
+    let (id, rel, sha) = labelled_wifi_picture(&env, &state, label);
+    drop(state);
+    let state = env.open(FixedEngine::new("SCAN FOR MENU"));
+    assert_eq!(state.vault_status().state, VaultState::Ready);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        helper_row_counts(&env.app_data, &sha).2 > 0,
+        "QR label stamp exists before not-code"
+    );
+    let _inbox = state.qr_not_code(id).expect("mark as not a code");
+    assert_eq!(
+        helper_row_counts(&env.app_data, &sha).2,
+        0,
+        "when the QR record is removed its label stamp must be forgotten"
+    );
+    state.undo_filing(id).expect("undo QR not-code");
+    assert!(
+        state
+            .search(label)
+            .expect("search after undo")
+            .results
+            .iter()
+            .any(|hit| hit.path == rel),
+        "Undo brings the record and its label search back"
+    );
+}
+
+#[test]
+fn files_for_qr_prefix_returns_every_spelling_is_qr_rel_path_accepts() {
+    let temp = temp_dir("ligpit-q88-qr-prefix-spellings");
+    let app_data = temp.path().join("app-data");
+    let db = db::Db::open(&app_data).expect("open db");
+    let spellings = [
+        "QR Codes/Other/upper.png",
+        "qr codes/Other/lower.png",
+        "Qr CoDeS/Other/mixed.png",
+        "QR Codes /Other/trailing-space.png",
+        "QR Codes./Other/trailing-dot.png",
+        "QR CODES../Other/trailing-dots.png",
+    ];
+    for (index, rel) in spellings.iter().enumerate() {
+        let row = db::FileRow {
+            id: 0,
+            vault_rel_path: (*rel).to_string(),
+            sha256: format!("{:064x}", index + 1),
+            bytes: 1,
+            mtime_ms: 1,
+            ext: "png".to_string(),
+            shelf: None,
+            year: None,
+            date_text: None,
+            store_text: None,
+            item_text: None,
+            due_date: None,
+            reminder_note: None,
+            state: None,
+            snoozed_until: None,
+            ocr_state: "done".to_string(),
+            ocr_engine: None,
+            rotated_deg: 0,
+            filed_at_us: None,
+        };
+        db.insert_file_row(&row).expect("insert file row");
+    }
+    let rows = db.files_for_qr_prefix().expect("qr prefix rows");
+    let returned: std::collections::HashSet<&str> =
+        rows.iter().map(|row| row.vault_rel_path.as_str()).collect();
+    for rel in spellings {
+        assert!(
+            returned.contains(rel),
+            "a spelling is_qr_rel_path accepts was not returned: {rel}"
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_qr_record_changed_during_repair_does_not_get_a_mismatched_stamp() {
+    let env = Env::new("ligpit-q88-qr-stamp-race");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let label = "Sample Home";
+    let (_id, _rel, sha) = labelled_wifi_picture(&env, &state, label);
+    drop(state);
+    // A complete scan first writes the old stamp for the old label.
+    let db = db::Db::open(&env.app_data).expect("index opens");
+    let first = vault::reconcile_index(&env.root, &db).expect("first scan");
+    assert!(first.complete);
+    drop(db);
+    let stamp_before: (i64, i64, String) = {
+        let conn = rusqlite::Connection::open(db::index_path(&env.app_data)).expect("index read");
+        conn.query_row(
+            "SELECT mtime_ns, size, search_text FROM qr_record_stamps WHERE sha256 = ?1",
+            [&sha],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("old stamp row")
+    };
+    assert!(stamp_before.2.contains(label));
+
+    let mut record = read_record(&env.root, &sha)
+        .expect("record reads")
+        .expect("record exists");
+    record.person_label = Some("Sample Reading Label".to_string());
+    ligpit_lib::qr::write_record(&env.root, &record).expect("rewrite record before scan");
+
+    let pause = vault::testing::pause_next_qr_record_read(&sha);
+    let root = env.root.clone();
+    let app_data = env.app_data.clone();
+    let scan = std::thread::spawn(move || {
+        let db = db::Db::open(&app_data).expect("scan db opens");
+        let report = vault::reconcile_index(&root, &db).expect("scan with pause");
+        assert!(report.complete);
+        db
+    });
+    assert!(
+        pause.wait_started(WAIT_TIMEOUT),
+        "repair should read the changed QR record and pause before its stamp"
+    );
+    let mut replaced = record;
+    replaced.person_label = Some("Sample Replaced Label After Read".to_string());
+    ligpit_lib::qr::write_record(&env.root, &replaced).expect("replace record while paused");
+    pause.release();
+    let db = scan.join().expect("scan thread joins");
+    let after: Option<(i64, i64, String)> = {
+        let conn = rusqlite::Connection::open(db::index_path(&env.app_data)).expect("index read");
+        conn.query_row(
+            "SELECT mtime_ns, size, search_text FROM qr_record_stamps WHERE sha256 = ?1",
+            [&sha],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .expect("stamp row")
+    };
+    if let Some((mtime, size, text)) = &after {
+        assert!(
+            !text.contains("Sample Reading Label"),
+            "old words must not be tied to a stamp for the replaced record: {after:?}"
+        );
+        let _ = (mtime, size);
+    }
+    let second = vault::reconcile_index(&env.root, &db).expect("second complete scan");
+    assert!(second.complete);
+    drop(db);
+    let stamp_after: (i64, i64, String) = {
+        let conn = rusqlite::Connection::open(db::index_path(&env.app_data)).expect("index read");
+        conn.query_row(
+            "SELECT mtime_ns, size, search_text FROM qr_record_stamps WHERE sha256 = ?1",
+            [&sha],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("final stamp row")
+    };
+    assert!(
+        stamp_after.2.contains("Sample Replaced Label After Read"),
+        "a later complete scan reads the replaced record and stores its own words"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Doubt keeps the QR record when moving a code picture back to Inbox.
+// ---------------------------------------------------------------------------
+
+fn setup_qr_not_code_doubt(env: &Env, seed: u32) -> (Arc<AppState>, i64, String, String, Vec<u8>) {
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src(&format!("doubt-code-{seed}.png"));
+    let payload = wifi_payload("Sample Home", &format!("INVENTED-WIFI-PASSWORD-{seed}"));
+    let bytes = png_bytes(&square_qr_image(&payload, 5));
+    write_source(&source, &bytes);
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let record_before = read_file(&record_path(&env.root, &sha));
+    (state, id, rel, sha, record_before)
+}
+
+fn add_qr_not_code_copy(
+    env: &Env,
+    state: Arc<AppState>,
+    name: &str,
+    bytes: &[u8],
+) -> (Arc<AppState>, PathBuf) {
+    let path = env.root.join("Inbox").join(name);
+    write_file(&path, bytes);
+    drop(state);
+    let state = env.open(FixedEngine::new("SCAN FOR MENU"));
+    assert_eq!(state.vault_status().state, VaultState::Ready);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    (state, path)
+}
+
+fn assert_qr_not_code_result(
+    env: &Env,
+    state: &AppState,
+    id: i64,
+    rel: &str,
+    sha: &str,
+    record_before: &[u8],
+    kept: bool,
+) {
+    state.qr_not_code(id).expect("mark as not a code");
+    let record_file = record_path(&env.root, sha);
+    if kept {
+        assert_eq!(
+            read_file(&record_file),
+            record_before,
+            "the doubt keeps the QR record"
+        );
+    } else {
+        assert!(
+            !record_file.exists(),
+            "the proved copy check removes the QR record"
+        );
+    }
+    assert!(state
+        .get_file(id)
+        .expect("moved row")
+        .path
+        .starts_with("Inbox/"));
+    state
+        .undo_filing(id)
+        .expect("Undo returns the code picture");
+    assert_eq!(state.get_file(id).expect("restored row").path, rel);
+    assert_eq!(
+        read_file(&record_file),
+        record_before,
+        "Undo restores the record bytes"
+    );
+    assert!(
+        state
+            .qr_list()
+            .expect("qr list")
+            .iter()
+            .any(|record| record.sha256 == sha),
+        "the restored QR picture has its record again"
+    );
+}
+
+#[test]
+fn qr_not_code_keeps_record_when_copy_is_unreadable() {
+    let env = Env::new("qr-not-code-doubt-unreadable");
+    let (state, id, rel, sha, record_before) = setup_qr_not_code_doubt(&env, 5101);
+    let bytes = read_file(&env.path(&rel));
+    let (state, _twin) = add_qr_not_code_copy(&env, state, "unreadable.png", &bytes);
+    let twin = env.root.join("Inbox/unreadable.png");
+    let guard = common::hold_unreadable(&twin);
+    if fs::read(&twin).is_ok() {
+        eprintln!("skipping unreadable assertion under a privileged user");
+        return;
+    }
+    assert_qr_not_code_result(&env, &state, id, &rel, &sha, &record_before, true);
+    drop(guard);
+}
+
+#[test]
+fn qr_not_code_removes_record_when_copy_content_changed_but_index_row_is_old() {
+    let env = Env::new("qr-not-code-doubt-changed");
+    let (state, id, rel, sha, record_before) = setup_qr_not_code_doubt(&env, 5102);
+    let bytes = read_file(&env.path(&rel));
+    let (state, twin) = add_qr_not_code_copy(&env, state, "changed.png", &bytes);
+    let _changed = common::rewrite_same_size_and_time(&twin, &bytes);
+    assert_qr_not_code_result(&env, &state, id, &rel, &sha, &record_before, false);
+}
+
+#[test]
+fn qr_not_code_removes_record_when_copy_is_really_gone() {
+    let env = Env::new("qr-not-code-doubt-gone");
+    let (state, id, rel, sha, record_before) = setup_qr_not_code_doubt(&env, 5103);
+    let bytes = read_file(&env.path(&rel));
+    let (state, twin) = add_qr_not_code_copy(&env, state, "gone.png", &bytes);
+    fs::remove_file(&twin).expect("copy really gone");
+    assert_qr_not_code_result(&env, &state, id, &rel, &sha, &record_before, false);
+}
+
+#[test]
+fn qr_not_code_keeps_record_with_one_unreadable_and_one_proved_copy() {
+    let env = Env::new("qr-not-code-doubt-mixed");
+    let (state, id, rel, sha, record_before) = setup_qr_not_code_doubt(&env, 5104);
+    let bytes = read_file(&env.path(&rel));
+    let (state, _twin1) = add_qr_not_code_copy(&env, state, "mixed-unreadable.png", &bytes);
+    let (state, _twin2) = add_qr_not_code_copy(&env, state, "mixed-proved.png", &bytes);
+    let twin = env.root.join("Inbox/mixed-unreadable.png");
+    let guard = common::hold_unreadable(&twin);
+    if fs::read(&twin).is_ok() {
+        eprintln!("skipping unreadable assertion under a privileged user");
+        return;
+    }
+    assert_qr_not_code_result(&env, &state, id, &rel, &sha, &record_before, true);
+    drop(guard);
+}
+
+// ---------------------------------------------------------------------------
+// Doubt keeps the QR record and saved reading when Undo removes an import.
+// ---------------------------------------------------------------------------
+
+fn setup_undo_import_doubt(
+    env: &Env,
+    seed: u32,
+) -> (Arc<AppState>, i64, String, String, Vec<u8>, Vec<u8>) {
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let source = env.src(&format!("undo-doubt-{seed}.png"));
+    let payload = wifi_payload("Sample Home", &format!("INVENTED-WIFI-PASSWORD-{seed}"));
+    let bytes = png_bytes(&square_qr_image(&payload, 5));
+    write_source(&source, &bytes);
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let qr_path = record_path(&env.root, &sha);
+    let ocr_path = ligpit_lib::metadata::ocr_path(&env.root, &sha);
+    assert!(qr_path.is_file(), "QR record exists after import");
+    assert!(ocr_path.is_file(), "saved reading exists after import");
+    (
+        state,
+        id,
+        rel,
+        sha,
+        read_file(&qr_path),
+        read_file(&ocr_path),
+    )
+}
+
+fn add_undo_import_copy(env: &Env, target_sha: &str, bytes: &[u8], name: &str) -> PathBuf {
+    use std::time::UNIX_EPOCH;
+    let rel = format!("Inbox/{name}");
+    let path = env.root.join(&rel);
+    write_file(&path, bytes);
+    let mtime_ms = fs::metadata(&path)
+        .expect("copy metadata")
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0);
+    let target = {
+        let db = db::Db::open(&env.app_data).expect("open index for copy");
+        let target = db
+            .files()
+            .expect("index rows")
+            .into_iter()
+            .find(|row| row.sha256 == target_sha)
+            .expect("target row");
+        drop(db);
+        target
+    };
+    let mut copy = target;
+    copy.id = 0;
+    copy.vault_rel_path = rel;
+    copy.bytes = bytes.len() as i64;
+    copy.mtime_ms = mtime_ms;
+    let db = db::Db::open(&env.app_data).expect("open index to add copy");
+    db.insert_file_row(&copy).expect("insert indexed copy");
+    drop(db);
+    path
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assert_undo_import_result(
+    env: &Env,
+    state: &AppState,
+    id: i64,
+    rel: &str,
+    sha: &str,
+    qr_before: &[u8],
+    ocr_before: &[u8],
+    kept: bool,
+) {
+    let result = state.undo_import(vec![id]).expect("undo import");
+    assert!(result.stayed.is_empty(), "unexpected stayed: {result:?}");
+    assert_eq!(result.removed, vec![id]);
+    assert!(!env.path(rel).exists(), "the imported copy leaves");
+    let qr_file = record_path(&env.root, sha);
+    let ocr_file = ligpit_lib::metadata::ocr_path(&env.root, sha);
+    if kept {
+        assert_eq!(read_file(&qr_file), qr_before, "QR record stays");
+        assert_eq!(read_file(&ocr_file), ocr_before, "saved reading stays");
+    } else {
+        assert!(!qr_file.exists(), "QR record is removed");
+        assert!(!ocr_file.exists(), "saved reading is removed");
+    }
+}
+
+#[test]
+fn undo_import_keeps_qr_record_and_reading_when_copy_is_unreadable() {
+    let env = Env::new("qr-undo-doubt-unreadable");
+    let (state, id, rel, sha, qr_before, ocr_before) = setup_undo_import_doubt(&env, 5201);
+    let bytes = read_file(&env.path(&rel));
+    let twin = add_undo_import_copy(&env, &sha, &bytes, "undo-unreadable.png");
+    let guard = common::hold_unreadable(&twin);
+    if fs::read(&twin).is_ok() {
+        eprintln!("skipping unreadable assertion under a privileged user");
+        return;
+    }
+    assert_undo_import_result(&env, &state, id, &rel, &sha, &qr_before, &ocr_before, true);
+    drop(guard);
+}
+
+#[test]
+fn undo_import_removes_records_when_copy_content_changed_but_index_row_is_old() {
+    let env = Env::new("qr-undo-doubt-changed");
+    let (state, id, rel, sha, qr_before, ocr_before) = setup_undo_import_doubt(&env, 5202);
+    let bytes = read_file(&env.path(&rel));
+    let twin = add_undo_import_copy(&env, &sha, &bytes, "undo-changed.png");
+    let _changed = common::rewrite_same_size_and_time(&twin, &bytes);
+    assert_undo_import_result(&env, &state, id, &rel, &sha, &qr_before, &ocr_before, false);
+}
+
+#[test]
+fn undo_import_removes_records_when_copy_is_really_gone() {
+    let env = Env::new("qr-undo-doubt-gone");
+    let (state, id, rel, sha, qr_before, ocr_before) = setup_undo_import_doubt(&env, 5203);
+    let bytes = read_file(&env.path(&rel));
+    let twin = add_undo_import_copy(&env, &sha, &bytes, "undo-gone.png");
+    fs::remove_file(&twin).expect("copy really gone");
+    assert_undo_import_result(&env, &state, id, &rel, &sha, &qr_before, &ocr_before, false);
+}
+
+#[test]
+fn undo_import_keeps_records_with_one_unreadable_and_one_proved_copy() {
+    let env = Env::new("qr-undo-doubt-mixed");
+    let (state, id, rel, sha, qr_before, ocr_before) = setup_undo_import_doubt(&env, 5204);
+    let bytes = read_file(&env.path(&rel));
+    let twin1 = add_undo_import_copy(&env, &sha, &bytes, "undo-mixed-unreadable.png");
+    let _twin2 = add_undo_import_copy(&env, &sha, &bytes, "undo-mixed-proved.png");
+    let guard = common::hold_unreadable(&twin1);
+    if fs::read(&twin1).is_ok() {
+        eprintln!("skipping unreadable assertion under a privileged user");
+        return;
+    }
+    assert_undo_import_result(&env, &state, id, &rel, &sha, &qr_before, &ocr_before, true);
+    drop(guard);
+}
+
+#[test]
+fn qr_not_code_wrong_doubt_record_is_hidden_until_the_picture_returns() {
+    let env = Env::new("qr-not-code-doubt-harmless");
+    let (state, id, rel, sha, record_before) = setup_qr_not_code_doubt(&env, 5105);
+    let bytes = read_file(&env.path(&rel));
+    let twin = env.root.join("Inbox/not-indexed-unreadable.png");
+    write_file(&twin, &bytes);
+    let guard = common::hold_unreadable(&twin);
+    if fs::read(&twin).is_ok() {
+        eprintln!("skipping unreadable assertion under a privileged user");
+        return;
+    }
+    state.qr_not_code(id).expect("not code while doubt");
+    drop(guard);
+    let _changed = common::rewrite_same_size_and_time(&twin, &bytes);
+
+    assert_eq!(read_file(&record_path(&env.root, &sha)), record_before);
+    assert!(
+        state.qr_list().expect("qr list").is_empty(),
+        "the kept record is not listed while its picture is in Inbox"
+    );
+    assert!(state
+        .get_file(id)
+        .expect("moved row")
+        .path
+        .starts_with("Inbox/"));
+
+    state.undo_filing(id).expect("Undo brings the picture back");
+    assert_eq!(state.get_file(id).expect("restored row").path, rel);
+    let listed = state.qr_list().expect("qr list after return");
+    assert!(
+        listed.iter().any(|record| record.sha256 == sha),
+        "the kept record is found again when the picture returns"
+    );
+}
+
+#[test]
+fn undo_import_wrong_doubt_leftovers_are_harmless_and_found_on_reimport() {
+    let env = Env::new("qr-undo-doubt-harmless");
+    let source = env.src("undo-doubt-5205.png");
+    let (state, id, rel, sha, qr_before, ocr_before) = setup_undo_import_doubt(&env, 5205);
+    let bytes = read_file(&env.path(&rel));
+    let twin = env.root.join("Inbox/undo-not-indexed-unreadable.png");
+    write_file(&twin, &bytes);
+    let guard = common::hold_unreadable(&twin);
+    if fs::read(&twin).is_ok() {
+        eprintln!("skipping unreadable assertion under a privileged user");
+        return;
+    }
+    let undo = state.undo_import(vec![id]).expect("undo while doubt");
+    assert_eq!(undo.removed, vec![id]);
+    drop(guard);
+    let _changed = common::rewrite_same_size_and_time(&twin, &bytes);
+
+    assert_eq!(read_file(&record_path(&env.root, &sha)), qr_before);
+    assert_eq!(
+        read_file(&ligpit_lib::metadata::ocr_path(&env.root, &sha)),
+        ocr_before
+    );
+    assert!(state.qr_list().expect("qr list").is_empty());
+    let db = db::Db::open(&env.app_data).expect("open index");
+    assert!(db.files_by_sha(&sha).expect("rows by sha").is_empty());
+    drop(db);
+
+    let imported = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("re-import the same paper");
+    assert_eq!(imported.len(), 1);
+    assert_eq!(imported[0].status, ImportStatus::Imported);
+    assert_eq!(imported[0].sha256.as_deref(), Some(sha.as_str()));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(state
+        .qr_list()
+        .expect("qr list after re-import")
+        .iter()
+        .any(|record| record.sha256 == sha));
+    assert_eq!(read_file(&record_path(&env.root, &sha)), qr_before);
+    assert_eq!(
+        read_file(&ligpit_lib::metadata::ocr_path(&env.root, &sha)),
+        ocr_before
+    );
+}
+
+#[test]
+fn undo_import_with_a_missing_shelf_folder_removes_saved_reading() {
+    let env = Env::new("qr-undo-missing-shelf");
+    let (state, id, rel, sha, qr_before, ocr_before) = setup_undo_import_doubt(&env, 5206);
+    let empty_shelf = env.root.join("Medical");
+    assert!(empty_shelf.is_dir());
+    fs::remove_dir(&empty_shelf).expect("delete an empty shelf folder");
+    assert!(!empty_shelf.exists());
+    assert_undo_import_result(&env, &state, id, &rel, &sha, &qr_before, &ocr_before, false);
+    assert!(!ligpit_lib::metadata::ocr_path(&env.root, &sha).exists());
 }

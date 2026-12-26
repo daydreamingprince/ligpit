@@ -48,6 +48,18 @@ CREATE TABLE IF NOT EXISTS file_id_highwater (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   last_id INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ocr_code_marks (
+  sha256 TEXT PRIMARY KEY,
+  ocr_mtime_ns INTEGER NOT NULL,
+  ocr_size INTEGER NOT NULL,
+  code_check INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS qr_record_stamps (
+  sha256 TEXT PRIMARY KEY,
+  mtime_ns INTEGER NOT NULL,
+  size INTEGER NOT NULL,
+  search_text TEXT NOT NULL
+);
 "#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +89,74 @@ impl RecordStamp {
             ocr_valid: true,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OcrCodeMark {
+    pub sha256: String,
+    pub ocr_mtime_ns: i64,
+    pub ocr_size: i64,
+    pub code_check: i64,
+}
+
+pub(crate) fn write_ocr_code_marks(
+    conn: &Connection,
+    marks: &[OcrCodeMark],
+) -> Result<(), rusqlite::Error> {
+    if marks.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO ocr_code_marks (sha256, ocr_mtime_ns, ocr_size, code_check)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(sha256) DO UPDATE SET
+            ocr_mtime_ns = excluded.ocr_mtime_ns,
+            ocr_size = excluded.ocr_size,
+            code_check = excluded.code_check",
+    )?;
+    for mark in marks {
+        stmt.execute(params![
+            mark.sha256,
+            mark.ocr_mtime_ns,
+            mark.ocr_size,
+            mark.code_check,
+        ])?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QrRecordStamp {
+    pub sha256: String,
+    pub mtime_ns: i64,
+    pub size: i64,
+    pub search_text: String,
+}
+
+pub(crate) fn write_qr_record_stamps(
+    conn: &Connection,
+    stamps: &[QrRecordStamp],
+) -> Result<(), rusqlite::Error> {
+    if stamps.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO qr_record_stamps (sha256, mtime_ns, size, search_text)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(sha256) DO UPDATE SET
+            mtime_ns = excluded.mtime_ns,
+            size = excluded.size,
+            search_text = excluded.search_text",
+    )?;
+    for stamp in stamps {
+        stmt.execute(params![
+            stamp.sha256,
+            stamp.mtime_ns,
+            stamp.size,
+            stamp.search_text,
+        ])?;
+    }
+    Ok(())
 }
 
 pub(crate) fn write_record_stamps(
@@ -117,6 +197,13 @@ pub(crate) fn write_record_stamps(
     Ok(())
 }
 
+fn delete_helper_rows(conn: &Connection, sha256: &str) -> Result<(), rusqlite::Error> {
+    conn.execute("DELETE FROM record_stamps WHERE sha256 = ?1", [sha256])?;
+    conn.execute("DELETE FROM ocr_code_marks WHERE sha256 = ?1", [sha256])?;
+    conn.execute("DELETE FROM qr_record_stamps WHERE sha256 = ?1", [sha256])?;
+    Ok(())
+}
+
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error("cannot access index {}: {}", path.display(), source)]
@@ -142,6 +229,14 @@ pub enum DbError {
 }
 
 pub(crate) const FILE_ROW_COLUMNS: &str = "id, vault_rel_path, sha256, bytes, mtime_ms, ext, shelf, year, date_text, store_text, item_text, due_date, reminder_note, state, snoozed_until, ocr_state, ocr_engine, rotated_deg, filed_at_us";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShelfSummaryRow {
+    pub shelf: Option<String>,
+    pub vault_rel_path: String,
+    pub year: Option<i32>,
+    pub date_text: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileRow {
@@ -302,6 +397,29 @@ fn migrate(conn: &mut Connection) -> Result<(), DbError> {
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
+    }
+    // Auxiliary table added without a schema bump so 0.2 indexes keep their
+    // version and still open in either direction.
+    if let Err(error) = conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ocr_code_marks (
+          sha256 TEXT PRIMARY KEY,
+          ocr_mtime_ns INTEGER NOT NULL,
+          ocr_size INTEGER NOT NULL,
+          code_check INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS qr_record_stamps (
+          sha256 TEXT PRIMARY KEY,
+          mtime_ns INTEGER NOT NULL,
+          size INTEGER NOT NULL,
+          search_text TEXT NOT NULL
+        );",
+    ) {
+        if looks_like_wrong_schema(&error) {
+            return Err(DbError::WrongSchema {
+                detail: error.to_string(),
+            });
+        }
+        return Err(DbError::Sqlite(error));
     }
     Ok(())
 }
@@ -635,6 +753,8 @@ impl Db {
     }
 
     pub fn files(&self) -> Result<Vec<FileRow>, DbError> {
+        #[cfg(debug_assertions)]
+        testing::record_full_files_load();
         let conn = self.lock_conn()?;
         let sql = format!("SELECT {FILE_ROW_COLUMNS} FROM files ORDER BY vault_rel_path");
         let mut stmt = conn.prepare(&sql)?;
@@ -760,23 +880,24 @@ impl Db {
     /// Replaces only the searchable name of one row, keeping OCR text.
     /// Used for QR labels and safe details; no schema change.
     pub fn set_search_name_if_changed(&self, id: i64, name: &str) -> Result<bool, DbError> {
-        let conn = self.lock_conn()?;
-        let tx = conn.unchecked_transaction()?;
-        let exists: Option<i64> = tx
-            .query_row("SELECT 1 FROM files WHERE id = ?1", [id], |row| row.get(0))
-            .optional()?;
-        if exists.is_none() {
-            return Ok(false);
-        }
-        let current: Option<String> = tx
-            .query_row("SELECT name FROM files_fts WHERE rowid = ?1", [id], |row| {
-                row.get(0)
-            })
-            .optional()?;
         let indexed = crate::search::index_text(name);
-        if current.as_deref() == Some(indexed.as_str()) {
+        let conn = self.lock_conn()?;
+        let current: Option<Option<String>> = conn
+            .query_row(
+                "SELECT files_fts.name FROM files
+                 LEFT JOIN files_fts ON files_fts.rowid = files.id
+                 WHERE files.id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(current_name) = current else {
+            return Ok(false);
+        };
+        if current_name.as_deref() == Some(indexed.as_str()) {
             return Ok(false);
         }
+        let tx = conn.unchecked_transaction()?;
         let existing_ocr: Option<String> = tx
             .query_row(
                 "SELECT ocr_text FROM files_fts WHERE rowid = ?1",
@@ -850,6 +971,7 @@ impl Db {
         )?;
         if other_old == 0 {
             tx.execute("DELETE FROM reminders WHERE sha256 = ?1", [old_sha])?;
+            delete_helper_rows(&tx, old_sha)?;
         }
         tx.execute("DELETE FROM reminders WHERE sha256 = ?1", [new_sha])?;
         if let Some(due_date) = record.due_date.as_deref() {
@@ -923,6 +1045,112 @@ impl Db {
         Ok(out)
     }
 
+    pub(crate) fn ocr_code_marks(
+        &self,
+    ) -> Result<std::collections::HashMap<String, OcrCodeMark>, DbError> {
+        let conn = self.lock_conn()?;
+        let mut stmt =
+            conn.prepare("SELECT sha256, ocr_mtime_ns, ocr_size, code_check FROM ocr_code_marks")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(OcrCodeMark {
+                sha256: row.get(0)?,
+                ocr_mtime_ns: row.get(1)?,
+                ocr_size: row.get(2)?,
+                code_check: row.get(3)?,
+            })
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let mark = row?;
+            out.insert(mark.sha256.clone(), mark);
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn write_ocr_code_marks_batch(&self, marks: &[OcrCodeMark]) -> Result<(), DbError> {
+        let conn = self.lock_conn()?;
+        Ok(write_ocr_code_marks(&conn, marks)?)
+    }
+
+    pub(crate) fn ocr_record_stamp(&self, sha256: &str) -> Result<Option<(i64, i64)>, DbError> {
+        let conn = self.lock_conn()?;
+        let row = conn
+            .query_row(
+                "SELECT ocr_mtime_ns, ocr_size FROM record_stamps
+                 WHERE sha256 = ?1 AND ocr_mtime_ns IS NOT NULL AND ocr_size IS NOT NULL",
+                [sha256],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub(crate) fn qr_record_stamps(
+        &self,
+    ) -> Result<std::collections::HashMap<String, QrRecordStamp>, DbError> {
+        let conn = self.lock_conn()?;
+        let mut stmt =
+            conn.prepare("SELECT sha256, mtime_ns, size, search_text FROM qr_record_stamps")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(QrRecordStamp {
+                sha256: row.get(0)?,
+                mtime_ns: row.get(1)?,
+                size: row.get(2)?,
+                search_text: row.get(3)?,
+            })
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let stamp = row?;
+            out.insert(stamp.sha256.clone(), stamp);
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn write_qr_record_stamps_batch(
+        &self,
+        stamps: &[QrRecordStamp],
+    ) -> Result<(), DbError> {
+        let conn = self.lock_conn()?;
+        Ok(write_qr_record_stamps(&conn, stamps)?)
+    }
+
+    pub(crate) fn clear_qr_record_stamp(&self, sha256: &str) -> Result<(), DbError> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM qr_record_stamps WHERE sha256 = ?1", [sha256])?;
+        Ok(())
+    }
+
+    pub(crate) fn ocr_rows_needing_code_check(
+        &self,
+        current_version: u32,
+    ) -> Result<Vec<FileRow>, DbError> {
+        let conn = self.lock_conn()?;
+        let sql = format!(
+            "SELECT {FILE_ROW_COLUMNS} FROM files WHERE id IN (
+                SELECT f.id FROM files f
+                LEFT JOIN record_stamps s ON s.sha256 = f.sha256
+                LEFT JOIN ocr_code_marks m ON m.sha256 = f.sha256
+                WHERE f.ocr_state IN ('done', 'partial', 'no_text', 'needs_password', 'queued')
+                  AND (
+                    m.sha256 IS NULL
+                    OR m.code_check < ?1
+                    OR (s.sha256 IS NOT NULL
+                        AND s.ocr_mtime_ns IS NOT NULL
+                        AND (m.ocr_mtime_ns != s.ocr_mtime_ns
+                             OR m.ocr_size != s.ocr_size))
+                  )
+             ) ORDER BY vault_rel_path"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([i64::from(current_version)], file_row_from_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     pub(crate) fn fts_ocr_by_id(&self) -> Result<std::collections::HashMap<i64, String>, DbError> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare("SELECT rowid, ocr_text FROM files_fts")?;
@@ -960,6 +1188,70 @@ impl Db {
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Rows that might have QR Codes as their top folder (SQL narrows the
+    /// scan; callers still apply the exact collision-key check). Matches
+    /// trailing spaces or dots the folder-name key accepts as well.
+    pub fn files_for_qr_prefix(&self) -> Result<Vec<FileRow>, DbError> {
+        let conn = self.lock_conn()?;
+        let sql = format!(
+            "SELECT {FILE_ROW_COLUMNS} FROM files
+             WHERE lower(vault_rel_path) LIKE 'qr codes%'
+             ORDER BY vault_rel_path"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], file_row_from_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Small fields needed to draw the six shelf cards without loading all
+    /// of each row and without sorting every shelf in memory.
+    pub(crate) fn shelf_summary_rows(&self) -> Result<Vec<ShelfSummaryRow>, DbError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT shelf, vault_rel_path, year, date_text FROM files WHERE shelf IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ShelfSummaryRow {
+                shelf: row.get(0)?,
+                vault_rel_path: row.get(1)?,
+                year: row.get(2)?,
+                date_text: row.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Path, hash, byte size and modified time for every indexed paper, used
+    /// when checking whether another copy of one paper exists in the Vault.
+    pub fn copy_fingerprints(
+        &self,
+    ) -> Result<std::collections::HashMap<String, (String, u64, i64)>, DbError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare("SELECT vault_rel_path, sha256, bytes, mtime_ms FROM files")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?.max(0) as u64,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (path, sha, bytes, mtime) = row?;
+            out.insert(path, (sha, bytes, mtime));
         }
         Ok(out)
     }
@@ -1039,6 +1331,7 @@ impl Db {
         )?;
         if other == 0 {
             tx.execute("DELETE FROM reminders WHERE sha256 = ?1", [&sha256])?;
+            delete_helper_rows(&tx, &sha256)?;
         }
         tx.commit()?;
         if changed > 0 {
@@ -1557,7 +1850,22 @@ impl Drop for Db {
 pub mod testing {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock};
+
+    static FULL_FILES_LOADS: AtomicUsize = AtomicUsize::new(0);
+
+    pub(crate) fn record_full_files_load() {
+        FULL_FILES_LOADS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn reset_full_files_loads() {
+        FULL_FILES_LOADS.store(0, Ordering::SeqCst);
+    }
+
+    pub fn full_files_loads() -> usize {
+        FULL_FILES_LOADS.load(Ordering::SeqCst)
+    }
 
     fn open_indexes() -> &'static Mutex<HashMap<PathBuf, usize>> {
         static OPEN_INDEXES: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();

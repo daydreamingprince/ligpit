@@ -833,3 +833,314 @@ fn using_02_on_q78_v010_folder_and_old_style_move_keeps_details_and_money() {
     }
     drop(reopened);
 }
+
+fn reopen_saved_vault(app_data: &Path) -> AppState {
+    let state = AppState::new(app_data, Arc::new(QuietEngine));
+    assert_eq!(state.vault_status().state, VaultState::Ready);
+    state
+}
+
+fn seed_typed_money(vault: &Path, sha: &str, rel: &str) {
+    let mut record = MoneyRecord::new(sha, rel, DocKind::Receipt, MoneySource::Typed);
+    record.total_minor = Some("43210".to_string());
+    record.places = 2;
+    record.currency = Some("PHP".to_string());
+    record.money_direction = Some(MoneyDirection::Out);
+    record.amount_needs_check = false;
+    money::write(vault, &record).expect("typed money record");
+}
+
+fn seed_moved_paper(
+    temp: &tempfile::TempDir,
+    prefix: &str,
+    old_rel: &str,
+) -> (PathBuf, PathBuf, String, PathBuf, String) {
+    let vault = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    write_file(&vault.join("Inbox/.keep"), b"");
+    let bytes = b"invented moved money paper";
+    let sha = sha256(bytes);
+    write_file(&vault.join(old_rel), bytes);
+    let mut meta = Metadata::new(&sha, old_rel);
+    meta.store = Some("Invented Move Shop".to_string());
+    meta.item = Some("Invented Move Item".to_string());
+    meta.date = Some("2026-05-05".to_string());
+    metadata::write_metadata(&vault, &meta).expect("old metadata");
+    seed_typed_money(&vault, &sha, old_rel);
+    let state = open_existing(&vault, &app_data);
+    assert!(state.wait_until_money_idle(WAIT));
+    drop(state);
+    let _ = prefix;
+    (
+        vault,
+        app_data,
+        sha,
+        temp.path().to_path_buf(),
+        old_rel.to_string(),
+    )
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_failed_money_path_heal_is_retried_on_the_next_open_even_after_the_index_was_saved() {
+    let temp = temp_dir("ligpit-q88-money-heal-retry");
+    let old_rel = "Receipts/2025/invented-retry.png";
+    let new_rel = "Bills/2026/invented-retry.png";
+    let (vault, app_data, sha, _, _) = seed_moved_paper(&temp, "retry", old_rel);
+    fs::create_dir_all(vault.join("Bills").join("2026")).expect("new folder");
+    fs::rename(vault.join(old_rel), vault.join(new_rel)).expect("move paper");
+    let mut meta = metadata::read_metadata(&vault, &sha)
+        .expect("read metadata")
+        .expect("metadata exists");
+    meta.last_known_rel_path = new_rel.to_string();
+    metadata::write_metadata(&vault, &meta).expect("moved metadata");
+
+    // The first heal fails once (like a held file or full disk); the index
+    // still records the new path at the end of this open.
+    ligpit_lib::money::testing::fail_next_write_for(&vault, &sha);
+    let first = reopen_saved_vault(&app_data);
+    assert!(first.wait_until_money_idle(WAIT));
+    let still_old = money::read(&vault, &sha)
+        .expect("read money")
+        .expect("money record kept");
+    assert_eq!(still_old.last_known_rel_path, old_rel);
+    drop(first);
+    let db = ligpit_lib::db::Db::open(&app_data).expect("index opens");
+    let row = db
+        .files_by_sha(&sha)
+        .expect("rows by sha")
+        .into_iter()
+        .next()
+        .expect("indexed row");
+    assert_eq!(row.vault_rel_path, new_rel, "the index saved the new path");
+    drop(db);
+
+    ligpit_lib::money::testing::clear_write_failures();
+    let second = reopen_saved_vault(&app_data);
+    assert!(second.wait_until_money_idle(WAIT));
+    let healed = money::read(&vault, &sha)
+        .expect("read money")
+        .expect("money record kept");
+    assert_eq!(
+        healed.last_known_rel_path, new_rel,
+        "the next open must retry the failed path heal even though the index already has the new path"
+    );
+    assert_eq!(healed.total_minor.as_deref(), Some("43210"));
+    assert_eq!(healed.currency.as_deref(), Some("PHP"));
+    assert_eq!(healed.source, MoneySource::Typed);
+}
+
+#[test]
+fn a_010_move_recorded_in_the_index_still_heals_the_money_path_on_reopen() {
+    let temp = temp_dir("ligpit-q88-money-heal-index");
+    let old_rel = "Receipts/2025/invented-index.png";
+    let new_rel = "Warranties/2024/invented-index.png";
+    let (vault, app_data, sha, _, _) = seed_moved_paper(&temp, "index", old_rel);
+    fs::create_dir_all(vault.join("Warranties").join("2024")).expect("new folder");
+    fs::rename(vault.join(old_rel), vault.join(new_rel)).expect("move paper");
+    let mut meta = metadata::read_metadata(&vault, &sha)
+        .expect("read metadata")
+        .expect("metadata exists");
+    meta.last_known_rel_path = new_rel.to_string();
+    metadata::write_metadata(&vault, &meta).expect("moved metadata");
+    let db = ligpit_lib::db::Db::open(&app_data).expect("index opens");
+    assert!(db
+        .relocate_file_path(
+            &sha,
+            &[old_rel.to_string()],
+            new_rel,
+            Some("Warranties"),
+            Some(2024),
+        )
+        .expect("relocate 0.1.0 index row"));
+    drop(db);
+
+    let state = reopen_saved_vault(&app_data);
+    assert!(state.wait_until_money_idle(WAIT));
+    let healed = money::read(&vault, &sha)
+        .expect("read money")
+        .expect("money record kept");
+    assert_eq!(
+        healed.last_known_rel_path, new_rel,
+        "a 0.1.0 move that already updated the index must still heal the money path"
+    );
+    assert_eq!(healed.total_minor.as_deref(), Some("43210"));
+    assert_eq!(healed.currency.as_deref(), Some("PHP"));
+    assert_eq!(healed.source, MoneySource::Typed);
+}
+
+#[test]
+fn a_typed_amount_is_still_there_after_a_healed_paper_is_changed_and_moved_again() {
+    let temp = temp_dir("ligpit-q88-money-heal-then-change");
+    let first_rel = "Receipts/2025/invented-change.png";
+    let second_rel = "Warranties/2024/invented-change.png";
+    let third_rel = "Important/2026/invented-change.png";
+    let (vault, app_data, old_sha, _, _) = seed_moved_paper(&temp, "change", first_rel);
+    fs::create_dir_all(vault.join("Warranties").join("2024")).expect("second folder");
+    fs::rename(vault.join(first_rel), vault.join(second_rel)).expect("move paper");
+    let mut meta = metadata::read_metadata(&vault, &old_sha)
+        .expect("read metadata")
+        .expect("metadata exists");
+    meta.last_known_rel_path = second_rel.to_string();
+    metadata::write_metadata(&vault, &meta).expect("moved metadata");
+    let db = ligpit_lib::db::Db::open(&app_data).expect("index opens");
+    assert!(db
+        .relocate_file_path(
+            &old_sha,
+            &[first_rel.to_string()],
+            second_rel,
+            Some("Warranties"),
+            Some(2024),
+        )
+        .expect("relocate index row"));
+    drop(db);
+    let healed_state = reopen_saved_vault(&app_data);
+    assert!(healed_state.wait_until_money_idle(WAIT));
+    let healed = money::read(&vault, &old_sha)
+        .expect("read money")
+        .expect("money record kept");
+    assert_eq!(healed.last_known_rel_path, second_rel);
+    assert_eq!(healed.total_minor.as_deref(), Some("43210"));
+    drop(healed_state);
+
+    let new_bytes = b"invented moved money paper with changed bytes";
+    let new_sha = sha256(new_bytes);
+    fs::write(vault.join(second_rel), new_bytes).expect("change paper content");
+    fs::create_dir_all(vault.join("Important").join("2026")).expect("third folder");
+    fs::rename(vault.join(second_rel), vault.join(third_rel)).expect("move changed paper");
+    let mut newer_meta = Metadata::new(&old_sha, third_rel);
+    newer_meta.store = Some("Invented Move Shop".to_string());
+    newer_meta.item = Some("Invented Move Item".to_string());
+    newer_meta.date = Some("2026-05-05".to_string());
+    metadata::write_metadata(&vault, &newer_meta).expect("moved changed metadata");
+
+    let state = reopen_saved_vault(&app_data);
+    assert!(state.wait_until_money_idle(WAIT));
+    let carried = money::read(&vault, &new_sha)
+        .expect("read new money")
+        .expect("typed money followed the changed paper");
+    assert_eq!(carried.last_known_rel_path, third_rel);
+    assert_eq!(carried.total_minor.as_deref(), Some("43210"));
+    assert_eq!(carried.currency.as_deref(), Some("PHP"));
+    assert_eq!(carried.source, MoneySource::Typed);
+}
+
+#[test]
+fn money_path_heal_keeps_the_rule_for_several_copies_of_one_paper() {
+    let temp = temp_dir("ligpit-q88-money-heal-copies");
+    let vault = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    write_file(&vault.join("Inbox/.keep"), b"");
+    let bytes = b"invented copy rule paper";
+    let sha = sha256(bytes);
+    let first = "Inbox/invented-copy.png";
+    let second = "Receipts/2025/invented-copy.png";
+    let stale = "Bills/2026/invented-copy.png";
+    write_file(&vault.join(first), bytes);
+    write_file(&vault.join(second), bytes);
+    let mut meta = Metadata::new(&sha, first);
+    meta.store = Some("Invented Copy Shop".to_string());
+    meta.item = Some("Invented Copy Item".to_string());
+    metadata::write_metadata(&vault, &meta).expect("metadata");
+    seed_typed_money(&vault, &sha, first);
+    let initial = open_existing(&vault, &app_data);
+    assert!(initial.wait_until_money_idle(WAIT));
+    drop(initial);
+
+    // Both copy paths are already in the saved index. The metadata path names
+    // the second copy while the money record points at a path no copy uses.
+    let mut moved_meta = metadata::read_metadata(&vault, &sha)
+        .expect("metadata read")
+        .expect("metadata");
+    moved_meta.last_known_rel_path = second.to_string();
+    metadata::write_metadata(&vault, &moved_meta).expect("metadata moved");
+    let mut record = money::read(&vault, &sha)
+        .expect("money read")
+        .expect("money");
+    record.last_known_rel_path = stale.to_string();
+    money::write(&vault, &record).expect("record path stale");
+    let state = reopen_saved_vault(&app_data);
+    assert!(state.wait_until_money_idle(WAIT));
+    let healed = money::read(&vault, &sha)
+        .expect("read money")
+        .expect("money record");
+    assert_eq!(
+        healed.last_known_rel_path, second,
+        "the record follows the metadata path when the old path is not one of the copies"
+    );
+    assert_eq!(healed.total_minor.as_deref(), Some("43210"));
+    drop(state);
+
+    // When the record's path is still one of the copies, it stays there.
+    let mut record = money::read(&vault, &sha)
+        .expect("money read")
+        .expect("money");
+    record.last_known_rel_path = first.to_string();
+    money::write(&vault, &record).expect("record path at a copy");
+    let state = reopen_saved_vault(&app_data);
+    assert!(state.wait_until_money_idle(WAIT));
+    let kept = money::read(&vault, &sha)
+        .expect("read money")
+        .expect("money record");
+    assert_eq!(
+        kept.last_known_rel_path, first,
+        "a record path that is still one of the copies is left alone"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn money_path_heal_keeps_a_newer_amount_written_on_disk() {
+    let temp = temp_dir("ligpit-q88-money-heal-newer-disk");
+    let old_rel = "Receipts/2025/invented-newer.png";
+    let new_rel = "Bills/2026/invented-newer.png";
+    let (vault, app_data, sha, _, _) = seed_moved_paper(&temp, "newer", old_rel);
+    fs::create_dir_all(vault.join("Bills").join("2026")).expect("new folder");
+    fs::rename(vault.join(old_rel), vault.join(new_rel)).expect("move paper");
+    let mut meta = metadata::read_metadata(&vault, &sha)
+        .expect("read metadata")
+        .expect("metadata exists");
+    meta.last_known_rel_path = new_rel.to_string();
+    metadata::write_metadata(&vault, &meta).expect("moved metadata");
+    let db = ligpit_lib::db::Db::open(&app_data).expect("index opens");
+    assert!(db
+        .relocate_file_path(
+            &sha,
+            &[old_rel.to_string()],
+            new_rel,
+            Some("Bills"),
+            Some(2026),
+        )
+        .expect("relocate index row"));
+    drop(db);
+
+    let pause = ligpit_lib::money::testing::pause_next_choice_cache_load_for(&vault);
+    let state = reopen_saved_vault(&app_data);
+    assert!(
+        pause.wait_reached(WAIT),
+        "the background choice list should pause after reading the old record"
+    );
+    let mut newer = money::read(&vault, &sha)
+        .expect("read money")
+        .expect("money record");
+    assert_eq!(newer.last_known_rel_path, old_rel);
+    assert_eq!(newer.total_minor.as_deref(), Some("43210"));
+    newer.total_minor = Some("99999".to_string());
+    let mut bytes = serde_json::to_vec_pretty(&newer).expect("serialize newer money");
+    bytes.push(b'\n');
+    fs::write(money::record_path(&vault, &sha), bytes)
+        .expect("another writer saved a newer amount");
+    pause.release();
+    assert!(state.wait_until_money_idle(WAIT));
+    let saved = money::read(&vault, &sha)
+        .expect("read healed money")
+        .expect("money record kept");
+    assert_eq!(saved.last_known_rel_path, new_rel);
+    assert_eq!(
+        saved.total_minor.as_deref(),
+        Some("99999"),
+        "the heal must change only the path and keep the newer amount on disk"
+    );
+    assert_eq!(saved.currency.as_deref(), Some("PHP"));
+    assert_eq!(saved.source, MoneySource::Typed);
+}

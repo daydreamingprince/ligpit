@@ -63,6 +63,32 @@ describe('typing and keys', () => {
   });
 });
 
+describe('search as you type', () => {
+  it('keeps the newer answer when an older search answers late', async () => {
+    let answerOld: ((value: SearchAnswer) => void) | undefined;
+    let answerNew: ((value: SearchAnswer) => void) | undefined;
+    asked.mockImplementation((query: string) => new Promise<SearchAnswer>((resolve) => {
+      if (query === 'mer') answerOld = resolve;
+      else answerNew = resolve;
+    }));
+    const field = open();
+    type(field, 'mer');
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    type(field, 'merc');
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    await act(async () => {
+      answerNew?.(answer([hit(2)]));
+      await Promise.resolve();
+    });
+    expect(screen.getAllByRole('option').map((row) => row.id)).toEqual(['hit-2']);
+    await act(async () => {
+      answerOld?.(answer([hit(1)]));
+      await Promise.resolve();
+    });
+    expect(screen.getAllByRole('option').map((row) => row.id)).toEqual(['hit-2']);
+  });
+});
+
 describe('papers that change between two parts', () => {
   it('reads the list again from the start, so no row sits under the wrong heading', async () => {
     const before = [hit(1), hit(2), ...Array.from({ length: 38 }, (_, i) => hit(i + 3))];

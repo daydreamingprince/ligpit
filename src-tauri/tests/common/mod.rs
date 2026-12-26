@@ -368,3 +368,89 @@ pub fn remove_dir_link(path: &Path) {
         path.display()
     );
 }
+
+/// Holds a file so Ligpit cannot read it: no read permission on Unix, or an
+/// open handle with no sharing on Windows. Dropping it restores access.
+pub struct UnreadableFile {
+    #[cfg(unix)]
+    path: PathBuf,
+    #[cfg(unix)]
+    permissions: fs::Permissions,
+    #[cfg(windows)]
+    _open: fs::File,
+}
+
+#[cfg(unix)]
+pub fn hold_unreadable(path: &Path) -> UnreadableFile {
+    use std::os::unix::fs::PermissionsExt;
+    let permissions = fs::metadata(path).expect("metadata").permissions();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).expect("make unreadable");
+    UnreadableFile {
+        path: path.to_path_buf(),
+        permissions,
+    }
+}
+
+#[cfg(windows)]
+pub fn hold_unreadable(path: &Path) -> UnreadableFile {
+    use std::os::windows::fs::OpenOptionsExt;
+    let open = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+        .expect("open with no sharing");
+    UnreadableFile { _open: open }
+}
+
+impl Drop for UnreadableFile {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            let _ = fs::set_permissions(&self.path, self.permissions.clone());
+        }
+    }
+}
+
+/// Rewrites a file with different bytes of the same length and puts back the
+/// old modified time, like sync tools and restores can.
+pub fn rewrite_same_size_and_time(path: &Path, bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let before = fs::metadata(path).expect("metadata before change");
+    let modified = before.modified().expect("modified time");
+    let mut changed = bytes.to_vec();
+    changed[0] ^= 0xff;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .expect("open for rewrite");
+    file.write_all(&changed).expect("rewrite");
+    file.set_modified(modified).expect("restore modified time");
+    file.sync_all().expect("sync");
+    changed
+}
+
+/// Holds a folder so it cannot be listed: no permission on Unix. Windows has
+/// no simple portable folder deny here, so tests using it are Unix-only.
+#[cfg(unix)]
+pub struct UnreadableDir {
+    path: PathBuf,
+    permissions: fs::Permissions,
+}
+
+#[cfg(unix)]
+pub fn hold_unreadable_dir(path: &Path) -> UnreadableDir {
+    use std::os::unix::fs::PermissionsExt;
+    let permissions = fs::metadata(path).expect("folder metadata").permissions();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).expect("lock folder");
+    UnreadableDir {
+        path: path.to_path_buf(),
+        permissions,
+    }
+}
+
+#[cfg(unix)]
+impl Drop for UnreadableDir {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.path, self.permissions.clone());
+    }
+}

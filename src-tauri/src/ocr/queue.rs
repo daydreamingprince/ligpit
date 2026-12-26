@@ -10,7 +10,7 @@
 //! finished failure.
 
 use crate::clock::{self, Clock};
-use crate::db::{Db, DbError};
+use crate::db::{self, Db, DbError};
 use crate::fsops;
 use crate::metadata;
 use crate::ocr::{self, OcrEngine, OcrError, OcrOutcome};
@@ -412,26 +412,6 @@ fn saved_rotation(vault: &Path, sha256: &str) -> i32 {
         .flatten()
         .map(|record| record.rotation_deg())
         .unwrap_or(0)
-}
-
-fn existing_ocr_hashes(vault: &Path) -> HashSet<String> {
-    let mut hashes = HashSet::new();
-    let Ok(entries) = std::fs::read_dir(metadata::ocr_dir(vault)) else {
-        return hashes;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        let Some(stem) = name.strip_suffix(".txt") else {
-            continue;
-        };
-        if metadata::is_valid_sha256(stem) {
-            hashes.insert(stem.to_string());
-        }
-    }
-    hashes
 }
 
 /// A saved reading is only reused when it was made in the page's current
@@ -2023,7 +2003,9 @@ fn run_unmarked_scan(inner: &Arc<Inner>) {
             Err(poisoned) => poisoned.into_inner(),
         };
     }
-    let Some(rows) = inner.with_db(|db| db.files()) else {
+    let Some(rows) =
+        inner.with_db(|db| db.ocr_rows_needing_code_check(metadata::OCR_CODE_CHECK_VERSION))
+    else {
         return;
     };
     let Ok(rows) = rows else {
@@ -2031,27 +2013,63 @@ fn run_unmarked_scan(inner: &Arc<Inner>) {
     };
     let mut seen_hashes = HashSet::new();
     let mut jobs = Vec::new();
+    let mut marks = Vec::new();
+    let current_version = i64::from(metadata::OCR_CODE_CHECK_VERSION);
     for row in rows {
-        if !matches!(
-            row.ocr_state.as_str(),
-            "done" | "partial" | "no_text" | "needs_password" | "queued"
-        ) {
-            continue;
-        }
         if !seen_hashes.insert(row.sha256.clone()) {
             continue;
         }
+        let record_path = metadata::ocr_path(&inner.vault, &row.sha256);
+        let before = metadata::file_fingerprint(&record_path);
         let mark = match metadata::read_ocr_record_mark(&inner.vault, &row.sha256) {
             Ok(mark) => mark,
             Err(_) => continue,
         };
-        let needs_check = match mark {
-            metadata::OcrRecordMark::Unmarked => true,
-            metadata::OcrRecordMark::Checked(version) => {
-                !metadata::code_check_is_current(Some(version))
+        #[cfg(debug_assertions)]
+        if let Some(pause) = testing::take_unmarked_mark_pause(&row.sha256) {
+            pause.enter();
+        }
+        let after = metadata::file_fingerprint(&record_path);
+        let stable = before == after;
+        let stamp = if stable { after } else { None };
+        let (needs_check, saved_version, fingerprint) = match mark {
+            metadata::OcrRecordMark::Missing => {
+                let fingerprint = inner
+                    .with_db(|db| db.ocr_record_stamp(&row.sha256))
+                    .and_then(|result| result.ok())
+                    .flatten()
+                    .unwrap_or((0, 0));
+                (false, current_version, fingerprint)
             }
-            metadata::OcrRecordMark::Missing => false,
+            metadata::OcrRecordMark::Unmarked => {
+                let version = 0i64;
+                let fingerprint = stamp.unwrap_or((0, 0));
+                (
+                    !metadata::code_check_is_current(Some(0)),
+                    version,
+                    fingerprint,
+                )
+            }
+            metadata::OcrRecordMark::Checked(version) => {
+                let fingerprint = stamp.unwrap_or((0, 0));
+                (
+                    !metadata::code_check_is_current(Some(version)),
+                    i64::from(version),
+                    fingerprint,
+                )
+            }
         };
+        if !stable {
+            // The record was replaced while its header was read. Save no
+            // mark for it; the next scan reads and checks the new reading.
+            continue;
+        }
+        marks.push(db::OcrCodeMark {
+            sha256: row.sha256.clone(),
+            ocr_mtime_ns: fingerprint.0,
+            ocr_size: fingerprint.1,
+            code_check: saved_version,
+        });
         if !needs_check {
             continue;
         }
@@ -2060,6 +2078,9 @@ fn run_unmarked_scan(inner: &Arc<Inner>) {
             rel_path: row.vault_rel_path,
             keep_state: true,
         });
+    }
+    if !marks.is_empty() {
+        let _ = inner.with_db(|db| db.write_ocr_code_marks_batch(&marks));
     }
     if jobs.is_empty() {
         return;
@@ -2535,39 +2556,36 @@ impl OcrQueue {
             return Ok(0);
         };
         let rows = rows?;
-        let saved_ocr_hashes = existing_ocr_hashes(&self.inner.vault);
         let mut jobs = Vec::new();
         let mut resolved: Vec<(PathBuf, String, Reading)> = Vec::new();
         let mut background_checks = 0usize;
         for row in rows {
             let path = self.inner.vault.join(&row.vault_rel_path);
-            if saved_ocr_hashes.contains(&row.sha256) {
-                if let Some(original) = cached_reading_current(&self.inner.vault, &row.sha256) {
-                    if !metadata::code_check_is_current(original.code_check) {
-                        background_checks += 1;
-                        continue;
-                    }
-                    let reading = original;
-                    let search_text = if reading.state_name == "done" {
-                        reading.text.as_str()
-                    } else {
-                        ""
-                    };
-                    let Some(updated) = self.inner.with_db(|db| {
-                        db.complete_ocr_hash(
-                            &row.sha256,
-                            reading.state_name,
-                            reading.engine.as_deref(),
-                            search_text,
-                        )
-                    }) else {
-                        return Ok(0);
-                    };
-                    let updated = updated?;
-                    if updated > 0 {
-                        resolved.push((path, row.vault_rel_path, reading));
-                        continue;
-                    }
+            if let Some(original) = cached_reading_current(&self.inner.vault, &row.sha256) {
+                if !metadata::code_check_is_current(original.code_check) {
+                    background_checks += 1;
+                    continue;
+                }
+                let reading = original;
+                let search_text = if reading.state_name == "done" {
+                    reading.text.as_str()
+                } else {
+                    ""
+                };
+                let Some(updated) = self.inner.with_db(|db| {
+                    db.complete_ocr_hash(
+                        &row.sha256,
+                        reading.state_name,
+                        reading.engine.as_deref(),
+                        search_text,
+                    )
+                }) else {
+                    return Ok(0);
+                };
+                let updated = updated?;
+                if updated > 0 {
+                    resolved.push((path, row.vault_rel_path, reading));
+                    continue;
                 }
             }
             jobs.push(Job {
@@ -2615,7 +2633,12 @@ impl OcrQueue {
                 broadcast(&self.inner, event);
             }
         }
-        if !saved_ocr_hashes.is_empty() {
+        let needs_mark_scan = self
+            .inner
+            .with_db(|db| db.ocr_rows_needing_code_check(metadata::OCR_CODE_CHECK_VERSION))
+            .and_then(|result| result.ok())
+            .is_some_and(|rows| !rows.is_empty());
+        if needs_mark_scan {
             spawn_unmarked_scan(&self.inner);
         }
         Ok(job_count + resolved_count + background_checks)
@@ -2921,7 +2944,8 @@ pub mod testing {
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{Arc, Condvar, Mutex, OnceLock};
+    use std::time::{Duration, Instant};
 
     thread_local! {
         static FORBID_IDLE_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -3004,6 +3028,81 @@ pub mod testing {
             holding = changed
                 .wait(holding)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    pub struct MarkPause {
+        started: Mutex<bool>,
+        released: Mutex<bool>,
+        started_cv: Condvar,
+        released_cv: Condvar,
+    }
+
+    impl MarkPause {
+        fn new() -> Self {
+            Self {
+                started: Mutex::new(false),
+                released: Mutex::new(false),
+                started_cv: Condvar::new(),
+                released_cv: Condvar::new(),
+            }
+        }
+
+        pub(crate) fn enter(&self) {
+            *self.started.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.started_cv.notify_all();
+            let mut released = self.released.lock().unwrap_or_else(|p| p.into_inner());
+            while !*released {
+                released = self
+                    .released_cv
+                    .wait(released)
+                    .unwrap_or_else(|p| p.into_inner());
+            }
+        }
+
+        pub fn wait_started(&self, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut started = self.started.lock().unwrap_or_else(|p| p.into_inner());
+            while !*started {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let (next, _) = self
+                    .started_cv
+                    .wait_timeout(started, deadline - now)
+                    .unwrap_or_else(|p| p.into_inner());
+                started = next;
+            }
+            true
+        }
+
+        pub fn release(&self) {
+            *self.released.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.released_cv.notify_all();
+        }
+    }
+
+    static UNMARKED_MARK_PAUSE: Mutex<Option<(Arc<MarkPause>, String)>> = Mutex::new(None);
+
+    /// Test hook: pauses the background code-check scan after reading one OCR
+    /// header and before it takes that record's changed time and size.
+    pub fn pause_unmarked_scan_after_mark(sha256: &str) -> Arc<MarkPause> {
+        let pause = Arc::new(MarkPause::new());
+        *UNMARKED_MARK_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((Arc::clone(&pause), sha256.to_string()));
+        pause
+    }
+
+    pub(crate) fn take_unmarked_mark_pause(sha256: &str) -> Option<Arc<MarkPause>> {
+        let mut slot = UNMARKED_MARK_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if slot.as_ref().is_some_and(|(_, wanted)| wanted == sha256) {
+            slot.take().map(|(pause, _)| pause)
+        } else {
+            None
         }
     }
 

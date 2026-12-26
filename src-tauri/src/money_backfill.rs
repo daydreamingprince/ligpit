@@ -9,7 +9,7 @@ use crate::metadata;
 use crate::money::{self, DocKind, MoneyRecord, MoneySource};
 use crate::rules::{self, DocKind as RuleDocKind, SuggestInput};
 use chrono::{Local, NaiveDate};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -362,6 +362,7 @@ fn run_worker(
         return;
     }
     run_backfill(root, db, gates, cancel);
+    crate::money::drop_choice_cache_records(root);
     activity.set_busy(false, false);
     #[cfg(debug_assertions)]
     testing::note_worker_waiting();
@@ -630,6 +631,91 @@ pub(crate) fn suggestion_for_parts(filename: &str, text: &str, mtime_ms: i64) ->
     })
 }
 
+fn heal_money_paths(
+    root: &Path,
+    db: &Arc<Db>,
+    gates: &Arc<Gates>,
+    cancel: &Arc<AtomicBool>,
+    rows: &[FileRow],
+) {
+    let mut paths_by_sha: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for row in rows {
+        if metadata::is_valid_sha256(&row.sha256)
+            && metadata::is_valid_rel_path(&row.vault_rel_path)
+        {
+            paths_by_sha
+                .entry(row.sha256.as_str())
+                .or_default()
+                .push(row.vault_rel_path.as_str());
+        }
+    }
+    for (sha256, paths) in paths_by_sha {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        match money::cached_record_path_matches(root, sha256, &paths) {
+            Some(false) => {}
+            Some(true) | None => continue,
+        }
+        let Ok(Some(_gates)) = gates.acquire_sha_until(db, sha256, cancel) else {
+            continue;
+        };
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        let Ok(current_rows) = db.files_by_sha(sha256) else {
+            continue;
+        };
+        let mut current_paths: Vec<&str> = current_rows
+            .iter()
+            .filter(|row| metadata::is_valid_rel_path(&row.vault_rel_path))
+            .map(|row| row.vault_rel_path.as_str())
+            .collect();
+        current_paths.sort_unstable();
+        current_paths.dedup();
+        if current_paths.is_empty() {
+            continue;
+        }
+        match money::cached_record_path_matches(root, sha256, &current_paths) {
+            Some(false) => {}
+            Some(true) | None => continue,
+        }
+        let target = money_heal_target(root, sha256, &current_paths);
+        // Read the record again from disk under the gate: another Ligpit or
+        // a sync tool may have saved newer values after the session's list.
+        let Ok(Some(mut current)) = money::read(root, sha256) else {
+            continue;
+        };
+        if current_paths
+            .iter()
+            .any(|path| metadata::same_rel_path(path, &current.last_known_rel_path))
+        {
+            continue;
+        }
+        if metadata::same_rel_path(&current.last_known_rel_path, target) {
+            continue;
+        }
+        current.last_known_rel_path = target.to_string();
+        let _ = money::write(root, &current);
+        drop(_gates);
+    }
+}
+
+fn money_heal_target<'a>(root: &Path, sha256: &str, paths: &[&'a str]) -> &'a str {
+    if paths.len() > 1 {
+        if let Ok(Some(saved)) = metadata::read_metadata(root, sha256) {
+            if let Some(found) = paths
+                .iter()
+                .copied()
+                .find(|path| metadata::same_rel_path(path, &saved.last_known_rel_path))
+            {
+                return found;
+            }
+        }
+    }
+    paths[0]
+}
+
 /// The backfill part of the background job. Stops at the next paper when
 /// `cancel` is set. Existing read records follow a newer saved reading, and
 /// open records use a remembered shop answer; typed values are left alone.
@@ -637,6 +723,7 @@ fn run_backfill(root: &Path, db: &Arc<Db>, gates: &Arc<Gates>, cancel: &Arc<Atom
     let Ok(rows) = db.files() else {
         return;
     };
+    heal_money_paths(root, db, gates, cancel, &rows);
     let mut rows: Vec<FileRow> = rows
         .into_iter()
         .filter(|row| row.shelf.is_some() && metadata::is_valid_sha256(&row.sha256))
