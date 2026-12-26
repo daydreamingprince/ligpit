@@ -1968,3 +1968,268 @@ fn one_real_and_one_false_candidate_count_one_and_nothing_else_is_read() {
     );
     let _ = twin_path;
 }
+
+// ---------------------------------------------------------------------------
+// Doubt keeps money and QR records; proved copies count for the person.
+// ---------------------------------------------------------------------------
+
+fn seed_removal_records(env: &Env, sha: &str, rel: &str) -> (Vec<u8>, Vec<u8>) {
+    let mut record =
+        money::MoneyRecord::new(sha, rel, money::DocKind::Receipt, money::MoneySource::Typed);
+    record.total_minor = Some("1250".to_string());
+    record.places = 2;
+    record.currency = Some("PHP".to_string());
+    record.money_direction = Some(money::MoneyDirection::Out);
+    record.amount_needs_check = false;
+    money::write(&env.root, &record).expect("seed money");
+    let qr_record = ligpit_lib::qr::QrRecord {
+        version: ligpit_lib::qr::QR_RECORD_VERSION,
+        sha256: sha.to_string(),
+        last_known_rel_path: rel.to_string(),
+        kind: ligpit_lib::qr::QrKind::Other,
+        person_label: Some("Old QR Label".to_string()),
+        app_label: Some("Invented App".to_string()),
+        masked_details: vec!["ending 1250".to_string()],
+        marks: ligpit_lib::qr::Marks::default(),
+        contains_sign_in_code: Some(false),
+    };
+    ligpit_lib::qr::write_record(&env.root, &qr_record).expect("seed QR record");
+    (
+        read_file(&money::record_path(&env.root, sha)),
+        read_file(&ligpit_lib::qr::record_path(&env.root, sha)),
+    )
+}
+
+fn setup_removal_doubt(
+    env: &Env,
+    engine: Arc<dyn OcrEngine + Send + Sync>,
+    seed: u8,
+) -> (Arc<AppState>, i64, String, String, Vec<u8>, Vec<u8>) {
+    let state = env.open(engine);
+    state.vault_choose(&env.root).expect("choose vault");
+    let source = env.temp.path().join(format!("doubt-paper-{seed}.png"));
+    write_file(&source, &synthetic_png(seed));
+    let (id, _rel, sha) = import_one(&state, &source);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let _ = state.wait_until_money_idle(WAIT_TIMEOUT);
+    let row = state.get_file(id).expect("view");
+    let (money_before, qr_before) = seed_removal_records(env, &sha, &row.path);
+    (state, id, row.path, sha, money_before, qr_before)
+}
+
+fn add_indexed_removal_copy(
+    env: &Env,
+    state: Arc<AppState>,
+    engine: Arc<dyn OcrEngine + Send + Sync>,
+    name: &str,
+    bytes: &[u8],
+) -> (Arc<AppState>, PathBuf) {
+    let path = env.root.join("Inbox").join(name);
+    write_file(&path, bytes);
+    drop(state);
+    let state = env.open(engine);
+    assert_eq!(state.vault_status().state, VaultState::Ready);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let _ = state.wait_until_money_idle(WAIT_TIMEOUT);
+    (state, path)
+}
+
+fn assert_removal_records(env: &Env, sha: &str, money_before: &[u8], qr_before: &[u8], kept: bool) {
+    let money_path = money::record_path(&env.root, sha);
+    let qr_path = ligpit_lib::qr::record_path(&env.root, sha);
+    if kept {
+        assert_eq!(read_file(&money_path), money_before, "money record stays");
+        assert_eq!(read_file(&qr_path), qr_before, "QR record stays");
+    } else {
+        assert!(!money_path.exists(), "money record is taken");
+        assert!(!qr_path.exists(), "QR record is taken");
+        assert!(money::read(&env.root, sha).expect("money read").is_none());
+        assert!(ligpit_lib::qr::read_record(&env.root, sha)
+            .expect("QR read")
+            .is_none());
+    }
+}
+
+fn undo_removal_brings_records_back(
+    env: &Env,
+    state: &AppState,
+    id: i64,
+    rel: &str,
+    sha: &str,
+    money_before: &[u8],
+    qr_before: &[u8],
+) {
+    let restored = state.restore_removed(id).expect("Undo restores paper");
+    assert_eq!(restored.file.path, rel);
+    assert_eq!(read_file(&money::record_path(&env.root, sha)), money_before);
+    assert_eq!(
+        read_file(&ligpit_lib::qr::record_path(&env.root, sha)),
+        qr_before
+    );
+    let money = money::read(&env.root, sha)
+        .expect("money read after Undo")
+        .expect("money record after Undo");
+    assert_eq!(money.total_minor.as_deref(), Some("1250"));
+    assert_eq!(money.currency.as_deref(), Some("PHP"));
+    let qr = ligpit_lib::qr::read_record(&env.root, sha)
+        .expect("QR read after Undo")
+        .expect("QR record after Undo");
+    assert_eq!(qr.person_label.as_deref(), Some("Old QR Label"));
+}
+
+#[test]
+fn removal_keeps_records_when_second_copy_is_unreadable() {
+    let env = Env::new("ligpit-remove-doubt-unreadable");
+    let engine = mock_engine("DOUBT TOKEN 4101");
+    let (state, id, rel, sha, money_before, qr_before) =
+        setup_removal_doubt(&env, engine.clone(), 41);
+    let bytes = read_file(&env.vault_file(&rel));
+    let (state, _twin) =
+        add_indexed_removal_copy(&env, state, engine, "unreadable-twin.png", &bytes);
+    let twin = env.root.join("Inbox/unreadable-twin.png");
+    let guard = common::hold_unreadable(&twin);
+    if fs::read(&twin).is_ok() {
+        eprintln!("skipping unreadable assertion under a privileged user");
+        return;
+    }
+    assert_eq!(state.removal_check(id).expect("check").other_copies, 0);
+    state.remove_file(id).expect("remove paper");
+    assert_removal_records(&env, &sha, &money_before, &qr_before, true);
+    drop(guard);
+    undo_removal_brings_records_back(&env, &state, id, &rel, &sha, &money_before, &qr_before);
+}
+
+#[test]
+fn removal_takes_records_when_index_row_is_old_but_copy_content_changed() {
+    let env = Env::new("ligpit-remove-doubt-changed");
+    let engine = mock_engine("DOUBT TOKEN 4102");
+    let (state, id, rel, sha, money_before, qr_before) =
+        setup_removal_doubt(&env, engine.clone(), 42);
+    let bytes = read_file(&env.vault_file(&rel));
+    let (state, twin) = add_indexed_removal_copy(&env, state, engine, "changed-twin.png", &bytes);
+    let _changed = common::rewrite_same_size_and_time(&twin, &bytes);
+    state.remove_file(id).expect("remove paper");
+    assert_removal_records(&env, &sha, &money_before, &qr_before, false);
+    undo_removal_brings_records_back(&env, &state, id, &rel, &sha, &money_before, &qr_before);
+}
+
+#[test]
+fn removal_takes_records_when_indexed_copy_is_really_gone() {
+    let env = Env::new("ligpit-remove-doubt-gone");
+    let engine = mock_engine("DOUBT TOKEN 4103");
+    let (state, id, rel, sha, money_before, qr_before) =
+        setup_removal_doubt(&env, engine.clone(), 43);
+    let bytes = read_file(&env.vault_file(&rel));
+    let (state, twin) = add_indexed_removal_copy(&env, state, engine, "gone-twin.png", &bytes);
+    fs::remove_file(&twin).expect("twin really gone");
+    state.remove_file(id).expect("remove paper");
+    assert_removal_records(&env, &sha, &money_before, &qr_before, false);
+    undo_removal_brings_records_back(&env, &state, id, &rel, &sha, &money_before, &qr_before);
+}
+
+#[test]
+fn removal_keeps_records_with_one_unreadable_and_one_proved_copy() {
+    let env = Env::new("ligpit-remove-doubt-mixed");
+    let engine = mock_engine("DOUBT TOKEN 4104");
+    let (state, id, rel, sha, money_before, qr_before) =
+        setup_removal_doubt(&env, engine.clone(), 44);
+    let bytes = read_file(&env.vault_file(&rel));
+    let (state, _twin1) =
+        add_indexed_removal_copy(&env, state, engine.clone(), "mixed-unreadable.png", &bytes);
+    let (state, _twin2) = add_indexed_removal_copy(&env, state, engine, "mixed-proved.png", &bytes);
+    let unreadable = env.root.join("Inbox/mixed-unreadable.png");
+    let guard = common::hold_unreadable(&unreadable);
+    if fs::read(&unreadable).is_ok() {
+        eprintln!("skipping unreadable assertion under a privileged user");
+        return;
+    }
+    assert_eq!(state.removal_check(id).expect("check").other_copies, 1);
+    state.remove_file(id).expect("remove paper");
+    assert_removal_records(&env, &sha, &money_before, &qr_before, true);
+    drop(guard);
+    undo_removal_brings_records_back(&env, &state, id, &rel, &sha, &money_before, &qr_before);
+}
+
+#[test]
+fn leftover_money_and_qr_records_after_wrong_doubt_are_harmless_and_found_again() {
+    let env = Env::new("ligpit-remove-doubt-harmless");
+    let engine = mock_engine("DOUBT TOKEN 4105");
+    let (state, id, rel, sha, _money_before, _qr_before) =
+        setup_removal_doubt(&env, engine.clone(), 45);
+    let other_source = env.temp.path().join("other-paper.png");
+    write_file(&other_source, &synthetic_png(90));
+    let (other_id, _other_rel, other_sha) = import_one(&state, &other_source);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+
+    let bytes = read_file(&env.vault_file(&rel));
+    let twin = env.root.join("Inbox/not-indexed-unreadable.png");
+    write_file(&twin, &bytes);
+    let guard = common::hold_unreadable(&twin);
+    if fs::read(&twin).is_ok() {
+        eprintln!("skipping unreadable assertion under a privileged user");
+        return;
+    }
+    state.remove_file(id).expect("remove paper while doubt");
+    drop(guard);
+    let _changed = common::rewrite_same_size_and_time(&twin, &bytes);
+
+    // The doubt was wrong: no copy exists, but the left records stay harmless.
+    assert!(money::record_path(&env.root, &sha).is_file());
+    assert!(ligpit_lib::qr::record_path(&env.root, &sha).is_file());
+    assert!(state.get_file(id).is_err());
+    let db = ligpit_lib::db::Db::open(&env.app_data).expect("open index");
+    assert!(db.files_by_sha(&sha).expect("rows by sha").is_empty());
+    assert_eq!(db.files_by_sha(&other_sha).expect("other rows").len(), 1);
+    drop(db);
+    let other_money = state.money_get(other_id).expect("other money").money;
+    assert!(
+        other_money
+            .as_ref()
+            .is_none_or(|money| money.total_minor.as_deref() != Some("1250")),
+        "the orphan record is not shown for another paper"
+    );
+    let summary = state.shelf_summary().expect("shelf summary");
+    assert_eq!(summary.iter().map(|row| row.count).sum::<usize>(), 0);
+    assert!(state
+        .search("1250")
+        .expect("search")
+        .results
+        .iter()
+        .all(|hit| hit.path != rel));
+
+    let restored = state
+        .restore_removed(id)
+        .expect("Undo brings the paper back");
+    assert_eq!(restored.file.path, rel);
+    let money = state
+        .money_get(id)
+        .expect("money of restored paper")
+        .money
+        .expect("restored paper shows its kept amount");
+    assert_eq!(money.total_minor.as_deref(), Some("1250"));
+    assert_eq!(money.currency.as_deref(), Some("PHP"));
+    let qr = ligpit_lib::qr::read_record(&env.root, &sha)
+        .expect("QR read")
+        .expect("kept QR record is found again");
+    assert_eq!(qr.person_label.as_deref(), Some("Old QR Label"));
+}
+
+#[cfg(unix)]
+#[test]
+fn removal_keeps_records_when_a_copy_folder_cannot_be_listed() {
+    let env = Env::new("ligpit-remove-doubt-folder");
+    let engine = mock_engine("DOUBT TOKEN 4106");
+    let (state, id, rel, sha, money_before, qr_before) = setup_removal_doubt(&env, engine, 46);
+    let bytes = read_file(&env.vault_file(&rel));
+    let locked = env.root.join("Inbox/locked-folder");
+    write_file(&locked.join("hidden-copy.png"), &bytes);
+    let guard = common::hold_unreadable_dir(&locked);
+    if fs::read_dir(&locked).is_ok() {
+        eprintln!("skipping unreadable folder assertion under a privileged user");
+        return;
+    }
+    state.remove_file(id).expect("remove paper");
+    assert_removal_records(&env, &sha, &money_before, &qr_before, true);
+    drop(guard);
+    undo_removal_brings_records_back(&env, &state, id, &rel, &sha, &money_before, &qr_before);
+}

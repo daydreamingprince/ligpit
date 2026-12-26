@@ -681,9 +681,17 @@ fn heal_money_paths(
             Some(true) | None => continue,
         }
         let target = money_heal_target(root, sha256, &current_paths);
-        let Some(mut current) = money::cached_record_from_loaded_list(root, sha256) else {
+        // Read the record again from disk under the gate: another Ligpit or
+        // a sync tool may have saved newer values after the session's list.
+        let Ok(Some(mut current)) = money::read(root, sha256) else {
             continue;
         };
+        if current_paths
+            .iter()
+            .any(|path| metadata::same_rel_path(path, &current.last_known_rel_path))
+        {
+            continue;
+        }
         if metadata::same_rel_path(&current.last_known_rel_path, target) {
             continue;
         }

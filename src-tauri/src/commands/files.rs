@@ -2341,7 +2341,7 @@ impl AppState {
                     (None, true)
                 }
             };
-        let old_holder = super::remove::has_other_vault_copy(
+        let old_holder = super::remove::another_copy_may_need_records(
             session,
             &row.vault_rel_path,
             row.bytes.max(0) as u64,
@@ -4563,7 +4563,7 @@ impl AppState {
                 stayed.push(id);
                 continue;
             }
-            let other_copy = super::remove::has_other_vault_copy(
+            let other_copy = super::remove::another_copy_may_need_records(
                 &session,
                 &entry.rel_path,
                 row.bytes.max(0) as u64,

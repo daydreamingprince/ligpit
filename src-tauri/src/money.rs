@@ -1235,7 +1235,7 @@ impl ChoiceCache {
             };
             let next = self.build_state(records);
             #[cfg(debug_assertions)]
-            testing::pause_choice_cache_load(cancel);
+            testing::pause_choice_cache_load(&self.root, cancel);
             if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
                 return false;
             }
@@ -1459,20 +1459,6 @@ pub(crate) fn cached_record_or_read(
         return Ok(Some(record));
     }
     read(vault, sha256)
-}
-
-/// Returns a record already loaded for this session without reading the
-/// folder again. A missing record returns None, not an error.
-pub(crate) fn cached_record_from_loaded_list(vault: &Path, sha256: &str) -> Option<MoneyRecord> {
-    let cache = active_choice_cache(vault)?;
-    let state = cache
-        .state
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !state.loaded {
-        return None;
-    }
-    state.records.get(sha256).cloned()
 }
 
 /// Checks a loaded record's path without cloning the whole record.
@@ -2600,7 +2586,7 @@ pub mod testing {
         }
     }
 
-    static LOAD_PAUSE: Mutex<Option<Arc<Pause>>> = Mutex::new(None);
+    static LOAD_PAUSE: Mutex<Option<(Arc<Pause>, Option<std::path::PathBuf>)>> = Mutex::new(None);
 
     static WRITE_FAILURES: Mutex<Vec<(std::path::PathBuf, String)>> = Mutex::new(Vec::new());
 
@@ -2635,12 +2621,31 @@ pub mod testing {
 
     pub fn pause_next_choice_cache_load() -> Arc<Pause> {
         let pause = Arc::new(Pause::new());
-        *LOAD_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&pause));
+        *LOAD_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) = Some((Arc::clone(&pause), None));
         pause
     }
 
-    pub(crate) fn pause_choice_cache_load(cancel: Option<&AtomicBool>) {
-        let pause = LOAD_PAUSE.lock().unwrap_or_else(|p| p.into_inner()).take();
+    /// Pauses the next choice-list load for this Vault only, so another
+    /// Vault opening in parallel cannot take the pause.
+    pub fn pause_next_choice_cache_load_for(vault: &std::path::Path) -> Arc<Pause> {
+        let pause = Arc::new(Pause::new());
+        *LOAD_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some((Arc::clone(&pause), Some(vault.to_path_buf())));
+        pause
+    }
+
+    pub(crate) fn pause_choice_cache_load(vault: &std::path::Path, cancel: Option<&AtomicBool>) {
+        let pause = {
+            let mut slot = LOAD_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
+            let matches = slot
+                .as_ref()
+                .is_some_and(|(_, wanted)| wanted.as_deref().is_none_or(|wanted| wanted == vault));
+            if matches {
+                slot.take().map(|(pause, _)| pause)
+            } else {
+                None
+            }
+        };
         if let Some(pause) = pause {
             pause.enter_and_wait(cancel);
         }

@@ -2952,3 +2952,215 @@ fn unfinished_move_journal_protects_its_partial_and_journal_temp_from_cleanup() 
         "only the real source is in Inbox: {inbox:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Doubt keeps old details when a changed Inbox paper is taken in.
+// ---------------------------------------------------------------------------
+
+struct OldHolderCase {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    inbox_file: PathBuf,
+    state: AppState,
+    inbox_id: i64,
+    old_sha: String,
+}
+
+fn setup_old_holder_case(
+    prefix: &str,
+    seed: u8,
+    twin_rels: &[&str],
+) -> (OldHolderCase, Vec<PathBuf>) {
+    let temp = temp_dir(prefix);
+    let app_data = temp.path().join("app");
+    let root = temp.path().join("Vault");
+    vault::create_vault(&root).expect("vault");
+    let old_bytes = synthetic_png(seed);
+    let inbox_rel = "Inbox/edited.png";
+    let inbox_file = vault_path(&root, inbox_rel);
+    write_file(&inbox_file, &old_bytes);
+    let mut twin_paths = Vec::new();
+    for rel in twin_rels {
+        let path = vault_path(&root, rel);
+        write_file(&path, &old_bytes);
+        twin_paths.push(path);
+    }
+    let old_sha = fsops::sha256_file(&inbox_file).expect("old hash");
+    write_detailed_metadata(
+        &root,
+        &old_sha,
+        inbox_rel,
+        "Old Store",
+        "Old Item",
+        "2026-01-02",
+        "2028-03-04",
+        "Old note",
+        90,
+    );
+    let state = open_existing(&app_data, &root, FixedEngine::new("OLD HOLDER TOKEN 7100"));
+    assert!(state.wait_until_ocr_idle(Duration::from_secs(30)));
+    let inbox_id = state
+        .list_inbox()
+        .expect("inbox")
+        .into_iter()
+        .find(|view| view.path == inbox_rel)
+        .expect("inbox row")
+        .id;
+    (
+        OldHolderCase {
+            _temp: temp,
+            root,
+            inbox_file,
+            state,
+            inbox_id,
+            old_sha,
+        },
+        twin_paths,
+    )
+}
+
+fn trigger_changed_inbox_take_in(case: &OldHolderCase) -> String {
+    write_file(&case.inbox_file, &synthetic_png(91));
+    let new_sha = fsops::sha256_file(&case.inbox_file).expect("new hash");
+    assert_ne!(new_sha, case.old_sha);
+    let edits = FileEdits {
+        shelf: Some("Bills".to_string()),
+        date: Some("2026-03-15".to_string()),
+        store: Some("New Store".to_string()),
+        item: Some("New Item".to_string()),
+        ..FileEdits::default()
+    };
+    let error = case
+        .state
+        .file_file(case.inbox_id, edits)
+        .expect_err("changed paper is taken in first");
+    assert_eq!(error.code, "fileChanged");
+    assert!(case.state.wait_until_ocr_idle(Duration::from_secs(30)));
+    new_sha
+}
+
+fn assert_old_holder_result(case: &OldHolderCase, new_sha: &str, kept: bool) {
+    let old_meta = metadata::read_metadata(&case.root, &case.old_sha).expect("old metadata read");
+    let new_meta = metadata::read_metadata(&case.root, new_sha)
+        .expect("new metadata read")
+        .expect("new metadata written");
+    assert_eq!(new_meta.store.as_deref(), Some("New Store"));
+    assert_eq!(new_meta.item.as_deref(), Some("New Item"));
+    if kept {
+        let old_meta = old_meta.expect("doubt keeps the old details");
+        assert_eq!(old_meta.store.as_deref(), Some("Old Store"));
+        assert_eq!(old_meta.item.as_deref(), Some("Old Item"));
+        assert_eq!(old_meta.due_date.as_deref(), Some("2028-03-04"));
+        assert_eq!(old_meta.reminder_note.as_deref(), Some("Old note"));
+    } else {
+        assert!(
+            old_meta.is_none(),
+            "proved no other old copy needs them, so old details go"
+        );
+    }
+}
+
+#[test]
+fn changed_inbox_keeps_old_details_when_old_copy_is_unreadable() {
+    let (case, twins) = setup_old_holder_case(
+        "ligpit-old-holder-unreadable",
+        71,
+        &["Receipts/2026/unreadable-twin.png"],
+    );
+    let guard = common::hold_unreadable(&twins[0]);
+    if fs::read(&twins[0]).is_ok() {
+        eprintln!("skipping unreadable assertion under a privileged user");
+        return;
+    }
+    let new_sha = trigger_changed_inbox_take_in(&case);
+    assert_old_holder_result(&case, &new_sha, true);
+    drop(guard);
+}
+
+#[test]
+fn changed_inbox_removes_old_details_when_copy_content_changed_but_index_row_is_old() {
+    let (case, twins) = setup_old_holder_case(
+        "ligpit-old-holder-changed",
+        72,
+        &["Receipts/2026/changed-twin.png"],
+    );
+    let old_bytes = synthetic_png(72);
+    let _changed = common::rewrite_same_size_and_time(&twins[0], &old_bytes);
+    let new_sha = trigger_changed_inbox_take_in(&case);
+    assert_old_holder_result(&case, &new_sha, false);
+}
+
+#[test]
+fn changed_inbox_removes_old_details_when_indexed_copy_is_really_gone() {
+    let (case, twins) = setup_old_holder_case(
+        "ligpit-old-holder-gone",
+        73,
+        &["Receipts/2026/gone-twin.png"],
+    );
+    fs::remove_file(&twins[0]).expect("old copy really gone");
+    let new_sha = trigger_changed_inbox_take_in(&case);
+    assert_old_holder_result(&case, &new_sha, false);
+}
+
+#[test]
+fn changed_inbox_keeps_old_details_with_one_unreadable_and_one_proved_copy() {
+    let (case, twins) = setup_old_holder_case(
+        "ligpit-old-holder-mixed",
+        74,
+        &[
+            "Receipts/2026/mixed-unreadable.png",
+            "Receipts/2026/mixed-proved.png",
+        ],
+    );
+    let guard = common::hold_unreadable(&twins[0]);
+    if fs::read(&twins[0]).is_ok() {
+        eprintln!("skipping unreadable assertion under a privileged user");
+        return;
+    }
+    let new_sha = trigger_changed_inbox_take_in(&case);
+    assert_old_holder_result(&case, &new_sha, true);
+    drop(guard);
+}
+
+#[test]
+fn changed_inbox_leftover_old_details_after_wrong_doubt_are_harmless_and_found_again() {
+    let (case, _twins) = setup_old_holder_case("ligpit-old-holder-harmless", 75, &[]);
+    let old_bytes = synthetic_png(75);
+    let twin = vault_path(&case.root, "Receipts/2026/not-indexed-unreadable.png");
+    write_file(&twin, &old_bytes);
+    let guard = common::hold_unreadable(&twin);
+    if fs::read(&twin).is_ok() {
+        eprintln!("skipping unreadable assertion under a privileged user");
+        return;
+    }
+    let new_sha = trigger_changed_inbox_take_in(&case);
+    drop(guard);
+    let _changed = common::rewrite_same_size_and_time(&twin, &old_bytes);
+
+    let old_meta = metadata::read_metadata(&case.root, &case.old_sha)
+        .expect("old metadata read")
+        .expect("old details kept by doubt");
+    assert_eq!(old_meta.store.as_deref(), Some("Old Store"));
+    let new_row = case.state.get_file(case.inbox_id).expect("changed row");
+    assert_eq!(new_row.sha256, new_sha);
+    assert_eq!(new_row.store.as_deref(), Some("New Store"));
+    let db = Db::open(case._temp.path().join("app")).expect("open index");
+    assert!(db.files_by_sha(&case.old_sha).expect("old rows").is_empty());
+    drop(db);
+    assert!(case
+        .state
+        .search("Old Store")
+        .expect("search")
+        .results
+        .iter()
+        .all(|hit| hit.path != "Inbox/edited.png"));
+
+    write_file(&case.inbox_file, &old_bytes);
+    let returned = case.state.read_again(case.inbox_id).expect("paper returns");
+    assert!(case.state.wait_until_ocr_idle(Duration::from_secs(30)));
+    assert_eq!(returned.sha256, case.old_sha);
+    let found = case.state.get_file(case.inbox_id).expect("returned row");
+    assert_eq!(found.store.as_deref(), Some("Old Store"));
+    assert_eq!(found.item.as_deref(), Some("Old Item"));
+    assert_eq!(found.reminder_note.as_deref(), Some("Old note"));
+}

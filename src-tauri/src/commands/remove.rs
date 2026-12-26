@@ -244,15 +244,156 @@ pub(crate) fn count_other_vault_copies(
     other_vault_copies(session, exclude_rel_path, expected_bytes, sha256, false)
 }
 
-/// True once one other file in the Vault is proved to have the same bytes.
-/// Used when the person only needs to know whether another copy stays.
-pub(crate) fn has_other_vault_copy(
+/// Whether dropping saved records for this paper could lose details another
+/// copy still needs. A doubt keeps the records: an index row with this hash is
+/// kept unless the scan proves the file is gone or has other content now; an
+/// unreadable candidate, an unlistable folder that may hold one, or a failed
+/// index or root check also keeps them. It answers false only when every
+/// candidate was read and is different, or there is none.
+pub(crate) fn another_copy_may_need_records(
     session: &VaultSession,
     exclude_rel_path: &str,
     expected_bytes: u64,
     sha256: &str,
 ) -> bool {
-    other_vault_copies(session, exclude_rel_path, expected_bytes, sha256, true) > 0
+    if check_root(session).is_err() {
+        return true;
+    }
+    let fingerprints = match session.db.copy_fingerprints() {
+        Ok(map) => map,
+        Err(_) => return true,
+    };
+
+    // Rows in the index with this hash are candidates until the path itself
+    // proves the file is gone or now holds different bytes.
+    for (path, (known_sha, _known_bytes, _known_mtime)) in &fingerprints {
+        if known_sha != sha256 || metadata::same_rel_path(path, exclude_rel_path) {
+            continue;
+        }
+        if !metadata::is_valid_rel_path(path) {
+            return true;
+        }
+        let full = join_rel(&session.root, path);
+        match fsops::entry_kind_no_follow(&full) {
+            Ok(None) => continue,
+            Ok(Some(EntryKind::File)) => {
+                let Ok(meta) = fs::symlink_metadata(&full) else {
+                    return true;
+                };
+                if !meta.is_file() {
+                    return true;
+                }
+                if meta.len() != expected_bytes {
+                    continue;
+                }
+                match fsops::sha256_file(&full) {
+                    Ok(actual) if actual == sha256 => return true,
+                    Ok(_) => continue,
+                    Err(_) => return true,
+                }
+            }
+            Ok(Some(_)) | Err(_) => return true,
+        }
+    }
+
+    let mut stack: Vec<(PathBuf, String)> = vec![(session.root.join("Inbox"), "Inbox".to_string())];
+    for shelf in paths::shelves() {
+        stack.push((
+            paths::shelf_dir(&session.root, shelf),
+            shelf.folder_name().to_string(),
+        ));
+    }
+    let qr_root = session.root.join(crate::qr::QR_CODES_FOLDER);
+    match fsops::entry_kind_no_follow(&qr_root) {
+        Ok(Some(EntryKind::Dir)) => {
+            stack.push((qr_root, crate::qr::QR_CODES_FOLDER.to_string()));
+        }
+        Ok(None) => {}
+        Ok(Some(_)) | Err(_) => return true,
+    }
+
+    while let Some((dir, prefix)) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) => return true,
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => return true,
+            };
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name == ".DS_Store" || name.starts_with(".ligpit") {
+                continue;
+            }
+            let rel_path = format!("{prefix}/{name}");
+            if !metadata::is_valid_rel_path(&rel_path) {
+                continue;
+            }
+            let path = entry.path();
+            #[cfg(not(windows))]
+            let kind = match entry.file_type() {
+                Ok(file_type) if file_type.is_symlink() => continue,
+                Ok(file_type) if file_type.is_dir() => EntryKind::Dir,
+                Ok(file_type) if file_type.is_file() => EntryKind::File,
+                Ok(_) => continue,
+                Err(_) => return true,
+            };
+            #[cfg(windows)]
+            let kind = match fsops::entry_kind_no_follow(&path) {
+                Ok(Some(kind)) => kind,
+                Ok(None) => continue,
+                Err(_) => return true,
+            };
+            if kind == EntryKind::Dir {
+                if !metadata::same_rel_path(&rel_path, exclude_rel_path) {
+                    stack.push((path, rel_path));
+                }
+                continue;
+            }
+            if kind != EntryKind::File || metadata::same_rel_path(&rel_path, exclude_rel_path) {
+                continue;
+            }
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(_) => return true,
+            };
+            if !meta.is_file() {
+                return true;
+            }
+            if meta.len() != expected_bytes {
+                continue;
+            }
+            let mtime_ms = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0);
+            let lookup = fingerprints.get(&rel_path).or_else(|| {
+                if rel_path.is_ascii() {
+                    None
+                } else {
+                    fingerprints.get(&metadata::normalize_rel_path(&rel_path))
+                }
+            });
+            if let Some((known_sha, known_bytes, known_mtime)) = lookup {
+                if known_sha != sha256 && *known_bytes == expected_bytes && *known_mtime == mtime_ms
+                {
+                    continue;
+                }
+            }
+            match fsops::sha256_file(&path) {
+                Ok(actual) if actual == sha256 => return true,
+                Ok(_) => continue,
+                Err(_) => return true,
+            }
+        }
+    }
+    false
 }
 
 fn other_vault_copies(
@@ -437,7 +578,7 @@ impl AppState {
             session.queue.cancel_path(&path);
         }
 
-        let has_other_copy = has_other_vault_copy(
+        let has_other_copy = another_copy_may_need_records(
             &session,
             &row.vault_rel_path,
             row.bytes.max(0) as u64,

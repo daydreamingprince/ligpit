@@ -1087,3 +1087,60 @@ fn money_path_heal_keeps_the_rule_for_several_copies_of_one_paper() {
         "a record path that is still one of the copies is left alone"
     );
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn money_path_heal_keeps_a_newer_amount_written_on_disk() {
+    let temp = temp_dir("ligpit-q88-money-heal-newer-disk");
+    let old_rel = "Receipts/2025/invented-newer.png";
+    let new_rel = "Bills/2026/invented-newer.png";
+    let (vault, app_data, sha, _, _) = seed_moved_paper(&temp, "newer", old_rel);
+    fs::create_dir_all(vault.join("Bills").join("2026")).expect("new folder");
+    fs::rename(vault.join(old_rel), vault.join(new_rel)).expect("move paper");
+    let mut meta = metadata::read_metadata(&vault, &sha)
+        .expect("read metadata")
+        .expect("metadata exists");
+    meta.last_known_rel_path = new_rel.to_string();
+    metadata::write_metadata(&vault, &meta).expect("moved metadata");
+    let db = ligpit_lib::db::Db::open(&app_data).expect("index opens");
+    assert!(db
+        .relocate_file_path(
+            &sha,
+            &[old_rel.to_string()],
+            new_rel,
+            Some("Bills"),
+            Some(2026),
+        )
+        .expect("relocate index row"));
+    drop(db);
+
+    let pause = ligpit_lib::money::testing::pause_next_choice_cache_load_for(&vault);
+    let state = reopen_saved_vault(&app_data);
+    assert!(
+        pause.wait_reached(WAIT),
+        "the background choice list should pause after reading the old record"
+    );
+    let mut newer = money::read(&vault, &sha)
+        .expect("read money")
+        .expect("money record");
+    assert_eq!(newer.last_known_rel_path, old_rel);
+    assert_eq!(newer.total_minor.as_deref(), Some("43210"));
+    newer.total_minor = Some("99999".to_string());
+    let mut bytes = serde_json::to_vec_pretty(&newer).expect("serialize newer money");
+    bytes.push(b'\n');
+    fs::write(money::record_path(&vault, &sha), bytes)
+        .expect("another writer saved a newer amount");
+    pause.release();
+    assert!(state.wait_until_money_idle(WAIT));
+    let saved = money::read(&vault, &sha)
+        .expect("read healed money")
+        .expect("money record kept");
+    assert_eq!(saved.last_known_rel_path, new_rel);
+    assert_eq!(
+        saved.total_minor.as_deref(),
+        Some("99999"),
+        "the heal must change only the path and keep the newer amount on disk"
+    );
+    assert_eq!(saved.currency.as_deref(), Some("PHP"));
+    assert_eq!(saved.source, MoneySource::Typed);
+}

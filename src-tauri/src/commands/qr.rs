@@ -870,7 +870,7 @@ impl AppState {
             ),
             _ => None,
         };
-        let has_other_copy = super::remove::has_other_vault_copy(
+        let has_other_copy = super::remove::another_copy_may_need_records(
             &session,
             &row.vault_rel_path,
             row.bytes.max(0) as u64,
