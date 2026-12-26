@@ -112,6 +112,18 @@ test('the Help page has short sections for each 0.2 feature in its existing form
   assert.match(article('remove-paper'), /Recycle Bin/);
   assert.match(article('remove-paper'), /Undo/);
   assert.match(article('remove-paper'), /asks first|asks you first/i);
+  assert.ok(help.includes('<li><a href="#remove-paper">How do I remove a paper?</a></li>'));
+  assert.equal(
+    article('remove-paper'),
+    '<article id="remove-paper" aria-labelledby="remove-paper-q"><h2 id="remove-paper-q">How do I remove a paper?</h2>' +
+      '<p>Select the paper you want to remove and press <strong>Remove…</strong>, or press <kbd>R</kbd>. Ligpit asks first. ' +
+      'Choose <strong>Move to Trash</strong> on a Mac, or <strong>Move to Recycle Bin</strong> on Windows.</p>' +
+      '<p>Ligpit’s copy goes to the Trash or Recycle Bin, and the file you added it from is not touched. ' +
+      'If Ligpit did not copy the file in, the file itself goes there and may be the only copy. ' +
+      '<strong>Undo</strong> puts it back while it is still there.</p>' +
+      '<p>If the drive has no Trash or Recycle Bin, or Windows is set to delete files for good, Ligpit refuses and leaves the file where it was.</p>' +
+      '</article>',
+  );
   const cannot = article('cannot');
   assert.doesNotMatch(cannot, /Remind you when something is due|Find QR codes/i);
   assert.match(cannot, /Money page/i);
