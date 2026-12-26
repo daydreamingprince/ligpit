@@ -210,12 +210,12 @@
     "text": "NORTH SHORE OUTFITTERS\nVancouver, BC\nDate: 03/15/2024\n\nRain jacket             CAD 120.00\nWool socks               CAD 18.00\nSubtotal                 CAD 138.00\nGST/HST 5% added           CAD 6.90\nBottle deposit             CAD 0.50\nTotal                    CAD 145.40\nDebit                    CAD 145.40\n",
     "choices": {},
     "expected": {
-      "amount_minor": 145400,
+      "amount_minor": 14540,
       "currency": "CAD",
       "direction": "out",
       "needs_check": false,
       "currency_is_guess": false,
-      "why": "Total is CAD 145.40: CAD 138.00 of goods, 5% GST/HST added and a 0.50 bottle deposit.",
+      "why": "Total is CAD 145.40 (14540 cents): CAD 138.00 of goods, 5% GST/HST added and a 0.50 bottle deposit.",
       "expected_date": "2024-03-15",
       "date_asks": false,
       "expected_end_date": null
