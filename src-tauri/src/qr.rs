@@ -3258,22 +3258,23 @@ pub mod testing {
         }
     }
 
-    static SIGN_IN_SAVE_PAUSE: Mutex<Option<(Arc<SavePause>, String)>> = Mutex::new(None);
+    /// One entry for each waiting test, so tests that run together never take
+    /// or replace each other's pause.
+    static SIGN_IN_SAVE_PAUSE: Mutex<Vec<(Arc<SavePause>, String)>> = Mutex::new(Vec::new());
 
     pub fn pause_next_sign_in_save(sha256: &str) -> Arc<SavePause> {
         let pause = Arc::new(SavePause::new());
-        *SIGN_IN_SAVE_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) =
-            Some((Arc::clone(&pause), sha256.to_string()));
+        SIGN_IN_SAVE_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((Arc::clone(&pause), sha256.to_string()));
         pause
     }
 
     pub(crate) fn take_sign_in_save_pause(sha256: &str) -> Option<Arc<SavePause>> {
         let mut slot = SIGN_IN_SAVE_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
-        if slot.as_ref().is_some_and(|(_, wanted)| wanted == sha256) {
-            slot.take().map(|(pause, _)| pause)
-        } else {
-            None
-        }
+        let index = slot.iter().position(|(_, wanted)| wanted == sha256)?;
+        Some(slot.remove(index).0)
     }
 }
 
