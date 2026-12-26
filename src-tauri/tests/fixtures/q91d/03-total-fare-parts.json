@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91d-r3-01",
+    "rule": "total_fare_parts",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAKAYGO TRIP RECEIPT\nTIN 000-101-202-000\nOR No. 0001122\nBase fare PHP 120.00\nDistance charge PHP 35.00\nTime charge PHP 15.00\nWaiting fee PHP 10.00\nBooking fee PHP 20.00\nPlatform fee PHP 5.00\nPromo -PHP 15.00\nTotal fare PHP 190.00\n",
+    "expected": {
+      "amount_minor": 19000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 19000,
+      "why": "All fare parts and the promo add up to the printed total fare."
+    }
+  },
+  {
+    "id": "q91d-r3-02",
+    "rule": "total_fare_parts",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "CITY TAXI\nTIN 000-202-303-000\nOR No. 0022334\nBase fare PHP 95.00\nDistance PHP 42.00\nWaiting PHP 13.00\nBooking fee PHP 10.00\nTotal fare PHP 160.00\n",
+    "expected": {
+      "amount_minor": 16000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 16000,
+      "why": "Base fare, distance, waiting and booking fee add up to total fare."
+    }
+  },
+  {
+    "id": "q91d-r3-03",
+    "rule": "total_fare_parts",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "HARBOR RIDE\nTIN 000-303-404-000\nOR No. 0033445\nBase fare PHP 180.00\nDistance PHP 60.00\nTime PHP 20.00\nPlatform fee PHP 15.00\nPromo -PHP 25.00\nT0tal fare PHP 250.00\n",
+    "expected": {
+      "amount_minor": 25000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 25000,
+      "why": "OCR-misread total fare label; the parts and promo add up to 250."
+    }
+  },
+  {
+    "id": "q91d-r3-04",
+    "rule": "total_fare_parts",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "METRO CAB\nTIN 000-404-505-000\nOR No. 0044556\nBase fare PHP 300.00\nDistance PHP 80.00\nWaiting fee PHP 40.00\nBooking fee PHP 30.00\nTotal fare PHP 450.00\nCash PHP 500.00\nChange PHP 50.00\n",
+    "expected": {
+      "amount_minor": 45000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 45000,
+      "why": "Fare parts add up to total fare and cash less change agrees."
+    }
+  },
+  {
+    "id": "q91d-r3-05",
+    "rule": "total_fare_parts",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "JUAN RIDE\nTIN 000-505-606-000\nOR No. 0055667\nBase fare PHP 220.00\nTime charge PHP 30.00\nPlatform fee PHP 20.00\nPromo -PHP 20.00\nTotal fare PHP 250.00\nGCash Ref 0008822\n",
+    "expected": {
+      "amount_minor": 25000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 25000,
+      "why": "Fare parts less the promo add up to total fare; the e-wallet reference is not money."
+    }
+  },
+  {
+    "id": "q91d-r3-06",
+    "rule": "total_fare_parts",
+    "language": "de",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "STADT TAXI\nBahnh0fstrasse 1, Berlin\nGrundpreis EUR 4,50\nFahrpreis EUR 22,00\nWartezeit EUR 3,50\nBuchungsgebühr EUR 2,00\nGesamtpreis EUR 32,0O\n",
+    "expected": {
+      "amount_minor": 3200,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 3200,
+      "why": "German fare parts add up to Gesamtpreis 32,00 with OCR zero misreads."
+    }
+  },
+  {
+    "id": "q91d-r3-07",
+    "rule": "total_fare_parts",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "HARBOR RIDE\nTIN 000-707-808-000\nOR No. 0077889\nBase fare PHP 120.00\nDistance PHP 35.00\nWaiting fee PHP 10.00\nTotal fare PHP 165.00\nTotal fare PHP 180.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 16500,
+      "why": "Two conflicting total fare lines leave the total uncertain, so ask."
+    }
+  },
+  {
+    "id": "q91d-r3-08",
+    "rule": "total_fare_parts",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "CITY TAXI\nTIN 000-808-909-000\nOR No. 0088990\nBase fare PHP 200.00\nDistance PHP 50.00\nPlatform fee PHP 25.00\nPaid PHP 260.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": null,
+      "why": "The parts add to 275 but 260 was paid and no total is printed, so ask."
+    }
+  },
+  {
+    "id": "q91d-r3-09",
+    "rule": "total_fare_parts",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "BACOLOD CAB\nTIN 000-909-101-000\nOR No. 0099001\nBase fare PHP 75.00\nDistance PHP 28.00\nTime PHP 12.00\nWaiting fee PHP 5.00\nTotal fare PHP 120.00\n",
+    "expected": {
+      "amount_minor": 12000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 12000,
+      "why": "Base fare, distance, time and waiting fee add up to total fare."
+    }
+  },
+  {
+    "id": "q91d-r3-10",
+    "rule": "total_fare_parts",
+    "language": "ja",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "タクシー会社\n運賃 JPY 1,5O0\n距離加算 JPY 400\n時間加算 JPY 200\n予約手数料 JPY 100\n合計 JPY 2,2OO\n",
+    "expected": {
+      "amount_minor": 2200,
+      "asks": false,
+      "currency": "JPY",
+      "first_total_minor": 2200,
+      "why": "Japanese fare parts add up to 合計 2,200 yen with OCR zero misreads."
+    }
+  },
+  {
+    "id": "q91d-r3-11",
+    "rule": "total_fare_parts",
+    "language": "th",
+    "country": "TH",
+    "kind": "receipt",
+    "text": "ร้านแท็กซี่\nค่าโดยสาร THB 120.00\nระยะทาง THB 30.00\nเวลา THB 10.00\nค่าจอง THB 15.00\nรวมทั้งหมด THB 175.00\n",
+    "expected": {
+      "amount_minor": 17500,
+      "asks": false,
+      "currency": "THB",
+      "first_total_minor": 17500,
+      "why": "Thai fare parts add up to รวมทั้งหมด 175.00."
+    }
+  },
+  {
+    "id": "q91d-r3-12",
+    "rule": "total_fare_parts",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "CITY TAXI\nTIN 000-121-212-000\nOR No. 0011223\nBase fare PHP 100.00\nDistance PHP 40.00\nWaiting fee PHP 10.00\nT0tal fare PHP 160.00\nPaid PHP 155.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 16000,
+      "why": "OCR-misread total fare is 160, the parts add to 150 and paid is 155, so ask."
+    }
+  }
+]

@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91d-r1-01",
+    "rule": "sc_pwd_discount",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "HARBOR MART\nMetro Manila, Philippines\nTIN 000-123-456-000\nOR No. 0045123\nVATable Sales 500.00\nVAT 12% 60.00\nVAT-Exempt Sales 0.00\nZero-Rated Sales 0.00\nTotal Due PHP 560.00\nLess: SC/PWD discount 100.00\nVAT exempt sale 60.00\nNet amount 400.00\nTendered 500.00\nChange 100.00\n",
+    "expected": {
+      "amount_minor": 40000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 56000,
+      "why": "Total due less the SC/PWD discount and the VAT-exempt sale is the net amount shown."
+    }
+  },
+  {
+    "id": "q91d-r1-02",
+    "rule": "sc_pwd_discount",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "CEBU HOME DEPOT\nCebu City, Philippines\nTIN 000-234-567-000\nOR No. 0056234\nVATable Sales 750.00\nVAT 12% 90.00\nTotal Due PHP 840.00\nLess: PWD discount 150.00\nLess 12% VAT 90.00\nNet due 600.00\nTendered 700.00\nChange 100.00\n",
+    "expected": {
+      "amount_minor": 60000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 84000,
+      "why": "Total due less the PWD discount and less 12% VAT equals net due and cash less change."
+    }
+  },
+  {
+    "id": "q91d-r1-03",
+    "rule": "sc_pwd_discount",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "QUEZON DRUGSTORE\nQuezon City, Philippines\nTIN 000-345-678-000\nOR No. 0067345\nVATable Sales 1,000.00\nVAT 12% 120.00\nT0TAL DUE PHP 1,120.00\n1ess: SC disc0unt 200.00\nVAT exempt sale 120.00\nNet am0unt 800.00\nVisa card 800.00\nRef No. 00011122\n",
+    "expected": {
+      "amount_minor": 80000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 112000,
+      "why": "OCR-misread total and discount labels still show total less discount and exempt sale equals net amount."
+    }
+  },
+  {
+    "id": "q91d-r1-04",
+    "rule": "sc_pwd_discount",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "BAGUIO MARKET\nBaguio City, Philippines\nTIN 000-456-789-000\nOR No. 0078456\nVATable Sales 250.00\nVAT 12% 30.00\nTotal Due PHP 280.00\nLess: SC/PWD discount 50.00\nTotal after discount 230.00\nCash 230.00\nChange 0.00\n",
+    "expected": {
+      "amount_minor": 23000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 28000,
+      "why": "Total due less the SC/PWD discount equals the printed total after discount and the cash given."
+    }
+  },
+  {
+    "id": "q91d-r1-05",
+    "rule": "sc_pwd_discount",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "DAVAO GROCERY\nDavao City, Philippines\nTIN 000-567-890-000\nOR No. 0089567\nVATable Sales 430.00\nVAT 12% 51.60\nTotal Due PHP 481.60\nLess: PWD discount 86.00\nLess 12% VAT 51.60\nAmount due 344.00\nCash 400.00\nChange 56.00\n",
+    "expected": {
+      "amount_minor": 34400,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 48160,
+      "why": "Total due less the PWD discount and less 12% VAT equals amount due and cash less change."
+    }
+  },
+  {
+    "id": "q91d-r1-06",
+    "rule": "sc_pwd_discount",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "ILOILO TRADING\nIloilo City, Philippines\nTIN 000-678-901-000\nOR No. 0090678\nVATable Sales 1,245.00\nVAT 12% 149.40\nTotal Due PHP 1,394.40\n1ess: SC/PWD disc0unt 249.00\nVAT exempt sa1e 149.40\nNet due 996.00\nTendered 1,000.00\nChange 4.00\n",
+    "expected": {
+      "amount_minor": 99600,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 139440,
+      "why": "OCR-misread discount and exempt labels: total less discount and exempt sale equals net due."
+    }
+  },
+  {
+    "id": "q91d-r1-07",
+    "rule": "sc_pwd_discount",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "BACOLOD SUPERMARKET\nBacolod City, Philippines\nTIN 000-789-012-000\nOR No. 0001789\nVATable Sales 350.00\nVAT 12% 42.00\nTotal Due PHP 392.00\nLess: SC discount 70.00\nVAT exempt sale 42.00\nCash 300.00\nChange 10.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 39200,
+      "why": "Total less discount and exempt sale is 280 but cash less change is 290, so ask."
+    }
+  },
+  {
+    "id": "q91d-r1-08",
+    "rule": "sc_pwd_discount",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "PAMPANGA FOODS\nAngeles City, Philippines\nTIN 000-890-123-000\nOR No. 0012890\nVATable Sales 600.00\nVAT 12% 72.00\nTotal Due PHP 672.00\nLess: Senior Citizen Discount 120.00\nVAT exempt sale 72.00\nNet amount 480.00\nAmount due 490.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 67200,
+      "why": "Two lower amounts after the discount disagree, so ask."
+    }
+  },
+  {
+    "id": "q91d-r1-09",
+    "rule": "sc_pwd_discount",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "TAGUIG BAKERY\nTaguig City, Philippines\nTIN 000-901-234-000\nOR No. 0023901\nVATable Sales 820.00\nVAT 12% 98.40\nTotal Due PHP 918.40\nLess: PWD discount 164.00\nVAT exempt sale 98.40\nNet due 656.00\nTendered 700.00\nChange 44.00\n",
+    "expected": {
+      "amount_minor": 65600,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 91840,
+      "why": "Total due less the PWD discount and VAT-exempt sale equals net due and cash less change."
+    }
+  },
+  {
+    "id": "q91d-r1-10",
+    "rule": "sc_pwd_discount",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "MAKATI BOOKS\nMakati City, Philippines\nTIN 000-012-345-000\nOR No. 0034012\nVATable Sales 1,500.00\nVAT 12% 180.00\nT0TAL DUE PHP 1,680.00\n1ess: SC disc0unt 300.00\nVAT exempt sa1e 180.00\nT0tal after disc0unt 1,200.00\nCash 1,200.00\n",
+    "expected": {
+      "amount_minor": 120000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 168000,
+      "why": "OCR-misread total and discount labels: total less discount and exempt sale equals total after discount."
+    }
+  },
+  {
+    "id": "q91d-r1-11",
+    "rule": "sc_pwd_discount",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "PASIG PHARMACY\nPasig City, Philippines\nTIN 000-123-450-000\nOR No. 0045123\nVATable Sales 1,100.00\nVAT 12% 132.00\nTotal Due PHP 1,232.00\nLess: PWD discount 220.00\nVAT exempt sale 132.00\nAmount due 880.00\nGCash Ref 00099887\n",
+    "expected": {
+      "amount_minor": 88000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 123200,
+      "why": "Total due less the PWD discount and VAT-exempt sale equals amount due, with an e-wallet reference."
+    }
+  },
+  {
+    "id": "q91d-r1-12",
+    "rule": "sc_pwd_discount",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "ALABANG HOME STORE\nMuntinlupa City, Philippines\nTIN 000-234-560-000\nOR No. 0056234\nVATable Sales 900.00\nVAT 12% 108.00\nT0TAL DUE PHP 1,008.00\n1ess: SC disc0unt 180.00\nVAT exempt sa1e 108.00\nNet am0unt 720.00\nAmount due 735.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 100800,
+      "why": "OCR-misread labels show two lower amounts after the discount, so ask."
+    }
+  }
+]

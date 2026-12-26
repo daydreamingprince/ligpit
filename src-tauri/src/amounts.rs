@@ -2546,7 +2546,6 @@ const EXCLUSION_PHRASES: &[&[&str]] = &[
     &["prior", "balance"],
     &["balance", "after", "payment"],
     &["balance", "after"],
-    &["remaining", "balance"],
     &["natitirang", "balanse"],
     &["available", "credit"],
     &["credit", "limit"],
@@ -2928,6 +2927,7 @@ const LABEL_PHRASES: &[(&[&str], LabelKind)] = &[
     (&["jumlah"], LabelKind::Total),
     (&["tong", "cong"], LabelKind::Total),
     (&["gesamtbetrag"], LabelKind::Total),
+    (&["gesamtpreis"], LabelKind::Total),
     (&["rechnungsbetrag"], LabelKind::Total),
     (&["zahlbetrag"], LabelKind::Total),
     (&["slutsumma"], LabelKind::Total),
@@ -3031,6 +3031,8 @@ const LABEL_PHRASES: &[(&[&str], LabelKind)] = &[
     (&["new", "balance"], LabelKind::StatementBalance),
     (&["total", "balance"], LabelKind::StatementBalance),
     (&["outstanding", "balance"], LabelKind::StatementBalance),
+    (&["current", "balance"], LabelKind::StatementBalance),
+    (&["remaining", "balance"], LabelKind::Balance),
     (&["payment"], LabelKind::Payment),
     (&["balance"], LabelKind::Balance),
     (&["amount"], LabelKind::Amount),
@@ -3969,6 +3971,7 @@ const TOTAL_WORD_FORMS: &[&str] = &[
     "celkem",
     "totaalbedrag",
     "gesamtbetrag",
+    "gesamtpreis",
     "rechnungsbetrag",
     "zahlbetrag",
     "合計",
@@ -4507,119 +4510,110 @@ fn is_bare_month_label(phrase: &[&str]) -> bool {
     )
 }
 
-fn line_has_payment_word(words: &[String]) -> bool {
-    words_have_any(
-        words,
-        &[
-            "paid",
-            "paye",
-            "pagado",
-            "bezahlt",
-            "odenen",
-            "odenecek",
-            "payment",
-            "payments",
-            "cash",
-            "tendered",
-            "given",
-            "gegeben",
-            "debit",
-            "credit",
-            "card",
-            "visa",
-            "mastercard",
-            "amex",
-            "carte",
-            "karte",
-            "tarjeta",
-            "cartao",
-            "nakit",
-            "gotowka",
-            "especes",
-            "efectivo",
-            "contant",
-            "contanti",
-            "dinheiro",
-            "tunai",
-            "bar",
-            "ec",
-            "transfer",
-            "upi",
-            "venmo",
-            "zelle",
-            "promptpay",
-            "bayad",
-            "pay",
-            "payable",
-            "实付",
-            "实收",
-            "お支払",
-            "お支払い",
-            "ยอดชำระ",
-            "ชำระ",
-            "ชาระ",
-            "dibayar",
-            "tender",
-            "settled",
-            "settlement",
-            "现金",
-            "現金",
-            "支付",
-            "付款",
-            "已付",
-            "支払",
-            "支払い",
-            "カード",
-            "クレジット",
-            "현금",
-            "카드",
-            "결제",
-            "지불",
-            "완납",
-            "เงินสด",
-            "จ่าย",
-            "บัตร",
-            "نقدا",
-            "نقداً",
-            "كاش",
-            "بطاقة",
-            "مدفوع",
-            "الدفع",
-            "gotowka",
-            "karta",
-            "zaplacono",
-            "zapłacono",
-            "efectivo",
-            "tarjeta",
-            "pago",
-            "especes",
-            "espèces",
-            "carte",
-            "paiement",
-            "bar",
-            "karte",
-            "zahlung",
-            "dinheiro",
-            "cartao",
-            "cartão",
-            "pago",
-            "pagamento",
-            "contanti",
-            "carta",
-            "pagato",
-            "tunai",
-            "kartu",
-            "bayar",
-            "kad",
-            "tien mat",
-            "the",
-            "da thanh toan",
-            "kiraya",
-            "pamasahe",
-        ],
-    )
-}
+const CASH_WORDS: &[&str] = &[
+    "cash",
+    "tendered",
+    "given",
+    "gegeben",
+    "nakit",
+    "gotowka",
+    "especes",
+    "espèces",
+    "efectivo",
+    "contant",
+    "contanti",
+    "dinheiro",
+    "tunai",
+    "bar",
+    "bayad",
+    "tender",
+    "现金",
+    "現金",
+    "เงินสด",
+    "نقدا",
+    "نقداً",
+    "كاش",
+];
 
+fn line_has_payment_word(words: &[String]) -> bool {
+    line_is_cash_given(words)
+        || words_have_any(
+            words,
+            &[
+                "paid",
+                "paye",
+                "pagado",
+                "bezahlt",
+                "odenen",
+                "odenecek",
+                "payment",
+                "payments",
+                "debit",
+                "credit",
+                "card",
+                "visa",
+                "mastercard",
+                "amex",
+                "carte",
+                "karte",
+                "tarjeta",
+                "cartao",
+                "ec",
+                "transfer",
+                "upi",
+                "venmo",
+                "zelle",
+                "promptpay",
+                "pay",
+                "payable",
+                "实付",
+                "实收",
+                "お支払",
+                "お支払い",
+                "ยอดชำระ",
+                "ชำระ",
+                "ชาระ",
+                "dibayar",
+                "settled",
+                "settlement",
+                "支付",
+                "付款",
+                "已付",
+                "支払",
+                "支払い",
+                "カード",
+                "クレジット",
+                "현금",
+                "카드",
+                "결제",
+                "지불",
+                "완납",
+                "จ่าย",
+                "บัตร",
+                "بطاقة",
+                "مدفوع",
+                "الدفع",
+                "karta",
+                "zaplacono",
+                "zapłacono",
+                "pago",
+                "paiement",
+                "zahlung",
+                "cartão",
+                "pagamento",
+                "carta",
+                "pagato",
+                "kartu",
+                "bayar",
+                "kad",
+                "tien mat",
+                "the",
+                "da thanh toan",
+                "kiraya",
+                "pamasahe",
+            ],
+        )
+}
 fn line_has_installment_word(words: &[String]) -> bool {
     words.iter().any(|word| {
         let trimmed = word.trim_matches(|ch: char| !ch.is_alphanumeric());
@@ -6248,13 +6242,6 @@ fn has_unresolved_symbol_guard(text: &str, words: &[String]) -> bool {
     families.count_ones() > 1
 }
 
-fn line_has_word(tokens: &[String], words: &[&str]) -> bool {
-    tokens.iter().any(|token| {
-        let normalized = normalize_label_token(token);
-        words.contains(&normalized.as_str())
-    })
-}
-
 fn cash_change_delta(infos: &[LineInfo], code: &str, exponent: u8, style: SepStyle) -> Option<i64> {
     let mut cash: Option<i64> = None;
     let mut change: Option<i64> = None;
@@ -6262,47 +6249,9 @@ fn cash_change_delta(infos: &[LineInfo], code: &str, exponent: u8, style: SepSty
         if info.amounts.is_empty() {
             continue;
         }
-        let normalized_tokens: Vec<String> = info
-            .tokens
-            .iter()
-            .map(|token| normalize_label_token(token))
-            .collect();
-        let line_has_phrase = |phrase: &[&str]| {
-            phrase.len() <= normalized_tokens.len()
-                && normalized_tokens.windows(phrase.len()).any(|window| {
-                    window
-                        .iter()
-                        .zip(phrase.iter())
-                        .all(|(word, want)| word == want)
-                })
-        };
-        let is_cash = line_has_word(
-            &info.tokens,
-            &["cash", "tendered", "bayad", "given", "gegeben"],
-        ) || line_has_phrase(&["nakit"])
-            || line_has_phrase(&["gotowka"])
-            || line_has_phrase(&["especes"])
-            || line_has_phrase(&["contanti"])
-            || line_has_phrase(&["contant"])
-            || line_has_phrase(&["dinheiro"])
-            || line_has_phrase(&["efectivo"])
-            || line_has_phrase(&["tunai"]);
-        let is_change = line_has_word(
-            &info.tokens,
-            &[
-                "change",
-                "sukli",
-                "wechselgeld",
-                "cambio",
-                "retour",
-                "vraceno",
-            ],
-        ) || line_has_phrase(&["para", "ustu"])
-            || line_has_phrase(&["rendu"])
-            || line_has_phrase(&["resto"])
-            || line_has_phrase(&["troco"])
-            || line_has_phrase(&["kembalian"])
-            || line_has_phrase(&["tres"]);
+        let words = line_words(info);
+        let is_cash = line_is_cash_given(&words);
+        let is_change = line_has_change_word(&words);
         if !is_cash && !is_change {
             continue;
         }
@@ -6716,6 +6665,9 @@ fn line_has_new_balance_word(words: &[String]) -> bool {
                 | ("nuovo", "saldo")
                 | ("saldo", "attuale")
                 | ("bagong", "balanse")
+                | ("outstanding", "balance")
+                | ("current", "balance")
+                | ("total", "balance")
         )
     }) || words
         .iter()
@@ -6741,16 +6693,15 @@ fn line_has_non_balance_card_word(words: &[String]) -> bool {
     )
 }
 
-fn statement_balance_proven_by_rows(
+fn statement_balance_row_sum(
     infos: &[LineInfo],
     chosen_line_index: usize,
-    target_value: i64,
     parse_code: &str,
     exponent: u8,
     style: SepStyle,
-) -> bool {
-    let mut sum = 0i64;
+) -> (usize, i64) {
     let mut rows = 0usize;
+    let mut sum = 0i64;
     for (line_index, info) in infos.iter().enumerate() {
         if line_index == chosen_line_index || info.amounts.is_empty() {
             continue;
@@ -6776,22 +6727,14 @@ fn statement_balance_proven_by_rows(
             && (line_has_payment_word(&words)
                 || line_has_discount_word(&words)
                 || line_has_deduction_word(&words)
+                || words_have_any(&words, REFUND_WORDS)
                 || words_have_any(
                     &words,
                     &[
                         "credit",
                         "credits",
                         "gutschrift",
-                        "erstattung",
-                        "refund",
-                        "refunds",
-                        "refunded",
                         "retourne",
-                        "rembourse",
-                        "reembolso",
-                        "reembolsado",
-                        "devolucion",
-                        "devuelto",
                         "paiements",
                         "zahlungen",
                         "pagos",
@@ -6808,7 +6751,7 @@ fn statement_balance_proven_by_rows(
         sum = sum.checked_add(value).unwrap_or(i64::MAX);
         rows += 1;
     }
-    rows > 0 && sum == target_value
+    (rows, sum)
 }
 
 const REFUND_WORDS: &[&str] = &[
@@ -6998,6 +6941,116 @@ fn line_is_total_target(info: &LineInfo, words: &[String]) -> bool {
     })
 }
 
+fn line_has_vat_exempt_word(words: &[String]) -> bool {
+    let has_vat = words.iter().any(|word| word.contains("vat"));
+    let has_exempt = words
+        .iter()
+        .any(|word| word.contains("exempt") || word.contains("zero"));
+    has_vat && has_exempt
+}
+
+const TICKET_TRANSPORT_WORDS: &[&str] = &[
+    "fare", "fares", "airfare", "bus", "jeepney", "ferry", "rail", "railway", "train", "transit",
+    "shuttle", "taxi", "cab", "pamasahe", "pasahe", "boarding",
+];
+
+const PARKING_TOLL_WORDS: &[&str] = &["parking", "toll"];
+
+const PARKING_PROOF_WORDS: &[&str] = &[
+    "fee", "fees", "rate", "rates", "ticket", "tickets", "plate", "plates", "hours", "hour", "hrs",
+    "km", "kms", "vehicle", "car", "van", "motor", "truck", "entry", "exit",
+];
+
+const TICKET_CONTEXT_WORDS: &[&str] = &[
+    "trip",
+    "plate",
+    "km",
+    "kms",
+    "kilometre",
+    "kilometres",
+    "kilometer",
+    "kilometers",
+    "ticket",
+    "tickets",
+    "coach",
+    "passenger",
+    "passengers",
+];
+
+const TICKET_METADATA_EXTRA_WORDS: &[&str] = &[
+    "seat",
+    "seats",
+    "class",
+    "classes",
+    "trips",
+    "plates",
+    "coaches",
+    "hour",
+    "hours",
+    "hrs",
+    "pax",
+    "gate",
+    "platform",
+    "zone",
+    "bay",
+    "slot",
+    "item",
+    "items",
+    "qty",
+    "quantity",
+    "pcs",
+    "pieces",
+    "no",
+    "number",
+    "tin",
+    "or",
+    "ref",
+    "reference",
+    "receipt",
+    "invoice",
+    "id",
+    "account",
+    "date",
+    "time",
+    "phone",
+    "mobile",
+    "card",
+    "gcash",
+    "maya",
+];
+
+fn line_is_ticket_metadata(words: &[String]) -> bool {
+    words_have_any(words, TICKET_CONTEXT_WORDS)
+        || words_have_any(words, TICKET_METADATA_EXTRA_WORDS)
+}
+
+fn line_is_bare_count_line(info: &LineInfo, words: &[String]) -> bool {
+    if info.amounts.is_empty() {
+        return false;
+    }
+    let all_bare = info
+        .amounts
+        .iter()
+        .all(|token| !token.raw.had_sep && !token.raw.has_currency);
+    if !all_bare {
+        return false;
+    }
+    let has_alpha_word = words
+        .iter()
+        .any(|word| word.chars().any(|ch| ch.is_alphabetic()));
+    !has_alpha_word || line_is_ticket_metadata(words)
+}
+
+fn has_ticket_context(infos: &[LineInfo]) -> bool {
+    infos.iter().any(|info| {
+        let words = line_words(info);
+        words_have_any(&words, TICKET_TRANSPORT_WORDS)
+            || words_have_any(&words, TICKET_CONTEXT_WORDS)
+            || (words_have_any(&words, PARKING_TOLL_WORDS)
+                && words_have_any(&words, PARKING_PROOF_WORDS))
+    })
+}
+
 fn fare_total_resolution(
     infos: &[LineInfo],
     parse_code: &str,
@@ -7007,8 +7060,8 @@ fn fare_total_resolution(
     let mut fare_sum = 0i64;
     let mut fare_values = Vec::new();
     let mut component_sum = 0i64;
+    let mut component_lines = 0usize;
     let mut change_sum = 0i64;
-    let mut has_component_line = false;
     let mut payment_targets = Vec::new();
     let mut total_targets = Vec::new();
     for info in infos {
@@ -7016,11 +7069,22 @@ fn fare_total_resolution(
             continue;
         }
         let words = line_words(info);
+        if line_is_total_target(info, &words) {
+            if let Some(value) = parsed_line_signed_by_sign(info, parse_code, exponent, style) {
+                if value != 0 {
+                    total_targets.push(value.abs());
+                }
+            }
+            continue;
+        }
         if line_is_fare_line(info, &words) {
             if let Some(value) = parsed_line_signed_by_sign(info, parse_code, exponent, style) {
                 fare_sum += value;
                 fare_values.push(value);
             }
+            continue;
+        }
+        if line_is_bare_count_line(info, &words) {
             continue;
         }
         let Some(mut value) = parsed_line_signed_by_sign(info, parse_code, exponent, style) else {
@@ -7041,23 +7105,19 @@ fn fare_total_resolution(
                         LabelKind::AmountPaid | LabelKind::Received | LabelKind::Payment
                     )
             });
-        let is_total_target = line_is_total_target(info, &words);
-        if is_total_target || is_payment_target {
-            let magnitude = value.abs();
-            if is_total_target {
-                total_targets.push(magnitude);
-            } else if is_payment_target {
-                payment_targets.push(magnitude);
-            }
+        if is_payment_target {
+            payment_targets.push(value.abs());
             continue;
         }
         if value > 0 && line_has_discount_word(&words) {
             value = -value;
         }
         component_sum = component_sum.checked_add(value).unwrap_or(i64::MAX);
-        has_component_line = true;
+        component_lines += 1;
     }
-    if fare_values.is_empty() {
+    let ticket_context = has_ticket_context(infos);
+    let has_component_line = component_lines > 0;
+    if fare_values.is_empty() && !(ticket_context && has_component_line) {
         return None;
     }
     let parts = fare_sum.checked_add(component_sum).unwrap_or(i64::MAX);
@@ -7070,23 +7130,343 @@ fn fare_total_resolution(
         if all_totals_ok && all_payments_ok {
             return Some(FareResolution::Sure(parts));
         }
-        if total_targets.is_empty() {
-            let unique_payments = unique_values(&payment_targets);
-            if unique_payments.len() == 1 && fare_values.contains(&unique_payments[0]) {
-                return Some(FareResolution::Sure(unique_payments[0]));
+        if !total_targets.is_empty() {
+            let unique_totals = unique_values(&total_targets);
+            if unique_totals.len() != 1 {
+                return Some(FareResolution::Ask);
             }
-            return Some(FareResolution::Ask);
+            let total = unique_totals[0];
+            if !payment_targets.is_empty() {
+                let payments_agree = payment_targets.iter().all(|&value| {
+                    value == total
+                        || (change_sum > 0
+                            && value > total
+                            && value.checked_sub(change_sum) == Some(total))
+                });
+                if !payments_agree {
+                    return Some(FareResolution::Ask);
+                }
+            }
+            return Some(FareResolution::Sure(total));
         }
-        let unique_totals = unique_values(&total_targets);
-        if unique_totals.len() == 1 {
-            return Some(FareResolution::Sure(unique_totals[0]));
+        let unique_payments = unique_values(&payment_targets);
+        if unique_payments.len() == 1 && fare_values.contains(&unique_payments[0]) {
+            return Some(FareResolution::Sure(unique_payments[0]));
         }
         return Some(FareResolution::Ask);
     }
     if change_sum == 0 && !has_component_line {
         return Some(FareResolution::Sure(fare_sum));
     }
+    if fare_values.is_empty()
+        && ticket_context
+        && component_lines == 1
+        && change_sum == 0
+        && component_sum > 0
+    {
+        return Some(FareResolution::Sure(component_sum));
+    }
     Some(FareResolution::Ask)
+}
+
+fn line_has_balance_word(words: &[String]) -> bool {
+    words
+        .iter()
+        .any(|word| word.contains("balance") || word == "balanse")
+}
+
+fn line_is_post_total_deduction(words: &[String]) -> bool {
+    if line_has_balance_word(words) {
+        return false;
+    }
+    if words_have_any(
+        words,
+        &["total", "net", "due", "payable", "after", "balance"],
+    ) {
+        return false;
+    }
+    line_has_discount_word(words)
+        || line_has_vat_exempt_word(words)
+        || words_have_any(words, &["less", "minus", "senior", "pwd", "sc"])
+}
+
+fn line_is_cash_given(words: &[String]) -> bool {
+    words_have_any(words, CASH_WORDS)
+}
+
+enum SimpleResolution {
+    Sure(i64, &'static str),
+    Ask(Option<i64>, &'static str),
+}
+
+fn post_total_discount_resolution(
+    infos: &[LineInfo],
+    parse_code: &str,
+    exponent: u8,
+    style: SepStyle,
+    cash_delta: Option<i64>,
+) -> Option<SimpleResolution> {
+    if infos
+        .iter()
+        .any(|info| line_has_balance_word(&line_words(info)))
+    {
+        return None;
+    }
+    let mut base: Option<(usize, i64)> = None;
+    for (line_index, info) in infos.iter().enumerate() {
+        if info.amounts.is_empty() {
+            continue;
+        }
+        let words = line_words(info);
+        if words.is_empty() {
+            continue;
+        }
+        let total_like = info.spans.iter().any(|span| {
+            span.kind != LabelKind::Excluded
+                && matches!(
+                    span.kind,
+                    LabelKind::Total | LabelKind::AmountDue | LabelKind::TotalCharged
+                )
+        });
+        let has_excluded_span = info
+            .spans
+            .iter()
+            .any(|span| span.kind == LabelKind::Excluded);
+        if !total_like || has_excluded_span {
+            continue;
+        }
+        let Some(base_value) = parsed_line_value(info, parse_code, exponent, style) else {
+            continue;
+        };
+        if base_value <= 0 {
+            continue;
+        }
+        let has_later_deduction =
+            infos
+                .iter()
+                .enumerate()
+                .skip(line_index + 1)
+                .any(|(_, later)| {
+                    !later.amounts.is_empty()
+                        && line_is_post_total_deduction(&line_words(later))
+                        && parsed_line_value(later, parse_code, exponent, style).is_some()
+                });
+        if has_later_deduction {
+            base = Some((line_index, base_value));
+            break;
+        }
+    }
+    let (base_index, base_value) = base?;
+    let mut deduction_sum = 0i64;
+    for info in infos.iter().skip(base_index + 1) {
+        if info.amounts.is_empty() {
+            continue;
+        }
+        let words = line_words(info);
+        if line_is_post_total_deduction(&words) {
+            if let Some(value) = parsed_line_value(info, parse_code, exponent, style) {
+                if value > 0 {
+                    deduction_sum += value;
+                }
+            }
+        }
+    }
+    if deduction_sum <= 0 {
+        return None;
+    }
+    let mut lower_values = Vec::new();
+    for info in infos.iter().skip(base_index + 1) {
+        if info.amounts.is_empty() {
+            continue;
+        }
+        let words = line_words(info);
+        if line_is_post_total_deduction(&words)
+            || line_has_change_word(&words)
+            || line_is_cash_given(&words)
+            || line_has_deposit_word(&words)
+            || line_has_installment_word(&words)
+        {
+            continue;
+        }
+        if info
+            .amounts
+            .iter()
+            .all(|token| !token.raw.had_sep && !token.raw.has_currency)
+        {
+            continue;
+        }
+        if let Some(value) = parsed_line_value(info, parse_code, exponent, style) {
+            if value > 0 && value < base_value {
+                lower_values.push(value);
+            }
+        }
+    }
+    let expected = base_value - deduction_sum;
+    let unique_lower = unique_values(&lower_values);
+    if unique_lower.len() > 1 {
+        return Some(SimpleResolution::Ask(Some(base_value), "discount_unproven"));
+    }
+    if let Some(&answer) = unique_lower.first() {
+        if answer == expected {
+            if let Some(delta) = cash_delta {
+                if delta != answer {
+                    return Some(SimpleResolution::Ask(Some(base_value), "discount_unproven"));
+                }
+            }
+            return Some(SimpleResolution::Sure(answer, "discount_after_total"));
+        }
+        return Some(SimpleResolution::Ask(Some(base_value), "discount_unproven"));
+    }
+    if let Some(delta) = cash_delta {
+        if delta == expected && expected > 0 {
+            return Some(SimpleResolution::Sure(expected, "discount_after_total"));
+        }
+    }
+    Some(SimpleResolution::Ask(Some(base_value), "discount_unproven"))
+}
+
+fn line_has_bill_reduction_word(words: &[String]) -> bool {
+    line_has_payment_word(words)
+        || line_has_deduction_word(words)
+        || words_have_any(
+            words,
+            &[
+                "coverage",
+                "coverages",
+                "covered",
+                "hmo",
+                "philhealth",
+                "medicare",
+                "insurance",
+                "insurer",
+                "scholarship",
+                "scholarships",
+                "grant",
+                "grants",
+                "subsidy",
+                "subsidies",
+                "aid",
+                "assistance",
+            ],
+        )
+}
+
+fn line_is_scheduled_part_payment(words: &[String]) -> bool {
+    let has_pay_word = line_has_payment_word(words)
+        || words_have_any(words, &["part", "partial", "installment", "instalment"]);
+    let has_deadline_word = words_have_any(
+        words,
+        &["by", "before", "until", "till", "through", "thru", "on"],
+    );
+    has_pay_word && has_deadline_word
+}
+
+fn bill_balance_resolution(
+    kind: DocumentKind,
+    infos: &[LineInfo],
+    parse_code: &str,
+    exponent: u8,
+    style: SepStyle,
+) -> Option<SimpleResolution> {
+    if !matches!(kind, DocumentKind::Bill | DocumentKind::Invoice) {
+        return None;
+    }
+    if infos
+        .iter()
+        .any(|info| line_is_scheduled_part_payment(&line_words(info)))
+    {
+        return None;
+    }
+    let mut base: Option<(usize, i64)> = None;
+    for (line_index, info) in infos.iter().enumerate() {
+        if info.amounts.is_empty() {
+            continue;
+        }
+        let words = line_words(info);
+        if line_has_balance_word(&words) {
+            continue;
+        }
+        let total_like = info.spans.iter().any(|span| {
+            span.kind != LabelKind::Excluded
+                && matches!(
+                    span.kind,
+                    LabelKind::Total | LabelKind::TotalCharged | LabelKind::AmountDue
+                )
+        }) || words.iter().any(|word| is_total_word(word));
+        if !total_like {
+            continue;
+        }
+        if let Some(value) = parsed_line_value(info, parse_code, exponent, style) {
+            if value > 0 {
+                base = Some((line_index, value));
+                break;
+            }
+        }
+    }
+    let (base_index, base_value) = base?;
+    let mut balances: Vec<(usize, i64, LabelKind)> = Vec::new();
+    for (line_index, info) in infos.iter().enumerate() {
+        if line_index <= base_index || info.amounts.is_empty() {
+            continue;
+        }
+        let words = line_words(info);
+        if !line_has_balance_word(&words) {
+            continue;
+        }
+        if line_has_non_balance_card_word(&words)
+            || words_have_any(&words, &["previous", "prior", "minimum", "credit"])
+        {
+            continue;
+        }
+        let Some(value) = parsed_line_value(info, parse_code, exponent, style) else {
+            continue;
+        };
+        if value <= 0 {
+            continue;
+        }
+        let kind = if words.iter().any(|word| word == "due") {
+            LabelKind::AmountDue
+        } else {
+            LabelKind::Balance
+        };
+        balances.push((line_index, value, kind));
+    }
+    let first_balance = balances.first().copied()?;
+    let balance_value = first_balance.1;
+    if balances.iter().any(|(_, value, _)| *value != balance_value) {
+        return Some(SimpleResolution::Ask(None, "balance_unproven"));
+    }
+    let balance_index = first_balance.0;
+    let mut reduction_sum = 0i64;
+    let mut reductions = 0usize;
+    for (line_index, info) in infos.iter().enumerate() {
+        if line_index == base_index || line_index == balance_index || info.amounts.is_empty() {
+            continue;
+        }
+        let words = line_words(info);
+        if !line_has_bill_reduction_word(&words) || words.iter().any(|w| is_total_word(w)) {
+            continue;
+        }
+        if let Some(value) = parsed_line_value(info, parse_code, exponent, style) {
+            if value > 0 {
+                reduction_sum += value;
+                reductions += 1;
+            }
+        }
+    }
+    if reductions == 0 {
+        return None;
+    }
+    let expected = base_value - reduction_sum;
+    if balance_value == expected && base_value > balance_value {
+        let reason = match first_balance.2 {
+            LabelKind::AmountDue => "amount_due",
+            _ => "balance_label",
+        };
+        Some(SimpleResolution::Sure(balance_value, reason))
+    } else {
+        Some(SimpleResolution::Ask(None, "balance_unproven"))
+    }
 }
 
 fn is_subtotal_line(words: &[String]) -> bool {
@@ -7338,36 +7718,64 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
     }
     let cash_delta = cash_change_delta(&infos, parse_code, exponent, style);
 
+    // Choice order: (1) ticket/fare breakdown, (2) post-total discounts,
+    // (3) bill total less payments/coverages, (4) strong labeled candidate
+    // (statement minimum proof inside), (5) unlabeled settlement fallback.
+    let simple_reading = |outcome: Option<i64>,
+                          direction: MoneyDirection,
+                          force_check: bool,
+                          reason: &'static str| {
+        AmountReading {
+            total_minor: outcome,
+            currency: if currency_unknown {
+                None
+            } else {
+                currency.clone()
+            },
+            money_direction: Some(direction),
+            amount_needs_check: force_check || (!currency_unknown && currency_needs_check),
+            currency_is_guess: if currency_unknown {
+                false
+            } else {
+                currency_is_guess
+            },
+            reason,
+        }
+    };
     if let Some(fare) = fare_total_resolution(&infos, parse_code, exponent, style) {
         let fare_direction = direction_for(kind, &words, Some(LabelKind::Fare));
         return match fare {
-            FareResolution::Sure(amount) => AmountReading {
-                total_minor: Some(amount),
-                currency: if currency_unknown { None } else { currency },
-                money_direction: Some(fare_direction),
-                amount_needs_check: !currency_unknown && currency_needs_check,
-                currency_is_guess: if currency_unknown {
-                    false
-                } else {
-                    currency_is_guess
-                },
-                reason: "fare_breakdown",
-            },
-            FareResolution::Ask => AmountReading {
-                total_minor: None,
-                currency: if currency_unknown { None } else { currency },
-                money_direction: Some(fare_direction),
-                amount_needs_check: true,
-                currency_is_guess: if currency_unknown {
-                    false
-                } else {
-                    currency_is_guess
-                },
-                reason: "fare_unreconciled",
-            },
+            FareResolution::Sure(amount) => {
+                simple_reading(Some(amount), fare_direction, false, "fare_breakdown")
+            }
+            FareResolution::Ask => simple_reading(None, fare_direction, true, "fare_unreconciled"),
+        };
+    }
+    if let Some(resolution) =
+        post_total_discount_resolution(&infos, parse_code, exponent, style, cash_delta)
+    {
+        return match resolution {
+            SimpleResolution::Sure(amount, reason) => {
+                simple_reading(Some(amount), direction, false, reason)
+            }
+            SimpleResolution::Ask(amount, reason) => {
+                simple_reading(amount, direction, true, reason)
+            }
+        };
+    }
+    if let Some(resolution) = bill_balance_resolution(kind, &infos, parse_code, exponent, style) {
+        return match resolution {
+            SimpleResolution::Sure(amount, reason) => {
+                simple_reading(Some(amount), direction, false, reason)
+            }
+            SimpleResolution::Ask(amount, reason) => {
+                simple_reading(amount, direction, true, reason)
+            }
         };
     }
 
+    // Strong labeled candidate: highest priority label wins; statement balances
+    // still need their minimum payment and rows checked before becoming sure.
     if !labeled.is_empty() {
         let max_priority = labeled
             .iter()
@@ -7498,9 +7906,31 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                     .iter()
                     .all(|candidate| candidate.kind == LabelKind::Total)
             {
-                resolved_grand = corroborated_grand_total_index(
-                    &infos, &best, &parsed, parse_code, exponent, style,
-                );
+                let strong_indices: Vec<usize> = best
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, candidate)| {
+                        infos
+                            .get(candidate.line_index)
+                            .map(|info| line_words(info).iter().any(|word| word.contains("ทงสน")))
+                            .unwrap_or(false)
+                    })
+                    .map(|(index, _)| index)
+                    .collect();
+                if !strong_indices.is_empty() {
+                    let strong_value = parsed[strong_indices[0]].0.minor_units;
+                    if strong_indices
+                        .iter()
+                        .all(|&index| parsed[index].0.minor_units == strong_value)
+                    {
+                        resolved_grand = Some(strong_indices[0]);
+                    }
+                }
+                if resolved_grand.is_none() {
+                    resolved_grand = corroborated_grand_total_index(
+                        &infos, &best, &parsed, parse_code, exponent, style,
+                    );
+                }
             }
             if resolved_grand.is_none() {
                 return AmountReading {
@@ -7612,67 +8042,6 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                 parsed_line_value(info, parse_code, exponent, style).filter(|value| *value > 0)
             })
             .sum::<i64>();
-        let mut discount_unproven = false;
-        if let Some((base_line_index, base_value)) = base_total {
-            let payments_cover_total =
-                payment_and_deposit_total > 0 && payment_and_deposit_total == base_value;
-            let has_discount_after_base = infos.iter().enumerate().any(|(line_index, info)| {
-                line_index > base_line_index
-                    && !info.amounts.is_empty()
-                    && line_has_discount_word(&line_words(info))
-            });
-            let mut lower_values = Vec::new();
-            for (line_index, info) in infos.iter().enumerate() {
-                if line_index <= base_line_index || info.amounts.is_empty() {
-                    continue;
-                }
-                let words = line_words(info);
-                if line_has_change_word(&words)
-                    || line_has_installment_word(&words)
-                    || line_has_deduction_word(&words)
-                    || line_has_deposit_word(&words)
-                    || line_has_discount_word(&words)
-                {
-                    continue;
-                }
-                let is_settlement = line_has_payment_word(&words)
-                    || info.spans.iter().any(|span| {
-                        span.kind != LabelKind::Excluded
-                            && matches!(
-                                span.kind,
-                                LabelKind::AmountPaid
-                                    | LabelKind::Received
-                                    | LabelKind::Payment
-                                    | LabelKind::AmountDue
-                            )
-                    });
-                if !is_settlement {
-                    continue;
-                }
-                if let Some(value) = parsed_line_value(info, parse_code, exponent, style) {
-                    if value > 0 && value < base_value {
-                        lower_values.push(value);
-                    }
-                }
-            }
-            if !payments_cover_total {
-                if !lower_values.is_empty() {
-                    let unique = unique_values(&lower_values);
-                    let expected = base_value - deduction_sum;
-                    if deduction_sum > 0 && unique.len() == 1 && unique[0] == expected {
-                        if chosen_kind == LabelKind::Total {
-                            parsed_amount.minor_units = unique[0];
-                        } else if parsed_amount.minor_units != unique[0] {
-                            discount_unproven = true;
-                        }
-                    } else {
-                        discount_unproven = true;
-                    }
-                } else if has_discount_after_base {
-                    discount_unproven = true;
-                }
-            }
-        }
         let mut deposit_ambiguity = false;
         if matches!(chosen_kind, LabelKind::Total | LabelKind::AmountDue) {
             let deposit_sum = infos
@@ -7758,14 +8127,48 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                     if let Ok(total_amount) =
                         parse_with_style(&candidate.raw.numeric, parse_code, exponent, style)
                     {
-                        if total_amount.minor_units > parsed_amount.minor_units {
-                            let difference = total_amount.minor_units - parsed_amount.minor_units;
-                            let explained_by_credit = (deduction_sum > 0
-                                && deduction_sum == difference)
-                                || infos.iter().any(|info| {
-                                    let words = line_words(info);
-                                    line_has_credit_or_discount_word(&words)
-                                        && info.amounts.iter().any(|token| {
+                        if total_amount.minor_units != parsed_amount.minor_units {
+                            let difference =
+                                (total_amount.minor_units - parsed_amount.minor_units).abs();
+                            let explained_by_credit = total_amount.minor_units
+                                > parsed_amount.minor_units
+                                && ((deduction_sum > 0 && deduction_sum == difference)
+                                    || infos.iter().any(|info| {
+                                        let words = line_words(info);
+                                        line_has_credit_or_discount_word(&words)
+                                            && info.amounts.iter().any(|token| {
+                                                parse_with_style(
+                                                    &token.raw.numeric,
+                                                    parse_code,
+                                                    exponent,
+                                                    style,
+                                                )
+                                                .map(|value| value.minor_units == difference)
+                                                .unwrap_or(false)
+                                            })
+                                    }));
+                            let explained_by_addon = total_amount.minor_units
+                                < parsed_amount.minor_units
+                                && (amount_due_with_fee
+                                    || service_fee_amount(&infos, parse_code, exponent, style)
+                                        .map(|fee| fee == difference)
+                                        .unwrap_or(false)
+                                    || infos.iter().any(|info| {
+                                        let words = line_words(info);
+                                        words_have_any(
+                                            &words,
+                                            &[
+                                                "fee",
+                                                "fees",
+                                                "surcharge",
+                                                "surcharges",
+                                                "tip",
+                                                "tips",
+                                                "service",
+                                                "delivery",
+                                                "shipping",
+                                            ],
+                                        ) && info.amounts.iter().any(|token| {
                                             parse_with_style(
                                                 &token.raw.numeric,
                                                 parse_code,
@@ -7775,8 +8178,14 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                                             .map(|value| value.minor_units == difference)
                                             .unwrap_or(false)
                                         })
-                                });
-                            if !explained_by_credit {
+                                    }));
+                            let explained = if total_amount.minor_units > parsed_amount.minor_units
+                            {
+                                explained_by_credit
+                            } else {
+                                explained_by_addon
+                            };
+                            if !explained {
                                 total_due_mismatch = true;
                             }
                         }
@@ -7816,22 +8225,20 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                     .map(|amount| amount.minor_units > parsed_amount.minor_units)
                     .unwrap_or(false)
             });
+        let chosen_statement_words = infos
+            .get(chosen_line_index)
+            .map(line_words)
+            .unwrap_or_default();
+        let has_minimum_line = infos
+            .iter()
+            .any(|info| !info.amounts.is_empty() && line_has_minimum_payment(&line_words(info)));
+        let (statement_rows, statement_row_sum) =
+            statement_balance_row_sum(&infos, chosen_line_index, parse_code, exponent, style);
+        let statement_proven = statement_rows > 0 && statement_row_sum == parsed_amount.minor_units;
         let statement_minimum_ambiguity = chosen_kind == LabelKind::StatementBalance
-            && infos
-                .get(chosen_line_index)
-                .map(|info| line_has_new_balance_word(&line_words(info)))
-                .unwrap_or(false)
-            && infos.iter().any(|info| {
-                !info.amounts.is_empty() && line_has_minimum_payment(&line_words(info))
-            })
-            && !statement_balance_proven_by_rows(
-                &infos,
-                chosen_line_index,
-                parsed_amount.minor_units,
-                parse_code,
-                exponent,
-                style,
-            );
+            && has_minimum_line
+            && (line_has_new_balance_word(&chosen_statement_words) || statement_rows > 0)
+            && !statement_proven;
         let refund_after_total = matches!(chosen_kind, LabelKind::Total | LabelKind::AmountDue)
             && infos.iter().enumerate().any(|(line_index, info)| {
                 line_index > chosen_line_index
@@ -7943,7 +8350,6 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                 || paid_on_bill
                 || amount_due_with_fee
                 || total_due_mismatch
-                || discount_unproven
                 || deposit_ambiguity
                 || part_payment_bigger_balance
                 || statement_minimum_ambiguity
@@ -7958,6 +8364,8 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
         };
     }
 
+    // Unlabeled fallback: only a single settlement figure on or after the last
+    // label may be chosen, and its blockers are checked in one place below.
     let has_money_label = infos.iter().any(|info| {
         info.spans
             .iter()
