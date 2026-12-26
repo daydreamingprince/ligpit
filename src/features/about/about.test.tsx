@@ -67,6 +67,13 @@ describe('About', () => {
     expect(screen.getByRole('dialog').querySelector('.about-letter')!.textContent).toBe(EXACT);
   });
 
+  it('says plainly that files never leave and that a synced folder is copied by its service', () => {
+    open();
+    expect(screen.getByRole('dialog').querySelector('.about-private')!.textContent).toBe(
+      'Ligpit never sends your files anywhere. If your folder syncs to a cloud service, that service copies them.',
+    );
+  });
+
   it('asks for each link by name and shows its address', () => {
     const onOpenLink = open();
     fireEvent.click(screen.getByRole('button', { name: 'Support Ligpit' }));

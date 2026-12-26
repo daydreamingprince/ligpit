@@ -96,6 +96,15 @@ export const SCENES: Record<string, Scene> = {
     ['2026-12-11', 'Quay Hardware', 'Home', '-4500', { currency: 'JPY' }],
   ])),
   'money-year': moneyPage('Money, the year', moneyDemo(), keyOn('y')),
+  'money-year-large': moneyPage(
+    'Money, the year with the largest amounts',
+    moneyDemo(
+      ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'].map(
+        (month) => [`2026-${month}-15`, 'Corner Shop', 'Home', '123456789'],
+      ),
+    ),
+    keyOn('y'),
+  ),
   'money-paper': moneyPage('Money, a paper brought out', moneyDemo(), () =>
     document.querySelector<HTMLElement>('[data-line="PHP/Eating out/Kopi Alon"]')?.click()),
   'amount-known': amount('A receipt with its amount', 'receipt', read),
