@@ -1009,18 +1009,9 @@ const CONTRAST_SCENES = [
   'remove-only', 'remove-no-bin',
 ];
 
-function ownerQuestion(item: { selector: string; text: string }, theme: Theme) {
-  // Recorded in the q90 report with pictures and numbers; all are owner approvals of visible look.
-  if (theme === 'light' && item.selector.startsWith('button.remove-ask "Remove…"')) return 'Remove… 4.04:1 on the desk shadow';
-  if (item.selector.startsWith('span.mono "https://github.com/sponsors/')) return 'About address under the letter shadow';
-  if (theme === 'dark' && item.selector.startsWith('button.primary.large "Support Ligpit"')) return 'Support Ligpit under the letter shadow';
-  return null;
-}
-
 test('text and controls have readable contrast against the pixels really behind them, light and dark', async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 780 });
   const unexpected: string[] = [];
-  const owner: string[] = [];
   for (const theme of THEMES) {
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
     for (const name of CONTRAST_SCENES) {
@@ -1031,9 +1022,7 @@ test('text and controls have readable contrast against the pixels really behind 
       }
       const report = await measureTextContrast(page);
       for (const item of report.failures) {
-        const why = ownerQuestion(item, theme);
-        if (why) owner.push(`${theme} ${name} ${item.selector}: ${item.ratio}:1 (${why})`);
-        else unexpected.push(`${theme} ${name} ${item.selector}: ${item.ratio}:1 for "${item.text}" ${item.fg} on ${item.bg}`);
+        unexpected.push(`${theme} ${name} ${item.selector}: ${item.ratio}:1 for "${item.text}" ${item.fg} on ${item.bg}`);
       }
       const edges = await measureControlEdges(page);
       for (const item of edges.failures) {
@@ -1042,8 +1031,7 @@ test('text and controls have readable contrast against the pixels really behind 
       }
     }
   }
-  expect(owner.length, 'owner questions measured').toBeGreaterThan(0);
-  expect(unexpected, 'contrast failures that are not owner questions').toEqual([]);
+  expect(unexpected, 'contrast failures').toEqual([]);
 });
 
 test('focus, hover and disabled states are measured against their real backgrounds', async ({ page }) => {
@@ -1093,14 +1081,10 @@ test('focus, hover and disabled states are measured against their real backgroun
   const update = page.getByRole('button', { name: 'Update' });
   await update.focus();
   text = await measureTextContrast(page);
-  for (const item of text.failures) {
-    if (!ownerQuestion(item, 'light')) unexpected.push(`update focus ${item.selector}: ${item.ratio}:1`);
-  }
+  for (const item of text.failures) unexpected.push(`update focus ${item.selector}: ${item.ratio}:1`);
   await update.hover();
   text = await measureTextContrast(page);
-  for (const item of text.failures) {
-    if (!ownerQuestion(item, 'light')) unexpected.push(`update hover ${item.selector}: ${item.ratio}:1`);
-  }
+  for (const item of text.failures) unexpected.push(`update hover ${item.selector}: ${item.ratio}:1`);
 
   await scene(page, 'remove-only');
   await page.locator('.stage [data-remove]').click();
@@ -1115,21 +1099,13 @@ test('focus, hover and disabled states are measured against their real backgroun
   const move = page.getByRole('button', { name: /^Move to (Trash|Recycle Bin)$/ });
   await move.hover();
   const moveHover = await measureTextContrast(page);
-  for (const item of moveHover.failures) {
-    if (item.selector.includes('remove-do')) continue;
-    unexpected.push(`remove move hover ${item.selector}: ${item.ratio}:1`);
-  }
+  for (const item of moveHover.failures) unexpected.push(`remove move hover ${item.selector}: ${item.ratio}:1`);
   await devHold(page, 'remove_file');
   await keep.focus();
   await move.click();
   await expect(page.locator('.remove-card')).toHaveAttribute('aria-busy', 'true');
   const busy = await measureTextContrast(page);
-  const busyOwner = busy.failures.filter((item) => item.selector.includes('button.secondary'));
-  expect(busyOwner.length, 'the faded busy buttons are measured for the owner').toBeGreaterThan(0);
-  for (const item of busy.failures) {
-    if (item.selector.includes('button.secondary')) continue;
-    unexpected.push(`remove busy ${item.selector}: ${item.ratio}:1`);
-  }
+  for (const item of busy.failures) unexpected.push(`remove busy ${item.selector}: ${item.ratio}:1`);
   await devRelease(page, 'remove_file');
 
   expect(unexpected).toEqual([]);
