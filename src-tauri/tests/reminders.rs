@@ -3344,6 +3344,56 @@ fn sixty_day_walks_across_both_daylight_saving_changes_keep_each_notice_once_at_
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn read_only_vault_does_not_stop_the_notice_or_change_the_record() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = new_fixture("ligpit-reminders-readonly-vault");
+    due_day_only(&fixture);
+    let hash = add_paper(
+        &fixture,
+        "Bills/2026/readonly-vault.pdf",
+        b"readonly vault paper",
+    );
+    let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
+    book.set_reminder(&hash, date(2026, 3, 14), Some("Keep this"))
+        .expect("set reminder");
+    let record_path = metadata::metadata_path(&fixture.vault, &hash);
+    let before = fs::read(&record_path).expect("record before");
+    let root = fixture.vault.clone();
+    let original = fs::metadata(&root).expect("root metadata").permissions();
+    let mut readonly = original.clone();
+    readonly.set_mode(0o555);
+    fs::set_permissions(&root, readonly).expect("make vault read-only");
+    if fs::write(root.join("probe"), b"x").is_ok() {
+        let _ = fs::remove_file(root.join("probe"));
+        fs::set_permissions(&root, original).expect("restore root");
+        eprintln!("skipping read-only vault assertion under a privileged user");
+        return;
+    }
+    let mut notifier = RecordingNotifier::default();
+    let first = book.tick(local(0, 2026, 3, 14, 9, 0), &mut notifier);
+    let second = book.tick(local(0, 2026, 3, 14, 9, 5), &mut notifier);
+    fs::set_permissions(&root, original).expect("restore root");
+    assert_eq!(
+        first.expect("tick on read-only vault"),
+        TickReport {
+            notices: 1,
+            reminders: 1
+        }
+    );
+    assert_eq!(
+        second.expect("later tick on read-only vault"),
+        TickReport::default()
+    );
+    assert_eq!(notifier.notices.len(), 1);
+    assert_eq!(
+        fs::read(&record_path).expect("record after"),
+        before,
+        "a read-only folder must not change or lose the reminder record"
+    );
+}
+
 #[test]
 fn clock_moved_back_before_due_date_then_forward_announces_once() {
     let fixture = new_fixture("ligpit-reminders-clock-back-before-due");
