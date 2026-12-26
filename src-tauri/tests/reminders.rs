@@ -1,6 +1,6 @@
 mod common;
 
-use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Timelike, Utc};
 use common::{temp_dir, write_file};
 use ligpit_lib::db::Db;
 use ligpit_lib::fsops;
@@ -3235,6 +3235,113 @@ fn snooze_and_undo_keep_working_with_a_newer_ledger() {
     );
     assert_eq!(fs::read(&ledger).expect("newer ledger read"), newer);
     assert!(set_aside_names(&fixture).is_empty());
+}
+
+#[test]
+fn sixty_day_walks_across_both_daylight_saving_changes_keep_each_notice_once_at_nine() {
+    for (prefix, change_utc, before, after, start, end, due_dates) in [
+        (
+            "ligpit-reminders-walk-spring",
+            Utc.with_ymd_and_hms(2026, 3, 8, 7, 0, 0)
+                .single()
+                .expect("spring instant"),
+            -5,
+            -4,
+            Utc.with_ymd_and_hms(2026, 1, 15, 0, 0, 0)
+                .single()
+                .expect("start"),
+            Utc.with_ymd_and_hms(2026, 3, 16, 0, 0, 0)
+                .single()
+                .expect("end"),
+            [date(2026, 3, 7), date(2026, 3, 10)],
+        ),
+        (
+            "ligpit-reminders-walk-fall",
+            Utc.with_ymd_and_hms(2026, 11, 1, 6, 0, 0)
+                .single()
+                .expect("fall instant"),
+            -4,
+            -5,
+            Utc.with_ymd_and_hms(2026, 9, 15, 0, 0, 0)
+                .single()
+                .expect("start"),
+            Utc.with_ymd_and_hms(2026, 11, 14, 0, 0, 0)
+                .single()
+                .expect("end"),
+            [date(2026, 10, 31), date(2026, 11, 2)],
+        ),
+    ] {
+        let fixture = new_fixture(prefix);
+        due_day_only(&fixture);
+        let mut book = Reminders::with_app_data(&fixture.vault, &fixture.app_data);
+        for (index, due) in due_dates.iter().enumerate() {
+            let hash = add_paper(
+                &fixture,
+                &format!("Bills/2026/walk-{index}.pdf"),
+                format!("{prefix} paper {index}").as_bytes(),
+            );
+            book.set_reminder(&hash, *due, None).expect("set reminder");
+        }
+        let mut notifier = RecordingNotifier::default();
+        let mut sent: Vec<(NaiveDate, u32, u32)> = Vec::new();
+        let before_offset = FixedOffset::east_opt(before * 3600).expect("offset");
+        let after_offset = FixedOffset::east_opt(after * 3600).expect("offset");
+        let mut now = start;
+        while now <= end {
+            let offset = if now < change_utc {
+                before_offset
+            } else {
+                after_offset
+            };
+            let local_now = now.with_timezone(&offset);
+            let report = book.tick(local_now, &mut notifier).expect("tick");
+            for _ in 0..report.notices {
+                sent.push((local_now.date_naive(), local_now.hour(), local_now.minute()));
+            }
+            now += chrono::Duration::hours(1);
+        }
+        assert_eq!(
+            sent.len(),
+            due_dates.len(),
+            "{prefix}: each reminder comes once: {sent:?}"
+        );
+        for (date, hour, minute) in &sent {
+            assert_eq!(
+                (*hour, *minute),
+                (9, 0),
+                "{prefix}: notice at 09:00 local: {sent:?}"
+            );
+            assert!(
+                due_dates.contains(date),
+                "{prefix}: notice on its local day: {sent:?}"
+            );
+        }
+        sent.sort_by_key(|(date, _, _)| *date);
+        let mut expected = due_dates.to_vec();
+        expected.sort();
+        assert_eq!(
+            sent.iter().map(|(date, _, _)| *date).collect::<Vec<_>>(),
+            expected
+        );
+        let count = notifier.notices.len();
+        assert_eq!(count, due_dates.len(), "{prefix}: no flood: {count}");
+        let last = *sent.last().expect("last notice");
+        let after_offset = FixedOffset::east_opt(after * 3600).expect("offset");
+        let last_local = after_offset
+            .from_local_datetime(
+                &last
+                    .0
+                    .and_hms_opt(last.1, last.2, 0)
+                    .expect("last local time"),
+            )
+            .single()
+            .expect("last local");
+        assert_eq!(
+            book.tick(last_local, &mut notifier).expect("repeat tick"),
+            TickReport::default()
+        );
+        assert_eq!(notifier.notices.len(), count, "{prefix}: no repeat");
+    }
 }
 
 #[test]

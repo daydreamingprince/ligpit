@@ -337,7 +337,7 @@ export class DeskStore {
   }
 
   /** The window is in front again: a drive may have been unplugged or put back. */
-  async checkFolder() {
+  async checkFolder(reload = false) {
     const { phase } = this.state;
     if (this.checking || (phase !== 'desk' && phase !== 'missing')) return;
     this.checking = true;
@@ -345,6 +345,7 @@ export class DeskStore {
       const status = await vaultStatus();
       if (status.state === 'missing') this.set({ phase: 'missing', vaultPath: status.vault ?? this.state.vaultPath });
       else if (status.state === 'ready' && this.state.phase === 'missing') await this.open(status.vault ?? undefined);
+      else if (reload && status.state === 'ready' && this.state.phase === 'desk') await this.reload();
     } catch {
       // Nothing to report: the next command will say what is wrong.
     } finally {

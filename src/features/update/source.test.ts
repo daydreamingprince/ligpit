@@ -50,18 +50,23 @@ function backend(snapshot: UpdateSnapshot, overrides: Partial<UpdateBackend> = {
 
 function make(snapshot: UpdateSnapshot, clock: { now: Date }, overrides: Partial<UpdateBackend> = {}) {
   const calls = backend(snapshot, overrides);
-  const timers: (() => void)[] = [];
+  const timers: { task: () => void; ms: number }[] = [];
+  const canceled: number[] = [];
+  let next = 0;
   const source = createRealUpdateSource({
     backend: calls,
     now: () => clock.now,
     autoListen: false,
-    schedule: (task) => {
-      timers.push(task);
-      return timers.length as unknown as ReturnType<typeof setInterval>;
+    schedule: (task, ms) => {
+      timers.push({ task, ms });
+      next += 1;
+      return next as unknown as ReturnType<typeof setInterval>;
     },
-    cancelSchedule: () => {},
+    cancelSchedule: (timer) => {
+      canceled.push(timer as unknown as number);
+    },
   });
-  return { source, calls, timers };
+  return { source, calls, timers, canceled };
 }
 
 const flush = async () => {
@@ -162,6 +167,64 @@ describe('the real update source', () => {
     expect(calls.checkDaily).toHaveBeenCalledTimes(1);
     expect(source.getState().phase.kind).toBe('idle');
     expect(source.getState().look).toBe('noInternet');
+  });
+
+  it('keeps no timer while checking is off or updates are unavailable', async () => {
+    const clock = { now: new Date(2026, 11, 25, 9, 0) };
+    const off = make(blank({ checking: false }), clock);
+    await off.source.start();
+    await flush();
+    expect(off.timers).toEqual([]);
+    off.source.stop();
+
+    const unavailable = make(blank({ available: false, checking: true }), clock);
+    await unavailable.source.start();
+    await flush();
+    expect(unavailable.timers).toEqual([]);
+    unavailable.source.stop();
+  });
+
+  it('checks at the next local midnight instead of waking every minute', async () => {
+    const clock = { now: new Date(2026, 11, 25, 9, 0) };
+    const { source, calls, timers, canceled } = make(blank({ checking: true, lastAttemptDay: '2026-12-25' }), clock);
+    await source.start();
+    await flush();
+    expect(calls.checkDaily).not.toHaveBeenCalled();
+    expect(timers).toHaveLength(1);
+    const untilMidnight = new Date(2026, 11, 26, 0, 0, 0, 0).getTime() - clock.now.getTime();
+    expect(timers[0]!.ms).toBeGreaterThanOrEqual(untilMidnight);
+    expect(timers[0]!.ms).toBeLessThanOrEqual(untilMidnight + 1000);
+    expect(timers[0]!.ms).toBeGreaterThan(60_000);
+
+    clock.now = new Date(2026, 11, 26, 0, 0, 0, 50);
+    timers[0]!.task();
+    await flush();
+    expect(calls.checkDaily).toHaveBeenCalledTimes(1);
+    expect(timers).toHaveLength(2);
+    expect(timers[1]!.ms).toBeGreaterThan(23 * 60 * 60 * 1000);
+
+    source.send({ type: 'setChecking', on: false });
+    await flush();
+    expect(canceled).toContain(2);
+    expect(timers).toHaveLength(2);
+    source.stop();
+  });
+
+  it('starts and stops the midnight timer when checking changes', async () => {
+    const clock = { now: new Date(2026, 11, 25, 9, 0) };
+    const { source, timers, canceled } = make(blank({ checking: false, lastAttemptDay: '2026-12-25' }), clock);
+    await source.start();
+    await flush();
+    expect(timers).toHaveLength(0);
+    source.send({ type: 'setChecking', on: true });
+    await flush();
+    expect(timers).toHaveLength(1);
+    expect(timers[0]!.ms).toBeGreaterThan(60_000);
+    source.send({ type: 'setChecking', on: false });
+    await flush();
+    expect(canceled).toContain(1);
+    source.stop();
+    expect(canceled).toContain(1);
   });
 
   it('waits for the papers to be quiet before restarting, and keeps next-open for the next start', async () => {

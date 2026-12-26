@@ -781,6 +781,13 @@ impl Reminders {
         self.search.as_ref().map(Arc::clone)
     }
 
+    /// True while a background search is queued or walking for a missing paper.
+    pub(crate) fn search_pending(&self) -> bool {
+        self.search
+            .as_ref()
+            .is_some_and(|search| search.has_pending())
+    }
+
     pub(crate) fn stop_search(&self) {
         if let Some(search) = &self.search {
             search.stop();
@@ -2354,6 +2361,14 @@ impl PathSearch {
         inner.negative.clear();
     }
 
+    pub(crate) fn has_pending(&self) -> bool {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        !inner.batch.is_empty() || !inner.searching.is_empty()
+    }
+
     fn enqueue(self: &Arc<Self>, items: BTreeMap<String, SearchItem>) {
         if items.is_empty() {
             return;
@@ -2556,6 +2571,11 @@ impl PathSearch {
         remaining: &mut BTreeMap<String, SearchItem>,
         found: &mut Vec<FoundPaper>,
     ) -> bool {
+        // A folder that is away for a moment must not mark its papers as gone
+        // for the rest of the session; the next hourly check searches again.
+        if !fs::symlink_metadata(&self.vault).is_ok_and(|meta| meta.file_type().is_dir()) {
+            return true;
+        }
         let mut roots = vec![("Inbox".to_string(), self.vault.join("Inbox"))];
         for shelf in paths::shelves() {
             roots.push((

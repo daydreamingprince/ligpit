@@ -53,11 +53,13 @@ export interface RealUpdateSource extends UpdateSource {
   isAvailable(): boolean;
 }
 
+type TimerHandle = ReturnType<typeof setTimeout>;
+
 export interface RealDeps {
   backend?: UpdateBackend;
   now?: () => Date;
-  schedule?: (task: () => void, ms: number) => ReturnType<typeof setInterval>;
-  cancelSchedule?: (timer: ReturnType<typeof setInterval>) => void;
+  schedule?: (task: () => void, ms: number) => TimerHandle;
+  cancelSchedule?: (timer: TimerHandle) => void;
   autoListen?: boolean;
 }
 
@@ -125,8 +127,14 @@ const busyCodes = new Set(['papersBusy']);
 export function createRealUpdateSource(deps: RealDeps = {}): RealUpdateSource {
   const backend = deps.backend ?? ipcBackend;
   const now = deps.now ?? (() => new Date());
-  const schedule = deps.schedule ?? ((task, ms) => setInterval(task, ms));
-  const cancelSchedule = deps.cancelSchedule ?? ((timer) => clearInterval(timer));
+  const schedule = deps.schedule ?? ((task, ms) => setTimeout(task, ms));
+  const cancelSchedule = deps.cancelSchedule ?? ((timer) => clearTimeout(timer));
+  /** Wakes at the next local midnight, so a hidden idle app does not wake every minute. */
+  const msUntilNextMidnight = (moment: Date) => {
+    const next = new Date(moment.getFullYear(), moment.getMonth(), moment.getDate() + 1, 0, 0, 0, 50);
+    const delay = next.getTime() - moment.getTime();
+    return Number.isFinite(delay) && delay > 0 ? delay : 24 * 60 * 60 * 1000;
+  };
   let state: UpdateState = START;
   const listeners = new Set<() => void>();
   let started = false;
@@ -141,8 +149,8 @@ export function createRealUpdateSource(deps: RealDeps = {}): RealUpdateSource {
   let downloadSeq = 0;
   let stopping = false;
   let pendingNextOpen = false;
-  let retryTimer: ReturnType<typeof setInterval> | null = null;
-  let dailyTimer: ReturnType<typeof setInterval> | null = null;
+  let retryTimer: TimerHandle | null = null;
+  let dailyTimer: TimerHandle | null = null;
   let stopProgress: (() => void) | null = null;
   let removeWake: (() => void) | null = null;
   const context: UpdateContext = { ready: false, hasFiled: false, filing: false, layerOpen: false, papersBusy: false, windowShown: true };
@@ -168,6 +176,21 @@ export function createRealUpdateSource(deps: RealDeps = {}): RealUpdateSource {
       void maybeNextOpen();
       void maybeRestart();
     }, 500);
+  };
+
+  const cancelDaily = () => {
+    if (dailyTimer !== null) cancelSchedule(dailyTimer);
+    dailyTimer = null;
+  };
+
+  const armDaily = () => {
+    cancelDaily();
+    if (stopped || !started || !available || !state.checking) return;
+    dailyTimer = schedule(() => {
+      dailyTimer = null;
+      if (stopped || !started || !available || !state.checking) return;
+      source.refresh();
+    }, msUntilNextMidnight(now()));
   };
 
   async function refreshDaily() {
@@ -293,6 +316,7 @@ export function createRealUpdateSource(deps: RealDeps = {}): RealUpdateSource {
         void backend.answer(yes).then(() => {
           if (stopped) return;
           apply(action);
+          armDaily();
           if (yes) void refreshDaily();
           else evaluateAsk();
         }).catch(() => {});
@@ -304,6 +328,7 @@ export function createRealUpdateSource(deps: RealDeps = {}): RealUpdateSource {
         void backend.setChecking(on).then(() => {
           if (stopped) return;
           apply(action);
+          armDaily();
           if (on) void refreshDaily();
         }).catch(() => {});
         return;
@@ -463,7 +488,6 @@ export function createRealUpdateSource(deps: RealDeps = {}): RealUpdateSource {
         }
       }
       publish(base);
-      dailyTimer = schedule(() => source.refresh(), 60_000);
       source.refresh();
       await evaluateAsk();
     },
@@ -471,9 +495,8 @@ export function createRealUpdateSource(deps: RealDeps = {}): RealUpdateSource {
       stopped = true;
       removeWake?.();
       removeWake = null;
-      if (dailyTimer !== null) cancelSchedule(dailyTimer);
+      cancelDaily();
       if (retryTimer !== null) cancelSchedule(retryTimer);
-      dailyTimer = null;
       retryTimer = null;
       stopProgress?.();
       stopProgress = null;
@@ -490,6 +513,7 @@ export function createRealUpdateSource(deps: RealDeps = {}): RealUpdateSource {
     },
     refresh() {
       if (stopped || !started) return;
+      armDaily();
       void refreshDaily();
       void evaluateAsk();
       if (pendingNextOpen) void maybeNextOpen();

@@ -1079,6 +1079,14 @@ impl AppState {
                     return status;
                 };
                 if matches!(fsops::entry_kind_no_follow(&root), Ok(Some(EntryKind::Dir))) {
+                    if let Some(session) = session.as_ref() {
+                        session
+                            .reminders
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .forget_missing_searches();
+                        session.wake_reminder_timer();
+                    }
                     return status;
                 }
                 let root_text = status
