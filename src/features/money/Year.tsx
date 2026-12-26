@@ -37,7 +37,7 @@ export function Year({ data, year, way, hidden, onMonth }: Props) {
   });
   // Refunds can make a month negative; its receipt is then as short as an empty one.
   const max = rows.reduce((most, r) => (r.total > most ? r.total : most), 1n);
-  const wide = rows.some((r) => r.count > 0 && formatNumber(r.total, currency).length > 10);
+  const wide = rows.some((r) => r.count > 0 && formatNumber(r.total, currency).length > 9);
   const say = (total: bigint) => (hidden ? HIDDEN : formatMoney(total, currency));
   const papers = (n: number) => (n === 1 ? '1 paper' : `${n} papers`);
   return (
@@ -69,21 +69,23 @@ export function Year({ data, year, way, hidden, onMonth }: Props) {
           </tbody>
         </table>
       ) : (
-        <ol className="year-strips" data-wide={wide || undefined}>
-          {rows.map((r) => (
-            <li key={r.month}>
-              <button type="button" onClick={() => onMonth(r.month)}
-                aria-label={`${r.name}, ${hidden ? 'amount hidden' : say(r.total)}, ${papers(r.count)}${r.unsure ? ', includes a possible double' : ''}`}>
-                <span className="year-rail">
-                  <span className={`year-strip${r.count ? '' : ' none'}`}
-                    style={{ height: r.count ? `${24 + Number(((r.total > 0n ? r.total : 0n) * 276n) / max)}px` : '10px' }} />
-                </span>
-                <b>{r.name.slice(0, 3)}</b>
-                <span className="year-amount">{r.count ? (hidden ? HIDDEN : <span className="year-number">{formatNumber(r.total, currency)}</span>) : '–'}{r.unsure && ' *'}</span>
-              </button>
-            </li>
-          ))}
-        </ol>
+        <div className="year-room">
+          <ol className="year-strips" data-wide={wide || undefined}>
+            {rows.map((r) => (
+              <li key={r.month}>
+                <button type="button" onClick={() => onMonth(r.month)}
+                  aria-label={`${r.name}, ${hidden ? 'amount hidden' : say(r.total)}, ${papers(r.count)}${r.unsure ? ', includes a possible double' : ''}`}>
+                  <span className="year-rail">
+                    <span className={`year-strip${r.count ? '' : ' none'}`}
+                      style={{ height: r.count ? `${24 + Number(((r.total > 0n ? r.total : 0n) * 276n) / max)}px` : '10px' }} />
+                  </span>
+                  <b>{r.name.slice(0, 3)}</b>
+                  <span className="year-amount">{r.count ? (hidden ? HIDDEN : <span className="year-number">{formatNumber(r.total, currency)}</span>) : '–'}{r.unsure && ' *'}</span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        </div>
       )}
       {rows.some((r) => r.unsure) && <p className="year-none">* Includes a possible double.</p>}
     </section>

@@ -123,12 +123,11 @@
 .year-head h2 { flex: 1; min-width: 240px; font-size: 0.9375rem; font-weight: var(--weight-semibold); }
 .year-none { margin-top: 12px; color: var(--color-ink-secondary); text-align: center; }
 .year-strips { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 6px; list-style: none; margin: 0; padding: 0; align-items: start; }
-.year-strips[data-wide],
-:root[style*='font-size: 115%'] .year-strips,
-:root[style*='font-size: 130%'] .year-strips,
-:root[style*='font-size: 150%'] .year-strips,
-:root[style*='font-size: 175%'] .year-strips,
-:root[style*='font-size: 200%'] .year-strips { grid-template-columns: repeat(auto-fit, minmax(5.1rem, 1fr)); }
+.year-room { container: year / inline-size; }
+/* All twelve beside each other while the amounts fit, then two even rows, then three. */
+@container year (max-width: 50rem) { .year-strips { grid-template-columns: repeat(6, minmax(0, 1fr)); row-gap: 14px; } }
+@container year (max-width: 65rem) { .year-strips[data-wide] { grid-template-columns: repeat(6, minmax(0, 1fr)); row-gap: 14px; } }
+@container year (max-width: 31rem) { .year-strips[data-wide] { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .year-strips button { display: flex; flex-direction: column; align-items: center; width: 100%; padding: 0 0 6px; border-radius: 6px; font: 0.6875rem var(--font-mono); }
 .year-strips button:hover { background: var(--color-paper); }
 .year-rail { display: block; align-self: stretch; height: 318px; border-top: 10px solid var(--color-wood); border-radius: 3px; padding: 0 5px; filter: drop-shadow(0 2px 3px rgb(60 45 20 / 0.22)); }
