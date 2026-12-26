@@ -16,7 +16,7 @@ interface Props {
 export function Chooser({ store, set, onPick, onBack }: Props) {
   const state = useQr(store);
   const root = useRef<HTMLDivElement>(null);
-  useEffect(() => root.current?.focus(), []);
+  useEffect(() => (root.current?.querySelector<HTMLElement>('.qr-card') ?? root.current)?.focus(), []);
   const who = set[0]!.person_label!;
   return (
     <div className="qr-pick" role="dialog" aria-modal="true" aria-labelledby="qr-pick-name" tabIndex={-1} ref={root}>

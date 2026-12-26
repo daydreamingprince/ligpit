@@ -403,12 +403,14 @@ describe('changing the name or kind', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Teacher Sample' } });
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
     expect(await screen.findByText('Name and kind saved.')).toBeTruthy();
-    screen.getByRole('button', { name: 'Change the name or kind' }).focus();
+    const change = screen.getByRole('button', { name: 'Change the name or kind' });
+    change.focus();
     await act(async () => void fireEvent.keyDown(document.activeElement!, { key: 'z', metaKey: true }));
     expect(await screen.findByText('Taken back.')).toBeTruthy();
     const saves = core.calls.filter((call) => call.cmd === 'qr_set_labels');
     expect(saves).toHaveLength(1);
     expect(core.called('undo_filing')).toHaveLength(1);
+    await waitFor(() => expect(change).toHaveFocus());
   });
 });
 
@@ -425,6 +427,7 @@ describe('putting a picture back on the desk and real refusals', () => {
     await type('school');
     const button = await screen.findByRole('button', { name: 'This is not a code' });
     await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    button.focus();
     fireEvent.click(button);
     await waitFor(() => expect(core.called('qr_not_code')).toHaveLength(1));
     const id = core.called('qr_not_code')[0]!.id;
@@ -434,11 +437,29 @@ describe('putting a picture back on the desk and real refusals', () => {
     await waitFor(() => expect(document.activeElement).not.toBe(document.body));
     await waitFor(() => expect(document.activeElement).toHaveClass('qr-row'));
 
-    fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+    const undo = screen.getByRole('button', { name: /Undo/ });
+    undo.focus();
+    fireEvent.click(undo);
     await waitFor(() => expect(core.called('undo_filing')).toEqual([{ id }]));
     expect(await screen.findByRole('button', { name: /Sample School/ })).toBeTruthy();
     expect(await screen.findByText('Taken back.')).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toHaveClass('qr-row'));
+  });
+
+  it('keeps focus in the search field when a slow move to Inbox finishes', async () => {
+    const { core } = open();
+    const input = await type('school');
+    const button = await screen.findByRole('button', { name: 'This is not a code' });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    const release = core.hold('qr_not_code');
+    fireEvent.click(button);
+    await waitFor(() => expect(core.called('qr_not_code')).toHaveLength(1));
+    input.focus();
+    fireEvent.change(input, { target: { value: 'corner' } });
+    await act(async () => release());
+    await screen.findByText('Moved to Inbox. It is no longer in QR codes.');
+    expect(input).toHaveFocus();
+    expect((input as HTMLInputElement).value).toBe('corner');
   });
 
   it('puts focus on the next and restored rows when the frame runs before React redraws the list', async () => {
@@ -451,13 +472,16 @@ describe('putting a picture back on the desk and real refusals', () => {
       await type('school');
       const button = await screen.findByRole('button', { name: 'This is not a code' });
       await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+      button.focus();
       fireEvent.click(button);
       await waitFor(() => expect(core.called('qr_not_code')).toHaveLength(1));
       const id = core.called('qr_not_code')[0]!.id;
       await waitFor(() => expect(document.activeElement).toHaveClass('qr-row'));
       expect(document.activeElement).not.toBe(document.body);
 
-      fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+      const undo = screen.getByRole('button', { name: /Undo/ });
+      undo.focus();
+      fireEvent.click(undo);
       await waitFor(() => expect(core.called('undo_filing')).toEqual([{ id }]));
       expect(await screen.findByRole('button', { name: /Sample School/ })).toBeTruthy();
       await waitFor(() => expect(document.activeElement).toHaveTextContent('Sample School'));
@@ -734,5 +758,99 @@ describe('closing a QR layer keeps the keyboard in the screen', () => {
     fireEvent.click(notCode);
     const add = await screen.findByRole('button', { name: 'Add files' });
     await waitFor(() => expect(document.activeElement).toBe(add));
+  });
+});
+
+describe('the keyboard on new QR layers and answers', () => {
+  const live = () => [...document.querySelectorAll('[role="status"], [aria-live]')].map((el) => el.textContent ?? '').join(' ');
+
+  it('starts the full screen on Close and the choice on its first card', async () => {
+    open();
+    await type('corner');
+    press('Enter');
+    const full = await screen.findByRole('dialog', { name: 'Corner Store Sample · Sample Pay' });
+    await waitFor(() => expect(within(full).getByRole('button', { name: /Close/ })).toHaveFocus());
+    press('Escape');
+    await screen.findByRole('searchbox');
+
+    const input = await type('tita');
+    press('Enter');
+    const choice = await screen.findByRole('dialog', { name: '2 codes are named Tita Sample. Which one?' });
+    await waitFor(() => expect(within(choice).getByRole('button', { name: /^1:/ })).toHaveFocus());
+    expect(input).not.toHaveFocus();
+  });
+
+  it('puts focus on Try again when the list cannot be read', async () => {
+    installFakeCore({ qr: sampleCodes(), failures: { qr_list: 'indexFailed' } });
+    render(<QrView onClose={() => {}} onAddFiles={() => {}} />);
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    await waitFor(() => expect(again).toHaveFocus());
+  });
+
+  it('moves from Show the full address to Open this link', async () => {
+    open();
+    await type('school');
+    const show = await screen.findByRole('button', { name: 'Show the full address' });
+    show.focus();
+    fireEvent.click(show);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Open this link' })).toHaveFocus());
+  });
+
+  it('announces a saved name and a move to Inbox', async () => {
+    open(structuredClone(sampleCodes()));
+    await type('school');
+    fireEvent.click(await screen.findByRole('button', { name: 'Change the name or kind' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Teacher Sample' } });
+    const save = screen.getByRole('button', { name: 'Save' });
+    save.focus();
+    await act(async () => fireEvent.click(save));
+    await screen.findByText('Name and kind saved.');
+    await waitFor(() => expect(live()).toContain('Name and kind saved.'));
+
+    await type('corner');
+    const notCode = await screen.findByRole('button', { name: 'This is not a code' });
+    await waitFor(() => expect((notCode as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(notCode);
+    await screen.findByText('Moved to Inbox. It is no longer in QR codes.');
+    await waitFor(() => expect(live()).toContain('Moved to Inbox. It is no longer in QR codes.'));
+  });
+
+
+  it('keeps focus and says it is saving while a name is being saved', async () => {
+    const { core } = open(structuredClone(sampleCodes()));
+    await type('school');
+    fireEvent.click(await screen.findByRole('button', { name: 'Change the name or kind' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Teacher Sample' } });
+    const release = core.hold('qr_set_labels');
+    const save = screen.getByRole('button', { name: 'Save' });
+    save.focus();
+    await act(async () => fireEvent.click(save));
+    await waitFor(() => expect(save).toHaveFocus());
+    expect(screen.getByText('Saving…')).toBeTruthy();
+    await act(async () => release());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Change the name or kind' })).toHaveFocus());
+  });
+
+  it('keeps the keyboard in the edit form when saving fails, and on This is not a code when moving fails', async () => {
+    const { core } = open(structuredClone(sampleCodes()));
+    await type('school');
+    fireEvent.click(await screen.findByRole('button', { name: 'Change the name or kind' }));
+    core.fail('qr_set_labels', { code: 'invalidLabel', message: 'A name can’t include something secret from this code.' });
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Teacher Sample' } });
+    const save = screen.getByRole('button', { name: 'Save' });
+    save.focus();
+    await act(async () => fireEvent.click(save));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/secret/);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus());
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    core.fail('qr_not_code', 'metadataFailed');
+    const notCode = await screen.findByRole('button', { name: 'This is not a code' });
+    await waitFor(() => expect((notCode as HTMLButtonElement).disabled).toBe(false));
+    notCode.focus();
+    fireEvent.click(notCode);
+    await screen.findByText("This file's details couldn't be saved.");
+    await waitFor(() => expect(live()).toContain("This file's details couldn't be saved."));
+    await waitFor(() => expect(notCode).toHaveFocus());
   });
 });

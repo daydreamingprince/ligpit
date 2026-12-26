@@ -175,3 +175,50 @@ describe('removing a paper', () => {
     over.remove();
   });
 });
+
+it('returns focus to the Remove button after keeping the paper', async () => {
+  await open();
+  const remove = document.querySelector<HTMLElement>('.stage [data-remove]')!;
+  remove.focus();
+  await press('r');
+  await screen.findByRole('alertdialog');
+  await act(async () => screen.getByRole('button', { name: 'Keep it' }).click());
+  await waitFor(() => expect(question()).toBeNull());
+  expect(remove).toHaveFocus();
+});
+
+it('keeps the keyboard on the desk after removing a paper', async () => {
+  await open();
+  await press('r');
+  await screen.findByRole('alertdialog');
+  await act(async () => confirm().click());
+  await waitFor(() => expect(question()).toBeNull());
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  expect(document.activeElement).not.toBe(document.documentElement);
+  expect(document.querySelector('.win')?.contains(document.activeElement)).toBe(true);
+});
+
+it('announces the plain answer when the bin is refused only on the yes', async () => {
+  const core = await open();
+  core.fail('remove_file', 'noTrash');
+  await press('r');
+  await screen.findByRole('alertdialog');
+  await act(async () => confirm().click());
+  await waitFor(() => expect(question()).toHaveTextContent('nothing was removed'));
+  await waitFor(() => expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent(/nothing was removed/));
+});
+
+it('says it is removing while the removal is running and keeps the keyboard in the question', async () => {
+  const core = await open();
+  const release = core.hold('remove_file');
+  await press('r');
+  await screen.findByRole('alertdialog');
+  const move = confirm();
+  move.focus();
+  await act(async () => fireEvent.click(move));
+  await waitFor(() => expect(question()).toHaveAttribute('aria-busy', 'true'));
+  expect(question()).toHaveTextContent('Removing…');
+  expect(move).toHaveFocus();
+  await act(async () => release());
+  await waitFor(() => expect(question()).toBeNull());
+});

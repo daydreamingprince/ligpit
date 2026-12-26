@@ -1,4 +1,5 @@
 // What only the person can answer, on slips of paper beside the receipt.
+import { useId } from 'react';
 import type { MoneyData, MoneyPaper, PossibleDouble } from '../../lib/ipc';
 import { COMMON, currencyName, formatMoney, formatNumber } from './money';
 import { OtherCurrency } from './MoneyMenu';
@@ -30,6 +31,7 @@ interface Props {
 }
 
 export function Questions({ data, month, way, hidden, onCurrency, onDouble, onLook }: Props) {
+  const id = useId();
   const asked = questions(data, month, way);
   if (!asked.currency.length && !asked.doubles.length) return null;
   const codes = offered(data);
@@ -40,10 +42,11 @@ export function Questions({ data, month, way, hidden, onCurrency, onDouble, onLo
     <section className="asks" aria-label="Questions for you">
       <h2 className="side-title">Waiting for your answer</h2>
       {asked.doubles.map((double) => {
-        const papers = double.ids.flatMap((id) => data.papers.filter((p) => p.id === id));
+        const papers = double.ids.flatMap((pid) => data.papers.filter((p) => p.id === pid));
+        const titleId = `${id}-double-${double.countId}`;
         return (
-          <article className="ask" key={double.countId}>
-            <h3>Is this one payment?</h3>
+          <article className="ask" key={double.countId} tabIndex={-1} role="article" aria-labelledby={titleId}>
+            <h3 id={titleId}>Is this one payment?</h3>
             <p>{double.reason}</p>
             <ul>
               {papers.map((p) => (
@@ -62,23 +65,26 @@ export function Questions({ data, month, way, hidden, onCurrency, onDouble, onLo
           </article>
         );
       })}
-      {shown.map((p) => (
-        <article className="ask" key={p.id}>
-          <h3>Which currency?</h3>
-          <p>
-            <button type="button" className="ask-paper" onClick={() => onLook(p.id)}>{shopOf(p)}, {dayOf(p)}</button> says{' '}
-            <b className="mono">{hidden ? HIDDEN : formatNumber(BigInt(p.totalMinor), null)}</b> and names no currency.
-          </p>
-          <div className="ask-row" role="group" aria-label={`Currency for ${shopOf(p)}`}>
-            {codes.map((code) => (
-              <button type="button" className="ask-code" key={code} aria-label={currencyName(code)} title={currencyName(code)} onClick={() => onCurrency(p, code)}>
-                {code}
-              </button>
-            ))}
-          </div>
-          <OtherCurrency onPick={(code) => onCurrency(p, code)} />
-        </article>
-      ))}
+      {shown.map((p) => {
+        const titleId = `${id}-currency-${p.id}`;
+        return (
+          <article className="ask" key={p.id} tabIndex={-1} role="article" aria-labelledby={titleId}>
+            <h3 id={titleId}>Which currency?</h3>
+            <p>
+              <button type="button" className="ask-paper" onClick={() => onLook(p.id)}>{shopOf(p)}, {dayOf(p)}</button> says{' '}
+              <b className="mono">{hidden ? HIDDEN : formatNumber(BigInt(p.totalMinor), null)}</b> and names no currency.
+            </p>
+            <div className="ask-row" role="group" aria-label={`Currency for ${shopOf(p)}`}>
+              {codes.map((code) => (
+                <button type="button" className="ask-code" key={code} aria-label={currencyName(code)} title={currencyName(code)} onClick={() => onCurrency(p, code)}>
+                  {code}
+                </button>
+              ))}
+            </div>
+            <OtherCurrency onPick={(code) => onCurrency(p, code)} />
+          </article>
+        );
+      })}
       {later > 0 && <p className="asks-more">{later} more after {shown.length === 1 ? 'this one' : 'these'}.</p>}
     </section>
   );

@@ -4,6 +4,7 @@ import { qrErrorMessage } from './errors';
 import { Icon } from '../shell/Icon';
 import type { Slip as Message } from '../desk/deskStore';
 import { PlaceHead } from '../shell/PlaceHead';
+import { focusIsLost } from '../shell/focus';
 import { Slip } from '../shell/Slip';
 import { Chooser } from './Chooser';
 import { CodePicture } from './CodePicture';
@@ -50,6 +51,8 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
   const dropOrigin = useRef<HTMLElement | null>(null);
   const initialApplied = useRef(false);
 
+  const queryNow = useRef(query);
+  queryNow.current = query;
   const found = find(state.records, query);
   const chosen = found.find((r) => r.sha256 === chosenId) ?? (query ? found[0] : KINDS.flatMap((k) => found.filter((r) => r.kind === k))[0]) ?? null;
 
@@ -105,13 +108,13 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
   // A delayed focus waits for the next draw, so the new row or screen is
   // already in the page before its element is looked for. Still never takes
   // the keyboard from Search, Preview, About or another layer.
-  type FocusWish = { id: number; selectors?: string[]; run?: () => void };
+  type FocusWish = { id: number; selectors?: string[]; run?: () => void; onlyIfLost?: boolean };
   const [focusWish, setFocusWish] = useState<FocusWish | null>(null);
   const wantedFocus = useRef<FocusWish | null>(null);
   const focusSeq = useRef(0);
-  const focusAfterDraw = useCallback((target: string[] | (() => void)) => {
+  const focusAfterDraw = useCallback((target: string[] | (() => void), onlyIfLost = false) => {
     const id = ++focusSeq.current;
-    const wish: FocusWish = typeof target === 'function' ? { id, run: target } : { id, selectors: target };
+    const wish: FocusWish = typeof target === 'function' ? { id, run: target, onlyIfLost } : { id, selectors: target, onlyIfLost };
     wantedFocus.current = wish;
     setFocusWish(wish);
   }, []);
@@ -121,6 +124,10 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
     // actually closed.
     if (!focusWish || wantedFocus.current?.id !== focusWish.id) return;
     if (!focusFree()) {
+      wantedFocus.current = null;
+      return;
+    }
+    if (focusWish.onlyIfLost && !focusIsLost(root.current)) {
       wantedFocus.current = null;
       return;
     }
@@ -184,6 +191,11 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
   }, [focusFree]);
 
   useEffect(() => {
+    if (state.status !== 'failed' || !focusIsLost(root.current)) return;
+    root.current?.querySelector<HTMLElement>('.qr-whole .primary')?.focus();
+  }, [state.status]);
+
+  useEffect(() => {
     if (initialApplied.current || state.status !== 'ready' || !initialSha) return;
     const target = state.records.find((record) => record.sha256 === initialSha);
     if (!target) return;
@@ -217,7 +229,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
     focusAfterDraw(() => {
       if (then) then();
       else focusBack(dropOrigin.current);
-    });
+    }, true);
   };
 
   /** Enter pressed before the list had arrived is kept, not lost. */
@@ -261,7 +273,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
       told('Taken back.');
       focusAfterDraw(() => {
         focusBack(null);
-      });
+      }, true);
     } catch (error) {
       answers.current.push(last);
       told(qrErrorMessage(error, last.kind === 'not-code' ? 'Ligpit couldn’t put this picture back. Nothing was changed.' : 'Ligpit couldn’t take that back. Nothing was changed.'), true);
@@ -293,7 +305,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
     setChoice(null);
     focusAfterDraw(() => {
       focusBack(opener.current);
-    });
+    }, true);
   };
   const leaveEdit = () => {
     setEditing(null);
@@ -301,7 +313,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
       const origin = usableFocus(editOrigin.current)
         ?? (editFromChange.current ? root.current?.querySelector<HTMLElement>('.qr-change') ?? null : null);
       focusBack(origin);
-    });
+    }, true);
   };
 
   /** Enter on a name: the code itself, unless there is something to read or choose first. */
@@ -337,8 +349,9 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
       await store.notCode(id, record.sha256);
       answers.current.push({ kind: 'not-code', id, sha256: record.sha256 });
       const remaining = store.getState().records;
-      let matches = find(remaining, query);
-      if (!matches.length && remaining.length && query) {
+      const typed = queryNow.current;
+      let matches = find(remaining, typed);
+      if (!matches.length && remaining.length && typed) {
         setQuery('');
         matches = KINDS.flatMap((kind) => remaining.filter((recordItem) => recordItem.kind === kind));
       }
@@ -354,7 +367,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
       told('Moved to Inbox. It is no longer in QR codes.', true);
       focusAfterDraw(() => {
         focusBack(null);
-      });
+      }, true);
     } catch (error) {
       told(qrErrorMessage(error, 'Ligpit couldn’t move this picture to Inbox. Nothing was changed.'));
     } finally {
@@ -770,7 +783,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
           onClose={leave}
         />
       )}
-      <Slip slip={said} onDone={hush} onUndo={() => void takeBack()} />
+      <Slip slip={said} onDone={hush} onUndo={() => void takeBack()} live />
     </div>
   );
 }
@@ -827,6 +840,10 @@ function Words({
 }: WordsProps) {
   const [note, setNote] = useState<string | null>(null);
   const [fullAddress, setFullAddress] = useState(false);
+  const openLink = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (fullAddress && focusIsLost()) openLink.current?.focus();
+  }, [fullAddress]);
   const codes = opened && opened !== 'failed' ? opened.codes : [];
   const link = (codes[at] ?? codes[0])?.link ?? null;
   const unread = !!opened && opened !== 'failed' && !codes.length;
@@ -846,7 +863,7 @@ function Words({
     </button>
   );
   const notCodeButton = (
-    <button type="button" className="tb qr-not-code" disabled={!canNotCode || moving} onClick={onNotCode}>
+    <button type="button" className="tb qr-not-code" disabled={!canNotCode} aria-disabled={!canNotCode || moving} onClick={() => canNotCode && !moving && onNotCode()}>
       This is not a code
     </button>
   );
@@ -958,7 +975,7 @@ function Words({
               Show the full address
             </button>
           )}
-          <button type="button" className="secondary" onClick={open}>
+          <button ref={openLink} type="button" className="secondary" onClick={open}>
             Open this link
           </button>
           <p role="status" className="qr-facts">

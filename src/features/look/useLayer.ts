@@ -17,7 +17,8 @@ export function useLayer(onKey: (event: KeyboardEvent) => void) {
     watch.observe(layer, { childList: true, subtree: true });
     return () => {
       watch.disconnect();
-      (before?.isConnected ? before : document.querySelector<HTMLElement>('.win'))?.focus();
+      const usable = before?.isConnected && !before.matches(':disabled') && !before.closest('[inert]');
+      (usable ? before : document.querySelector<HTMLElement>('.win'))?.focus();
     };
   }, []);
 

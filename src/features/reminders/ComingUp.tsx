@@ -56,8 +56,14 @@ function Item({ row, today, open, onOpen, store, onLook }: {
     if (what) menu.current?.querySelector<HTMLElement>('button, input')?.focus();
   }, [what]);
 
+  const restoreFocus = () => {
+    const active = document.activeElement;
+    const inside = !!menu.current && !!active && menu.current.contains(active);
+    const lost = !active || active === document.body || active === document.documentElement;
+    if (inside || lost) (what === 'date' ? change : later).current?.focus();
+  };
   const close = () => {
-    (what === 'date' ? change : later).current?.focus();
+    restoreFocus();
     onOpen(null);
   };
   const toggle = (next: 'later' | 'date') => {
@@ -77,6 +83,7 @@ function Item({ row, today, open, onOpen, store, onLook }: {
     }
   };
   const putOff = (until: string) => {
+    restoreFocus();
     onOpen(null);
     void store.putOff(row, until);
   };
@@ -131,6 +138,7 @@ function Item({ row, today, open, onOpen, store, onLook }: {
               event.preventDefault();
               if (!usable) return;
               if (what === 'later') return putOff(date);
+              restoreFocus();
               onOpen(null);
               void store.changeDate(row, date);
             }}
@@ -169,12 +177,17 @@ export function ComingUp({ store, onBack, onLook }: { store: RemindersStore; onB
   // first thing in its list, else the page itself. Never "Back to desk".
   const page = useRef<HTMLDivElement>(null);
   const arrived = useRef(false);
+  const openingFocus = useRef<Element | null>(null);
+  if (openingFocus.current === null) openingFocus.current = document.activeElement;
   useEffect(() => {
     if (arrived.current) return;
     if (!rows) return page.current?.focus();
     arrived.current = true;
     // Unless the person has already gone somewhere else while the list was coming.
-    if (document.activeElement?.matches('body, .win, .coming')) (list.current?.querySelector<HTMLElement>('.due-open') ?? page.current)?.focus();
+    const at = document.activeElement;
+    if (at === openingFocus.current || at?.matches('body, .win, .coming')) {
+      (list.current?.querySelector<HTMLElement>('.due-open') ?? page.current)?.focus();
+    }
   }, [rows]);
 
   useEffect(() => {
@@ -231,6 +244,8 @@ export function ComingUp({ store, onBack, onLook }: { store: RemindersStore; onB
   return (
     <div
       className="coming"
+      role="region"
+      aria-label="Coming Up"
       tabIndex={-1}
       ref={page}
       onFocus={() => (hadFocus.current = true)}

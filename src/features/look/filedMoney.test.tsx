@@ -235,3 +235,16 @@ describe('the amount on a filed paper', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Add the amount' })).toHaveFocus());
   });
 })
+
+it('announces when a typed amount on a filed paper cannot be read', async () => {
+  const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+  paper.suggestion.money = read();
+  await openFiled(paper, 'Receipts');
+  await waitFor(() => expect(document.querySelector('.filed .sentence')!.textContent).toContain('for ₱1,250.00.'));
+  const amount = textbox(/^Amount/);
+  await act(async () => amount.focus());
+  amount.textContent = 'about ten';
+  await press('Enter');
+  const words = await screen.findByText(/can’t read that amount/);
+  expect(words.closest('[role="alert"]')).not.toBeNull();
+});

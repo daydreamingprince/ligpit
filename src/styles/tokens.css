@@ -206,3 +206,9 @@
     --duration-drop: 0ms;
   }
 }
+
+/* The two compact sentence steps still double at the largest text size. */
+:root[style*='font-size: 200%'] {
+  --text-sentence-compact: 1.5rem;
+  --text-sentence-dense: 1.5rem;
+}

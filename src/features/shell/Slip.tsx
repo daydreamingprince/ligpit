@@ -3,7 +3,7 @@ import type { Slip as Message } from '../desk/deskStore';
 import { shortcut } from './platform';
 
 /** One dark message, in the ledge above the drawer it is about. It never takes focus. */
-export function Slip({ slip, onDone, onUndo }: { slip: Message | null; onDone: () => void; onUndo: () => void }) {
+export function Slip({ slip, onDone, onUndo, live }: { slip: Message | null; onDone: () => void; onUndo: () => void; live?: boolean }) {
   const element = useRef<HTMLDivElement>(null);
   const shown = useRef<Message | null>(null);
   if (slip) shown.current = slip;
@@ -36,8 +36,8 @@ export function Slip({ slip, onDone, onUndo }: { slip: Message | null; onDone: (
   }, [slip, onDone]);
 
   return (
-    <div ref={element} className={`slip${slip ? ' on' : ''}${message?.shelf ? ' pointed' : ''}`}>
-      {message?.message}
+    <div ref={element} className={`slip${slip ? ' on' : ''}${message?.shelf ? ' pointed' : ''}`} role={live ? 'status' : undefined} aria-live={live ? 'polite' : undefined}>
+      {live ? <span key={message?.id}>{message?.message}</span> : message?.message}
       {slip?.undo && (
         <button type="button" className="slip-act" onClick={onUndo}>
           Undo <kbd>{shortcut('Z')}</kbd>

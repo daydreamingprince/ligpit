@@ -21,3 +21,15 @@ declare const process: {
   cwd(): string;
   env: Record<string, string | undefined>;
 };
+
+declare module 'node:zlib' {
+  export function inflateSync(data: Uint8Array): Buffer;
+}
+
+declare class Buffer extends Uint8Array {
+  static concat(list: readonly Uint8Array[]): Buffer;
+  static from(input: Uint8Array | ArrayLike<number>): Buffer;
+  readUInt32BE(offset?: number): number;
+  toString(encoding?: string, start?: number, end?: number): string;
+  subarray(start?: number, end?: number): Buffer;
+}

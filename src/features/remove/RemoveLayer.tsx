@@ -24,15 +24,21 @@ function Ask({ question, busy, onRemove, onKeep }: { question: Question; busy: b
     }
   });
   const { canTrash, onlyCopy, otherCopies, reading, name } = question;
-  // The safe answer has the keyboard, so Enter keeps the paper. It takes it again if the
-  // yes button goes, or the next Enter would reach the desk and file the paper behind.
-  useEffect(() => keep.current?.focus(), [canTrash]);
+  // The safe answer has the keyboard, so Enter keeps the paper. It takes it again only if
+  // the yes button goes and the keyboard would otherwise reach the desk behind.
+  useEffect(() => {
+    const active = document.activeElement;
+    const lost = !(active instanceof HTMLElement) || active === document.body || active === document.documentElement
+      || active === active.closest('.remove-card') || !active.isConnected || active.matches(':disabled');
+    if (lost) keep.current?.focus();
+  }, [canTrash]);
   return (
     <div className="scrim remove-scrim" onMouseDown={(event) => event.target === event.currentTarget && onKeep()}>
       <div
         className="remove-card"
         role="alertdialog"
         aria-modal="true"
+        aria-busy={busy}
         aria-labelledby="remove-title"
         aria-describedby="remove-words"
         {...layer}
@@ -57,6 +63,7 @@ function Ask({ question, busy, onRemove, onKeep }: { question: Question; busy: b
             </>
           )}
         </div>
+        <p className="sr" role="status">{busy ? 'Removing…' : ''}</p>
         <div className="remove-acts">
           <button ref={keep} type="button" className="secondary" aria-disabled={busy} onClick={onKeep}>
             {canTrash ? words.keep : words.close}
@@ -148,7 +155,10 @@ export function RemoveLayer({ store, onRemoved }: { store: DeskStore; onRemoved:
         picture?.drop();
         setBusy(false);
         const code = errorCode(error);
-        if (code === 'noTrash') return setQuestion((now) => now && { ...now, canTrash: false });
+        if (code === 'noTrash') {
+          store.announce(words.noBin());
+          return setQuestion((now) => now && { ...now, canTrash: false });
+        }
         setQuestion(null);
         store.say(code === 'fileMissing' || code === 'notFound' ? words.gone : words.failed, undefined, 12_000);
         return void store.reload();
