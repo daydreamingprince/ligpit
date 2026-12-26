@@ -139,10 +139,7 @@ fn q91c_fixture_split_and_shape() {
         assert_eq!(heldback(&papers, rule).len(), 4, "heldback {rule}");
         let languages: HashSet<&str> = all.iter().map(|paper| paper.language.as_str()).collect();
         assert!(languages.len() >= 3, "{rule} languages {}", languages.len());
-        let ordinary = all
-            .iter()
-            .filter(|paper| !paper.expected.asks)
-            .count();
+        let ordinary = all.iter().filter(|paper| !paper.expected.asks).count();
         assert!(ordinary >= 6, "{rule} ordinary papers {ordinary}");
         let working_ordinary = working(&papers, rule)
             .iter()
@@ -155,7 +152,11 @@ fn q91c_fixture_split_and_shape() {
         for paper in all {
             assert!(!paper.text.trim().is_empty(), "{} text", paper.id);
             assert!(!paper.expected.why.trim().is_empty(), "{} why", paper.id);
-            assert!(!paper.expected.currency.trim().is_empty(), "{} currency", paper.id);
+            assert!(
+                !paper.expected.currency.trim().is_empty(),
+                "{} currency",
+                paper.id
+            );
             let _ = doc_kind(&paper.kind);
             assert!(!paper.country.is_empty(), "{} country", paper.id);
             if !paper.expected.asks {
@@ -273,9 +274,7 @@ fn q91c_working_speed() {
         }
     });
     let per_paper = elapsed / selected.len() as u32;
-    println!(
-        "Q91C WORKING speed: 40 papers {elapsed:?}, per paper {per_paper:?}"
-    );
+    println!("Q91C WORKING speed: 40 papers {elapsed:?}, per paper {per_paper:?}");
     assert!(per_paper < Duration::from_secs(1));
 }
 
