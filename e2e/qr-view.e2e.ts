@@ -61,6 +61,8 @@ test('This is not a code works by keyboard with Undo and keeps the keyboard in t
   await expect(page.locator('.qr-row[aria-current="true"]')).toBeVisible();
   await expect(page.getByText('Moved to Inbox. It is no longer in QR codes.')).toBeVisible();
   await expect(page.locator('.qr-find')).not.toBeFocused();
+  // Not on the button, which now belongs to the next code: a second Enter would move that one too.
+  await expect(page.locator('.qr-row[aria-current="true"]')).toBeFocused();
   await page.keyboard.press('ControlOrMeta+z');
   await expect(page.locator('.qr-row[aria-current="true"]')).toContainText('Sample School');
   await expect(page.locator('.qr-row[aria-current="true"]')).toBeFocused();

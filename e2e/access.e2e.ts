@@ -522,14 +522,17 @@ for (const theme of THEMES) {
     expect(focused.ring).toBe(true);
     const lead = page.locator('#lead-bills');
     const before = await lead.inputValue();
-    // The list is the system's own: on a Mac an arrow only opens it, and the page never saves a new time.
+    // The list is the system's own. On a Mac an arrow only opens it and saves nothing;
+    // on Windows an arrow on the closed list picks the next choice, which is saved once.
+    const picks = process.platform === 'win32';
     await page.keyboard.press('ArrowDown');
     await expect(lead).toBeFocused();
-    expect(await lead.inputValue()).toBe(before);
-    expect(await devCalls(page, 'set_reminder_times')).toHaveLength(0);
+    if (picks) await expect(lead).not.toHaveValue(before);
+    else await expect(lead).toHaveValue(before);
+    await expect.poll(async () => (await devCalls(page, 'set_reminder_times')).length).toBe(picks ? 1 : 0);
     // The system commits a choice with its own change event; that is what saves it.
-    await lead.selectOption('[{"days":7}]');
-    await expect.poll(async () => (await devCalls(page, 'set_reminder_times')).length).toBe(1);
+    await lead.selectOption('[{"days":14}]');
+    await expect.poll(async () => (await devCalls(page, 'set_reminder_times')).length).toBe(picks ? 2 : 1);
     await expect(lead).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('heading', { name: 'When to tell you' })).toHaveCount(0);

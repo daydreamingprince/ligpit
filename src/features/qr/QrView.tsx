@@ -253,6 +253,12 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
     setAt(0);
     setEditing(null);
   };
+  // Another code is shown now. A keyboard left on a row or on “This is not a code” would act on
+  // the wrong one at the next Enter, so it goes to the row of the code shown. Someone typing is left alone.
+  const followCode = () => focusAfterDraw(() => {
+    if (focusIsLost(root.current) || document.activeElement?.closest('.qr-row, .qr-not-code')) focusBack(null);
+  });
+
   // A changed name or kind, or putting a picture back on the desk, can be taken back.
   const answers = useRef<Answer[]>([]);
   const [said, setSaid] = useState<Message | null>(null);
@@ -271,9 +277,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
       const restored = store.getState().records.find((record) => record.sha256 === last.sha256) ?? null;
       if (restored) select(restored);
       told('Taken back.');
-      focusAfterDraw(() => {
-        focusBack(null);
-      }, true);
+      followCode();
     } catch (error) {
       answers.current.push(last);
       told(qrErrorMessage(error, last.kind === 'not-code' ? 'Ligpit couldn’t put this picture back. Nothing was changed.' : 'Ligpit couldn’t take that back. Nothing was changed.'), true);
@@ -365,9 +369,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
         setChosen(null);
       }
       told('Moved to Inbox. It is no longer in QR codes.', true);
-      focusAfterDraw(() => {
-        focusBack(null);
-      }, true);
+      followCode();
     } catch (error) {
       told(qrErrorMessage(error, 'Ligpit couldn’t move this picture to Inbox. Nothing was changed.'));
     } finally {

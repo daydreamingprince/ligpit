@@ -17,6 +17,8 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: 0,
+  // GitHub's Mac has three cores and would run one test at a time, in two browsers.
+  ...(process.env.CI && process.platform === 'darwin' ? { workers: 2 } : {}),
   reporter: [['list']],
   use: {
     baseURL: 'http://127.0.0.1:1420',
