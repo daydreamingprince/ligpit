@@ -3427,6 +3427,7 @@ fn cleanup_stale_helper_rows(
         ("record_stamps", present_hashes),
         ("ocr_code_marks", present_hashes),
         ("qr_record_stamps", qr_hashes),
+        ("qr_search_marks", qr_hashes),
     ] {
         let stale: Vec<String> = {
             let mut stmt = conn.prepare(&format!("SELECT sha256 FROM {table}"))?;
@@ -3457,6 +3458,7 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
     let stamps = db.record_stamps()?;
     let code_marks = db.ocr_code_marks()?;
     let qr_records = db.qr_record_stamps()?;
+    let qr_search_marks = db.qr_search_marks()?;
     let fts_ocr_by_id = db.fts_ocr_by_id()?;
     let known = known_files_from_rows(&previous_rows);
     let predecessors = previous_sha_by_path(&previous_rows);
@@ -3514,6 +3516,9 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                 .any(|sha| !scan_hashes.contains(sha.as_str()))
             || cache
                 .qr_records
+                .keys()
+                .any(|sha| !qr_hashes.contains(sha.as_str()))
+            || qr_search_marks
                 .keys()
                 .any(|sha| !qr_hashes.contains(sha.as_str())));
     let result: Result<(usize, usize), db::DbError> = (|| {

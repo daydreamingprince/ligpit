@@ -963,6 +963,84 @@ fn missing_vault_keeps_retrying_hourly_without_notices_and_recovers_when_back() 
 }
 
 #[test]
+fn hidden_start_with_missing_vault_resumes_notices_when_folder_returns() {
+    let _guard = test_lock();
+    let temp = temp_dir("ligpit-notices-missing-start");
+    let vault = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let make_system = || {
+        ReminderNotificationSystem::new(
+            Box::new(SharedNotifier {
+                notices: Arc::clone(&notices),
+                allow: Arc::new(AtomicBool::new(true)),
+                calls: Arc::clone(&calls),
+                pause: None,
+                callback: None,
+            }),
+            Box::new(TestAsker::new(
+                ReminderPermission::Granted,
+                Arc::new(AtomicUsize::new(0)),
+            )),
+        )
+    };
+    let clock = FakeTimerClock::new(local(0, 2026, 3, 14, 8, 0));
+    let first = Arc::new(AppState::new_with_reminder_runtime(
+        &app_data,
+        Arc::new(QuietEngine),
+        make_system(),
+        clock.clone() as Arc<dyn TimerClock>,
+    ));
+    first.vault_choose(&vault).expect("vault chosen");
+    let bill = seed_paper(
+        &vault,
+        "Bills/2026/away.pdf",
+        b"invented away bill before hidden start",
+    );
+    first.rebuild_index().expect("index");
+    set_reminder(&first, &bill, date(2026, 3, 14));
+    assert_eq!(
+        first.request_notification_permission().expect("permission"),
+        ReminderPermission::Granted
+    );
+    first.set_reminder_notices(true).expect("notices on");
+    wait_for("first folder timer settled", || clock.waits() > 0);
+    drop(first);
+    wait_for("first timers stopped", || {
+        ReminderTimer::active_timers() == 0
+    });
+
+    let detached = vault.with_file_name("Detached Vault");
+    fs::rename(&vault, &detached).expect("unplug vault");
+    let hidden_clock = FakeTimerClock::new(local(0, 2026, 3, 14, 8, 30));
+    let hidden = Arc::new(AppState::new_with_reminder_runtime(
+        &app_data,
+        Arc::new(QuietEngine),
+        make_system(),
+        hidden_clock.clone() as Arc<dyn TimerClock>,
+    ));
+    assert_eq!(
+        hidden.vault_status().state,
+        ligpit_lib::commands::VaultState::Missing
+    );
+    hidden_clock.set_now(local(0, 2026, 3, 14, 9, 5));
+    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    fs::rename(&detached, &vault).expect("plug vault back");
+    hidden_clock.set_now(local(0, 2026, 3, 14, 9, 10));
+    wait_for("due notice after folder returns while hidden", || {
+        calls.load(Ordering::SeqCst) == 1
+    });
+    let got = recorded(&notices);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].items[0].sha256, bill);
+    drop(hidden);
+    wait_for("away timer stopped", || ReminderTimer::active_timers() == 0);
+}
+
+#[test]
 fn timer_sleeps_until_nine_wakes_on_sleep_or_clock_change_and_handles_dst_and_year_change() {
     let _guard = test_lock();
     let (_temp, vault, app_data, mut book) = standalone_book("ligpit-notices-clock");

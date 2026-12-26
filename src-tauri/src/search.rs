@@ -293,6 +293,7 @@ pub fn refresh_qr_search(root: &std::path::Path, db: &Db) -> Result<(), DbError>
         return Ok(());
     }
     let stamps = db.qr_record_stamps()?;
+    let marks = db.qr_search_marks()?;
     let mut record_text: HashMap<String, Option<String>> = HashMap::new();
     let mut updates: Vec<db::QrRecordStamp> = Vec::new();
     for row in rows {
@@ -304,16 +305,27 @@ pub fn refresh_qr_search(root: &std::path::Path, db: &Db) -> Result<(), DbError>
             None => {
                 let record_path = crate::qr::record_path(root, &row.sha256);
                 let fingerprint = metadata::file_fingerprint(&record_path);
-                let text = if let (Some(stamp), Some((mtime, size))) =
-                    (stamps.get(&row.sha256), fingerprint)
-                {
-                    if stamp.mtime_ns == mtime && stamp.size == size {
+                let cached = match (stamps.get(&row.sha256), marks.get(&row.sha256), fingerprint) {
+                    (Some(stamp), Some(mark), Some((mtime, size)))
+                        if stamp.mtime_ns == mtime
+                            && stamp.size == size
+                            && *mark == (mtime, size) =>
+                    {
                         Some(stamp.search_text.clone())
-                    } else {
-                        read_qr_search_text(root, &row.sha256, &mut updates)
                     }
-                } else {
-                    read_qr_search_text(root, &row.sha256, &mut updates)
+                    _ => None,
+                };
+                let text = match cached {
+                    Some(text) => Some(text),
+                    None => {
+                        // Read the record instead of trusting words that this
+                        // build did not write for this exact record version.
+                        let text = read_qr_search_text(root, &row.sha256, &mut updates);
+                        if text.is_none() {
+                            db.clear_qr_record_stamp(&row.sha256)?;
+                        }
+                        text
+                    }
                 };
                 record_text.insert(row.sha256.clone(), text.clone());
                 text
@@ -368,12 +380,6 @@ pub(crate) fn qr_record_search_text(record: &crate::qr::QrRecord) -> String {
     parts.push(record.kind.display_name().to_string());
     parts.push(record.kind.as_str().to_string());
     parts.extend(record.masked_details.iter().cloned());
-    if let Some(amount) = &record.marks.fixed_amount {
-        parts.push(amount.amount.clone());
-        if let Some(currency) = &amount.currency {
-            parts.push(currency.clone());
-        }
-    }
     if let Some(expiry) = &record.marks.expiry {
         parts.push(expiry.clone());
     }

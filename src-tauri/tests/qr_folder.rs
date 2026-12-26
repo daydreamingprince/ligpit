@@ -798,6 +798,207 @@ fn secrets_never_reach_saved_files_after_drop_rebuild_remove_and_undo() {
     }
 }
 
+#[test]
+fn decoded_payment_amount_never_enters_search_or_app_data() {
+    let env = Env::new("qr-folder-payment-amount-search");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let amount = "125.50";
+    let payload = payment_payload("INVENTEDACCOUNT-AMOUNT-7788", "Ate Joy");
+    assert!(payload.contains(amount));
+    let source = env.src("payment.png");
+    write_source(&source, &png_bytes(&square_qr_image(&payload, 5)));
+    let (_id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    state.rebuild_index().expect("rebuild");
+
+    let found = state.search(amount).expect("search amount");
+    assert!(
+        found.results.iter().all(|hit| hit.path != rel),
+        "decoded QR amount must not make the picture findable: {found:?}"
+    );
+    assert_tree_has_no_bytes(&env.app_data, amount);
+
+    let safe = state.search("Ate Joy").expect("search safe label");
+    assert!(
+        safe.results.iter().any(|hit| hit.path == rel),
+        "safe label must stay searchable: {safe:?}"
+    );
+    let _ = sha;
+}
+
+#[test]
+fn opening_a_folder_with_an_older_index_removes_a_leaked_qr_amount() {
+    let env = Env::new("qr-folder-payment-amount-old-index");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let amount = "125.50";
+    let payload = payment_payload("INVENTEDACCOUNT-AMOUNT-9901", "Ate Joy");
+    let source = env.src("payment.png");
+    write_source(&source, &png_bytes(&square_qr_image(&payload, 5)));
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    state.rebuild_index().expect("rebuild");
+    drop(state);
+
+    // Simulate an index written by an older build that put the decoded amount
+    // into the QR search stamp and FTS row.
+    let db_path = env.app_data.join("index.sqlite3");
+    let conn = rusqlite::Connection::open(&db_path).expect("open index");
+    let changed_fts = conn
+        .execute(
+            "UPDATE files_fts SET name = name || ?1 WHERE rowid = ?2",
+            rusqlite::params![format!(" {amount}"), id],
+        )
+        .expect("inject old search name");
+    assert_eq!(changed_fts, 1);
+    let changed_stamp = conn
+        .execute(
+            "UPDATE qr_record_stamps SET search_text = search_text || ?1 WHERE sha256 = ?2",
+            rusqlite::params![format!(" PHP {amount}"), sha],
+        )
+        .expect("inject old stamp");
+    assert_eq!(changed_stamp, 1);
+    conn.execute("DROP TABLE qr_search_marks", [])
+        .expect("drop clean search marks written by this build");
+    drop(conn);
+
+    let reopened = env.open(FixedEngine::new("SCAN FOR MENU"));
+    assert_eq!(reopened.vault_status().state, VaultState::Ready);
+    let found = reopened
+        .search(amount)
+        .expect("search amount after reopening older index");
+    assert!(
+        found.results.iter().all(|hit| hit.path != rel),
+        "an older index's leaked amount must be removed on open: {found:?}"
+    );
+    let safe = reopened.search("Ate Joy").expect("safe label after reopen");
+    assert!(
+        safe.results.iter().any(|hit| hit.path == rel),
+        "safe label must stay searchable after cleaning the older index: {safe:?}"
+    );
+    drop(reopened);
+
+    let conn = rusqlite::Connection::open(&db_path).expect("open index after clean");
+    let stamp: String = conn
+        .query_row(
+            "SELECT search_text FROM qr_record_stamps WHERE sha256 = ?1",
+            [&sha],
+            |row| row.get(0),
+        )
+        .expect("stamp");
+    assert!(
+        !stamp.contains(amount),
+        "older QR stamp must not keep the amount: {stamp}"
+    );
+    let fts_name: String = conn
+        .query_row("SELECT name FROM files_fts WHERE rowid = ?1", [id], |row| {
+            row.get(0)
+        })
+        .expect("fts name");
+    assert!(
+        !fts_name.contains(amount),
+        "older search words must not keep the amount: {fts_name}"
+    );
+    drop(conn);
+    assert_tree_has_no_bytes(&env.app_data, amount);
+}
+
+#[test]
+fn an_old_build_stamp_for_a_changed_record_is_cleaned_on_open() {
+    let env = Env::new("qr-folder-old-stamp-after-clean");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let amount = "125.50";
+    let payload = payment_payload("INVENTEDACCOUNT-AMOUNT-4402", "Ate Joy");
+    let source = env.src("payment.png");
+    write_source(&source, &png_bytes(&square_qr_image(&payload, 5)));
+    let (id, rel, sha, in_qr) = import_one(&state, &source);
+    assert!(in_qr);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    state.rebuild_index().expect("rebuild");
+    drop(state);
+
+    // This build wrote a clean stamp and mark for the record. Now the record
+    // changes while an older build is running; that older build saves its own
+    // fingerprint and leaked words in the index before this build opens again.
+    let mut record = read_record(&env.root, &sha)
+        .expect("old record reads")
+        .expect("old record exists");
+    record.person_label = Some("Ate Joy New".to_string());
+    ligpit_lib::qr::write_record(&env.root, &record).expect("rewrite record");
+    let record_path = record_path(&env.root, &sha);
+    let meta = fs::symlink_metadata(&record_path).expect("record metadata");
+    let modified = meta
+        .modified()
+        .expect("record modified")
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("record time");
+    let mtime_ns = modified.as_nanos().min(i64::MAX as u128) as i64;
+    let size = meta.len() as i64;
+
+    let db_path = env.app_data.join("index.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("open index");
+        let changed_stamp = conn
+            .execute(
+                "UPDATE qr_record_stamps SET mtime_ns = ?1, size = ?2, search_text = ?3 WHERE sha256 = ?4",
+                rusqlite::params![
+                    mtime_ns,
+                    size,
+                    format!("Ate Joy New PHP {amount}"),
+                    sha
+                ],
+            )
+            .expect("inject old stamp");
+        assert_eq!(changed_stamp, 1);
+        let changed_fts = conn
+            .execute(
+                "UPDATE files_fts SET name = name || ?1 WHERE rowid = ?2",
+                rusqlite::params![format!(" PHP {amount}"), id],
+            )
+            .expect("inject old name");
+        assert_eq!(changed_fts, 1);
+    }
+
+    let reopened = env.open(FixedEngine::new("SCAN FOR MENU"));
+    assert_eq!(reopened.vault_status().state, VaultState::Ready);
+    let found = reopened.search(amount).expect("search amount");
+    assert!(
+        found.results.iter().all(|hit| hit.path != rel),
+        "an old build's leaked amount must be removed: {found:?}"
+    );
+    let safe = reopened.search("Ate Joy New").expect("search label");
+    assert!(
+        safe.results.iter().any(|hit| hit.path == rel),
+        "the changed label must stay searchable: {safe:?}"
+    );
+    drop(reopened);
+
+    let conn = rusqlite::Connection::open(&db_path).expect("open index after clean");
+    let stamp: String = conn
+        .query_row(
+            "SELECT search_text FROM qr_record_stamps WHERE sha256 = ?1",
+            [&sha],
+            |row| row.get(0),
+        )
+        .expect("stamp");
+    assert!(
+        !stamp.contains(amount),
+        "old stamp kept the amount: {stamp}"
+    );
+    let fts_name: String = conn
+        .query_row("SELECT name FROM files_fts WHERE rowid = ?1", [id], |row| {
+            row.get(0)
+        })
+        .expect("fts name");
+    assert!(
+        !fts_name.contains(amount),
+        "old search name kept the amount: {fts_name}"
+    );
+    drop(conn);
+    assert_tree_has_no_bytes(&env.app_data, amount);
+}
+
 // ---------------------------------------------------------------------------
 // Point 3: scan, rebuild, counts, and pictures placed by hand
 // ---------------------------------------------------------------------------

@@ -10,7 +10,9 @@ use ligpit_lib::fsops;
 #[cfg(debug_assertions)]
 use ligpit_lib::fsops::testing as fsops_testing;
 use ligpit_lib::metadata;
+use ligpit_lib::money;
 use ligpit_lib::ocr::{EngineFailure, OcrEngine, OcrError, OcrLine, OcrOutput};
+use ligpit_lib::trash::{Trash, TrashError};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Cursor;
@@ -76,6 +78,28 @@ impl Gate {
     fn release(&self) {
         *self.released.lock().unwrap_or_else(|p| p.into_inner()) = true;
         self.released_cv.notify_all();
+    }
+}
+
+struct PausingTrash {
+    gate: Arc<Gate>,
+    root: PathBuf,
+}
+
+impl Trash for PausingTrash {
+    fn can_trash(&self, _path: &Path) -> bool {
+        self.gate.enter_and_wait();
+        true
+    }
+
+    fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or(TrashError::Unavailable)?;
+        let destination = self.root.join(name);
+        fs::rename(path, &destination).map_err(|_| TrashError::Failed)?;
+        Ok(Some(destination))
     }
 }
 
@@ -843,6 +867,197 @@ fn rotate_file_turns_preview_and_keeps_original_bytes() {
     assert_eq!(degrees, vec![90, 180, 270, 0]);
     assert_eq!(read_file(&path), original_bytes);
     assert_no_partials(&fx.root);
+}
+
+#[test]
+fn vault_switch_while_undo_import_waits_for_trash_leaves_old_vault_copy() {
+    let temp = temp_dir("ligpit-undo-import-switch");
+    let app_data = temp.path().join("app-data");
+    let root = temp.path().join("Vault");
+    let trash_root = temp.path().join("TestTrash");
+    fs::create_dir_all(&trash_root).expect("test trash folder");
+    let gate = Gate::new();
+    let trash: Arc<dyn Trash> = Arc::new(PausingTrash {
+        gate: Arc::clone(&gate),
+        root: trash_root,
+    });
+    let state = Arc::new(AppState::new_with_trash(
+        &app_data,
+        TestEngine::fixed(TOKEN_A),
+        trash,
+    ));
+    choose_vault(&state, &root);
+    let source = temp.path().join("a.png");
+    write_file(&source, &synthetic_png(41));
+    let imports = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import should succeed");
+    assert_eq!(imports.len(), 1);
+    let id = imports[0].id.expect("imported id");
+    let rel = imports[0].path.clone().expect("imported path");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    // Change the original outside the Vault so Undo asks the Trash about the
+    // copy instead of deleting it directly.
+    write_file(&source, b"changed original bytes");
+    let copy_path = vault_path(&root, &rel);
+    assert!(copy_path.exists());
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let undo_state = Arc::clone(&state);
+    let undo_thread = std::thread::spawn(move || {
+        let result = undo_state.undo_import(vec![id]);
+        let _ = tx.send(result);
+    });
+    assert!(
+        gate.wait_started(WAIT_TIMEOUT),
+        "undo_import should ask the Trash before removing the copy"
+    );
+
+    let other_root = temp.path().join("OtherVault");
+    let switched = state.vault_choose(&other_root).expect("switch away");
+    assert_eq!(PathBuf::from(switched.vault), other_root);
+    gate.release();
+    undo_thread.join().expect("undo import join");
+    let result = rx.recv_timeout(WAIT_TIMEOUT).expect("undo import result");
+    assert!(
+        copy_path.exists(),
+        "a late undo_import must not remove the old vault's copy after switching"
+    );
+    let error = result.expect_err("late undo_import must fail");
+    assert_eq!(error.code, "vaultChanged");
+}
+
+#[test]
+fn vault_switch_while_rotate_waits_on_content_gate_leaves_old_vault_untouched() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine, "ligpit-rotate-switch");
+    let bytes = synthetic_png(11);
+    let (b_id, _, b_sha) = import_image(&fx, "b.png", &bytes);
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    write_file(&vault_path(&fx.root, "Receipts/2026/a.png"), &bytes);
+    fx.state.rebuild_index().expect("rebuild");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let receipts = fx.state.list_shelf("Receipts").expect("receipts");
+    let a = receipts
+        .iter()
+        .find(|row| row.path == "Receipts/2026/a.png")
+        .expect("a row")
+        .clone();
+    assert_eq!(a.sha256, b_sha, "the two papers share one content hash");
+    let a_id = a.id;
+    let a_sha = a.sha256;
+    file_paper(&fx.state, b_id, "Bills", "2026-03-14", "b.png");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let metadata_before = metadata::read_metadata(&fx.root, &a_sha).expect("metadata before");
+
+    let pause = ligpit_lib::commands::testing::pause_next_undo_filing("b.png");
+    let undo_state = Arc::clone(&fx.state);
+    let undo_thread = std::thread::spawn(move || undo_state.undo_filing(b_id));
+    assert!(pause.wait_started(WAIT_TIMEOUT), "undo should pause");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let rotate_state = Arc::clone(&fx.state);
+    let rotate_thread = std::thread::spawn(move || {
+        let result = rotate_state.rotate_file(a_id, true);
+        let _ = tx.send(result);
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_millis(150)).is_err(),
+        "rotate should wait on the shared content gate"
+    );
+
+    let other_root = fx.temp.path().join("OtherVault");
+    let switched = fx.state.vault_choose(&other_root).expect("switch away");
+    assert_eq!(PathBuf::from(switched.vault), other_root);
+    pause.release();
+    let undo_error = undo_thread
+        .join()
+        .expect("undo join")
+        .expect_err("late undo must fail");
+    assert_eq!(undo_error.code, "vaultChanged");
+    rotate_thread.join().expect("rotate join");
+    let rotate_result = rx.recv_timeout(WAIT_TIMEOUT).expect("rotate result");
+    let after = metadata::read_metadata(&fx.root, &a_sha).expect("metadata after");
+    assert_eq!(
+        after, metadata_before,
+        "a late rotate must not save metadata in the old vault after switching"
+    );
+    let rotate_error = rotate_result.expect_err("late rotate must fail");
+    assert_eq!(rotate_error.code, "vaultChanged");
+}
+
+#[test]
+fn vault_switch_while_read_again_waits_on_changed_inbox_gate_leaves_old_vault_untouched() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine, "ligpit-read-again-switch");
+    let new_bytes = synthetic_png(22);
+    let (a_id, a_rel, old_sha) = import_ready(&fx, "a.png", 11);
+    file_paper(&fx.state, a_id, "Receipts", "2026-03-14", "a.png");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    fx.state
+        .money_set(a_id, Some("1234"), Some("USD"), Some("out"))
+        .expect("typed money");
+    assert!(fx.state.wait_until_money_idle(WAIT_TIMEOUT));
+    let undone = fx.state.undo_filing(a_id).expect("undo to Inbox");
+    assert_eq!(undone.file.path, a_rel);
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    fx.state
+        .set_reminder(&old_sha, "2028-03-04", Some("Keep old details"))
+        .expect("set reminder");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let old_metadata = metadata::read_metadata(&fx.root, &old_sha)
+        .expect("old metadata")
+        .expect("old metadata exists");
+    let (b_id, _, new_sha) = import_ready(&fx, "b.png", 22);
+    assert_ne!(old_sha, new_sha);
+    file_paper(&fx.state, b_id, "Bills", "2026-03-14", "b.png");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(fx.state.wait_until_money_idle(WAIT_TIMEOUT));
+    let new_money_before = money::read(&fx.root, &new_sha).expect("new money before");
+    write_file(&vault_path(&fx.root, &a_rel), &new_bytes);
+    assert_eq!(
+        fsops::sha256_file(&vault_path(&fx.root, &a_rel)).expect("new hash"),
+        new_sha
+    );
+
+    let pause = ligpit_lib::commands::testing::pause_next_undo_filing("b.png");
+    let undo_state = Arc::clone(&fx.state);
+    let undo_thread = std::thread::spawn(move || undo_state.undo_filing(b_id));
+    assert!(pause.wait_started(WAIT_TIMEOUT), "undo should pause");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let read_state = Arc::clone(&fx.state);
+    let read_thread = std::thread::spawn(move || {
+        let result = read_state.read_again(a_id);
+        let _ = tx.send(result);
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_millis(150)).is_err(),
+        "read_again should wait on the changed file's content gate"
+    );
+
+    let other_root = fx.temp.path().join("OtherVault");
+    let switched = fx.state.vault_choose(&other_root).expect("switch away");
+    assert_eq!(PathBuf::from(switched.vault), other_root);
+    pause.release();
+    let undo_error = undo_thread
+        .join()
+        .expect("undo join")
+        .expect_err("late undo must fail");
+    assert_eq!(undo_error.code, "vaultChanged");
+    read_thread.join().expect("read_again join");
+    let read_result = rx.recv_timeout(WAIT_TIMEOUT).expect("read_again result");
+    let after = metadata::read_metadata(&fx.root, &old_sha).expect("metadata after");
+    assert_eq!(
+        after,
+        Some(old_metadata),
+        "a late read again must not remove or change the old vault's metadata after switching"
+    );
+    let new_money_after = money::read(&fx.root, &new_sha).expect("new money after");
+    assert_eq!(
+        new_money_after, new_money_before,
+        "a late read again must not copy a money record into the old vault after switching"
+    );
+    let read_error = read_result.expect_err("late read again must fail");
+    assert_eq!(read_error.code, "vaultChanged");
 }
 
 #[test]

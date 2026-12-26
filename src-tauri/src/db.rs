@@ -60,6 +60,11 @@ CREATE TABLE IF NOT EXISTS qr_record_stamps (
   size INTEGER NOT NULL,
   search_text TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS qr_search_marks (
+  sha256 TEXT PRIMARY KEY,
+  mtime_ns INTEGER NOT NULL,
+  size INTEGER NOT NULL
+);
 "#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +153,13 @@ pub(crate) fn write_qr_record_stamps(
             size = excluded.size,
             search_text = excluded.search_text",
     )?;
+    let mut mark_stmt = conn.prepare_cached(
+        "INSERT INTO qr_search_marks (sha256, mtime_ns, size)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(sha256) DO UPDATE SET
+            mtime_ns = excluded.mtime_ns,
+            size = excluded.size",
+    )?;
     for stamp in stamps {
         stmt.execute(params![
             stamp.sha256,
@@ -155,6 +167,7 @@ pub(crate) fn write_qr_record_stamps(
             stamp.size,
             stamp.search_text,
         ])?;
+        mark_stmt.execute(params![stamp.sha256, stamp.mtime_ns, stamp.size])?;
     }
     Ok(())
 }
@@ -422,6 +435,11 @@ fn migrate(conn: &mut Connection) -> Result<(), DbError> {
           mtime_ns INTEGER NOT NULL,
           size INTEGER NOT NULL,
           search_text TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS qr_search_marks (
+          sha256 TEXT PRIMARY KEY,
+          mtime_ns INTEGER NOT NULL,
+          size INTEGER NOT NULL
         );",
     ) {
         if looks_like_wrong_schema(&error) {
@@ -479,6 +497,7 @@ fn verify_schema(conn: &Connection) -> Result<(), DbError> {
         "SELECT id, last_id FROM file_id_highwater LIMIT 0",
         "SELECT sha256, ocr_mtime_ns, ocr_size, code_check FROM ocr_code_marks LIMIT 0",
         "SELECT sha256, mtime_ns, size, search_text FROM qr_record_stamps LIMIT 0",
+        "SELECT sha256, mtime_ns, size FROM qr_search_marks LIMIT 0",
     ];
     for query in queries {
         if let Err(error) = conn.prepare(query) {
@@ -1129,9 +1148,30 @@ impl Db {
         Ok(write_qr_record_stamps(&conn, stamps)?)
     }
 
+    pub(crate) fn qr_search_marks(
+        &self,
+    ) -> Result<std::collections::HashMap<String, (i64, i64)>, DbError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare("SELECT sha256, mtime_ns, size FROM qr_search_marks")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (sha256, mtime_ns, size) = row?;
+            out.insert(sha256, (mtime_ns, size));
+        }
+        Ok(out)
+    }
+
     pub(crate) fn clear_qr_record_stamp(&self, sha256: &str) -> Result<(), DbError> {
         let conn = self.lock_conn()?;
         conn.execute("DELETE FROM qr_record_stamps WHERE sha256 = ?1", [sha256])?;
+        conn.execute("DELETE FROM qr_search_marks WHERE sha256 = ?1", [sha256])?;
         Ok(())
     }
 

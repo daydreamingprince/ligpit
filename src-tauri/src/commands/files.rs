@@ -2290,7 +2290,7 @@ impl AppState {
 
     fn ingest_changed_inbox_file(
         &self,
-        session: &VaultSession,
+        session: &Arc<VaultSession>,
         row: &FileRow,
         source_path: &Path,
         actual_sha: &str,
@@ -2298,6 +2298,7 @@ impl AppState {
     ) -> Result<(bool, bool), CommandError> {
         let prepared = prepare_edits(edits)?;
         let _content_gate = self.acquire_content_gate(actual_sha);
+        self.ensure_session_current(session)?;
         let meta = fs::symlink_metadata(source_path).map_err(|_| {
             CommandError::new(
                 "fileChanged",
@@ -3638,7 +3639,13 @@ impl AppState {
                 "This file changed, so nothing was changed.",
             ));
         }
+        #[cfg(debug_assertions)]
+        if let Some(pause) = super::testing::take_money_set_currency_pause_for(&row.vault_rel_path)
+        {
+            pause.enter_and_wait();
+        }
         let _storage = self.lock_storage();
+        self.ensure_session_current(&session)?;
         let existing = money::read(&session.root, &row.sha256).map_err(map_money_read_error)?;
         let mut record = match existing {
             Some(record) => record,
@@ -3727,6 +3734,7 @@ impl AppState {
         ensure_row_path_inside_vault(&session, &row)?;
         let path = existing_vault_file(&session, &row.vault_rel_path)?;
         let _content_gate = self.acquire_content_gate(&row.sha256);
+        self.ensure_session_current(&session)?;
         let step = if clockwise { 90 } else { 270 };
         let new_degrees = (row.rotated_deg.rem_euclid(360) + step).rem_euclid(360);
 
@@ -3825,6 +3833,7 @@ impl AppState {
                 return Ok(file_view(&session, &fresh));
             }
         }
+        self.ensure_session_current(&session)?;
         let changed = session
             .db
             .requeue_for_reading(&row.sha256)
@@ -4534,6 +4543,7 @@ impl AppState {
                 continue;
             }
             let _content_gate = self.acquire_content_gate(&entry.sha256);
+            self.ensure_session_current(&session)?;
             let Ok(Some(row)) = session.db.file_by_id(id) else {
                 stayed.push(id);
                 continue;
@@ -4570,6 +4580,12 @@ impl AppState {
                 &entry.sha256,
             );
             let original_same = original_matches_copy(&entry.source_path, &path, &entry.sha256);
+            if !original_same && !self.trash.can_trash(&path) {
+                no_trash_count += 1;
+                stayed.push(id);
+                continue;
+            }
+            self.ensure_session_current(&session)?;
             let was_active = session.queue.is_active_for(&path);
             if original_same {
                 if was_active {
@@ -4587,11 +4603,6 @@ impl AppState {
                     continue;
                 }
             } else {
-                if !self.trash.can_trash(&path) {
-                    no_trash_count += 1;
-                    stayed.push(id);
-                    continue;
-                }
                 if was_active {
                     session.queue.cancel_path(&path);
                 }
@@ -4641,6 +4652,9 @@ impl AppState {
             self.forget_import_undo(id);
         }
         cleanup_dirs.sort_by_key(|rel| std::cmp::Reverse(rel.matches('/').count()));
+        if !cleanup_dirs.is_empty() {
+            self.ensure_session_current(&session)?;
+        }
         for rel in &cleanup_dirs {
             let path = rel_path_to_abs(&session.root, rel);
             let _ = fs::remove_dir(&path);
