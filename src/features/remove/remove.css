@@ -14,7 +14,8 @@
 .remove-name { font-size: var(--text-sm); color: var(--color-ink-secondary); overflow-wrap: anywhere; }
 .remove-only { font-weight: var(--weight-semibold); border-left: 3px solid var(--color-accent); padding-left: var(--space-3); }
 .remove-acts { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-5); }
-.remove-acts [aria-disabled='true'] { opacity: 0.55; }
+.remove-acts [aria-disabled='true'] { opacity: 1; background: var(--color-window); color: var(--color-ink-secondary); border-color: var(--color-control-border); }
+.remove-acts .secondary[aria-disabled='true']:hover { background: var(--color-window); }
 .remove-do { color: var(--color-accent); border-color: var(--color-accent); }
 .secondary.remove-do:hover:not([aria-disabled='true'], :disabled) { background: var(--color-window); }
 

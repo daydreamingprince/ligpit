@@ -63,3 +63,30 @@ test('hovered Move to Trash stays readable in the remove dialog', async ({ page 
     expect(got[0]!.ratio, theme).toBeGreaterThanOrEqual(4.5);
   }
 });
+
+test('busy remove buttons stay readable while they wait', async ({ page }) => {
+  for (const theme of ['light', 'dark'] as const) {
+    await openScene(page, 'four', theme);
+    await page.locator('.stage [data-remove]').click();
+    await page.locator('.remove-card').waitFor();
+    const styles = () => page.locator('.remove-acts button').evaluateAll((els) => els.map((el) => {
+      const style = getComputedStyle(el);
+      return { background: style.backgroundColor, color: style.color, opacity: style.opacity };
+    }));
+    const ready = await styles();
+    await page.evaluate(() => { (window as unknown as { __q95Release?: () => void }).__q95Release = window.ligpitDev!.hold('remove_file'); });
+    await page.locator('.remove-do').click();
+    await page.locator('.remove-card[aria-busy="true"]').waitFor();
+    const busy = await styles();
+    expect(busy).toHaveLength(ready.length);
+    for (let i = 0; i < busy.length; i += 1) {
+      expect(busy[i]!.opacity, `${theme} button ${i} busy opacity`).toBe('1');
+      expect(busy[i]!.background, `${theme} button ${i} busy surface`).not.toBe(ready[i]!.background);
+    }
+    const got = await ratios(page, (selector) => selector.includes('button.secondary'));
+    console.log('Q95 spot5', theme, JSON.stringify(got));
+    expect(got.length, theme).toBe(2);
+    for (const item of got) expect(item.ratio, `${theme} ${item.selector}`).toBeGreaterThanOrEqual(4.5);
+    await page.evaluate(() => { (window as unknown as { __q95Release?: () => void }).__q95Release?.(); });
+  }
+});
