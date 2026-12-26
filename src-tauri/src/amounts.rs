@@ -6242,13 +6242,6 @@ fn has_unresolved_symbol_guard(text: &str, words: &[String]) -> bool {
     families.count_ones() > 1
 }
 
-fn line_has_word(tokens: &[String], words: &[&str]) -> bool {
-    tokens.iter().any(|token| {
-        let normalized = normalize_label_token(token);
-        words.contains(&normalized.as_str())
-    })
-}
-
 fn cash_change_delta(infos: &[LineInfo], code: &str, exponent: u8, style: SepStyle) -> Option<i64> {
     let mut cash: Option<i64> = None;
     let mut change: Option<i64> = None;
@@ -8225,7 +8218,7 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
             });
         let chosen_statement_words = infos
             .get(chosen_line_index)
-            .map(|info| line_words(info))
+            .map(line_words)
             .unwrap_or_default();
         let has_minimum_line = infos
             .iter()
