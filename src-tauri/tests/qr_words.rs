@@ -232,6 +232,7 @@ fn png_bytes(image: &RgbImage) -> Vec<u8> {
 }
 
 fn setup(engine: Arc<dyn OcrEngine + Send + Sync>) -> (tempfile::TempDir, AppState, PathBuf) {
+    ligpit_lib::qr_detect::testing::allow_detect_seconds(60);
     let temp = temp_dir("qr-words");
     let app_data = temp.path().join("app-data");
     let root = temp.path().join("Vault");
@@ -760,6 +761,8 @@ fn large_double_size_jpeg_code_card_is_read_after_quick_look_sees_only_marks() {
         &source,
         &jpeg_bytes(&large_card_image(1400, 1000, 300, payload), 70),
     );
+    // This checks which looks are taken, not how fast an unoptimised build is.
+    ligpit_lib::qr_detect::testing::allow_detect_seconds(60);
     ligpit_lib::qr_detect::testing::reset_fallback_looks();
     let results = state
         .import_paths(vec![source.to_string_lossy().into_owned()])

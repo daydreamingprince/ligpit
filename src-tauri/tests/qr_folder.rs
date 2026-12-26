@@ -208,6 +208,7 @@ struct Env {
 
 impl Env {
     fn new(prefix: &str) -> Self {
+        ligpit_lib::qr_detect::testing::allow_detect_seconds(60);
         let temp = temp_dir(prefix);
         let app_data = temp.path().join("app-data");
         let root = temp.path().join("Vault");

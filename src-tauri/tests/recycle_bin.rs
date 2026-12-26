@@ -915,8 +915,8 @@ fn held_open_file_returns_in_use_and_stays_unchanged() {
         matches!(result, Err(TrashError::InUse)),
         "held open file should be InUse: {result:?}"
     );
+    drop(held); // nothing else can read it while it is held without sharing
     assert_eq!(fs::read(&file).expect("held file unchanged"), bytes);
-    drop(held);
     fs::remove_file(&file).expect("clean temp file");
 }
 

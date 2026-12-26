@@ -23,6 +23,15 @@ pub const MAX_PAYLOAD_BYTES: usize = qr::MAX_PAYLOAD_BYTES;
 /// How long one page picture may take to scan.
 pub const MAX_DETECT_TIME: Duration = Duration::from_secs(2);
 
+/// The scan time limit. Only a debug build can lengthen it, for tests on a busy computer.
+fn detect_time_limit() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(limit) = testing::detect_time_limit() {
+        return limit;
+    }
+    MAX_DETECT_TIME
+}
+
 /// Decoded payload bytes that never print and are zeroed when dropped.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HiddenBytes {
@@ -242,7 +251,7 @@ fn detect_codes_impl(
 
     let started = Instant::now();
     if !may_contain_qr(image, started, finder_limits) {
-        if started.elapsed() > MAX_DETECT_TIME {
+        if started.elapsed() > detect_time_limit() {
             return Err(DetectError::TooSlow);
         }
         return Ok(DetectOutcome {
@@ -271,7 +280,7 @@ fn detect_codes_impl(
         _ => working_luma(image),
     };
     let mut found = scan_luma_both(&luma, parallel_polarities, started, MAX_CODES)?;
-    if found.is_empty() && started.elapsed() < MAX_DETECT_TIME {
+    if found.is_empty() && started.elapsed() < detect_time_limit() {
         // Rqrr's own threshold can miss clean, sharp codes at some scales. A
         // light blur softens flat edges enough for a second look.
         #[cfg(debug_assertions)]
@@ -281,7 +290,7 @@ fn detect_codes_impl(
             merge_codes(&mut found, codes);
         }
     }
-    if found.is_empty() && started.elapsed() < MAX_DETECT_TIME {
+    if found.is_empty() && started.elapsed() < detect_time_limit() {
         // Another scale is a second way past a sharp-edge threshold miss.
         let width = luma.width();
         let height = luma.height();
@@ -299,7 +308,7 @@ fn detect_codes_impl(
             merge_codes(&mut found, codes);
         }
     }
-    if found.is_empty() && started.elapsed() > MAX_DETECT_TIME {
+    if found.is_empty() && started.elapsed() > detect_time_limit() {
         return Err(DetectError::TooSlow);
     }
     Ok(DetectOutcome {
@@ -355,7 +364,7 @@ fn scan_luma_both(
         return Ok(found);
     }
     for inverted in [false, true] {
-        if started.elapsed() > MAX_DETECT_TIME {
+        if started.elapsed() > detect_time_limit() {
             return Err(DetectError::TooSlow);
         }
         let mut pass = luma.clone();
@@ -605,7 +614,7 @@ fn scan_qr_rows(
     let mut runs: Vec<(u32, u32)> = Vec::with_capacity(64);
     let mut sy = first_row;
     while sy < sampled_h {
-        if found.load(Ordering::Relaxed) || started.elapsed() > MAX_DETECT_TIME {
+        if found.load(Ordering::Relaxed) || started.elapsed() > detect_time_limit() {
             return;
         }
         let y = sy * step_y;
@@ -876,12 +885,12 @@ fn scan_luma(
 ) -> Result<Vec<DetectedCode>, DetectError> {
     let mut prepared = rqrr::PreparedImage::prepare(luma);
     let grids = prepared.detect_grids();
-    if started.elapsed() > MAX_DETECT_TIME {
+    if started.elapsed() > detect_time_limit() {
         return Err(DetectError::TooSlow);
     }
     let mut found = Vec::new();
     for grid in grids {
-        if started.elapsed() > MAX_DETECT_TIME {
+        if started.elapsed() > detect_time_limit() {
             return Err(DetectError::TooSlow);
         }
         if found.len() >= limit {
@@ -927,6 +936,7 @@ pub mod testing {
     use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
 
     #[derive(Default)]
     struct Faults {
@@ -945,6 +955,20 @@ pub mod testing {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .errors
             .insert((width, height), error);
+    }
+
+    static DETECT_SECONDS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Gives every scan in this test program this many seconds.
+    pub fn allow_detect_seconds(seconds: usize) {
+        DETECT_SECONDS.store(seconds, Ordering::SeqCst);
+    }
+
+    pub(crate) fn detect_time_limit() -> Option<Duration> {
+        match DETECT_SECONDS.load(Ordering::SeqCst) {
+            0 => None,
+            seconds => Some(Duration::from_secs(seconds as u64)),
+        }
     }
 
     pub fn panic_size(width: u32, height: u32) {
