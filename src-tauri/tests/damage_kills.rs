@@ -238,6 +238,19 @@ fn kill_delay(iteration: usize) -> u64 {
     1 + value % 20
 }
 
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).expect("folder reads").flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
 #[test]
 fn sudden_kills_during_amount_reminder_qr_and_updater_saves_keep_old_or_new() {
     let temp = temp_dir("ligpit-damage-kills");
@@ -417,7 +430,23 @@ fn sudden_kills_during_amount_reminder_qr_and_updater_saves_keep_old_or_new() {
                         "{mode} round {round}: mixed QR labels {:?} {:?}",
                         saved.person_label, saved.app_label
                     );
-                    assert_eq!(read_file(&root.join(&saved.last_known_rel_path)), qr_bytes);
+                    // A kill between the rename and its record can leave the
+                    // record with the other name. Ligpit finds the picture by
+                    // its contents, so it must be there once, whole, and open.
+                    let pictures = files_under(&root.join("QR Codes"));
+                    assert_eq!(pictures.len(), 1, "{mode} round {round}: {pictures:?}");
+                    assert_eq!(
+                        read_file(&pictures[0]),
+                        qr_bytes,
+                        "{mode} round {round}: QR picture bytes changed"
+                    );
+                    let listed = reopened.qr_list().expect("list QR codes");
+                    assert_eq!(listed.len(), 1, "{mode} round {round}: QR code not listed");
+                    assert_eq!(listed[0], saved);
+                    let opened = reopened.qr_open(&qr_sha).unwrap_or_else(|error| {
+                        panic!("{mode} round {round}: QR code did not open: {error:?}")
+                    });
+                    assert_eq!(opened.codes.len(), 1, "{mode} round {round}");
                 }
                 _ => {}
             }

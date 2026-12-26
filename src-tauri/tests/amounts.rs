@@ -1558,8 +1558,10 @@ fn random_and_hostile_text_never_panics_or_runs_away() {
     let weird = "TOTAL ₱1.2.3,4,5\n".repeat(20_000);
     let _ = read_total(&weird, DocumentKind::Bill, &ctx);
     let elapsed = start.elapsed();
+    // About 1.2 s on a desk Mac and over 5 s on a busy shared one. Growth with
+    // longer text has its own test.
     assert!(
-        elapsed < Duration::from_secs(5),
+        elapsed < Duration::from_secs(15),
         "hostile input took too long: {elapsed:?}"
     );
 }
