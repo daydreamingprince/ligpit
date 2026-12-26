@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91b-r2-01",
+    "rule": "deposit",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nDeposit paid USD 200.00\nTotal USD 800.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": 80000,
+      "why": "A deposit stands before the total and no sum proves which amount is due."
+    }
+  },
+  {
+    "id": "q91b-r2-02",
+    "rule": "deposit",
+    "language": "de",
+    "country": "DE",
+    "kind": "invoice",
+    "text": "WERKSTATT\nAnzahlung EUR 100,00\nGesamtbetrag EUR 300,00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "EUR",
+      "first_total_minor": 30000,
+      "why": "A deposit stands before the total and no sum proves which amount is due."
+    }
+  },
+  {
+    "id": "q91b-r2-03",
+    "rule": "deposit",
+    "language": "fr",
+    "country": "FR",
+    "kind": "invoice",
+    "text": "ATELIER\nAcompte EUR 50,00\nTotal EUR 190,00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "EUR",
+      "first_total_minor": 19000,
+      "why": "A deposit stands before the total and no sum proves which amount is due."
+    }
+  },
+  {
+    "id": "q91b-r2-04",
+    "rule": "deposit",
+    "language": "es",
+    "country": "ES",
+    "kind": "invoice",
+    "text": "TALLER\nAnticipo EUR 80,00\nTotal EUR 240,00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "EUR",
+      "first_total_minor": 24000,
+      "why": "A deposit stands before the total and no sum proves which amount is due."
+    }
+  },
+  {
+    "id": "q91b-r2-05",
+    "rule": "deposit",
+    "language": "pl",
+    "country": "PL",
+    "kind": "receipt",
+    "text": "SKLEP\nZaliczka PLN 200,00\nRazem PLN 800,00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PLN",
+      "first_total_minor": 80000,
+      "why": "A deposit stands before the total and no sum proves which amount is due."
+    }
+  },
+  {
+    "id": "q91b-r2-06",
+    "rule": "deposit",
+    "language": "zh",
+    "country": "CN",
+    "kind": "receipt",
+    "text": "商店\n定金 CNY 100.00\n合计 CNY 400.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "CNY",
+      "first_total_minor": 40000,
+      "why": "A deposit stands before the total and no sum proves which amount is due."
+    }
+  },
+  {
+    "id": "q91b-r2-07",
+    "rule": "deposit",
+    "language": "ja",
+    "country": "JP",
+    "kind": "invoice",
+    "text": "請求書\n令和7年3月4日\n内金 ¥10,000\n合計 ¥30,000\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "JPY",
+      "first_total_minor": 30000,
+      "why": "A deposit stands before the total and no sum proves which amount is due."
+    }
+  },
+  {
+    "id": "q91b-r2-08",
+    "rule": "deposit",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nAdvance USD 40.00\nTotal USD 160.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": 16000,
+      "why": "An advance stands before the total and no sum proves which amount is due."
+    }
+  },
+  {
+    "id": "q91b-r2-09",
+    "rule": "deposit",
+    "language": "en",
+    "country": "CA",
+    "kind": "receipt",
+    "text": "NORTH SHORE OUTFITTERS\nSubtotal CAD 100.00\nGST CAD 5.00\nBottle deposit CAD 0.50\nTotal CAD 105.50\nDebit CAD 105.50\n",
+    "expected": {
+      "amount_minor": 10550,
+      "asks": false,
+      "currency": "CAD",
+      "first_total_minor": 10550,
+      "why": "The bottle deposit is a charge in the sum and the debit equals the total."
+    }
+  },
+  {
+    "id": "q91b-r2-10",
+    "rule": "deposit",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nDeposit paid USD 25.00\nTotal USD 125.00\nAmount due USD 100.00\n",
+    "expected": {
+      "amount_minor": 10000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 12500,
+      "why": "The deposit plus the amount due add up to the total."
+    }
+  },
+  {
+    "id": "q91b-r2-11",
+    "rule": "deposit",
+    "language": "de",
+    "country": "DE",
+    "kind": "invoice",
+    "text": "WERKSTATT\nAnzahlung EUR 100,00\nRechnungsbetrag EUR 400,00\nRestbetrag zu zahlen EUR 300,00\n",
+    "expected": {
+      "amount_minor": 30000,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 40000,
+      "why": "The down payment plus the rest add up to the invoice total."
+    }
+  },
+  {
+    "id": "q91b-r2-12",
+    "rule": "deposit",
+    "language": "tr",
+    "country": "TR",
+    "kind": "receipt",
+    "text": "MAĞAZA\nKapora TRY 150,00\nToplam TRY 600,00\nÖdenecek TRY 450,00\n",
+    "expected": {
+      "amount_minor": 45000,
+      "asks": false,
+      "currency": "TRY",
+      "first_total_minor": 60000,
+      "why": "The deposit plus the amount due add up to the total."
+    }
+  }
+]

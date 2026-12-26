@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91b-r5-01",
+    "rule": "broken_lines",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nSub\ntotal USD 50.00\nTax USD 5.00\nTotal USD 55.00\n",
+    "expected": {
+      "amount_minor": 5500,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 5000,
+      "why": "Sub + total joins to subtotal, not a total."
+    }
+  },
+  {
+    "id": "q91b-r5-02",
+    "rule": "broken_lines",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nTax\nTotal USD 15.00\nSubtotal USD 100.00\nTotal USD 115.00\n",
+    "expected": {
+      "amount_minor": 11500,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 1500,
+      "why": "Tax + Total joins to a tax total, not the total."
+    }
+  },
+  {
+    "id": "q91b-r5-03",
+    "rule": "broken_lines",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nVAT\nTotal USD 20.00\nTotal USD 120.00\n",
+    "expected": {
+      "amount_minor": 12000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 2000,
+      "why": "VAT + Total joins to a tax total, not the total."
+    }
+  },
+  {
+    "id": "q91b-r5-04",
+    "rule": "broken_lines",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nSub\ntotal USD 40.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": 4000,
+      "why": "A joined subtotal with no other total must ask."
+    }
+  },
+  {
+    "id": "q91b-r5-05",
+    "rule": "broken_lines",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nTax\nTotal USD 12.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": 1200,
+      "why": "A joined tax total with no other total must ask."
+    }
+  },
+  {
+    "id": "q91b-r5-06",
+    "rule": "broken_lines",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nTotal\nDiscount USD 10.00\nTotal USD 100.00\n",
+    "expected": {
+      "amount_minor": 10000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 1000,
+      "why": "Total + Discount joins to a discount total, not the total."
+    }
+  },
+  {
+    "id": "q91b-r5-07",
+    "rule": "broken_lines",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nTotal\nTax USD 13.00\nTotal USD 113.00\n",
+    "expected": {
+      "amount_minor": 11300,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 1300,
+      "why": "Total + Tax joins to a tax total, not the total."
+    }
+  },
+  {
+    "id": "q91b-r5-08",
+    "rule": "broken_lines",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nNet\ntotal USD 90.00\nTotal USD 100.00\n",
+    "expected": {
+      "amount_minor": 10000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 9000,
+      "why": "Net + total joins to a net total, not the total."
+    }
+  },
+  {
+    "id": "q91b-r5-09",
+    "rule": "broken_lines",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nTip\nTotal USD 10.00\nTotal USD 110.00\n",
+    "expected": {
+      "amount_minor": 11000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 1000,
+      "why": "Tip + Total joins to a tip total, not the total."
+    }
+  },
+  {
+    "id": "q91b-r5-10",
+    "rule": "broken_lines",
+    "language": "de",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "LADEN\nGesamt\nRabatt EUR 5,00\nGesamt EUR 55,00\n",
+    "expected": {
+      "amount_minor": 5500,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 5000,
+      "why": "Gesamt + Rabatt joins to a discount total, not the total."
+    }
+  },
+  {
+    "id": "q91b-r5-11",
+    "rule": "broken_lines",
+    "language": "fr",
+    "country": "FR",
+    "kind": "receipt",
+    "text": "BOUTIQUE\nSous\ntotal EUR 50,00\nTVA EUR 5,00\nTotal EUR 55,00\n",
+    "expected": {
+      "amount_minor": 5500,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 5000,
+      "why": "Sous + total joins to sous-total, not a total."
+    }
+  },
+  {
+    "id": "q91b-r5-12",
+    "rule": "broken_lines",
+    "language": "zh",
+    "country": "CN",
+    "kind": "receipt",
+    "text": "商店\n合\n计 折扣 -10.00 CNY\n合计 CNY 90.00\n",
+    "expected": {
+      "amount_minor": 9000,
+      "asks": false,
+      "currency": "CNY",
+      "first_total_minor": 1000,
+      "why": "合 + 计 with 折扣 stays a discount total, not the total."
+    }
+  }
+]
