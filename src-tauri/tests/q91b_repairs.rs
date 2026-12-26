@@ -61,10 +61,7 @@ fn paper_number(paper: &Paper) -> u32 {
 }
 
 fn rule_papers<'a>(papers: &'a [Paper], rule: &str) -> Vec<&'a Paper> {
-    papers
-        .iter()
-        .filter(|paper| paper.rule == rule)
-        .collect()
+    papers.iter().filter(|paper| paper.rule == rule).collect()
 }
 
 fn working<'a>(papers: &'a [Paper], rule: &str) -> Vec<&'a Paper> {
@@ -82,11 +79,7 @@ fn heldback<'a>(papers: &'a [Paper], rule: &str) -> Vec<&'a Paper> {
 }
 
 fn read(paper: &Paper) -> ligpit_lib::amounts::AmountReading {
-    read_total(
-        &paper.text,
-        doc_kind(&paper.kind),
-        &ReadContext::default(),
-    )
+    read_total(&paper.text, doc_kind(&paper.kind), &ReadContext::default())
 }
 
 fn check_working_rule(rule: &str) {
@@ -185,48 +178,24 @@ fn q91b_total_word_inside_other_labels_is_not_total() {
     check_working_rule("total_inside_label");
     let ctx = ReadContext::default();
     let cases: [(&str, i64); 15] = [
-        (
-            "SHOP\nTotal Discount USD 10.00\nTotal USD 100.00\n",
-            10000,
-        ),
+        ("SHOP\nTotal Discount USD 10.00\nTotal USD 100.00\n", 10000),
         ("SHOP\nTotal Tax USD 13.00\nTotal USD 113.00\n", 11300),
         ("SHOP\nTotal Items 3\nTotal USD 50.00\n", 5000),
         ("SHOP\nNet Total USD 90.00\nTotal USD 100.00\n", 10000),
         ("SHOP\nTotal Points 20\nTotal USD 80.00\n", 8000),
         ("LADEN\nGesamt Rabatt EUR 5,00\nGesamt EUR 50,00\n", 5000),
-        (
-            "LADEN\nGesamtsteuer EUR 5,00\nGesamt EUR 55,00\n",
-            5500,
-        ),
-        (
-            "NEGOZIO\nTotale sconto EUR 5,00\nTotale EUR 50,00\n",
-            5000,
-        ),
-        (
-            "WINKEL\nTotaal korting EUR 5,00\nTotaal EUR 50,00\n",
-            5000,
-        ),
-        (
-            "TOKO\nJumlah diskon USD 5.00\nJumlah USD 50.00\n",
-            5000,
-        ),
-        (
-            "TIENDA\nTotal descuento EUR 5,00\nTotal EUR 50,00\n",
-            5000,
-        ),
-        (
-            "SKLEP\nRazem rabaty PLN 10,00\nRazem PLN 100,00\n",
-            10000,
-        ),
+        ("LADEN\nGesamtsteuer EUR 5,00\nGesamt EUR 55,00\n", 5500),
+        ("NEGOZIO\nTotale sconto EUR 5,00\nTotale EUR 50,00\n", 5000),
+        ("WINKEL\nTotaal korting EUR 5,00\nTotaal EUR 50,00\n", 5000),
+        ("TOKO\nJumlah diskon USD 5.00\nJumlah USD 50.00\n", 5000),
+        ("TIENDA\nTotal descuento EUR 5,00\nTotal EUR 50,00\n", 5000),
+        ("SKLEP\nRazem rabaty PLN 10,00\nRazem PLN 100,00\n", 10000),
         ("超市\n合计折扣 CNY 10.00\n合计 CNY 90.00\n", 9000),
         (
             "スーパー\n令和7年5月1日\n消費税等合計 ¥100\n合計 ¥1,100\n",
             1100,
         ),
-        (
-            "ร้านค้า\nรวมส่วนลด THB 20.00\nรวม THB 100.00\n",
-            10000,
-        ),
+        ("ร้านค้า\nรวมส่วนลด THB 20.00\nรวม THB 100.00\n", 10000),
     ];
     for (text, want) in cases {
         let got = read_total(text, DocumentKind::Receipt, &ctx);
@@ -329,13 +298,7 @@ fn five_way(rule: &str, held: bool) -> (usize, usize, usize, usize, usize) {
             }
         }
     }
-    (
-        right_sure,
-        right_marked,
-        empty,
-        wrong_marked,
-        wrong_sure,
-    )
+    (right_sure, right_marked, empty, wrong_marked, wrong_sure)
 }
 
 #[test]
