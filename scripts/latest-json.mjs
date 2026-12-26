@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 // Builds and verifies latest.json for the updater from built release files and
 // their signatures. Nothing here is signed by this script: it checks that the
-// files and .sig files are present, match the tag/version/address, and that
-// each signature names the version it was signed for before publishing.
+// files and .sig files are present, have the expected names and sizes, match
+// the tag/version/address, and that each signature names and signs that file
+// (with the app public key when one is given) before publishing.
 
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 import { isValidSemver } from './check-version.mjs';
+import { signatureVersion as minisignVersion, parseSignature, verifySignature } from './minisign.mjs';
+import { readUpdateConfigKey } from './check-update-key.mjs';
 
 export const REPOSITORY = 'daydreamingprince/ligpit';
 export const RELEASE_DOWNLOAD_BASE = `https://github.com/${REPOSITORY}/releases/download`;
@@ -36,25 +39,21 @@ export function safeFileName(name) {
   return name;
 }
 
+export function expectedUpdaterFile(version, target) {
+  if (!isValidSemver(version)) {
+    throw new LatestJsonError(`"${version}" is not a valid version`);
+  }
+  return target === TARGETS.darwin
+    ? `Ligpit_${version}_aarch64.app.tar.gz`
+    : `Ligpit_${version}_x64-setup.exe`;
+}
+
 export function signatureVersion(signature) {
-  if (typeof signature !== 'string' || signature.trim() === '') {
-    throw new LatestJsonError('signature is empty');
-  }
-  let decoded;
   try {
-    decoded = Buffer.from(signature.trim(), 'base64').toString('utf8');
-  } catch {
-    throw new LatestJsonError('signature is not valid base64');
+    return minisignVersion(signature);
+  } catch (error) {
+    throw new LatestJsonError(error.message);
   }
-  const lines = decoded.split(/\r?\n/);
-  if (!lines[0]?.startsWith('untrusted comment: signature')) {
-    throw new LatestJsonError('signature is not a minisign signature');
-  }
-  const trusted = lines.find((line) => line.startsWith('trusted comment:'));
-  if (!trusted) throw new LatestJsonError('signature has no trusted comment');
-  const match = /(?:^|\t)version:([^\t]+)/.exec(trusted);
-  if (!match) throw new LatestJsonError('signature does not name an app version');
-  return match[1].trim();
 }
 
 export function findUpdateArtifacts(assetsDir) {
@@ -83,16 +82,60 @@ export function findUpdateArtifacts(assetsDir) {
       throw new LatestJsonError(`signature file ${basename(sigPath)} is missing for ${target}`);
     }
     const signature = readFileSync(sigPath, 'utf8').trim();
-    signatureVersion(signature);
-    if (!statSync(file).isFile() || statSync(file).size === 0) {
+    let parsed;
+    try {
+      parsed = parseSignature(signature, `${basename(sigPath)}`);
+    } catch (error) {
+      throw new LatestJsonError(error.message);
+    }
+    if (parsed.file === null) {
+      throw new LatestJsonError(`signature file ${basename(sigPath)} does not name the file it signed`);
+    }
+    if (parsed.file !== basename(file)) {
+      throw new LatestJsonError(
+        `signature file ${basename(sigPath)} belongs to another file (${parsed.file}), not ${name}`,
+      );
+    }
+    if (!existsSync(file) || !statSync(file).isFile() || statSync(file).size === 0) {
       throw new LatestJsonError(`update file ${name} is empty or missing`);
     }
-    return { file: name, signature };
+    return {
+      file: name,
+      signature,
+      signatureFile: sigPath,
+      signatureInfo: parsed,
+      size: statSync(file).size,
+    };
   };
   return {
     darwin: artifact(mac[0], TARGETS.darwin),
     windows: artifact(win[0], TARGETS.windows),
   };
+}
+
+function checkExpectedName(artifact, version, target) {
+  const expected = expectedUpdaterFile(version, target);
+  if (artifact.file !== expected) {
+    throw new LatestJsonError(
+      `${target} updater file is ${artifact.file}, expected ${expected}`,
+    );
+  }
+}
+
+function verifyArtifactSignature(artifact, options) {
+  if (!options.pubkey) return;
+  try {
+    verifySignature({
+      pubkey: options.pubkey,
+      signature: artifact.signature,
+      filePath: join(options.assetsDir, artifact.file),
+      filename: artifact.file,
+      version: options.version,
+      source: `${artifact.file}.sig`,
+    });
+  } catch (error) {
+    throw new LatestJsonError(`${artifact.file}: ${error.message}`);
+  }
 }
 
 export function validateNotes(notes) {
@@ -113,22 +156,24 @@ export function validateDate(date) {
   return date;
 }
 
-export function buildLatestJson({ assetsDir, version, date, notes }) {
+export function buildLatestJson({ assetsDir, version, date, notes, pubkey = null }) {
   if (!isValidSemver(version)) throw new LatestJsonError(`"${version}" is not a valid version`);
   const tag = `v${version}`;
   validateNotes(notes);
   validateDate(date);
   const artifacts = findUpdateArtifacts(assetsDir);
   const platform = (artifact, target) => {
-    const signed = signatureVersion(artifact.signature);
-    if (signed.replace(/^v/, '') !== version) {
+    checkExpectedName(artifact, version, target);
+    if (artifact.signatureInfo.version.replace(/^v/, '') !== version) {
       throw new LatestJsonError(
-        `${target} signature is for version ${signed}, not ${version}`,
+        `${target} signature is for version ${artifact.signatureInfo.version}, not ${version}`,
       );
     }
+    verifyArtifactSignature(artifact, { assetsDir, version, pubkey });
     return {
       url: `${RELEASE_DOWNLOAD_BASE}/${tag}/${safeFileName(artifact.file)}`,
       signature: artifact.signature,
+      size: artifact.size,
     };
   };
   return {
@@ -142,7 +187,11 @@ export function buildLatestJson({ assetsDir, version, date, notes }) {
   };
 }
 
-export function verifyLatestJson(manifest, assetsDir, { version, tag = `v${version}` } = {}) {
+export function verifyLatestJson(manifest, assetsDir, { version, tag = `v${version}`, pubkey = null } = {}) {
+  if (!isValidSemver(version)) throw new LatestJsonError(`"${version}" is not a valid version`);
+  if (tag !== `v${version}`) {
+    throw new LatestJsonError(`tag ${tag} does not match version ${version}`);
+  }
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     throw new LatestJsonError('latest.json is not an object');
   }
@@ -159,13 +208,10 @@ export function verifyLatestJson(manifest, assetsDir, { version, tag = `v${versi
     throw new LatestJsonError(`latest.json platforms are ${keys.join(', ')}, expected both Mac and Windows`);
   }
   const artifacts = findUpdateArtifacts(assetsDir);
-  const expectedFile = (target) => {
-    const entry = artifacts[target === TARGETS.darwin ? 'darwin' : 'windows'];
-    return entry;
-  };
   for (const [target, artifact] of Object.entries(manifest.platforms)) {
-    const expected = expectedFile(target);
-    if (!artifact || typeof artifact.url !== 'string' || typeof artifact.signature !== 'string') {
+    const expected = target === TARGETS.darwin ? artifacts.darwin : artifacts.windows;
+    checkExpectedName(expected, version, target);
+    if (!artifact || typeof artifact.url !== 'string' || typeof artifact.signature !== 'string' || typeof artifact.size !== 'number') {
       throw new LatestJsonError(`latest.json ${target} entry is incomplete`);
     }
     const expectedUrl = `${RELEASE_DOWNLOAD_BASE}/${tag}/${expected.file}`;
@@ -175,20 +221,55 @@ export function verifyLatestJson(manifest, assetsDir, { version, tag = `v${versi
     if (artifact.signature.trim() !== expected.signature) {
       throw new LatestJsonError(`${target} signature does not match ${expected.file}.sig`);
     }
-    const signed = signatureVersion(artifact.signature);
-    if (signed.replace(/^v/, '') !== version) {
-      throw new LatestJsonError(`${target} signature is for version ${signed}, not ${version}`);
+    if (artifact.size !== expected.size) {
+      throw new LatestJsonError(`${target} size is ${artifact.size}, expected ${expected.size}`);
     }
+    if (expected.signatureInfo.version.replace(/^v/, '') !== version) {
+      throw new LatestJsonError(
+        `${target} signature is for version ${expected.signatureInfo.version}, not ${version}`,
+      );
+    }
+    verifyArtifactSignature(expected, { assetsDir, version, pubkey });
     const local = join(assetsDir, expected.file);
-    if (!existsSync(local) || !statSync(local).isFile() || statSync(local).size === 0) {
-      throw new LatestJsonError(`${target} file ${expected.file} is missing`);
+    if (!existsSync(local) || !statSync(local).isFile() || statSync(local).size !== artifact.size) {
+      throw new LatestJsonError(`${target} file ${expected.file} is missing or changed size`);
     }
   }
   return true;
 }
 
+function resolvePubkey(options, errors) {
+  if (options.pubkey !== null && options.pubkeyFile !== null) {
+    errors.push('use only one of --pubkey and --pubkey-file');
+    return null;
+  }
+  if (options.pubkeyFile !== null) {
+    const path = resolve(options.pubkeyFile);
+    try {
+      if (path.endsWith('.json')) {
+        return readUpdateConfigKey(path);
+      }
+      const raw = readFileSync(path, 'utf8').trim();
+      if (raw.startsWith('{')) {
+        return readUpdateConfigKey(path);
+      }
+      if (!raw || raw === 'LIGPIT_UPDATE_PUBLIC_KEY_NOT_SET') {
+        throw new Error('the public key file is empty or still the placeholder');
+      }
+      return raw;
+    } catch (error) {
+      errors.push(`public key: ${error.message}`);
+      return null;
+    }
+  }
+  return options.pubkey !== null ? options.pubkey.trim() : null;
+}
+
 function parseArgs(argv) {
-  const options = { assets: null, tag: null, version: null, notes: null, date: null, out: null, verify: false };
+  const options = {
+    assets: null, tag: null, version: null, notes: null, date: null, out: null,
+    verify: false, pubkey: null, pubkeyFile: null,
+  };
   const errors = [];
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -207,6 +288,8 @@ function parseArgs(argv) {
     else if (arg === '--notes') options.notes = next();
     else if (arg === '--date') options.date = next();
     else if (arg === '--out') options.out = next();
+    else if (arg === '--pubkey') options.pubkey = next();
+    else if (arg === '--pubkey-file') options.pubkeyFile = next();
     else errors.push(`unknown argument: ${arg}`);
   }
   if (options.assets === null) errors.push('--assets <folder> is required');
@@ -222,16 +305,24 @@ function main() {
   const { options, errors } = parseArgs(process.argv.slice(2));
   if (errors.length > 0) {
     for (const error of errors) console.error(`latest-json: ${error}`);
-    console.error('usage: node scripts/latest-json.mjs --assets <folder> --tag vX.Y.Z --notes <file> --date <RFC3339> [--out latest.json] [--verify]');
+    console.error('usage: node scripts/latest-json.mjs --assets <folder> --tag vX.Y.Z --notes <file> --date <RFC3339> [--out latest.json] [--pubkey-file <config-or-pub>] [--verify]');
     process.exit(2);
   }
   const assetsDir = resolve(options.assets);
   const out = options.out ? resolve(options.out) : join(assetsDir, 'latest.json');
+  const pubkey = resolvePubkey(options, errors);
+  if (errors.length > 0) {
+    for (const error of errors) console.error(`latest-json: ${error}`);
+    process.exit(2);
+  }
   try {
     if (options.verify) {
       const manifest = JSON.parse(readFileSync(out, 'utf8'));
-      const version = options.version ?? options.tag?.replace(/^v/, '') ?? manifest.version;
-      verifyLatestJson(manifest, assetsDir, { version, tag: `v${version}` });
+      const version = options.version ?? (options.tag !== null ? options.tag.replace(/^[vV]/, '') : null) ?? manifest.version;
+      if (options.tag !== null && options.tag !== `v${version}`) {
+        throw new LatestJsonError(`tag ${options.tag} does not match version ${version}`);
+      }
+      verifyLatestJson(manifest, assetsDir, { version, tag: `v${version}`, pubkey });
       console.log(`latest.json verified for ${version}`);
       return;
     }
@@ -240,10 +331,10 @@ function main() {
       throw new LatestJsonError('--tag and --version disagree');
     }
     const notes = readFileSync(resolve(options.notes), 'utf8');
-    const manifest = buildLatestJson({ assetsDir, version, date: options.date, notes });
+    const manifest = buildLatestJson({ assetsDir, version, date: options.date, notes, pubkey });
     writeFileSync(out, `${JSON.stringify(manifest, null, 2)}\n`);
     const written = JSON.parse(readFileSync(out, 'utf8'));
-    verifyLatestJson(written, assetsDir, { version, tag: `v${version}` });
+    verifyLatestJson(written, assetsDir, { version, tag: `v${version}`, pubkey });
     console.log(`wrote and verified ${out} for ${version}`);
   } catch (error) {
     console.error(`latest-json: ${error.message}`);

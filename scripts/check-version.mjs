@@ -84,6 +84,49 @@ function checkChangelogParse(raw, errors) {
   }
 }
 
+const SEMVER_TOKEN =
+  /(?<![\d.])(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?!\d)(?!\.\d)/g;
+
+export const PUBLIC_VERSION_PLACES = [
+  { path: 'README.md', kind: 'semver' },
+  { path: 'docs/install.md', kind: 'semver' },
+  { path: 'site/public/index.html', kind: 'semver' },
+  { path: 'site/public/get/index.html', kind: 'semver' },
+  { path: 'site/public/help/index.html', kind: 'semver' },
+  { path: 'site/check-get.mjs', kind: 'get-page' },
+  { path: '.github/ISSUE_TEMPLATE/bug.yml', kind: 'semver' },
+  { path: '.github/ISSUE_TEMPLATE/idea.yml', kind: 'semver' },
+  { path: 'e2e/about.e2e.ts', kind: 'about-test' },
+];
+
+function versionTokens(text, kind) {
+  if (kind === 'semver') return [...text.matchAll(SEMVER_TOKEN)].map((match) => match[0]);
+  if (kind === 'get-page') {
+    return [
+      ...[...text.matchAll(/Ligpit_([^_'"`\s]+)_(?:aarch64|x64)/g)].map((match) => match[1].replace(/\\\./g, '.')),
+      ...[...text.matchAll(/download\/v([^/'"`]+)\//g)].map((match) => match[1]),
+    ];
+  }
+  return [...text.matchAll(/toContainText\('(?:You have version |Version )([^']+)'\)/g)].map((match) => match[1]);
+}
+
+export function checkPublicVersionPlaces(root, version, errors) {
+  for (const place of PUBLIC_VERSION_PLACES) {
+    const raw = readText(root, place.path, errors);
+    if (raw === null) continue;
+    const tokens = versionTokens(raw, place.kind);
+    if (tokens.length === 0) {
+      errors.push(`${place.path} has no version to check`);
+      continue;
+    }
+    for (const token of tokens) {
+      if (token !== version) {
+        errors.push(`${place.path} has version ${token}, expected ${version}`);
+      }
+    }
+  }
+}
+
 export function checkVersion(root, options = {}) {
   const errors = [];
   const sources = [];
@@ -173,6 +216,10 @@ export function checkVersion(root, options = {}) {
     }
   } else if (versions.size === 1) {
     version = [...versions.keys()][0];
+  }
+
+  if (version !== null) {
+    checkPublicVersionPlaces(root, version, errors);
   }
 
   if (options.tag !== undefined) {
