@@ -447,6 +447,7 @@ pub struct AppState {
     pub(crate) reminder_system: Arc<ReminderNotificationSystem>,
     pub(crate) reminder_clock: Arc<dyn TimerClock>,
     pub(crate) reminder_settings_lock: Mutex<()>,
+    away_timer: Mutex<Option<ReminderTimer>>,
 }
 
 struct SilentNotifier;
@@ -669,6 +670,41 @@ impl AppState {
             reminder_system,
             reminder_clock,
             reminder_settings_lock: Mutex::new(()),
+            away_timer: Mutex::new(None),
+        }
+    }
+
+    /// Keeps notice checking alive while the saved Vault folder is away, as
+    /// after a hidden login start with an unplugged drive. Uses only saved
+    /// metadata and the notice ledger, never the index or a new Vault.
+    fn start_away_timer(&self, root: PathBuf) {
+        let reminders = Arc::new(Mutex::new(crate::reminders::Reminders::with_app_data(
+            root.clone(),
+            self.app_data_dir.clone(),
+        )));
+        let engine = TimerEngine::new(
+            root,
+            self.app_data_dir.clone(),
+            reminders,
+            Arc::clone(&self.reminder_system),
+        );
+        let timer = ReminderTimer::spawn(engine, Arc::clone(&self.reminder_clock));
+        let previous = self
+            .away_timer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .replace(timer);
+        drop(previous);
+    }
+
+    fn stop_away_timer(&self) {
+        let timer = self
+            .away_timer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(timer) = timer {
+            timer.stop();
         }
     }
 
@@ -741,6 +777,7 @@ impl AppState {
         match fsops::entry_kind_no_follow(&root) {
             Ok(Some(EntryKind::Dir)) => {}
             _ => {
+                self.start_away_timer(root);
                 self.set_status_no_session(VaultStatus {
                     state: VaultState::Missing,
                     vault: Some(root_text),
@@ -788,6 +825,7 @@ impl AppState {
                         recovery: Vec::new(),
                     });
                 } else {
+                    self.start_away_timer(root.clone());
                     self.set_status_no_session(VaultStatus {
                         state: VaultState::Missing,
                         vault: Some(root_text),
@@ -875,6 +913,7 @@ impl AppState {
         db: Arc<Db>,
         recovery: Vec<VaultIssue>,
     ) -> Result<(VaultSession, VaultStatus), CommandError> {
+        self.stop_away_timer();
         {
             let mut inner = self
                 .inner
@@ -1112,6 +1151,7 @@ impl AppState {
                 if let Some(session) = session {
                     session.stop_reading();
                 }
+                self.start_away_timer(root);
                 missing
             }
             VaultState::Missing => {
@@ -1149,6 +1189,11 @@ impl AppState {
                     Err(error) => {
                         let still_there =
                             matches!(fsops::entry_kind_no_follow(&root), Ok(Some(EntryKind::Dir)));
+                        if still_there {
+                            self.stop_away_timer();
+                        } else {
+                            self.start_away_timer(root.clone());
+                        }
                         let next = if still_there {
                             VaultStatus {
                                 state: VaultState::Error,
@@ -1196,6 +1241,7 @@ impl AppState {
     }
 
     pub(crate) fn close_for_exit(&self) {
+        self.stop_away_timer();
         if let Some(session) = self.session_opt() {
             session.close();
         }
