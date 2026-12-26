@@ -3,7 +3,7 @@
 import { RemoveButton } from '../remove/RemoveButton';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
-  errorCode, moneyGet, moneySet, moneyUndo, moveFile, renameFile, showInFolder,
+  errorCode, moneyGet, moneySet, moneyUndo, moveFile, onOcrProgress, renameFile, showInFolder,
   type FileView, type MoneyPaperView, type MoneySetChanges, type Shelf,
 } from '../../lib/ipc';
 import type { DeskStore } from '../desk/deskStore';
@@ -88,6 +88,37 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
     // The paper's content decides its money; moving or renaming it does not.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file.id, file.sha256, store]);
+
+  useEffect(() => {
+    let live = true;
+    let stop: (() => void) | undefined;
+    onOcrProgress((progress) => {
+      if (!progress.files.some((update) => update.relPath === file.path)) return;
+      moneyLine.current = moneyLine.current.then(async () => {
+        try {
+          const view = await moneyGet(file.id);
+          if (!live) return;
+          setMoneyPaper(view);
+          setMoneyProblem(null);
+        } catch (error) {
+          if (!live) return;
+          setMoneyPaper(null);
+          setMoneyProblem(moneyErrorText(error));
+        }
+      });
+    })
+      .then((unlisten) => {
+        if (live) stop = unlisten;
+        else unlisten();
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+      stop?.();
+    };
+    // A finished reading can change the saved amount on the paper that is open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file.id, file.path, store]);
 
   useEffect(() => {
     if (addingAmount) moneyRoot.current?.querySelector<HTMLElement>('[role="textbox"][aria-label^="Amount"]')?.focus();

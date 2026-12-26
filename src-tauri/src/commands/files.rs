@@ -4640,7 +4640,7 @@ impl AppState {
                         }
                     }
                 }
-                let _ = fs::remove_file(metadata::ocr_path(&session.root, &entry.sha256));
+                let _ = metadata::remove_ocr_record(&session.root, &entry.sha256);
             }
             if !super::take_fail_next_index_update() {
                 let _ = session.db.remove_file_row(id);

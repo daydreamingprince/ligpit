@@ -7,12 +7,15 @@ use crate::paths::{self, ShelfKind};
 use crate::search;
 use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,12 +38,105 @@ pub enum VaultError {
     Metadata(#[from] MetadataError),
     #[error(transparent)]
     Db(#[from] db::DbError),
+    #[error("scan was cancelled")]
+    Cancelled,
 }
 
 impl VaultError {
     pub(crate) fn is_index_corruption(&self) -> bool {
         matches!(self, VaultError::Db(error) if db::is_index_corruption(error))
     }
+}
+
+impl From<rusqlite::Error> for VaultError {
+    fn from(error: rusqlite::Error) -> Self {
+        VaultError::Db(db::DbError::from(error))
+    }
+}
+
+struct RetryScanContext {
+    cancel: Arc<AtomicBool>,
+    gates: Option<Arc<crate::commands::Gates>>,
+}
+
+thread_local! {
+    static RETRY_SCAN_CONTEXT: RefCell<Option<RetryScanContext>> =
+        const { RefCell::new(None) };
+}
+
+pub(crate) struct RetryScanGuard {
+    previous: Option<RetryScanContext>,
+}
+
+impl Drop for RetryScanGuard {
+    fn drop(&mut self) {
+        RETRY_SCAN_CONTEXT.with(|slot| {
+            *slot.borrow_mut() = self.previous.take();
+        });
+    }
+}
+
+pub(crate) fn enter_retry_scan(
+    cancel: Arc<AtomicBool>,
+    gates: Arc<crate::commands::Gates>,
+) -> RetryScanGuard {
+    let context = RetryScanContext {
+        cancel,
+        gates: Some(gates),
+    };
+    let previous = RETRY_SCAN_CONTEXT.with(|slot| slot.borrow_mut().replace(context));
+    RetryScanGuard { previous }
+}
+
+pub(crate) fn scan_cancelled() -> bool {
+    RETRY_SCAN_CONTEXT.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|context| context.cancel.load(Ordering::SeqCst))
+    })
+}
+
+pub(crate) fn scan_retry_active() -> bool {
+    RETRY_SCAN_CONTEXT.with(|slot| slot.borrow().is_some())
+}
+
+fn check_scan_cancelled() -> Result<(), VaultError> {
+    if scan_cancelled() {
+        Err(VaultError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn acquire_retry_content_gates(
+    shas: &[&str],
+) -> Result<Option<Vec<crate::commands::ContentGateGuard>>, VaultError> {
+    let Some((cancel, gates)) = RETRY_SCAN_CONTEXT.with(|slot| {
+        slot.borrow().as_ref().map(|context| {
+            (
+                Arc::clone(&context.cancel),
+                context.gates.as_ref().map(Arc::clone),
+            )
+        })
+    }) else {
+        return Ok(Some(Vec::new()));
+    };
+    let Some(gates) = gates else {
+        return Ok(Some(Vec::new()));
+    };
+    check_scan_cancelled()?;
+    let mut wanted: Vec<&str> = shas.to_vec();
+    wanted.sort_unstable();
+    wanted.dedup();
+    let mut guards = Vec::with_capacity(wanted.len());
+    for sha in wanted {
+        let Some(guard) = gates.acquire_content_until(sha, &cancel) else {
+            return Err(VaultError::Cancelled);
+        };
+        guards.push(guard);
+    }
+    check_scan_cancelled()?;
+    Ok(Some(guards))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +210,19 @@ pub struct ScannedFile {
     pub ocr_text: Option<String>,
 }
 
+/// A saved record, file or folder that could not be read right now. Only
+/// these transient read failures are tried again on their own; permanent
+/// reasons for an incomplete scan are not retried forever.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum RetryTarget {
+    Metadata(String),
+    Ocr(String),
+    Qr(String),
+    Money(String),
+    File(String),
+    Directory(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultScan {
     pub root: PathBuf,
@@ -127,6 +236,7 @@ pub struct VaultScan {
     pub complete: bool,
     pub migration_complete: bool,
     pub requeued_ocr: usize,
+    pub(crate) retry_targets: Vec<RetryTarget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +248,13 @@ pub struct RebuildReport {
     pub issues: Vec<VaultIssue>,
     pub recovery: Vec<VaultIssue>,
     pub migrations: Vec<Migration>,
+    pub(crate) retry_targets: Vec<RetryTarget>,
+}
+
+impl RebuildReport {
+    pub(crate) fn retry_targets(&self) -> &[RetryTarget] {
+        &self.retry_targets
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -148,6 +265,7 @@ pub mod testing {
     use std::ffi::OsString;
     use std::io;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
@@ -164,6 +282,33 @@ pub mod testing {
             const { RefCell::new(Vec::new()) };
         static HASH_MUTATIONS: RefCell<Vec<(PathBuf, Vec<u8>)>> =
             const { RefCell::new(Vec::new()) };
+    }
+
+    static RECONCILE_SCANS: AtomicUsize = AtomicUsize::new(0);
+    static RETRY_PROBES: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn reset_reconcile_scans() {
+        RECONCILE_SCANS.store(0, Ordering::SeqCst);
+    }
+
+    pub fn reconcile_scans() -> usize {
+        RECONCILE_SCANS.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn record_reconcile_scan() {
+        RECONCILE_SCANS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn reset_retry_probes() {
+        RETRY_PROBES.store(0, Ordering::SeqCst);
+    }
+
+    pub fn retry_probes() -> usize {
+        RETRY_PROBES.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn record_retry_probe() {
+        RETRY_PROBES.fetch_add(1, Ordering::SeqCst);
     }
 
     pub struct RecordReadPause {
@@ -184,14 +329,25 @@ pub mod testing {
         }
 
         pub(crate) fn enter(&self) {
+            let _ = self.enter_checking(|| false);
+        }
+
+        pub(crate) fn enter_checking(&self, mut cancelled: impl FnMut() -> bool) -> bool {
             *self.started.lock().unwrap_or_else(|p| p.into_inner()) = true;
             self.started_cv.notify_all();
             let mut released = self.released.lock().unwrap_or_else(|p| p.into_inner());
-            while !*released {
-                released = self
+            loop {
+                if *released {
+                    return true;
+                }
+                if cancelled() {
+                    return false;
+                }
+                let (next, _) = self
                     .released_cv
-                    .wait(released)
+                    .wait_timeout(released, Duration::from_millis(10))
                     .unwrap_or_else(|p| p.into_inner());
+                released = next;
             }
         }
 
@@ -353,7 +509,188 @@ pub mod testing {
                 .collect()
         })
     }
+
+    pub struct ReconcilePause {
+        reached: Mutex<bool>,
+        released: Mutex<bool>,
+        reached_cv: Condvar,
+        released_cv: Condvar,
+    }
+
+    impl ReconcilePause {
+        fn new() -> Self {
+            Self {
+                reached: Mutex::new(false),
+                released: Mutex::new(false),
+                reached_cv: Condvar::new(),
+                released_cv: Condvar::new(),
+            }
+        }
+
+        pub fn wait_reached(&self, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut reached = self.reached.lock().unwrap_or_else(|p| p.into_inner());
+            while !*reached {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let (next, _) = self
+                    .reached_cv
+                    .wait_timeout(reached, deadline - now)
+                    .unwrap_or_else(|p| p.into_inner());
+                reached = next;
+            }
+            true
+        }
+
+        pub fn release(&self) {
+            *self.released.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.released_cv.notify_all();
+        }
+
+        pub(crate) fn enter(&self, cancel: Option<&std::sync::atomic::AtomicBool>) -> bool {
+            self.enter_checking(|| {
+                cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+            })
+        }
+
+        pub(crate) fn enter_checking(&self, mut cancelled: impl FnMut() -> bool) -> bool {
+            *self.reached.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.reached_cv.notify_all();
+            let mut released = self.released.lock().unwrap_or_else(|p| p.into_inner());
+            loop {
+                if *released {
+                    return true;
+                }
+                if cancelled() {
+                    return false;
+                }
+                let (next, _) = self
+                    .released_cv
+                    .wait_timeout(released, Duration::from_millis(10))
+                    .unwrap_or_else(|p| p.into_inner());
+                released = next;
+            }
+        }
+    }
+
+    static RECONCILE_PAUSE: Mutex<Option<Arc<ReconcilePause>>> = Mutex::new(None);
+    static RECONCILE_DURING_SCAN_PAUSE: Mutex<Option<Arc<ReconcilePause>>> = Mutex::new(None);
+    static RECONCILE_BEFORE_APPLY_LOCK_PAUSE: Mutex<Option<Arc<ReconcilePause>>> = Mutex::new(None);
+
+    /// Test hook: pauses a reconcile after its scan and before it writes the index.
+    pub fn pause_next_reconcile_between_scan_and_write() -> Arc<ReconcilePause> {
+        let pause = Arc::new(ReconcilePause::new());
+        *RECONCILE_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&pause));
+        pause
+    }
+
+    pub(crate) fn take_reconcile_pause() -> Option<Arc<ReconcilePause>> {
+        RECONCILE_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+    }
+
+    /// Test hook: pauses a retry scan after it walked the files and before it
+    /// repairs saved records or paths.
+    pub fn pause_next_reconcile_during_scan() -> Arc<ReconcilePause> {
+        let pause = Arc::new(ReconcilePause::new());
+        *RECONCILE_DURING_SCAN_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&pause));
+        pause
+    }
+
+    pub(crate) fn take_reconcile_during_scan_pause() -> Option<Arc<ReconcilePause>> {
+        RECONCILE_DURING_SCAN_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+    }
+
+    /// Test hook: pauses a retry reconcile after its scan and before it takes
+    /// the index write lock.
+    pub fn pause_next_reconcile_before_apply_lock() -> Arc<ReconcilePause> {
+        let pause = Arc::new(ReconcilePause::new());
+        *RECONCILE_BEFORE_APPLY_LOCK_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&pause));
+        pause
+    }
+
+    pub(crate) fn take_reconcile_before_apply_lock_pause() -> Option<Arc<ReconcilePause>> {
+        RECONCILE_BEFORE_APPLY_LOCK_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+    }
 }
+
+#[cfg(debug_assertions)]
+pub(crate) fn pause_reconcile_between_scan_and_write(cancel: Option<&AtomicBool>) -> bool {
+    match testing::take_reconcile_pause() {
+        Some(pause) => pause.enter(cancel),
+        None => true,
+    }
+}
+
+#[cfg(not(debug_assertions))]
+pub(crate) fn pause_reconcile_between_scan_and_write(cancel: Option<&AtomicBool>) -> bool {
+    let _ = cancel;
+    true
+}
+
+#[cfg(debug_assertions)]
+fn pause_reconcile_during_scan() -> Result<(), VaultError> {
+    if scan_retry_active() {
+        if let Some(pause) = testing::take_reconcile_during_scan_pause() {
+            if !pause.enter_checking(scan_cancelled) {
+                return Err(VaultError::Cancelled);
+            }
+        }
+    }
+    check_scan_cancelled()
+}
+
+#[cfg(not(debug_assertions))]
+fn pause_reconcile_during_scan() -> Result<(), VaultError> {
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+fn pause_reconcile_before_apply_lock() -> Result<(), VaultError> {
+    if scan_retry_active() {
+        if let Some(pause) = testing::take_reconcile_before_apply_lock_pause() {
+            if !pause.enter_checking(scan_cancelled) {
+                return Err(VaultError::Cancelled);
+            }
+        }
+    }
+    check_scan_cancelled()
+}
+
+#[cfg(not(debug_assertions))]
+fn pause_reconcile_before_apply_lock() -> Result<(), VaultError> {
+    check_scan_cancelled()
+}
+
+#[cfg(debug_assertions)]
+fn record_reconcile_scan() {
+    testing::record_reconcile_scan();
+}
+
+#[cfg(not(debug_assertions))]
+fn record_reconcile_scan() {}
+
+#[cfg(debug_assertions)]
+fn record_retry_probe() {
+    testing::record_retry_probe();
+}
+
+#[cfg(not(debug_assertions))]
+fn record_retry_probe() {}
 
 #[cfg(not(debug_assertions))]
 fn take_hash_failure(_path: &Path) -> Option<io::ErrorKind> {
@@ -1104,6 +1441,7 @@ struct WalkState {
     issues: Vec<VaultIssue>,
     complete: bool,
     known: Option<HashMap<String, KnownFile>>,
+    retry_targets: Vec<RetryTarget>,
 }
 
 fn listed_names(entries: &[SortedEntry]) -> HashSet<String> {
@@ -1181,7 +1519,8 @@ fn scan_regular_file(
     shelf: Option<&str>,
     year: Option<i32>,
     meta: &fs::Metadata,
-) {
+) -> Result<(), VaultError> {
+    check_scan_cancelled()?;
     let normalized = metadata::normalize_rel_path(&rel_path);
     if let Some(known) = state
         .known
@@ -1190,6 +1529,7 @@ fn scan_regular_file(
         .cloned()
     {
         if path_is_cloud_placeholder_metadata(path, meta) {
+            check_scan_cancelled()?;
             push_scanned_regular(
                 state,
                 rel_path,
@@ -1199,17 +1539,19 @@ fn scan_regular_file(
                 shelf,
                 year,
             );
-            return;
+            return Ok(());
         }
         let bytes = meta.len();
         let mtime = mtime_ms(meta);
         if bytes == known.bytes && mtime == known.mtime_ms {
+            check_scan_cancelled()?;
             push_scanned_regular(state, rel_path, known.sha256, bytes, mtime, shelf, year);
-            return;
+            return Ok(());
         }
     }
     match hash_candidate(path) {
         Ok((sha256, bytes, mtime)) => {
+            check_scan_cancelled()?;
             let ext = extension_for_path(&rel_path);
             state.files.push(ScannedFile {
                 rel_path,
@@ -1226,10 +1568,20 @@ fn scan_regular_file(
             });
         }
         Err((kind, detail)) => {
+            check_scan_cancelled()?;
             state.complete = false;
+            if matches!(
+                kind,
+                IssueKind::Unreadable | IssueKind::Unavailable | IssueKind::Vanished
+            ) {
+                state
+                    .retry_targets
+                    .push(RetryTarget::File(rel_path.clone()));
+            }
             push_issue(&mut state.issues, kind, Some(rel_path), detail);
         }
     }
+    Ok(())
 }
 
 struct SortedEntry {
@@ -1286,35 +1638,46 @@ fn walk_tree(
     shelf: Option<&str>,
     year: Option<i32>,
     state: &mut WalkState,
-) {
+) -> Result<(), VaultError> {
+    check_scan_cancelled()?;
     let entries = match sorted_entries(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            check_scan_cancelled()?;
             state.complete = false;
+            state
+                .retry_targets
+                .push(RetryTarget::Directory(rel_prefix.to_string()));
             push_issue(
                 &mut state.issues,
                 IssueKind::Vanished,
                 Some(rel_prefix.to_string()),
                 "folder vanished during scan".to_string(),
             );
-            return;
+            return Ok(());
         }
         Err(error) => {
+            check_scan_cancelled()?;
             state.complete = false;
+            state
+                .retry_targets
+                .push(RetryTarget::Directory(rel_prefix.to_string()));
             push_issue(
                 &mut state.issues,
                 IssueKind::DirectoryUnreadable,
                 Some(rel_prefix.to_string()),
                 format!("{:?}", error.kind()),
             );
-            return;
+            return Ok(());
         }
     };
+    check_scan_cancelled()?;
     state.listed_dirs.insert(
         metadata::normalize_rel_path(rel_prefix),
         listed_names(&entries),
     );
     for sorted in entries {
+        check_scan_cancelled()?;
         let Some(name) = sorted.name.to_str() else {
             state.complete = false;
             push_issue(
@@ -1343,6 +1706,9 @@ fn walk_tree(
             Ok(kind) => kind,
             Err(VaultError::Io { source, .. }) => {
                 state.complete = false;
+                state
+                    .retry_targets
+                    .push(RetryTarget::File(rel_path.clone()));
                 push_issue(
                     &mut state.issues,
                     issue_kind_for_io(source.kind()),
@@ -1365,10 +1731,10 @@ fn walk_tree(
         let path = sorted.path;
         match kind_with_meta {
             Some((EntryKind::Dir, _)) => {
-                walk_tree(&path, &rel_path, shelf, year, state);
+                walk_tree(&path, &rel_path, shelf, year, state)?;
             }
             Some((EntryKind::File, meta)) => {
-                scan_regular_file(state, &path, rel_path, shelf, year, &meta);
+                scan_regular_file(state, &path, rel_path, shelf, year, &meta)?;
             }
             Some((EntryKind::Link, _)) => {
                 state.complete = false;
@@ -1390,6 +1756,9 @@ fn walk_tree(
             }
             None => {
                 state.complete = false;
+                state
+                    .retry_targets
+                    .push(RetryTarget::File(rel_path.clone()));
                 push_issue(
                     &mut state.issues,
                     IssueKind::Vanished,
@@ -1399,9 +1768,11 @@ fn walk_tree(
             }
         }
     }
+    Ok(())
 }
 
 fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<(), VaultError> {
+    check_scan_cancelled()?;
     let shelf_path = paths::shelf_dir(root, shelf);
     if !require_dir_if_exists(&shelf_path)? {
         return Ok(());
@@ -1410,7 +1781,11 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
     let entries = match sorted_entries(&shelf_path) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            check_scan_cancelled()?;
             state.complete = false;
+            state
+                .retry_targets
+                .push(RetryTarget::Directory(shelf_name.to_string()));
             push_issue(
                 &mut state.issues,
                 IssueKind::Vanished,
@@ -1420,7 +1795,11 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
             return Ok(());
         }
         Err(error) => {
+            check_scan_cancelled()?;
             state.complete = false;
+            state
+                .retry_targets
+                .push(RetryTarget::Directory(shelf_name.to_string()));
             push_issue(
                 &mut state.issues,
                 IssueKind::DirectoryUnreadable,
@@ -1430,11 +1809,13 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
             return Ok(());
         }
     };
+    check_scan_cancelled()?;
     state.listed_dirs.insert(
         metadata::normalize_rel_path(shelf_name),
         listed_names(&entries),
     );
     for sorted in entries {
+        check_scan_cancelled()?;
         let Some(name) = sorted.name.to_str() else {
             state.complete = false;
             push_issue(
@@ -1463,6 +1844,9 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
             Ok(kind) => kind,
             Err(VaultError::Io { source, .. }) => {
                 state.complete = false;
+                state
+                    .retry_targets
+                    .push(RetryTarget::File(rel_path.clone()));
                 push_issue(
                     &mut state.issues,
                     issue_kind_for_io(source.kind()),
@@ -1486,7 +1870,7 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
             }
             Some((EntryKind::Dir, _)) => {
                 let parsed_year = year_name(name);
-                walk_tree(&path, &rel_path, Some(shelf_name), parsed_year, state);
+                walk_tree(&path, &rel_path, Some(shelf_name), parsed_year, state)?;
             }
             Some((EntryKind::File, meta)) => {
                 if year_name(name).is_some() {
@@ -1499,18 +1883,25 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
                     );
                     continue;
                 }
-                scan_regular_file(state, &path, rel_path, Some(shelf_name), None, &meta);
+                scan_regular_file(state, &path, rel_path, Some(shelf_name), None, &meta)?;
             }
-            Some((EntryKind::Other, _)) | None => {
+            Some((EntryKind::Other, _)) => {
                 state.complete = false;
-                let issue_kind = if kind_with_meta.is_none() {
-                    IssueKind::Vanished
-                } else {
-                    IssueKind::UnsupportedEntry
-                };
                 push_issue(
                     &mut state.issues,
-                    issue_kind,
+                    IssueKind::UnsupportedEntry,
+                    Some(rel_path),
+                    "unsupported shelf entry".to_string(),
+                );
+            }
+            None => {
+                state.complete = false;
+                state
+                    .retry_targets
+                    .push(RetryTarget::File(rel_path.clone()));
+                push_issue(
+                    &mut state.issues,
+                    IssueKind::Vanished,
                     Some(rel_path),
                     "unsupported shelf entry".to_string(),
                 );
@@ -1579,17 +1970,22 @@ fn metadata_conflict_copy_hash(name: &str) -> Option<&str> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load_metadata_records(
     vault: &Path,
     issues: &mut Vec<VaultIssue>,
     recovery: &mut Vec<VaultIssue>,
     complete: &mut bool,
+    retry_targets: &mut Vec<RetryTarget>,
     cache: Option<&RecordCache>,
     stamps: &mut HashMap<String, db::RecordStamp>,
     changed: &mut HashSet<String>,
-) -> BTreeMap<String, Metadata> {
+) -> Result<BTreeMap<String, Metadata>, VaultError> {
+    check_scan_cancelled()?;
     let mut records = BTreeMap::new();
-    metadata::remove_legacy_code_check_cache(vault);
+    if !scan_retry_active() {
+        metadata::remove_legacy_code_check_cache(vault);
+    }
     let dir = metadata::metadata_dir(vault);
     match kind_of(&dir) {
         Ok(Some(EntryKind::Dir)) => {}
@@ -1602,7 +1998,7 @@ fn load_metadata_records(
             };
             issues.push(issue.clone());
             recovery.push(issue);
-            return records;
+            return Ok(records);
         }
         Ok(Some(_)) => {
             *complete = false;
@@ -1613,18 +2009,22 @@ fn load_metadata_records(
             };
             issues.push(issue.clone());
             recovery.push(issue);
-            return records;
+            return Ok(records);
         }
-        Ok(None) => return records,
+        Ok(None) => return Ok(records),
         Err(_) => {
             *complete = false;
-            return records;
+            retry_targets.push(RetryTarget::Directory(".ligpit/metadata".to_string()));
+            return Ok(records);
         }
     }
+    check_scan_cancelled()?;
     let entries = match sorted_entries(&dir) {
         Ok(entries) => entries,
         Err(error) => {
+            check_scan_cancelled()?;
             *complete = false;
+            retry_targets.push(RetryTarget::Directory(".ligpit/metadata".to_string()));
             let issue = VaultIssue {
                 kind: IssueKind::DirectoryUnreadable,
                 rel_path: Some(".ligpit/metadata".to_string()),
@@ -1632,10 +2032,11 @@ fn load_metadata_records(
             };
             issues.push(issue.clone());
             recovery.push(issue);
-            return records;
+            return Ok(records);
         }
     };
     for sorted in entries {
+        check_scan_cancelled()?;
         let Some(name) = sorted.name.to_str() else {
             *complete = false;
             let issue = VaultIssue {
@@ -1734,6 +2135,8 @@ fn load_metadata_records(
                 recovery.push(issue);
                 if matches!(error, MetadataError::Io { .. }) {
                     // Keep what the index already knows; leave the old stamp so it is read again.
+                    *complete = false;
+                    retry_targets.push(RetryTarget::Metadata(stem.to_string()));
                     if let Some(known) = cache.and_then(|cache| cache.metadata.get(stem)) {
                         records.insert(stem.to_string(), known.clone());
                     }
@@ -1758,19 +2161,23 @@ fn load_metadata_records(
             }
         }
     }
-    records
+    Ok(records)
 }
+
+type OcrRecordEntry = (OcrRecord, Option<i32>, Option<u32>);
 
 #[allow(clippy::too_many_arguments)]
 fn load_ocr_records(
     vault: &Path,
     issues: &mut Vec<VaultIssue>,
     complete: &mut bool,
+    retry_targets: &mut Vec<RetryTarget>,
     cache: Option<&RecordCache>,
     stamps: &mut HashMap<String, db::RecordStamp>,
     changed: &mut HashSet<String>,
     code_marks: &mut Vec<db::OcrCodeMark>,
-) -> BTreeMap<String, (OcrRecord, Option<i32>, Option<u32>)> {
+) -> Result<BTreeMap<String, OcrRecordEntry>, VaultError> {
+    check_scan_cancelled()?;
     let mut records = BTreeMap::new();
     let dir = metadata::ocr_dir(vault);
     match kind_of(&dir) {
@@ -1783,7 +2190,7 @@ fn load_ocr_records(
                 Some(".ligpit/ocr".to_string()),
                 "OCR folder is a link; skipped".to_string(),
             );
-            return records;
+            return Ok(records);
         }
         Ok(Some(_)) => {
             *complete = false;
@@ -1793,28 +2200,33 @@ fn load_ocr_records(
                 Some(".ligpit/ocr".to_string()),
                 "OCR path is not a folder".to_string(),
             );
-            return records;
+            return Ok(records);
         }
-        Ok(None) => return records,
+        Ok(None) => return Ok(records),
         Err(_) => {
             *complete = false;
-            return records;
+            retry_targets.push(RetryTarget::Directory(".ligpit/ocr".to_string()));
+            return Ok(records);
         }
     }
+    check_scan_cancelled()?;
     let entries = match sorted_entries(&dir) {
         Ok(entries) => entries,
         Err(error) => {
+            check_scan_cancelled()?;
             *complete = false;
+            retry_targets.push(RetryTarget::Directory(".ligpit/ocr".to_string()));
             push_issue(
                 issues,
                 IssueKind::DirectoryUnreadable,
                 Some(".ligpit/ocr".to_string()),
                 format!("{:?}", error.kind()),
             );
-            return records;
+            return Ok(records);
         }
     };
     for sorted in entries {
+        check_scan_cancelled()?;
         let Some(name) = sorted.name.to_str() else {
             *complete = false;
             push_issue(
@@ -1847,7 +2259,7 @@ fn load_ocr_records(
             continue;
         }
         let fingerprint = entry_regular_file_fingerprint(&sorted);
-        let mut cached_payload: Option<(OcrRecord, Option<i32>, Option<u32>)> = None;
+        let mut cached_payload: Option<OcrRecordEntry> = None;
         if let Some(cache) = cache {
             if let Some(stamp) = cache.stamps.get(stem) {
                 if stamp.ocr_valid {
@@ -1855,33 +2267,78 @@ fn load_ocr_records(
                         (fingerprint, cache.ocr.get(stem))
                     {
                         if stamp.ocr_mtime_ns == Some(mtime) && stamp.ocr_size == Some(size) {
-                            let code_check = if crate::qr::mentions_secret_sign(&record.text) {
-                                // A reading with a secret sign always reads its
-                                // header before it is shown, so a checked one
-                                // shows at once and an unchecked one stays hidden.
-                                let code_check = match metadata::read_ocr_record_mark(vault, stem) {
-                                    Ok(metadata::OcrRecordMark::Checked(version)) => Some(version),
-                                    _ => None,
+                            let (code_check, mark_failed) =
+                                if crate::qr::mentions_secret_sign(&record.text) {
+                                    // A reading with a secret sign always reads its
+                                    // header before it is shown, so a checked one
+                                    // shows at once and an unchecked one stays hidden.
+                                    let mut mark_failed = false;
+                                    let code_check =
+                                        match metadata::read_ocr_record_mark(vault, stem) {
+                                            Ok(metadata::OcrRecordMark::Checked(version)) => {
+                                                Some(version)
+                                            }
+                                            Ok(_) => None,
+                                            Err(error) => {
+                                                if matches!(error, MetadataError::Io { .. }) {
+                                                    *complete = false;
+                                                    mark_failed = true;
+                                                    retry_targets
+                                                        .push(RetryTarget::Ocr(stem.to_string()));
+                                                }
+                                                if mark_failed {
+                                                    None
+                                                } else {
+                                                    cache
+                                                        .code_marks
+                                                        .get(stem)
+                                                        .filter(|mark| {
+                                                            mark.ocr_mtime_ns == mtime
+                                                                && mark.ocr_size == size
+                                                        })
+                                                        .map(|mark| {
+                                                            (mark.code_check > 0)
+                                                                .then_some(mark.code_check as u32)
+                                                        })
+                                                        .unwrap_or(None)
+                                                }
+                                            }
+                                        };
+                                    (code_check, mark_failed)
+                                } else {
+                                    (
+                                        cache
+                                            .code_marks
+                                            .get(stem)
+                                            .filter(|mark| {
+                                                mark.ocr_mtime_ns == mtime && mark.ocr_size == size
+                                            })
+                                            .map(|mark| {
+                                                (mark.code_check > 0)
+                                                    .then_some(mark.code_check as u32)
+                                            })
+                                            .unwrap_or(None),
+                                        false,
+                                    )
                                 };
+                            if mark_failed {
+                                // Never save a mark we could not read, and make
+                                // the next scan read the whole record again so
+                                // the hidden words can come back once readable.
+                                if let Some(record_stamp) = stamps.get_mut(stem) {
+                                    if record_stamp.ocr_valid {
+                                        record_stamp.ocr_valid = false;
+                                        changed.insert(stem.to_string());
+                                    }
+                                }
+                            } else if crate::qr::mentions_secret_sign(&record.text) {
                                 code_marks.push(db::OcrCodeMark {
                                     sha256: stem.to_string(),
                                     ocr_mtime_ns: mtime,
                                     ocr_size: size,
                                     code_check: i64::from(code_check.unwrap_or(0)),
                                 });
-                                code_check
-                            } else {
-                                cache
-                                    .code_marks
-                                    .get(stem)
-                                    .filter(|mark| {
-                                        mark.ocr_mtime_ns == mtime && mark.ocr_size == size
-                                    })
-                                    .map(|mark| {
-                                        (mark.code_check > 0).then_some(mark.code_check as u32)
-                                    })
-                                    .unwrap_or(None)
-                            };
+                            }
                             cached_payload = Some((record.clone(), *rotation, code_check));
                         }
                     }
@@ -1925,6 +2382,20 @@ fn load_ocr_records(
                     Some(format!(".ligpit/ocr/{name}")),
                     error.to_string(),
                 );
+                if matches!(error, MetadataError::Io { .. }) {
+                    // Keep the saved words the index already knows; leave the
+                    // old stamp so the record is read again.
+                    *complete = false;
+                    retry_targets.push(RetryTarget::Ocr(stem.to_string()));
+                    if let Some(known) = cache.and_then(|cache| cache.ocr.get(stem)) {
+                        let code_check = cache
+                            .and_then(|cache| cache.code_marks.get(stem))
+                            .map(|mark| (mark.code_check > 0).then_some(mark.code_check as u32))
+                            .unwrap_or(None);
+                        records.insert(stem.to_string(), (known.0.clone(), known.1, code_check));
+                    }
+                    continue;
+                }
                 if let Some((mtime, size)) = fingerprint {
                     let old = cache.and_then(|cache| cache.stamps.get(stem));
                     let mut stamp = stamps
@@ -1948,7 +2419,7 @@ fn load_ocr_records(
             }
         }
     }
-    records
+    Ok(records)
 }
 
 const MAX_MOVE_JOURNAL_BYTES: u64 = 64 * 1024;
@@ -2309,7 +2780,8 @@ fn report_money_record_issues(
     vault: &Path,
     issues: &mut Vec<VaultIssue>,
     recovery: &mut Vec<VaultIssue>,
-) {
+) -> Result<(), VaultError> {
+    check_scan_cancelled()?;
     let dir = vault.join(".ligpit").join("money");
     let report =
         |issues: &mut Vec<VaultIssue>, recovery: &mut Vec<VaultIssue>, issue: VaultIssue| {
@@ -2318,7 +2790,7 @@ fn report_money_record_issues(
         };
     match kind_of(&dir) {
         Ok(Some(EntryKind::Dir)) => {}
-        Ok(None) => return,
+        Ok(None) => return Ok(()),
         Ok(Some(_)) | Err(_) => {
             report(
                 issues,
@@ -2329,12 +2801,14 @@ fn report_money_record_issues(
                     detail: "money records folder is not usable".to_string(),
                 },
             );
-            return;
+            return Ok(());
         }
     }
+    check_scan_cancelled()?;
     let entries = match sorted_entries(&dir) {
         Ok(entries) => entries,
         Err(_) => {
+            check_scan_cancelled()?;
             report(
                 issues,
                 recovery,
@@ -2344,10 +2818,11 @@ fn report_money_record_issues(
                     detail: "money records folder could not be read".to_string(),
                 },
             );
-            return;
+            return Ok(());
         }
     };
     for sorted in entries {
+        check_scan_cancelled()?;
         let Some(name) = sorted.name.to_str() else {
             continue;
         };
@@ -2367,21 +2842,26 @@ fn report_money_record_issues(
             },
         );
     }
+    Ok(())
 }
 
 fn report_qr_conflict_copies(
     vault: &Path,
     issues: &mut Vec<VaultIssue>,
     recovery: &mut Vec<VaultIssue>,
-) {
+) -> Result<(), VaultError> {
+    check_scan_cancelled()?;
     let dir = crate::qr::qr_dir(vault);
     if !matches!(kind_of(&dir), Ok(Some(EntryKind::Dir))) {
-        return;
+        return Ok(());
     }
+    check_scan_cancelled()?;
     let Ok(entries) = sorted_entries(&dir) else {
-        return;
+        check_scan_cancelled()?;
+        return Ok(());
     };
     for sorted in entries {
+        check_scan_cancelled()?;
         let Some(name) = sorted.name.to_str() else {
             continue;
         };
@@ -2399,20 +2879,55 @@ fn report_qr_conflict_copies(
         issues.push(issue.clone());
         recovery.push(issue);
     }
+    Ok(())
+}
+
+fn push_qr_record_issue(
+    issues: &mut Vec<VaultIssue>,
+    recovery: &mut Vec<VaultIssue>,
+    file: &ScannedFile,
+    error: &crate::qr::QrStoreError,
+) {
+    let (kind, detail) = qr_record_issue(error);
+    let issue = VaultIssue {
+        kind,
+        rel_path: Some(file.rel_path.clone()),
+        detail,
+    };
+    issues.push(issue.clone());
+    recovery.push(issue);
+}
+
+fn qr_record_stamp_for(
+    file: &ScannedFile,
+    record: &crate::qr::QrRecord,
+    mtime: i64,
+    size: i64,
+) -> db::QrRecordStamp {
+    db::QrRecordStamp {
+        sha256: file.sha256.clone(),
+        mtime_ns: mtime,
+        size,
+        search_text: search::qr_record_search_text(record),
+    }
 }
 
 /// Repairs a QR picture whose record is missing after a crash between the
 /// picture copy and its record. Existing records, newer records and damaged
 /// records are never overwritten; the next opening only adds what is missing.
+#[allow(clippy::too_many_arguments)]
 fn repair_qr_records(
     root: &Path,
     files: &[ScannedFile],
     issues: &mut Vec<VaultIssue>,
     recovery: &mut Vec<VaultIssue>,
+    complete: &mut bool,
+    retry_targets: &mut Vec<RetryTarget>,
     cache: Option<&RecordCache>,
     updates: &mut Vec<db::QrRecordStamp>,
-) {
+) -> Result<(), VaultError> {
     for file in files {
+        check_scan_cancelled()?;
         if !crate::qr::is_qr_rel_path(&file.rel_path) {
             continue;
         }
@@ -2429,57 +2944,80 @@ fn repair_qr_records(
             Ok(Some(record)) => {
                 #[cfg(debug_assertions)]
                 if let Some(pause) = testing::take_qr_record_read_pause(&file.sha256) {
-                    pause.enter();
+                    if scan_retry_active() {
+                        if !pause.enter_checking(scan_cancelled) {
+                            return Err(VaultError::Cancelled);
+                        }
+                    } else {
+                        pause.enter();
+                    }
                 }
+                check_scan_cancelled()?;
                 let after = metadata::file_fingerprint(&record_path);
                 if before.is_some() && before == after {
                     if let Some((mtime, size)) = after {
-                        updates.push(db::QrRecordStamp {
-                            sha256: file.sha256.clone(),
-                            mtime_ns: mtime,
-                            size,
-                            search_text: search::qr_record_search_text(&record),
-                        });
+                        updates.push(qr_record_stamp_for(file, &record, mtime, size));
                     }
                 }
             }
             Ok(None) => {
+                let retry = scan_retry_active();
+                let _gates = if retry {
+                    acquire_retry_content_gates(&[file.sha256.as_str()])?
+                } else {
+                    None
+                };
+                if retry {
+                    check_scan_cancelled()?;
+                    let fresh_before = metadata::file_fingerprint(&record_path);
+                    match crate::qr::read_record(root, &file.sha256) {
+                        Ok(None) => {
+                            if !root.join(&file.rel_path).is_file() {
+                                continue;
+                            }
+                        }
+                        Ok(Some(record)) => {
+                            let after = metadata::file_fingerprint(&record_path);
+                            if fresh_before.is_some() && fresh_before == after {
+                                if let Some((mtime, size)) = after {
+                                    updates.push(qr_record_stamp_for(file, &record, mtime, size));
+                                }
+                            }
+                            continue;
+                        }
+                        Err(error) => {
+                            if matches!(error, crate::qr::QrStoreError::Io { .. }) {
+                                *complete = false;
+                                retry_targets.push(RetryTarget::Qr(file.sha256.clone()));
+                            }
+                            push_qr_record_issue(issues, recovery, file, &error);
+                            continue;
+                        }
+                    }
+                }
+                check_scan_cancelled()?;
                 let record = crate::qr::record_for_qr_picture(root, &file.rel_path, &file.sha256);
                 match crate::qr::write_record(root, &record) {
                     Ok(()) => {
                         if let Some((mtime, size)) = metadata::file_fingerprint(&record_path) {
-                            updates.push(db::QrRecordStamp {
-                                sha256: file.sha256.clone(),
-                                mtime_ns: mtime,
-                                size,
-                                search_text: search::qr_record_search_text(&record),
-                            });
+                            updates.push(qr_record_stamp_for(file, &record, mtime, size));
                         }
                     }
                     Err(error) => {
-                        let (kind, detail) = qr_record_issue(&error);
-                        let issue = VaultIssue {
-                            kind,
-                            rel_path: Some(file.rel_path.clone()),
-                            detail,
-                        };
-                        issues.push(issue.clone());
-                        recovery.push(issue);
+                        push_qr_record_issue(issues, recovery, file, &error);
                     }
                 }
             }
             Err(error) => {
-                let (kind, detail) = qr_record_issue(&error);
-                let issue = VaultIssue {
-                    kind,
-                    rel_path: Some(file.rel_path.clone()),
-                    detail,
-                };
-                issues.push(issue.clone());
-                recovery.push(issue);
+                if matches!(error, crate::qr::QrStoreError::Io { .. }) {
+                    *complete = false;
+                    retry_targets.push(RetryTarget::Qr(file.sha256.clone()));
+                }
+                push_qr_record_issue(issues, recovery, file, &error);
             }
         }
     }
+    Ok(())
 }
 
 fn validate_scan_structure(root: &Path) -> Result<(), VaultError> {
@@ -2538,6 +3076,112 @@ fn migration_deferred(
     recovery.push(issue);
 }
 
+enum RetryMigrationOutcome {
+    Migrated(Box<Metadata>),
+    Skipped,
+    OldRecordMissing,
+}
+
+fn push_migration_failed(
+    issues: &mut Vec<VaultIssue>,
+    recovery: &mut Vec<VaultIssue>,
+    rel_path: &str,
+    detail: String,
+) {
+    let issue = VaultIssue {
+        kind: IssueKind::MigrationFailed,
+        rel_path: Some(rel_path.to_string()),
+        detail,
+    };
+    issues.push(issue.clone());
+    recovery.push(issue);
+}
+
+fn same_metadata_ignoring_extra(left: &Metadata, right: &Metadata) -> bool {
+    let mut left = left.clone();
+    let mut right = right.clone();
+    left.extra.clear();
+    right.extra.clear();
+    left == right
+}
+
+#[allow(clippy::too_many_arguments)]
+fn retry_migrate_metadata(
+    root: &Path,
+    old: &Metadata,
+    file: &ScannedFile,
+    scanned_new: Option<Metadata>,
+    issues: &mut Vec<VaultIssue>,
+    recovery: &mut Vec<VaultIssue>,
+    scan_complete: &mut bool,
+    retry_targets: &mut Vec<RetryTarget>,
+) -> Result<RetryMigrationOutcome, VaultError> {
+    let _gates = acquire_retry_content_gates(&[old.sha256.as_str(), file.sha256.as_str()])?;
+    let result = {
+        let _rotation = metadata::lock_rotation_gate();
+        check_scan_cancelled()?;
+        let fresh_old = match metadata::read_metadata(root, &old.sha256) {
+            Ok(Some(fresh)) => fresh,
+            Ok(None) => return Ok(RetryMigrationOutcome::OldRecordMissing),
+            Err(error) => {
+                check_scan_cancelled()?;
+                if matches!(error, MetadataError::Io { .. }) {
+                    *scan_complete = false;
+                    retry_targets.push(RetryTarget::Metadata(old.sha256.clone()));
+                }
+                push_migration_failed(issues, recovery, &file.rel_path, error.to_string());
+                return Ok(RetryMigrationOutcome::Skipped);
+            }
+        };
+        if !same_metadata_ignoring_extra(&fresh_old, old) {
+            return Ok(RetryMigrationOutcome::Skipped);
+        }
+        match metadata::read_metadata(root, &file.sha256) {
+            Ok(Some(fresh_new)) => {
+                let unchanged = scanned_new
+                    .as_ref()
+                    .is_some_and(|scanned| same_metadata_ignoring_extra(&fresh_new, scanned));
+                if fresh_new.has_filed_details() || !unchanged {
+                    return Ok(RetryMigrationOutcome::Skipped);
+                }
+            }
+            Ok(None) => {
+                if scanned_new.is_some() {
+                    return Ok(RetryMigrationOutcome::Skipped);
+                }
+            }
+            Err(error) => {
+                check_scan_cancelled()?;
+                if matches!(error, MetadataError::Io { .. }) {
+                    *scan_complete = false;
+                    retry_targets.push(RetryTarget::Metadata(file.sha256.clone()));
+                }
+                push_migration_failed(issues, recovery, &file.rel_path, error.to_string());
+                return Ok(RetryMigrationOutcome::Skipped);
+            }
+        }
+        check_scan_cancelled()?;
+        metadata::migrate_metadata(root, &old.sha256, &file.sha256, &file.rel_path)
+    };
+    match result {
+        Ok(migrated) => {
+            check_scan_cancelled()?;
+            let _ = crate::money::carry_over(root, &old.sha256, &file.sha256, &file.rel_path);
+            check_scan_cancelled()?;
+            Ok(RetryMigrationOutcome::Migrated(Box::new(migrated)))
+        }
+        Err(error) => {
+            check_scan_cancelled()?;
+            if matches!(error, MetadataError::Io { .. }) {
+                *scan_complete = false;
+                retry_targets.push(RetryTarget::Metadata(file.sha256.clone()));
+            }
+            push_migration_failed(issues, recovery, &file.rel_path, error.to_string());
+            Ok(RetryMigrationOutcome::Skipped)
+        }
+    }
+}
+
 pub fn scan_vault(root: impl AsRef<Path>) -> Result<VaultScan, VaultError> {
     Ok(scan_vault_inner(root, None, None, None)?.0)
 }
@@ -2557,10 +3201,17 @@ fn scan_vault_inner(
 ) -> Result<ScanResult, VaultError> {
     #[cfg(debug_assertions)]
     testing::record_scan_call();
+    let _read_budget = metadata::start_record_read_budget(metadata::SCAN_RECORD_READ_BUDGET);
     let root = root.as_ref().to_path_buf();
-    crate::money::clear_choice_cache(&root);
+    if !scan_retry_active() {
+        crate::money::clear_choice_cache(&root);
+    }
+    check_scan_cancelled()?;
     validate_scan_structure(&root)?;
-    metadata::apply_pending_restores(&root);
+    check_scan_cancelled()?;
+    if !scan_retry_active() {
+        metadata::apply_pending_restores(&root);
+    }
 
     let mut issues = Vec::new();
     let mut recovery = Vec::new();
@@ -2568,6 +3219,7 @@ fn scan_vault_inner(
 
     let mut migration_possible_old_hash = false;
     for shelf in paths::shelves() {
+        check_scan_cancelled()?;
         if !require_dir_if_exists(&paths::shelf_dir(&root, shelf))? {
             migration_possible_old_hash = true;
         }
@@ -2575,10 +3227,18 @@ fn scan_vault_inner(
     if !require_dir_if_exists(&root.join("Inbox"))? {
         migration_possible_old_hash = true;
     }
-    let root_entries = sorted_entries(&root).map_err(|source| VaultError::Io {
-        path: root.clone(),
-        source,
-    })?;
+    check_scan_cancelled()?;
+    let root_entries = match sorted_entries(&root) {
+        Ok(entries) => entries,
+        Err(source) => {
+            check_scan_cancelled()?;
+            return Err(VaultError::Io {
+                path: root.clone(),
+                source,
+            });
+        }
+    };
+    check_scan_cancelled()?;
     let mut listed_dirs: BTreeMap<String, HashSet<String>> = BTreeMap::new();
     listed_dirs.insert(String::new(), listed_names(&root_entries));
     for sorted in root_entries {
@@ -2600,61 +3260,71 @@ fn scan_vault_inner(
     let mut stamps: HashMap<String, db::RecordStamp> =
         cache.map(|cache| cache.stamps.clone()).unwrap_or_default();
     let mut changed_stamps: HashSet<String> = HashSet::new();
+    let mut retry_targets: Vec<RetryTarget> = Vec::new();
     let mut metadata_records = load_metadata_records(
         &root,
         &mut issues,
         &mut recovery,
         &mut initial_complete,
+        &mut retry_targets,
         cache,
         &mut stamps,
         &mut changed_stamps,
-    );
+    )?;
     let mut code_marks: Vec<db::OcrCodeMark> = Vec::new();
     let ocr_records = load_ocr_records(
         &root,
         &mut issues,
         &mut initial_complete,
+        &mut retry_targets,
         cache,
         &mut stamps,
         &mut changed_stamps,
         &mut code_marks,
-    );
+    )?;
 
+    check_scan_cancelled()?;
     let mut walk = WalkState {
         files: Vec::new(),
         listed_dirs,
         issues: Vec::new(),
         complete: initial_complete,
         known,
+        retry_targets: Vec::new(),
     };
     let inbox = root.join("Inbox");
     if matches!(kind_of(&inbox)?, Some(EntryKind::Dir)) {
-        walk_tree(&inbox, "Inbox", None, None, &mut walk);
+        walk_tree(&inbox, "Inbox", None, None, &mut walk)?;
     }
     for shelf in paths::shelves() {
+        check_scan_cancelled()?;
         walk_shelf(&root, shelf, &mut walk)?;
     }
     let qr_root = root.join(crate::qr::QR_CODES_FOLDER);
     if matches!(kind_of(&qr_root)?, Some(EntryKind::Dir)) {
-        walk_tree(&qr_root, crate::qr::QR_CODES_FOLDER, None, None, &mut walk);
+        walk_tree(&qr_root, crate::qr::QR_CODES_FOLDER, None, None, &mut walk)?;
     }
     let known_files = walk.known.take();
     issues.extend(walk.issues);
     let listed_dirs = walk.listed_dirs;
+    retry_targets.extend(walk.retry_targets);
     let mut files = walk.files;
+    let mut scan_complete = walk.complete;
     files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
+    pause_reconcile_during_scan()?;
     let mut qr_updates: Vec<db::QrRecordStamp> = Vec::new();
     repair_qr_records(
         &root,
         &files,
         &mut issues,
         &mut recovery,
+        &mut scan_complete,
+        &mut retry_targets,
         cache,
         &mut qr_updates,
-    );
-    report_money_record_issues(&root, &mut issues, &mut recovery);
-    report_qr_conflict_copies(&root, &mut issues, &mut recovery);
-    let scan_complete = walk.complete;
+    )?;
+    report_money_record_issues(&root, &mut issues, &mut recovery)?;
+    report_qr_conflict_copies(&root, &mut issues, &mut recovery)?;
     let migration_complete = scan_complete && !migration_possible_old_hash;
     let present_hashes: HashSet<&str> = files.iter().map(|file| file.sha256.as_str()).collect();
 
@@ -2662,6 +3332,7 @@ fn scan_vault_inner(
     let mut processed_paths: HashSet<(String, String)> = HashSet::new();
     let mut metadata_shas_by_path: Option<HashMap<String, Vec<String>>> = None;
     for file in &files {
+        check_scan_cancelled()?;
         if metadata_records
             .get(&file.sha256)
             .is_some_and(Metadata::has_filed_details)
@@ -2742,16 +3413,49 @@ fn scan_vault_inner(
                 };
                 migration_deferred(&mut issues, &mut recovery, &file.rel_path, reason);
             } else {
-                match metadata::migrate_metadata(&root, &old.sha256, &file.sha256, &file.rel_path) {
-                    Ok(migrated) => {
-                        let _ = crate::money::carry_over(
-                            &root,
-                            &old.sha256,
-                            &file.sha256,
-                            &file.rel_path,
-                        );
+                let outcome = if scan_retry_active() {
+                    let scanned_new = metadata_records.get(&file.sha256).cloned();
+                    retry_migrate_metadata(
+                        &root,
+                        &old,
+                        file,
+                        scanned_new,
+                        &mut issues,
+                        &mut recovery,
+                        &mut scan_complete,
+                        &mut retry_targets,
+                    )?
+                } else {
+                    match metadata::migrate_metadata(
+                        &root,
+                        &old.sha256,
+                        &file.sha256,
+                        &file.rel_path,
+                    ) {
+                        Ok(migrated) => {
+                            let _ = crate::money::carry_over(
+                                &root,
+                                &old.sha256,
+                                &file.sha256,
+                                &file.rel_path,
+                            );
+                            RetryMigrationOutcome::Migrated(Box::new(migrated))
+                        }
+                        Err(error) => {
+                            push_migration_failed(
+                                &mut issues,
+                                &mut recovery,
+                                &file.rel_path,
+                                error.to_string(),
+                            );
+                            RetryMigrationOutcome::Skipped
+                        }
+                    }
+                };
+                match outcome {
+                    RetryMigrationOutcome::Migrated(migrated) => {
                         metadata_records.remove(&old.sha256);
-                        metadata_records.insert(file.sha256.clone(), migrated);
+                        metadata_records.insert(file.sha256.clone(), *migrated);
                         if let Some(map) = metadata_shas_by_path.as_mut() {
                             if let Some(shas) = map.get_mut(&normalized_path) {
                                 shas.retain(|sha| sha != &old.sha256);
@@ -2766,15 +3470,15 @@ fn scan_vault_inner(
                             rel_path: file.rel_path.clone(),
                         });
                     }
-                    Err(error) => {
-                        let issue = VaultIssue {
-                            kind: IssueKind::MigrationFailed,
-                            rel_path: Some(file.rel_path.clone()),
-                            detail: error.to_string(),
-                        };
-                        issues.push(issue.clone());
-                        recovery.push(issue);
+                    RetryMigrationOutcome::OldRecordMissing => {
+                        metadata_records.remove(&old.sha256);
+                        if let Some(map) = metadata_shas_by_path.as_mut() {
+                            if let Some(shas) = map.get_mut(&normalized_path) {
+                                shas.retain(|sha| sha != &old.sha256);
+                            }
+                        }
                     }
+                    RetryMigrationOutcome::Skipped => {}
                 }
             }
         }
@@ -2792,17 +3496,33 @@ fn scan_vault_inner(
         } else {
             None
         };
-        let _ = crate::money::recover_left_behind_with_known(&root, &papers, known);
+        match crate::money::recover_left_behind_with_known(&root, &papers, known) {
+            Ok(recovered) => {
+                if recovered.unread > 0 {
+                    scan_complete = false;
+                    retry_targets.extend(
+                        recovered
+                            .unread_shas()
+                            .iter()
+                            .map(|sha| RetryTarget::Money(sha.clone())),
+                    );
+                }
+            }
+            Err(crate::money::MoneyError::Cancelled) => return Err(VaultError::Cancelled),
+            Err(_) => scan_complete = false,
+        }
     }
 
     let mut paths_by_sha: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for file in &files {
+        check_scan_cancelled()?;
         paths_by_sha
             .entry(file.sha256.as_str())
             .or_default()
             .push(file.rel_path.as_str());
     }
     for (sha256, paths) in &paths_by_sha {
+        check_scan_cancelled()?;
         let Some(record) = metadata_records.get(*sha256) else {
             continue;
         };
@@ -2815,6 +3535,61 @@ fn scan_vault_inner(
         let Some(new_path) = paths.first() else {
             continue;
         };
+        let scanned_path = record.last_known_rel_path.clone();
+        if scan_retry_active() {
+            let _gates = acquire_retry_content_gates(&[*sha256])?;
+            let _rotation = metadata::lock_rotation_gate();
+            check_scan_cancelled()?;
+            let updated = match metadata::read_metadata(&root, sha256) {
+                Ok(Some(mut updated)) => {
+                    if updated.last_known_rel_path != scanned_path
+                        || !root.join(*new_path).is_file()
+                    {
+                        continue;
+                    }
+                    updated.last_known_rel_path = (*new_path).to_string();
+                    updated
+                }
+                Ok(None) => {
+                    metadata_records.remove(*sha256);
+                    continue;
+                }
+                Err(error) => {
+                    check_scan_cancelled()?;
+                    if matches!(error, MetadataError::Io { .. }) {
+                        scan_complete = false;
+                        retry_targets.push(RetryTarget::Metadata((*sha256).to_string()));
+                    }
+                    push_issue(
+                        &mut issues,
+                        IssueKind::MetadataWriteFailed,
+                        Some((*new_path).to_string()),
+                        error.to_string(),
+                    );
+                    continue;
+                }
+            };
+            check_scan_cancelled()?;
+            match metadata::write_metadata(&root, &updated) {
+                Ok(()) => {
+                    metadata_records.insert((*sha256).to_string(), updated);
+                }
+                Err(error) => {
+                    check_scan_cancelled()?;
+                    if matches!(error, MetadataError::Io { .. }) {
+                        scan_complete = false;
+                        retry_targets.push(RetryTarget::Metadata((*sha256).to_string()));
+                    }
+                    push_issue(
+                        &mut issues,
+                        IssueKind::MetadataWriteFailed,
+                        Some((*new_path).to_string()),
+                        error.to_string(),
+                    );
+                }
+            }
+            continue;
+        }
         let mut updated = match metadata::read_metadata(&root, sha256) {
             Ok(Some(record)) => record,
             Ok(None) => {
@@ -2822,6 +3597,10 @@ fn scan_vault_inner(
                 continue;
             }
             Err(error) => {
+                if matches!(error, MetadataError::Io { .. }) {
+                    scan_complete = false;
+                    retry_targets.push(RetryTarget::Metadata((*sha256).to_string()));
+                }
                 push_issue(
                     &mut issues,
                     IssueKind::MetadataWriteFailed,
@@ -2836,12 +3615,18 @@ fn scan_vault_inner(
             Ok(()) => {
                 metadata_records.insert((*sha256).to_string(), updated);
             }
-            Err(error) => push_issue(
-                &mut issues,
-                IssueKind::MetadataWriteFailed,
-                Some((*new_path).to_string()),
-                error.to_string(),
-            ),
+            Err(error) => {
+                if matches!(error, MetadataError::Io { .. }) {
+                    scan_complete = false;
+                    retry_targets.push(RetryTarget::Metadata((*sha256).to_string()));
+                }
+                push_issue(
+                    &mut issues,
+                    IssueKind::MetadataWriteFailed,
+                    Some((*new_path).to_string()),
+                    error.to_string(),
+                );
+            }
         }
     }
     drop(paths_by_sha);
@@ -2893,6 +3678,7 @@ fn scan_vault_inner(
         .map(|(index, record)| (record.sha256.as_str(), index))
         .collect();
     for file in &mut files {
+        check_scan_cancelled()?;
         file.metadata = metadata_index
             .get(file.sha256.as_str())
             .map(|index| reminder_metadata[*index].clone());
@@ -2959,6 +3745,7 @@ fn scan_vault_inner(
     }
     let mut placeholders = Vec::new();
     for (normalized_path, records) in eligible_by_path {
+        check_scan_cancelled()?;
         if readable_paths.contains(&normalized_path) || records.len() != 1 {
             continue;
         }
@@ -3028,6 +3815,9 @@ fn scan_vault_inner(
         .into_iter()
         .filter_map(|sha| stamps.remove(&sha))
         .collect();
+    retry_targets.sort();
+    retry_targets.dedup();
+    let complete = scan_complete && retry_targets.is_empty();
     Ok((
         VaultScan {
             root,
@@ -3038,9 +3828,10 @@ fn scan_vault_inner(
             issues,
             recovery,
             migrations,
-            complete: scan_complete,
+            complete,
             migration_complete,
             requeued_ocr,
+            retry_targets,
         },
         record_stamps,
         code_marks,
@@ -3321,6 +4112,7 @@ pub fn rebuild_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, V
         issues: scan.issues,
         recovery: scan.recovery,
         migrations: scan.migrations,
+        retry_targets: scan.retry_targets,
     })
 }
 
@@ -3452,8 +4244,10 @@ fn cleanup_stale_helper_rows(
 /// matched by path, size and modified time without being opened; only new or
 /// changed files are hashed. Renames keep their row id when the content hash
 /// matches a row whose old path is gone, and rows for deleted files are removed.
-pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, VaultError> {
-    let root = root.as_ref().to_path_buf();
+pub(crate) fn scan_for_reconcile(root: &Path, db: &Db) -> Result<ReconcileScan, VaultError> {
+    record_reconcile_scan();
+    let root = root.to_path_buf();
+    let generation = db.index_generation();
     let previous_rows = db.files()?;
     let stamps = db.record_stamps()?;
     let code_marks = db.ocr_code_marks()?;
@@ -3521,12 +4315,75 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
             || qr_search_marks
                 .keys()
                 .any(|sha| !qr_hashes.contains(sha.as_str())));
-    let result: Result<(usize, usize), db::DbError> = (|| {
+
+    Ok(ReconcileScan {
+        scan,
+        stamp_updates,
+        mark_updates,
+        qr_updates,
+        previous_rows,
+        fts_ocr_by_id,
+        helper_cleanup_needed,
+        generation,
+    })
+}
+
+pub(crate) struct ReconcileScan {
+    scan: VaultScan,
+    stamp_updates: Vec<db::RecordStamp>,
+    mark_updates: Vec<db::OcrCodeMark>,
+    qr_updates: Vec<db::QrRecordStamp>,
+    previous_rows: Vec<db::FileRow>,
+    fts_ocr_by_id: HashMap<i64, String>,
+    helper_cleanup_needed: bool,
+    generation: u64,
+}
+
+impl ReconcileScan {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+pub(crate) fn apply_reconcile(
+    _root: &Path,
+    db: &Db,
+    bundle: ReconcileScan,
+    expected_generation: Option<u64>,
+) -> Result<Option<RebuildReport>, VaultError> {
+    pause_reconcile_before_apply_lock()?;
+    let ReconcileScan {
+        scan,
+        stamp_updates,
+        mark_updates,
+        qr_updates,
+        previous_rows,
+        fts_ocr_by_id,
+        helper_cleanup_needed,
+        generation: _,
+    } = bundle;
+    let scan_hashes: HashSet<&str> = scan.files.iter().map(|file| file.sha256.as_str()).collect();
+    let qr_hashes: HashSet<&str> = scan
+        .files
+        .iter()
+        .filter(|file| crate::qr::is_qr_rel_path(&file.rel_path))
+        .map(|file| file.sha256.as_str())
+        .collect();
+    let result: Result<Option<(usize, usize)>, VaultError> = (|| {
         let conn = db.lock_conn()?;
+        if expected_generation.is_some_and(|expected| db.index_generation() != expected) {
+            return Ok(None);
+        }
+        if scan_cancelled() {
+            return Err(VaultError::Cancelled);
+        }
 
         let mut rows_by_path: HashMap<&str, &db::FileRow> = HashMap::new();
         let mut rename_candidates: HashMap<&str, Vec<&db::FileRow>> = HashMap::new();
         for row in &previous_rows {
+            if scan_cancelled() {
+                return Err(VaultError::Cancelled);
+            }
             rows_by_path.insert(row.vault_rel_path.as_str(), row);
             rename_candidates
                 .entry(row.sha256.as_str())
@@ -3540,6 +4397,9 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
         let mut inserts: Vec<&ScannedFile> = Vec::new();
 
         for file in &scan.files {
+            if scan_cancelled() {
+                return Err(VaultError::Cancelled);
+            }
             let meta = file.metadata.as_ref();
             let expected_date = meta.and_then(|record| record.date.as_deref());
             let expected_store = meta.and_then(|record| record.store.as_deref());
@@ -3699,6 +4559,9 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
 
         let mut removed: Vec<&db::FileRow> = Vec::new();
         for row in &previous_rows {
+            if scan_cancelled() {
+                return Err(VaultError::Cancelled);
+            }
             if !matched_ids.contains(&row.id)
                 && (scan.complete
                     || listed_path_proved_gone(&scan.listed_dirs, &row.vault_rel_path))
@@ -3716,19 +4579,31 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
         {
             conn.query_row("SELECT COUNT(*) FROM reminders", [], |row| row.get(0))?
         } else {
+            if scan_cancelled() {
+                return Err(VaultError::Cancelled);
+            }
             let tx = conn.unchecked_transaction()?;
             db::ensure_file_id_highwater(&tx)?;
             for row in &removed {
+                if scan_cancelled() {
+                    return Err(VaultError::Cancelled);
+                }
                 tx.execute("DELETE FROM files_fts WHERE rowid = ?1", [row.id])?;
                 tx.execute("DELETE FROM files WHERE id = ?1", [row.id])?;
             }
             for update in updates.iter().filter(|update| update.rename) {
+                if scan_cancelled() {
+                    return Err(VaultError::Cancelled);
+                }
                 tx.execute(
                     "UPDATE files SET vault_rel_path = ?2 WHERE id = ?1",
                     params![update.id, format!("\u{0}reconcile-{}", update.id)],
                 )?;
             }
             for update in updates.iter().filter(|update| !update.rename) {
+                if scan_cancelled() {
+                    return Err(VaultError::Cancelled);
+                }
                 let row = &update.row;
                 tx.execute(
                     "UPDATE files SET
@@ -3771,6 +4646,9 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                 }
             }
             for update in updates.iter().filter(|update| update.rename) {
+                if scan_cancelled() {
+                    return Err(VaultError::Cancelled);
+                }
                 let row = &update.row;
                 tx.execute(
                     "UPDATE files SET
@@ -3811,6 +4689,9 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                 )?;
             }
             for file in &inserts {
+                if scan_cancelled() {
+                    return Err(VaultError::Cancelled);
+                }
                 insert_reconciled_row(&tx, file)?;
             }
             db::write_record_stamps(&tx, &stamp_updates)?;
@@ -3818,6 +4699,9 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
             db::write_qr_record_stamps(&tx, &qr_updates)?;
             tx.execute("DELETE FROM reminders", [])?;
             for record in &scan.reminder_metadata {
+                if scan_cancelled() {
+                    return Err(VaultError::Cancelled);
+                }
                 if let Some(due_date) = record.due_date.as_deref() {
                     tx.execute(
                         "INSERT OR IGNORE INTO reminders (sha256, due_date, note, state, snoozed_until)
@@ -3837,6 +4721,9 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
             }
             let reminders: i64 =
                 tx.query_row("SELECT COUNT(*) FROM reminders", [], |row| row.get(0))?;
+            if scan_cancelled() {
+                return Err(VaultError::Cancelled);
+            }
             tx.commit()?;
             db.bump_index_generation();
             reminders
@@ -3846,10 +4733,12 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
             .iter()
             .filter(|row| !matched_ids.contains(&row.id) && !removed_ids.contains(&row.id))
             .count();
-        Ok((scan.files.len() + kept_previous, reminders as usize))
+        Ok(Some((scan.files.len() + kept_previous, reminders as usize)))
     })();
-    let (files_indexed, reminders) = result?;
-    Ok(RebuildReport {
+    let Some((files_indexed, reminders)) = result? else {
+        return Ok(None);
+    };
+    Ok(Some(RebuildReport {
         files_indexed,
         reminders,
         requeued_ocr: scan.requeued_ocr,
@@ -3857,7 +4746,78 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
         issues: scan.issues,
         recovery: scan.recovery,
         migrations: scan.migrations,
-    })
+        retry_targets: scan.retry_targets,
+    }))
+}
+
+pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, VaultError> {
+    let root = root.as_ref().to_path_buf();
+    let bundle = scan_for_reconcile(&root, db)?;
+    match apply_reconcile(&root, db, bundle, None)? {
+        Some(report) => Ok(report),
+        None => Err(VaultError::Cancelled),
+    }
+}
+
+pub(crate) fn any_retry_target_ready(root: &Path, targets: &[RetryTarget]) -> bool {
+    record_retry_probe();
+    let _budget = metadata::start_record_read_budget(Duration::ZERO);
+    for target in targets {
+        if scan_cancelled() {
+            return false;
+        }
+        let ready = match target {
+            RetryTarget::Metadata(sha256) => !matches!(
+                metadata::read_metadata(root, sha256),
+                Err(MetadataError::Io { .. })
+            ),
+            RetryTarget::Ocr(sha256) => !matches!(
+                metadata::read_ocr_record_full(root, sha256),
+                Err(MetadataError::Io { .. })
+            ),
+            RetryTarget::Qr(sha256) => !matches!(
+                crate::qr::read_record(root, sha256),
+                Err(crate::qr::QrStoreError::Io { .. })
+            ),
+            RetryTarget::Money(sha256) => !matches!(
+                crate::money::read(root, sha256),
+                Err(crate::money::MoneyError::Io { .. })
+            ),
+            RetryTarget::File(rel_path) => {
+                let path = root.join(rel_path);
+                match fs::symlink_metadata(&path) {
+                    Ok(meta) => {
+                        if fsops::is_cloud_placeholder_metadata(&path, &meta) {
+                            false
+                        } else if meta.is_file() {
+                            match fs::File::open(&path) {
+                                Ok(_) => true,
+                                Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+                                Err(_) => false,
+                            }
+                        } else {
+                            true
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+                    Err(_) => false,
+                }
+            }
+            RetryTarget::Directory(rel_path) => {
+                let path = root.join(rel_path);
+                match fs::symlink_metadata(&path) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+                    Err(_) => false,
+                    Ok(meta) if !meta.is_dir() => true,
+                    Ok(_) => sorted_entries(&path).is_ok(),
+                }
+            }
+        };
+        if ready {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -3894,6 +4854,73 @@ mod tests {
         assert!(is_ignored_name(".doc.ligpit-partial-1234"));
         assert!(is_ignored_name("doc.ligpit-partial-1234"));
         assert!(!is_ignored_name("receipt.pdf"));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn unreadable_folders_are_retried_until_they_can_be_listed_again() {
+        for (name, rel) in [
+            ("inbox-sub", "Inbox/sub"),
+            ("shelf", "Receipts"),
+            ("metadata", ".ligpit/metadata"),
+            ("ocr", ".ligpit/ocr"),
+        ] {
+            testing::clear();
+            let temp = tempfile::tempdir().expect("temp");
+            let vault = temp.path().join(format!("Vault-{name}"));
+            create_vault(&vault).expect("vault");
+            let folder = vault.join(rel);
+            std::fs::create_dir_all(&folder).expect("folder");
+            if rel == "Inbox/sub" {
+                std::fs::write(folder.join("paper.txt"), b"invented paper").expect("paper");
+            }
+            testing::fail_read_dir_for(&folder, io::ErrorKind::PermissionDenied);
+            let scan = scan_vault(&vault).expect("scan");
+            testing::clear();
+            assert!(
+                !scan.complete,
+                "{rel} unreadable must make the scan incomplete"
+            );
+            assert!(
+                scan.retry_targets
+                    .contains(&RetryTarget::Directory(rel.to_string())),
+                "{rel} must be retried on its own, got {:?}",
+                scan.retry_targets
+            );
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn folder_retry_waits_while_unreadable_and_unblocks_when_readable_or_gone() {
+        testing::clear();
+        let temp = tempfile::tempdir().expect("temp");
+        let vault = temp.path().join("Vault");
+        create_vault(&vault).expect("vault");
+        let folder = vault.join("Inbox").join("sub");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let targets = vec![RetryTarget::Directory("Inbox/sub".to_string())];
+        testing::fail_read_dir_for(&folder, io::ErrorKind::PermissionDenied);
+        assert!(
+            !any_retry_target_ready(&vault, &targets),
+            "a folder that still cannot be listed is not ready"
+        );
+        testing::clear();
+        assert!(
+            any_retry_target_ready(&vault, &targets),
+            "a readable folder is ready for a rescan"
+        );
+        testing::fail_read_dir_for(&folder, io::ErrorKind::NotFound);
+        assert!(
+            !any_retry_target_ready(&vault, &targets),
+            "a folder that still exists but cannot be listed is not ready"
+        );
+        std::fs::remove_dir_all(&folder).expect("remove folder");
+        assert!(
+            any_retry_target_ready(&vault, &targets),
+            "a folder that is really gone is ready for a rescan to clear it"
+        );
+        testing::clear();
     }
 
     #[test]

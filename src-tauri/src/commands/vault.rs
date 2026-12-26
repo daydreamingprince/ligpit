@@ -371,6 +371,16 @@ impl AppState {
                 }
             }
         }
+        let previous_session = {
+            let inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.session.clone()
+        };
+        if let Some(previous) = previous_session.as_ref() {
+            previous.stop_scan_retry();
+        }
         let root = path.to_path_buf();
         let layout =
             vault_mod::create_vault(&root).map_err(|_| CommandError::vault_unavailable())?;
@@ -413,11 +423,13 @@ impl AppState {
             .app_data_dir
             .join(format!("index.sqlite3.stage-{nonce:016x}"));
         let mut startup_recovery = Vec::new();
+        let mut startup_retry_targets = Vec::new();
         let stage_result: Result<(), CommandError> = (|| {
             let staged_db = Db::open_at(&stage_path)
                 .map_err(|_| CommandError::new("indexFailed", "The index couldn't be opened."))?;
             let report = vault_mod::rebuild_index(&layout.root, &staged_db)
                 .map_err(|_| CommandError::new("indexFailed", "The index couldn't be rebuilt."))?;
+            startup_retry_targets = report.retry_targets().to_vec();
             startup_recovery = report.recovery;
             let _ = staged_db.checkpoint_wal();
             Ok(())
@@ -503,23 +515,22 @@ impl AppState {
                 ));
             }
         };
-        let (session, status) =
-            match self.attach_session_with_recovery(root.clone(), new_db, startup_recovery) {
-                Ok(pair) => pair,
-                Err(error) => {
-                    remove_index_files(&live_index);
-                    if old_index_saved {
-                        let _ = move_index_files(&backup_path, &live_index);
-                    }
-                    self.reopen_previous_session(
-                        &live_index,
-                        &backup_path,
-                        false,
-                        &previous_settings,
-                    );
-                    return Err(error);
+        let (session, status) = match self.attach_session_full(
+            root.clone(),
+            new_db,
+            startup_recovery,
+            startup_retry_targets,
+        ) {
+            Ok(pair) => pair,
+            Err(error) => {
+                remove_index_files(&live_index);
+                if old_index_saved {
+                    let _ = move_index_files(&backup_path, &live_index);
                 }
-            };
+                self.reopen_previous_session(&live_index, &backup_path, false, &previous_settings);
+                return Err(error);
+            }
+        };
         let choice = VaultChoice {
             vault: status
                 .vault

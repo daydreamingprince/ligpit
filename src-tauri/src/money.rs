@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -371,6 +372,8 @@ pub enum MoneyError {
         #[source]
         source: metadata::MetadataError,
     },
+    #[error("scan was cancelled")]
+    Cancelled,
 }
 
 /// Older name used by tests and callers that follow the QR store naming.
@@ -448,6 +451,17 @@ fn check_money_subdir(vault: &Path, create: bool) -> Result<Option<PathBuf>, Mon
 }
 
 fn read_capped(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, MoneyError> {
+    metadata::retry_record_read(
+        || read_capped_once(path, limit),
+        |error| matches!(error, MoneyError::Io { .. }),
+    )
+}
+
+fn read_capped_once(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, MoneyError> {
+    metadata::record_read_fault(path).map_err(|source| MoneyError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
     let meta =
         match fsops::entry_kind_and_metadata_no_follow(path).map_err(|source| MoneyError::Io {
             path: path.to_path_buf(),
@@ -766,19 +780,102 @@ fn conflict_copy_hash(name: &str) -> Option<&str> {
     }
 }
 
-/// Lists every readable money record in hash order. Damaged records, newer
+/// Readable money records plus how many could not be read right now.
+/// Damaged records, newer versions and sync conflict copies stay skipped as
+/// before; a record that could not be read is counted so callers know the
+/// list is partial instead of treating it as missing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MoneyList {
+    pub records: Vec<MoneyRecord>,
+    pub unread: usize,
+    unread_shas: Vec<String>,
+}
+
+impl MoneyList {
+    fn new(records: Vec<MoneyRecord>, unread_shas: Vec<String>) -> Self {
+        let unread = unread_shas.len();
+        Self {
+            records,
+            unread,
+            unread_shas,
+        }
+    }
+
+    pub fn as_slice(&self) -> &[MoneyRecord] {
+        &self.records
+    }
+
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    pub fn is_partial(&self) -> bool {
+        self.unread > 0
+    }
+
+    pub fn unread_shas(&self) -> &[String] {
+        &self.unread_shas
+    }
+
+    pub fn into_records(self) -> Vec<MoneyRecord> {
+        self.records
+    }
+}
+
+impl Deref for MoneyList {
+    type Target = [MoneyRecord];
+    fn deref(&self) -> &Self::Target {
+        &self.records
+    }
+}
+
+impl DerefMut for MoneyList {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.records
+    }
+}
+
+impl PartialEq<Vec<MoneyRecord>> for MoneyList {
+    fn eq(&self, other: &Vec<MoneyRecord>) -> bool {
+        self.unread == 0 && self.records == *other
+    }
+}
+
+impl PartialEq<MoneyList> for Vec<MoneyRecord> {
+    fn eq(&self, other: &MoneyList) -> bool {
+        other == self
+    }
+}
+
+impl IntoIterator for MoneyList {
+    type Item = MoneyRecord;
+    type IntoIter = std::vec::IntoIter<MoneyRecord>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.records.into_iter()
+    }
+}
+
+/// Lists every readable money record in hash order, keeping the good ones
+/// when another record cannot be read for a moment. Damaged records, newer
 /// versions and sync conflict copies are left untouched and skipped so the
 /// rest still load.
-pub fn list(vault: &Path) -> Result<Vec<MoneyRecord>, MoneyError> {
+pub fn list(vault: &Path) -> Result<MoneyList, MoneyError> {
     let Some(dir) = check_money_subdir(vault, false)? else {
-        return Ok(Vec::new());
+        return Ok(MoneyList::new(Vec::new(), Vec::new()));
     };
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(MoneyList::new(Vec::new(), Vec::new()))
+        }
         Err(source) => return Err(MoneyError::Io { path: dir, source }),
     };
     let mut records = Vec::new();
+    let mut unread_shas = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
@@ -794,12 +891,16 @@ pub fn list(vault: &Path) -> Result<Vec<MoneyRecord>, MoneyError> {
             continue;
         }
         note_money_read();
-        if let Ok(Some(record)) = read_record_file(&dir.join(name), stem) {
-            records.push(record);
+        match read_record_file(&dir.join(name), stem) {
+            Ok(Some(record)) => records.push(record),
+            Ok(None) => {}
+            Err(MoneyError::Io { .. }) => unread_shas.push(stem.to_string()),
+            Err(_) => {}
         }
     }
     records.sort_by(|left, right| left.sha256.cmp(&right.sha256));
-    Ok(records)
+    unread_shas.sort();
+    Ok(MoneyList::new(records, unread_shas))
 }
 
 const TYPED_ANSWER_AT_FIELD: &str = "typed_at_us";
@@ -1132,6 +1233,15 @@ struct ChoiceCacheState {
     entries: HashMap<String, ChoiceEntry>,
     usual_currency: Option<String>,
     shop_currencies: HashMap<String, String>,
+    unread_shas: Vec<String>,
+    unread_unknown_shop: bool,
+    unread_shops: HashSet<String>,
+}
+
+impl ChoiceCacheState {
+    fn shop_answer_uncertain(&self, shop_key: &str) -> bool {
+        self.unread_unknown_shop || self.unread_shops.contains(shop_key)
+    }
 }
 
 impl ChoiceCacheState {
@@ -1200,7 +1310,7 @@ impl ChoiceCache {
         })
     }
 
-    fn build_state(&self, records: Vec<MoneyRecord>) -> ChoiceCacheState {
+    fn build_state(&self, records: Vec<MoneyRecord>, unread_shas: Vec<String>) -> ChoiceCacheState {
         let mut state = ChoiceCacheState {
             loaded: true,
             ..ChoiceCacheState::default()
@@ -1212,6 +1322,18 @@ impl ChoiceCache {
             state.records.insert(record.sha256.clone(), record);
         }
         state.rebuild_summary();
+        state.unread_shas = unread_shas;
+        for sha256 in &state.unread_shas {
+            match metadata::read_metadata(&self.root, sha256) {
+                Ok(Some(record)) => match record.store.as_deref().and_then(shop_key) {
+                    Some(shop) => {
+                        state.unread_shops.insert(shop);
+                    }
+                    None => state.unread_unknown_shop = true,
+                },
+                _ => state.unread_unknown_shop = true,
+            }
+        }
         state
     }
 
@@ -1230,10 +1352,10 @@ impl ChoiceCache {
                 return false;
             }
             let before = self.changes.load(Ordering::SeqCst);
-            let Ok(records) = list(&self.root) else {
+            let Ok(list) = list(&self.root) else {
                 return false;
             };
-            let next = self.build_state(records);
+            let next = self.build_state(list.records, list.unread_shas);
             #[cfg(debug_assertions)]
             testing::pause_choice_cache_load(&self.root, cancel);
             if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
@@ -1351,9 +1473,20 @@ impl ChoiceCache {
         if !state.loaded {
             return (None, None);
         }
-        let usual_currency = state.usual_currency.clone();
-        let shop_currency =
-            wanted_shop.and_then(|wanted| state.shop_currencies.get(&wanted).cloned());
+        // An unread record could be a newer usual answer, so that guess waits;
+        // a shop it cannot belong to (by its saved details) keeps its answer.
+        let usual_currency = if state.unread_shas.is_empty() {
+            state.usual_currency.clone()
+        } else {
+            None
+        };
+        let shop_currency = wanted_shop.and_then(|wanted| {
+            if state.shop_answer_uncertain(&wanted) {
+                None
+            } else {
+                state.shop_currencies.get(&wanted).cloned()
+            }
+        });
         (shop_currency, usual_currency)
     }
 
@@ -1362,10 +1495,18 @@ impl ChoiceCache {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !state.loaded {
+        if !state.loaded || state.shop_answer_uncertain(shop_key) {
             return None;
         }
         state.shop_currencies.get(shop_key).cloned()
+    }
+
+    fn shop_currency_is_known(&self, shop_key: &str) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.loaded && !state.shop_answer_uncertain(shop_key)
     }
 }
 
@@ -1572,6 +1713,15 @@ pub(crate) fn remembered_shop_currency(vault: &Path, shop_key: &str) -> Option<S
         return None;
     }
     active_choice_cache(vault).and_then(|cache| cache.shop_currency_for_key(shop_key))
+}
+
+/// False when an unread amount record might belong to this shop, so callers
+/// can hold back a decision that relies on knowing its remembered answer.
+pub(crate) fn remembered_shop_currency_is_known(vault: &Path, shop_key: &str) -> bool {
+    if shop_key.is_empty() {
+        return true;
+    }
+    active_choice_cache(vault).is_none_or(|cache| cache.shop_currency_is_known(shop_key))
 }
 
 /// Whether `after` differs from `before` only in values a newer reading may
@@ -2130,6 +2280,9 @@ fn carry_over_record(
             changed = true;
         }
         if changed {
+            if crate::vault::scan_cancelled() {
+                return Err(MoneyError::Cancelled);
+            }
             write(vault, &updated)?;
         }
         return Ok(Some(updated));
@@ -2149,6 +2302,9 @@ fn carry_over_record(
     copied.last_known_rel_path = new_rel_path.to_string();
     if mark_for_check {
         copied.amount_needs_check = true;
+    }
+    if crate::vault::scan_cancelled() {
+        return Err(MoneyError::Cancelled);
     }
     write(vault, &copied)?;
     Ok(Some(copied))
@@ -2205,6 +2361,9 @@ fn metadata_other_owner_blocks_path(
         Err(_) => return true,
     };
     for entry in entries {
+        if crate::vault::scan_cancelled() {
+            return true;
+        }
         let Ok(entry) = entry else {
             return true;
         };
@@ -2242,17 +2401,23 @@ fn metadata_other_owner_blocks_path(
 fn orphan_money_records(
     vault: &Path,
     present_hashes: &HashSet<&str>,
-) -> Result<Vec<MoneyRecord>, MoneyError> {
+) -> Result<MoneyList, MoneyError> {
     let Some(dir) = check_money_subdir(vault, false)? else {
-        return Ok(Vec::new());
+        return Ok(MoneyList::new(Vec::new(), Vec::new()));
     };
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(MoneyList::new(Vec::new(), Vec::new()))
+        }
         Err(source) => return Err(MoneyError::Io { path: dir, source }),
     };
     let mut records = Vec::new();
+    let mut unread_shas = Vec::new();
     for entry in entries.flatten() {
+        if crate::vault::scan_cancelled() {
+            return Err(MoneyError::Cancelled);
+        }
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
             continue;
@@ -2267,12 +2432,16 @@ fn orphan_money_records(
             continue;
         }
         note_money_read();
-        if let Ok(Some(record)) = read_record_file(&dir.join(name), stem) {
-            records.push(record);
+        match read_record_file(&dir.join(name), stem) {
+            Ok(Some(record)) => records.push(record),
+            Ok(None) => {}
+            Err(MoneyError::Io { .. }) => unread_shas.push(stem.to_string()),
+            Err(_) => {}
         }
     }
     records.sort_by(|left, right| left.sha256.cmp(&right.sha256));
-    Ok(records)
+    unread_shas.sort();
+    Ok(MoneyList::new(records, unread_shas))
 }
 
 /// Finds money records left behind when an older Ligpit moved details to a
@@ -2288,10 +2457,7 @@ fn orphan_money_records(
 /// the new picture could show one person's name on someone else's code. A
 /// changed code picture is read afresh and the old record stays untouched;
 /// the old label or details is lost, which is the safer loss.
-pub fn recover_left_behind(
-    vault: &Path,
-    papers: &[(&str, &str)],
-) -> Result<Vec<MoneyRecord>, MoneyError> {
+pub fn recover_left_behind(vault: &Path, papers: &[(&str, &str)]) -> Result<MoneyList, MoneyError> {
     recover_left_behind_with_known(vault, papers, None)
 }
 
@@ -2301,7 +2467,7 @@ pub(crate) fn recover_left_behind_with_known(
     vault: &Path,
     papers: &[(&str, &str)],
     known_metadata: Option<&BTreeMap<String, metadata::Metadata>>,
-) -> Result<Vec<MoneyRecord>, MoneyError> {
+) -> Result<MoneyList, MoneyError> {
     recover_left_behind_inner(vault, papers, known_metadata)
 }
 
@@ -2309,7 +2475,16 @@ fn recover_left_behind_inner(
     vault: &Path,
     papers: &[(&str, &str)],
     known_metadata: Option<&BTreeMap<String, metadata::Metadata>>,
-) -> Result<Vec<MoneyRecord>, MoneyError> {
+) -> Result<MoneyList, MoneyError> {
+    let retry_scan = crate::vault::scan_retry_active();
+    let check_cancel = || -> Result<(), MoneyError> {
+        if retry_scan && crate::vault::scan_cancelled() {
+            Err(MoneyError::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
+    check_cancel()?;
     let mut present_hashes: HashSet<&str> = HashSet::new();
     for &(sha256, rel_path) in papers {
         if !metadata::is_valid_sha256(sha256) || !metadata::is_valid_rel_path(rel_path) {
@@ -2317,20 +2492,36 @@ fn recover_left_behind_inner(
         }
         present_hashes.insert(sha256);
     }
-    let records = orphan_money_records(vault, &present_hashes)?;
+    let orphaned = orphan_money_records(vault, &present_hashes)?;
+    check_cancel()?;
+    let unread_shas = orphaned.unread_shas.clone();
+    let records = orphaned.records;
     if records.is_empty() {
-        return Ok(Vec::new());
+        return Ok(MoneyList::new(Vec::new(), unread_shas));
     }
     let load_metadata = |sha256: &str| -> Option<metadata::Metadata> {
-        match known_metadata {
-            Some(known) => known.get(sha256).cloned(),
-            None => metadata::read_metadata(vault, sha256).ok().flatten(),
+        if retry_scan {
+            metadata::read_metadata(vault, sha256).ok().flatten()
+        } else {
+            match known_metadata {
+                Some(known) => known.get(sha256).cloned(),
+                None => metadata::read_metadata(vault, sha256).ok().flatten(),
+            }
         }
     };
+    let mut unread_paths: HashSet<String> = HashSet::new();
+    for sha256 in &unread_shas {
+        if let Some(old_metadata) = load_metadata(sha256) {
+            unread_paths.insert(metadata::normalize_rel_path(
+                &old_metadata.last_known_rel_path,
+            ));
+        }
+    }
     let mut wanted_paths: HashSet<String> = records
         .iter()
         .map(|record| metadata::normalize_rel_path(&record.last_known_rel_path))
         .collect();
+    wanted_paths.extend(unread_paths.iter().cloned());
     for record in &records {
         if let Some(old_metadata) = load_metadata(&record.sha256) {
             wanted_paths.insert(metadata::normalize_rel_path(
@@ -2394,7 +2585,7 @@ fn recover_left_behind_inner(
         candidates.entry(key).or_default().push(record);
     }
     let metadata_by_path: Option<HashMap<String, Vec<&metadata::Metadata>>> =
-        if candidates.is_empty() {
+        if retry_scan || candidates.is_empty() {
             None
         } else {
             known_metadata.map(|known| {
@@ -2411,6 +2602,12 @@ fn recover_left_behind_inner(
         };
     let mut copied = Vec::new();
     for (key, candidates_for_path) in candidates {
+        check_cancel()?;
+        // An unread record saved for this same path might be the answer to
+        // carry over, so hold back only that path until it can be read.
+        if unread_paths.contains(&key) {
+            continue;
+        }
         let Some(owners) = papers_by_path.get(&key) else {
             continue;
         };
@@ -2429,12 +2626,22 @@ fn recover_left_behind_inner(
             if record.source != MoneySource::Typed {
                 continue;
             }
-            let old_metadata = match known_metadata {
-                Some(known) => known.get(&record.sha256).cloned(),
-                None => match metadata::read_metadata(vault, &record.sha256) {
+            let old_metadata = if retry_scan {
+                match metadata::read_metadata(vault, &record.sha256) {
                     Ok(metadata) => metadata,
-                    Err(_) => continue,
-                },
+                    Err(_) => {
+                        check_cancel()?;
+                        continue;
+                    }
+                }
+            } else {
+                match known_metadata {
+                    Some(known) => known.get(&record.sha256).cloned(),
+                    None => match metadata::read_metadata(vault, &record.sha256) {
+                        Ok(metadata) => metadata,
+                        Err(_) => continue,
+                    },
+                }
             };
             let modified = if let Some(old_metadata) = &old_metadata {
                 if metadata::normalize_rel_path(&old_metadata.last_known_rel_path) != key
@@ -2494,14 +2701,59 @@ fn recover_left_behind_inner(
         ) {
             continue;
         }
-        if let Some(new_record) =
+        if retry_scan {
+            let _gates = match crate::vault::acquire_retry_content_gates(&[
+                record.sha256.as_str(),
+                new_sha256,
+            ]) {
+                Ok(gates) => gates,
+                Err(_) => return Err(MoneyError::Cancelled),
+            };
+            check_cancel()?;
+            let fresh_new = match metadata::read_metadata(vault, new_sha256) {
+                Ok(Some(metadata)) => metadata,
+                Ok(None) => continue,
+                Err(_) => {
+                    check_cancel()?;
+                    continue;
+                }
+            };
+            if metadata::normalize_rel_path(&fresh_new.last_known_rel_path) != key {
+                continue;
+            }
+            match metadata::read_metadata(vault, &record.sha256) {
+                Ok(Some(fresh_old)) => {
+                    if metadata::normalize_rel_path(&fresh_old.last_known_rel_path) != key
+                        || !metadata_is_earlier_copy(&fresh_old, &fresh_new)
+                    {
+                        continue;
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    check_cancel()?;
+                    continue;
+                }
+            }
+            check_cancel()?;
+            match carry_over_record(vault, &record.sha256, new_sha256, new_rel_path, true) {
+                Ok(Some(new_record)) => copied.push(new_record),
+                Ok(None) => {}
+                Err(MoneyError::Cancelled) => return Err(MoneyError::Cancelled),
+                Err(error) => {
+                    check_cancel()?;
+                    return Err(error);
+                }
+            }
+        } else if let Some(new_record) =
             carry_over_record(vault, &record.sha256, new_sha256, new_rel_path, true)?
         {
             copied.push(new_record);
         }
     }
+    check_cancel()?;
     copied.sort_by(|left, right| left.sha256.cmp(&right.sha256));
-    Ok(copied)
+    Ok(MoneyList::new(copied, unread_shas))
 }
 
 #[cfg(debug_assertions)]

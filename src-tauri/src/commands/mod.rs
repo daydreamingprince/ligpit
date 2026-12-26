@@ -2,6 +2,7 @@
 
 use crate::db::Db;
 use crate::fsops::{self, EntryKind};
+use crate::metadata;
 use crate::ocr::queue::{OcrFileState, OcrProgressEvent, OcrQueue};
 use crate::ocr::OcrEngine;
 use crate::reminder_settings::ReminderPermission;
@@ -219,7 +220,7 @@ pub(crate) struct VaultSession {
     pub(crate) db: Arc<Db>,
     pub(crate) queue: Arc<OcrQueue>,
     pub(crate) reminders: Arc<Mutex<crate::reminders::Reminders>>,
-    reminder_timer: Mutex<Option<ReminderTimer>>,
+    reminder_timer: Arc<Mutex<Option<ReminderTimer>>>,
     pub(crate) waiting_details: Arc<Mutex<HashMap<String, String>>>,
     pub(crate) choice_cache: Arc<crate::money::ChoiceCache>,
     pub(crate) money_reading_cache: Mutex<crate::commands::files::MoneyReadingCache>,
@@ -227,12 +228,444 @@ pub(crate) struct VaultSession {
     backfill_cancel: Arc<AtomicBool>,
     backfill_token: u64,
     backfill_thread: Mutex<Option<JoinHandle<()>>>,
+    sink: ProgressSink,
+    gates: Arc<Gates>,
+    scan_retry: Mutex<Option<ScanRetryHandle>>,
+}
+
+const SCAN_RETRY_FIRST_DELAY: Duration = Duration::from_millis(200);
+const SCAN_RETRY_MAX_DELAY: Duration = Duration::from_secs(300);
+
+struct ScanRetryState {
+    request_seq: u64,
+    targets: Vec<vault_mod::RetryTarget>,
+}
+
+struct ScanRetryShared {
+    state: Mutex<ScanRetryState>,
+    changed: Condvar,
+}
+
+impl ScanRetryShared {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(ScanRetryState {
+                request_seq: 0,
+                targets: Vec::new(),
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn request(&self, targets: Vec<vault_mod::RetryTarget>) {
+        if targets.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.targets = targets;
+        state.targets.sort();
+        state.targets.dedup();
+        state.request_seq = state.request_seq.wrapping_add(1);
+        self.changed.notify_all();
+    }
+
+    /// Sets the flag under the lock, so a thread about to wait cannot miss it.
+    fn cancel(&self, flag: &AtomicBool) {
+        let _state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        flag.store(true, Ordering::SeqCst);
+        self.changed.notify_all();
+    }
+
+    fn take_new_request(&self, seen: &mut u64, targets: &mut Vec<vault_mod::RetryTarget>) -> bool {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.request_seq == *seen {
+            return false;
+        }
+        *seen = state.request_seq;
+        *targets = state.targets.clone();
+        true
+    }
+
+    fn wait_for_retry(&self, delay: Duration, cancel: &AtomicBool, seen: u64) -> bool {
+        let deadline = Instant::now() + delay;
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if cancel.load(Ordering::SeqCst) || state.request_seq != seen {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return true;
+            }
+            let wait = (deadline - now).min(Duration::from_millis(100));
+            let (next, _) = self
+                .changed
+                .wait_timeout(state, wait)
+                .unwrap_or_else(|p| p.into_inner());
+            state = next;
+        }
+    }
+}
+
+struct ScanRetryHandle {
+    shared: Arc<ScanRetryShared>,
+    cancel: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+#[derive(Clone)]
+struct ScanRetryRunner {
+    root: PathBuf,
+    db: Arc<Db>,
+    queue: Arc<OcrQueue>,
+    gates: Arc<Gates>,
+    sink: ProgressSink,
+    reminders: Arc<Mutex<crate::reminders::Reminders>>,
+    choice_cache: Arc<crate::money::ChoiceCache>,
+    reminder_timer: Arc<Mutex<Option<ReminderTimer>>>,
+}
+
+enum RetryAttempt {
+    Busy,
+    NotReady,
+    Stale,
+    Failed,
+    Cancelled,
+    Permanent,
+    Completed,
+}
+
+fn attempt_scan_retry(
+    runner: &ScanRetryRunner,
+    targets: &mut Vec<vault_mod::RetryTarget>,
+    cancel: &Arc<AtomicBool>,
+) -> RetryAttempt {
+    if cancel.load(Ordering::SeqCst) {
+        return RetryAttempt::Cancelled;
+    }
+    let _scan_guard = vault_mod::enter_retry_scan(Arc::clone(cancel), Arc::clone(&runner.gates));
+    let bundle = {
+        if retry_runner_busy(runner) {
+            return RetryAttempt::Busy;
+        }
+        if !vault_mod::any_retry_target_ready(&runner.root, targets) {
+            return RetryAttempt::NotReady;
+        }
+        match vault_mod::scan_for_reconcile(&runner.root, &runner.db) {
+            Ok(bundle) => bundle,
+            Err(vault_mod::VaultError::Db(crate::db::DbError::Closed)) => {
+                return RetryAttempt::Cancelled
+            }
+            Err(vault_mod::VaultError::Cancelled) => return RetryAttempt::Cancelled,
+            Err(_) => return RetryAttempt::Failed,
+        }
+    };
+    if !vault_mod::pause_reconcile_between_scan_and_write(Some(cancel)) {
+        return RetryAttempt::Cancelled;
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return RetryAttempt::Cancelled;
+    }
+    let expected_generation = bundle.generation();
+    let report = {
+        if retry_runner_busy(runner) {
+            return RetryAttempt::Busy;
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return RetryAttempt::Cancelled;
+        }
+        match vault_mod::apply_reconcile(
+            &runner.root,
+            &runner.db,
+            bundle,
+            Some(expected_generation),
+        ) {
+            Ok(Some(report)) => report,
+            Ok(None) => return RetryAttempt::Stale,
+            Err(vault_mod::VaultError::Db(crate::db::DbError::Closed)) => {
+                return RetryAttempt::Cancelled
+            }
+            Err(vault_mod::VaultError::Cancelled) => return RetryAttempt::Cancelled,
+            Err(_) => return RetryAttempt::Failed,
+        }
+    };
+    let recovered: Vec<vault_mod::RetryTarget> = targets
+        .iter()
+        .filter(|target| !report.retry_targets().contains(target))
+        .cloned()
+        .collect();
+    if !recovered.is_empty() {
+        let _ = crate::search::refresh_qr_search(&runner.root, &runner.db);
+        runner
+            .reminders
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .forget_missing_searches();
+        if let Some(timer) = runner
+            .reminder_timer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            timer.wake();
+        }
+        notify_scan_retry_completed(runner, &recovered);
+    }
+    if report.complete {
+        targets.clear();
+        RetryAttempt::Completed
+    } else if report.retry_targets().is_empty() {
+        targets.clear();
+        RetryAttempt::Permanent
+    } else {
+        *targets = report.retry_targets().to_vec();
+        RetryAttempt::NotReady
+    }
+}
+
+fn notify_scan_retry_completed(runner: &ScanRetryRunner, targets: &[vault_mod::RetryTarget]) {
+    runner.choice_cache.clear();
+    let _ = runner.choice_cache.load(None);
+    let Ok(rows) = runner.db.files() else {
+        return;
+    };
+    let mut seen_paths: HashSet<String> = HashSet::new();
+    let mut files: Vec<OcrProgressFileView> = Vec::new();
+    let mut push_row = |row: &crate::db::FileRow| {
+        if !seen_paths.insert(row.vault_rel_path.clone()) {
+            return;
+        }
+        files.push(OcrProgressFileView {
+            rel_path: row.vault_rel_path.clone(),
+            state: OcrState::from_db(&row.ocr_state),
+            detail: Some(String::new()),
+        });
+    };
+    let by_sha: HashMap<&str, &crate::db::FileRow> =
+        rows.iter().map(|row| (row.sha256.as_str(), row)).collect();
+    let by_path: HashMap<String, &crate::db::FileRow> = rows
+        .iter()
+        .map(|row| (metadata::normalize_rel_path(&row.vault_rel_path), row))
+        .collect();
+    for target in targets {
+        match target {
+            vault_mod::RetryTarget::Metadata(sha)
+            | vault_mod::RetryTarget::Ocr(sha)
+            | vault_mod::RetryTarget::Qr(sha)
+            | vault_mod::RetryTarget::Money(sha) => {
+                if let Some(row) = by_sha.get(sha.as_str()) {
+                    push_row(row);
+                    crate::money_backfill::notify_reading_finished(&runner.root, sha);
+                } else if let Ok(Some(record)) = crate::money::read(&runner.root, sha) {
+                    if let Some(row) =
+                        by_path.get(&metadata::normalize_rel_path(&record.last_known_rel_path))
+                    {
+                        push_row(row);
+                        crate::money_backfill::notify_reading_finished(&runner.root, sha);
+                    }
+                }
+            }
+            vault_mod::RetryTarget::File(rel_path) => {
+                if let Some(row) = by_path.get(&metadata::normalize_rel_path(rel_path)) {
+                    push_row(row);
+                    crate::money_backfill::notify_reading_finished(&runner.root, &row.sha256);
+                }
+            }
+            vault_mod::RetryTarget::Directory(rel_path) => {
+                let prefix = metadata::normalize_rel_path(rel_path);
+                let records_folder = prefix == ".ligpit/metadata" || prefix == ".ligpit/ocr";
+                for row in &rows {
+                    let path = metadata::normalize_rel_path(&row.vault_rel_path);
+                    if records_folder || path == prefix || path.starts_with(&format!("{prefix}/")) {
+                        push_row(row);
+                        crate::money_backfill::notify_reading_finished(&runner.root, &row.sha256);
+                    }
+                }
+            }
+        }
+    }
+    if files.is_empty() {
+        return;
+    }
+    let total = files.len();
+    let completed = files
+        .iter()
+        .filter(|file| {
+            !matches!(
+                file.state,
+                OcrState::Queued | OcrState::Running | OcrState::Waiting
+            )
+        })
+        .count();
+    let running = files
+        .iter()
+        .filter(|file| file.state == OcrState::Running)
+        .count();
+    let queued = files
+        .iter()
+        .filter(|file| file.state == OcrState::Queued)
+        .count();
+    let waiting = files
+        .iter()
+        .filter(|file| file.state == OcrState::Waiting)
+        .count();
+    let failed = files
+        .iter()
+        .filter(|file| file.state == OcrState::Failed)
+        .count();
+    (runner.sink)(OcrProgressPayload {
+        files,
+        total,
+        completed,
+        running,
+        queued,
+        waiting,
+        failed,
+    });
+}
+
+fn retry_runner_busy(runner: &ScanRetryRunner) -> bool {
+    let progress = runner.queue.progress();
+    progress.running + progress.queued > 0
+        || runner.queue.is_active_any()
+        || runner.queue.qr_marks_busy()
+        || runner.gates.is_busy()
+}
+
+fn run_scan_retry_worker(
+    runner: ScanRetryRunner,
+    shared: Arc<ScanRetryShared>,
+    cancel: Arc<AtomicBool>,
+) {
+    let mut seen = 0u64;
+    let mut targets: Vec<vault_mod::RetryTarget>;
+    loop {
+        {
+            let mut state = shared.state.lock().unwrap_or_else(|p| p.into_inner());
+            while state.request_seq == seen {
+                if cancel.load(Ordering::SeqCst) {
+                    return;
+                }
+                state = shared
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(|p| p.into_inner());
+            }
+            seen = state.request_seq;
+            targets = state.targets.clone();
+        }
+        if targets.is_empty() {
+            continue;
+        }
+        let mut delay = SCAN_RETRY_FIRST_DELAY;
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            if shared.take_new_request(&mut seen, &mut targets) {
+                delay = SCAN_RETRY_FIRST_DELAY;
+            }
+            if targets.is_empty() {
+                break;
+            }
+            if !shared.wait_for_retry(delay, &cancel, seen) {
+                return;
+            }
+            if cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            if shared.take_new_request(&mut seen, &mut targets) {
+                delay = SCAN_RETRY_FIRST_DELAY;
+                continue;
+            }
+            match attempt_scan_retry(&runner, &mut targets, &cancel) {
+                RetryAttempt::Busy => {
+                    delay = SCAN_RETRY_FIRST_DELAY;
+                }
+                RetryAttempt::NotReady => {
+                    delay = (delay * 2).min(SCAN_RETRY_MAX_DELAY);
+                }
+                RetryAttempt::Stale => {
+                    delay = SCAN_RETRY_FIRST_DELAY;
+                }
+                RetryAttempt::Failed => {
+                    delay = (delay * 2).min(SCAN_RETRY_MAX_DELAY);
+                }
+                RetryAttempt::Cancelled => return,
+                RetryAttempt::Permanent => {
+                    targets.clear();
+                    break;
+                }
+                RetryAttempt::Completed => {
+                    targets.clear();
+                    break;
+                }
+            }
+        }
+    }
 }
 
 impl VaultSession {
+    pub(crate) fn request_scan_retry(&self, targets: Vec<vault_mod::RetryTarget>) {
+        if targets.is_empty() {
+            return;
+        }
+        let mut slot = self
+            .scan_retry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(handle) = slot.as_ref() {
+            handle.shared.request(targets);
+            return;
+        }
+        let shared = Arc::new(ScanRetryShared::new());
+        shared.request(targets);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let runner = ScanRetryRunner {
+            root: self.root.clone(),
+            db: Arc::clone(&self.db),
+            queue: Arc::clone(&self.queue),
+            gates: Arc::clone(&self.gates),
+            sink: Arc::clone(&self.sink),
+            reminders: Arc::clone(&self.reminders),
+            choice_cache: Arc::clone(&self.choice_cache),
+            reminder_timer: Arc::clone(&self.reminder_timer),
+        };
+        let worker_shared = Arc::clone(&shared);
+        let worker_cancel = Arc::clone(&cancel);
+        let thread = std::thread::Builder::new()
+            .name("ligpit-scan-retry".to_string())
+            .spawn(move || run_scan_retry_worker(runner, worker_shared, worker_cancel))
+            .ok();
+        #[cfg(debug_assertions)]
+        if thread.is_some() {
+            testing::record_scan_retry_thread();
+        }
+        *slot = Some(ScanRetryHandle {
+            shared,
+            cancel,
+            thread,
+        });
+    }
+
+    pub(crate) fn stop_scan_retry(&self) {
+        let handle = self
+            .scan_retry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(mut handle) = handle {
+            handle.shared.cancel(&handle.cancel);
+            if let Some(thread) = handle.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
     /// Stops the reading queue and progress thread without waiting for a long
     /// reading to return.
     pub(crate) fn stop_reading(&self) {
+        self.stop_scan_retry();
         if let Some(timer) = self
             .reminder_timer
             .lock()
@@ -440,10 +873,10 @@ pub struct AppState {
     init: Mutex<InitPhase>,
     init_cv: Condvar,
     pub(crate) gates: Arc<Gates>,
-    storage_gate: Mutex<()>,
-    import_gate: Mutex<()>,
+    storage_gate: Arc<Mutex<()>>,
+    import_gate: Arc<Mutex<()>>,
     filed_at_clock: AtomicI64,
-    maintenance: Mutex<()>,
+    maintenance: Arc<Mutex<()>>,
     pub(crate) reminder_system: Arc<ReminderNotificationSystem>,
     pub(crate) reminder_clock: Arc<dyn TimerClock>,
     pub(crate) reminder_settings_lock: Mutex<()>,
@@ -464,6 +897,12 @@ impl PermissionAsker for GrantedAsker {
     fn request_permission(&self) -> ReminderPermission {
         ReminderPermission::Granted
     }
+}
+
+struct ReconciledOpen {
+    db: Arc<Db>,
+    recovery: Vec<VaultIssue>,
+    retry_targets: Vec<vault_mod::RetryTarget>,
 }
 
 impl AppState {
@@ -663,10 +1102,10 @@ impl AppState {
             init: Mutex::new(InitPhase::Pending),
             init_cv: Condvar::new(),
             gates: Arc::new(Gates::new()),
-            storage_gate: Mutex::new(()),
-            import_gate: Mutex::new(()),
+            storage_gate: Arc::new(Mutex::new(())),
+            import_gate: Arc::new(Mutex::new(())),
             filed_at_clock: AtomicI64::new(0),
-            maintenance: Mutex::new(()),
+            maintenance: Arc::new(Mutex::new(())),
             reminder_system,
             reminder_clock,
             reminder_settings_lock: Mutex::new(()),
@@ -848,12 +1287,19 @@ impl AppState {
         inner.status = status;
     }
 
-    fn open_reconciled_db(&self, root: &Path) -> Result<(Arc<Db>, Vec<VaultIssue>), CommandError> {
+    fn open_reconciled_db(&self, root: &Path) -> Result<ReconciledOpen, CommandError> {
         let db = Db::open_with_status(&self.app_data_dir)
             .map_err(|_| CommandError::new("indexFailed", "The index couldn't be opened."))?
             .0;
         match vault_mod::reconcile_index(root, &db) {
-            Ok(report) => Ok((Arc::new(db), report.recovery)),
+            Ok(report) => {
+                let retry_targets = report.retry_targets().to_vec();
+                Ok(ReconciledOpen {
+                    db: Arc::new(db),
+                    recovery: report.recovery,
+                    retry_targets,
+                })
+            }
             Err(error) if error.is_index_corruption() => {
                 db.close();
                 let index_path = crate::db::index_path(&self.app_data_dir);
@@ -870,7 +1316,12 @@ impl AppState {
                 let report = vault_mod::reconcile_index(root, &fresh).map_err(|_| {
                     CommandError::new("indexFailed", "The index couldn't be rebuilt.")
                 })?;
-                Ok((Arc::new(fresh), report.recovery))
+                let retry_targets = report.retry_targets().to_vec();
+                Ok(ReconciledOpen {
+                    db: Arc::new(fresh),
+                    recovery: report.recovery,
+                    retry_targets,
+                })
             }
             Err(_) => Err(CommandError::new(
                 "indexFailed",
@@ -894,8 +1345,13 @@ impl AppState {
             crate::leftovers::cleanup_vault_work_files(&layout.root);
             let _ = vault_mod::prepare_created_year_dirs(&layout.root);
         }
-        let (db, recovery) = self.open_reconciled_db(&layout.root)?;
-        self.attach_session_with_recovery(layout.root, db, recovery)
+        let opened = self.open_reconciled_db(&layout.root)?;
+        self.attach_session_full(
+            layout.root,
+            opened.db,
+            opened.recovery,
+            opened.retry_targets,
+        )
     }
 
     /// Starts the reading queue and progress forwarding for an already indexed
@@ -913,6 +1369,16 @@ impl AppState {
         root: PathBuf,
         db: Arc<Db>,
         recovery: Vec<VaultIssue>,
+    ) -> Result<(VaultSession, VaultStatus), CommandError> {
+        self.attach_session_full(root, db, recovery, Vec::new())
+    }
+
+    pub(crate) fn attach_session_full(
+        &self,
+        root: PathBuf,
+        db: Arc<Db>,
+        recovery: Vec<VaultIssue>,
+        retry_targets: Vec<vault_mod::RetryTarget>,
     ) -> Result<(VaultSession, VaultStatus), CommandError> {
         self.stop_away_timer();
         {
@@ -985,7 +1451,10 @@ impl AppState {
             Arc::clone(&reminders),
             Arc::clone(&self.reminder_system),
         );
-        let reminder_timer = ReminderTimer::spawn(timer_engine, Arc::clone(&self.reminder_clock));
+        let reminder_timer = Arc::new(Mutex::new(Some(ReminderTimer::spawn(
+            timer_engine,
+            Arc::clone(&self.reminder_clock),
+        ))));
         let sync_kind = sync::detect_synced_root(&root);
         let status = VaultStatus {
             state: VaultState::Ready,
@@ -995,23 +1464,25 @@ impl AppState {
             message: None,
             recovery,
         };
-        Ok((
-            VaultSession {
-                root,
-                db,
-                queue,
-                reminders,
-                reminder_timer: Mutex::new(Some(reminder_timer)),
-                waiting_details,
-                choice_cache,
-                money_reading_cache: Mutex::new(crate::commands::files::MoneyReadingCache::new()),
-                progress_thread: Mutex::new(Some(progress_thread)),
-                backfill_cancel,
-                backfill_token,
-                backfill_thread: Mutex::new(backfill_thread),
-            },
-            status,
-        ))
+        let session = VaultSession {
+            root,
+            db,
+            queue,
+            reminders,
+            reminder_timer,
+            waiting_details,
+            choice_cache,
+            money_reading_cache: Mutex::new(crate::commands::files::MoneyReadingCache::new()),
+            progress_thread: Mutex::new(Some(progress_thread)),
+            backfill_cancel,
+            backfill_token,
+            backfill_thread: Mutex::new(backfill_thread),
+            sink: Arc::clone(&self.sink),
+            gates: Arc::clone(&self.gates),
+            scan_retry: Mutex::new(None),
+        };
+        session.request_scan_retry(retry_targets);
+        Ok((session, status))
     }
 
     /// Opens an existing Vault without creating any folder inside it. Used
@@ -1031,8 +1502,8 @@ impl AppState {
             crate::leftovers::cleanup_vault_work_files(&root);
             let _ = vault_mod::prepare_created_year_dirs(&root);
         }
-        let (db, recovery) = self.open_reconciled_db(&root)?;
-        self.attach_session_with_recovery(root, db, recovery)
+        let opened = self.open_reconciled_db(&root)?;
+        self.attach_session_full(root, opened.db, opened.recovery, opened.retry_targets)
     }
 
     pub(crate) fn session(&self) -> Result<Arc<VaultSession>, CommandError> {
@@ -1332,6 +1803,7 @@ impl AppState {
                 }
                 _ => CommandError::new("indexFailed", "The index couldn't be rebuilt."),
             })?;
+        session.request_scan_retry(report.retry_targets().to_vec());
         let _ = crate::search::refresh_qr_search(&session.root, &session.db);
         session
             .reminders
@@ -1818,7 +2290,7 @@ impl Gates {
         })
     }
 
-    fn acquire_content_until(
+    pub(crate) fn acquire_content_until(
         self: &Arc<Self>,
         sha256: &str,
         cancel: &AtomicBool,
@@ -2150,8 +2622,23 @@ pub fn placeholder() -> &'static str {
 #[cfg(debug_assertions)]
 pub mod testing {
     use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
+
+    static SCAN_RETRY_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn reset_scan_retry_threads() {
+        SCAN_RETRY_THREADS.store(0, Ordering::SeqCst);
+    }
+
+    pub fn scan_retry_threads() -> usize {
+        SCAN_RETRY_THREADS.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn record_scan_retry_thread() {
+        SCAN_RETRY_THREADS.fetch_add(1, Ordering::SeqCst);
+    }
 
     thread_local! {
         static FAIL_NEXT_INDEX_UPDATE: Cell<bool> = const { Cell::new(false) };

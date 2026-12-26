@@ -295,6 +295,19 @@ describe('a list of waiting papers that arrives late', () => {
   });
 });
 
+describe('a filed paper that finishes being read again', () => {
+  it('asks open lists to read it again without moving the chosen paper', async () => {
+    const { store } = await started({ inbox: [receipt(1)] });
+    const before = store.getState().touched;
+    store.progress({
+      files: [{ relPath: 'Receipts/2026/2026-10-14_Shop 1_groceries-receipt.jpg', state: 'done', detail: '' }],
+      total: 1, completed: 1, running: 0, queued: 0, waiting: 0, failed: 0,
+    });
+    expect(store.getState().touched.n).toBe(before.n + 1);
+    expect(store.getState().touched.id).toBeNull();
+  });
+});
+
 describe('opening a folder again', () => {
   it('counts the pages afresh', async () => {
     const paper = receipt(1);

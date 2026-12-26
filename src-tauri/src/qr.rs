@@ -2968,6 +2968,17 @@ fn check_qr_subdir(vault: &Path, create: bool) -> Result<Option<PathBuf>, QrStor
 }
 
 fn read_capped(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, QrStoreError> {
+    metadata::retry_record_read(
+        || read_capped_once(path, limit),
+        |error| matches!(error, QrStoreError::Io { .. }),
+    )
+}
+
+fn read_capped_once(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, QrStoreError> {
+    metadata::record_read_fault(path).map_err(|source| QrStoreError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
     match kind_of(path)? {
         None => return Ok(None),
         Some(EntryKind::Link) => {

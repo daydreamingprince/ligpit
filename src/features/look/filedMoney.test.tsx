@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import App from '../../App';
 import { installFakeCore } from '../../dev/fakeCore';
 import { fake } from '../../dev/papers';
-import type { AmountReading, Shelf } from '../../lib/ipc';
+import { listShelf, type AmountReading, type Shelf } from '../../lib/ipc';
 
 afterEach(() => {
   cleanup();
@@ -235,6 +235,28 @@ describe('the amount on a filed paper', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Add the amount' })).toHaveFocus());
   });
 })
+
+it('reads the saved amount again when the filed paper finishes being read', async () => {
+  const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+  paper.suggestion.money = read();
+  const core = installFakeCore({ inbox: [paper] });
+  render(<App />);
+  await screen.findByRole('button', { name: /File it/ });
+  await press('Enter');
+  await waitFor(() => expect(core.filed).toHaveLength(1));
+  core.fail('money_get', 'moneyFailed', 'This paper’s saved amount is damaged.');
+  fireEvent.click(await screen.findByRole('button', { name: /^Open Receipts/ }));
+  await screen.findByText('This paper’s saved amount is damaged.');
+  expect(core.called('money_get')).toHaveLength(1);
+  core.fail('money_get', null);
+  const [filed] = await listShelf('Receipts');
+  await act(async () => {
+    await core.progress({ files: [{ relPath: filed!.path, state: 'done', detail: '' }], total: 1, completed: 1 });
+  });
+  await waitFor(() => expect(core.called('money_get')).toHaveLength(2));
+  await waitFor(() => expect(document.querySelector('.filed .sentence')!.textContent).toContain('for ₱1,250.00.'));
+  expect(screen.queryByText('This paper’s saved amount is damaged.')).toBeNull();
+});
 
 it('announces when a typed amount on a filed paper cannot be read', async () => {
   const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
