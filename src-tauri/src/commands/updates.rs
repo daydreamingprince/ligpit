@@ -694,7 +694,8 @@ mod tests {
                 |bundle| {
                     // Marker and saved cache are in place before the installer
                     // starts, the same order Windows needs.
-                    let saved = settings::read_settings(&app_data).expect("settings during install");
+                    let saved =
+                        settings::read_settings(&app_data).expect("settings during install");
                     assert_eq!(
                         saved
                             .updates_installed
@@ -798,7 +799,10 @@ mod tests {
                 Ok(())
             },
             || {
-                assert!(installed.get(), "relaunch must wait until the installer returns");
+                assert!(
+                    installed.get(),
+                    "relaunch must wait until the installer returns"
+                );
                 let saved = settings::read_settings(&app_data).expect("settings during relaunch");
                 assert_eq!(
                     saved
@@ -813,7 +817,10 @@ mod tests {
         )
         .expect_err("relaunch fails");
         assert_eq!(error.code, "openFailed");
-        assert_eq!(error.message, "Ligpit couldn't start itself again. Close and open it again.");
+        assert_eq!(
+            error.message,
+            "Ligpit couldn't start itself again. Close and open it again."
+        );
         assert!(installed.get());
         assert!(relaunched.get());
     }
