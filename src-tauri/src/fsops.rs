@@ -641,22 +641,24 @@ pub mod testing {
     use std::cell::{Cell, RefCell};
     use std::io;
     use std::path::Path;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     pub use super::{FaultPoint, PublishStrategy};
 
-    static HASH_FILE_CALLS: AtomicUsize = AtomicUsize::new(0);
+    // Counted per thread, so tests running side by side never count each other's reads.
+    thread_local! {
+        static HASH_FILE_CALLS: Cell<usize> = const { Cell::new(0) };
+    }
 
     pub(crate) fn record_hash_file() {
-        HASH_FILE_CALLS.fetch_add(1, Ordering::SeqCst);
+        HASH_FILE_CALLS.with(|calls| calls.set(calls.get() + 1));
     }
 
     pub fn reset_hash_file_calls() {
-        HASH_FILE_CALLS.store(0, Ordering::SeqCst);
+        HASH_FILE_CALLS.with(|calls| calls.set(0));
     }
 
     pub fn hash_file_calls() -> usize {
-        HASH_FILE_CALLS.load(Ordering::SeqCst)
+        HASH_FILE_CALLS.with(Cell::get)
     }
 
     type FaultHook = Box<dyn FnMut(FaultPoint) -> Option<io::Error>>;
