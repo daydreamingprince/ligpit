@@ -13,6 +13,13 @@ export function todayIso(now = new Date()): string {
 }
 
 export const addDays = (iso: string, days: number) => new Date(at(iso) + days * DAY).toISOString().slice(0, 10);
+
+/** Milliseconds from now until just after the next local midnight. */
+export function msUntilNextLocalMidnight(now = new Date()): number {
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 50);
+  const delay = next.getTime() - now.getTime();
+  return Number.isFinite(delay) && delay > 0 ? delay : 86_400_000;
+}
 export const daysUntil = (today: string, iso: string) => Math.round((at(iso) - at(today)) / DAY);
 export const isDate = (iso: string) => /^\d{4}-\d{2}-\d{2}$/.test(iso) && !Number.isNaN(at(iso)) && addDays(iso, 0) === iso;
 

@@ -63,6 +63,12 @@ export class RemindersStore {
   }
   dismiss = () => this.set({ message: null });
 
+  /** Updates the local day from the computer's clock without waiting for the folder. */
+  syncToday = () => {
+    const today = todayIso();
+    if (today !== this.state.today) this.set({ today });
+  };
+
   /** Reads both lists again. Only the newest answer is kept. */
   load = async () => {
     const asked = ++this.asked;

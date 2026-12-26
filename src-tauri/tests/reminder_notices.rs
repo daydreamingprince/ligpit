@@ -16,6 +16,7 @@ use ligpit_lib::reminder_settings::{
 use ligpit_lib::reminder_timer::testing::FakeTimerClock;
 use ligpit_lib::reminder_timer::{
     PermissionAsker, ReminderNotificationSystem, ReminderTimer, TimerClock, TimerEngine,
+    MAX_WAIT_SLICE,
 };
 use ligpit_lib::reminders::{Notice, Notifier, Reminders, TickReport};
 use ligpit_lib::vault;
@@ -893,6 +894,72 @@ fn idle_day_timer_wakes_only_at_the_hour_and_does_nothing_while_notices_are_off(
     println!("idle-day timer wakes: {wakes}");
     let _ = idle_start;
     let _ = idle_end;
+}
+
+#[test]
+fn missing_vault_keeps_retrying_hourly_without_notices_and_recovers_when_back() {
+    let _guard = test_lock();
+    let (_temp, vault, app_data, mut book) = standalone_book("ligpit-notices-missing-vault-timer");
+    due_day_only_book(&app_data);
+    let bill = add_paper(&vault, "Bills/2026/away.pdf", b"invented away bill", None);
+    book.set_reminder(&bill, date(2026, 3, 14), None)
+        .expect("reminder");
+    let record_before = fs::read(metadata::metadata_path(&vault, &bill)).expect("metadata before");
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let system = ReminderNotificationSystem::new(
+        Box::new(SharedNotifier {
+            notices: Arc::clone(&notices),
+            allow: Arc::new(AtomicBool::new(true)),
+            calls: Arc::clone(&calls),
+            pause: None,
+            callback: None,
+        }),
+        Box::new(TestAsker::new(
+            ReminderPermission::Granted,
+            Arc::new(AtomicUsize::new(0)),
+        )),
+    );
+    let reminders = Arc::new(Mutex::new(book));
+    let mut engine = TimerEngine::new(vault.clone(), app_data.clone(), reminders, system);
+    let before = engine.step(local(0, 2026, 3, 14, 8, 0));
+    assert_eq!(before.notices, 0);
+    assert!(before.wait.is_some());
+
+    let detached = vault.with_file_name("Detached Vault");
+    fs::rename(&vault, &detached).expect("unplug vault");
+    let step = engine.step(local(0, 2026, 3, 14, 9, 0));
+    assert_eq!(step.notices, 0, "a missing folder must not send a notice");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        step.wait,
+        Some(MAX_WAIT_SLICE),
+        "while the folder is away the timer must keep checking once an hour, not sleep forever or spin"
+    );
+    let step = engine.step(local(0, 2026, 3, 14, 9, 5));
+    assert_eq!(step.notices, 0);
+    assert_eq!(step.wait, Some(MAX_WAIT_SLICE));
+    assert_eq!(
+        fs::read(metadata::metadata_path(&detached, &bill)).expect("metadata while away"),
+        record_before,
+        "a missing folder must not change or lose the paper's reminder record"
+    );
+
+    fs::rename(&detached, &vault).expect("plug vault back");
+    let step = engine.step(local(0, 2026, 3, 14, 9, 10));
+    assert_eq!(
+        step.notices, 1,
+        "the reminder fires once when the folder returns"
+    );
+    assert_eq!(step.reminders, 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(recorded(&notices).len(), 1);
+    assert_eq!(recorded(&notices)[0].items[0].sha256, bill);
+    assert_eq!(engine.step(local(0, 2026, 3, 14, 9, 15)).notices, 0);
+    assert_eq!(
+        fs::read(metadata::metadata_path(&vault, &bill)).expect("metadata after return"),
+        record_before
+    );
 }
 
 #[test]

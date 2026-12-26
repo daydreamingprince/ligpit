@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 pub const MAX_WAIT_SLICE: Duration = Duration::from_secs(60 * 60);
 /// A notifier refused by the system is tried again after this wait.
 pub const NOTICE_RETRY_DELAY: Duration = Duration::from_secs(15 * 60);
+/// While a renamed paper is being searched for, check again soon without spinning.
+pub const SEARCH_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 static ACTIVE_TIMERS: AtomicUsize = AtomicUsize::new(0);
 
@@ -264,12 +266,14 @@ impl TimerEngine {
                 reminders: report.reminders,
             };
         }
-        let next = {
+        let (next, search_pending, folder_away_with_reminders) = {
             let mut guard = self
                 .reminders
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.next_due_moment(now, &settings.times)
+            let next = guard.next_due_moment(now, &settings.times);
+            let folder_away = matches!(&next, Ok(None)) && !self.vault.is_dir();
+            (next, guard.search_pending(), folder_away)
         };
         let wait = match next {
             Ok(Some(moment)) => {
@@ -283,6 +287,8 @@ impl TimerEngine {
                     Some(remaining.min(MAX_WAIT_SLICE))
                 }
             }
+            Ok(None) if folder_away_with_reminders => Some(MAX_WAIT_SLICE),
+            Ok(None) if search_pending => Some(SEARCH_RETRY_DELAY),
             Ok(None) => None,
             Err(_) => Some(NOTICE_RETRY_DELAY),
         };

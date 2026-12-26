@@ -38,6 +38,8 @@ import { isRealUpdateSource } from './features/update/real';
 import type { UpdateSource } from './features/update/state';
 import { WhatsNew } from './features/whatsnew/WhatsNew';
 
+const SHOW_REFRESH_WAIT_MS = 300;
+
 const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select, [contenteditable]'));
 
@@ -85,7 +87,7 @@ function Spread({ children }: { children: (height: number) => ReactNode }) {
   );
 }
 
-function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id: number) => void; onChoose: () => void }) {
+function Desk({ store, onPreview, onChoose, visible }: { store: DeskStore; onPreview: (id: number) => void; onChoose: () => void; visible: boolean }) {
   const state = useDesk(store);
   const papers = store.papers();
   const current = papers.find((paper) => paper.id === state.currentId) ?? null;
@@ -141,6 +143,7 @@ function Desk({ store, onPreview, onChoose }: { store: DeskStore; onPreview: (id
             preparing={preparing}
             queued={state.progress?.queued ?? 0}
             onChanged={store.turned}
+            visible={visible}
             onKeepQr={() => {
               void store.keepAsQr(current.id).then((kept) => {
                 if (!kept) return;
@@ -217,6 +220,9 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
   const [windowShown, setWindowShown] = useState(true);
   const [visibilityKnown, setVisibilityKnown] = useState(false);
   const wasShown = useRef(true);
+  const visibilityState = useRef<'unknown' | 'shown' | 'hidden' | 'showing'>('unknown');
+  const showSequence = useRef(0);
+  const showTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const desk = state.phase === 'desk';
 
   const reminders = useMemo(createRemindersStore, []);
@@ -341,21 +347,56 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
   useEffect(() => {
     let live = true;
     let stop: (() => void) | null = null;
+    const clearShowTimer = () => {
+      if (showTimer.current !== null) clearTimeout(showTimer.current);
+      showTimer.current = null;
+    };
+    const reveal = (sequence: number) => {
+      if (!live || sequence !== showSequence.current || visibilityState.current !== 'showing') return;
+      clearShowTimer();
+      visibilityState.current = 'shown';
+      setWindowShown(true);
+      setVisibilityKnown(true);
+    };
+    const show = (shown: boolean) => {
+      if (!live) return;
+      if (!shown) {
+        showSequence.current += 1;
+        clearShowTimer();
+        visibilityState.current = 'hidden';
+        setWindowShown(false);
+        setVisibilityKnown(true);
+        return;
+      }
+      if (visibilityState.current === 'hidden') {
+        showSequence.current += 1;
+        const sequence = showSequence.current;
+        clearShowTimer();
+        visibilityState.current = 'showing';
+        reminders.syncToday();
+        // Refresh behind the window, but never leave it blank longer than 300 ms.
+        void Promise.all([store.checkFolder(true), reminders.load()]).then(
+          () => reveal(sequence),
+          () => reveal(sequence),
+        );
+        showTimer.current = setTimeout(() => reveal(sequence), SHOW_REFRESH_WAIT_MS);
+        return;
+      }
+      if (visibilityState.current === 'showing') return;
+      visibilityState.current = 'shown';
+      reminders.syncToday();
+      setWindowShown(true);
+      setVisibilityKnown(true);
+    };
     windowVisibilityGet()
       .then((shown) => {
-        if (live) {
-          setWindowShown(shown);
-          setVisibilityKnown(true);
-        }
+        if (live) show(shown);
       })
       .catch(() => {
         if (live) setVisibilityKnown(true);
       });
     onWindowVisibility((shown) => {
-      if (live) {
-        setWindowShown(shown);
-        setVisibilityKnown(true);
-      }
+      if (live) show(shown);
     })
       .then((unlisten) => {
         if (live) stop = unlisten;
@@ -364,9 +405,11 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
       .catch(() => {});
     return () => {
       live = false;
+      showSequence.current += 1;
+      clearShowTimer();
       stop?.();
     };
-  }, []);
+  }, [reminders, store]);
 
   // While started at login or closed to the tray, nothing in the hidden window draws.
   useEffect(() => {
@@ -531,7 +574,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
   }, [store, search, choose, look, opened, backToDesk, openDrawer, place, go, leave]);
 
   useEffect(() => {
-    const front = () => void store.checkFolder();
+    const front = () => void store.checkFolder(true);
     window.addEventListener('focus', front);
     return () => window.removeEventListener('focus', front);
   }, [store]);
@@ -651,7 +694,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
           />
         )}
         {desk && !place && opened && <ShelfView shelf={opened} store={store} count={store.drawers().find((d) => d.shelf === opened)!.count} onLook={look} onBack={backToDesk} />}
-        {desk && !place && !opened && <Desk store={store} onPreview={look} onChoose={() => void choose()} />}
+        {desk && !place && !opened && <Desk store={store} onPreview={look} onChoose={() => void choose()} visible={visibilityKnown && windowShown} />}
       </main>
       {desk && !place && (
         <>
@@ -664,7 +707,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
                 visible={visibilityKnown && windowShown}
               />
             )}
-            <DeskCalendar store={reminders} onOpen={() => go('coming')} />
+            <DeskCalendar store={reminders} onOpen={() => go('coming')} visible={visibilityKnown && windowShown} />
             <FolderNotices vault={state.vaultPath} />
           </div>
           <Drawers drawers={store.drawers()} chosen={chosen?.ready ? chosen.shelf : null} opened={opened} rise={rise} onOpen={openDrawer} got={state.mark} />

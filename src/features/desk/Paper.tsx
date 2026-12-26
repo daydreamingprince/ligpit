@@ -28,21 +28,31 @@ interface Props {
   onChanged?: (file: FileView) => void;
   /** Puts a waiting picture with a readable code into QR Codes. */
   onKeepQr?: () => void;
+  /** False while the window is hidden, so no reading ticker wakes the computer. */
+  visible?: boolean;
 }
 
 /** After this long, one more line says the page is slow. */
 const LATER_S = 20;
 
 /** Counts the seconds this paper has been waited for. */
-function useSeconds(running: boolean, id: number) {
+function useSeconds(running: boolean, id: number, visible: boolean) {
   const [seconds, setSeconds] = useState(0);
+  const started = useRef<number | null>(null);
   useEffect(() => {
+    started.current = running ? Date.now() : null;
     setSeconds(0);
-    if (!running) return;
-    const started = Date.now();
-    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
-    return () => clearInterval(timer);
   }, [running, id]);
+  useEffect(() => {
+    if (!running || !visible) {
+      if (running && started.current !== null) setSeconds(Math.floor((Date.now() - started.current) / 1000));
+      return;
+    }
+    const tick = () => setSeconds(Math.floor((Date.now() - (started.current ?? Date.now())) / 1000));
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [running, id, visible]);
   return seconds;
 }
 
@@ -67,7 +77,7 @@ function slowLine(queued: number, pdf: boolean) {
   return queued === 1 ? NOTES[`${key}.one`] : NOTES[`${key}.more` as 'slowRead.more' | 'slowReadPdf.more'].replace('{n}', String(queued));
 }
 
-export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued = 0, onChanged, onKeepQr }: Props) {
+export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued = 0, onChanged, onKeepQr, visible = true }: Props) {
   const stage = useRef<HTMLDivElement>(null);
   const { width, height } = useSize(stage, 500, 500);
   const pages = pageCount && pageCount > 1 ? pageCount : 0;
@@ -81,7 +91,7 @@ export function Paper({ paper, next, pageCount, onLookCloser, preparing, queued 
   const reading = paper.state === 'reading';
   const pdf = paper.file.ext.toLowerCase() === 'pdf';
   const inQueue = paper.file.ocrState === 'queued';
-  const seconds = useSeconds(reading, paper.id);
+  const seconds = useSeconds(reading, paper.id, visible);
   const later = reading && !inQueue && !preparing && seconds >= LATER_S;
   const trouble = troubleOf(paper.state);
   const [goneId, setGoneId] = useState<number | null>(null);

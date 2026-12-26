@@ -4,18 +4,20 @@
 mod common;
 
 use chrono::TimeZone;
-use common::{temp_dir, WAIT_TIMEOUT};
+use common::{temp_dir, write_file, WAIT_TIMEOUT};
 use image::DynamicImage;
 use ligpit_lib::commands::{AppState, VaultState};
 use ligpit_lib::db::{self, Db};
 use ligpit_lib::fsops;
 use ligpit_lib::metadata;
 use ligpit_lib::ocr::{OcrEngine, OcrError, OcrOutput};
+use ligpit_lib::reminder_settings::ReminderPermission;
+use ligpit_lib::reminder_timer::{PermissionAsker, ReminderNotificationSystem, TimerEngine};
 use ligpit_lib::reminders::testing::{
     active_searches, pause_next_hash, reset_search_stats, reset_thread_hashes, search_hashes,
     search_walks, thread_hashes,
 };
-use ligpit_lib::reminders::{Notice, Notifier, Reminders};
+use ligpit_lib::reminders::{Notice, Notifier, Reminders, TickReport};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -478,6 +480,157 @@ fn missing_paper_is_not_searched_again_until_the_folder_changes_or_opens_again_a
     assert!(paths.contains(&"Bills/2026/new-found.pdf"));
     assert!(paths.contains(&"Bills/2026/restored.pdf"));
     drop(reopened);
+}
+
+struct GrantedAsker;
+
+impl PermissionAsker for GrantedAsker {
+    fn request_permission(&self) -> ReminderPermission {
+        ReminderPermission::Granted
+    }
+}
+
+struct SharedNotices(Arc<Mutex<Vec<Notice>>>);
+
+impl Notifier for SharedNotices {
+    fn notify(&mut self, notice: &Notice) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(notice.clone());
+        true
+    }
+}
+
+fn due_day_settings(app_data: &Path) {
+    write_file(
+        &app_data.join("reminder-settings.json"),
+        br#"{"version":1,"notices":true,"times":{"bills":[{"days":0}],"warranties":[{"days":0}],"ids":[{"days":0}],"passports":[{"days":0}],"medical":[{"days":0}],"important":[{"days":0}]}}"#,
+    );
+}
+
+#[test]
+fn timer_keeps_waking_while_a_renamed_reminder_is_being_found() {
+    let _serial = test_lock();
+    let fixture = new_fixture("ligpit-reminders-search-timer");
+    let due = date_text(today());
+    let sha = add_paper(
+        &fixture,
+        "Bills/2026/old-search-timer.pdf",
+        701,
+        PAPER_BYTES,
+        Some(&due),
+    );
+    fixture.state.rebuild_index().expect("index");
+    rename_paper(
+        &fixture,
+        "Bills/2026/old-search-timer.pdf",
+        "Bills/2026/new-search-timer.pdf",
+    );
+    due_day_settings(&fixture.app_data);
+    let db = Db::open(&fixture.app_data).expect("open index for reminders");
+    let book = Reminders::with_app_data_and_papers(&fixture.root, &fixture.app_data, db);
+    let reminders = Arc::new(Mutex::new(book));
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let system = ReminderNotificationSystem::new(
+        Box::new(SharedNotices(Arc::clone(&notices))),
+        Box::new(GrantedAsker),
+    );
+    let mut engine = TimerEngine::new(
+        fixture.root.clone(),
+        fixture.app_data.clone(),
+        reminders,
+        system,
+    );
+    let pause = pause_next_hash();
+    let now = local_at(today(), 9, 0);
+    let step = engine.step(now);
+    assert_eq!(step.notices, 0);
+    assert!(
+        step.wait.is_some(),
+        "the timer must not sleep forever while the renamed paper is being searched for"
+    );
+    let wait = step.wait.expect("search retry wait");
+    assert!(
+        wait > std::time::Duration::ZERO && wait <= std::time::Duration::from_secs(30),
+        "search retry must be short but not a busy spin: {wait:?}"
+    );
+    assert!(
+        pause.wait_started(WAIT_TIMEOUT),
+        "background search should reach the paused hash"
+    );
+    pause.release();
+    let deadline = std::time::Instant::now() + WAIT_TIMEOUT;
+    while active_searches() > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(active_searches(), 0, "background search should finish");
+    let step = engine.step(now);
+    assert_eq!(
+        step.notices, 1,
+        "once the renamed paper is found, the waiting reminder fires"
+    );
+    assert_eq!(step.reminders, 1);
+    let recorded = notices
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].items[0].sha256, sha);
+    assert_eq!(
+        metadata_of(&fixture, &sha).last_known_rel_path,
+        "Bills/2026/new-search-timer.pdf"
+    );
+    let _ = TickReport::default();
+}
+
+#[test]
+fn folder_returning_after_missing_finds_a_renamed_reminder_without_reopening() {
+    let _serial = test_lock();
+    let fixture = new_fixture("ligpit-reminders-folder-return-search");
+    let due = date_text(today());
+    let sha = add_paper(
+        &fixture,
+        "Bills/2026/old-folder-return.pdf",
+        702,
+        PAPER_BYTES,
+        Some(&due),
+    );
+    fixture.state.rebuild_index().expect("index");
+    let detached = fixture.root.with_file_name("Detached Vault");
+    fs::rename(&fixture.root, &detached).expect("unplug vault");
+    let rows = fixture
+        .state
+        .coming_up(date_text(today()))
+        .expect("coming up while away");
+    assert!(rows.is_empty());
+    fs::rename(
+        detached.join("Bills/2026/old-folder-return.pdf"),
+        detached.join("Bills/2026/new-folder-return.pdf"),
+    )
+    .expect("rename paper while folder is away");
+    fs::rename(&detached, &fixture.root).expect("plug vault back");
+    let status = fixture.state.vault_status();
+    assert_eq!(status.state, VaultState::Ready);
+    let deadline = std::time::Instant::now() + WAIT_TIMEOUT;
+    let mut found = Vec::new();
+    while std::time::Instant::now() < deadline {
+        found = fixture
+            .state
+            .coming_up(date_text(today()))
+            .expect("coming up after return");
+        if !found.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        found.len(),
+        1,
+        "the reminder should reappear after the folder returns"
+    );
+    assert_eq!(found[0].sha256, sha);
+    assert_eq!(found[0].path, "Bills/2026/new-folder-return.pdf");
 }
 
 #[test]
