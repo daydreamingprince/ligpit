@@ -91,6 +91,13 @@ fn check_root(session: &VaultSession) -> Result<PathBuf, CommandError> {
     }
 }
 
+fn trash_failed_file_is_gone(path: &Path) -> bool {
+    matches!(
+        fs::symlink_metadata(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
 /// Checks every folder between the Vault root and the paper without following
 /// links, so a linked parent folder can never move a file outside the Vault.
 fn resolve_existing_vault_file(
@@ -609,7 +616,7 @@ impl AppState {
         };
         let (trashed_path, file_gone_for_good) = match trashed_path {
             Ok(trashed) => (trashed, false),
-            Err(TrashError::Failed) if cfg!(windows) && fs::symlink_metadata(&path).is_err() => {
+            Err(TrashError::Failed) if cfg!(windows) && trash_failed_file_is_gone(&path) => {
                 // Windows can delete for good when it gives no new bin item.
                 // The file is gone, so this is not a refusal with the file unchanged.
                 (None, true)
@@ -957,6 +964,25 @@ impl AppState {
             file: view,
             restored_name,
         })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::trash_failed_file_is_gone;
+    use std::fs;
+    use std::io::ErrorKind;
+
+    #[test]
+    fn trash_failed_unreadable_paths_are_not_proved_gone() {
+        let temp = tempfile::tempdir().expect("temp folder");
+        let blocker = temp.path().join("blocker");
+        fs::write(&blocker, b"not a folder").expect("blocker file");
+        let blocked = blocker.join("paper.pdf");
+        let error = fs::symlink_metadata(&blocked).expect_err("metadata is blocked");
+        assert_ne!(error.kind(), ErrorKind::NotFound);
+        assert!(!trash_failed_file_is_gone(&blocked));
+        assert!(trash_failed_file_is_gone(&temp.path().join("missing.pdf")));
     }
 }
 

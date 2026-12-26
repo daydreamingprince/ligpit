@@ -21,12 +21,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 /// Days after today included in the Coming Up list, inclusive.
@@ -781,11 +781,9 @@ impl Reminders {
         self.search.as_ref().map(Arc::clone)
     }
 
-    /// True while a background search is queued or walking for a missing paper.
-    pub(crate) fn search_pending(&self) -> bool {
-        self.search
-            .as_ref()
-            .is_some_and(|search| search.has_pending())
+    /// How long the timer should wait before waking to retry a pending search.
+    pub(crate) fn search_retry_wait(&self) -> Option<Duration> {
+        self.search.as_ref().and_then(|search| search.retry_wait())
     }
 
     pub(crate) fn stop_search(&self) {
@@ -1252,6 +1250,9 @@ impl Reminders {
     }
 
     fn prepare_tick(&mut self, now: DateTime<FixedOffset>) -> Result<PreparedTick, ReminderError> {
+        if let Some(search) = &self.search {
+            search.start_pending_retry();
+        }
         let today = now.date_naive();
         let time = (now.hour(), now.minute(), now.second());
         let utc = now.with_timezone(&Utc);
@@ -2305,13 +2306,121 @@ impl SearchCollector {
     }
 }
 
+const SHORT_LOCK_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_millis(20),
+    Duration::from_millis(40),
+    Duration::from_millis(80),
+];
+const SEARCH_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
+
+struct RetryItem {
+    item: SearchItem,
+    attempts: u32,
+}
+
 struct SearchInner {
     batch: BTreeMap<String, SearchItem>,
     searching: BTreeSet<String>,
     negative: BTreeSet<String>,
+    retry: BTreeMap<String, RetryItem>,
 }
 
-type FoundPaper = (String, String, Vec<String>);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WalkOutcome {
+    Complete,
+    Cancelled,
+    Uncertain,
+}
+
+enum RetryResult<T, E> {
+    Done(T),
+    Cancelled,
+    Failed(E),
+}
+
+type FoundPaper = (String, String, SearchItem);
+
+fn search_retry_delay(attempts: u32) -> Duration {
+    let mut delay = crate::reminder_timer::SEARCH_RETRY_DELAY;
+    for _ in 0..attempts.min(8) {
+        delay = delay.saturating_mul(2).min(SEARCH_RETRY_MAX);
+    }
+    delay.min(SEARCH_RETRY_MAX)
+}
+
+fn sleep_unless_cancelled(cancel: &AtomicBool, delay: Duration) -> bool {
+    let deadline = Instant::now() + delay;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(10)));
+    }
+}
+
+fn retry_short_with<T, E>(
+    cancel: &AtomicBool,
+    mut retryable: impl FnMut(&E) -> bool,
+    mut op: impl FnMut() -> Result<T, E>,
+) -> RetryResult<T, E> {
+    let mut retry = 0usize;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return RetryResult::Cancelled;
+        }
+        match op() {
+            Ok(value) => return RetryResult::Done(value),
+            Err(error) => {
+                if retry >= SHORT_LOCK_RETRY_DELAYS.len() || !retryable(&error) {
+                    if cancel.load(Ordering::SeqCst) {
+                        return RetryResult::Cancelled;
+                    }
+                    return RetryResult::Failed(error);
+                }
+                let delay = SHORT_LOCK_RETRY_DELAYS[retry];
+                retry += 1;
+                if !sleep_unless_cancelled(cancel, delay) {
+                    return RetryResult::Cancelled;
+                }
+            }
+        }
+    }
+}
+
+fn retry_short<T, E>(cancel: &AtomicBool, op: impl FnMut() -> Result<T, E>) -> RetryResult<T, E> {
+    retry_short_with(cancel, |_| true, op)
+}
+
+fn retry_short_io<T>(
+    cancel: &AtomicBool,
+    op: impl FnMut() -> io::Result<T>,
+) -> RetryResult<T, io::Error> {
+    retry_short_with(
+        cancel,
+        |error: &io::Error| error.kind() != io::ErrorKind::NotFound,
+        op,
+    )
+}
+
+fn merge_retry(retry: &mut BTreeMap<String, RetryItem>, sha256: String, item: SearchItem) {
+    match retry.get_mut(&sha256) {
+        Some(existing) => {
+            existing.item.sizes.extend(item.sizes);
+            for path in item.old_paths {
+                if !existing.item.old_paths.iter().any(|old| old == &path) {
+                    existing.item.old_paths.push(path);
+                }
+            }
+        }
+        None => {
+            retry.insert(sha256, RetryItem { item, attempts: 0 });
+        }
+    }
+}
 
 pub(crate) struct PathSearch {
     vault: PathBuf,
@@ -2333,6 +2442,7 @@ impl PathSearch {
                 batch: BTreeMap::new(),
                 searching: BTreeSet::new(),
                 negative: BTreeSet::new(),
+                retry: BTreeMap::new(),
             }),
             cv: Condvar::new(),
             cancel: AtomicBool::new(false),
@@ -2359,14 +2469,87 @@ impl PathSearch {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         inner.negative.clear();
+        inner.retry.clear();
     }
 
-    pub(crate) fn has_pending(&self) -> bool {
+    pub(crate) fn retry_wait(&self) -> Option<Duration> {
         let inner = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        !inner.batch.is_empty() || !inner.searching.is_empty()
+        let fresh = inner
+            .batch
+            .keys()
+            .any(|sha256| !inner.retry.contains_key(sha256))
+            || inner
+                .searching
+                .iter()
+                .any(|sha256| !inner.retry.contains_key(sha256));
+        if fresh {
+            return Some(crate::reminder_timer::SEARCH_RETRY_DELAY);
+        }
+        if let Some(attempts) = inner.retry.values().map(|retry| retry.attempts).min() {
+            return Some(search_retry_delay(attempts));
+        }
+        if !inner.batch.is_empty() || !inner.searching.is_empty() {
+            return Some(crate::reminder_timer::SEARCH_RETRY_DELAY);
+        }
+        None
+    }
+
+    fn start_pending_retry(self: &Arc<Self>) {
+        if self.cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut started = false;
+        {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            let has_fresh = inner
+                .batch
+                .keys()
+                .any(|sha256| !inner.retry.contains_key(sha256))
+                || inner
+                    .searching
+                    .iter()
+                    .any(|sha256| !inner.retry.contains_key(sha256));
+            if has_fresh {
+                return;
+            }
+            let Some(min_attempts) = inner.retry.values().map(|retry| retry.attempts).min() else {
+                return;
+            };
+            let waiting: Vec<String> = inner
+                .retry
+                .iter()
+                .filter(|(sha256, retry)| {
+                    retry.attempts == min_attempts
+                        && !inner.searching.contains((*sha256).as_str())
+                        && !inner.batch.contains_key((*sha256).as_str())
+                })
+                .map(|(sha256, _)| sha256.clone())
+                .collect();
+            for sha256 in waiting {
+                let item = match inner.retry.get_mut(&sha256) {
+                    Some(retry) => {
+                        retry.attempts = retry.attempts.saturating_add(1);
+                        retry.item.clone()
+                    }
+                    None => continue,
+                };
+                inner.batch.insert(sha256, item);
+                started = true;
+            }
+        }
+        if started {
+            self.cv.notify_all();
+            self.ensure_worker();
+        }
     }
 
     fn enqueue(self: &Arc<Self>, items: BTreeMap<String, SearchItem>) {
@@ -2387,6 +2570,15 @@ impl PathSearch {
             }
             for (sha256, item) in items {
                 if inner.negative.contains(&sha256) || inner.searching.contains(&sha256) {
+                    continue;
+                }
+                if let Some(retry) = inner.retry.get_mut(&sha256) {
+                    retry.item.sizes.extend(item.sizes);
+                    for path in item.old_paths {
+                        if !retry.item.old_paths.iter().any(|old| old == &path) {
+                            retry.item.old_paths.push(path);
+                        }
+                    }
                     continue;
                 }
                 let entry = inner.batch.entry(sha256).or_insert_with(|| SearchItem {
@@ -2449,32 +2641,49 @@ impl PathSearch {
             let active = testing::ActiveGuard::start_walk();
             let mut remaining = batch;
             let mut found = Vec::new();
-            let cancelled = self.walk_all(&mut remaining, &mut found);
-            if !cancelled {
-                for (sha256, path, old_paths) in found {
-                    if self.cancel.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let _ = self.apply_found(&sha256, &path, &old_paths);
-                }
-                let mut inner = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                for sha256 in inner.searching.iter().cloned().collect::<Vec<_>>() {
-                    inner.searching.remove(&sha256);
-                }
-                if !self.cancel.load(Ordering::SeqCst) {
-                    for sha256 in remaining.keys() {
-                        inner.negative.insert(sha256.clone());
-                    }
-                }
-            } else {
+            let outcome = self.walk_all(&mut remaining, &mut found);
+            if outcome == WalkOutcome::Cancelled {
                 let mut inner = self
                     .inner
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 inner.searching.clear();
+            } else {
+                let mut apply_failed = Vec::new();
+                for (sha256, path, item) in found {
+                    if self.cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if self.apply_found(&sha256, &path, &item.old_paths) {
+                        let mut inner = self
+                            .inner
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        inner.retry.remove(&sha256);
+                    } else if !self.cancel.load(Ordering::SeqCst) {
+                        apply_failed.push((sha256, item));
+                    }
+                }
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                inner.searching.clear();
+                if !self.cancel.load(Ordering::SeqCst) {
+                    if outcome == WalkOutcome::Complete {
+                        for (sha256, _item) in remaining {
+                            inner.negative.insert(sha256.clone());
+                            inner.retry.remove(&sha256);
+                        }
+                    } else {
+                        for (sha256, item) in remaining {
+                            merge_retry(&mut inner.retry, sha256, item);
+                        }
+                    }
+                    for (sha256, item) in apply_failed {
+                        merge_retry(&mut inner.retry, sha256, item);
+                    }
+                }
             }
             #[cfg(debug_assertions)]
             drop(active);
@@ -2504,7 +2713,8 @@ impl PathSearch {
         let mut found: Vec<FoundPaper> = Vec::new();
         #[cfg(debug_assertions)]
         let _active = testing::ActiveGuard::start_walk();
-        if self.walk_all(&mut remaining, &mut found) {
+        let outcome = self.walk_all(&mut remaining, &mut found);
+        if outcome == WalkOutcome::Cancelled {
             return None;
         }
         if let Some((_, path, _)) = found.into_iter().next() {
@@ -2514,7 +2724,18 @@ impl PathSearch {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        inner.negative.insert(sha256.to_string());
+        match outcome {
+            WalkOutcome::Complete => {
+                inner.negative.insert(sha256.to_string());
+                inner.retry.remove(sha256);
+            }
+            WalkOutcome::Uncertain => {
+                for (found_sha, item) in remaining {
+                    merge_retry(&mut inner.retry, found_sha, item);
+                }
+            }
+            WalkOutcome::Cancelled => {}
+        }
         None
     }
 
@@ -2524,10 +2745,26 @@ impl PathSearch {
         sizes: BTreeSet<u64>,
         old_paths: Vec<String>,
     ) -> Option<String> {
-        let found = self.find_one(sha256, sizes, old_paths.clone())?;
+        let found = self.find_one(sha256, sizes.clone(), old_paths.clone())?;
         if self.apply_found(sha256, &found, &old_paths) {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.retry.remove(sha256);
             Some(found)
         } else {
+            if !self.cancel.load(Ordering::SeqCst) {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                merge_retry(
+                    &mut inner.retry,
+                    sha256.to_string(),
+                    SearchItem { sizes, old_paths },
+                );
+            }
             None
         }
     }
@@ -2547,17 +2784,23 @@ impl PathSearch {
         if self.cancel.load(Ordering::SeqCst) {
             return false;
         }
-        match metadata::read_metadata(&self.vault, sha256) {
-            Ok(Some(mut record)) => {
-                if record.last_known_rel_path != new_path {
-                    record.last_known_rel_path = new_path.to_string();
-                    if metadata::write_metadata(&self.vault, &record).is_err() {
-                        return false;
-                    }
+        let mut record = match retry_short(&self.cancel, || {
+            metadata::read_metadata(&self.vault, sha256)
+        }) {
+            RetryResult::Done(Some(record)) => Some(record),
+            RetryResult::Done(None) => None,
+            RetryResult::Cancelled | RetryResult::Failed(_) => return false,
+        };
+        if let Some(record) = record.as_mut() {
+            if record.last_known_rel_path != new_path {
+                record.last_known_rel_path = new_path.to_string();
+                match retry_short(&self.cancel, || {
+                    metadata::write_metadata(&self.vault, record)
+                }) {
+                    RetryResult::Done(()) => {}
+                    RetryResult::Cancelled | RetryResult::Failed(_) => return false,
                 }
             }
-            Ok(None) => {}
-            Err(_) => return false,
         }
         let shelf = shelf_for_path(new_path);
         let year = year_for_path(new_path);
@@ -2570,11 +2813,14 @@ impl PathSearch {
         &self,
         remaining: &mut BTreeMap<String, SearchItem>,
         found: &mut Vec<FoundPaper>,
-    ) -> bool {
+    ) -> WalkOutcome {
+        if self.cancel.load(Ordering::SeqCst) {
+            return WalkOutcome::Cancelled;
+        }
         // A folder that is away for a moment must not mark its papers as gone
-        // for the rest of the session; the next hourly check searches again.
-        if !fs::symlink_metadata(&self.vault).is_ok_and(|meta| meta.file_type().is_dir()) {
-            return true;
+        // for the rest of the session; the next check searches again.
+        if !vault_folder_is_present(&self.vault) {
+            return WalkOutcome::Uncertain;
         }
         let mut roots = vec![("Inbox".to_string(), self.vault.join("Inbox"))];
         for shelf in paths::shelves() {
@@ -2583,38 +2829,64 @@ impl PathSearch {
                 paths::shelf_dir(&self.vault, shelf),
             ));
         }
+        let mut uncertain = false;
         for (rel_prefix, dir) in roots {
             if self.cancel.load(Ordering::SeqCst) {
-                return true;
+                return WalkOutcome::Cancelled;
             }
-            if self.walk_dir(&dir, &rel_prefix, remaining, found) {
-                return true;
+            match self.walk_dir(&dir, &rel_prefix, false, remaining, found) {
+                WalkOutcome::Complete => {}
+                WalkOutcome::Uncertain => uncertain = true,
+                WalkOutcome::Cancelled => return WalkOutcome::Cancelled,
             }
             if remaining.is_empty() {
-                break;
+                return WalkOutcome::Complete;
             }
         }
-        false
+        if !vault_folder_is_present(&self.vault) || uncertain {
+            return WalkOutcome::Uncertain;
+        }
+        WalkOutcome::Complete
     }
 
     fn walk_dir(
         &self,
         dir: &Path,
         rel_prefix: &str,
+        listed: bool,
         remaining: &mut BTreeMap<String, SearchItem>,
         found: &mut Vec<FoundPaper>,
-    ) -> bool {
+    ) -> WalkOutcome {
         if self.cancel.load(Ordering::SeqCst) {
-            return true;
+            return WalkOutcome::Cancelled;
         }
-        let Ok(entries) = fs::read_dir(dir) else {
-            return false;
+        let entries = match retry_short_io(&self.cancel, || search_read_dir(dir)) {
+            RetryResult::Done(entries) => entries,
+            RetryResult::Cancelled => return WalkOutcome::Cancelled,
+            RetryResult::Failed(error) if error.kind() == io::ErrorKind::NotFound => {
+                return if listed {
+                    WalkOutcome::Uncertain
+                } else {
+                    WalkOutcome::Complete
+                };
+            }
+            RetryResult::Failed(_) => return WalkOutcome::Uncertain,
         };
-        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-        entries.sort_by_key(|entry| entry.file_name());
+        let mut found_entries = Vec::new();
+        let mut uncertain = false;
         for entry in entries {
             if self.cancel.load(Ordering::SeqCst) {
-                return true;
+                return WalkOutcome::Cancelled;
+            }
+            match entry {
+                Ok(entry) => found_entries.push(entry),
+                Err(_) => uncertain = true,
+            }
+        }
+        found_entries.sort_by_key(|entry| entry.file_name());
+        for entry in found_entries {
+            if self.cancel.load(Ordering::SeqCst) {
+                return WalkOutcome::Cancelled;
             }
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
@@ -2628,20 +2900,43 @@ impl PathSearch {
                 continue;
             }
             let path = entry.path();
-            match fsops::entry_kind_no_follow(&path) {
-                Ok(Some(fsops::EntryKind::Dir)) => {
-                    if self.walk_dir(&path, &rel_path, remaining, found) {
-                        return true;
+            let kind = match retry_short_io(&self.cancel, || search_entry_kind(&path)) {
+                RetryResult::Done(Some(kind)) => kind,
+                RetryResult::Done(None) => {
+                    uncertain = true;
+                    continue;
+                }
+                RetryResult::Cancelled => return WalkOutcome::Cancelled,
+                RetryResult::Failed(_) => {
+                    uncertain = true;
+                    continue;
+                }
+            };
+            match kind {
+                fsops::EntryKind::Dir => {
+                    match self.walk_dir(&path, &rel_path, true, remaining, found) {
+                        WalkOutcome::Complete => {}
+                        WalkOutcome::Uncertain => uncertain = true,
+                        WalkOutcome::Cancelled => return WalkOutcome::Cancelled,
+                    }
+                    if remaining.is_empty() {
+                        return WalkOutcome::Complete;
                     }
                 }
-                Ok(Some(fsops::EntryKind::File)) => {
-                    if fsops::is_cloud_placeholder(&path).unwrap_or(false) {
-                        continue;
-                    }
-                    let Ok(meta) = fs::symlink_metadata(&path) else {
-                        continue;
+                fsops::EntryKind::File => {
+                    let meta = match retry_short_io(&self.cancel, || search_symlink_metadata(&path))
+                    {
+                        RetryResult::Done(meta) => meta,
+                        RetryResult::Cancelled => return WalkOutcome::Cancelled,
+                        RetryResult::Failed(_) => {
+                            uncertain = true;
+                            continue;
+                        }
                     };
                     if !meta.is_file() {
+                        continue;
+                    }
+                    if fsops::is_cloud_placeholder_metadata(&path, &meta) {
                         continue;
                     }
                     let size = meta.len();
@@ -2649,26 +2944,33 @@ impl PathSearch {
                         continue;
                     }
                     let digest = match hash_file_for_search(&path, &self.cancel) {
-                        Some(digest) => digest,
-                        None => {
-                            if self.cancel.load(Ordering::SeqCst) {
-                                return true;
-                            }
+                        HashOutcome::Found(digest) => digest,
+                        HashOutcome::Cancelled => return WalkOutcome::Cancelled,
+                        HashOutcome::Unreadable => {
+                            uncertain = true;
                             continue;
                         }
                     };
                     if let Some(item) = remaining.remove(&digest) {
-                        found.push((digest, rel_path, item.old_paths));
+                        found.push((digest, rel_path, item));
                         if remaining.is_empty() {
-                            return false;
+                            return WalkOutcome::Complete;
                         }
                     }
                 }
                 _ => {}
             }
         }
-        false
+        if uncertain {
+            WalkOutcome::Uncertain
+        } else {
+            WalkOutcome::Complete
+        }
     }
+}
+
+fn vault_folder_is_present(vault: &Path) -> bool {
+    fs::symlink_metadata(vault).is_ok_and(|meta| meta.file_type().is_dir())
 }
 
 fn hex_digest(bytes: &[u8]) -> String {
@@ -2680,29 +2982,115 @@ fn hex_digest(bytes: &[u8]) -> String {
     out
 }
 
-fn hash_file_for_search(path: &Path, cancel: &AtomicBool) -> Option<String> {
-    #[cfg(debug_assertions)]
-    {
-        testing::record_hash_started();
-        testing::run_hash_hook(cancel);
+#[cfg(debug_assertions)]
+fn search_read_dir(dir: &Path) -> io::Result<fs::ReadDir> {
+    if let Some(kind) = testing::take_walk_failure("read_dir", dir) {
+        return Err(io::Error::new(kind, "injected search read failure"));
     }
+    fs::read_dir(dir)
+}
+
+#[cfg(not(debug_assertions))]
+fn search_read_dir(dir: &Path) -> io::Result<fs::ReadDir> {
+    fs::read_dir(dir)
+}
+
+#[cfg(debug_assertions)]
+fn search_entry_kind(path: &Path) -> io::Result<Option<fsops::EntryKind>> {
+    if let Some(kind) = testing::take_walk_failure("entry_kind", path) {
+        return Err(io::Error::new(kind, "injected search read failure"));
+    }
+    fsops::entry_kind_no_follow(path)
+}
+
+#[cfg(not(debug_assertions))]
+fn search_entry_kind(path: &Path) -> io::Result<Option<fsops::EntryKind>> {
+    fsops::entry_kind_no_follow(path)
+}
+
+#[cfg(debug_assertions)]
+fn search_symlink_metadata(path: &Path) -> io::Result<fs::Metadata> {
+    if let Some(kind) = testing::take_walk_failure("symlink_metadata", path) {
+        return Err(io::Error::new(kind, "injected search read failure"));
+    }
+    fs::symlink_metadata(path)
+}
+
+#[cfg(not(debug_assertions))]
+fn search_symlink_metadata(path: &Path) -> io::Result<fs::Metadata> {
+    fs::symlink_metadata(path)
+}
+
+#[cfg(debug_assertions)]
+fn search_open_file(path: &Path) -> io::Result<fs::File> {
+    if let Some(kind) = testing::take_walk_failure("hash_open", path) {
+        return Err(io::Error::new(kind, "injected search read failure"));
+    }
+    fs::File::open(path)
+}
+
+#[cfg(not(debug_assertions))]
+fn search_open_file(path: &Path) -> io::Result<fs::File> {
+    fs::File::open(path)
+}
+
+#[cfg(debug_assertions)]
+fn search_read_file(path: &Path, file: &mut fs::File, buffer: &mut [u8]) -> io::Result<usize> {
+    if let Some(kind) = testing::take_walk_failure("hash_read", path) {
+        return Err(io::Error::new(kind, "injected search read failure"));
+    }
+    file.read(buffer)
+}
+
+#[cfg(not(debug_assertions))]
+fn search_read_file(path: &Path, file: &mut fs::File, buffer: &mut [u8]) -> io::Result<usize> {
+    let _ = path;
+    file.read(buffer)
+}
+
+enum HashOutcome {
+    Found(String),
+    Cancelled,
+    Unreadable,
+}
+
+fn hash_file_once(path: &Path, cancel: &AtomicBool) -> io::Result<String> {
     if cancel.load(Ordering::SeqCst) {
-        return None;
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "search cancelled",
+        ));
     }
-    let mut file = fs::File::open(path).ok()?;
+    let mut file = search_open_file(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
         if cancel.load(Ordering::SeqCst) {
-            return None;
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "search cancelled",
+            ));
         }
-        let read = file.read(&mut buffer).ok()?;
+        let read = search_read_file(path, &mut file, &mut buffer)?;
         if read == 0 {
             break;
         }
         hasher.update(&buffer[..read]);
     }
-    Some(hex_digest(hasher.finalize().as_slice()))
+    Ok(hex_digest(hasher.finalize().as_slice()))
+}
+
+fn hash_file_for_search(path: &Path, cancel: &AtomicBool) -> HashOutcome {
+    #[cfg(debug_assertions)]
+    {
+        testing::record_hash_started();
+        testing::run_hash_hook(cancel);
+    }
+    match retry_short_io(cancel, || hash_file_once(path, cancel)) {
+        RetryResult::Done(digest) => HashOutcome::Found(digest),
+        RetryResult::Cancelled => HashOutcome::Cancelled,
+        RetryResult::Failed(_) => HashOutcome::Unreadable,
+    }
 }
 
 fn load_papers_for_coming_up(
@@ -3001,6 +3389,7 @@ fn summary_notice(items: &[NoticeItem], today: NaiveDate) -> Notice {
 #[cfg(debug_assertions)]
 pub mod testing {
     use std::cell::Cell;
+    use std::io;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex, OnceLock};
     use std::time::{Duration, Instant};
@@ -3115,6 +3504,86 @@ pub mod testing {
     }
 
     static NEXT_PAUSE: OnceLock<Mutex<Option<Arc<HashPause>>>> = OnceLock::new();
+
+    type WalkFailure = (&'static str, std::path::PathBuf, io::ErrorKind);
+    static WALK_FAILURES: OnceLock<Mutex<Vec<WalkFailure>>> = OnceLock::new();
+    static WALK_ALWAYS_FAILURES: OnceLock<Mutex<Vec<WalkFailure>>> = OnceLock::new();
+
+    fn fail_always_walk(point: &'static str, path: &std::path::Path, kind: io::ErrorKind) {
+        WALK_ALWAYS_FAILURES
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((point, path.to_path_buf(), kind));
+    }
+
+    fn fail_next_walk(point: &'static str, path: &std::path::Path, kind: io::ErrorKind) {
+        WALK_FAILURES
+            .get_or_init(|| Mutex::new(Vec::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((point, path.to_path_buf(), kind));
+    }
+
+    pub fn fail_next_read_dir(path: &std::path::Path, kind: io::ErrorKind) {
+        fail_next_walk("read_dir", path, kind);
+    }
+
+    pub fn fail_next_entry_kind(path: &std::path::Path, kind: io::ErrorKind) {
+        fail_next_walk("entry_kind", path, kind);
+    }
+
+    pub fn fail_next_symlink_metadata(path: &std::path::Path, kind: io::ErrorKind) {
+        fail_next_walk("symlink_metadata", path, kind);
+    }
+
+    pub fn fail_next_hash_open(path: &std::path::Path, kind: io::ErrorKind) {
+        fail_next_walk("hash_open", path, kind);
+    }
+
+    pub fn fail_next_hash_read(path: &std::path::Path, kind: io::ErrorKind) {
+        fail_next_walk("hash_read", path, kind);
+    }
+
+    pub fn fail_always_hash_open(path: &std::path::Path, kind: io::ErrorKind) {
+        fail_always_walk("hash_open", path, kind);
+    }
+
+    pub fn clear_walk_failures() {
+        for failures in [WALK_FAILURES.get(), WALK_ALWAYS_FAILURES.get()]
+            .into_iter()
+            .flatten()
+        {
+            failures
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clear();
+        }
+    }
+
+    pub(super) fn take_walk_failure(
+        point: &'static str,
+        path: &std::path::Path,
+    ) -> Option<io::ErrorKind> {
+        let always = WALK_ALWAYS_FAILURES.get_or_init(|| Mutex::new(Vec::new()));
+        if let Some(kind) = always
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .find(|(candidate, target, _)| *candidate == point && target == path)
+            .map(|(_, _, kind)| *kind)
+        {
+            return Some(kind);
+        }
+        let failures = WALK_FAILURES.get_or_init(|| Mutex::new(Vec::new()));
+        let mut failures = failures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let position = failures
+            .iter()
+            .position(|(candidate, target, _)| *candidate == point && target == path)?;
+        Some(failures.remove(position).2)
+    }
 
     pub fn pause_next_hash() -> Arc<HashPause> {
         let pause = Arc::new(HashPause::new());

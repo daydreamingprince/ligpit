@@ -12,15 +12,20 @@ use ligpit_lib::fsops;
 use ligpit_lib::metadata;
 use ligpit_lib::ocr::{OcrEngine, OcrError, OcrOutput};
 use ligpit_lib::reminder_settings::ReminderPermission;
-use ligpit_lib::reminder_timer::{PermissionAsker, ReminderNotificationSystem, TimerEngine};
+use ligpit_lib::reminder_timer::{
+    PermissionAsker, ReminderNotificationSystem, TimerEngine, TimerStep,
+};
 use ligpit_lib::reminders::testing::{
-    active_searches, pause_next_hash, reset_search_stats, reset_thread_hashes, search_hashes,
-    search_walks, thread_hashes,
+    active_searches, clear_walk_failures, fail_always_hash_open, fail_next_entry_kind,
+    fail_next_hash_open, fail_next_hash_read, fail_next_read_dir, fail_next_symlink_metadata,
+    pause_next_hash, reset_search_stats, reset_thread_hashes, search_hashes, search_walks,
+    thread_hashes,
 };
 use ligpit_lib::reminders::{Notice, Notifier, Reminders, TickReport};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -509,6 +514,71 @@ fn due_day_settings(app_data: &Path) {
     );
 }
 
+struct TimerHarness {
+    fixture: Fixture,
+    engine: TimerEngine,
+    notices: Arc<Mutex<Vec<Notice>>>,
+    sha: String,
+    now: chrono::DateTime<chrono::FixedOffset>,
+}
+
+fn renamed_timer_harness(prefix: &str, marker: u64) -> TimerHarness {
+    let fixture = new_fixture(prefix);
+    let due = date_text(today());
+    let sha = add_paper(
+        &fixture,
+        "Bills/2026/old-locked.pdf",
+        marker,
+        PAPER_BYTES,
+        Some(&due),
+    );
+    fixture.state.rebuild_index().expect("index");
+    rename_paper(
+        &fixture,
+        "Bills/2026/old-locked.pdf",
+        "Bills/2026/new-locked.pdf",
+    );
+    due_day_settings(&fixture.app_data);
+    let db = Db::open(&fixture.app_data).expect("open index for reminders");
+    let book = Reminders::with_app_data_and_papers(&fixture.root, &fixture.app_data, db);
+    let reminders = Arc::new(Mutex::new(book));
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let system = ReminderNotificationSystem::new(
+        Box::new(SharedNotices(Arc::clone(&notices))),
+        Box::new(GrantedAsker),
+    );
+    let engine = TimerEngine::new(
+        fixture.root.clone(),
+        fixture.app_data.clone(),
+        reminders,
+        system,
+    );
+    TimerHarness {
+        fixture,
+        engine,
+        notices,
+        sha,
+        now: local_at(today(), 9, 0),
+    }
+}
+
+impl TimerHarness {
+    fn new_path(&self) -> PathBuf {
+        self.fixture.root.join("Bills/2026/new-locked.pdf")
+    }
+
+    fn run_to_idle(&mut self) {
+        reset_search_stats();
+        let step = self.engine.step(self.now);
+        assert_eq!(step.notices, 0);
+        wait_for_search_idle();
+    }
+
+    fn next_step(&mut self) -> TimerStep {
+        self.engine.step(self.now)
+    }
+}
+
 #[test]
 fn timer_keeps_waking_while_a_renamed_reminder_is_being_found() {
     let _serial = test_lock();
@@ -565,11 +635,18 @@ fn timer_keeps_waking_while_a_renamed_reminder_is_being_found() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(active_searches(), 0, "background search should finish");
-    let step = engine.step(now);
-    assert_eq!(
-        step.notices, 1,
-        "once the renamed paper is found, the waiting reminder fires"
-    );
+    let notice_deadline = std::time::Instant::now() + WAIT_TIMEOUT;
+    let mut fired = None;
+    while std::time::Instant::now() < notice_deadline {
+        let step = engine.step(now);
+        if step.notices > 0 {
+            fired = Some(step);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let step = fired.expect("once the renamed paper is found, the waiting reminder fires");
+    assert_eq!(step.notices, 1);
     assert_eq!(step.reminders, 1);
     let recorded = notices
         .lock()
@@ -582,6 +659,262 @@ fn timer_keeps_waking_while_a_renamed_reminder_is_being_found() {
         "Bills/2026/new-search-timer.pdf"
     );
     let _ = TickReport::default();
+}
+
+#[test]
+fn renamed_reminder_comes_when_folder_listing_fails_once() {
+    let _serial = test_lock();
+    clear_walk_failures();
+    let mut h = renamed_timer_harness("ligpit-reminders-fail-read-dir", 711);
+    fail_next_read_dir(
+        &h.fixture.root.join("Bills").join("2026"),
+        std::io::ErrorKind::PermissionDenied,
+    );
+    h.run_to_idle();
+    let step = h.next_step();
+    assert_eq!(
+        step.notices, 1,
+        "a folder that could not be listed once must not mark its paper gone"
+    );
+    assert_eq!(h.notices.lock().unwrap().len(), 1);
+    clear_walk_failures();
+}
+
+#[test]
+fn renamed_reminder_comes_when_entry_kind_fails_once() {
+    let _serial = test_lock();
+    clear_walk_failures();
+    let mut h = renamed_timer_harness("ligpit-reminders-fail-entry-kind", 712);
+    fail_next_entry_kind(&h.new_path(), std::io::ErrorKind::PermissionDenied);
+    h.run_to_idle();
+    let step = h.next_step();
+    assert_eq!(
+        step.notices, 1,
+        "an entry that could not be inspected once must not mark its paper gone"
+    );
+    assert_eq!(h.notices.lock().unwrap().len(), 1);
+    clear_walk_failures();
+}
+
+#[test]
+fn renamed_reminder_comes_when_file_metadata_fails_once() {
+    let _serial = test_lock();
+    clear_walk_failures();
+    let mut h = renamed_timer_harness("ligpit-reminders-fail-metadata", 713);
+    fail_next_symlink_metadata(&h.new_path(), std::io::ErrorKind::PermissionDenied);
+    h.run_to_idle();
+    let step = h.next_step();
+    assert_eq!(
+        step.notices, 1,
+        "a file whose details could not be read once must not be marked gone"
+    );
+    assert_eq!(h.notices.lock().unwrap().len(), 1);
+    clear_walk_failures();
+}
+
+#[test]
+fn renamed_reminder_comes_when_hash_open_fails_once() {
+    let _serial = test_lock();
+    clear_walk_failures();
+    let mut h = renamed_timer_harness("ligpit-reminders-fail-hash-open", 714);
+    fail_next_hash_open(&h.new_path(), std::io::ErrorKind::PermissionDenied);
+    h.run_to_idle();
+    let step = h.next_step();
+    assert_eq!(
+        step.notices, 1,
+        "a file locked for a moment while opening must not be marked gone"
+    );
+    assert_eq!(h.notices.lock().unwrap().len(), 1);
+    clear_walk_failures();
+}
+
+#[test]
+fn renamed_reminder_comes_when_hash_read_fails_once() {
+    let _serial = test_lock();
+    clear_walk_failures();
+    let mut h = renamed_timer_harness("ligpit-reminders-fail-hash-read", 715);
+    fail_next_hash_read(&h.new_path(), std::io::ErrorKind::PermissionDenied);
+    h.run_to_idle();
+    let step = h.next_step();
+    assert_eq!(
+        step.notices, 1,
+        "a file locked for a moment while reading must not be marked gone"
+    );
+    assert_eq!(h.notices.lock().unwrap().len(), 1);
+    clear_walk_failures();
+}
+
+#[test]
+fn renamed_reminder_comes_when_found_path_cannot_be_saved_once() {
+    let _serial = test_lock();
+    clear_walk_failures();
+    let mut h = renamed_timer_harness("ligpit-reminders-fail-found-write", 716);
+    let target = metadata::metadata_path(&h.fixture.root, &h.sha);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let hook_attempts = Arc::clone(&attempts);
+    metadata::testing::set_replace_hook(move |path| {
+        if path != target {
+            return None;
+        }
+        if hook_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            Some(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "injected details write failure",
+            ))
+        } else {
+            None
+        }
+    });
+    h.run_to_idle();
+    let step = h.next_step();
+    metadata::testing::clear_replace_hook();
+    assert_eq!(
+        step.notices, 1,
+        "a found paper whose saved path could not be written once must still fire"
+    );
+    assert_eq!(h.notices.lock().unwrap().len(), 1);
+    assert!(
+        attempts.load(Ordering::SeqCst) >= 2,
+        "the write was tried again"
+    );
+    clear_walk_failures();
+}
+
+#[test]
+fn unreadable_file_does_not_hold_back_another_renamed_reminder() {
+    let _serial = test_lock();
+    clear_walk_failures();
+    let mut h = renamed_timer_harness("ligpit-reminders-unreadable-other", 718);
+    let blocker = h.fixture.root.join("Bills/2026/a-unreadable.pdf");
+    write_sparse_paper(&blocker, 718, PAPER_BYTES);
+    fail_always_hash_open(&blocker, std::io::ErrorKind::PermissionDenied);
+    h.run_to_idle();
+    let step = h.next_step();
+    assert_eq!(
+        step.notices, 1,
+        "an unrelated unreadable file must not hold back another reminder"
+    );
+    assert_eq!(h.notices.lock().unwrap().len(), 1);
+    clear_walk_failures();
+}
+
+#[test]
+fn renamed_reminder_comes_when_entry_kind_says_missing_once() {
+    let _serial = test_lock();
+    clear_walk_failures();
+    let mut h = renamed_timer_harness("ligpit-reminders-missing-entry-kind", 719);
+    fail_next_entry_kind(&h.new_path(), std::io::ErrorKind::NotFound);
+    h.run_to_idle();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut fired = 0;
+    while std::time::Instant::now() < deadline {
+        let step = h.engine.step(h.now);
+        if step.notices > 0 {
+            fired = step.notices;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        fired, 1,
+        "an entry that says missing during one walk must not be marked gone"
+    );
+    assert_eq!(h.notices.lock().unwrap().len(), 1);
+    clear_walk_failures();
+}
+
+#[test]
+fn renamed_reminder_comes_when_file_metadata_says_missing_once() {
+    let _serial = test_lock();
+    clear_walk_failures();
+    let mut h = renamed_timer_harness("ligpit-reminders-missing-metadata", 720);
+    fail_next_symlink_metadata(&h.new_path(), std::io::ErrorKind::NotFound);
+    h.run_to_idle();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut fired = 0;
+    while std::time::Instant::now() < deadline {
+        let step = h.engine.step(h.now);
+        if step.notices > 0 {
+            fired = step.notices;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        fired, 1,
+        "a file whose details say missing during one walk must not be marked gone"
+    );
+    assert_eq!(h.notices.lock().unwrap().len(), 1);
+    clear_walk_failures();
+}
+
+#[test]
+fn renamed_reminder_comes_when_listed_folder_says_missing_once() {
+    let _serial = test_lock();
+    clear_walk_failures();
+    let mut h = renamed_timer_harness("ligpit-reminders-missing-listed-folder", 721);
+    fail_next_read_dir(
+        &h.fixture.root.join("Bills").join("2026"),
+        std::io::ErrorKind::NotFound,
+    );
+    h.run_to_idle();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut fired = 0;
+    while std::time::Instant::now() < deadline {
+        let step = h.engine.step(h.now);
+        if step.notices > 0 {
+            fired = step.notices;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        fired, 1,
+        "a listed folder that says missing during one walk must not mark its paper gone"
+    );
+    assert_eq!(h.notices.lock().unwrap().len(), 1);
+    clear_walk_failures();
+}
+
+#[test]
+fn lasting_lock_keeps_search_pending_with_longer_timer_waits() {
+    let _serial = test_lock();
+    clear_walk_failures();
+    let mut h = renamed_timer_harness("ligpit-reminders-lock-backoff", 717);
+    fail_always_hash_open(&h.new_path(), std::io::ErrorKind::PermissionDenied);
+    let expected_waits = [5, 10, 20, 40, 80, 160, 300, 300];
+    for (step_index, seconds) in expected_waits.into_iter().enumerate() {
+        reset_search_stats();
+        let step = h.engine.step(h.now);
+        assert_eq!(step.notices, 0, "locked paper did not fire yet");
+        assert_eq!(
+            step.wait,
+            Some(Duration::from_secs(seconds)),
+            "wait after attempt {step_index}"
+        );
+        wait_for_search_idle();
+        assert_eq!(
+            search_walks(),
+            1,
+            "one walk per timer step while the lock lasts"
+        );
+    }
+    clear_walk_failures();
+    reset_search_stats();
+    let step = h.engine.step(h.now);
+    assert_eq!(step.notices, 0);
+    wait_for_search_idle();
+    let step = h.next_step();
+    assert_eq!(
+        step.notices, 1,
+        "the waiting reminder fires once the lasting lock clears"
+    );
+    assert_eq!(h.notices.lock().unwrap().len(), 1);
+    assert_eq!(
+        metadata_of(&h.fixture, &h.sha).last_known_rel_path,
+        "Bills/2026/new-locked.pdf"
+    );
+    clear_walk_failures();
 }
 
 #[test]
