@@ -29,3 +29,13 @@ test('light desk Remove… is readable over the paper shadow', async ({ page }) 
   expect(got.length).toBeGreaterThan(0);
   for (const item of got) expect(item.ratio, `${item.selector} "${item.text}"`).toBeGreaterThanOrEqual(4.5);
 });
+
+test('light About addresses are readable beside the letter shadow', async ({ page }) => {
+  for (const scene of ['about', 'update-about-on']) {
+    await openScene(page, scene, 'light');
+    const got = await ratios(page, (selector, text) => selector.includes('span.mono') && text.startsWith('https://'));
+    console.log('Q95 spot2', scene, JSON.stringify(got));
+    expect(got.length, scene).toBe(2);
+    for (const item of got) expect(item.ratio, `${scene} ${item.selector}`).toBeGreaterThanOrEqual(4.5);
+  }
+});
