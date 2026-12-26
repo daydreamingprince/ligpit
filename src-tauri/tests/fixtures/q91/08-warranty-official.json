@@ -1,0 +1,228 @@
+[
+  {
+    "id": "q91-071",
+    "country": "DE",
+    "kind": "invoice",
+    "group": "warranty_repair",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "ELEKTRO MEISTER\nDatum: 22.08.2025\n\nReparatur               245,00 €\nErsatzteil               38,50 €\nRabatt                  -15,00 €\nZwischensumme           268,50 €\nMwSt. 19% enthalten      42,88 €\nGesamt                  268,50 EUR\nBar                     300,00\nRückgeld                 31,50\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 26850,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Gesamt 268,50 EUR after the discount with MwSt included.",
+      "expected_date": "2025-08-22",
+      "expected_end_date": null,
+      "date_asks": false
+    }
+  },
+  {
+    "id": "q91-072",
+    "country": "FR",
+    "kind": "invoice",
+    "group": "warranty_repair",
+    "faults": [
+      "amount_next_line"
+    ],
+    "date_order": "dmy",
+    "text": "GARAGE DU PARC\nDate: 01/01/2023\n\nMain-d'œuvre            180,00 €\nPièces                   95,50 €\nRemise                  -20,00 €\nTotal TTC               255,50 €\nAcompte versé           -80,00 €\nReste à payer\n175,50 EUR\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 17550,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Reste à payer has 175,50 EUR on the next line after the 80,00 deposit; that is the balance due.",
+      "expected_date": "2023-01-01",
+      "expected_end_date": null,
+      "date_asks": false
+    }
+  },
+  {
+    "id": "q91-073",
+    "country": "JP",
+    "kind": "bill",
+    "group": "official",
+    "faults": [
+      "o_for_zero"
+    ],
+    "date_order": "ymd",
+    "text": "自動車税 納付書\n令和6年度\n発行日 令和6年6月8日\n納期限 令和6年8月25日\n納付金額 ¥39,5OO\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 39500,
+      "currency": "JPY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "納付金額 reads ¥39,5OO with letter O for zero; it is ¥39,500 zero-decimal yen for Reiwa 7.",
+      "expected_date": "2024-06-08",
+      "expected_end_date": "2024-08-25",
+      "date_asks": false
+    }
+  },
+  {
+    "id": "q91-074",
+    "country": "TH",
+    "kind": "receipt",
+    "group": "official",
+    "faults": [
+      "amount_next_line"
+    ],
+    "date_order": "dmy",
+    "text": "ใบเสร็จรับเงินค่าภาษีที่ดิน\nวันที่ 15 พฤศจิกายน 2568\nที่ดิน                1,250.00 บาท\nส่วนลด                -250.00 บาท\nยอดชำระ\n1,000.00 บาท\nชำระโดยเงินสด\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 100000,
+      "currency": "THB",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "ยอดชำระ has 1,000.00 baht on the next line after the discount; the year is Buddhist 2568.",
+      "expected_date": "2025-11-15",
+      "expected_end_date": null,
+      "date_asks": false
+    }
+  },
+  {
+    "id": "q91-075",
+    "country": "CN",
+    "kind": "receipt",
+    "group": "official",
+    "faults": [
+      "broken_lines"
+    ],
+    "date_order": "ymd",
+    "text": "税务局 完税证明\n2023年4月22日\n税额                   ¥1,234.56\n滞纳金                     ¥0.00\n合\n计                   ¥1,234.56\n已缴                   ¥1,234.56\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123456,
+      "currency": "CNY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "合计 is split across two lines and reads ¥1,234.56 yuan.",
+      "expected_date": "2023-04-22",
+      "expected_end_date": null,
+      "date_asks": false
+    }
+  },
+  {
+    "id": "q91-076",
+    "country": "BR",
+    "kind": "bill",
+    "group": "official",
+    "faults": [
+      "two_columns"
+    ],
+    "date_order": "dmy",
+    "text": "DETRAN — AUTO DE INFRAÇÃO\nData 1 de setembro de 2024\n\nMulta\nDesconto 20%\nTotal a pagar\nR$ 293,47\n-R$ 58,69\nR$ 234,78\nVencimento 02/10/2024\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 23478,
+      "currency": "BRL",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Labels and reais amounts are read as two columns; Total a pagar is R$ 234,78 after the 20% discount.",
+      "expected_date": "2024-09-01",
+      "expected_end_date": "2024-10-02",
+      "date_asks": false
+    }
+  },
+  {
+    "id": "q91-077",
+    "country": "US",
+    "kind": "bill",
+    "group": "official",
+    "faults": [],
+    "date_order": "mdy",
+    "text": "STATE REVENUE OFFICE\nState of Ohio\nNotice date: 02/08/2025\n\nTax due               $1,234.00\nPenalty                   $0.00\nInterest                  $0.00\nTotal due             $1,234.00\nPay by 03/12/2025\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 123400,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total due is $1,234.00; the Ohio state address settles US dollars.",
+      "expected_date": "2025-02-08",
+      "expected_end_date": "2025-03-12",
+      "date_asks": false
+    }
+  },
+  {
+    "id": "q91-078",
+    "country": "CH",
+    "kind": "bill",
+    "group": "official",
+    "faults": [
+      "o_for_zero"
+    ],
+    "date_order": "dmy",
+    "text": "GEMEINDEVERWALTUNG\nGebührenrechnung\nDatum: 15.07.2023\n\nGebühr                    CHF 86.40\nMwSt. nicht anwendbar\nTotal                     CHF 86.4O\nZahlbar bis 15.08.2023\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 8640,
+      "currency": "CHF",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total reads CHF 86.4O with letter O for zero; the fee line confirms CHF 86.40.",
+      "expected_date": "2023-07-15",
+      "expected_end_date": "2023-08-15",
+      "date_asks": false
+    }
+  },
+  {
+    "id": "q91-079",
+    "country": "AE",
+    "kind": "bill",
+    "group": "official",
+    "faults": [
+      "broken_lines"
+    ],
+    "date_order": "dmy",
+    "text": "MINISTRY OF LABOUR\nDate: 22/12/2024\n\nFine                   AED 500.00\nLate fee               AED  50.00\nTot\nal                     AED 550.00\nPaid                   AED 550.00\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 55000,
+      "currency": "AED",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total is split across two lines and reads AED 550.00.",
+      "expected_date": "2024-12-22",
+      "expected_end_date": null,
+      "date_asks": false
+    }
+  },
+  {
+    "id": "q91-080",
+    "country": "GB",
+    "kind": "refund",
+    "group": "shop",
+    "faults": [
+      "amount_next_line"
+    ],
+    "date_order": "dmy",
+    "text": "GLOBAL TECH STORE\nRefund receipt\nDate: 1 May 2025\n\nReturned charger\n$18.50\nRefund to original card\n$18.50\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 1850,
+      "currency": null,
+      "direction": "in",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "The refund comes in at $18.50, but a bare dollar sign with no country or shop clue leaves the currency for the person to choose.",
+      "expected_date": "2025-05-01",
+      "expected_end_date": null,
+      "date_asks": false
+    }
+  }
+]

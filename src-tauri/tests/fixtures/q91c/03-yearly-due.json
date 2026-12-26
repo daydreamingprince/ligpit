@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91c-r3-01",
+    "rule": "yearly_due",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "GYM MEMBERSHIP\nAnnual total USD 600.00\nDue now USD 50.00\n",
+    "expected": {
+      "amount_minor": 5000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 60000,
+      "why": "The amount due now beats the annual total."
+    }
+  },
+  {
+    "id": "q91c-r3-02",
+    "rule": "yearly_due",
+    "language": "en",
+    "country": "GB",
+    "kind": "receipt",
+    "text": "INSURANCE\nTotal for the year GBP 480.00\nDue today GBP 40.00\n",
+    "expected": {
+      "amount_minor": 4000,
+      "asks": false,
+      "currency": "GBP",
+      "first_total_minor": 48000,
+      "why": "Due today is the answer beside a total for the year."
+    }
+  },
+  {
+    "id": "q91c-r3-03",
+    "rule": "yearly_due",
+    "language": "en",
+    "country": "CA",
+    "kind": "receipt",
+    "text": "MOBILE PLAN\nContract total CAD 720.00\nThis month CAD 60.00\n",
+    "expected": {
+      "amount_minor": 6000,
+      "asks": false,
+      "currency": "CAD",
+      "first_total_minor": 72000,
+      "why": "This month is the answer beside a contract total."
+    }
+  },
+  {
+    "id": "q91c-r3-04",
+    "rule": "yearly_due",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "LEASE\nTotal of payments USD 4,800.00\nDue now USD 400.00\n",
+    "expected": {
+      "amount_minor": 40000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 480000,
+      "why": "Due now is the answer beside a total of payments."
+    }
+  },
+  {
+    "id": "q91c-r3-05",
+    "rule": "yearly_due",
+    "language": "es",
+    "country": "ES",
+    "kind": "receipt",
+    "text": "GIMNASIO\nTotal anual EUR 540,00\nA pagar ahora EUR 45,00\n",
+    "expected": {
+      "amount_minor": 4500,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 54000,
+      "why": "Spanish a pagar ahora beats total anual."
+    }
+  },
+  {
+    "id": "q91c-r3-06",
+    "rule": "yearly_due",
+    "language": "fr",
+    "country": "FR",
+    "kind": "receipt",
+    "text": "ASSURANCE\nTotal de l'annee EUR 360,00\nDu aujourd'hui EUR 30,00\n",
+    "expected": {
+      "amount_minor": 3000,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 36000,
+      "why": "French du aujourd'hui beats total de l'annee."
+    }
+  },
+  {
+    "id": "q91c-r3-07",
+    "rule": "yearly_due",
+    "language": "de",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "VEREIN\nGesamt Jahr EUR 240,00\nJetzt fallig EUR 20,00\n",
+    "expected": {
+      "amount_minor": 2000,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 24000,
+      "why": "German jetzt fallig beats a yearly total."
+    }
+  },
+  {
+    "id": "q91c-r3-08",
+    "rule": "yearly_due",
+    "language": "ja",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "会員証\n年間合計 JPY 12,000\n今月 JPY 1,000\n",
+    "expected": {
+      "amount_minor": 1000,
+      "asks": false,
+      "currency": "JPY",
+      "first_total_minor": 12000,
+      "why": "Japanese this month beats the yearly total."
+    }
+  },
+  {
+    "id": "q91c-r3-09",
+    "rule": "yearly_due",
+    "language": "fil",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "BAYAD\nKabuuan ng taon PHP 12,000.00\nBayaran ngayon PHP 1,000.00\n",
+    "expected": {
+      "amount_minor": 100000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 1200000,
+      "why": "Filipino bayaran ngayon beats the total for the year."
+    }
+  },
+  {
+    "id": "q91c-r3-10",
+    "rule": "yearly_due",
+    "language": "it",
+    "country": "IT",
+    "kind": "receipt",
+    "text": "PALESTRA\nTotale annuo EUR 600,00\nDa pagare oggi EUR 50,00\n",
+    "expected": {
+      "amount_minor": 5000,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 60000,
+      "why": "Italian da pagare oggi beats totale annuo."
+    }
+  },
+  {
+    "id": "q91c-r3-11",
+    "rule": "yearly_due",
+    "language": "pt",
+    "country": "BR",
+    "kind": "receipt",
+    "text": "ACADEMIA\nTotal anual BRL 1.200,00\nA pagar hoje BRL 100,00\n",
+    "expected": {
+      "amount_minor": 10000,
+      "asks": false,
+      "currency": "BRL",
+      "first_total_minor": 120000,
+      "why": "Portuguese a pagar hoje beats total anual."
+    }
+  },
+  {
+    "id": "q91c-r3-12",
+    "rule": "yearly_due",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "MEMBERSHIP\nAnnual total USD 600.00\nDue now USD 50.00\nDue now USD 60.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": 60000,
+      "why": "Two conflicting due-now lines leave the amount due uncertain, so ask."
+    }
+  }
+]

@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91b-r3-01",
+    "rule": "total_inside_label",
+    "language": "tr",
+    "country": "TR",
+    "kind": "receipt",
+    "text": "MARKET\nDomates TRY 30,00\nTOPLAM İNDİRİM TRY 10,00\nTOPLAM TRY 100,00\n",
+    "expected": {
+      "amount_minor": 10000,
+      "asks": false,
+      "currency": "TRY",
+      "first_total_minor": 1000,
+      "why": "TOPLAM İNDİRİM is a discount total; TOPLAM is the total."
+    }
+  },
+  {
+    "id": "q91b-r3-02",
+    "rule": "total_inside_label",
+    "language": "tr",
+    "country": "TR",
+    "kind": "receipt",
+    "text": "MAGAZA\nTOPLAM KDV TRY 18,00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "TRY",
+      "first_total_minor": 1800,
+      "why": "A tax total with no other total must ask."
+    }
+  },
+  {
+    "id": "q91b-r3-03",
+    "rule": "total_inside_label",
+    "language": "tr",
+    "country": "TR",
+    "kind": "receipt",
+    "text": "LOKANTA\nAra Toplam TRY 100,00\nServis TRY 10,00\nGenel Toplam TRY 110,00\n",
+    "expected": {
+      "amount_minor": 11000,
+      "asks": false,
+      "currency": "TRY",
+      "first_total_minor": 10000,
+      "why": "Ara Toplam is a subtotal; Genel Toplam is the total."
+    }
+  },
+  {
+    "id": "q91b-r3-04",
+    "rule": "total_inside_label",
+    "language": "pl",
+    "country": "PL",
+    "kind": "invoice",
+    "text": "SKLEP\nRazem netto PLN 100,00\nRazem VAT PLN 23,00\nRazem brutto PLN 123,00\n",
+    "expected": {
+      "amount_minor": 12300,
+      "asks": false,
+      "currency": "PLN",
+      "first_total_minor": 10000,
+      "why": "Razem netto and Razem VAT are parts; Razem brutto is the gross total."
+    }
+  },
+  {
+    "id": "q91b-r3-05",
+    "rule": "total_inside_label",
+    "language": "pl",
+    "country": "PL",
+    "kind": "receipt",
+    "text": "SKLEP\nRazem rabaty PLN 10,00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PLN",
+      "first_total_minor": 1000,
+      "why": "A discount total with no other total must ask."
+    }
+  },
+  {
+    "id": "q91b-r3-06",
+    "rule": "total_inside_label",
+    "language": "ar",
+    "country": "SA",
+    "kind": "receipt",
+    "text": "متجر\nالمجموع الفرعي 100.00 ريال\nضريبة القيمة المضافة 15.00 ريال\nالمجموع 115.00 ريال\nالرياض\n",
+    "expected": {
+      "amount_minor": 11500,
+      "asks": false,
+      "currency": "SAR",
+      "first_total_minor": 10000,
+      "why": "Al-majmu al-far'i is a subtotal; Al-majmu is the total."
+    }
+  },
+  {
+    "id": "q91b-r3-07",
+    "rule": "total_inside_label",
+    "language": "ar",
+    "country": "SA",
+    "kind": "receipt",
+    "text": "متجر\nالرياض\nالمجموع قبل الضريبة 100.00 ريال\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "SAR",
+      "first_total_minor": 10000,
+      "why": "A total before tax with no other total must ask."
+    }
+  },
+  {
+    "id": "q91b-r3-08",
+    "rule": "total_inside_label",
+    "language": "zh",
+    "country": "CN",
+    "kind": "receipt",
+    "text": "超市\n上海\n合计 折扣 CNY 10.00\n合计 CNY 90.00\n",
+    "expected": {
+      "amount_minor": 9000,
+      "asks": false,
+      "currency": "CNY",
+      "first_total_minor": 1000,
+      "why": "The discount total is not the total; the second 合计 is."
+    }
+  },
+  {
+    "id": "q91b-r3-09",
+    "rule": "total_inside_label",
+    "language": "zh",
+    "country": "CN",
+    "kind": "receipt",
+    "text": "商店\n税额 合计 CNY 13.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "CNY",
+      "first_total_minor": 1300,
+      "why": "A tax total with no other total must ask."
+    }
+  },
+  {
+    "id": "q91b-r3-10",
+    "rule": "total_inside_label",
+    "language": "ja",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "スーパー\n令和7年5月1日\n小計 ¥1,000\n消費税等 合計 ¥100\n合計 ¥1,100\n",
+    "expected": {
+      "amount_minor": 1100,
+      "asks": false,
+      "currency": "JPY",
+      "first_total_minor": 100,
+      "why": "The tax total is not the total; the final 合計 is."
+    }
+  },
+  {
+    "id": "q91b-r3-11",
+    "rule": "total_inside_label",
+    "language": "ja",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "店\n令和7年5月1日\n合計 点数 3\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "JPY",
+      "first_total_minor": 3,
+      "why": "A points total with no other total must ask."
+    }
+  },
+  {
+    "id": "q91b-r3-12",
+    "rule": "total_inside_label",
+    "language": "th",
+    "country": "TH",
+    "kind": "receipt",
+    "text": "ร้านค้า\nรวม ส่วนลด THB 20.00\nรวม THB 100.00\n",
+    "expected": {
+      "amount_minor": 10000,
+      "asks": false,
+      "currency": "THB",
+      "first_total_minor": 2000,
+      "why": "The discount total is not the total; the second รวม is."
+    }
+  }
+]

@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91b-r4-01",
+    "rule": "after_discount",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "CORNER BOOKS\nSubtotal USD 100.00\nTotal USD 100.00\nDiscount -10.00 USD\nPaid USD 90.00\n",
+    "expected": {
+      "amount_minor": 9000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 10000,
+      "why": "The discount proves the lower paid amount after the total."
+    }
+  },
+  {
+    "id": "q91b-r4-02",
+    "rule": "after_discount",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "NEWS STAND\nTotal USD 100.00\nDiscount -10.00 USD\nPaid USD 95.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": 10000,
+      "why": "The discount does not add up to the lower paid amount, so ask."
+    }
+  },
+  {
+    "id": "q91b-r4-03",
+    "rule": "after_discount",
+    "language": "zh",
+    "country": "CN",
+    "kind": "receipt",
+    "text": "永康超市\n大米 CNY 60.00\n合计 CNY 100.00\n折扣 -10.00 CNY\n实付 CNY 90.00\n",
+    "expected": {
+      "amount_minor": 9000,
+      "asks": false,
+      "currency": "CNY",
+      "first_total_minor": 10000,
+      "why": "The discount proves the lower amount actually paid."
+    }
+  },
+  {
+    "id": "q91b-r4-04",
+    "rule": "after_discount",
+    "language": "zh",
+    "country": "CN",
+    "kind": "receipt",
+    "text": "百货商店\n商品 CNY 150.00\n总计 CNY 200.00\n优惠 -20.00 CNY\n实收 CNY 180.00\n",
+    "expected": {
+      "amount_minor": 18000,
+      "asks": false,
+      "currency": "CNY",
+      "first_total_minor": 20000,
+      "why": "The discount proves the lower amount received."
+    }
+  },
+  {
+    "id": "q91b-r4-05",
+    "rule": "after_discount",
+    "language": "zh",
+    "country": "CN",
+    "kind": "receipt",
+    "text": "便利店\n合计 CNY 100.00\n折扣 -10.00 CNY\n实付 CNY 85.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "CNY",
+      "first_total_minor": 10000,
+      "why": "The discount does not add up to the lower paid amount, so ask."
+    }
+  },
+  {
+    "id": "q91b-r4-06",
+    "rule": "after_discount",
+    "language": "ja",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "スーパー\n令和7年5月1日\n合計 ¥1,100\n割引 -¥100\nお支払 ¥1,000\n",
+    "expected": {
+      "amount_minor": 1000,
+      "asks": false,
+      "currency": "JPY",
+      "first_total_minor": 1100,
+      "why": "The discount proves the lower amount paid."
+    }
+  },
+  {
+    "id": "q91b-r4-07",
+    "rule": "after_discount",
+    "language": "ja",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "ドラッグストア\n令和7年6月2日\n合計 ¥1,000\n割引 -¥100\nお支払 ¥950\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "JPY",
+      "first_total_minor": 1000,
+      "why": "The discount does not add up to the lower paid amount, so ask."
+    }
+  },
+  {
+    "id": "q91b-r4-08",
+    "rule": "after_discount",
+    "language": "tr",
+    "country": "TR",
+    "kind": "receipt",
+    "text": "MAĞAZA\nToplam TRY 200,00\nİndirim -20,00 TRY\nÖdenecek TRY 180,00\n",
+    "expected": {
+      "amount_minor": 18000,
+      "asks": false,
+      "currency": "TRY",
+      "first_total_minor": 20000,
+      "why": "The discount proves the lower amount due."
+    }
+  },
+  {
+    "id": "q91b-r4-09",
+    "rule": "after_discount",
+    "language": "tr",
+    "country": "TR",
+    "kind": "receipt",
+    "text": "BAKKAL\nToplam TRY 100,00\nİndirim -10,00 TRY\nÖdenecek TRY 95,00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "TRY",
+      "first_total_minor": 10000,
+      "why": "The discount does not add up to the lower amount due, so ask."
+    }
+  },
+  {
+    "id": "q91b-r4-10",
+    "rule": "after_discount",
+    "language": "th",
+    "country": "TH",
+    "kind": "receipt",
+    "text": "ร้านค้า\nรวม THB 500.00\nส่วนลด -50.00 THB\nยอดชำระ THB 450.00\n",
+    "expected": {
+      "amount_minor": 45000,
+      "asks": false,
+      "currency": "THB",
+      "first_total_minor": 50000,
+      "why": "The discount proves the lower amount paid."
+    }
+  },
+  {
+    "id": "q91b-r4-11",
+    "rule": "after_discount",
+    "language": "th",
+    "country": "TH",
+    "kind": "receipt",
+    "text": "ร้านค้า\nรวม THB 500.00\nส่วนลด -50.00 THB\nยอดชำระ THB 460.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "THB",
+      "first_total_minor": 50000,
+      "why": "The discount does not add up to the lower amount paid, so ask."
+    }
+  },
+  {
+    "id": "q91b-r4-12",
+    "rule": "after_discount",
+    "language": "es",
+    "country": "ES",
+    "kind": "receipt",
+    "text": "TIENDA\nTotal EUR 80,00\nDescuento -8,00 EUR\nPagado EUR 72,00\n",
+    "expected": {
+      "amount_minor": 7200,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 8000,
+      "why": "The discount proves the lower amount paid."
+    }
+  }
+]

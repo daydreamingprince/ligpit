@@ -1,0 +1,227 @@
+[
+  {
+    "id": "q91-031",
+    "country": "DE",
+    "kind": "bill",
+    "group": "household_bill",
+    "faults": [
+      "two_columns"
+    ],
+    "date_order": "dmy",
+    "text": "STADTWERKE RHEINLAND\nAbrechnung Strom\nKunden-Nr. 00000000\nZeitraum 11.11.2024–08.12.2024\nDatum: 22.12.2024\n\nVorheriger Saldo\nZahlung erhalten\nNeuer Saldo\nAbschlag März\nGesamtbetrag fällig\n45,20 €\n-45,20 €\n0,00 €\n62,80 €\n62,80 €\nZahlbar bis 08.01.2025\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 6280,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Labels and euro amounts are read as two columns; Gesamtbetrag fällig is the last amount 62,80 EUR after the old balance was paid.",
+      "expected_date": "2024-12-22",
+      "expected_end_date": "2025-01-08",
+      "date_asks": false
+    }
+  },
+  {
+    "id": "q91-032",
+    "country": "FR",
+    "kind": "bill",
+    "group": "household_bill",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "ÉLECTRICITÉ DE LOIRE\nFacture d'électricité\nDate: 01/05/2025\n\nSolde précédent          120,00 €\nPaiement reçu           -120,00 €\nConsommation avril      89,50 €\nTVA 20% incluse           14,92 €\nNouveau montant à payer   89,50 EUR\nPrélèvement le 18/05/2025\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 8950,
+      "currency": "EUR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "The old balance was paid; Nouveau montant à payer is 89,50 EUR with TVA included.",
+      "expected_date": "2025-05-01",
+      "expected_end_date": "2025-05-18",
+      "date_asks": false
+    }
+  },
+  {
+    "id": "q91-033",
+    "country": "GB",
+    "kind": "bill",
+    "group": "household_bill",
+    "faults": [
+      "amount_next_line"
+    ],
+    "date_order": "dmy",
+    "text": "THAMES VALLEY WATER\nBill date: 08/10/2023\n\nPrevious balance          £34.20\nPayments received        -£34.20\nWater charges             £42.10\nSewerage charges          £16.80\nTotal amount due\n£58.90\nDirect Debit collected     £0.00\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 5890,
+      "currency": "GBP",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total amount due has £58.90 on the next line after the old balance is cleared.",
+      "expected_date": "2023-10-08",
+      "date_asks": false,
+      "expected_end_date": null
+    }
+  },
+  {
+    "id": "q91-034",
+    "country": "US",
+    "kind": "bill",
+    "group": "household_bill",
+    "faults": [],
+    "date_order": "mdy",
+    "text": "NORTHSTAR MOBILE\nStatement date: 03/15/2024\n\nPrevious balance          $40.00\nPayment received         -$40.00\nMonthly plan              $45.00\nData overage               $5.00\nTaxes and fees             $5.00\nTotal due                 $55.00\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 5500,
+      "currency": "USD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total due is $55.00 after the previous balance was paid, with taxes added.",
+      "expected_date": "2024-03-15",
+      "date_asks": false,
+      "expected_end_date": null
+    }
+  },
+  {
+    "id": "q91-035",
+    "country": "CA",
+    "kind": "bill",
+    "group": "household_bill",
+    "faults": [
+      "two_columns"
+    ],
+    "date_order": "mdy",
+    "text": "MAPLE COURT APARTMENTS\nRent Notice — August 2025\nDate: 08/22/2025\n\nMonthly rent\nParking\nLate fee\nTotal due\nPaid by e-transfer\nCAD 1,450.00\nCAD 50.00\nCAD 0.00\nCAD 1,500.00\nCAD 1,500.00\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 150000,
+      "currency": "CAD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Labels and CAD amounts are read as two columns; Total due is CAD 1,500.00.",
+      "expected_date": "2025-08-22",
+      "expected_end_date": null,
+      "date_asks": false
+    }
+  },
+  {
+    "id": "q91-036",
+    "country": "JP",
+    "kind": "invoice",
+    "group": "household_bill",
+    "faults": [
+      "broken_lines"
+    ],
+    "date_order": "ymd",
+    "text": "東京日本語学校\n請求書\n令和5年1月1日\n\n授業料（2月分）        ¥120,000\n入学金                  ¥30,000\n教材費                   ¥8,000\n合\n計                   ¥158,000\nお支払い期限 令和5年1月18日\n振込先 みずほ銀行 000\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 158000,
+      "currency": "JPY",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "The 合計 label is split across two lines; ¥158,000 is zero-decimal yen for Reiwa 7.",
+      "expected_date": "2023-01-01",
+      "expected_end_date": "2023-01-18",
+      "date_asks": false
+    }
+  },
+  {
+    "id": "q91-037",
+    "country": "IN",
+    "kind": "bill",
+    "group": "household_bill",
+    "faults": [
+      "broken_lines",
+      "amount_next_line"
+    ],
+    "date_order": "dmy",
+    "text": "VIDARBHA POWER DISTRIBUTION\nBill Date: 08-06-2024\n\nPrevious balance         ₹1,240.00\nPayment received        -₹1,240.00\nCurrent charges          ₹2,356.00\nElectricity duty 5%        ₹117.80\nAmou\nnt due\n₹2,473.80\nDue date 25-06-2024\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 247380,
+      "currency": "INR",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Amount due is broken across two lines and its rupee figure is on the following line after the paid old balance.",
+      "expected_date": "2024-06-08",
+      "expected_end_date": "2024-06-25",
+      "date_asks": false
+    }
+  },
+  {
+    "id": "q91-038",
+    "country": "BR",
+    "kind": "bill",
+    "group": "household_bill",
+    "faults": [],
+    "date_order": "dmy",
+    "text": "ÁGUAS DA SERRA\nConta de água\nData 15/11/2025\n\nSaldo anterior           R$ 78,90\nPagamento                -R$ 78,90\nConsumo do mês           R$ 92,30\nTotal a pagar            R$ 92,30\nPIX                      R$ 92,30\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 9230,
+      "currency": "BRL",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total a pagar is R$ 92,30 after the previous water balance was paid.",
+      "expected_date": "2025-11-15",
+      "date_asks": false,
+      "expected_end_date": null
+    }
+  },
+  {
+    "id": "q91-039",
+    "country": "KW",
+    "kind": "bill",
+    "group": "household_bill",
+    "faults": [
+      "amount_next_line"
+    ],
+    "date_order": "dmy",
+    "text": "GULF MOBILE\nفاتورة الهاتف\nDate: 22/04/2023\n\nPrevious balance       KWD 3.250\nCurrent charges        KWD 9.095\nTotal due\nKWD 12.345\nPaid by KNET          KWD 12.345\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 12345,
+      "currency": "KWD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total due is KWD 12.345 on the line after its label; Kuwaiti dinar has three decimals.",
+      "expected_date": "2023-04-22",
+      "date_asks": false,
+      "expected_end_date": null
+    }
+  },
+  {
+    "id": "q91-040",
+    "country": "BH",
+    "kind": "bill",
+    "group": "household_bill",
+    "faults": [
+      "amount_next_line"
+    ],
+    "date_order": "dmy",
+    "text": "MANAMA UTILITIES\nBill date: 01/09/2024\n\nElectricity              BHD 32.450\nWater                    BHD 10.220\nSubtotal                 BHD 42.670\nVAT 10%                   BHD 4.267\nTotal due\nBHD 46.937\n",
+    "choices": {},
+    "expected": {
+      "amount_minor": 46937,
+      "currency": "BHD",
+      "direction": "out",
+      "needs_check": false,
+      "currency_is_guess": false,
+      "why": "Total due is BHD 46.937 on the next line with 10% VAT added; Bahraini dinar has three decimals.",
+      "expected_date": "2024-09-01",
+      "date_asks": false,
+      "expected_end_date": null
+    }
+  }
+]

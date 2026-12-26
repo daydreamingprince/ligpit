@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91c-r4-01",
+    "rule": "card_statement",
+    "language": "en",
+    "country": "US",
+    "kind": "bill",
+    "text": "HARBOR CARD\nPrevious Balance USD 400.00\nPayments -USD 100.00\nNew Purchases USD 50.00\nNEW BALANCE USD 350.00\nMINIMUM PAYMENT DUE USD 35.00\n",
+    "expected": {
+      "amount_minor": 35000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 35000,
+      "why": "The statement rows add up to the new balance, so it is sure despite the minimum payment."
+    }
+  },
+  {
+    "id": "q91c-r4-02",
+    "rule": "card_statement",
+    "language": "en",
+    "country": "US",
+    "kind": "bill",
+    "text": "HARBOR CARD\nPrevious Balance USD 400.00\nNew Balance USD 350.00\n",
+    "expected": {
+      "amount_minor": 35000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 35000,
+      "why": "A new balance with no minimum payment is read without asking."
+    }
+  },
+  {
+    "id": "q91c-r4-03",
+    "rule": "card_statement",
+    "language": "en",
+    "country": "US",
+    "kind": "bill",
+    "text": "HARBOR CARD\nStatement Balance USD 1,234.50\nMinimum Payment Due USD 35.00\nPayment Due Date 2026-04-12\n",
+    "expected": {
+      "amount_minor": 123450,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 123450,
+      "why": "A plain statement balance keeps its ordinary answer beside a minimum payment."
+    }
+  },
+  {
+    "id": "q91c-r4-04",
+    "rule": "card_statement",
+    "language": "es",
+    "country": "ES",
+    "kind": "bill",
+    "text": "TARJETA\nSaldo anterior EUR 300,00\nPagos -EUR 50,00\nCompras EUR 20,00\nNUEVO SALDO EUR 270,00\nPAGO MINIMO EUR 27,00\n",
+    "expected": {
+      "amount_minor": 27000,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 27000,
+      "why": "Spanish statement rows add up to the nuevo saldo, so it is sure."
+    }
+  },
+  {
+    "id": "q91c-r4-05",
+    "rule": "card_statement",
+    "language": "fr",
+    "country": "FR",
+    "kind": "bill",
+    "text": "CARTE\nSolde precedent EUR 500,00\nPaiements -EUR 100,00\nAchats EUR 50,00\nNOUVEAU SOLDE EUR 450,00\nPAIEMENT MINIMUM EUR 45,00\n",
+    "expected": {
+      "amount_minor": 45000,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 45000,
+      "why": "French statement rows add up to the nouveau solde, so it is sure."
+    }
+  },
+  {
+    "id": "q91c-r4-06",
+    "rule": "card_statement",
+    "language": "de",
+    "country": "DE",
+    "kind": "bill",
+    "text": "KARTE\nAlter Saldo EUR 200,00\nNeuer Saldo EUR 180,00\n",
+    "expected": {
+      "amount_minor": 18000,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 18000,
+      "why": "A German new balance with no minimum payment is read without asking."
+    }
+  },
+  {
+    "id": "q91c-r4-07",
+    "rule": "card_statement",
+    "language": "en",
+    "country": "US",
+    "kind": "bill",
+    "text": "HARBOR UTILITIES\nTotal Amount Due USD 120.00\nMinimum Payment Due USD 20.00\n",
+    "expected": {
+      "amount_minor": 12000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 12000,
+      "why": "A total amount due stays the answer beside a minimum payment."
+    }
+  },
+  {
+    "id": "q91c-r4-08",
+    "rule": "card_statement",
+    "language": "ja",
+    "country": "JP",
+    "kind": "bill",
+    "text": "カード明細\n前回残高 JPY 10,000\n利用額 JPY 3,000\n今回残高 JPY 13,000\n最低支払額 JPY 1,300\n",
+    "expected": {
+      "amount_minor": 13000,
+      "asks": false,
+      "currency": "JPY",
+      "first_total_minor": 13000,
+      "why": "Japanese rows add up to the current balance, so it is sure."
+    }
+  },
+  {
+    "id": "q91c-r4-09",
+    "rule": "card_statement",
+    "language": "en",
+    "country": "US",
+    "kind": "bill",
+    "text": "HARBOR CARD\nPrevious Balance USD 500.00\nNEW BALANCE USD 480.00\nMINIMUM PAYMENT DUE USD 48.00\n",
+    "expected": {
+      "amount_minor": 48000,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": 48000,
+      "why": "The rows do not add up to the new balance beside the minimum payment, so ask."
+    }
+  },
+  {
+    "id": "q91c-r4-10",
+    "rule": "card_statement",
+    "language": "en",
+    "country": "US",
+    "kind": "bill",
+    "text": "CARD STATEMENT\nNEW BALANCE USD 900.00\nMINIMUM PAYMENT USD 90.00\n",
+    "expected": {
+      "amount_minor": 90000,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": 90000,
+      "why": "A new balance beside a minimum payment with no rows to prove it asks."
+    }
+  },
+  {
+    "id": "q91c-r4-11",
+    "rule": "card_statement",
+    "language": "es",
+    "country": "ES",
+    "kind": "bill",
+    "text": "TARJETA\nNUEVO SALDO EUR 450,00\nPAGO MINIMO EUR 45,00\n",
+    "expected": {
+      "amount_minor": 45000,
+      "asks": true,
+      "currency": "EUR",
+      "first_total_minor": 45000,
+      "why": "Spanish new balance beside a minimum payment with no rows asks."
+    }
+  },
+  {
+    "id": "q91c-r4-12",
+    "rule": "card_statement",
+    "language": "pt",
+    "country": "BR",
+    "kind": "bill",
+    "text": "CARTAO\nSaldo anterior BRL 800,00\nPagamentos -BRL 200,00\nCompras BRL 100,00\nNOVO SALDO BRL 700,00\nPAGAMENTO MINIMO BRL 70,00\n",
+    "expected": {
+      "amount_minor": 70000,
+      "asks": false,
+      "currency": "BRL",
+      "first_total_minor": 70000,
+      "why": "Portuguese statement rows add up to the novo saldo, so it is sure."
+    }
+  }
+]

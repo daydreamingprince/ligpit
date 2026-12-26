@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91b-r1-01",
+    "rule": "fare",
+    "language": "en",
+    "country": "KE",
+    "kind": "receipt",
+    "text": "SAFARI SHUTTLE\nFare KES 150.00\n",
+    "expected": {
+      "amount_minor": 15000,
+      "asks": false,
+      "currency": "KES",
+      "first_total_minor": 15000,
+      "why": "Only the fare is printed, so the fare is the total."
+    }
+  },
+  {
+    "id": "q91b-r1-02",
+    "rule": "fare",
+    "language": "en",
+    "country": "KE",
+    "kind": "receipt",
+    "text": "RIFT VALLEY SHUTTLE\nFare KES 150.00\nPaid KES 200.00\nChange KES 50.00\n",
+    "expected": {
+      "amount_minor": 15000,
+      "asks": false,
+      "currency": "KES",
+      "first_total_minor": 15000,
+      "why": "The cash given less change agrees with the fare."
+    }
+  },
+  {
+    "id": "q91b-r1-03",
+    "rule": "fare",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "CITY CAB\nBase fare USD 12.00\nToll USD 3.00\nTip USD 2.00\nPaid USD 17.00\n",
+    "expected": {
+      "amount_minor": 1700,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 1200,
+      "why": "Fare plus toll and tip add up to the paid amount."
+    }
+  },
+  {
+    "id": "q91b-r1-04",
+    "rule": "fare",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "AIRPORT BUS\nAdult fare USD 10.00\nChild fare USD 5.00\nPaid USD 15.00\n",
+    "expected": {
+      "amount_minor": 1500,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 1000,
+      "why": "Adult and child fares add up to the paid amount."
+    }
+  },
+  {
+    "id": "q91b-r1-05",
+    "rule": "fare",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "METRO TAXI\nBase fare USD 20.00\nSurcharge USD 4.00\nFare difference USD 1.50\nPaid USD 27.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": 2000,
+      "why": "The parts add to 25.50, not the 27.00 paid, so ask."
+    }
+  },
+  {
+    "id": "q91b-r1-06",
+    "rule": "fare",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "CITY CAB\nFare USD 18.00\nToll USD 2.00\nPaid USD 25.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": 1800,
+      "why": "The paid amount does not match fare plus toll, so ask."
+    }
+  },
+  {
+    "id": "q91b-r1-07",
+    "rule": "fare",
+    "language": "es",
+    "country": "ES",
+    "kind": "receipt",
+    "text": "TAXI SOL\nTarifa EUR 9,50\nRecargo EUR 1,50\nPagado EUR 11,00\n",
+    "expected": {
+      "amount_minor": 1100,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 950,
+      "why": "Base rate plus surcharge add up to the amount paid."
+    }
+  },
+  {
+    "id": "q91b-r1-08",
+    "rule": "fare",
+    "language": "fr",
+    "country": "FR",
+    "kind": "receipt",
+    "text": "TAXI BLEU\nTarif EUR 14,00\nPéage EUR 2,50\nPayé EUR 16,50\n",
+    "expected": {
+      "amount_minor": 1650,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 1400,
+      "why": "Fare plus toll add up to the amount paid."
+    }
+  },
+  {
+    "id": "q91b-r1-09",
+    "rule": "fare",
+    "language": "tr",
+    "country": "TR",
+    "kind": "receipt",
+    "text": "TAKSİ\nÜcret TRY 80,00\nKöprü TRY 15,00\nÖdenen TRY 95,00\n",
+    "expected": {
+      "amount_minor": 9500,
+      "asks": false,
+      "currency": "TRY",
+      "first_total_minor": 8000,
+      "why": "Fare plus bridge toll add up to the amount paid."
+    }
+  },
+  {
+    "id": "q91b-r1-10",
+    "rule": "fare",
+    "language": "de",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "TAXI BERLIN\nFahrpreis EUR 12,00\nTrinkgeld EUR 2,00\nBezahlt EUR 14,00\n",
+    "expected": {
+      "amount_minor": 1400,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 1200,
+      "why": "Fare plus tip add up to the amount paid."
+    }
+  },
+  {
+    "id": "q91b-r1-11",
+    "rule": "fare",
+    "language": "zh",
+    "country": "CN",
+    "kind": "receipt",
+    "text": "出租车\n车费 CNY 30.00\n过路费 CNY 5.00\n实付 CNY 35.00\n",
+    "expected": {
+      "amount_minor": 3500,
+      "asks": false,
+      "currency": "CNY",
+      "first_total_minor": 3000,
+      "why": "Fare plus road toll add up to the amount paid."
+    }
+  },
+  {
+    "id": "q91b-r1-12",
+    "rule": "fare",
+    "language": "ja",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "タクシー\n令和7年4月2日\n運賃 ¥1,200\n高速料金 ¥300\nお支払 ¥1,500\n",
+    "expected": {
+      "amount_minor": 1500,
+      "asks": false,
+      "currency": "JPY",
+      "first_total_minor": 1200,
+      "why": "Fare plus expressway toll add up to the amount paid."
+    }
+  }
+]

@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91c-r1-01",
+    "rule": "travel",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAKAYGO\nManila, Philippines\nFare PHP 185.00\nPromo -PHP 30.00\nTotal PHP 155.00\nPaid PHP 155.00\n",
+    "expected": {
+      "amount_minor": 15500,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 15500,
+      "why": "Ride app fare less the promo below zero adds up to the clear total."
+    }
+  },
+  {
+    "id": "q91c-r1-02",
+    "rule": "travel",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "BALIWAG TRANSIT\nManila to Baguio\nSingle fare PHP 480.00\nReturn fare PHP 850.00\nPaid PHP 480.00\n",
+    "expected": {
+      "amount_minor": 48000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 48000,
+      "why": "The paid line equals one of the two listed fares, so it is sure."
+    }
+  },
+  {
+    "id": "q91c-r1-03",
+    "rule": "travel",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SEA JET FERRY\nCebu to Bohol\nFare PHP 520.00\nTerminal fee PHP 30.00\nTotal PHP 550.00\n",
+    "expected": {
+      "amount_minor": 55000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 55000,
+      "why": "Ferry fare plus the terminal fee adds up to the total."
+    }
+  },
+  {
+    "id": "q91c-r1-04",
+    "rule": "travel",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SKYWAY TOLL\nRFID reload\nToll PHP 165.00\nService fee PHP 10.00\nVAT PHP 20.00\nGrand total PHP 195.00\n",
+    "expected": {
+      "amount_minor": 19500,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 19500,
+      "why": "Toll road receipt parts add up to the grand total."
+    }
+  },
+  {
+    "id": "q91c-r1-05",
+    "rule": "travel",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "PALAWAN AIR\nManila to Puerto Princesa\nBase fare PHP 1,899.00\nTax PHP 300.00\nBag PHP 450.00\nSeat PHP 150.00\nGrand total PHP 2,799.00\n",
+    "expected": {
+      "amount_minor": 279900,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 279900,
+      "why": "Budget airline base fare, tax, bag and seat add up to the grand total."
+    }
+  },
+  {
+    "id": "q91c-r1-06",
+    "rule": "travel",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "NORTHSTAR AIR\nBase fare USD 220.00\nTaxes USD 35.00\nBaggage USD 40.00\nMeal USD 12.00\nInsurance USD 8.00\nTotal USD 315.00\n",
+    "expected": {
+      "amount_minor": 31500,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 31500,
+      "why": "Unknown extras beside amounts are parts when the sum fits the total."
+    }
+  },
+  {
+    "id": "q91c-r1-07",
+    "rule": "travel",
+    "language": "es",
+    "country": "ES",
+    "kind": "receipt",
+    "text": "VIAJE RAPIDO\nTarifa EUR 62,00\nReserva EUR 8,00\nTotal EUR 70,00\nPagado EUR 70,00\n",
+    "expected": {
+      "amount_minor": 7000,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 7000,
+      "why": "Spanish ride receipt parts add up to the total and the paid line."
+    }
+  },
+  {
+    "id": "q91c-r1-08",
+    "rule": "travel",
+    "language": "de",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "BAHN TICKET\nFahrpreis EUR 45,00\nZuschlag EUR 6,00\nGesamt EUR 55,00\n",
+    "expected": {
+      "amount_minor": 5500,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 5500,
+      "why": "A clear single total is trusted when the printed parts are incomplete."
+    }
+  },
+  {
+    "id": "q91c-r1-09",
+    "rule": "travel",
+    "language": "fil",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "KOTSE GO\nPamasahe PHP 240.00\nWaiting fee PHP 20.00\nDiscount PHP 40.00\nTotal PHP 220.00\n",
+    "expected": {
+      "amount_minor": 22000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 22000,
+      "why": "Filipino fare word plus waiting fee less discount adds up to the total."
+    }
+  },
+  {
+    "id": "q91c-r1-10",
+    "rule": "travel",
+    "language": "ja",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "鉄道きっぷ\n運賃 JPY 1,200\n特急料金 JPY 400\n合計 JPY 1,600\n",
+    "expected": {
+      "amount_minor": 1600,
+      "asks": false,
+      "currency": "JPY",
+      "first_total_minor": 1600,
+      "why": "Japanese train fare plus express fee adds up to the total."
+    }
+  },
+  {
+    "id": "q91c-r1-11",
+    "rule": "travel",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "BLUEWING AIR\nBase fare USD 200.00\nTaxes USD 20.00\nBag USD 40.00\nPaid USD 280.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": null,
+      "why": "No total stands on the paper and the paid line does not match the parts, so ask."
+    }
+  },
+  {
+    "id": "q91c-r1-12",
+    "rule": "travel",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAKAYGO\nFare PHP 185.00\nPromo -PHP 30.00\nPaid PHP 140.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": null,
+      "why": "No total stands on the paper and the paid line does not match fare less promo, so ask."
+    }
+  }
+]

@@ -681,7 +681,7 @@ pub fn rule_ids() -> Vec<&'static str> {
 }
 
 static PERIOD_COVER_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:period[ \t]*of[ \t]*(?:cover|coverage|insurance|validity)|policy(?:[ \t]*(?:period|term|year|coverage))?|cover(?:age)?(?:[ \t]*period)?|validity(?:[ \t]*period)?|valid[ \t]*from|effective[ \t]*from|term(?:[ \t]*(?:of[ \t]*(?:policy|cover|insurance)|period))?|insurance[ \t]*period|insured[ \t]*period|effective[ \t]*period)\b[ \t]*[:\-]?[ \t]*(?:from[ \t]*)?$")
+    Regex::new(r"(?i)\b(?:period[ \t]*of[ \t]*(?:cover|coverage|insurance|validity)|policy(?:[ \t]*(?:period|term|year|coverage))?|cover(?:age)?(?:[ \t]*period)?|validity(?:[ \t]*period)?|valid[ \t]*from|effective[ \t]*from|term(?:[ \t]*(?:of[ \t]*(?:policy|cover|insurance)|period))?|insurance[ \t]*period|insured[ \t]*period|effective[ \t]*period|zeitraum)\b[ \t]*[:\-]?[ \t]*(?:from[ \t]*)?$")
         .expect("period cover label regex should compile")
 });
 
@@ -732,7 +732,7 @@ static STRONG_DEADLINE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static DUE_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:due(?:[ \t]*date)?|payment[ \t]*due(?:[ \t]*date)?|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|on[ \t]*or[ \t]*(?:before|after)|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid|settle(?:d)?(?:[ \t]*(?:by|before|on[ \t]*or[ \t]*before))?|accept|confirm|dapat[ \t]*bayaran|bayaran|takdang[ \t]*petsa|huling[ \t]+araw(?:[ \t]+ng[ \t]+pagbabayad)?|magbayad[ \t]+bago(?:[ \t]+o[ \t]+sa)?|bago[ \t]+o[ \t]+sa|vencimiento|échéance|echéance|echeance|zahlbar[ \t]+bis|fällig|faellig|scadenza|vencimento|vervaldatum|jatuh[ \t]+tempo|bayar[ \t]+sebelum)\b")
+    Regex::new(r"(?i)\b(?:due(?:[ \t]*date)?|payment[ \t]*due(?:[ \t]*date)?|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|on[ \t]*or[ \t]*(?:before|after)|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid|settle(?:d)?(?:[ \t]*(?:by|before|on[ \t]*or[ \t]*before))?|accept|confirm|dapat[ \t]*bayaran|bayaran|takdang[ \t]*petsa|huling[ \t]+araw(?:[ \t]+ng[ \t]+pagbabayad)?|magbayad[ \t]+bago(?:[ \t]+o[ \t]+sa)?|bago[ \t]+o[ \t]+sa|vencimiento|échéance|echéance|echeance|zahlbar[ \t]+bis|fällig|faellig|scadenza|vencimento|vervaldatum|jatuh[ \t]+tempo|bayar[ \t]+sebelum|納期限|お支払い期限|支払期限)\b")
         .expect("due label regex should compile")
 });
 
@@ -2163,7 +2163,7 @@ fn normalize_for_rules(input: &str) -> String {
 // Date extraction
 // ---------------------------------------------------------------------------
 
-const MONTH_NAMES: &str = "january|february|march|april|may|june|july|august|september|october|november|december|janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|januar|februar|märz|juni|juli|oktober|dezember|gennaio|febbraio|aprile|maggio|giugno|luglio|settembre|ottobre|dicembre|janeiro|fevereiro|março|maio|junho|julho|setembro|outubro|novembro|dezembro|januari|februari|maart|mei|augustus|maret|mac|julai|agustus|ogos|disember|desember|marso|pebrero|hunyo|hulyo|setyembre|oktubre|nobyembre|disyembre|ene|peb|abr|hun|hul|ago|set|okt|nob|dis|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec";
+const MONTH_NAMES: &str = "january|february|march|april|may|june|july|august|september|october|november|december|janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|januar|februar|märz|juni|juli|oktober|dezember|gennaio|febbraio|aprile|maggio|giugno|luglio|settembre|ottobre|dicembre|janeiro|fevereiro|março|maio|junho|julho|setembro|outubro|novembro|dezembro|januari|februari|maart|mei|augustus|maret|mac|julai|agustus|ogos|disember|desember|marso|pebrero|hunyo|hulyo|setyembre|oktubre|nobyembre|disyembre|ene|peb|abr|hun|hul|ago|set|okt|nob|dis|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|stycznia|styczeń|lutego|luty|marca|marzec|kwietnia|kwiecień|maja|maj|czerwca|czerwiec|lipca|lipiec|sierpnia|sierpień|września|wrzesień|października|październik|listopada|listopad|grudnia|grudzień|marts|มกราคม|กุมภาพันธ์|มีนาคม|เมษายน|พฤษภาคม|มิถุนายน|กรกฎาคม|สิงหาคม|กันยายน|ตุลาคม|พฤศจิกายน|ธันวาคม";
 
 static WRAP_DAY_MONTH_END_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
@@ -2675,6 +2675,16 @@ static JAPANESE_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("Japanese date regex should compile")
 });
 
+static JAPANESE_ERA_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?P<era>令和|平成|昭和|大正|明治)(?P<y>[0-9OoIl元]{1,4})年(?P<m>[0-9OoIl]{1,2})月(?P<d>[0-9OoIl]{1,2})日")
+        .expect("Japanese era date regex should compile")
+});
+
+static KOREAN_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?P<y>[0-9OoIl]{4})년\s*(?P<m>[0-9OoIl]{1,2})월\s*(?P<d>[0-9OoIl]{1,2})일")
+        .expect("Korean date regex should compile")
+});
+
 static NUMERIC_DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?P<a>[0-9OoIl]{1,2})(?P<s1>[-/.])(?P<b>[0-9OoIl]{1,2})(?P<s2>[-/.])(?P<y>[0-9OoIl]{2,4})",
@@ -2788,7 +2798,7 @@ static PRINT_VALIDITY_BOILERPLATE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static EXPIRY_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:due[ \t]*date|payment[ \t]*due(?:[ \t]*date)?|due|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|on[ \t]*or[ \t]*(?:before|after)|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid(?:[ \t]*by|[ \t]*on)?|(?:pay|paid|payable|settle|settled|remit|remitted|send|sent|file|filed|submit|submitted|return|returned|complete|completed|clear|cleared|discharge|discharged|renew|renewed|respond|responded|reply|replied|accept|confirm)\b[^\r\n]{0,80}?\b(?:by|before)\b|date[ \t]*of[ \t]*expiry|date[ \t]*of[ \t]*expiration|expiry(?:[ \t]*date)?|expiration(?:[ \t]*date)?|expires?(?:[ \t]*on)?|exp\.?[ \t]*date|valid[ \t]*until|valid[ \t]*thru|valid[ \t]*through|valid[ \t]*to|valid[ \t]*til|good[ \t]*until|validity[ \t]*date|warranty[ \t]*ends|warranty[ \t]*until|coverage[ \t]*ends|covered[ \t]*until|(?:replacement[ \t]*)?eligib(?:le|ility)[ \t]*until|renewal(?:[ \t]*date)?|renews?|end[ \t]*date|ends?(?:[ \t]+on)?|best[ \t]*before|follow-?up(?:[ \t]*(?:visit|test|scan|session|appointment))?|next[ \t]*(?:appointment|visit|session|dose|well-?child(?:[ \t]*visit)?|revision)|appointment(?:[ \t]*(?:on|date))?|repeat[ \t]*(?:scan|test|ecg)(?:[ \t]*on)?|hanggang|magtatapos|matatapos|mag-?eexpire|mag-?expire|pag-?expire|takdang[ \t]*petsa|dapat[ \t]*bayaran|bayaran(?:[ \t]*(?:bago|hanggang|sa))?|huling[ \t]+araw(?:[ \t]+ng[ \t]+pagbabayad)?|magbayad[ \t]+bago|bago[ \t]+o[ \t]+sa|vencimiento|échéance|echéance|echeance|zahlbar[ \t]+bis|fällig|faellig|scadenza|vencimento|vervaldatum|jatuh[ \t]+tempo|bayar[ \t]+sebelum)\b")
+    Regex::new(r"(?i)\b(?:due[ \t]*date|payment[ \t]*due(?:[ \t]*date)?|due|pay[ \t]*by|pay[ \t]*before|payable[ \t]*(?:on|until)|on[ \t]*or[ \t]*(?:before|after)|no[ \t]*later[ \t]*than|not[ \t]*later[ \t]*than|deadline|must[ \t]*be[ \t]*paid(?:[ \t]*by|[ \t]*on)?|(?:pay|paid|payable|settle|settled|remit|remitted|send|sent|file|filed|submit|submitted|return|returned|complete|completed|clear|cleared|discharge|discharged|renew|renewed|respond|responded|reply|replied|accept|confirm)\b[^\r\n]{0,80}?\b(?:by|before)\b|date[ \t]*of[ \t]*expiry|date[ \t]*of[ \t]*expiration|expiry(?:[ \t]*date)?|expiration(?:[ \t]*date)?|expires?(?:[ \t]*on)?|exp\.?[ \t]*date|valid[ \t]*until|valid[ \t]*thru|valid[ \t]*through|valid[ \t]*to|valid[ \t]*til|good[ \t]*until|validity[ \t]*date|warranty[ \t]*ends|warranty[ \t]*until|coverage[ \t]*ends|covered[ \t]*until|(?:replacement[ \t]*)?eligib(?:le|ility)[ \t]*until|renewal(?:[ \t]*date)?|renews?|end[ \t]*date|ends?(?:[ \t]+on)?|best[ \t]*before|follow-?up(?:[ \t]*(?:visit|test|scan|session|appointment))?|next[ \t]*(?:appointment|visit|session|dose|well-?child(?:[ \t]*visit)?|revision)|appointment(?:[ \t]*(?:on|date))?|repeat[ \t]*(?:scan|test|ecg)(?:[ \t]*on)?|hanggang|magtatapos|matatapos|mag-?eexpire|mag-?expire|pag-?expire|takdang[ \t]*petsa|dapat[ \t]*bayaran|bayaran(?:[ \t]*(?:bago|hanggang|sa))?|huling[ \t]+araw(?:[ \t]+ng[ \t]+pagbabayad)?|magbayad[ \t]+bago|bago[ \t]+o[ \t]+sa|vencimiento|échéance|echéance|echeance|zahlbar[ \t]+bis|fällig|faellig|scadenza|vencimento|vervaldatum|jatuh[ \t]+tempo|bayar[ \t]+sebelum|納期限|お支払い期限|支払期限|有効期限)\b")
         .expect("expiry label regex should compile")
 });
 
@@ -2813,7 +2823,7 @@ static PRINT_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static ISSUE_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:issue[ \t]*date|date[ \t]*of[ \t]*issue|date[ \t]*issued|issued(?:[ \t]*on)?|invoice[ \t]*date|receipt[ \t]*date|billed[ \t]*on|bill[ \t]*date|statement[ \t]*date|purchase[ \t]*date|date[ \t]*of[ \t]*purchase|bought(?:[ \t]*on)?|purchased(?:[ \t]*on)?|member[ \t]*since|transaction[ \t]*date|date[ \t]*of[ \t]*transaction|sold[ \t]*on|sale[ \t]*date|release[ \t]*date|date[ \t]*of[ \t]*release|reported(?:[ \t]*on)?|result[ \t]*date|discharged|discharge[ \t]*date|study[ \t]*date|current[ \t]*visit[ \t]*date|visit[ \t]*date|recorded(?:[ \t]*on)?|filed[ \t]*on|made[ \t]*on|executed[ \t]*on|entered[ \t]*into(?:[ \t]*on)?|dated(?:[ \t]*on)?|petsa(?:[ \t]*ng[ \t]*(?:paglabas|transaksyon|pagbili))?|date)\b")
+    Regex::new(r"(?i)\b(?:issue[ \t]*date|date[ \t]*of[ \t]*issue|date[ \t]*issued|issued(?:[ \t]*on)?|invoice[ \t]*date|receipt[ \t]*date|billed[ \t]*on|bill[ \t]*date|statement[ \t]*date|purchase[ \t]*date|date[ \t]*of[ \t]*purchase|bought(?:[ \t]*on)?|purchased(?:[ \t]*on)?|member[ \t]*since|transaction[ \t]*date|date[ \t]*of[ \t]*transaction|sold[ \t]*on|sale[ \t]*date|release[ \t]*date|date[ \t]*of[ \t]*release|reported(?:[ \t]*on)?|result[ \t]*date|discharged|discharge[ \t]*date|study[ \t]*date|current[ \t]*visit[ \t]*date|visit[ \t]*date|recorded(?:[ \t]*on)?|filed[ \t]*on|made[ \t]*on|executed[ \t]*on|entered[ \t]*into(?:[ \t]*on)?|dated(?:[ \t]*on)?|datum|dato|fecha[ \t]+de[ \t]+(?:emisión|emision|expedición|expedicion|factura|compra|solicitud|registro|alta|pago)|fecha|data|tarih|วันที่|日期|發票日期|开票日期|發行日期|发行日期|発行日|날짜|petsa(?:[ \t]*ng[ \t]*(?:paglabas|transaksyon|pagbili))?|date)\b")
         .expect("issue label regex should compile")
 });
 
@@ -3252,6 +3262,99 @@ fn collect_candidates(
         });
     }
 
+    for caps in JAPANESE_ERA_DATE_RE.captures_iter(original) {
+        let Some(full) = caps.get(0) else { continue };
+        if !boundary_ok(original, full.start(), full.end()) {
+            continue;
+        }
+        let Some(era) = caps.name("era").map(|m| m.as_str()) else {
+            continue;
+        };
+        let Some(raw_year) = caps.name("y").map(|m| m.as_str()) else {
+            continue;
+        };
+        let era_year: i32 = if raw_year == "元" {
+            1
+        } else {
+            let mut cleaned = String::with_capacity(raw_year.len());
+            let mut valid = true;
+            for ch in raw_year.chars() {
+                match ch {
+                    'O' | 'o' => cleaned.push('0'),
+                    'I' | 'l' => cleaned.push('1'),
+                    '0'..='9' => cleaned.push(ch),
+                    _ => {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+            if !valid {
+                continue;
+            }
+            match cleaned.parse::<i32>() {
+                Ok(value) if (1..=99).contains(&value) => value,
+                _ => continue,
+            }
+        };
+        let base = match era {
+            "令和" => 2018,
+            "平成" => 1988,
+            "昭和" => 1925,
+            "大正" => 1911,
+            "明治" => 1867,
+            _ => continue,
+        };
+        let Some(month) = parse_digits(caps.name("m")) else {
+            continue;
+        };
+        let Some(day) = parse_digits(caps.name("d")) else {
+            continue;
+        };
+        let Some(date) = valid_date(base + era_year, month, day) else {
+            continue;
+        };
+        if spans_overlap(&range_spans, full.start(), full.end()) {
+            continue;
+        }
+        raw.push(RawDate {
+            date,
+            alt: None,
+            ambiguous: false,
+            span: (full.start(), full.end()),
+            from_range: false,
+        });
+    }
+
+    for caps in KOREAN_DATE_RE.captures_iter(original) {
+        let Some(full) = caps.get(0) else { continue };
+        if !boundary_ok(original, full.start(), full.end()) {
+            continue;
+        }
+        let Some(year) = parse_fixed_year(caps.name("y")) else {
+            continue;
+        };
+        let Some(month) = parse_digits(caps.name("m")) else {
+            continue;
+        };
+        let Some(day) = parse_digits(caps.name("d")) else {
+            continue;
+        };
+        let Some(date) = valid_date(year, month, day) else {
+            continue;
+        };
+        if spans_overlap(&range_spans, full.start(), full.end()) {
+            continue;
+        }
+        raw.push(RawDate {
+            date,
+            alt: None,
+            ambiguous: false,
+            span: (full.start(), full.end()),
+            from_range: false,
+        });
+    }
+
     for caps in NUMERIC_DATE_RE.captures_iter(original) {
         let Some(full) = caps.get(0) else { continue };
         if !boundary_ok(original, full.start(), full.end()) {
@@ -3304,18 +3407,19 @@ fn collect_candidates(
         if !set_month_is_allowed(original, &caps) {
             continue;
         }
-        let Some(month) = caps
-            .name("mon")
-            .and_then(|capture| month_number(capture.as_str()))
-        else {
+        let Some(month_capture) = caps.name("mon") else {
+            continue;
+        };
+        let Some(month) = month_number(month_capture.as_str()) else {
             continue;
         };
         let Some(day) = parse_digits(caps.name("d")) else {
             continue;
         };
-        let Some(year) = parse_fixed_year(caps.name("y")) else {
+        let Some(year_raw) = parse_fixed_year(caps.name("y")) else {
             continue;
         };
+        let year = thai_year_to_common(month_capture.as_str(), year_raw);
         let Some(date) = valid_date(year, month, day) else {
             continue;
         };
@@ -3339,18 +3443,19 @@ fn collect_candidates(
         if !set_month_is_allowed(original, &caps) {
             continue;
         }
-        let Some(month) = caps
-            .name("mon")
-            .and_then(|capture| month_number(capture.as_str()))
-        else {
+        let Some(month_capture) = caps.name("mon") else {
+            continue;
+        };
+        let Some(month) = month_number(month_capture.as_str()) else {
             continue;
         };
         let Some(day) = parse_digits(caps.name("d")) else {
             continue;
         };
-        let Some(year) = parse_fixed_year(caps.name("y")) else {
+        let Some(year_raw) = parse_fixed_year(caps.name("y")) else {
             continue;
         };
+        let year = thai_year_to_common(month_capture.as_str(), year_raw);
         let Some(date) = valid_date(year, month, day) else {
             continue;
         };
@@ -3374,18 +3479,19 @@ fn collect_candidates(
         if !set_month_is_allowed(original, &caps) {
             continue;
         }
-        let Some(month) = caps
-            .name("mon")
-            .and_then(|capture| month_number(capture.as_str()))
-        else {
+        let Some(month_capture) = caps.name("mon") else {
+            continue;
+        };
+        let Some(month) = month_number(month_capture.as_str()) else {
             continue;
         };
         let Some(day) = parse_digits(caps.name("d")) else {
             continue;
         };
-        let Some(year) = parse_fixed_year(caps.name("y")) else {
+        let Some(year_raw) = parse_fixed_year(caps.name("y")) else {
             continue;
         };
+        let year = thai_year_to_common(month_capture.as_str(), year_raw);
         let Some(date) = valid_date(year, month, day) else {
             continue;
         };
@@ -3601,6 +3707,32 @@ fn parse_full_year(capture: Option<regex::Match<'_>>) -> Option<i32> {
     cleaned.parse().ok()
 }
 
+fn is_thai_month(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "มกราคม"
+            | "กุมภาพันธ์"
+            | "มีนาคม"
+            | "เมษายน"
+            | "พฤษภาคม"
+            | "มิถุนายน"
+            | "กรกฎาคม"
+            | "สิงหาคม"
+            | "กันยายน"
+            | "ตุลาคม"
+            | "พฤศจิกายน"
+            | "ธันวาคม"
+    )
+}
+
+fn thai_year_to_common(name: &str, year: i32) -> i32 {
+    if is_thai_month(name) && (2400..=2600).contains(&year) {
+        year - 543
+    } else {
+        year
+    }
+}
+
 fn valid_date(year: i32, month: u32, day: u32) -> Option<NaiveDate> {
     if !(1900..=2100).contains(&year) {
         return None;
@@ -3611,28 +3743,101 @@ fn valid_date(year: i32, month: u32, day: u32) -> Option<NaiveDate> {
 fn month_number(name: &str) -> Option<u32> {
     match name.to_lowercase().as_str() {
         "january" | "jan" | "janvier" | "januar" | "enero" | "ene" | "gennaio" | "janeiro"
-        | "januari" => Some(1),
-        "february" | "feb" | "février" | "februar" | "febrero" | "pebrero" | "peb" | "febbraio"
-        | "fevereiro" | "februari" => Some(2),
+        | "januari" | "stycznia" | "styczeń" | "มกราคม" => Some(1),
+        "february"
+        | "feb"
+        | "février"
+        | "februar"
+        | "febrero"
+        | "pebrero"
+        | "peb"
+        | "febbraio"
+        | "fevereiro"
+        | "februari"
+        | "lutego"
+        | "luty"
+        | "กุมภาพันธ์" => Some(2),
         "march" | "mar" | "mars" | "märz" | "marzo" | "marso" | "março" | "maart" | "maret"
-        | "mac" => Some(3),
-        "april" | "apr" | "avril" | "abril" | "abr" | "aprile" => Some(4),
-        "may" | "mai" | "mayo" | "maggio" | "maio" | "mei" => Some(5),
-        "june" | "jun" | "juin" | "juni" | "junio" | "hunyo" | "hun" | "giugno" | "junho" => {
-            Some(6)
+        | "mac" | "marts" | "marca" | "marzec" | "มีนาคม" => Some(3),
+        "april" | "apr" | "avril" | "abril" | "abr" | "aprile" | "kwietnia" | "kwiecień"
+        | "เมษายน" => Some(4),
+        "may" | "mai" | "maj" | "mayo" | "maggio" | "maio" | "mei" | "maja" | "พฤษภาคม" => {
+            Some(5)
         }
-        "july" | "jul" | "juillet" | "juli" | "julio" | "hulyo" | "hul" | "luglio" | "julho"
-        | "julai" => Some(7),
-        "august" | "aug" | "août" | "augustus" | "agosto" | "ago" | "agustus" | "ogos" => Some(8),
-        "september" | "sept" | "sep" | "septembre" | "septiembre" | "setyembre" | "set"
-        | "settembre" | "setembro" => Some(9),
+        "june"
+        | "jun"
+        | "juin"
+        | "juni"
+        | "junio"
+        | "hunyo"
+        | "hun"
+        | "giugno"
+        | "junho"
+        | "czerwca"
+        | "czerwiec"
+        | "มิถุนายน" => Some(6),
+        "july"
+        | "jul"
+        | "juillet"
+        | "juli"
+        | "julio"
+        | "hulyo"
+        | "hul"
+        | "luglio"
+        | "julho"
+        | "julai"
+        | "lipca"
+        | "lipiec"
+        | "กรกฎาคม" => Some(7),
+        "august"
+        | "aug"
+        | "août"
+        | "augustus"
+        | "agosto"
+        | "ago"
+        | "agustus"
+        | "ogos"
+        | "sierpnia"
+        | "sierpień"
+        | "สิงหาคม" => Some(8),
+        "september"
+        | "sept"
+        | "sep"
+        | "septembre"
+        | "septiembre"
+        | "setyembre"
+        | "set"
+        | "settembre"
+        | "setembro"
+        | "września"
+        | "wrzesień"
+        | "กันยายน" => Some(9),
         "october" | "oct" | "octobre" | "octubre" | "oktober" | "oktubre" | "okt" | "ottobre"
-        | "outubro" => Some(10),
-        "november" | "nov" | "novembre" | "noviembre" | "nobyembre" | "nob" | "novembro" => {
-            Some(11)
-        }
-        "december" | "dec" | "décembre" | "diciembre" | "dezember" | "disyembre" | "dis"
-        | "dicembre" | "dezembro" | "desember" | "disember" => Some(12),
+        | "outubro" | "października" | "październik" | "ตุลาคม" => Some(10),
+        "november"
+        | "nov"
+        | "novembre"
+        | "noviembre"
+        | "nobyembre"
+        | "nob"
+        | "novembro"
+        | "listopada"
+        | "listopad"
+        | "พฤศจิกายน" => Some(11),
+        "december"
+        | "dec"
+        | "décembre"
+        | "diciembre"
+        | "dezember"
+        | "disyembre"
+        | "dis"
+        | "dicembre"
+        | "dezembro"
+        | "desember"
+        | "disember"
+        | "grudnia"
+        | "grudzień"
+        | "ธันวาคม" => Some(12),
         _ => None,
     }
 }
@@ -4004,6 +4209,24 @@ fn labels_in_segment(segment: &str, id_document: bool) -> Vec<LabelHit> {
                 .find('\n')
                 .map(|offset| found.start() + offset)
                 .unwrap_or(segment.len());
+            if found.as_str().eq_ignore_ascii_case("data") {
+                let before = segment[hit_line_start..found.start()].trim();
+                let after = flat_segment[found.end()..hit_line_end].trim();
+                let after_is_label_tail = after
+                    .chars()
+                    .all(|ch| matches!(ch, ':' | '-' | '.' | ' ' | '\t'));
+                if !before.is_empty() || !after_is_label_tail {
+                    continue;
+                }
+            }
+            if found.as_str().eq_ignore_ascii_case("fecha")
+                && flat_segment[found.end()..hit_line_end]
+                    .trim_start()
+                    .to_lowercase()
+                    .starts_with("de ")
+            {
+                continue;
+            }
             if category == DateCategory::Issue {
                 let prior: Vec<&str> = segment[..hit_line_start].lines().collect();
                 let mut window = String::new();
@@ -4298,17 +4521,17 @@ fn classify_date_candidates(
 // ---------------------------------------------------------------------------
 
 static DURATION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?P<n>one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|isang|isa|dalawang|dalawa|tatlong|tatlo|apat|lima|anim|pito|walo|siyam|sampu|[0-9]{1,3})(?:\s*\(\s*[0-9]{1,2}\s*\))?\s*(?:na\s+)?(?:[- ]\s*)?(?P<unit>months?|buwan|years?|yrs?|taon|weeks?|linggo|days?|araw)\b")
+    Regex::new(r"(?i)(?P<n>one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|isang|isa|dalawang|dalawa|tatlong|tatlo|apat|lima|anim|pito|walo|siyam|sampu|[0-9]{1,3})(?:\s*\(\s*[0-9]{1,2}\s*\))?\s*(?:na\s+)?(?:[- ]\s*)?(?P<unit>months?|monate?|mois|meses?|buwan|years?|yrs?|jahre?|ans?|taon|年|weeks?|woche?|linggo|週間|週|days?|tage?|dias?|día|jours?|jour|araw|日|か月|カ月|ヶ月)\b")
         .expect("duration regex should compile")
 });
 
 static DURATION_ANCHOR_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:warranty|warranties|warranted|guarantee|guaranteed|coverage|covers?|covered|valid\s+for|good\s+for|valid|tagal|garantiya)\b")
+    Regex::new(r"(?i)\b(?:warranty|warranties|warranted|guarantee|guaranteed|guarantees|garantie|garantia|garanzia|gewährleistung|gewahrleistung|coverage|covers?|covered|valid\s+for|good\s+for|validade|válida|validez|valid|tagal|garantiya|保証期間|保証)\b")
         .expect("duration anchor regex should compile")
 });
 
 static WARRANTY_DURATION_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:warranty|warranties|warranted|garantiya)\b")
+    Regex::new(r"(?i)\b(?:warranty|warranties|warranted|garantie|garantia|garanzia|gewährleistung|gewahrleistung|garantiya|保証期間|保証)\b")
         .expect("warranty duration regex should compile")
 });
 
@@ -4375,17 +4598,42 @@ fn find_duration_offset(text: &str, doc_kind: DocKind) -> Option<(DurationUnit, 
             continue;
         }
         let lower = unit_capture.as_str().to_ascii_lowercase();
-        if lower.starts_with("month") || lower == "buwan" {
+        if matches!(lower.as_str(), "年" | "日" | "月") {
+            let before_char = text[..full.start()].chars().next_back();
+            let after_char = text[full.end()..].chars().next();
+            if matches!(before_char, Some('和' | '成' | '昭' | '大' | '明'))
+                || (matches!(lower.as_str(), "日") && matches!(before_char, Some('月' | '年')))
+                || before_char.is_some_and(|ch| ch.is_ascii_digit())
+                || after_char.is_some_and(|ch| ch.is_ascii_digit())
+            {
+                continue;
+            }
+        }
+        if lower.starts_with("month")
+            || matches!(
+                lower.as_str(),
+                "monat" | "monate" | "mois" | "mes" | "meses"
+            )
+            || lower == "buwan"
+            || matches!(lower.as_str(), "か月" | "カ月" | "ヶ月")
+        {
             let months = number;
             if (1..=1200).contains(&months) {
                 return Some((DurationUnit::Months, months));
             }
-        } else if lower.starts_with("year") || lower.starts_with("yr") || lower == "taon" {
+        } else if lower.starts_with("year")
+            || lower.starts_with("yr")
+            || matches!(lower.as_str(), "jahr" | "jahre" | "an" | "ans" | "年")
+            || lower == "taon"
+        {
             let months = number.saturating_mul(12);
             if (1..=1200).contains(&months) {
                 return Some((DurationUnit::Months, months));
             }
-        } else if lower.starts_with("week") || lower == "linggo" {
+        } else if lower.starts_with("week")
+            || matches!(lower.as_str(), "woche" | "wochen" | "週間" | "週")
+            || lower == "linggo"
+        {
             let days = number.saturating_mul(7);
             if (1..=36_500).contains(&days) {
                 return Some((DurationUnit::Days, days));
@@ -10110,9 +10358,11 @@ fn line_is_mostly_date(line: &str) -> bool {
     if significant == 0 {
         return false;
     }
-    let regexes: [&LazyLock<Regex>; 9] = [
+    let regexes: [&LazyLock<Regex>; 11] = [
         &ISO_DATE_RE,
         &JAPANESE_DATE_RE,
+        &JAPANESE_ERA_DATE_RE,
+        &KOREAN_DATE_RE,
         &NUMERIC_DATE_RE,
         &DAY_MONTH_YEAR_RE,
         &MONTH_DAY_YEAR_RE,

@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91c-r5-01",
+    "rule": "refund_after",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nTotal USD 100.00\nRefunded USD 20.00\n",
+    "expected": {
+      "amount_minor": 10000,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": 10000,
+      "why": "Money refunded below the total makes the total uncertain, so ask."
+    }
+  },
+  {
+    "id": "q91c-r5-02",
+    "rule": "refund_after",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "STORE\nTotal USD 80.00\nRefund USD 15.00\n",
+    "expected": {
+      "amount_minor": 8000,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": 8000,
+      "why": "A refund with an amount below the total asks."
+    }
+  },
+  {
+    "id": "q91c-r5-03",
+    "rule": "refund_after",
+    "language": "es",
+    "country": "ES",
+    "kind": "receipt",
+    "text": "TIENDA\nTotal EUR 90,00\nDevuelto EUR 15,00\n",
+    "expected": {
+      "amount_minor": 9000,
+      "asks": true,
+      "currency": "EUR",
+      "first_total_minor": 9000,
+      "why": "Spanish money returned below the total asks."
+    }
+  },
+  {
+    "id": "q91c-r5-04",
+    "rule": "refund_after",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nRefunded USD 20.00\nTotal USD 80.00\n",
+    "expected": {
+      "amount_minor": 8000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 8000,
+      "why": "A refunded line above the printed total does not cast doubt on the total."
+    }
+  },
+  {
+    "id": "q91c-r5-05",
+    "rule": "refund_after",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nTotal USD 50.00\nCash USD 100.00\nChange USD 50.00\n",
+    "expected": {
+      "amount_minor": 5000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 5000,
+      "why": "Change money below the total is not money returned."
+    }
+  },
+  {
+    "id": "q91c-r5-06",
+    "rule": "refund_after",
+    "language": "en",
+    "country": "GB",
+    "kind": "receipt",
+    "text": "CAFE\nTotal GBP 25.00\nNo refunds after purchase\n",
+    "expected": {
+      "amount_minor": 2500,
+      "asks": false,
+      "currency": "GBP",
+      "first_total_minor": 2500,
+      "why": "A refund word with no amount beside the total does not ask."
+    }
+  },
+  {
+    "id": "q91c-r5-07",
+    "rule": "refund_after",
+    "language": "fr",
+    "country": "FR",
+    "kind": "receipt",
+    "text": "BOUTIQUE\nRembourse EUR 20,00\nTotal EUR 120,00\n",
+    "expected": {
+      "amount_minor": 12000,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 12000,
+      "why": "A refund word above the printed total does not cast doubt on it."
+    }
+  },
+  {
+    "id": "q91c-r5-08",
+    "rule": "refund_after",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nTotal USD 70.00\nItem returned to shelf\n",
+    "expected": {
+      "amount_minor": 7000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 7000,
+      "why": "A returned word with no amount does not ask."
+    }
+  },
+  {
+    "id": "q91c-r5-09",
+    "rule": "refund_after",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "SHOP\nTotal USD 50.00\nReturned USD 10.00\n",
+    "expected": {
+      "amount_minor": 5000,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": 5000,
+      "why": "English money returned below the total asks."
+    }
+  },
+  {
+    "id": "q91c-r5-10",
+    "rule": "refund_after",
+    "language": "de",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "LADEN\nGesamt EUR 60,00\nErstattet EUR 10,00\n",
+    "expected": {
+      "amount_minor": 6000,
+      "asks": true,
+      "currency": "EUR",
+      "first_total_minor": 6000,
+      "why": "German money returned below the total asks."
+    }
+  },
+  {
+    "id": "q91c-r5-11",
+    "rule": "refund_after",
+    "language": "de",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "LADEN\nErstattung EUR 10,00\nGesamt EUR 60,00\n",
+    "expected": {
+      "amount_minor": 6000,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 6000,
+      "why": "A German refund line above the printed total does not cast doubt on it."
+    }
+  },
+  {
+    "id": "q91c-r5-12",
+    "rule": "refund_after",
+    "language": "ja",
+    "country": "JP",
+    "kind": "receipt",
+    "text": "店\n合計 JPY 3,000\n返金 JPY 500\n",
+    "expected": {
+      "amount_minor": 3000,
+      "asks": true,
+      "currency": "JPY",
+      "first_total_minor": 3000,
+      "why": "Japanese money returned below the total asks."
+    }
+  }
+]
