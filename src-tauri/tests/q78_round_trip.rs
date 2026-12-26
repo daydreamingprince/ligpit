@@ -554,14 +554,15 @@ fn checked_in_q78_v010_folder_opens_with_details_reminders_and_amounts() {
     let settings: serde_json::Value =
         serde_json::from_slice(&fs::read(app_data.join("settings.json")).expect("settings"))
             .expect("json");
-    assert_eq!(
-        settings,
-        serde_json::json!({
-            "vault_path": vault.to_string_lossy(),
-            "mute": true,
-            "text_size": 150,
-        })
-    );
+    let mut expected_settings = serde_json::json!({
+        "vault_path": vault.to_string_lossy(),
+        "mute": true,
+        "text_size": 150,
+    });
+    if cfg!(windows) {
+        expected_settings["hidden_ligpit_folders"] = serde_json::json!([vault.to_string_lossy()]);
+    }
+    assert_eq!(settings, expected_settings);
     drop(state);
 }
 

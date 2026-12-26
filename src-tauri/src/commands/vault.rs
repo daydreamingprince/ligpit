@@ -439,6 +439,7 @@ impl AppState {
                 "Settings couldn't be saved. Try again.",
             ));
         }
+        vault_mod::ensure_ligpit_folder_hidden(&layout.root, &self.app_data_dir);
 
         let old_session = {
             let mut inner = self

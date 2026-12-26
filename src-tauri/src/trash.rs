@@ -178,8 +178,9 @@ mod platform {
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileAttributesW, GetVolumeInformationW,
         GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, QueryDosDeviceW, SetFileAttributesW,
-        DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_FLAGS_AND_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        DELETE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+        FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx,
@@ -272,6 +273,31 @@ mod platform {
         };
         unsafe { SetFileAttributesW(PCWSTR(extended.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(attrs)) }
             .is_ok()
+    }
+
+    /// True when `path` itself carries the hidden attribute.
+    pub(crate) fn hidden_attribute_is_set(path: &Path) -> bool {
+        file_attributes(path).is_some_and(|attrs| attrs & FILE_ATTRIBUTE_HIDDEN.0 != 0)
+    }
+
+    /// Sets the hidden bit on an ordinary folder while keeping every other
+    /// attribute as it is. Links, junctions and non-folders are left alone.
+    /// Best effort: a filesystem or permission refusal is silent.
+    pub(crate) fn hide_directory_preserving_attributes(path: &Path) -> bool {
+        if !matches!(
+            crate::fsops::entry_kind_no_follow(path),
+            Ok(Some(crate::fsops::EntryKind::Dir))
+        ) {
+            return false;
+        }
+        let Some(attrs) = file_attributes(path) else {
+            return false;
+        };
+        if attrs & FILE_ATTRIBUTE_HIDDEN.0 != 0 {
+            return true;
+        }
+        let updated = (attrs & !FILE_ATTRIBUTE_NORMAL.0) | FILE_ATTRIBUTE_HIDDEN.0;
+        set_file_attributes(path, updated)
     }
 
     /// Clears the read-only bit only long enough to move or recycle the file.
@@ -915,10 +941,69 @@ mod platform {
     pub(super) fn system_trash() -> Arc<dyn Trash> {
         Arc::new(SystemTrash)
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::fs;
+
+        const FILE_ATTRIBUTE_NOT_CONTENT_INDEXED: u32 = 0x2000;
+        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+
+        #[test]
+        fn hiding_a_folder_keeps_other_attributes_and_leaves_its_contents_visible() {
+            let temp = tempfile::tempdir().expect("temp");
+            let folder = temp.path().join(".ligpit");
+            let child_dir = folder.join("metadata");
+            let child_file = child_dir.join("sample.json");
+            fs::create_dir_all(&child_dir).expect("dirs");
+            fs::write(&child_file, b"{}\n").expect("file");
+            let before = FILE_ATTRIBUTE_READONLY.0 | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+            assert!(set_file_attributes(&folder, before));
+
+            assert!(hide_directory_preserving_attributes(&folder));
+
+            let after = file_attributes(&folder).expect("attrs");
+            assert_ne!(after & FILE_ATTRIBUTE_HIDDEN.0, 0);
+            assert_ne!(after & FILE_ATTRIBUTE_READONLY.0, 0);
+            assert_ne!(after & FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, 0);
+            assert_ne!(after & FILE_ATTRIBUTE_DIRECTORY, 0);
+            assert!(!hidden_attribute_is_set(&child_dir));
+            assert!(!hidden_attribute_is_set(&child_file));
+            fs::write(&child_file, b"{\"again\":true}\n")
+                .expect("files can still be written inside the hidden folder");
+        }
+
+        #[test]
+        fn hiding_a_junction_leaves_it_and_its_target_alone() {
+            let temp = tempfile::tempdir().expect("temp");
+            let target = temp.path().join("outside");
+            let link = temp.path().join(".ligpit");
+            fs::create_dir_all(&target).expect("target");
+            let made = std::os::windows::fs::symlink_dir(&target, &link).is_ok()
+                || std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(&link)
+                    .arg(&target)
+                    .status()
+                    .is_ok_and(|status| status.success());
+            if !made {
+                eprintln!("skipping junction assertion: directory links unavailable");
+                return;
+            }
+
+            assert!(!hide_directory_preserving_attributes(&link));
+            assert!(!hidden_attribute_is_set(&target));
+            assert!(!hidden_attribute_is_set(&link));
+        }
+    }
 }
 
 #[cfg(windows)]
-pub(crate) use platform::{put_attributes_back, remove_recycle_metadata, take_readonly_for_move};
+pub(crate) use platform::{
+    hidden_attribute_is_set, hide_directory_preserving_attributes, put_attributes_back,
+    remove_recycle_metadata, take_readonly_for_move,
+};
 
 pub fn system_trash() -> Arc<dyn Trash> {
     platform::system_trash()

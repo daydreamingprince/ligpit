@@ -849,6 +849,7 @@ impl AppState {
     ) -> Result<(VaultSession, VaultStatus), CommandError> {
         let layout: VaultLayout =
             vault_mod::create_vault(&root).map_err(|_| CommandError::vault_unavailable())?;
+        vault_mod::ensure_ligpit_folder_hidden(&layout.root, &self.app_data_dir);
         {
             let _storage = self.lock_storage();
             vault_mod::recover_move_journals(&layout.root);
@@ -984,6 +985,7 @@ impl AppState {
             Ok(Some(EntryKind::Dir)) => {}
             _ => return Err(CommandError::vault_missing()),
         }
+        vault_mod::ensure_ligpit_folder_hidden(&root, &self.app_data_dir);
         {
             let _storage = self.lock_storage();
             vault_mod::recover_move_journals(&root);

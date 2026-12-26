@@ -50,6 +50,10 @@ pub struct Settings {
     /// Written just before an install; shown once after the new version opens.
     #[serde(default)]
     pub updates_installed: Option<InstalledUpdate>,
+    /// Vault folders for which Ligpit has already handled the hidden
+    /// `.ligpit` folder on Windows. Left empty and omitted on other systems.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_ligpit_folders: Vec<PathBuf>,
     /// Fields written by a newer Ligpit that this version does not know.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,

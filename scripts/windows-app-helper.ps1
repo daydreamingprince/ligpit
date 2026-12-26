@@ -173,10 +173,13 @@ try {
 
     'get-attributes' {
       $ext = Get-ExtendedPath $Arg1
-      if (-not [IO.File]::Exists($ext)) { throw "file not found: $Arg1" }
+      $isFile = [IO.File]::Exists($ext)
+      $isDirectory = [IO.Directory]::Exists($ext)
+      if (-not $isFile -and -not $isDirectory) { throw "path not found: $Arg1" }
       $attrs = [IO.File]::GetAttributes($ext)
       $readOnly = (([int]$attrs -band [int][IO.FileAttributes]::ReadOnly) -ne 0)
-      Write-Json ([ordered]@{ attributes = [string]$attrs; readOnly = $readOnly })
+      $hidden = (([int]$attrs -band [int][IO.FileAttributes]::Hidden) -ne 0)
+      Write-Json ([ordered]@{ attributes = [string]$attrs; readOnly = $readOnly; hidden = $hidden; file = $isFile; directory = $isDirectory })
     }
 
     'list-extended' {

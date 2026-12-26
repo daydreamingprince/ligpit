@@ -95,6 +95,42 @@ fn create_vault_builds_decided_layout_without_touching_existing_files() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn create_vault_hides_only_the_ligpit_folder_on_windows() {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+
+    let temp = temp_dir("ligpit-vault-hidden-create");
+    let root = temp.path().join("Vault");
+    fs::create_dir_all(root.join("QR Codes")).expect("QR Codes folder");
+    vault::create_vault(&root).expect("vault");
+    let hidden = |path: &Path| {
+        fs::symlink_metadata(path)
+            .expect("metadata")
+            .file_attributes()
+            & FILE_ATTRIBUTE_HIDDEN
+            != 0
+    };
+
+    assert!(hidden(&root.join(".ligpit")), ".ligpit should be hidden");
+    assert!(!hidden(&root), "the chosen folder stays visible");
+    assert!(!hidden(&root.join("Inbox")), "Inbox stays visible");
+    assert!(!hidden(&root.join("QR Codes")), "QR Codes stays visible");
+    for shelf in paths::shelves() {
+        assert!(
+            !hidden(&paths::shelf_dir(&root, shelf)),
+            "{}",
+            shelf.folder_name()
+        );
+    }
+    assert!(!hidden(&root.join(".ligpit").join("metadata")));
+    assert!(!hidden(&root.join(".ligpit").join("ocr")));
+    let child = root.join(".ligpit").join("metadata").join("sample.json");
+    write_file(&child, b"{}\n");
+    assert!(!hidden(&child), "files inside .ligpit stay visible");
+}
+
 #[test]
 fn create_vault_refuses_structural_links_and_files_with_typed_errors() {
     let temp = temp_dir("ligpit-vault-unsafe");
@@ -877,6 +913,37 @@ fn settings_mute_defaults_false_and_persists() {
     assert!(settings::read_settings(&app_data).is_err());
     assert!(settings::write_settings(&app_data, &updated).is_err());
     assert_eq!(read_file(&path), b"{corrupt");
+}
+
+#[test]
+fn settings_remember_handled_ligpit_folders_without_changing_old_files() {
+    let temp = temp_dir("ligpit-settings-hidden-folders");
+    let app_data = temp.path().join("app-data");
+    fs::create_dir_all(&app_data).expect("app data");
+    let path = settings::settings_path(&app_data);
+
+    fs::write(&path, br#"{"vault_path":null,"mute":true}"#).expect("old settings");
+    let old = settings::read_settings(&app_data).expect("old settings still load");
+    assert!(old.hidden_ligpit_folders.is_empty());
+
+    let marked = settings::Settings {
+        hidden_ligpit_folders: vec![Path::new("/synthetic/vault-a").to_path_buf()],
+        ..Default::default()
+    };
+    settings::write_settings(&app_data, &marked).expect("settings write");
+    let read = settings::read_settings(&app_data).expect("settings read");
+    assert_eq!(read, marked);
+    let text = String::from_utf8(read_file(&path)).expect("settings text");
+    assert!(text.contains("hidden_ligpit_folders"));
+}
+
+#[test]
+fn settings_with_no_handled_ligpit_folders_do_not_add_the_field() {
+    let temp = temp_dir("ligpit-settings-hidden-folders-empty");
+    let app_data = temp.path().join("app-data");
+    settings::write_settings(&app_data, &settings::Settings::default()).expect("settings write");
+    let text = String::from_utf8(read_file(&settings::settings_path(&app_data))).expect("text");
+    assert!(!text.contains("hidden_ligpit_folders"));
 }
 
 #[test]

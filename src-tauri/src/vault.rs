@@ -519,6 +519,62 @@ fn year_name(name: &str) -> Option<i32> {
     }
 }
 
+/// Whether Ligpit should set the Windows hidden attribute on `.ligpit` now.
+/// `handled` means the app settings already mark this Vault on this computer,
+/// `already_hidden` means the folder itself carries the bit, and
+/// `real_folder` is false for a missing path, file, link or junction.
+#[cfg(any(windows, test))]
+fn should_hide_ligpit_folder(handled: bool, already_hidden: bool, real_folder: bool) -> bool {
+    real_folder && !handled && !already_hidden
+}
+
+#[cfg(windows)]
+fn same_vault_path(left: &Path, right: &Path) -> bool {
+    let trim = |text: &str| -> String {
+        text.trim_end_matches(|ch| ch == '\\' || ch == '/')
+            .to_string()
+    };
+    trim(&left.to_string_lossy()).eq_ignore_ascii_case(&trim(&right.to_string_lossy()))
+}
+
+#[cfg(windows)]
+pub(crate) fn ensure_ligpit_folder_hidden(vault: &Path, app_data_dir: &Path) {
+    let Ok(settings) = crate::settings::read_settings(app_data_dir) else {
+        return;
+    };
+    let handled = settings
+        .hidden_ligpit_folders
+        .iter()
+        .any(|recorded| same_vault_path(recorded, vault));
+    if handled {
+        return;
+    }
+    let ligpit = vault.join(".ligpit");
+    let real_folder = matches!(
+        fsops::entry_kind_no_follow(&ligpit),
+        Ok(Some(EntryKind::Dir))
+    );
+    if !real_folder {
+        return;
+    }
+    let already_hidden = crate::trash::hidden_attribute_is_set(&ligpit);
+    if should_hide_ligpit_folder(handled, already_hidden, real_folder) {
+        let _ = crate::trash::hide_directory_preserving_attributes(&ligpit);
+    }
+    let _ = crate::settings::update_settings(app_data_dir, |current| {
+        if !current
+            .hidden_ligpit_folders
+            .iter()
+            .any(|recorded| same_vault_path(recorded, vault))
+        {
+            current.hidden_ligpit_folders.push(vault.to_path_buf());
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub(crate) fn ensure_ligpit_folder_hidden(_vault: &Path, _app_data_dir: &Path) {}
+
 pub fn create_vault(root: impl AsRef<Path>) -> Result<VaultLayout, VaultError> {
     let root = root.as_ref().to_path_buf();
     match kind_of(&root)? {
@@ -569,7 +625,8 @@ pub fn create_vault(root: impl AsRef<Path>) -> Result<VaultLayout, VaultError> {
 
     // Preflight structural folders before creating anything so a linked or
     // file-shaped Vault root, .ligpit, Inbox or shelf leaves it untouched.
-    for path in [&ligpit, &metadata_dir, &ocr_dir, &inbox]
+    let ligpit_existed = require_dir_if_exists(&ligpit)?;
+    for path in [&metadata_dir, &ocr_dir, &inbox]
         .into_iter()
         .chain(shelf_paths.iter())
     {
@@ -577,6 +634,12 @@ pub fn create_vault(root: impl AsRef<Path>) -> Result<VaultLayout, VaultError> {
     }
 
     ensure_real_dir(&ligpit)?;
+    #[cfg(windows)]
+    if !ligpit_existed {
+        let _ = crate::trash::hide_directory_preserving_attributes(&ligpit);
+    }
+    #[cfg(not(windows))]
+    let _ = ligpit_existed;
     ensure_real_dir(&metadata_dir)?;
     ensure_real_dir(&ocr_dir)?;
     ensure_real_dir(&inbox)?;
@@ -3800,6 +3863,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn should_hide_ligpit_folder_only_when_new_unhandled_and_visible() {
+        assert!(should_hide_ligpit_folder(false, false, true));
+    }
+
+    #[test]
+    fn should_not_hide_ligpit_folder_handled_before() {
+        assert!(!should_hide_ligpit_folder(true, false, true));
+    }
+
+    #[test]
+    fn should_not_hide_ligpit_folder_already_hidden() {
+        assert!(!should_hide_ligpit_folder(false, true, true));
+    }
+
+    #[test]
+    fn should_not_hide_ligpit_folder_when_missing_or_a_link() {
+        assert!(!should_hide_ligpit_folder(false, false, false));
+    }
+
+    #[test]
     fn ignored_names_cover_dotfiles_partials_and_os_clutter() {
         assert!(is_ignored_name(".DS_Store"));
         assert!(is_ignored_name(".hidden.pdf"));
@@ -3827,5 +3910,102 @@ mod tests {
             plan.contains("INDEX 0:= LEFT-JOIN"),
             "expected FTS rowid lookup plan, got:\n{plan}"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    fn setup_visible_folder() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let temp = tempdir().expect("temp");
+        let vault = temp.path().join("Vault");
+        let app_data = temp.path().join("app-data");
+        fs::create_dir_all(vault.join(".ligpit")).expect(".ligpit");
+        fs::create_dir_all(vault.join("Inbox")).expect("Inbox");
+        fs::create_dir_all(&app_data).expect("app-data");
+        (temp, vault, app_data)
+    }
+
+    fn make_dir_link(target: &Path, link: &Path) -> bool {
+        if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+            return true;
+        }
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    #[test]
+    fn opening_a_visible_unmarked_ligpit_folder_hides_it_once_and_records_it() {
+        let (_temp, vault, app_data) = setup_visible_folder();
+        ensure_ligpit_folder_hidden(&vault, &app_data);
+        assert!(crate::trash::hidden_attribute_is_set(
+            &vault.join(".ligpit")
+        ));
+        assert!(!crate::trash::hidden_attribute_is_set(&vault.join("Inbox")));
+        let settings = crate::settings::read_settings(&app_data).expect("settings");
+        assert!(settings
+            .hidden_ligpit_folders
+            .iter()
+            .any(|recorded| same_vault_path(recorded, &vault)));
+    }
+
+    #[test]
+    fn showing_the_folder_by_hand_is_not_undone_on_the_next_open() {
+        let (_temp, vault, app_data) = setup_visible_folder();
+        let settings = crate::settings::Settings {
+            hidden_ligpit_folders: vec![vault.clone()],
+            ..Default::default()
+        };
+        crate::settings::write_settings(&app_data, &settings).expect("settings");
+        ensure_ligpit_folder_hidden(&vault, &app_data);
+        assert!(!crate::trash::hidden_attribute_is_set(
+            &vault.join(".ligpit")
+        ));
+    }
+
+    #[test]
+    fn an_already_hidden_folder_from_another_computer_is_marked() {
+        let (_temp, vault, app_data) = setup_visible_folder();
+        assert!(crate::trash::hide_directory_preserving_attributes(
+            &vault.join(".ligpit")
+        ));
+        ensure_ligpit_folder_hidden(&vault, &app_data);
+        assert!(crate::trash::hidden_attribute_is_set(
+            &vault.join(".ligpit")
+        ));
+        let settings = crate::settings::read_settings(&app_data).expect("settings");
+        assert!(settings
+            .hidden_ligpit_folders
+            .iter()
+            .any(|recorded| same_vault_path(recorded, &vault)));
+    }
+
+    #[test]
+    fn a_linked_ligpit_folder_is_left_visible_and_unrecorded() {
+        let temp = tempdir().expect("temp");
+        let outside = temp.path().join("outside");
+        let vault = temp.path().join("Vault");
+        let app_data = temp.path().join("app-data");
+        fs::create_dir_all(&outside).expect("outside");
+        fs::create_dir_all(&vault).expect("vault");
+        fs::create_dir_all(&app_data).expect("app-data");
+        if !make_dir_link(&outside, &vault.join(".ligpit")) {
+            eprintln!("skipping linked .ligpit assertion: directory links unavailable");
+            return;
+        }
+        ensure_ligpit_folder_hidden(&vault, &app_data);
+        assert!(!crate::trash::hidden_attribute_is_set(&outside));
+        assert!(!crate::trash::hidden_attribute_is_set(
+            &vault.join(".ligpit")
+        ));
+        let settings = crate::settings::read_settings(&app_data).expect("settings");
+        assert!(settings.hidden_ligpit_folders.is_empty());
     }
 }

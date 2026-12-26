@@ -1221,6 +1221,15 @@ async function visitScenario(ctx, known) {
     assert.ok(existsSync(settingsFile), 'settings.json should be saved outside the Vault');
     const savedSettings = JSON.parse(readFileSync(settingsFile, 'utf8'));
     assert.ok(samePath(savedSettings.vault_path, vaultRoot), `settings vault_path should be ${vaultRoot}, got ${savedSettings.vault_path}`);
+    const ligpitAttrs = psJson('get-attributes', join(vaultRoot, '.ligpit'));
+    assert.ok(ligpitAttrs.directory, '.ligpit should still be a directory');
+    assert.ok(ligpitAttrs.hidden, `.ligpit should be hidden on Windows; got ${JSON.stringify(ligpitAttrs)}`);
+    for (const visible of [vaultRoot, inbox, join(vaultRoot, 'Receipts'), join(vaultRoot, '.ligpit', 'metadata')]) {
+      const attrs = psJson('get-attributes', visible);
+      assert.equal(attrs.hidden, false, `${visible} should not be hidden`);
+    }
+    assert.ok(Array.isArray(savedSettings.hidden_ligpit_folders) && savedSettings.hidden_ligpit_folders.some((path) => samePath(path, vaultRoot)), `settings should remember the handled .ligpit folder, got ${JSON.stringify(savedSettings.hidden_ligpit_folders)}`);
+    log('verified only the .ligpit folder is hidden and the handled folder is recorded in settings');
     mkdirSync(join(vaultRoot, '.ligpit', 'imported'), { recursive: true });
     writeFileSync(join(vaultRoot, '.ligpit', 'imported', pngSha), '1\n');
     log('seeded the copied-in mark for receipt.png so Remove says Copy moved');
@@ -1632,6 +1641,7 @@ async function troubleScenario(ctx, known) {
     { name: 'readonly.pdf', bytes: readOnlyBytes },
     ...reserved.map((item) => ({ ...item, extended: true })),
   ]);
+  mkdirSync(join(vaultRoot, '.ligpit'), { recursive: true });
   for (const item of reserved) item.path = join(inbox, item.name);
   ps('set-readonly', readOnlyPath, 'true');
   ctx.readOnlyPaths.push(readOnlyPath);
@@ -1652,6 +1662,9 @@ async function troubleScenario(ctx, known) {
     const page = app.page;
     pageRef.current = page;
     await waitDesk(page);
+    const migratedAttrs = psJson('get-attributes', join(vaultRoot, '.ligpit'));
+    assert.ok(migratedAttrs.directory, 'the existing .ligpit folder should remain a directory');
+    assert.ok(migratedAttrs.hidden, `an existing 0.1.0 .ligpit folder should be hidden when opened; got ${JSON.stringify(migratedAttrs)}`);
     for (const hash of [heldHash, readOnlyHash]) {
       const record = await waitFor(`PDF text record ${hash.slice(0, 8)}`, 20_000, () => {
         const found = readOcrRecord(vaultRoot, hash);
