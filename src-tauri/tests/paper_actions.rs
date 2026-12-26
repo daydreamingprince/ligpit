@@ -846,6 +846,64 @@ fn rotate_file_turns_preview_and_keeps_original_bytes() {
 }
 
 #[test]
+fn vault_switch_while_rotate_waits_on_content_gate_leaves_old_vault_untouched() {
+    let engine = TestEngine::fixed(TOKEN_A);
+    let fx = fixture_with(engine, "ligpit-rotate-switch");
+    let bytes = synthetic_png(11);
+    let (b_id, _, b_sha) = import_image(&fx, "b.png", &bytes);
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    write_file(&vault_path(&fx.root, "Receipts/2026/a.png"), &bytes);
+    fx.state.rebuild_index().expect("rebuild");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let receipts = fx.state.list_shelf("Receipts").expect("receipts");
+    let a = receipts
+        .iter()
+        .find(|row| row.path == "Receipts/2026/a.png")
+        .expect("a row")
+        .clone();
+    assert_eq!(a.sha256, b_sha, "the two papers share one content hash");
+    let a_id = a.id;
+    let a_sha = a.sha256;
+    file_paper(&fx.state, b_id, "Bills", "2026-03-14", "b.png");
+    assert!(fx.state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let metadata_before = metadata::read_metadata(&fx.root, &a_sha).expect("metadata before");
+
+    let pause = ligpit_lib::commands::testing::pause_next_undo_filing("b.png");
+    let undo_state = Arc::clone(&fx.state);
+    let undo_thread = std::thread::spawn(move || undo_state.undo_filing(b_id));
+    assert!(pause.wait_started(WAIT_TIMEOUT), "undo should pause");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let rotate_state = Arc::clone(&fx.state);
+    let rotate_thread = std::thread::spawn(move || {
+        let result = rotate_state.rotate_file(a_id, true);
+        let _ = tx.send(result);
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_millis(150)).is_err(),
+        "rotate should wait on the shared content gate"
+    );
+
+    let other_root = fx.temp.path().join("OtherVault");
+    let switched = fx.state.vault_choose(&other_root).expect("switch away");
+    assert_eq!(PathBuf::from(switched.vault), other_root);
+    pause.release();
+    let undo_error = undo_thread
+        .join()
+        .expect("undo join")
+        .expect_err("late undo must fail");
+    assert_eq!(undo_error.code, "vaultChanged");
+    rotate_thread.join().expect("rotate join");
+    let rotate_result = rx.recv_timeout(WAIT_TIMEOUT).expect("rotate result");
+    let after = metadata::read_metadata(&fx.root, &a_sha).expect("metadata after");
+    assert_eq!(
+        after, metadata_before,
+        "a late rotate must not save metadata in the old vault after switching"
+    );
+    let rotate_error = rotate_result.expect_err("late rotate must fail");
+    assert_eq!(rotate_error.code, "vaultChanged");
+}
+
+#[test]
 fn rotation_survives_restart_and_deleted_index_and_old_records_load() {
     let engine = TestEngine::quadrant();
     let fx = fixture_with(engine.clone(), "ligpit-rotate-restart");

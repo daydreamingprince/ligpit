@@ -3727,6 +3727,7 @@ impl AppState {
         ensure_row_path_inside_vault(&session, &row)?;
         let path = existing_vault_file(&session, &row.vault_rel_path)?;
         let _content_gate = self.acquire_content_gate(&row.sha256);
+        self.ensure_session_current(&session)?;
         let step = if clockwise { 90 } else { 270 };
         let new_degrees = (row.rotated_deg.rem_euclid(360) + step).rem_euclid(360);
 
