@@ -815,7 +815,13 @@ impl AppState {
             .map_err(|_| CommandError::new("indexFailed", "The index couldn't be opened."))?
             .0;
         match vault_mod::reconcile_index(root, &db) {
-            Ok(report) => Ok((Arc::new(db), report.recovery)),
+            Ok(report) => {
+                let db = Arc::new(db);
+                if !report.complete {
+                    vault_mod::retry_incomplete_scan(root.to_path_buf(), Arc::downgrade(&db));
+                }
+                Ok((db, report.recovery))
+            }
             Err(error) if error.is_index_corruption() => {
                 db.close();
                 let index_path = crate::db::index_path(&self.app_data_dir);
@@ -832,7 +838,11 @@ impl AppState {
                 let report = vault_mod::reconcile_index(root, &fresh).map_err(|_| {
                     CommandError::new("indexFailed", "The index couldn't be rebuilt.")
                 })?;
-                Ok((Arc::new(fresh), report.recovery))
+                let fresh = Arc::new(fresh);
+                if !report.complete {
+                    vault_mod::retry_incomplete_scan(root.to_path_buf(), Arc::downgrade(&fresh));
+                }
+                Ok((fresh, report.recovery))
             }
             Err(_) => Err(CommandError::new(
                 "indexFailed",
@@ -1286,6 +1296,9 @@ impl AppState {
                 }
                 _ => CommandError::new("indexFailed", "The index couldn't be rebuilt."),
             })?;
+        if !report.complete {
+            vault_mod::retry_incomplete_scan(session.root.clone(), Arc::downgrade(&session.db));
+        }
         let _ = crate::search::refresh_qr_search(&session.root, &session.db);
         session
             .reminders

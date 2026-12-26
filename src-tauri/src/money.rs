@@ -448,6 +448,17 @@ fn check_money_subdir(vault: &Path, create: bool) -> Result<Option<PathBuf>, Mon
 }
 
 fn read_capped(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, MoneyError> {
+    metadata::retry_record_read(
+        || read_capped_once(path, limit),
+        |error| matches!(error, MoneyError::Io { .. }),
+    )
+}
+
+fn read_capped_once(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, MoneyError> {
+    metadata::record_read_fault(path).map_err(|source| MoneyError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
     let meta =
         match fsops::entry_kind_and_metadata_no_follow(path).map_err(|source| MoneyError::Io {
             path: path.to_path_buf(),
@@ -794,8 +805,11 @@ pub fn list(vault: &Path) -> Result<Vec<MoneyRecord>, MoneyError> {
             continue;
         }
         note_money_read();
-        if let Ok(Some(record)) = read_record_file(&dir.join(name), stem) {
-            records.push(record);
+        match read_record_file(&dir.join(name), stem) {
+            Ok(Some(record)) => records.push(record),
+            Ok(None) => {}
+            Err(error @ MoneyError::Io { .. }) => return Err(error),
+            Err(_) => {}
         }
     }
     records.sort_by(|left, right| left.sha256.cmp(&right.sha256));
@@ -2267,8 +2281,11 @@ fn orphan_money_records(
             continue;
         }
         note_money_read();
-        if let Ok(Some(record)) = read_record_file(&dir.join(name), stem) {
-            records.push(record);
+        match read_record_file(&dir.join(name), stem) {
+            Ok(Some(record)) => records.push(record),
+            Ok(None) => {}
+            Err(error @ MoneyError::Io { .. }) => return Err(error),
+            Err(_) => {}
         }
     }
     records.sort_by(|left, right| left.sha256.cmp(&right.sha256));

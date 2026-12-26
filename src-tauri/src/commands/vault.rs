@@ -413,12 +413,14 @@ impl AppState {
             .app_data_dir
             .join(format!("index.sqlite3.stage-{nonce:016x}"));
         let mut startup_recovery = Vec::new();
+        let mut startup_complete = true;
         let stage_result: Result<(), CommandError> = (|| {
             let staged_db = Db::open_at(&stage_path)
                 .map_err(|_| CommandError::new("indexFailed", "The index couldn't be opened."))?;
             let report = vault_mod::rebuild_index(&layout.root, &staged_db)
                 .map_err(|_| CommandError::new("indexFailed", "The index couldn't be rebuilt."))?;
             startup_recovery = report.recovery;
+            startup_complete = report.complete;
             let _ = staged_db.checkpoint_wal();
             Ok(())
         })();
@@ -520,6 +522,9 @@ impl AppState {
                     return Err(error);
                 }
             };
+        if !startup_complete {
+            vault_mod::retry_incomplete_scan(session.root.clone(), Arc::downgrade(&session.db));
+        }
         let choice = VaultChoice {
             vault: status
                 .vault

@@ -316,6 +316,43 @@ pub mod testing {
         }
         Ok(())
     }
+
+    type ReadHook = Arc<dyn Fn(&Path) -> Option<io::Error> + Send + Sync>;
+
+    fn read_hook_slot() -> &'static Mutex<Option<ReadHook>> {
+        static READ_HOOK: OnceLock<Mutex<Option<ReadHook>>> = OnceLock::new();
+        READ_HOOK.get_or_init(|| Mutex::new(None))
+    }
+
+    /// Installs a hook that runs before each saved record read, so a test can
+    /// refuse a read for a moment or until the test clears the hook.
+    pub fn set_read_hook<F>(hook: F)
+    where
+        F: Fn(&Path) -> Option<io::Error> + Send + Sync + 'static,
+    {
+        *read_hook_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(hook));
+    }
+
+    pub fn clear_read_hook() {
+        *read_hook_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    pub(crate) fn read_fault(path: &Path) -> io::Result<()> {
+        let hook = read_hook_slot()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(hook) = hook {
+            if let Some(error) = hook(path) {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -325,6 +362,16 @@ fn replace_fault(path: &Path) -> io::Result<()> {
 
 #[cfg(not(debug_assertions))]
 fn replace_fault(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn record_read_fault(path: &Path) -> io::Result<()> {
+    testing::read_fault(path)
+}
+
+#[cfg(not(debug_assertions))]
+pub(crate) fn record_read_fault(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
@@ -678,7 +725,43 @@ fn check_ligpit_subdir(
     Ok(Some(dir))
 }
 
+const RECORD_READ_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_millis(20),
+    Duration::from_millis(40),
+    Duration::from_millis(80),
+];
+
+/// Runs one saved-record read, retrying a short I/O failure a few times like
+/// the reminder search does. Errors that prove damage are returned at once.
+pub(crate) fn retry_record_read<T, E>(
+    mut read: impl FnMut() -> Result<T, E>,
+    mut is_io: impl FnMut(&E) -> bool,
+) -> Result<T, E> {
+    let mut attempt = 0usize;
+    loop {
+        match read() {
+            Ok(value) => return Ok(value),
+            Err(error) if attempt < RECORD_READ_RETRY_DELAYS.len() && is_io(&error) => {
+                std::thread::sleep(RECORD_READ_RETRY_DELAYS[attempt]);
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn read_capped(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, MetadataError> {
+    retry_record_read(
+        || read_capped_once(path, limit),
+        |error| matches!(error, MetadataError::Io { .. }),
+    )
+}
+
+fn read_capped_once(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, MetadataError> {
+    record_read_fault(path).map_err(|source| MetadataError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
     let meta = match fsops::entry_kind_and_metadata_no_follow(path).map_err(|source| {
         MetadataError::Io {
             path: path.to_path_buf(),
@@ -1196,6 +1279,48 @@ pub fn remove_metadata(vault: &Path, sha256: &str) -> Result<bool, MetadataError
     match kind_of(&path)? {
         None => Ok(false),
         Some(EntryKind::File) => {
+            // Never delete a record that cannot be read right now. A damaged
+            // or newer record is still removed the way it always was.
+            if let Err(error @ MetadataError::Io { .. }) = read_metadata(vault, sha256) {
+                return Err(error);
+            }
+            match retry_windows_in_use(|| fs::remove_file(&path)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(source) => {
+                    return Err(MetadataError::Io {
+                        path: path.clone(),
+                        source,
+                    })
+                }
+            }
+            if let Some(parent) = path.parent() {
+                let _ = sync_parent_dir(parent);
+            }
+            Ok(true)
+        }
+        Some(EntryKind::Link) => Err(MetadataError::Link { path }),
+        Some(_) => Err(MetadataError::NotFile { path }),
+    }
+}
+
+/// Removes one saved OCR record for a cleanup path. A record that cannot be
+/// read right now is kept; damaged and newer records are removed as before.
+pub(crate) fn remove_ocr_record(vault: &Path, sha256: &str) -> Result<bool, MetadataError> {
+    if !is_valid_sha256(sha256) {
+        return Err(MetadataError::InvalidHash);
+    }
+    let path = ocr_path(vault, sha256);
+    let _lock = record_lock(&path);
+    if check_ligpit_subdir(vault, "ocr", false)?.is_none() {
+        return Ok(false);
+    }
+    match kind_of(&path)? {
+        None => Ok(false),
+        Some(EntryKind::File) => {
+            if let Err(error @ MetadataError::Io { .. }) = read_capped(&path, MAX_OCR_BYTES) {
+                return Err(error);
+            }
             match retry_windows_in_use(|| fs::remove_file(&path)) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -1401,6 +1526,13 @@ pub enum OcrRecordMark {
 /// Reads only the code-check mark from the first bytes of an OCR record.
 /// The rest of the record is never read here.
 pub fn read_ocr_record_mark(vault: &Path, sha256: &str) -> Result<OcrRecordMark, MetadataError> {
+    retry_record_read(
+        || read_ocr_record_mark_once(vault, sha256),
+        |error| matches!(error, MetadataError::Io { .. }),
+    )
+}
+
+fn read_ocr_record_mark_once(vault: &Path, sha256: &str) -> Result<OcrRecordMark, MetadataError> {
     if !is_valid_sha256(sha256) {
         return Err(MetadataError::InvalidHash);
     }
@@ -1419,6 +1551,10 @@ pub fn read_ocr_record_mark(vault: &Path, sha256: &str) -> Result<OcrRecordMark,
 
 fn read_ocr_record_mark_file(path: &Path) -> Result<OcrRecordMark, MetadataError> {
     note_ocr_mark_read();
+    record_read_fault(path).map_err(|source| MetadataError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
     let mut file = File::open(path).map_err(|source| MetadataError::Io {
         path: path.to_path_buf(),
         source,
@@ -1524,16 +1660,27 @@ pub fn read_ocr_code_check(vault: &Path, sha256: &str) -> Result<Option<u32>, Me
 /// Whether the page code check found at least one readable code. Reads only
 /// the first header bytes. Older records without the line return `None`.
 pub fn read_ocr_has_code(vault: &Path, sha256: &str) -> Result<Option<bool>, MetadataError> {
+    retry_record_read(
+        || read_ocr_has_code_once(vault, sha256),
+        |error| matches!(error, MetadataError::Io { .. }),
+    )
+}
+
+fn read_ocr_has_code_once(vault: &Path, sha256: &str) -> Result<Option<bool>, MetadataError> {
     if !is_valid_sha256(sha256) {
         return Err(MetadataError::InvalidHash);
     }
     if matches!(
-        read_ocr_record_mark(vault, sha256)?,
+        read_ocr_record_mark_once(vault, sha256)?,
         OcrRecordMark::Missing | OcrRecordMark::Unmarked
     ) {
         return Ok(None);
     }
     let path = ocr_path(vault, sha256);
+    record_read_fault(&path).map_err(|source| MetadataError::Io {
+        path: path.clone(),
+        source,
+    })?;
     let mut file = File::open(&path).map_err(|source| MetadataError::Io {
         path: path.clone(),
         source,
@@ -1693,7 +1840,15 @@ fn write_ocr_record_full(
     let _lock = record_lock(&path);
     check_ligpit_subdir(vault, "ocr", true)?;
     match kind_of(&path)? {
-        None | Some(EntryKind::File) => {}
+        None => {}
+        Some(EntryKind::File) => {
+            // Never replace a saved reading that cannot be read right now.
+            if let Err(error) = read_capped(&path, MAX_OCR_BYTES) {
+                if matches!(error, MetadataError::Io { .. }) {
+                    return Err(error);
+                }
+            }
+        }
         Some(EntryKind::Link) => return Err(MetadataError::Link { path: path.clone() }),
         Some(_) => return Err(MetadataError::NotFile { path: path.clone() }),
     }

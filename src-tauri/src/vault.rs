@@ -12,7 +12,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::Weak;
+use std::time::{Duration, UNIX_EPOCH};
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1734,6 +1735,7 @@ fn load_metadata_records(
                 recovery.push(issue);
                 if matches!(error, MetadataError::Io { .. }) {
                     // Keep what the index already knows; leave the old stamp so it is read again.
+                    *complete = false;
                     if let Some(known) = cache.and_then(|cache| cache.metadata.get(stem)) {
                         records.insert(stem.to_string(), known.clone());
                     }
@@ -1861,7 +1863,23 @@ fn load_ocr_records(
                                 // shows at once and an unchecked one stays hidden.
                                 let code_check = match metadata::read_ocr_record_mark(vault, stem) {
                                     Ok(metadata::OcrRecordMark::Checked(version)) => Some(version),
-                                    _ => None,
+                                    Ok(_) => None,
+                                    Err(error) => {
+                                        if matches!(error, MetadataError::Io { .. }) {
+                                            *complete = false;
+                                        }
+                                        cache
+                                            .code_marks
+                                            .get(stem)
+                                            .filter(|mark| {
+                                                mark.ocr_mtime_ns == mtime && mark.ocr_size == size
+                                            })
+                                            .map(|mark| {
+                                                (mark.code_check > 0)
+                                                    .then_some(mark.code_check as u32)
+                                            })
+                                            .unwrap_or(None)
+                                    }
                                 };
                                 code_marks.push(db::OcrCodeMark {
                                     sha256: stem.to_string(),
@@ -1925,6 +1943,19 @@ fn load_ocr_records(
                     Some(format!(".ligpit/ocr/{name}")),
                     error.to_string(),
                 );
+                if matches!(error, MetadataError::Io { .. }) {
+                    // Keep the saved words the index already knows; leave the
+                    // old stamp so the record is read again.
+                    *complete = false;
+                    if let Some(known) = cache.and_then(|cache| cache.ocr.get(stem)) {
+                        let code_check = cache
+                            .and_then(|cache| cache.code_marks.get(stem))
+                            .map(|mark| (mark.code_check > 0).then_some(mark.code_check as u32))
+                            .unwrap_or(None);
+                        records.insert(stem.to_string(), (known.0.clone(), known.1, code_check));
+                    }
+                    continue;
+                }
                 if let Some((mtime, size)) = fingerprint {
                     let old = cache.and_then(|cache| cache.stamps.get(stem));
                     let mut stamp = stamps
@@ -2409,6 +2440,7 @@ fn repair_qr_records(
     files: &[ScannedFile],
     issues: &mut Vec<VaultIssue>,
     recovery: &mut Vec<VaultIssue>,
+    complete: &mut bool,
     cache: Option<&RecordCache>,
     updates: &mut Vec<db::QrRecordStamp>,
 ) {
@@ -2469,6 +2501,9 @@ fn repair_qr_records(
                 }
             }
             Err(error) => {
+                if matches!(error, crate::qr::QrStoreError::Io { .. }) {
+                    *complete = false;
+                }
                 let (kind, detail) = qr_record_issue(&error);
                 let issue = VaultIssue {
                     kind,
@@ -2642,6 +2677,7 @@ fn scan_vault_inner(
     issues.extend(walk.issues);
     let listed_dirs = walk.listed_dirs;
     let mut files = walk.files;
+    let mut scan_complete = walk.complete;
     files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
     let mut qr_updates: Vec<db::QrRecordStamp> = Vec::new();
     repair_qr_records(
@@ -2649,12 +2685,12 @@ fn scan_vault_inner(
         &files,
         &mut issues,
         &mut recovery,
+        &mut scan_complete,
         cache,
         &mut qr_updates,
     );
     report_money_record_issues(&root, &mut issues, &mut recovery);
     report_qr_conflict_copies(&root, &mut issues, &mut recovery);
-    let scan_complete = walk.complete;
     let migration_complete = scan_complete && !migration_possible_old_hash;
     let present_hashes: HashSet<&str> = files.iter().map(|file| file.sha256.as_str()).collect();
 
@@ -2792,7 +2828,9 @@ fn scan_vault_inner(
         } else {
             None
         };
-        let _ = crate::money::recover_left_behind_with_known(&root, &papers, known);
+        if crate::money::recover_left_behind_with_known(&root, &papers, known).is_err() {
+            scan_complete = false;
+        }
     }
 
     let mut paths_by_sha: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -2822,6 +2860,9 @@ fn scan_vault_inner(
                 continue;
             }
             Err(error) => {
+                if matches!(error, MetadataError::Io { .. }) {
+                    scan_complete = false;
+                }
                 push_issue(
                     &mut issues,
                     IssueKind::MetadataWriteFailed,
@@ -2836,12 +2877,17 @@ fn scan_vault_inner(
             Ok(()) => {
                 metadata_records.insert((*sha256).to_string(), updated);
             }
-            Err(error) => push_issue(
-                &mut issues,
-                IssueKind::MetadataWriteFailed,
-                Some((*new_path).to_string()),
-                error.to_string(),
-            ),
+            Err(error) => {
+                if matches!(error, MetadataError::Io { .. }) {
+                    scan_complete = false;
+                }
+                push_issue(
+                    &mut issues,
+                    IssueKind::MetadataWriteFailed,
+                    Some((*new_path).to_string()),
+                    error.to_string(),
+                );
+            }
         }
     }
     drop(paths_by_sha);
@@ -3200,6 +3246,34 @@ fn path_proved_gone(
         .get(sha256)
         .is_some_and(|paths| paths.iter().any(|path| path != &normalized));
     read_elsewhere && !path_may_exist(root, previous_path)
+}
+
+const SCAN_RETRY_FIRST_DELAY: Duration = Duration::from_millis(200);
+const SCAN_RETRY_MAX_DELAY: Duration = Duration::from_secs(300);
+
+/// Tries an incomplete scan again on its own, backing off like the reminder
+/// search. Stops when the scan is complete or the index closes.
+pub(crate) fn retry_incomplete_scan(root: PathBuf, db: Weak<Db>) {
+    let _ = std::thread::Builder::new()
+        .name("ligpit-scan-retry".to_string())
+        .spawn(move || {
+            let mut delay = SCAN_RETRY_FIRST_DELAY;
+            loop {
+                std::thread::sleep(delay);
+                let Some(db) = db.upgrade() else {
+                    return;
+                };
+                match reconcile_index(&root, &db) {
+                    Ok(report) if report.complete => {
+                        let _ = search::refresh_qr_search(&root, &db);
+                        return;
+                    }
+                    Err(VaultError::Db(db::DbError::Closed)) => return,
+                    Ok(_) | Err(_) => {}
+                }
+                delay = (delay * 2).min(SCAN_RETRY_MAX_DELAY);
+            }
+        });
 }
 
 pub fn rebuild_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, VaultError> {
