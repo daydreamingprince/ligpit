@@ -320,6 +320,27 @@ fn app_with_updater(pubkey: &str, endpoint: &str) -> tauri::App<tauri::test::Moc
         .expect("mock app")
 }
 
+fn app_with_updater_version(
+    pubkey: &str,
+    endpoint: &str,
+    version: &str,
+) -> tauri::App<tauri::test::MockRuntime> {
+    let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+    context.package_info_mut().version = version.parse().expect("invented test version");
+    context.config_mut().plugins.0.insert(
+        "updater".to_string(),
+        json!({
+            "pubkey": pubkey,
+            "endpoints": [endpoint],
+            "requireSignedVersion": true
+        }),
+    );
+    tauri::test::mock_builder()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .build(context)
+        .expect("mock app")
+}
+
 struct TestKey {
     _temp: TempDir,
     public: String,
@@ -1467,4 +1488,251 @@ fn closing_or_quitting_during_a_download_saves_no_update_and_leaves_no_partial_f
         leftovers.is_empty(),
         "a quit during a download must not leave files behind: {leftovers:?}"
     );
+}
+
+#[test]
+fn installed_0_2_handles_missing_older_and_damaged_latest_manifest() {
+    let policy = UpdatePolicy::default();
+    let temp = temp_dir("updates-installed-0-2");
+    let exe = temp.path().join("app-bundle");
+
+    // The newest release disappears: GitHub's /releases/latest has nothing.
+    let missing = TestServer::new(|_| Reply::status(404, b"not found".to_vec()));
+    let app_data = temp.path().join("app-missing");
+    let endpoint = missing.url("/latest.json");
+    let app = app_with_updater_version("dummy", &endpoint, "0.2.0");
+    let opts = options("dummy", &endpoint, &policy, &exe);
+    settings::write_settings(
+        &app_data,
+        &settings::Settings {
+            updates_checking: true,
+            updates_asked: true,
+            ..Default::default()
+        },
+    )
+    .expect("settings");
+    let reply = tauri::async_runtime::block_on(updates::run_check(
+        app.handle(),
+        &app_data,
+        CheckReason::Now,
+        Some("dummy"),
+        "2026-12-26",
+        "2026-12-26T09:00:00+08:00",
+        &opts,
+    ));
+    assert_eq!(reply.result, "failed");
+    assert!(reply.attempted);
+    assert!(reply.release.is_none());
+    assert!(reply.at.is_none());
+    assert_eq!(missing.requests().len(), 1);
+    assert!(!updates::pending_meta_path(&app_data).exists());
+    assert!(!updates::pending_pkg_path(&app_data).exists());
+    let saved = settings::read_settings(&app_data).expect("settings");
+    assert!(saved.updates_checking);
+    assert_eq!(
+        saved.updates_last_attempt_day.as_deref(),
+        Some("2026-12-26")
+    );
+    assert!(saved.updates_last_checked.is_none());
+
+    // A daily look after the gone release waits for tomorrow, not a tight loop.
+    let again = tauri::async_runtime::block_on(updates::run_check(
+        app.handle(),
+        &app_data,
+        CheckReason::Daily,
+        Some("dummy"),
+        "2026-12-26",
+        "2026-12-26T09:05:00+08:00",
+        &opts,
+    ));
+    assert_eq!(again.result, "skipped");
+    assert_eq!(missing.requests().len(), 1);
+
+    // The newest release is older than installed 0.2.0: no downgrade.
+    let older = TestServer::new(|_| {
+        Reply::ok(manifest(
+            "0.1.0",
+            "https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/pkg",
+            "not-a-signature",
+            "Older notes.",
+        ))
+    });
+    let app_data = temp.path().join("app-older");
+    let endpoint = older.url("/latest.json");
+    let app = app_with_updater_version("dummy", &endpoint, "0.2.0");
+    let opts = options("dummy", &endpoint, &policy, &exe);
+    let reply = tauri::async_runtime::block_on(updates::run_check(
+        app.handle(),
+        &app_data,
+        CheckReason::Now,
+        Some("dummy"),
+        "2026-12-26",
+        "2026-12-26T09:00:00+08:00",
+        &opts,
+    ));
+    assert_eq!(reply.result, "newest");
+    assert!(reply.release.is_none());
+    assert_eq!(reply.at.as_deref(), Some("2026-12-26T09:00:00+08:00"));
+    assert_eq!(older.requests().len(), 1);
+    assert!(!updates::pending_meta_path(&app_data).exists());
+    assert!(!updates::pending_pkg_path(&app_data).exists());
+
+    // A newer latest.json with the extra size field (as the release scripts write) is accepted.
+    let with_size = TestServer::new(|_| {
+        Reply::ok(
+            serde_json::json!({
+                "version": "0.3.0",
+                "pub_date": "2026-12-26T00:00:00Z",
+                "notes": "Newer notes.",
+                "platforms": {
+                    target(): {
+                        "url": "https://github.com/daydreamingprince/ligpit/releases/download/v0.3.0/pkg",
+                        "signature": "not-a-signature",
+                        "size": 1234
+                    }
+                }
+            })
+            .to_string(),
+        )
+    });
+    let app_data = temp.path().join("app-with-size");
+    let endpoint = with_size.url("/latest.json");
+    let app = app_with_updater_version("dummy", &endpoint, "0.2.0");
+    let opts = options("dummy", &endpoint, &policy, &exe);
+    let reply = tauri::async_runtime::block_on(updates::run_check(
+        app.handle(),
+        &app_data,
+        CheckReason::Now,
+        Some("dummy"),
+        "2026-12-26",
+        "2026-12-26T09:00:00+08:00",
+        &opts,
+    ));
+    assert_eq!(reply.result, "found");
+    assert_eq!(reply.release.expect("newer release").version, "0.3.0");
+    assert_eq!(with_size.requests().len(), 1);
+
+    // A damaged latest.json is refused and never offered.
+    let damaged_bodies = [
+        b"{not json".to_vec(),
+        br#"{"version":"0.3.0","pub_date":"2026-12-26T00:00:00Z","notes":"Notes.","platforms":{}}"#.to_vec(),
+        br#"{"version":"0.3.0","pub_date":"2026-12-26T00:00:00Z","notes":"Notes.","platforms":{"darwin-aarch64":{"url":"https://example.invalid/bad"}}}"#.to_vec(),
+        b"[]".to_vec(),
+    ];
+    for (index, body) in damaged_bodies.into_iter().enumerate() {
+        let server = TestServer::new(move |_| Reply::ok(body.clone()));
+        let app_data = temp.path().join(format!("app-damaged-{index}"));
+        let endpoint = server.url("/latest.json");
+        let app = app_with_updater_version("dummy", &endpoint, "0.2.0");
+        let opts = options("dummy", &endpoint, &policy, &exe);
+        let reply = tauri::async_runtime::block_on(updates::run_check(
+            app.handle(),
+            &app_data,
+            CheckReason::Now,
+            Some("dummy"),
+            "2026-12-26",
+            "2026-12-26T09:00:00+08:00",
+            &opts,
+        ));
+        assert_eq!(reply.result, "failed", "damaged case {index}");
+        assert!(reply.release.is_none(), "damaged case {index}");
+        assert_eq!(server.requests().len(), 1, "damaged case {index}");
+        assert!(!updates::pending_meta_path(&app_data).exists());
+        assert!(!updates::pending_pkg_path(&app_data).exists());
+    }
+}
+
+#[test]
+fn removing_the_cached_update_leaves_no_updates_folder_behind() {
+    let temp = temp_dir("updates-clean-folder");
+    let app_data = temp.path().join("app-data");
+    let policy = UpdatePolicy::default();
+    let raw: Value = serde_json::from_str(&manifest(
+        "0.2.0",
+        "https://github.com/daydreamingprince/ligpit/releases/download/v0.2.0/pkg",
+        "sig",
+        "Notes.",
+    ))
+    .unwrap();
+    let release = updates::FoundRelease {
+        version: "0.2.0".to_string(),
+        date: "2026-12-26".to_string(),
+        notes: "Notes.".to_string(),
+        raw_json: raw,
+    };
+    updates::save_cached(&app_data, &release, b"invented bytes", &policy).expect("cache");
+    assert!(updates::updates_dir(&app_data).is_dir());
+    updates::remove_cached(&app_data);
+    assert!(!updates::pending_meta_path(&app_data).exists());
+    assert!(!updates::pending_pkg_path(&app_data).exists());
+    assert!(
+        !updates::updates_dir(&app_data).exists(),
+        "the updates folder must not stay behind empty after an update is installed or thrown away"
+    );
+}
+
+#[test]
+fn installed_0_2_keeps_a_verified_cached_update_when_latest_manifest_is_missing_or_damaged() {
+    let temp = temp_dir("updates-installed-0-2-cache");
+    let policy = UpdatePolicy::default();
+    let exe = temp.path().join("app-bundle");
+    for (label, reply) in [
+        ("missing", Reply::status(404, b"not found".to_vec())),
+        ("damaged", Reply::ok(b"{not json".to_vec())),
+    ] {
+        let server = TestServer::new(move |_| reply.clone());
+        let endpoint = server.url("/latest.json");
+        let app_data = temp.path().join(format!("app-{label}"));
+        let app = app_with_updater_version("dummy", &endpoint, "0.2.0");
+        settings::write_settings(
+            &app_data,
+            &settings::Settings {
+                updates_checking: true,
+                updates_asked: true,
+                ..Default::default()
+            },
+        )
+        .expect("settings");
+        let raw: Value = serde_json::from_str(&manifest(
+            "0.3.0",
+            "https://github.com/daydreamingprince/ligpit/releases/download/v0.3.0/pkg",
+            "not-a-signature",
+            "Cached notes.",
+        ))
+        .unwrap();
+        let release = updates::FoundRelease {
+            version: "0.3.0".to_string(),
+            date: "2026-12-26".to_string(),
+            notes: "Cached notes.".to_string(),
+            raw_json: raw,
+        };
+        updates::save_cached(&app_data, &release, b"verified bytes", &policy).expect("cache");
+        updates::set_next_open(&app_data, true).expect("next open");
+        let opts = options("dummy", &endpoint, &policy, &exe);
+        let reply = tauri::async_runtime::block_on(updates::run_check(
+            app.handle(),
+            &app_data,
+            CheckReason::Now,
+            Some("dummy"),
+            "2026-12-26",
+            "2026-12-26T09:00:00+08:00",
+            &opts,
+        ));
+        assert_eq!(reply.result, "failed", "{label}");
+        let snap = updates::snapshot(
+            app.handle(),
+            &app_data,
+            Some("dummy"),
+            "2026-12-26",
+            Some(&exe),
+        );
+        assert_eq!(
+            snap.cached.expect("cached update kept").version,
+            "0.3.0",
+            "{label}"
+        );
+        assert!(snap.next_open, "{label}");
+        assert!(updates::pending_meta_path(&app_data).is_file(), "{label}");
+        assert!(updates::pending_pkg_path(&app_data).is_file(), "{label}");
+    }
 }

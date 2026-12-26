@@ -1070,6 +1070,8 @@ pub fn load_cached_meta(app_data: &Path, policy: &UpdatePolicy) -> Option<Cached
 pub fn remove_cached(app_data: &Path) {
     let _ = fs::remove_file(pending_meta_path(app_data));
     let _ = fs::remove_file(pending_pkg_path(app_data));
+    // Only succeeds when the folder is empty, so a kept partial file stays.
+    let _ = fs::remove_dir(updates_dir(app_data));
 }
 
 /// Removes temporary files left by a save that was interrupted when Ligpit

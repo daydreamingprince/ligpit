@@ -4,6 +4,7 @@
 
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { parsePublicKey } from './minisign.mjs';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 
@@ -15,19 +16,43 @@ export function configuredPublicKey(root) {
   return typeof key === 'string' ? key.trim() : '';
 }
 
-export function checkUpdateKey(root) {
-  const key = configuredPublicKey(root);
-  if (!key || key === PLACEHOLDER) {
-    return { ok: false, reason: `plugins.updater.pubkey is still ${PLACEHOLDER || '(empty)'}; set the real update public key before a release` };
-  }
-  let decoded;
+export function readUpdateConfigKey(configPath) {
+  let config;
   try {
-    decoded = Buffer.from(key, 'base64').toString('utf8');
-  } catch {
-    return { ok: false, reason: 'plugins.updater.pubkey is not valid base64' };
+    config = JSON.parse(readFileSync(configPath, 'utf8'));
+  } catch (error) {
+    throw new Error(`cannot read update config ${configPath}: ${error.message}`);
   }
-  if (!decoded.startsWith('untrusted comment: minisign public key:')) {
-    return { ok: false, reason: 'plugins.updater.pubkey is not a minisign public key' };
+  const key = config?.plugins?.updater?.pubkey;
+  const trimmed = typeof key === 'string' ? key.trim() : '';
+  if (!trimmed || trimmed === PLACEHOLDER) {
+    throw new Error(`plugins.updater.pubkey is still ${PLACEHOLDER}; set the real update public key before a release`);
+  }
+  try {
+    parsePublicKey(trimmed, 'plugins.updater.pubkey');
+  } catch (error) {
+    throw new Error(`plugins.updater.pubkey is not a valid minisign public key: ${error.message}`);
+  }
+  return trimmed;
+}
+
+export function checkUpdateKey(root) {
+  let key;
+  try {
+    key = configuredPublicKey(root);
+  } catch (error) {
+    return { ok: false, reason: `cannot read src-tauri/tauri.conf.json: ${error.message}` };
+  }
+  if (!key) {
+    return { ok: false, reason: 'plugins.updater.pubkey is empty; set the real update public key before a release' };
+  }
+  if (key === PLACEHOLDER) {
+    return { ok: false, reason: `plugins.updater.pubkey is still ${PLACEHOLDER}; set the real update public key before a release` };
+  }
+  try {
+    parsePublicKey(key, 'plugins.updater.pubkey');
+  } catch (error) {
+    return { ok: false, reason: `plugins.updater.pubkey is not a valid minisign public key: ${error.message}` };
   }
   return { ok: true, reason: '' };
 }

@@ -1,5 +1,8 @@
 {
   "bundle": {
     "createUpdaterArtifacts": true
+  },
+  "build": {
+    "beforeBuildCommand": "node scripts/check-update-key.mjs && npm run build"
   }
 }

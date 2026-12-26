@@ -490,3 +490,41 @@ test('notices name the WebView2 bootstrapper when the installer embeds it', () =
   assert.ok(notices.includes(section), 'the committed notices need the WebView2 section');
   assert.deepEqual(webview2Notice('downloadBootstrapper'), []);
 });
+
+test('bundle license checker compares installed notices and PDFium files with the source tree', async () => {
+  const { compareBundleLicenses } = await import('./check-bundle-licenses.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'ligpit-bundle-license-root-'));
+  const installed = mkdtempSync(join(tmpdir(), 'ligpit-bundle-license-installed-'));
+  try {
+    writeFileSync(join(root, 'LICENSE'), 'Ligpit license\n');
+    mkdirSync(join(root, 'docs', 'licenses', 'native', 'pdfium', 'licenses'), { recursive: true });
+    writeFileSync(join(root, 'docs', 'licenses', 'THIRD_PARTY_NOTICES.md'), 'Third party notices\n');
+    writeFileSync(join(root, 'docs', 'licenses', 'native', 'pdfium', 'LICENSE'), 'PDFium packaging\n');
+    writeFileSync(join(root, 'docs', 'licenses', 'native', 'pdfium', 'licenses', 'pdfium.txt'), 'PDFium license\n');
+
+    mkdirSync(join(installed, 'pdfium', 'licenses'), { recursive: true });
+    writeFileSync(join(installed, 'LICENSE'), 'Ligpit license\n');
+    writeFileSync(join(installed, 'THIRD_PARTY_NOTICES.md'), 'Third party notices\n');
+    writeFileSync(join(installed, 'pdfium', 'LICENSE'), 'PDFium packaging\n');
+    writeFileSync(join(installed, 'pdfium', 'licenses', 'pdfium.txt'), 'PDFium license\n');
+    const ok = compareBundleLicenses(installed, { root });
+    assert.equal(ok.ok, true, ok.errors.join('\n'));
+    assert.equal(ok.files.length, 4);
+
+    writeFileSync(join(installed, 'THIRD_PARTY_NOTICES.md'), 'Old notices\n');
+    assert.match(compareBundleLicenses(installed, { root }).errors.join('\n'), /THIRD_PARTY_NOTICES\.md/);
+    writeFileSync(join(installed, 'THIRD_PARTY_NOTICES.md'), 'Third party notices\n');
+
+    writeFileSync(join(installed, 'pdfium', 'licenses', 'pdfium.txt'), 'Changed\n');
+    assert.match(compareBundleLicenses(installed, { root }).errors.join('\n'), /pdfium\/licenses\/pdfium\.txt/);
+    rmSync(join(installed, 'pdfium', 'licenses', 'pdfium.txt'));
+    writeFileSync(join(installed, 'extra.txt'), 'extra\n');
+    const bad = compareBundleLicenses(installed, { root });
+    assert.equal(bad.ok, false);
+    assert.match(bad.errors.join('\n'), /pdfium\/licenses\/pdfium\.txt/);
+    assert.match(bad.errors.join('\n'), /extra\.txt/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(installed, { recursive: true, force: true });
+  }
+});
