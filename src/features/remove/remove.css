@@ -16,6 +16,7 @@
 .remove-acts { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-5); }
 .remove-acts [aria-disabled='true'] { opacity: 0.55; }
 .remove-do { color: var(--color-accent); border-color: var(--color-accent); }
+.secondary.remove-do:hover:not([aria-disabled='true'], :disabled) { background: var(--color-window); }
 
 .remove-ghost { position: fixed; z-index: 70; pointer-events: none; background: var(--color-sheet); box-shadow: var(--shadow-sheet); border-radius: 3px; }
 /* A basket of the drawers' honey wood: its back half lies under the paper, its front over it. */

@@ -49,3 +49,17 @@ test('dark About Support Ligpit stays readable above the letter shadow', async (
     expect(got[0]!.ratio, scene).toBeGreaterThanOrEqual(4.5);
   }
 });
+
+test('hovered Move to Trash stays readable in the remove dialog', async ({ page }) => {
+  for (const theme of ['light', 'dark'] as const) {
+    await openScene(page, 'four', theme);
+    await page.locator('.stage [data-remove]').click();
+    await page.locator('.remove-card').waitFor();
+    await page.locator('.remove-do').hover();
+    await page.waitForTimeout(100);
+    const got = await ratios(page, (selector, text) => selector.includes('remove-do') && text.includes('Move to'));
+    console.log('Q95 spot4', theme, JSON.stringify(got));
+    expect(got.length, theme).toBe(1);
+    expect(got[0]!.ratio, theme).toBeGreaterThanOrEqual(4.5);
+  }
+});
