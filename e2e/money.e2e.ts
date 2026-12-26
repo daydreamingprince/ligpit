@@ -18,6 +18,9 @@ test('the three places share one header, one way back and the same keys', async 
   await page.goto('/dev.html?scene=money');
   await expect(page.locator('.rc')).toBeVisible();
   await page.keyboard.press('Escape');
+  // Leaving hands the keyboard back to the desk; wait for that before using a button.
+  await expect(page.getByRole('group', { name: 'Drawers' })).toBeVisible();
+  await expect(page.locator('.win')).toBeFocused();
   for (const [name, key] of [['Coming Up', 'u'], ['Money', 'r'], ['QR codes', 'q']] as const) {
     const entry = page.getByRole('button', { name, exact: true });
     // By its button: the place is marked, and Escape comes back to the button.
