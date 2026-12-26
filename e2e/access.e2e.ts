@@ -53,7 +53,12 @@ async function focusInfo(page: Page): Promise<FocusInfo> {
         : el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? 'textbox'
           : el.tagName === 'SELECT' ? 'combobox'
             : '');
-    const own = el.getAttribute('aria-label')
+    const labelledby = el.getAttribute('aria-labelledby');
+    const by = labelledby
+      ? labelledby.split(/\s+/).map((id) => document.getElementById(id)?.textContent ?? '').join(' ').trim().replace(/\s+/g, ' ')
+      : '';
+    const own = by
+      || el.getAttribute('aria-label')
       || labels
       || (el instanceof HTMLInputElement ? el.value || el.placeholder : '')
       || (el instanceof HTMLSelectElement ? el.selectedOptions[0]?.textContent ?? '' : '')
@@ -206,6 +211,30 @@ test('every 0.2 screen has named controls in the accessibility tree, without unn
   }
 });
 
+for (const theme of THEMES) {
+  test(`places that are not controls can take focus without a frame in ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 780 });
+    await scene(page, 'amount-known', theme);
+    await page.locator('.say').evaluate((el) => {
+      const say = el as HTMLElement;
+      if (say.tabIndex < 0) say.tabIndex = -1;
+      say.focus();
+    });
+    let focused = await focusInfo(page);
+    expect(focused.cls).toContain('say');
+    expect(focused.ring).toBe(false);
+    expect(focused.outline).toContain('none');
+
+    await scene(page, 'qr-empty', theme);
+    await page.locator('.qr').focus();
+    focused = await focusInfo(page);
+    expect(focused.role).toBe('region');
+    expect(focused.name).toBe('QR codes');
+    expect(focused.ring).toBe(false);
+    expect(focused.outline).toContain('none');
+  });
+}
+
 // ---------------------------------------------------------------------------
 // 2. Keyboard only journeys in light and dark.
 // ---------------------------------------------------------------------------
@@ -257,7 +286,8 @@ for (const theme of THEMES) {
     focused = await focusInfo(page);
     expect(focused.body).toBe(false);
     expect(focused.cls).toContain('say');
-    expect(focused.ring, 'the sentence keeps visible focus after a bad amount').toBe(true);
+    expect(focused.ring, 'the sentence is not a control, so it has no frame').toBe(false);
+    expect(focused.outline).toContain('none');
 
     await scene(page, 'filed-amount-add', theme);
     await tabUntil(page, (info) => info.name === 'Add the amount');
@@ -370,13 +400,16 @@ for (const theme of THEMES) {
     await expect.poll(() => liveText(page)).toContain('now counts in PHP.');
     focused = await focusInfo(page);
     expect(focused.body).toBe(false);
-    expect(focused.name).not.toBe('');
-    expect(focused.ring).toBe(true);
+    expect(focused.tag).toBe('ARTICLE');
+    expect(focused.name).toBe('Is this one payment?');
+    expect(focused.ring).toBe(false);
+    expect(focused.outline).toContain('none');
     await page.keyboard.press(`${await modKey(page)}+z`);
     await expect.poll(() => liveText(page)).toContain('Taken back.');
     focused = await focusInfo(page);
     expect(focused.body).toBe(false);
-    expect(focused.ring).toBe(true);
+    expect(focused.ring).toBe(false);
+    expect(focused.outline).toContain('none');
 
     await tabUntil(page, (info) => info.name === 'Yes, count it once', { shift: true, limit: 120 }).catch(async () => {
       await tabUntil(page, (info) => info.name === 'Yes, count it once', { limit: 120 });
@@ -385,14 +418,18 @@ for (const theme of THEMES) {
     await expect.poll(() => liveText(page)).toContain('Counted once.');
     focused = await focusInfo(page);
     expect(focused.body).toBe(false);
-    expect(focused.ring).toBe(true);
+    expect(focused.tag).toBe('ARTICLE');
+    expect(focused.name).toBe('Which currency?');
+    expect(focused.ring).toBe(false);
+    expect(focused.outline).toContain('none');
 
     await scene(page, 'money-empty', theme);
     focused = await focusInfo(page);
     expect(focused.cls).toBe('money');
     expect(focused.role).toBe('region');
     expect(focused.name).toBe('Money');
-    expect(focused.ring).toBe(true);
+    expect(focused.ring).toBe(false);
+    expect(focused.outline).toContain('none');
   });
 
   test(`keyboard only: Coming Up, reminders and settings work in ${theme}`, async ({ page }) => {
@@ -451,13 +488,15 @@ for (const theme of THEMES) {
     expect(focused.cls).toBe('coming');
     expect(focused.role).toBe('region');
     expect(focused.name).toBe('Coming Up');
-    expect(focused.ring).toBe(true);
+    expect(focused.ring).toBe(false);
+    expect(focused.outline).toContain('none');
 
     await scene(page, 'due-times', theme);
     focused = await focusInfo(page);
     expect(focused.tag).toBe('H2');
     expect(focused.name).toBe('When to tell you');
-    expect(focused.ring).toBe(true);
+    expect(focused.ring).toBe(false);
+    expect(focused.outline).toContain('none');
     await pressTab(page);
     const notices = page.getByRole('switch', { name: 'Show notices on this computer' });
     await expect(notices).toBeFocused();
@@ -482,10 +521,17 @@ for (const theme of THEMES) {
     focused = await focusInfo(page);
     expect(focused.tag).toBe('SELECT');
     expect(focused.ring).toBe(true);
-    const before = await page.locator('#lead-bills').inputValue();
+    const lead = page.locator('#lead-bills');
+    const before = await lead.inputValue();
+    // The list is the system's own: on a Mac an arrow only opens it, and the page never saves a new time.
     await page.keyboard.press('ArrowDown');
-    await expect.poll(() => page.locator('#lead-bills').inputValue()).not.toBe(before);
-    await expect(page.locator('#lead-bills')).toBeFocused();
+    await expect(lead).toBeFocused();
+    expect(await lead.inputValue()).toBe(before);
+    expect(await devCalls(page, 'set_reminder_times')).toHaveLength(0);
+    // The system commits a choice with its own change event; that is what saves it.
+    await lead.selectOption('[{"days":7}]');
+    await expect.poll(async () => (await devCalls(page, 'set_reminder_times')).length).toBe(1);
+    await expect(lead).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('heading', { name: 'When to tell you' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'When to tell you' })).toBeFocused();

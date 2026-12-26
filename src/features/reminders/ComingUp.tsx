@@ -56,8 +56,14 @@ function Item({ row, today, open, onOpen, store, onLook }: {
     if (what) menu.current?.querySelector<HTMLElement>('button, input')?.focus();
   }, [what]);
 
+  const restoreFocus = () => {
+    const active = document.activeElement;
+    const inside = !!menu.current && !!active && menu.current.contains(active);
+    const lost = !active || active === document.body || active === document.documentElement;
+    if (inside || lost) (what === 'date' ? change : later).current?.focus();
+  };
   const close = () => {
-    (what === 'date' ? change : later).current?.focus();
+    restoreFocus();
     onOpen(null);
   };
   const toggle = (next: 'later' | 'date') => {
@@ -76,9 +82,8 @@ function Item({ row, today, open, onOpen, store, onLook }: {
       setLeaving(false);
     }
   };
-  const trigger = () => (what === 'date' ? change : later).current?.focus();
   const putOff = (until: string) => {
-    trigger();
+    restoreFocus();
     onOpen(null);
     void store.putOff(row, until);
   };
@@ -133,7 +138,7 @@ function Item({ row, today, open, onOpen, store, onLook }: {
               event.preventDefault();
               if (!usable) return;
               if (what === 'later') return putOff(date);
-              trigger();
+              restoreFocus();
               onOpen(null);
               void store.changeDate(row, date);
             }}

@@ -83,3 +83,6 @@
   .shelfview .filed .sentence { font-size: 1rem; line-height: 1.55; }
   .shelfview .filed-acts { margin-top: var(--space-3); gap: var(--space-2); }
 }
+
+/* At the largest text size the narrow drawer keeps the words full size. */
+:root[style*='font-size: 200%'] .shelfview .filed .sentence { font-size: var(--text-sentence-compact); line-height: var(--leading-sentence); }

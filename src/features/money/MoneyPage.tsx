@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MoneyPaper } from '../../lib/ipc';
 import type { Slip as Message } from '../desk/deskStore';
 import { PlaceHead } from '../shell/PlaceHead';
+import { focusIsLost } from '../shell/focus';
 import { Slip } from '../shell/Slip';
 import { Behind } from './Behind';
 import { useMoney } from './moneyStore';
@@ -52,14 +53,15 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
   const page = useRef<HTMLDivElement>(null);
   const [said, setSaid] = useState<Message | null>(null);
   const [focusN, setFocusN] = useState(0);
-  const focusWish = useRef<string[] | null>(null);
+  const focusWish = useRef<{ selectors?: string[]; question?: boolean } | null>(null);
+  const answering = useRef(new Set<string>());
   /** How to take back each answer given here, the latest last. */
   const answers = useRef<{ about: string; back: () => void | Promise<void> }[]>([]);
   /** An answer taken back on the receipt is no longer there for the keyboard to take back. */
   const forget = (about: string) => (answers.current = answers.current.filter((a) => a.about !== about));
   const hush = useCallback(() => setSaid(null), []);
-  const wishFocus = useCallback((selectors: string[]) => {
-    focusWish.current = selectors;
+  const wishFocus = useCallback((want: { selectors?: string[]; question?: boolean }) => {
+    focusWish.current = want;
     setFocusN((n) => n + 1);
   }, []);
   const focusSelectors = useCallback((selectors: string[]) => {
@@ -77,7 +79,17 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
     const want = focusWish.current;
     if (!want) return;
     focusWish.current = null;
-    if (!focusSelectors(want)) page.current?.focus();
+    if (!focusIsLost(page.current)) return;
+    if (want.question) {
+      const card = page.current?.querySelector<HTMLElement>('.money-asks .ask');
+      if (card) {
+        card.focus();
+        return;
+      }
+    }
+    if (want.selectors && focusSelectors(want.selectors)) return;
+    focusSelectors(['.rc-line', '.rc-answer .rc-link', '.money-asks .ask', '.year-strips button', '.money-problem button', '.rc-slip']);
+    if (!page.current?.contains(document.activeElement)) page.current?.focus();
   }, [focusN, focusSelectors]);
   const told = (message: string, about?: string, back?: () => void | Promise<void>) => {
     if (about && back) answers.current.push({ about, back });
@@ -90,11 +102,11 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
     const result = last.back();
     told('Taken back.');
     void Promise.resolve(result).then(() => {
-      wishFocus(['.money-asks .ask button:not(:disabled)', '.money-asks .ask input', '.rc-answer .rc-link', '.rc-line']);
+      wishFocus({ selectors: ['.money-asks .ask', '.rc-answer .rc-link', '.rc-line'] });
     });
   };
-  const afterAnswer = () => wishFocus(['.money-asks .ask button:not(:disabled)', '.money-asks .ask input', '.rc-answer .rc-link', '.rc-line']);
-  const afterPageChange = () => wishFocus(['.year-strips button', '.year table .quiet-link', '.rc-line', '.year .tb', '.money-asks .ask button:not(:disabled)', '.money-problem button', '.rc-slip']);
+  const afterAnswer = () => wishFocus({ question: true, selectors: ['.rc-answer .rc-link', '.rc-line'] });
+  const afterPageChange = () => wishFocus({ selectors: ['.year-strips button', '.year table .quiet-link', '.rc-line', '.year .tb', '.money-asks .ask', '.money-problem button', '.rc-slip'] });
   const month = picked ?? data?.today.slice(0, 7) ?? null;
   const year = month?.slice(0, 4) ?? '';
 
@@ -180,13 +192,16 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
   const waiting = asked ? asked.currency.length + asked.doubles.length : 0;
 
   const answerCurrency = (paper: MoneyPaper, currency: string) => {
+    const key = `currency:${paper.id}`;
+    if (answering.current.has(key)) return;
+    answering.current.add(key);
     const task = setCurrency(paper.id, currency);
     setAnswered((list) => [...list.filter((a) => a.id !== paper.id), { id: paper.id, name: shopOf(paper), currency }]);
     told(`${shopOf(paper)} now counts in ${currency}.`, `paper ${paper.id}`, () => {
       setAnswered((list) => list.filter((a) => a.id !== paper.id));
       return setCurrency(paper.id, null);
     });
-    void task.then(afterAnswer);
+    void task.then(afterAnswer).finally(() => answering.current.delete(key));
   };
   const seg = <T extends string>(label: string, value: T, options: [T, string, string][], set: (v: T) => void) => (
     <div className="seg" role="group" aria-label={label}>
@@ -229,9 +244,12 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
               <div className="money-asks">
                 <Questions data={data} month={month} way={way} hidden={hidden} onCurrency={answerCurrency} onLook={onLook}
                   onDouble={(d, decision) => {
+                    const key = `double:${d.countId}`;
+                    if (answering.current.has(key)) return;
+                    answering.current.add(key);
                     const task = decide(d, decision);
                     told(decision === 'same' ? 'Counted once.' : 'Kept as separate payments.', `papers ${d.ids.join()}`, () => decide(d, null));
-                    void task.then(afterAnswer);
+                    void task.then(afterAnswer).finally(() => answering.current.delete(key));
                   }} />
               </div>
               <div className="money-receipt" key={month + way}>

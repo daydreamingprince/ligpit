@@ -176,6 +176,28 @@ describe('removing a paper', () => {
   });
 });
 
+it('returns focus to the Remove button after keeping the paper', async () => {
+  await open();
+  const remove = document.querySelector<HTMLElement>('.stage [data-remove]')!;
+  remove.focus();
+  await press('r');
+  await screen.findByRole('alertdialog');
+  await act(async () => screen.getByRole('button', { name: 'Keep it' }).click());
+  await waitFor(() => expect(question()).toBeNull());
+  expect(remove).toHaveFocus();
+});
+
+it('keeps the keyboard on the desk after removing a paper', async () => {
+  await open();
+  await press('r');
+  await screen.findByRole('alertdialog');
+  await act(async () => confirm().click());
+  await waitFor(() => expect(question()).toBeNull());
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  expect(document.activeElement).not.toBe(document.documentElement);
+  expect(document.querySelector('.win')?.contains(document.activeElement)).toBe(true);
+});
+
 it('announces the plain answer when the bin is refused only on the yes', async () => {
   const core = await open();
   core.fail('remove_file', 'noTrash');

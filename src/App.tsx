@@ -58,6 +58,8 @@ const focusSentence = () => {
   const say = document.querySelector<HTMLElement>('.say');
   if (!say) return focusDesk();
   say.tabIndex = -1;
+  // The sentence is a region, not a control: it may hold focus for a screen reader, with no frame.
+  say.style.outline = 'none';
   say.focus();
 };
 

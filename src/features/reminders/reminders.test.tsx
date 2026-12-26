@@ -291,7 +291,7 @@ it('gives the empty list a region name and takes the keyboard there', async () =
   expect(screen.getByRole('region', { name: 'Coming Up' })).toHaveFocus();
 });
 
-it('changes a reminder time with the arrow keys on the select', async () => {
+it('leaves the reminder time menu native: on a Mac an arrow key only opens the list', async () => {
   const core = start({ reminders: {} });
   await openList();
   fireEvent.click(screen.getByRole('button', { name: 'When to tell you' }));
@@ -299,10 +299,37 @@ it('changes a reminder time with the arrow keys on the select', async () => {
   const select = screen.getByLabelText('Warranties') as HTMLSelectElement;
   const before = select.value;
   select.focus();
-  fireEvent.keyDown(select, { key: 'ArrowDown' });
+  const arrow = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+  select.dispatchEvent(arrow);
+  expect(arrow.defaultPrevented).toBe(false);
+  expect(select.value).toBe(before);
+  expect(core.called('set_reminder_times')).toHaveLength(0);
+  expect(select).toHaveFocus();
+  // The system commits a choice with its own change event; that is what saves it.
+  fireEvent.change(select, { target: { value: JSON.stringify([{ days: 90 }]) } });
   await waitFor(() => expect(core.called('set_reminder_times')[0]).toEqual({ kind: 'warranties', before: [{ days: 90 }] }));
   await waitFor(() => expect(select.value).not.toBe(before));
-  expect(select).toHaveFocus();
-  fireEvent.keyDown(select, { key: 'ArrowUp' });
-  await waitFor(() => expect(core.called('set_reminder_times')[1]).toEqual({ kind: 'warranties', before: [{ days: 30 }] }));
+});
+
+it('keeps focus on a control that is still there when a reminder is put off or its date saved', async () => {
+  const core = start({ reminders: { items: ITEMS } });
+  await openList();
+  const later = await screen.findByRole('button', { name: 'Remind me later: Juniper Home kettle warranty' });
+  fireEvent.click(later);
+  await screen.findByRole('button', { name: /In 3 days/ });
+  const times = screen.getByRole('button', { name: 'When to tell you' });
+  times.focus();
+  fireEvent.click(screen.getByRole('button', { name: /In 3 days/ }));
+  await waitFor(() => expect(core.called('snooze_reminder')).toHaveLength(1));
+  await waitFor(() => expect(screen.queryByRole('group', { name: 'Remind me again' })).toBeNull());
+  expect(times).toHaveFocus();
+
+  const change = screen.getByRole('button', { name: 'Change the date: Northlight power bill' });
+  fireEvent.click(change);
+  fireEvent.change(screen.getByLabelText('Right date'), { target: { value: addDays(todayIso(), 2) } });
+  times.focus();
+  fireEvent.click(screen.getByRole('button', { name: 'Save date' }));
+  await waitFor(() => expect(core.called('set_reminder')).toHaveLength(1));
+  await waitFor(() => expect(screen.queryByLabelText('Right date')).toBeNull());
+  expect(times).toHaveFocus();
 });

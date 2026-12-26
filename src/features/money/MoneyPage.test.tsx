@@ -130,3 +130,68 @@ it('keeps focus in the page on a control after answers, take-back, month, year a
     expect(document.activeElement).not.toHaveClass('money');
   });
 });
+
+it('keeps focus in Other currency when a slow answer finishes', async () => {
+  const { core } = await open(moneyDemo([
+    ['2026-12-05', 'Corner Hardware Uno', 'Home', '125000', { currency: null }],
+    ['2026-12-06', 'Sari Mart Luntian', 'Groceries', '247350', { currency: null }],
+  ]));
+  const cards = screen.getAllByRole('article').filter((el) => el.classList.contains('ask'));
+  expect(cards).toHaveLength(2);
+  const release = core.hold('money_set_currency');
+  const save = within(cards[0]!).getByRole('button', { name: 'Philippine Peso' });
+  save.focus();
+  fireEvent.click(save);
+  await waitFor(() => expect(core.called('money_set_currency')).toHaveLength(1));
+  const other = within(cards[1]!).getByRole('textbox', { name: 'Other currency, three letters' });
+  other.focus();
+  fireEvent.change(other, { target: { value: 'us' } });
+  await act(async () => release());
+  await waitFor(() => expect(screen.getAllByRole('article').filter((el) => el.classList.contains('ask'))).toHaveLength(1));
+  expect(other).toHaveFocus();
+  expect(other).toHaveValue('us');
+});
+
+it('puts focus on the next question itself, named by its question, after an answer', async () => {
+  const { core } = await open();
+  const save = screen.getByRole('button', { name: 'Philippine Peso' });
+  save.focus();
+  fireEvent.click(save);
+  await waitFor(() => expect(core.called('money_set_currency')).toHaveLength(1));
+  await waitFor(() => expect(screen.getByRole('article', { name: 'Is this one payment?' })).toHaveFocus());
+});
+
+it('answers only one question when Enter is pressed twice quickly', async () => {
+  const { core } = await open();
+  const release = core.hold('money_set_currency');
+  const save = screen.getByRole('button', { name: 'Philippine Peso' });
+  save.focus();
+  fireEvent.click(save);
+  fireEvent.click(save);
+  await waitFor(() => expect(core.called('money_set_currency')).toHaveLength(1));
+  await act(async () => release());
+  await waitFor(() => expect(screen.getAllByRole('article').filter((el) => el.classList.contains('ask'))).toHaveLength(1));
+  const next = screen.getByRole('article', { name: 'Is this one payment?' });
+  expect(next).toHaveFocus();
+  await act(async () => {
+    fireEvent.click(next);
+  });
+  expect(core.called('money_set_currency')).toHaveLength(1);
+  expect(core.called('money_decide_double')).toHaveLength(0);
+});
+
+it('keeps focus on a button that is still there through month, year and direction keys', async () => {
+  await open();
+  const before = screen.getByRole('button', { name: 'Month before' });
+  before.focus();
+  press('ArrowLeft');
+  await waitFor(() => expect(before).toHaveFocus());
+  const year = screen.getByRole('button', { name: 'Year' });
+  year.focus();
+  press('y');
+  await waitFor(() => expect(year).toHaveFocus());
+  const moneyIn = screen.getByRole('button', { name: 'Money in' });
+  moneyIn.focus();
+  press('i');
+  await waitFor(() => expect(moneyIn).toHaveFocus());
+});

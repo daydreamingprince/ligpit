@@ -85,9 +85,9 @@
 .mini .slip-on { font-size: 0; padding: 0; gap: 0; }
 .mini .cond-locked .slip-on { height: 14px; padding: 0; }
 .mini .cond-locked .slip-on .i { width: 11px; height: 11px; }
-.mini .cond-noText .slip-on { top: 50%; margin-top: -9px; width: 18px; height: 18px; justify-content: center; border-radius: 50%; }
-.mini .cond-noText .slip-on::after { content: '?'; font-size: 12px; }
-.mini .cond-unsupported .slip-on { font-size: 11px; padding: 1px 4px; line-height: 1.3; }
+.mini .cond-noText .slip-on { top: 50%; margin-top: -0.5625rem; width: 1.125rem; height: 1.125rem; justify-content: center; border-radius: 50%; }
+.mini .cond-noText .slip-on::after { content: '?'; font-size: 0.75rem; }
+.mini .cond-unsupported .slip-on { font-size: 0.6875rem; padding: 1px 4px; line-height: 1.3; }
 .mini .cond-unreadable .slip-on { display: none; }
 /* On a small page the icon sits in the middle, so the page tears below it. */
 .mini .tear { top: 72%; height: 18%; }
@@ -101,7 +101,7 @@
 .twins i { position: absolute; top: 1px; width: 20px; height: 27px; background: var(--color-sheet); border-top: 5px solid var(--c, var(--color-kraft-ink)); border-radius: 2px; box-shadow: var(--shadow-low), 0 0 0 1px var(--color-hairline); }
 .twins i:first-child { left: 2px; rotate: -6deg; }
 .twins i:nth-child(2) { left: 18px; rotate: 6deg; }
-.twins b { position: absolute; left: 13px; top: 9px; width: 14px; height: 14px; border-radius: 50%; font: var(--weight-semibold) 12px/13px var(--font-mono); text-align: center; background: var(--color-ink); color: var(--color-paper); }
+.twins b { position: absolute; left: 13px; top: 9px; width: 1.1667em; height: 1.1667em; border-radius: 50%; font: var(--weight-semibold) 0.75rem/0.8125rem var(--font-mono); text-align: center; background: var(--color-ink); color: var(--color-paper); }
 
 /* Many waiting: sheets under each sheet, and a tab on the ones that need a look. */
 .pile-list.rows .thumb .mini > .page,

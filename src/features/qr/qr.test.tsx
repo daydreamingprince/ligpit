@@ -403,12 +403,14 @@ describe('changing the name or kind', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Teacher Sample' } });
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
     expect(await screen.findByText('Name and kind saved.')).toBeTruthy();
-    screen.getByRole('button', { name: 'Change the name or kind' }).focus();
+    const change = screen.getByRole('button', { name: 'Change the name or kind' });
+    change.focus();
     await act(async () => void fireEvent.keyDown(document.activeElement!, { key: 'z', metaKey: true }));
     expect(await screen.findByText('Taken back.')).toBeTruthy();
     const saves = core.calls.filter((call) => call.cmd === 'qr_set_labels');
     expect(saves).toHaveLength(1);
     expect(core.called('undo_filing')).toHaveLength(1);
+    await waitFor(() => expect(change).toHaveFocus());
   });
 });
 
@@ -425,6 +427,7 @@ describe('putting a picture back on the desk and real refusals', () => {
     await type('school');
     const button = await screen.findByRole('button', { name: 'This is not a code' });
     await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    button.focus();
     fireEvent.click(button);
     await waitFor(() => expect(core.called('qr_not_code')).toHaveLength(1));
     const id = core.called('qr_not_code')[0]!.id;
@@ -434,11 +437,29 @@ describe('putting a picture back on the desk and real refusals', () => {
     await waitFor(() => expect(document.activeElement).not.toBe(document.body));
     await waitFor(() => expect(document.activeElement).toHaveClass('qr-row'));
 
-    fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+    const undo = screen.getByRole('button', { name: /Undo/ });
+    undo.focus();
+    fireEvent.click(undo);
     await waitFor(() => expect(core.called('undo_filing')).toEqual([{ id }]));
     expect(await screen.findByRole('button', { name: /Sample School/ })).toBeTruthy();
     expect(await screen.findByText('Taken back.')).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toHaveClass('qr-row'));
+  });
+
+  it('keeps focus in the search field when a slow move to Inbox finishes', async () => {
+    const { core } = open();
+    const input = await type('school');
+    const button = await screen.findByRole('button', { name: 'This is not a code' });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    const release = core.hold('qr_not_code');
+    fireEvent.click(button);
+    await waitFor(() => expect(core.called('qr_not_code')).toHaveLength(1));
+    input.focus();
+    fireEvent.change(input, { target: { value: 'corner' } });
+    await act(async () => release());
+    await screen.findByText('Moved to Inbox. It is no longer in QR codes.');
+    expect(input).toHaveFocus();
+    expect((input as HTMLInputElement).value).toBe('corner');
   });
 
   it('puts focus on the next and restored rows when the frame runs before React redraws the list', async () => {
@@ -451,13 +472,16 @@ describe('putting a picture back on the desk and real refusals', () => {
       await type('school');
       const button = await screen.findByRole('button', { name: 'This is not a code' });
       await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+      button.focus();
       fireEvent.click(button);
       await waitFor(() => expect(core.called('qr_not_code')).toHaveLength(1));
       const id = core.called('qr_not_code')[0]!.id;
       await waitFor(() => expect(document.activeElement).toHaveClass('qr-row'));
       expect(document.activeElement).not.toBe(document.body);
 
-      fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+      const undo = screen.getByRole('button', { name: /Undo/ });
+      undo.focus();
+      fireEvent.click(undo);
       await waitFor(() => expect(core.called('undo_filing')).toEqual([{ id }]));
       expect(await screen.findByRole('button', { name: /Sample School/ })).toBeTruthy();
       await waitFor(() => expect(document.activeElement).toHaveTextContent('Sample School'));

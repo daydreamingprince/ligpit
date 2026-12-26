@@ -24,9 +24,14 @@ function Ask({ question, busy, onRemove, onKeep }: { question: Question; busy: b
     }
   });
   const { canTrash, onlyCopy, otherCopies, reading, name } = question;
-  // The safe answer has the keyboard, so Enter keeps the paper. It takes it again if the
-  // yes button goes, or the next Enter would reach the desk and file the paper behind.
-  useEffect(() => keep.current?.focus(), [canTrash]);
+  // The safe answer has the keyboard, so Enter keeps the paper. It takes it again only if
+  // the yes button goes and the keyboard would otherwise reach the desk behind.
+  useEffect(() => {
+    const active = document.activeElement;
+    const lost = !(active instanceof HTMLElement) || active === document.body || active === document.documentElement
+      || active === active.closest('.remove-card') || !active.isConnected || active.matches(':disabled');
+    if (lost) keep.current?.focus();
+  }, [canTrash]);
   return (
     <div className="scrim remove-scrim" onMouseDown={(event) => event.target === event.currentTarget && onKeep()}>
       <div

@@ -124,7 +124,7 @@ kbd { font: var(--weight-medium) 0.6875rem/1 var(--font-mono); border: 1px solid
 .page canvas { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; border-radius: inherit; }
 .page[data-drawn='false'] canvas { visibility: hidden; }
 .page-caption .i { width: 28px; height: 28px; stroke-width: 1; }
-.thumb .page-caption { font-size: 11px; line-height: 1.2; }
+.thumb .page-caption { font-size: 0.6875rem; line-height: 1.2; }
 .thumb .page-caption .i { display: none; }
 .page-caption { position: absolute; inset: 0; flex-direction: column; gap: 8px; display: flex; align-items: center; justify-content: center; text-align: center; padding: 4px; font-size: var(--text-xs); font-weight: var(--weight-semibold); color: var(--color-sheet-ink); overflow-wrap: anywhere; }
 .page-caption.mark { gap: 0; padding: 0; }
@@ -162,6 +162,7 @@ button.sheet { cursor: zoom-in; }
 .sheet .page-caption { font-size: var(--text-lg); line-height: var(--leading-body); }
 @keyframes settle { from { opacity: 0; transform: translateY(-14px); } }
 
+.say:focus, .say:focus-visible { outline: none; }
 .say { position: relative; width: var(--say-width); max-width: var(--say-max); flex: none; display: flex; flex-direction: column; min-height: 0; padding: 0 40px 0 var(--space-4); }
 .say > .pop { position: absolute; }
 .say-mid { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; }
@@ -485,3 +486,10 @@ button.ed { cursor: pointer; line-height: 1.35; font-weight: var(--weight-regula
 }
 /* The line that tells a screen reader a page is slow takes no room until it says so. */
 .sheet-wrap > [role='status']:empty { margin-top: -10px; }
+
+/* The largest text still doubles the first-run title and the drawer words when the window is wide. */
+:root[style*='font-size: 200%'] .clear h1 { font-size: min(var(--text-display), 18cqh); }
+:root[style*='font-size: 200%'] .label { font-size: var(--text-sm); }
+:root[style*='font-size: 200%'] .label em { font-size: var(--text-xs); }
+:root[style*='font-size: 200%'] .pull > kbd { font-size: 0.6875rem; }
+:root[style*='font-size: 200%'] .verb { font-size: var(--text-xs); }

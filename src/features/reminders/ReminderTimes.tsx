@@ -105,17 +105,10 @@ export function ReminderTimes({ store, onClose }: { store: RemindersStore; onClo
                     id={`lead-${kind}`}
                     value={now}
                     onChange={(e) => void store.setTimes(kind, JSON.parse(e.target.value) as Lead[])}
+                    // The list stays native. On Windows keys from an open list still bubble to the page;
+                    // keeping them on the select stops a page arrow key from acting on the list behind it.
                     onKeyDown={(event) => {
-                      if (event.metaKey || event.ctrlKey || event.altKey) return;
-                      const at = choices.findIndex((choice) => JSON.stringify(choice) === now);
-                      let next = -1;
-                      if (event.key === 'ArrowDown') next = Math.min(choices.length - 1, at + 1);
-                      else if (event.key === 'ArrowUp') next = Math.max(0, at - 1);
-                      else if (event.key === 'Home') next = 0;
-                      else if (event.key === 'End') next = choices.length - 1;
-                      if (next < 0) return;
-                      event.preventDefault();
-                      if (next !== at) void store.setTimes(kind, choices[next]!);
+                      if (event.key !== 'Escape') event.stopPropagation();
                     }}
                   >
                     {choices.map((c) => (
