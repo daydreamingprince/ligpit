@@ -4537,6 +4537,7 @@ impl AppState {
                 continue;
             }
             let _content_gate = self.acquire_content_gate(&entry.sha256);
+            self.ensure_session_current(&session)?;
             let Ok(Some(row)) = session.db.file_by_id(id) else {
                 stayed.push(id);
                 continue;
@@ -4573,6 +4574,12 @@ impl AppState {
                 &entry.sha256,
             );
             let original_same = original_matches_copy(&entry.source_path, &path, &entry.sha256);
+            if !original_same && !self.trash.can_trash(&path) {
+                no_trash_count += 1;
+                stayed.push(id);
+                continue;
+            }
+            self.ensure_session_current(&session)?;
             let was_active = session.queue.is_active_for(&path);
             if original_same {
                 if was_active {
@@ -4590,11 +4597,6 @@ impl AppState {
                     continue;
                 }
             } else {
-                if !self.trash.can_trash(&path) {
-                    no_trash_count += 1;
-                    stayed.push(id);
-                    continue;
-                }
                 if was_active {
                     session.queue.cancel_path(&path);
                 }
@@ -4644,6 +4646,9 @@ impl AppState {
             self.forget_import_undo(id);
         }
         cleanup_dirs.sort_by_key(|rel| std::cmp::Reverse(rel.matches('/').count()));
+        if !cleanup_dirs.is_empty() {
+            self.ensure_session_current(&session)?;
+        }
         for rel in &cleanup_dirs {
             let path = rel_path_to_abs(&session.root, rel);
             let _ = fs::remove_dir(&path);

@@ -12,6 +12,7 @@ use ligpit_lib::fsops::testing as fsops_testing;
 use ligpit_lib::metadata;
 use ligpit_lib::money;
 use ligpit_lib::ocr::{EngineFailure, OcrEngine, OcrError, OcrLine, OcrOutput};
+use ligpit_lib::trash::{Trash, TrashError};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Cursor;
@@ -77,6 +78,28 @@ impl Gate {
     fn release(&self) {
         *self.released.lock().unwrap_or_else(|p| p.into_inner()) = true;
         self.released_cv.notify_all();
+    }
+}
+
+struct PausingTrash {
+    gate: Arc<Gate>,
+    root: PathBuf,
+}
+
+impl Trash for PausingTrash {
+    fn can_trash(&self, _path: &Path) -> bool {
+        self.gate.enter_and_wait();
+        true
+    }
+
+    fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or(TrashError::Unavailable)?;
+        let destination = self.root.join(name);
+        fs::rename(path, &destination).map_err(|_| TrashError::Failed)?;
+        Ok(Some(destination))
     }
 }
 
@@ -844,6 +867,64 @@ fn rotate_file_turns_preview_and_keeps_original_bytes() {
     assert_eq!(degrees, vec![90, 180, 270, 0]);
     assert_eq!(read_file(&path), original_bytes);
     assert_no_partials(&fx.root);
+}
+
+#[test]
+fn vault_switch_while_undo_import_waits_for_trash_leaves_old_vault_copy() {
+    let temp = temp_dir("ligpit-undo-import-switch");
+    let app_data = temp.path().join("app-data");
+    let root = temp.path().join("Vault");
+    let trash_root = temp.path().join("TestTrash");
+    fs::create_dir_all(&trash_root).expect("test trash folder");
+    let gate = Gate::new();
+    let trash: Arc<dyn Trash> = Arc::new(PausingTrash {
+        gate: Arc::clone(&gate),
+        root: trash_root,
+    });
+    let state = Arc::new(AppState::new_with_trash(
+        &app_data,
+        TestEngine::fixed(TOKEN_A),
+        trash,
+    ));
+    choose_vault(&state, &root);
+    let source = temp.path().join("a.png");
+    write_file(&source, &synthetic_png(41));
+    let imports = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("import should succeed");
+    assert_eq!(imports.len(), 1);
+    let id = imports[0].id.expect("imported id");
+    let rel = imports[0].path.clone().expect("imported path");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    // Change the original outside the Vault so Undo asks the Trash about the
+    // copy instead of deleting it directly.
+    write_file(&source, b"changed original bytes");
+    let copy_path = vault_path(&root, &rel);
+    assert!(copy_path.exists());
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let undo_state = Arc::clone(&state);
+    let undo_thread = std::thread::spawn(move || {
+        let result = undo_state.undo_import(vec![id]);
+        let _ = tx.send(result);
+    });
+    assert!(
+        gate.wait_started(WAIT_TIMEOUT),
+        "undo_import should ask the Trash before removing the copy"
+    );
+
+    let other_root = temp.path().join("OtherVault");
+    let switched = state.vault_choose(&other_root).expect("switch away");
+    assert_eq!(PathBuf::from(switched.vault), other_root);
+    gate.release();
+    undo_thread.join().expect("undo import join");
+    let result = rx.recv_timeout(WAIT_TIMEOUT).expect("undo import result");
+    assert!(
+        copy_path.exists(),
+        "a late undo_import must not remove the old vault's copy after switching"
+    );
+    let error = result.expect_err("late undo_import must fail");
+    assert_eq!(error.code, "vaultChanged");
 }
 
 #[test]
