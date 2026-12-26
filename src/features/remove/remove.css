@@ -1,5 +1,6 @@
 .remove-ask { display: inline-flex; align-items: center; gap: 7px; min-height: var(--control-height); padding: 0 10px; border-radius: var(--radius-md); font-size: var(--text-sm); color: var(--color-ink-secondary); white-space: nowrap; }
 .remove-ask:hover { background: var(--color-paper); color: var(--color-ink); }
+.sheet-wrap .remove-ask { color: var(--color-ink); }
 .sheet-wrap > .remove-ask { margin-top: -6px; }
 .filed > .remove-ask, .filed-scroll > .remove-ask { align-self: flex-start; margin: var(--space-5) 0 0 -10px; }
 .preview-name > .remove-ask { margin-left: -10px; }
@@ -13,8 +14,10 @@
 .remove-name { font-size: var(--text-sm); color: var(--color-ink-secondary); overflow-wrap: anywhere; }
 .remove-only { font-weight: var(--weight-semibold); border-left: 3px solid var(--color-accent); padding-left: var(--space-3); }
 .remove-acts { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-5); }
-.remove-acts [aria-disabled='true'] { opacity: 0.55; }
+.remove-acts [aria-disabled='true'] { opacity: 1; background: var(--color-window); color: var(--color-ink-secondary); border-color: var(--color-control-border); }
+.remove-acts .secondary[aria-disabled='true']:hover { background: var(--color-window); }
 .remove-do { color: var(--color-accent); border-color: var(--color-accent); }
+.secondary.remove-do:hover:not([aria-disabled='true'], :disabled) { background: var(--color-window); }
 
 .remove-ghost { position: fixed; z-index: 70; pointer-events: none; background: var(--color-sheet); box-shadow: var(--shadow-sheet); border-radius: 3px; }
 /* A basket of the drawers' honey wood: its back half lies under the paper, its front over it. */
