@@ -197,6 +197,13 @@ pub(crate) fn write_record_stamps(
     Ok(())
 }
 
+fn delete_helper_rows(conn: &Connection, sha256: &str) -> Result<(), rusqlite::Error> {
+    conn.execute("DELETE FROM record_stamps WHERE sha256 = ?1", [sha256])?;
+    conn.execute("DELETE FROM ocr_code_marks WHERE sha256 = ?1", [sha256])?;
+    conn.execute("DELETE FROM qr_record_stamps WHERE sha256 = ?1", [sha256])?;
+    Ok(())
+}
+
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error("cannot access index {}: {}", path.display(), source)]
@@ -964,6 +971,7 @@ impl Db {
         )?;
         if other_old == 0 {
             tx.execute("DELETE FROM reminders WHERE sha256 = ?1", [old_sha])?;
+            delete_helper_rows(&tx, old_sha)?;
         }
         tx.execute("DELETE FROM reminders WHERE sha256 = ?1", [new_sha])?;
         if let Some(due_date) = record.due_date.as_deref() {
@@ -1107,6 +1115,12 @@ impl Db {
         Ok(write_qr_record_stamps(&conn, stamps)?)
     }
 
+    pub(crate) fn clear_qr_record_stamp(&self, sha256: &str) -> Result<(), DbError> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM qr_record_stamps WHERE sha256 = ?1", [sha256])?;
+        Ok(())
+    }
+
     pub(crate) fn ocr_rows_needing_code_check(
         &self,
         current_version: u32,
@@ -1178,13 +1192,14 @@ impl Db {
         Ok(out)
     }
 
-    /// Rows whose top folder is QR Codes (SQL narrows the scan; callers still
-    /// apply the exact collision-key check).
+    /// Rows that might have QR Codes as their top folder (SQL narrows the
+    /// scan; callers still apply the exact collision-key check). Matches
+    /// trailing spaces or dots the folder-name key accepts as well.
     pub fn files_for_qr_prefix(&self) -> Result<Vec<FileRow>, DbError> {
         let conn = self.lock_conn()?;
         let sql = format!(
             "SELECT {FILE_ROW_COLUMNS} FROM files
-             WHERE lower(vault_rel_path) LIKE 'qr codes/%'
+             WHERE lower(vault_rel_path) LIKE 'qr codes%'
              ORDER BY vault_rel_path"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -1316,6 +1331,7 @@ impl Db {
         )?;
         if other == 0 {
             tx.execute("DELETE FROM reminders WHERE sha256 = ?1", [&sha256])?;
+            delete_helper_rows(&tx, &sha256)?;
         }
         tx.commit()?;
         if changed > 0 {

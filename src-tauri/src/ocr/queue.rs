@@ -2019,11 +2019,19 @@ fn run_unmarked_scan(inner: &Arc<Inner>) {
         if !seen_hashes.insert(row.sha256.clone()) {
             continue;
         }
+        let record_path = metadata::ocr_path(&inner.vault, &row.sha256);
+        let before = metadata::file_fingerprint(&record_path);
         let mark = match metadata::read_ocr_record_mark(&inner.vault, &row.sha256) {
             Ok(mark) => mark,
             Err(_) => continue,
         };
-        let stamp = ocr_record_fingerprint(&inner.vault, &row.sha256);
+        #[cfg(debug_assertions)]
+        if let Some(pause) = testing::take_unmarked_mark_pause(&row.sha256) {
+            pause.enter();
+        }
+        let after = metadata::file_fingerprint(&record_path);
+        let stable = before == after;
+        let stamp = if stable { after } else { None };
         let (needs_check, saved_version, fingerprint) = match mark {
             metadata::OcrRecordMark::Missing => {
                 let fingerprint = inner
@@ -2051,6 +2059,11 @@ fn run_unmarked_scan(inner: &Arc<Inner>) {
                 )
             }
         };
+        if !stable {
+            // The record was replaced while its header was read. Save no
+            // mark for it; the next scan reads and checks the new reading.
+            continue;
+        }
         marks.push(db::OcrCodeMark {
             sha256: row.sha256.clone(),
             ocr_mtime_ns: fingerprint.0,
@@ -2074,14 +2087,6 @@ fn run_unmarked_scan(inner: &Arc<Inner>) {
     }
     jobs.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
     schedule_jobs(inner, jobs);
-}
-
-fn ocr_record_fingerprint(vault: &Path, sha256: &str) -> Option<(i64, i64)> {
-    let meta = std::fs::metadata(metadata::ocr_path(vault, sha256)).ok()?;
-    let modified = meta.modified().ok()?;
-    let duration = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
-    let mtime_ns = duration.as_nanos().min(i64::MAX as u128) as i64;
-    Some((mtime_ns, meta.len() as i64))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2939,7 +2944,8 @@ pub mod testing {
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{Arc, Condvar, Mutex, OnceLock};
+    use std::time::{Duration, Instant};
 
     thread_local! {
         static FORBID_IDLE_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -3022,6 +3028,81 @@ pub mod testing {
             holding = changed
                 .wait(holding)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    pub struct MarkPause {
+        started: Mutex<bool>,
+        released: Mutex<bool>,
+        started_cv: Condvar,
+        released_cv: Condvar,
+    }
+
+    impl MarkPause {
+        fn new() -> Self {
+            Self {
+                started: Mutex::new(false),
+                released: Mutex::new(false),
+                started_cv: Condvar::new(),
+                released_cv: Condvar::new(),
+            }
+        }
+
+        pub(crate) fn enter(&self) {
+            *self.started.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.started_cv.notify_all();
+            let mut released = self.released.lock().unwrap_or_else(|p| p.into_inner());
+            while !*released {
+                released = self
+                    .released_cv
+                    .wait(released)
+                    .unwrap_or_else(|p| p.into_inner());
+            }
+        }
+
+        pub fn wait_started(&self, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut started = self.started.lock().unwrap_or_else(|p| p.into_inner());
+            while !*started {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let (next, _) = self
+                    .started_cv
+                    .wait_timeout(started, deadline - now)
+                    .unwrap_or_else(|p| p.into_inner());
+                started = next;
+            }
+            true
+        }
+
+        pub fn release(&self) {
+            *self.released.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.released_cv.notify_all();
+        }
+    }
+
+    static UNMARKED_MARK_PAUSE: Mutex<Option<(Arc<MarkPause>, String)>> = Mutex::new(None);
+
+    /// Test hook: pauses the background code-check scan after reading one OCR
+    /// header and before it takes that record's changed time and size.
+    pub fn pause_unmarked_scan_after_mark(sha256: &str) -> Arc<MarkPause> {
+        let pause = Arc::new(MarkPause::new());
+        *UNMARKED_MARK_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((Arc::clone(&pause), sha256.to_string()));
+        pause
+    }
+
+    pub(crate) fn take_unmarked_mark_pause(sha256: &str) -> Option<Arc<MarkPause>> {
+        let mut slot = UNMARKED_MARK_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if slot.as_ref().is_some_and(|(_, wanted)| wanted == sha256) {
+            slot.take().map(|(pause, _)| pause)
+        } else {
+            None
         }
     }
 

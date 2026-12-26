@@ -1791,3 +1791,180 @@ fn importing_a_new_paper_after_removal_does_not_take_the_removed_id_or_get_repla
     assert!(env.vault_file(&first_rel).is_file());
     assert!(env.vault_file(&second_rel).is_file());
 }
+
+fn indexed_twin_for_remove(
+    env: &Env,
+    state: Arc<AppState>,
+    engine: &Arc<dyn OcrEngine + Send + Sync>,
+    original_id: i64,
+    original_sha: &str,
+) -> (Arc<AppState>, i64, PathBuf) {
+    let _original = state.get_file(original_id).expect("original view");
+    let filed = file_paper(
+        &state,
+        original_id,
+        "Receipts",
+        "2026-05-05",
+        "Invented Copy Shop",
+        "Invented Copy Item",
+    );
+    let bytes = read_file(&env.vault_file(&filed.file.path));
+    let twin_path = env.root.join("Inbox").join("Inbox twin.png");
+    write_file(&twin_path, &bytes);
+    drop(state);
+    let reopened = env.open(Arc::clone(engine));
+    assert!(reopened.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        reopened
+            .get_file(original_id)
+            .expect("original after reopen")
+            .sha256,
+        original_sha
+    );
+    let twin_id = reopened
+        .list_inbox()
+        .expect("inbox")
+        .into_iter()
+        .find(|view| view.filename == "Inbox twin.png")
+        .expect("twin row")
+        .id;
+    assert_eq!(
+        reopened.get_file(twin_id).expect("twin view").sha256,
+        original_sha
+    );
+    (reopened, twin_id, twin_path)
+}
+
+fn rewrite_keeping_size_and_time(path: &Path, bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let before = fs::metadata(path).expect("metadata before change");
+    let modified = before.modified().expect("modified time");
+    let mut changed = bytes.to_vec();
+    changed[0] ^= 0xff;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .expect("open twin for rewrite");
+    file.write_all(&changed).expect("rewrite twin");
+    file.set_modified(modified).expect("restore modified time");
+    file.sync_all().expect("sync twin");
+    changed
+}
+
+#[test]
+fn changed_content_with_the_same_size_and_time_is_not_another_copy() {
+    let engine = mock_engine("COPY PROOF TOKEN 3101");
+    let (env, state) = fixture(engine.clone(), "ligpit-remove-copy-same-time");
+    let (id, _rel, sha) = import_ready(&state, env.temp.path(), "original.png", 31);
+    let (state, _twin_id, twin_path) = indexed_twin_for_remove(&env, state, &engine, id, &sha);
+    let bytes = read_file(&env.vault_file(&state.get_file(id).expect("original").path));
+    let before = state.removal_check(id).expect("check before change");
+    assert_eq!(before.other_copies, 1, "the indexed twin is a real copy");
+
+    let _changed = rewrite_keeping_size_and_time(&twin_path, &bytes);
+    let check = state.removal_check(id).expect("check changed twin");
+    assert_eq!(
+        check.other_copies, 0,
+        "a file with the index's size and time but different bytes is not a copy"
+    );
+    let original = state.get_file(id).expect("original view");
+    let mut record = money::MoneyRecord::new(
+        &sha,
+        &original.path,
+        money::DocKind::Receipt,
+        money::MoneySource::Typed,
+    );
+    record.total_minor = Some("1250".to_string());
+    record.places = 2;
+    record.currency = Some("PHP".to_string());
+    record.amount_needs_check = false;
+    money::write(&env.root, &record).expect("seed typed money record");
+    state.remove_file(id).expect("remove original paper");
+    assert!(
+        money::read(&env.root, &sha)
+            .expect("read money after remove")
+            .is_none(),
+        "a false candidate must not keep the shared money record when the proven only copy is removed"
+    );
+    assert!(
+        fs::symlink_metadata(&twin_path).is_ok(),
+        "the false twin file itself stays"
+    );
+}
+
+#[test]
+fn an_unreadable_candidate_is_not_counted_as_another_copy() {
+    let engine = mock_engine("COPY PROOF TOKEN 3102");
+    let (env, state) = fixture(engine.clone(), "ligpit-remove-copy-unreadable");
+    let (id, _rel, sha) = import_ready(&state, env.temp.path(), "original.png", 32);
+    let (state, _twin_id, twin_path) = indexed_twin_for_remove(&env, state, &engine, id, &sha);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let original = fs::metadata(&twin_path).expect("twin metadata");
+        let original_permissions = original.permissions();
+        fs::set_permissions(&twin_path, fs::Permissions::from_mode(0o000))
+            .expect("make twin unreadable");
+        if fs::read(&twin_path).is_ok() {
+            fs::set_permissions(&twin_path, original_permissions).expect("restore permissions");
+            eprintln!("skipping unreadable assertion under a privileged user");
+            return;
+        }
+        let check = state.removal_check(id).expect("check unreadable candidate");
+        let count = check.other_copies;
+        fs::set_permissions(&twin_path, original_permissions).expect("restore permissions");
+        assert_eq!(count, 0, "a candidate that cannot be read is not a copy");
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (env, state, id, twin_path);
+    }
+}
+
+#[test]
+fn one_real_and_one_false_candidate_count_one_and_nothing_else_is_read() {
+    let engine = mock_engine("COPY PROOF TOKEN 3103");
+    let (env, state) = fixture(engine.clone(), "ligpit-remove-copy-real-false");
+    let (id, _rel, sha) = import_ready(&state, env.temp.path(), "original.png", 33);
+    let (state, twin_id, twin_path) = indexed_twin_for_remove(&env, state, &engine, id, &sha);
+    let original_bytes = read_file(&env.vault_file(&state.get_file(id).expect("original").path));
+
+    // A second indexed copy that will change while keeping size and time.
+    let false_path = env.root.join("Inbox").join("False twin.png");
+    write_file(&false_path, &original_bytes);
+    // Same-size unrelated papers with other hashes, indexed too.
+    let mut decoy_bytes = original_bytes.clone();
+    decoy_bytes[0] = decoy_bytes[0].wrapping_add(7);
+    let mut decoy_bytes2 = original_bytes.clone();
+    decoy_bytes2[0] = decoy_bytes2[0].wrapping_add(11);
+    write_file(&env.root.join("Inbox").join("Decoy one.png"), &decoy_bytes);
+    write_file(&env.root.join("Inbox").join("Decoy two.png"), &decoy_bytes2);
+    drop(state);
+    let state = env.open(engine);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let _false_id = state
+        .list_inbox()
+        .expect("inbox")
+        .into_iter()
+        .find(|view| view.filename == "False twin.png")
+        .expect("false twin row")
+        .id;
+    let _twin_id = twin_id;
+    let _ = rewrite_keeping_size_and_time(&false_path, &original_bytes);
+
+    #[cfg(debug_assertions)]
+    fsops::testing::reset_hash_file_calls();
+    let check = state.removal_check(id).expect("removal check");
+    assert_eq!(
+        check.other_copies, 1,
+        "only the real candidate may be counted as another copy"
+    );
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        fsops::testing::hash_file_calls(),
+        2,
+        "only the two candidates (one real, one false) may be read; unrelated same-size papers stay unread"
+    );
+    let _ = twin_path;
+}

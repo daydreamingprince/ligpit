@@ -241,11 +241,34 @@ pub(crate) fn count_other_vault_copies(
     expected_bytes: u64,
     sha256: &str,
 ) -> usize {
+    other_vault_copies(session, exclude_rel_path, expected_bytes, sha256, false)
+}
+
+/// True once one other file in the Vault is proved to have the same bytes.
+/// Used when the person only needs to know whether another copy stays.
+pub(crate) fn has_other_vault_copy(
+    session: &VaultSession,
+    exclude_rel_path: &str,
+    expected_bytes: u64,
+    sha256: &str,
+) -> bool {
+    other_vault_copies(session, exclude_rel_path, expected_bytes, sha256, true) > 0
+}
+
+fn other_vault_copies(
+    session: &VaultSession,
+    exclude_rel_path: &str,
+    expected_bytes: u64,
+    sha256: &str,
+    stop_after_first: bool,
+) -> usize {
     if check_root(session).is_err() {
         return 0;
     }
-    // Indexed rows of unchanged papers already know their hash. Hashing is
-    // only needed for new, changed, or unknown files of the same byte size.
+    // The index says which files of this byte size might be copies: rows
+    // with this hash, or files whose size or time changed since indexing,
+    // or unknown files. Every candidate is read and hashed before it counts;
+    // unchanged rows with another hash are never opened.
     let fingerprints = session.db.copy_fingerprints().unwrap_or_default();
     let mut stack: Vec<(PathBuf, String)> = vec![(session.root.join("Inbox"), "Inbox".to_string())];
     for shelf in paths::shelves() {
@@ -320,17 +343,18 @@ pub(crate) fn count_other_vault_copies(
                 }
             });
             if let Some((known_sha, known_bytes, known_mtime)) = lookup {
-                if *known_bytes == expected_bytes && *known_mtime == mtime_ms {
-                    if known_sha == sha256 {
-                        count += 1;
-                    }
-                    // An unchanged indexed paper with another hash cannot be
-                    // a copy of this one without hashing it again.
+                let candidate = known_sha == sha256
+                    || *known_bytes != expected_bytes
+                    || *known_mtime != mtime_ms;
+                if !candidate {
                     continue;
                 }
             }
             if fsops::sha256_file(&path).ok().as_deref() == Some(sha256) {
                 count += 1;
+                if stop_after_first {
+                    return count;
+                }
             }
         }
     }
@@ -413,16 +437,12 @@ impl AppState {
             session.queue.cancel_path(&path);
         }
 
-        let has_other_copy = session
-            .db
-            .has_other_row_with_sha(&row.sha256, id)
-            .unwrap_or(false)
-            || count_other_vault_copies(
-                &session,
-                &row.vault_rel_path,
-                row.bytes.max(0) as u64,
-                &row.sha256,
-            ) > 0;
+        let has_other_copy = has_other_vault_copy(
+            &session,
+            &row.vault_rel_path,
+            row.bytes.max(0) as u64,
+            &row.sha256,
+        );
         // The file must already be in the Trash before any saved record is
         // taken, so a crash in between only leaves a record for a missing
         // picture, never a removed file whose details were lost first.

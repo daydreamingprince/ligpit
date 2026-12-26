@@ -665,6 +665,16 @@ fn write_record(
             limit: MAX_MONEY_RECORD_BYTES,
         });
     }
+    #[cfg(debug_assertions)]
+    if testing::take_write_failure(vault, &record.sha256) {
+        return Err(MoneyError::Write {
+            path: path.clone(),
+            source: metadata::MetadataError::Io {
+                path,
+                source: io::Error::other("invented money write failure"),
+            },
+        });
+    }
     metadata::atomic_replace_file(&path, &bytes).map_err(|source| MoneyError::Write {
         path: path.clone(),
         source,
@@ -1449,6 +1459,43 @@ pub(crate) fn cached_record_or_read(
         return Ok(Some(record));
     }
     read(vault, sha256)
+}
+
+/// Returns a record already loaded for this session without reading the
+/// folder again. A missing record returns None, not an error.
+pub(crate) fn cached_record_from_loaded_list(vault: &Path, sha256: &str) -> Option<MoneyRecord> {
+    let cache = active_choice_cache(vault)?;
+    let state = cache
+        .state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !state.loaded {
+        return None;
+    }
+    state.records.get(sha256).cloned()
+}
+
+/// Checks a loaded record's path without cloning the whole record.
+/// None means the list is absent or has no record for this hash.
+pub(crate) fn cached_record_path_matches(
+    vault: &Path,
+    sha256: &str,
+    paths: &[&str],
+) -> Option<bool> {
+    let cache = active_choice_cache(vault)?;
+    let state = cache
+        .state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !state.loaded {
+        return None;
+    }
+    let record = state.records.get(sha256)?;
+    Some(
+        paths
+            .iter()
+            .any(|path| metadata::same_rel_path(path, &record.last_known_rel_path)),
+    )
 }
 
 /// Frees the full record copies kept by the choice cache after the startup
@@ -2554,6 +2601,37 @@ pub mod testing {
     }
 
     static LOAD_PAUSE: Mutex<Option<Arc<Pause>>> = Mutex::new(None);
+
+    static WRITE_FAILURES: Mutex<Vec<(std::path::PathBuf, String)>> = Mutex::new(Vec::new());
+
+    /// Test hook: the next money write for this Vault and hash fails once,
+    /// like a record held open or a full disk, to prove a retry can heal later.
+    pub fn fail_next_write_for(vault: &std::path::Path, sha256: &str) {
+        WRITE_FAILURES
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((vault.to_path_buf(), sha256.to_string()));
+    }
+
+    pub fn clear_write_failures() {
+        WRITE_FAILURES
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+    }
+
+    pub(crate) fn take_write_failure(vault: &std::path::Path, sha256: &str) -> bool {
+        let mut failures = WRITE_FAILURES.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(index) = failures
+            .iter()
+            .position(|(path, sha)| path == vault && sha == sha256)
+        {
+            failures.remove(index);
+            true
+        } else {
+            false
+        }
+    }
 
     pub fn pause_next_choice_cache_load() -> Arc<Pause> {
         let pause = Arc::new(Pause::new());

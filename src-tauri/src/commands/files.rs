@@ -15,7 +15,6 @@ use crate::reminders::{ensure_reminder_origin_us, timestamp_us};
 use crate::rules::{
     self, DocKind, ReminderCandidate, ReminderKind, ReminderSource, SuggestInput, Suggestion,
 };
-use crate::vault;
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat};
@@ -2342,16 +2341,12 @@ impl AppState {
                     (None, true)
                 }
             };
-        let old_holder = session
-            .db
-            .has_other_row_with_sha(&row.sha256, row.id)
-            .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?
-            || vault::another_file_has_hash(
-                &session.root,
-                &row.vault_rel_path,
-                row.bytes.max(0) as u64,
-                &row.sha256,
-            );
+        let old_holder = super::remove::has_other_vault_copy(
+            session,
+            &row.vault_rel_path,
+            row.bytes.max(0) as u64,
+            &row.sha256,
+        );
         let old_metadata =
             metadata::read_metadata(&session.root, &row.sha256).map_err(map_metadata_read_error)?;
         let existing_new =
@@ -4568,16 +4563,12 @@ impl AppState {
                 stayed.push(id);
                 continue;
             }
-            let other_copy = session
-                .db
-                .has_other_row_with_sha(&entry.sha256, id)
-                .unwrap_or(false)
-                || super::remove::count_other_vault_copies(
-                    &session,
-                    &entry.rel_path,
-                    row.bytes.max(0) as u64,
-                    &entry.sha256,
-                ) > 0;
+            let other_copy = super::remove::has_other_vault_copy(
+                &session,
+                &entry.rel_path,
+                row.bytes.max(0) as u64,
+                &entry.sha256,
+            );
             let original_same = original_matches_copy(&entry.source_path, &path, &entry.sha256);
             let was_active = session.queue.is_active_for(&path);
             if original_same {

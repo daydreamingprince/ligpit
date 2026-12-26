@@ -870,10 +870,12 @@ impl AppState {
             ),
             _ => None,
         };
-        let has_other_copy = session
-            .db
-            .has_other_row_with_sha(&row.sha256, id)
-            .unwrap_or(false);
+        let has_other_copy = super::remove::has_other_vault_copy(
+            &session,
+            &row.vault_rel_path,
+            row.bytes.max(0) as u64,
+            &row.sha256,
+        );
         let record_removable = matches!(record_state, Ok(Some(_))) && !has_other_copy;
         let (new_rel, created_dirs) = move_existing_qr(
             &session,
@@ -906,6 +908,9 @@ impl AppState {
             return Err(error);
         }
         enqueue_after_move(&session, &row.vault_rel_path, &new_rel);
+        if record_removable {
+            let _ = session.db.clear_qr_record_stamp(&row.sha256);
+        }
         let _ = crate::search::refresh_qr_search_row(&session.root, &session.db, id);
         self.record_qr_undo(QrUndoRecord {
             vault_root: session.root.clone(),

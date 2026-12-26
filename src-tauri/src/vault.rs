@@ -148,6 +148,8 @@ pub mod testing {
     use std::ffi::OsString;
     use std::io;
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
 
     thread_local! {
         static HASH_CALLS: Cell<usize> = const { Cell::new(0) };
@@ -162,6 +164,81 @@ pub mod testing {
             const { RefCell::new(Vec::new()) };
         static HASH_MUTATIONS: RefCell<Vec<(PathBuf, Vec<u8>)>> =
             const { RefCell::new(Vec::new()) };
+    }
+
+    pub struct RecordReadPause {
+        started: Mutex<bool>,
+        released: Mutex<bool>,
+        started_cv: Condvar,
+        released_cv: Condvar,
+    }
+
+    impl RecordReadPause {
+        fn new() -> Self {
+            Self {
+                started: Mutex::new(false),
+                released: Mutex::new(false),
+                started_cv: Condvar::new(),
+                released_cv: Condvar::new(),
+            }
+        }
+
+        pub(crate) fn enter(&self) {
+            *self.started.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.started_cv.notify_all();
+            let mut released = self.released.lock().unwrap_or_else(|p| p.into_inner());
+            while !*released {
+                released = self
+                    .released_cv
+                    .wait(released)
+                    .unwrap_or_else(|p| p.into_inner());
+            }
+        }
+
+        pub fn wait_started(&self, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut started = self.started.lock().unwrap_or_else(|p| p.into_inner());
+            while !*started {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let (next, _) = self
+                    .started_cv
+                    .wait_timeout(started, deadline - now)
+                    .unwrap_or_else(|p| p.into_inner());
+                started = next;
+            }
+            true
+        }
+
+        pub fn release(&self) {
+            *self.released.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            self.released_cv.notify_all();
+        }
+    }
+
+    static QR_RECORD_READ_PAUSE: Mutex<Option<(Arc<RecordReadPause>, String)>> = Mutex::new(None);
+
+    /// Test hook: pauses repair_qr_records after it read a saved record and
+    /// before it takes the record's changed time and size.
+    pub fn pause_next_qr_record_read(sha256: &str) -> Arc<RecordReadPause> {
+        let pause = Arc::new(RecordReadPause::new());
+        *QR_RECORD_READ_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((Arc::clone(&pause), sha256.to_string()));
+        pause
+    }
+
+    pub(crate) fn take_qr_record_read_pause(sha256: &str) -> Option<Arc<RecordReadPause>> {
+        let mut slot = QR_RECORD_READ_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if slot.as_ref().is_some_and(|(_, wanted)| wanted == sha256) {
+            slot.take().map(|(pause, _)| pause)
+        } else {
+            None
+        }
     }
 
     pub fn fail_hash_for(path: &Path, kind: io::ErrorKind) {
@@ -2167,19 +2244,6 @@ fn qr_record_issue(error: &crate::qr::QrStoreError) -> (IssueKind, String) {
 /// Repairs a QR picture whose record is missing after a crash between the
 /// picture copy and its record. Existing records, newer records and damaged
 /// records are never overwritten; the next opening only adds what is missing.
-fn qr_record_fingerprint(path: &Path) -> Option<(i64, i64)> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() || meta.file_type().is_symlink() {
-        return None;
-    }
-    let modified = meta.modified().ok()?;
-    let duration = modified.duration_since(UNIX_EPOCH).ok()?;
-    Some((
-        duration.as_nanos().min(i64::MAX as u128) as i64,
-        meta.len() as i64,
-    ))
-}
-
 fn repair_qr_records(
     root: &Path,
     files: &[ScannedFile],
@@ -2192,8 +2256,8 @@ fn repair_qr_records(
             continue;
         }
         let record_path = crate::qr::record_path(root, &file.sha256);
-        let fingerprint = qr_record_fingerprint(&record_path);
-        if let (Some(cache), Some((mtime, size))) = (cache, fingerprint) {
+        let before = metadata::file_fingerprint(&record_path);
+        if let (Some(cache), Some((mtime, size))) = (cache, before) {
             if let Some(stamp) = cache.qr_records.get(&file.sha256) {
                 if stamp.mtime_ns == mtime && stamp.size == size {
                     continue;
@@ -2202,20 +2266,27 @@ fn repair_qr_records(
         }
         match crate::qr::read_record(root, &file.sha256) {
             Ok(Some(record)) => {
-                if let Some((mtime, size)) = qr_record_fingerprint(&record_path) {
-                    updates.push(db::QrRecordStamp {
-                        sha256: file.sha256.clone(),
-                        mtime_ns: mtime,
-                        size,
-                        search_text: search::qr_record_search_text(&record),
-                    });
+                #[cfg(debug_assertions)]
+                if let Some(pause) = testing::take_qr_record_read_pause(&file.sha256) {
+                    pause.enter();
+                }
+                let after = metadata::file_fingerprint(&record_path);
+                if before.is_some() && before == after {
+                    if let Some((mtime, size)) = after {
+                        updates.push(db::QrRecordStamp {
+                            sha256: file.sha256.clone(),
+                            mtime_ns: mtime,
+                            size,
+                            search_text: search::qr_record_search_text(&record),
+                        });
+                    }
                 }
             }
             Ok(None) => {
                 let record = crate::qr::record_for_qr_picture(root, &file.rel_path, &file.sha256);
                 match crate::qr::write_record(root, &record) {
                     Ok(()) => {
-                        if let Some((mtime, size)) = qr_record_fingerprint(&record_path) {
+                        if let Some((mtime, size)) = metadata::file_fingerprint(&record_path) {
                             updates.push(db::QrRecordStamp {
                                 sha256: file.sha256.clone(),
                                 mtime_ns: mtime,
@@ -2471,6 +2542,7 @@ fn scan_vault_inner(
                     known.iter().any(|(path, known)| {
                         known.sha256 == old.sha256
                             && metadata::normalize_rel_path(path) != normalized_path
+                            && !listed_path_proved_gone(&listed_dirs, path)
                     })
                 });
             if old_hash_held_elsewhere {
@@ -2548,7 +2620,6 @@ fn scan_vault_inner(
             .or_default()
             .push(file.rel_path.as_str());
     }
-    let mut metadata_path_changed: HashSet<String> = HashSet::new();
     for (sha256, paths) in &paths_by_sha {
         let Some(record) = metadata_records.get(*sha256) else {
             continue;
@@ -2582,7 +2653,6 @@ fn scan_vault_inner(
         match metadata::write_metadata(&root, &updated) {
             Ok(()) => {
                 metadata_records.insert((*sha256).to_string(), updated);
-                metadata_path_changed.insert((*sha256).to_string());
             }
             Err(error) => push_issue(
                 &mut issues,
@@ -2591,74 +2661,6 @@ fn scan_vault_inner(
                 error.to_string(),
             ),
         }
-    }
-    // A stable Vault has no moved or changed paths, so its money records
-    // are not read at all on open. Only moved, fresh, or freshly migrated
-    // hashes are checked for an old record path.
-    let fresh_index = predecessor_by_path.is_none_or(|previous| previous.is_empty());
-    let mut previous_counts: HashMap<&str, usize> = HashMap::new();
-    if let Some(previous) = predecessor_by_path {
-        for sha in previous.values() {
-            *previous_counts.entry(sha.as_str()).or_insert(0) += 1;
-        }
-    }
-    let affected_money_shas: HashSet<&str> = if fresh_index {
-        paths_by_sha.keys().copied().collect()
-    } else {
-        paths_by_sha
-            .keys()
-            .copied()
-            .filter_map(|sha256| {
-                if metadata_path_changed.contains(sha256) {
-                    return Some(sha256);
-                }
-                let paths = paths_by_sha.get(sha256)?;
-                if previous_counts.get(sha256).copied().unwrap_or(0) != paths.len() {
-                    return Some(sha256);
-                }
-                let previous = predecessor_by_path.expect("not fresh");
-                let moved = paths.iter().any(|path| {
-                    !(previous
-                        .get(*path)
-                        .is_some_and(|known| known.as_str() == sha256)
-                        || previous
-                            .get(&metadata::normalize_rel_path(path))
-                            .is_some_and(|known| known.as_str() == sha256))
-                });
-                moved.then_some(sha256)
-            })
-            .collect()
-    };
-    for (sha256, paths) in &paths_by_sha {
-        if !affected_money_shas.contains(*sha256) {
-            continue;
-        }
-        let Some(&new_path) = paths.first() else {
-            continue;
-        };
-        let Ok(Some(record)) = crate::money::read(&root, sha256) else {
-            continue;
-        };
-        if paths
-            .iter()
-            .any(|path| metadata::same_rel_path(path, &record.last_known_rel_path))
-        {
-            continue;
-        }
-        let target = metadata_records
-            .get(*sha256)
-            .map(|record| record.last_known_rel_path.as_str())
-            .filter(|path| {
-                paths
-                    .iter()
-                    .any(|present| metadata::same_rel_path(present, path))
-            })
-            .unwrap_or(new_path);
-        if metadata::same_rel_path(&record.last_known_rel_path, target) {
-            continue;
-        }
-        // v0.1.0 moves and renames leave the money record path at the old place.
-        let _ = crate::money::carry_over(&root, sha256, sha256, target);
     }
     drop(paths_by_sha);
 
@@ -3111,6 +3113,17 @@ pub fn rebuild_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, V
         db::write_record_stamps(&tx, &record_stamps)?;
         db::write_ocr_code_marks(&tx, &code_marks)?;
         db::write_qr_record_stamps(&tx, &qr_stamps)?;
+        if scan.complete {
+            let scan_hashes: HashSet<&str> =
+                scan.files.iter().map(|file| file.sha256.as_str()).collect();
+            let qr_hashes: HashSet<&str> = scan
+                .files
+                .iter()
+                .filter(|file| crate::qr::is_qr_rel_path(&file.rel_path))
+                .map(|file| file.sha256.as_str())
+                .collect();
+            cleanup_stale_helper_rows(&tx, &scan_hashes, &qr_hashes)?;
+        }
         let reminders: i64 =
             tx.query_row("SELECT COUNT(*) FROM reminders", [], |row| row.get(0))?;
         tx.commit()?;
@@ -3223,6 +3236,35 @@ struct ReconciledUpdate {
     replace_fts: bool,
 }
 
+fn cleanup_stale_helper_rows(
+    conn: &Connection,
+    present_hashes: &HashSet<&str>,
+    qr_hashes: &HashSet<&str>,
+) -> Result<(), db::DbError> {
+    for (table, keep) in [
+        ("record_stamps", present_hashes),
+        ("ocr_code_marks", present_hashes),
+        ("qr_record_stamps", qr_hashes),
+    ] {
+        let stale: Vec<String> = {
+            let mut stmt = conn.prepare(&format!("SELECT sha256 FROM {table}"))?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+        let mut delete = conn.prepare(&format!("DELETE FROM {table} WHERE sha256 = ?1"))?;
+        for sha256 in stale {
+            if !keep.contains(sha256.as_str()) {
+                delete.execute([sha256])?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Reconciles the index with the Vault on every start. Unchanged files are
 /// matched by path, size and modified time without being opened; only new or
 /// changed files are hashed. Renames keep their row id when the content hash
@@ -3272,6 +3314,26 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
     };
     let (scan, stamp_updates, mark_updates, qr_updates) =
         scan_vault_inner(&root, Some(known), Some(&cache), Some(&predecessors))?;
+    let scan_hashes: HashSet<&str> = scan.files.iter().map(|file| file.sha256.as_str()).collect();
+    let qr_hashes: HashSet<&str> = scan
+        .files
+        .iter()
+        .filter(|file| crate::qr::is_qr_rel_path(&file.rel_path))
+        .map(|file| file.sha256.as_str())
+        .collect();
+    let helper_cleanup_needed = scan.complete
+        && (cache
+            .stamps
+            .keys()
+            .any(|sha| !scan_hashes.contains(sha.as_str()))
+            || cache
+                .code_marks
+                .keys()
+                .any(|sha| !scan_hashes.contains(sha.as_str()))
+            || cache
+                .qr_records
+                .keys()
+                .any(|sha| !qr_hashes.contains(sha.as_str())));
     let result: Result<(usize, usize), db::DbError> = (|| {
         let conn = db.lock_conn()?;
 
@@ -3463,6 +3525,7 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
             && stamp_updates.is_empty()
             && mark_updates.is_empty()
             && qr_updates.is_empty()
+            && !helper_cleanup_needed
         {
             conn.query_row("SELECT COUNT(*) FROM reminders", [], |row| row.get(0))?
         } else {
@@ -3581,6 +3644,9 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                         ],
                     )?;
                 }
+            }
+            if helper_cleanup_needed {
+                cleanup_stale_helper_rows(&tx, &scan_hashes, &qr_hashes)?;
             }
             let reminders: i64 =
                 tx.query_row("SELECT COUNT(*) FROM reminders", [], |row| row.get(0))?;

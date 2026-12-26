@@ -453,6 +453,21 @@ pub fn is_valid_date(value: &str) -> bool {
     }
 }
 
+/// Changed time in nanoseconds and size in bytes for one regular file, without
+/// following a symbolic link. None when the path is missing, linked or not a file.
+pub(crate) fn file_fingerprint(path: &Path) -> Option<(i64, i64)> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return None;
+    }
+    let modified = meta.modified().ok()?;
+    let duration = modified.duration_since(UNIX_EPOCH).ok()?;
+    Some((
+        duration.as_nanos().min(i64::MAX as u128) as i64,
+        meta.len() as i64,
+    ))
+}
+
 pub fn normalize_rel_path(value: &str) -> String {
     value.nfc().collect()
 }

@@ -3434,3 +3434,85 @@ fn ordinary_papers_count_page_drawings_and_finder_runs_per_page() {
     assert_eq!(preview.state, OcrState::Done);
     assert!(preview.text.contains("Receipt total 7788"));
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn an_unmarked_mark_scan_does_not_mark_a_reading_replaced_after_its_header_was_read() {
+    use ligpit_lib::db::Db;
+    let _serial = serial();
+    let temp = temp_dir("ligpit-q88-unmarked-mark-race");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    vault::create_vault(&vault_root).expect("vault");
+    let rel = "Inbox/race-paper.png";
+    let image = RgbImage::from_pixel(24, 24, Rgb([230, 230, 230]));
+    write_file(&vault_root.join(rel), &png_bytes(&image));
+    let db = Db::open(&app_data).expect("db");
+    vault::rebuild_index(&vault_root, &db).expect("first index");
+    let sha = db
+        .files()
+        .expect("files")
+        .into_iter()
+        .find(|row| row.vault_rel_path == rel)
+        .expect("row")
+        .sha256;
+    metadata::write_ocr_record_checked_with_rotation(
+        &vault_root,
+        &sha,
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: "Checked old reading words 8811".to_string(),
+        },
+        None,
+        Some(metadata::OCR_CODE_CHECK_VERSION),
+    )
+    .expect("checked old record");
+    vault::rebuild_index(&vault_root, &db).expect("index checked record");
+    drop(db);
+    {
+        let conn = rusqlite::Connection::open(ligpit_lib::db::index_path(&app_data))
+            .expect("index connection");
+        conn.execute("DELETE FROM ocr_code_marks WHERE sha256 = ?1", [&sha])
+            .expect("remove cached mark so the row needs checking");
+    }
+    let db = Arc::new(Db::open(&app_data).expect("reopen db"));
+    let pause = ligpit_lib::ocr::queue::testing::pause_unmarked_scan_after_mark(&sha);
+    let queue = ligpit_lib::ocr::OcrQueue::with_engine(
+        &vault_root,
+        db,
+        TextEngine::new("SHOULD NOT RUN 8822"),
+    )
+    .expect("queue");
+    assert!(
+        pause.wait_started(WAIT_TIMEOUT),
+        "the background scan should read the header and pause before taking its stamp"
+    );
+    metadata::write_ocr_record(
+        &vault_root,
+        &sha,
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: "Replaced unmarked reading words 8822 with more text".to_string(),
+        },
+    )
+    .expect("replace record while paused");
+    pause.release();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    queue.shutdown();
+    let conn = rusqlite::Connection::open(ligpit_lib::db::index_path(&app_data))
+        .expect("index connection");
+    let marks: Vec<i64> = conn
+        .prepare("SELECT code_check FROM ocr_code_marks WHERE sha256 = ?1")
+        .expect("prepare marks")
+        .query_map([&sha], |row| row.get(0))
+        .expect("query marks")
+        .map(|row| row.expect("mark"))
+        .collect();
+    assert!(
+        marks.is_empty(),
+        "a reading replaced after its header was read must not receive a checked mark: {marks:?}"
+    );
+    let _ = fs::read(metadata::ocr_path(&vault_root, &sha)).expect("new record readable");
+}

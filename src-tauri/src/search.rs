@@ -1,6 +1,7 @@
 //! Safe FTS5 search over file names and OCR text.
 
 use crate::db::{self, Db, DbError};
+use crate::metadata;
 use regex::RegexBuilder;
 use rusqlite::types::Value;
 use rusqlite::{params, Connection};
@@ -302,17 +303,7 @@ pub fn refresh_qr_search(root: &std::path::Path, db: &Db) -> Result<(), DbError>
             Some(text) => text.clone(),
             None => {
                 let record_path = crate::qr::record_path(root, &row.sha256);
-                let fingerprint = std::fs::symlink_metadata(&record_path)
-                    .ok()
-                    .filter(|meta| meta.is_file() && !meta.file_type().is_symlink())
-                    .and_then(|meta| {
-                        let modified = meta.modified().ok()?;
-                        let duration = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
-                        Some((
-                            duration.as_nanos().min(i64::MAX as u128) as i64,
-                            meta.len() as i64,
-                        ))
-                    });
+                let fingerprint = metadata::file_fingerprint(&record_path);
                 let text = if let (Some(stamp), Some((mtime, size))) =
                     (stamps.get(&row.sha256), fingerprint)
                 {
@@ -347,21 +338,20 @@ fn read_qr_search_text(
     updates: &mut Vec<db::QrRecordStamp>,
 ) -> Option<String> {
     let record_path = crate::qr::record_path(root, sha256);
-    let meta = std::fs::symlink_metadata(&record_path).ok()?;
-    if !meta.is_file() || meta.file_type().is_symlink() {
-        return None;
-    }
+    let before = metadata::file_fingerprint(&record_path)?;
     let record = match crate::qr::read_record(root, sha256) {
         Ok(Some(record)) => record,
         _ => return None,
     };
+    let after = metadata::file_fingerprint(&record_path)?;
+    if before != after {
+        return None;
+    }
     let search_text = qr_record_search_text(&record);
-    let modified = meta.modified().ok()?;
-    let duration = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
     updates.push(db::QrRecordStamp {
         sha256: sha256.to_string(),
-        mtime_ns: duration.as_nanos().min(i64::MAX as u128) as i64,
-        size: meta.len() as i64,
+        mtime_ns: before.0,
+        size: before.1,
         search_text: search_text.clone(),
     });
     Some(search_text)
