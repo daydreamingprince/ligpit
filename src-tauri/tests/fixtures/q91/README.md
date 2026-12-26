@@ -7,9 +7,10 @@ account, ID number or QR code is included.
 Each file in this folder holds 10 papers in the same JSON shape as the other
 amount fixtures: `id`, `country`, `kind`, `group`, `faults`, `date_order`,
 `text`, `choices` and `expected`. The expected answers also store
-`expected_date` (the main document date as `YYYY-MM-DD`, or `null` when there
-is no usable date) and flags for an answer that is a marked guess or that
-should be left for the person to decide.
+`expected_date` (the main document date as `YYYY-MM-DD`), `date_asks` (true
+when the paper does not show the date order and both readings are possible),
+and `expected_end_date` (the due, expiry or warranty end date, or `null`).
+
 
 ## Fixed split rule, written before the papers
 
@@ -29,8 +30,14 @@ looked at once, at the very end, and is not used to tune any rule.
   tax added; change, cash given, tips, discounts, deposits, refunds; an
   earlier balance beside the amount due; a paper with two currencies; a paper
   with no amount at all.
-- Dates: day-month and month-day, Buddhist-era years (2568), Japanese-era
-  years (Reiwa 7), and two-digit years.
+- Dates: day-month and month-day, dots, slashes, dashes, month names in the
+  country's language, year-first dates, two-digit years, Buddhist-era years in
+  Thailand, Japanese-era years in Japan, and a Hijri date beside the common
+  date on one Saudi paper. Dates were set by the fixed formula in the job
+  brief: for paper n, day = (n*7 mod 28) + 1, month = (n*5 mod 12) + 1,
+  year = 2023 + (n mod 3). Other dates on a paper moved by the same number of
+  days, and `date_asks` is true where no country clue and no day above 12
+  settles the order.
 - Reading faults on more than half the papers: broken lines, an amount on the
   line after its label, the letter O for zero, a lost decimal sign, two
   columns read one after the other, and a cut edge.

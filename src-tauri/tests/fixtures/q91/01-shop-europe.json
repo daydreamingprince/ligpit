@@ -8,7 +8,7 @@
       "amount_next_line"
     ],
     "date_order": "dmy",
-    "text": "MARCHÉ RIVOLI\n12 rue des Fleurs, Lyon\nTél. 04 72 00 00 00\n14/03/2025 10:42\n\nBaguette tradition      1,20\nLait entier 1L          1,85\nFromage comté 200g      4,50\nPommes 1kg              2,95\nTotal articles         10,50\nRemise fidélité        -0,50\nSOUS-TOTAL             10,00\nTVA 5,5 % incluse       0,52\nTOTAL TTC\n10,00 EUR\nEspèces                20,00\nRendu                  10,00\n",
+    "text": "MARCHÉ RIVOLI\n12 rue des Fleurs, Lyon\nTél. 04 72 00 00 00\n08/06/2024 10:42\n\nBaguette tradition      1,20\nLait entier 1L          1,85\nFromage comté 200g      4,50\nPommes 1kg              2,95\nTotal articles         10,50\nRemise fidélité        -0,50\nSOUS-TOTAL             10,00\nTVA 5,5 % incluse       0,52\nTOTAL TTC\n10,00 EUR\nEspèces                20,00\nRendu                  10,00\n",
     "choices": {},
     "expected": {
       "amount_minor": 1000,
@@ -17,7 +17,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "TOTAL TTC label sits on the line before 10,00 EUR; euros are explicit.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2024-06-08",
+      "date_asks": false,
+      "expected_end_date": null
     }
   },
   {
@@ -27,7 +29,7 @@
     "group": "shop",
     "faults": [],
     "date_order": "dmy",
-    "text": "MÖBELHAUS BECKER\nHauptstraße 18, 80331 München\nUSt-IdNr. DE000000000\nDatum: 03.04.2025 17:08\n\nEsstisch              1.234,56\nStühle (2)              240,00\nZwischensumme         1.474,56\nRabatt 5 %              -73,73\nGesamtbetrag EUR      1.400,83\nMwSt. 19 % enthalten    223,62\nÜberweisung           1.400,83\n",
+    "text": "MÖBELHAUS BECKER\nHauptstraße 18, 80331 München\nUSt-IdNr. DE000000000\nDatum: 15.11.2025 17:08\n\nEsstisch              1.234,56\nStühle (2)              240,00\nZwischensumme         1.474,56\nRabatt 5 %              -73,73\nGesamtbetrag EUR      1.400,83\nMwSt. 19 % enthalten    223,62\nÜberweisung           1.400,83\n",
     "choices": {},
     "expected": {
       "amount_minor": 140083,
@@ -36,7 +38,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "Gesamtbetrag in EUR is the final total; the German date 03.04.2025 is 3 April.",
-      "expected_date": "2025-04-03"
+      "expected_date": "2025-11-15",
+      "date_asks": false,
+      "expected_end_date": null
     }
   },
   {
@@ -48,7 +52,7 @@
       "broken_lines"
     ],
     "date_order": "dmy",
-    "text": "FERRAMENTA BELLINI S.r.l.\nVia Roma 44, Bologna\nData 14/03/2025\n\nChiodi 1 kg              4,50\nMartello                 18,90\nTrapano                  65,90\nTotale parziale          89,30\nIVA 22% inclusa\nTOTA\nLE                      89,30 EUR\nContanti                100,00\nResto                    10,70\n",
+    "text": "FERRAMENTA BELLINI S.r.l.\nVia Roma 44, Bologna\nData 22/04/2023\n\nChiodi 1 kg              4,50\nMartello                 18,90\nTrapano                  65,90\nTotale parziale          89,30\nIVA 22% inclusa\nTOTA\nLE                      89,30 EUR\nContanti                100,00\nResto                    10,70\n",
     "choices": {},
     "expected": {
       "amount_minor": 8930,
@@ -57,7 +61,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "TOTAL is split across two lines and the amount is in EUR.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2023-04-22",
+      "date_asks": false,
+      "expected_end_date": null
     }
   },
   {
@@ -69,7 +75,7 @@
       "two_columns"
     ],
     "date_order": "dmy",
-    "text": "LIBRERÍA CERVANTES\nCalle Mayor 7, Madrid\nFecha: 14/03/2025\n\nCuaderno A4\nBolígrafo azul\nLibro de texto\nBase imponible\nIVA 4% incluido\nTOTAL\n3,40\n1,20\n29,90\n34,50\n34,50\n34,50\nEfectivo 50,00\nCambio 15,50\n",
+    "text": "LIBRERÍA CERVANTES\nCalle Mayor 7, Madrid\nFecha: 01/09/2024\n\nCuaderno A4\nBolígrafo azul\nLibro de texto\nBase imponible\nIVA 4% incluido\nTOTAL\n3,40\n1,20\n29,90\n34,50\n34,50\n34,50\nEfectivo 50,00\nCambio 15,50\n",
     "choices": {},
     "expected": {
       "amount_minor": 3450,
@@ -78,7 +84,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "Labels and amounts are read as two columns one after the other; TOTAL is 34,50 euros with IVA included.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2024-09-01",
+      "date_asks": false,
+      "expected_end_date": null
     }
   },
   {
@@ -88,7 +96,7 @@
     "group": "shop",
     "faults": [],
     "date_order": "dmy",
-    "text": "PAPETERIE BAHNHOF\nBahnhofstrasse 3, Zürich\nDatum: 14.03.2025\n\nBürostuhl ergonomisch   1'234.56\nSchreibtischlampe          48.90\nZwischensumme           1'283.46\nRabatt 4 %                -51.34\nTotal CHF               1'232.12\nMwSt. 8.1% inbegriffen     92.32\nKarte CHF               1'232.12\n",
+    "text": "PAPETERIE BAHNHOF\nBahnhofstrasse 3, Zürich\nDatum: 08.02.2025\n\nBürostuhl ergonomisch   1'234.56\nSchreibtischlampe          48.90\nZwischensumme           1'283.46\nRabatt 4 %                -51.34\nTotal CHF               1'232.12\nMwSt. 8.1% inbegriffen     92.32\nKarte CHF               1'232.12\n",
     "choices": {},
     "expected": {
       "amount_minor": 123212,
@@ -97,7 +105,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "Total CHF is explicit with Swiss apostrophe thousands and MwSt included.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2025-02-08",
+      "date_asks": false,
+      "expected_end_date": null
     }
   },
   {
@@ -109,7 +119,7 @@
       "amount_next_line"
     ],
     "date_order": "dmy",
-    "text": "SKLEP SPOŻYWCZY MALWA\nul. Polna 5, Kraków\nData: 12-03-2025\n\nChleb żytni              4,50\nMleko 2%                 3,20\nSer gouda 200g           9,80\nMasło                    7,50\nRazem                   25,00\nPTU 5% wliczony\nDO ZAPŁATY\n25,00 zł\nGotówka                 50,00\nReszta                  25,00\n",
+    "text": "SKLEP SPOŻYWCZY MALWA\nul. Polna 5, Kraków\nData: 15-07-2023\n\nChleb żytni              4,50\nMleko 2%                 3,20\nSer gouda 200g           9,80\nMasło                    7,50\nRazem                   25,00\nPTU 5% wliczony\nDO ZAPŁATY\n25,00 zł\nGotówka                 50,00\nReszta                  25,00\n",
     "choices": {},
     "expected": {
       "amount_minor": 2500,
@@ -118,7 +128,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "DO ZAPŁATY has its amount on the next line in złoty with PTU included.",
-      "expected_date": "2025-03-12"
+      "expected_date": "2023-07-15",
+      "date_asks": false,
+      "expected_end_date": null
     }
   },
   {
@@ -130,7 +142,7 @@
       "broken_lines"
     ],
     "date_order": "dmy",
-    "text": "CLAS & CO BYGG AB\nStorgatan 10, Göteborg\nDatum: 14/03/2025\n\nVerktygssats            1 095,00\nArbetshandskar            139,56\nSumma                   1 234,56\nMoms 25% ingår            246,91\nTOTA\nLT 1 234,56 kr\nKort                    1 234,56\n",
+    "text": "CLAS & CO BYGG AB\nStorgatan 10, Göteborg\nDatum: 2024-12-22\n\nVerktygssats            1 095,00\nArbetshandskar            139,56\nSumma                   1 234,56\nMoms 25% ingår            246,91\nTOTA\nLT 1 234,56 kr\nKort                    1 234,56\n",
     "choices": {},
     "expected": {
       "amount_minor": 123456,
@@ -139,7 +151,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "TOTALT is split over two lines; the amount uses a space thousands separator and kr.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2024-12-22",
+      "date_asks": false,
+      "expected_end_date": null
     }
   },
   {
@@ -149,7 +163,7 @@
     "group": "shop",
     "faults": [],
     "date_order": "dmy",
-    "text": "DROGIST DE VRIES\nKerkstraat 2, Utrecht\nDatum 14-03-2025\n\nTandpasta                 3,49\nShampoo                   7,99\nVitamine C               11,97\nTOTAAL                   23,45 EUR\nBTW 21% inbegrepen        4,07\nPin                      23,45\n",
+    "text": "DROGIST DE VRIES\nKerkstraat 2, Utrecht\nDatum 01-05-2025\n\nTandpasta                 3,49\nShampoo                   7,99\nVitamine C               11,97\nTOTAAL                   23,45 EUR\nBTW 21% inbegrepen        4,07\nPin                      23,45\n",
     "choices": {},
     "expected": {
       "amount_minor": 2345,
@@ -158,7 +172,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "TOTAAL is 23,45 EUR with BTW included.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2025-05-01",
+      "date_asks": false,
+      "expected_end_date": null
     }
   },
   {
@@ -170,7 +186,7 @@
       "two_columns"
     ],
     "date_order": "dmy",
-    "text": "CORNER HARDWARE LTD\n14 Mill Lane, Leeds\nDate: 14/03/2025\n\nHammer\nScrewdriver set\nPaint 2.5L\nTotal incl. VAT\n8.99\n14.50\n22.11\n45.60 GBP\nCard\nChange\n45.60\n0.00\n",
+    "text": "CORNER HARDWARE LTD\n14 Mill Lane, Leeds\nDate: 08/10/2023\n\nHammer\nScrewdriver set\nPaint 2.5L\nTotal incl. VAT\n8.99\n14.50\n22.11\n45.60 GBP\nCard\nChange\n45.60\n0.00\n",
     "choices": {},
     "expected": {
       "amount_minor": 4560,
@@ -179,7 +195,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "Item names and prices are read as separate columns; Total incl. VAT is 45.60 GBP.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2023-10-08",
+      "date_asks": false,
+      "expected_end_date": null
     }
   },
   {
@@ -189,7 +207,7 @@
     "group": "shop",
     "faults": [],
     "date_order": "mdy",
-    "text": "NORTH SHORE OUTFITTERS\nVancouver, BC\nDate: 03/14/2025\n\nRain jacket             CAD 120.00\nWool socks               CAD 18.00\nSubtotal                 CAD 138.00\nGST/HST 5% added           CAD 6.90\nBottle deposit             CAD 0.50\nTotal                    CAD 145.40\nDebit                    CAD 145.40\n",
+    "text": "NORTH SHORE OUTFITTERS\nVancouver, BC\nDate: 03/15/2024\n\nRain jacket             CAD 120.00\nWool socks               CAD 18.00\nSubtotal                 CAD 138.00\nGST/HST 5% added           CAD 6.90\nBottle deposit             CAD 0.50\nTotal                    CAD 145.40\nDebit                    CAD 145.40\n",
     "choices": {},
     "expected": {
       "amount_minor": 145400,
@@ -198,7 +216,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "Total is CAD 145.40: CAD 138.00 of goods, 5% GST/HST added and a 0.50 bottle deposit.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2024-03-15",
+      "date_asks": false,
+      "expected_end_date": null
     }
   }
 ]

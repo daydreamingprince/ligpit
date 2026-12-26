@@ -8,7 +8,7 @@
       "amount_next_line"
     ],
     "date_order": "dmy",
-    "text": "KFZ-WERKSTATT MÜLLER\nDatum: 14.03.2025\n\nBremsbeläge              120,00 €\nArbeitslohn              180,00 €\nZwischensumme            300,00 €\nMwSt. 19% enthalten       47,90 €\nRechnungsbetrag          300,00 €\nAnzahlung erhalten      -100,00 €\nRestbetrag zu zahlen\n200,00 EUR\nGewährleistung 24 Monate\n",
+    "text": "KFZ-WERKSTATT MÜLLER\nDatum: 08.02.2025\n\nBremsbeläge              120,00 €\nArbeitslohn              180,00 €\nZwischensumme            300,00 €\nMwSt. 19% enthalten       47,90 €\nRechnungsbetrag          300,00 €\nAnzahlung erhalten      -100,00 €\nRestbetrag zu zahlen\n200,00 EUR\nGewährleistung 24 Monate\n",
     "choices": {},
     "expected": {
       "amount_minor": 20000,
@@ -17,7 +17,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "Restbetrag zu zahlen has 200,00 EUR on the next line after the 100,00 deposit; that is the amount still due.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2025-02-08",
+      "expected_end_date": "2027-02-08",
+      "date_asks": false
     }
   },
   {
@@ -29,7 +31,7 @@
       "broken_lines"
     ],
     "date_order": "dmy",
-    "text": "ÉLECTRO SERVICE LYON\nRéparation four\nDate: 14/03/2025\n\nPièce détachée            45,00 €\nMain-d'œuvre              60,00 €\nTotal HT                 105,00 €\nTVA 20%                   21,00 €\nTotal TTC                126,00 €\nDépôt de garantie        -30,00 €\nSolde à\npayer                     96,00 EUR\nGarantie 12 mois\n",
+    "text": "ÉLECTRO SERVICE LYON\nRéparation four\nDate: 15/07/2023\n\nPièce détachée            45,00 €\nMain-d'œuvre              60,00 €\nTotal HT                 105,00 €\nTVA 20%                   21,00 €\nTotal TTC                126,00 €\nDépôt de garantie        -30,00 €\nSolde à\npayer                     96,00 EUR\nGarantie 12 mois\n",
     "choices": {},
     "expected": {
       "amount_minor": 9600,
@@ -38,7 +40,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "Solde à payer is split across two lines; 96,00 EUR remains after the 30,00 deposit and added TVA.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2023-07-15",
+      "expected_end_date": "2024-07-15",
+      "date_asks": false
     }
   },
   {
@@ -50,7 +54,7 @@
       "o_for_zero"
     ],
     "date_order": "mdy",
-    "text": "SUMMIT APPLIANCE REPAIR\nDate: 03/14/25\n\nLabor                    $12O.00\nParts                     $45.00\nDiscount                 -$15.00\nSubtotal                 $150.00\nSales tax 8%              $12.00\nTotal                    $162.00\nPaid by card             $162.00\nWarranty 90 days\n",
+    "text": "SUMMIT APPLIANCE REPAIR\nDate: 12/22/24\n\nLabor                    $12O.00\nParts                     $45.00\nDiscount                 -$15.00\nSubtotal                 $150.00\nSales tax 8%              $12.00\nTotal                    $162.00\nPaid by card             $162.00\nWarranty 90 days\n",
     "choices": {},
     "expected": {
       "amount_minor": 16200,
@@ -59,7 +63,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "Labor has letter O for zero and the total is $162.00 with 8% sales tax added; the two-digit year is 2025.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2024-12-22",
+      "expected_end_date": "2025-03-22",
+      "date_asks": false
     }
   },
   {
@@ -71,7 +77,7 @@
       "cut_edge"
     ],
     "date_order": "dmy",
-    "text": "ASSISTÊNCIA TÉCNICA CENTRAL\nOrçamento nº 0042\nData 14/03/2025\n\nPeça (compressor)        R$ 245,00\nMão de obra               R$ 80,00\nDesconto                  -R$ 25,00\nTotal do orçamento        R$ 300,00\nValidade 30 dias\n",
+    "text": "ASSISTÊNCIA TÉCNICA CENTRAL\nOrçamento nº 0042\nData 01/05/2025\n\nPeça (compressor)        R$ 245,00\nMão de obra               R$ 80,00\nDesconto                  -R$ 25,00\nTotal do orçamento        R$ 300,00\nValidade 30 dias\n",
     "choices": {},
     "expected": {
       "amount_minor": 30000,
@@ -80,7 +86,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "A quote is not a payment; the total R$ 300,00 is clear and the bottom edge is cut after the validity line.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2025-05-01",
+      "expected_end_date": "2025-05-31",
+      "date_asks": false
     }
   },
   {
@@ -92,7 +100,7 @@
       "broken_lines"
     ],
     "date_order": "ymd",
-    "text": "ヤマダ電機サービス\n修理受付票\n令和7年3月14日\n\n修理代\n金                       ¥8,800\n内消費税等                 ¥800\n保証期間 1年\nお支払い済み             ¥8,800\n領収済み\n",
+    "text": "ヤマダ電機サービス\n修理受付票\n令和5年10月8日\n\n修理代\n金                       ¥8,800\n内消費税等                 ¥800\n保証期間 1年\nお支払い済み             ¥8,800\n領収済み\n",
     "choices": {},
     "expected": {
       "amount_minor": 8800,
@@ -101,7 +109,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "修理代金 is split over two lines and reads ¥8,800 zero-decimal yen with tax included, Reiwa 7.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2023-10-08",
+      "expected_end_date": "2024-10-08",
+      "date_asks": false
     }
   },
   {
@@ -113,7 +123,7 @@
       "amount_next_line"
     ],
     "date_order": "mdy",
-    "text": "CITY OF BROOKFIELD\nPROPERTY TAX BILL\nBrookfield, WI 53005\nTax year 2025\nDate: 03/14/2025\n\nAssessed value         $245,000.00\nPrior year balance          $0.00\nCurrent levy             $5,145.00\nEarly payment discount      -$0.00\nAmount due\n$5,145.00\nPay by 04/30/2025\n",
+    "text": "CITY OF BROOKFIELD\nPROPERTY TAX BILL\nBrookfield, WI 53005\nTax year 2024\nDate: 03/15/2024\n\nAssessed value         $245,000.00\nPrior year balance          $0.00\nCurrent levy             $5,145.00\nEarly payment discount      -$0.00\nAmount due\n$5,145.00\nPay by 05/01/2024\n",
     "choices": {},
     "expected": {
       "amount_minor": 514500,
@@ -122,7 +132,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "Amount due is $5,145.00 on the line after its label; the US address settles dollars and the assessed value is not the bill.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2024-03-15",
+      "expected_end_date": "2024-05-01",
+      "date_asks": false
     }
   },
   {
@@ -132,7 +144,7 @@
     "group": "official",
     "faults": [],
     "date_order": "ymd",
-    "text": "令和7年度 住民税 納付書\n東京都世田谷区\n発行日 令和7年3月14日\n納期限 令和7年3月31日\n納付金額 ¥32,500\n第4期分\nコンビニ納付可\n",
+    "text": "令和7年度 住民税 納付書\n東京都世田谷区\n発行日 令和7年8月22日\n納期限 令和7年9月8日\n納付金額 ¥32,500\n第4期分\nコンビニ納付可\n",
     "choices": {},
     "expected": {
       "amount_minor": 32500,
@@ -141,7 +153,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "納付金額 ¥32,500 is zero-decimal yen for Reiwa 7.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2025-08-22",
+      "expected_end_date": "2025-09-08",
+      "date_asks": false
     }
   },
   {
@@ -153,7 +167,7 @@
       "broken_lines"
     ],
     "date_order": "dmy",
-    "text": "MUNICIPAL CORPORATION RECEIPT\nProperty Tax — 2025-26\nDate: 14/03/2025\n\nProperty tax            ₹18,750.00\nEarly rebate              -₹1,250.00\nNet pay\nable                     ₹17,500.00\nPaid by cheque           ₹17,500.00\nReceipt No. 000000\n",
+    "text": "MUNICIPAL CORPORATION RECEIPT\nProperty Tax — 2023-24\nDate: 01/01/2023\n\nProperty tax            ₹18,750.00\nEarly rebate              -₹1,250.00\nNet pay\nable                     ₹17,500.00\nPaid by cheque           ₹17,500.00\nReceipt No. 000000\n",
     "choices": {},
     "expected": {
       "amount_minor": 1750000,
@@ -162,7 +176,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "Net payable is broken across two lines and reads ₹17,500.00 after the rebate is applied.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2023-01-01",
+      "expected_end_date": null,
+      "date_asks": false
     }
   },
   {
@@ -174,7 +190,7 @@
       "cut_edge"
     ],
     "date_order": "dmy",
-    "text": "ใบเสร็จรับเงินค่าธรรมเนียม\nสำนักงานที่ดิน กรุงเทพฯ\nวันที่ 14 มีนาคม 2568\n\nค่าธรรมเนียมการโอน        1,250.00 บาท\nส่วนลด                     -250.00 บาท\nยอดชำระ                  1,000.0\nชำระโดยเงินสด\n",
+    "text": "ใบเสร็จรับเงินค่าธรรมเนียม\nสำนักงานที่ดิน กรุงเทพฯ\nวันที่ 8 มิถุนายน 2567\n\nค่าธรรมเนียมการโอน        1,250.00 บาท\nส่วนลด                     -250.00 บาท\nยอดชำระ                  1,000.0\nชำระโดยเงินสด\n",
     "choices": {},
     "expected": {
       "amount_minor": null,
@@ -183,7 +199,9 @@
       "needs_check": true,
       "currency_is_guess": false,
       "why": "The cut right edge leaves the baht total as 1,000.0 with its last digit missing, so the amount should be asked; the Buddhist-era date is 2025.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2024-06-08",
+      "expected_end_date": null,
+      "date_asks": false
     }
   },
   {
@@ -193,7 +211,7 @@
     "group": "official",
     "faults": [],
     "date_order": "dmy",
-    "text": "MELDEBESCHEINIGUNG\nStadt Köln\nDatum: 14.03.2025\n\nHiermit wird bestätigt, dass\nErika Beispiel (erfunden)\nseit 01.02.2025 in Köln gemeldet ist.\nGebühr: keine\n",
+    "text": "MELDEBESCHEINIGUNG\nStadt Köln\nDatum: 15.11.2025\n\nHiermit wird bestätigt, dass\nErika Beispiel (erfunden)\nseit 05.10.2025 in Köln gemeldet ist.\nGebühr: keine\n",
     "choices": {},
     "expected": {
       "amount_minor": null,
@@ -202,7 +220,9 @@
       "needs_check": false,
       "currency_is_guess": false,
       "why": "A registration certificate has no amount at all, so the amount and currency stay empty and it is not a payment.",
-      "expected_date": "2025-03-14"
+      "expected_date": "2025-11-15",
+      "expected_end_date": null,
+      "date_asks": false
     }
   }
 ]
