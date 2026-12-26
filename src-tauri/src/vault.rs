@@ -530,10 +530,7 @@ fn should_hide_ligpit_folder(handled: bool, already_hidden: bool, real_folder: b
 
 #[cfg(windows)]
 fn same_vault_path(left: &Path, right: &Path) -> bool {
-    let trim = |text: &str| -> String {
-        text.trim_end_matches(|ch| ch == '\\' || ch == '/')
-            .to_string()
-    };
+    let trim = |text: &str| text.trim_end_matches(['\\', '/']).to_string();
     trim(&left.to_string_lossy()).eq_ignore_ascii_case(&trim(&right.to_string_lossy()))
 }
 
