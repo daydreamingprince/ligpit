@@ -806,7 +806,7 @@ fn shared_money_word_codes(
         "peso" | "pesos" => Some(PESO_CODES),
         "dinar" | "dinars" => Some(DINAR_CODES),
         "dirham" | "dirhams" => Some(DIRHAM_CODES),
-        "riyal" | "riyals" | "rial" | "rials" => Some(RIYAL_CODES),
+        "riyal" | "riyals" | "rial" | "rials" | "ريال" => Some(RIYAL_CODES),
         "franc" | "francs" => Some(FRANC_CODES),
         "shilling" | "shillings" => Some(SHILLING_CODES),
         "won" => Some(WON_CODES),
@@ -1010,12 +1010,28 @@ fn line_near_markers(tokens: &[String], spans: &[Span], adjacent_amount: bool) -
                 reason: "near_money_symbol",
             });
         }
+        let exact_word_symbol = if token == "zł" || token == "zl" || token == "ZŁ" || token == "ZL"
+        {
+            Some("PLN")
+        } else if token.eq_ignore_ascii_case("ksh") {
+            Some("KES")
+        } else if token.eq_ignore_ascii_case("tl") {
+            Some("TRY")
+        } else {
+            None
+        };
+        if let Some(code) = exact_word_symbol {
+            markers.push(NearMarker::Resolved {
+                code: code.to_string(),
+                reason: "near_money_symbol",
+            });
+        }
         let word_alias = match lower_token.as_str() {
             "euro" | "euros" => Some("EUR"),
             "人民币" | "人民幣" | "renminbi" => Some("CNY"),
             "rupiah" => Some("IDR"),
             "ringgit" => Some("MYR"),
-            "baht" => Some("THB"),
+            "baht" | "บาท" => Some("THB"),
             _ => None,
         };
         if let Some(code) = word_alias {
@@ -1505,7 +1521,7 @@ const ADDRESS_CLUES: &[(&str, &[&str])] = &[
     ("KRW", &["seoul", "busan", "incheon", "daegu"]),
     ("THB", &["bangkok", "chiang mai", "phuket", "pattaya"]),
     ("AED", &["dubai", "abu dhabi", "sharjah"]),
-    ("SAR", &["riyadh", "jeddah", "dammam", "mecca"]),
+    ("SAR", &["riyadh", "jeddah", "dammam", "mecca", "الرياض"]),
     ("BHD", &["manama", "muharraq"]),
     ("KWD", &["kuwait city", "hawalli", "salmiya"]),
     (
@@ -1847,6 +1863,16 @@ fn clue_has_address_shape(text: &str, phrase: &str) -> bool {
 }
 
 fn clue_currency(text: &str, words: &[String]) -> Option<CurrencyClue> {
+    if ["令和", "平成", "昭和", "大正", "明治"]
+        .iter()
+        .any(|era| text.contains(era))
+    {
+        return Some(CurrencyClue {
+            code: "JPY".to_string(),
+            reason: "country_clue",
+            weak: true,
+        });
+    }
     let word_set: HashSet<&str> = words.iter().map(String::as_str).collect();
     let mut weak_clue: Option<CurrencyClue> = None;
     for &(code, phrases) in COUNTRY_CLUES {
@@ -2046,6 +2072,60 @@ fn resolve_near_markers(
     None
 }
 
+fn join_split_label_lines(text: &str) -> std::borrow::Cow<'_, str> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut changed = false;
+    let mut index = 0usize;
+    while index < lines.len() {
+        let left = lines[index];
+        let left_trimmed = left.trim();
+        if !left_trimmed.is_empty()
+            && left.chars().count() <= 32
+            && left_trimmed.split_whitespace().count() <= 4
+            && !left_trimmed.chars().any(|ch| ch.is_ascii_digit())
+            && index + 1 < lines.len()
+        {
+            let right = lines[index + 1];
+            let right_trimmed = right.trim();
+            if !right_trimmed.is_empty() && right.chars().count() <= 64 {
+                let left_tokens = tokenize_line(left_trimmed);
+                let right_tokens = tokenize_line(right_trimmed);
+                if !left_tokens.is_empty()
+                    && !right_tokens.is_empty()
+                    && find_spans_for(&left_tokens, None).is_empty()
+                    && find_spans_for(&right_tokens, None).is_empty()
+                {
+                    let mut joined = None;
+                    for candidate in [
+                        format!("{left_trimmed}{right_trimmed}"),
+                        format!("{left_trimmed} {right_trimmed}"),
+                    ] {
+                        let tokens = tokenize_line(&candidate);
+                        if !find_spans_for(&tokens, None).is_empty() {
+                            joined = Some(candidate);
+                            break;
+                        }
+                    }
+                    if let Some(candidate) = joined {
+                        out.push(candidate);
+                        changed = true;
+                        index += 2;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(left.to_string());
+        index += 1;
+    }
+    if changed {
+        std::borrow::Cow::Owned(out.join("\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 /// Resolves the currency from page clues and the person's saved choices.
 ///
 /// It stores nothing. A currency code or symbol beside the chosen money line
@@ -2054,7 +2134,9 @@ fn resolve_near_markers(
 /// mark. A clue alone is only a guess, offered after the usual currency. The
 /// usual choice is always a guess.
 pub fn resolve_currency(clues: &str, choices: CurrencyChoices<'_>) -> CurrencyChoice {
-    let text = cap_text(clues, MAX_TEXT_BYTES);
+    let raw_text = cap_text(clues, MAX_TEXT_BYTES);
+    let repaired = join_split_label_lines(raw_text);
+    let text = repaired.as_ref();
     let infos = build_line_infos(text);
     let chosen = chosen_money_lines(&infos);
     let mut markers: Vec<NearMarker> = Vec::new();
@@ -2223,6 +2305,7 @@ enum LabelKind {
     TotalCharged,
     AmountDue,
     Total,
+    Fare,
     AmountPaid,
     Received,
     StatementBalance,
@@ -2249,6 +2332,7 @@ impl LabelKind {
             LabelKind::TotalCharged => 98,
             LabelKind::AmountDue => 96,
             LabelKind::Total => 95,
+            LabelKind::Fare => 95,
             LabelKind::AmountPaid => 94,
             LabelKind::Received => 94,
             LabelKind::StatementBalance => 92,
@@ -2265,6 +2349,7 @@ impl LabelKind {
             LabelKind::TotalCharged => "total_charged",
             LabelKind::AmountDue => "amount_due",
             LabelKind::Total => "total_label",
+            LabelKind::Fare => "amount_label",
             LabelKind::AmountPaid => "amount_paid",
             LabelKind::Received => "amount_received",
             LabelKind::StatementBalance => "statement_balance",
@@ -2428,6 +2513,19 @@ const EXCLUSION_PHRASES: &[&[&str]] = &[
     &["rendu"],
     &["monnaie"],
     &["tva"],
+    &["total", "articles"],
+    &["gotowka"],
+    &["reszta"],
+    &["ptu"],
+    &["kdv"],
+    &["nakit"],
+    &["para", "ustu"],
+    &["ภาษมลคาเพม"],
+    &["รบเงน"],
+    &["สวนลด"],
+    &["ضريبة", "القيمة", "المضافة"],
+    &["نقدا"],
+    &["الباقي"],
     &["propina"],
     &["pourboire"],
     &["mancia"],
@@ -2589,6 +2687,7 @@ const LABEL_PHRASES: &[(&[&str], LabelKind)] = &[
     (&["zu", "zahlen"], LabelKind::AmountDue),
     (&["zu", "bezahlen"], LabelKind::AmountDue),
     (&["a", "payer"], LabelKind::AmountDue),
+    (&["fare"], LabelKind::Fare),
     (&["a", "pagar"], LabelKind::AmountDue),
     (&["te", "betalen"], LabelKind::AmountDue),
     (&["harus", "dibayar"], LabelKind::AmountDue),
@@ -2604,6 +2703,20 @@ const LABEL_PHRASES: &[(&[&str], LabelKind)] = &[
     (&["amount", "to", "pay"], LabelKind::AmountDue),
     (&["pay", "this", "amount"], LabelKind::AmountDue),
     (&["合計"], LabelKind::Total),
+    (&["总计"], LabelKind::Total),
+    (&["合计"], LabelKind::Total),
+    (&["納付金額"], LabelKind::AmountDue),
+    (&["รวมทงสน"], LabelKind::Total),
+    (&["ยอดชำระ"], LabelKind::AmountDue),
+    (&["المجموع"], LabelKind::Total),
+    (&["الاجمالي"], LabelKind::Total),
+    (&["razem"], LabelKind::Total),
+    (&["do", "zapłaty"], LabelKind::AmountDue),
+    (&["toplam"], LabelKind::Total),
+    (&["genel", "toplam"], LabelKind::Total),
+    (&["odenecek"], LabelKind::AmountDue),
+    (&["solde", "a", "payer"], LabelKind::AmountDue),
+    (&["restbetrag", "zu", "zahlen"], LabelKind::AmountDue),
     (&["お会計"], LabelKind::Total),
     (&["total"], LabelKind::Total),
     (&["amount", "paid"], LabelKind::AmountPaid),
@@ -4154,6 +4267,10 @@ fn token_is_currency_only(token: &str) -> bool {
     }) {
         return true;
     }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "zł" | "zl" | "ksh" | "tl" | "ريال" | "บาท") {
+        return true;
+    }
     let upper = trimmed
         .trim_matches(|ch: char| !ch.is_ascii_alphabetic())
         .to_ascii_uppercase();
@@ -4800,10 +4917,31 @@ fn cash_change_delta(infos: &[LineInfo], code: &str, exponent: u8, style: SepSty
         if info.amounts.is_empty() {
             continue;
         }
+        let normalized_tokens: Vec<String> = info
+            .tokens
+            .iter()
+            .map(|token| normalize_label_token(token))
+            .collect();
+        let line_has_phrase = |phrase: &[&str]| {
+            phrase.len() <= normalized_tokens.len()
+                && normalized_tokens.windows(phrase.len()).any(|window| {
+                    window
+                        .iter()
+                        .zip(phrase.iter())
+                        .all(|(word, want)| word == want)
+                })
+        };
         let is_cash = line_has_word(
             &info.tokens,
             &["cash", "tendered", "bayad", "given", "gegeben"],
-        );
+        ) || line_has_phrase(&["nakit"])
+            || line_has_phrase(&["gotowka"])
+            || line_has_phrase(&["especes"])
+            || line_has_phrase(&["contanti"])
+            || line_has_phrase(&["contant"])
+            || line_has_phrase(&["dinheiro"])
+            || line_has_phrase(&["efectivo"])
+            || line_has_phrase(&["tunai"]);
         let is_change = line_has_word(
             &info.tokens,
             &[
@@ -4814,7 +4952,12 @@ fn cash_change_delta(infos: &[LineInfo], code: &str, exponent: u8, style: SepSty
                 "retour",
                 "vraceno",
             ],
-        );
+        ) || line_has_phrase(&["para", "ustu"])
+            || line_has_phrase(&["rendu"])
+            || line_has_phrase(&["resto"])
+            || line_has_phrase(&["troco"])
+            || line_has_phrase(&["kembalian"])
+            || line_has_phrase(&["tres"]);
         if !is_cash && !is_change {
             continue;
         }
@@ -4850,11 +4993,22 @@ fn service_fee_amount(
         if info.amounts.is_empty() {
             continue;
         }
-        let has_fee = info.tokens.iter().any(|token| {
-            let normalized = normalize_label_token(token);
-            matches!(normalized.as_str(), "fee" | "fees")
-        });
-        if !has_fee {
+        let words: Vec<String> = info
+            .tokens
+            .iter()
+            .map(|token| normalize_label_token(token))
+            .collect();
+        let has_tax_word = words
+            .iter()
+            .any(|word| matches!(word.as_str(), "tax" | "taxes" | "vat" | "gst" | "hst"));
+        let has_service_fee = words.windows(2).any(|window| {
+            window[0] == "service"
+                && matches!(window[1].as_str(), "fee" | "fees" | "charge" | "charges")
+        }) || (!has_tax_word
+            && words
+                .iter()
+                .any(|word| matches!(word.as_str(), "fee" | "fees")));
+        if !has_service_fee {
             continue;
         }
         for amount in &info.amounts {
@@ -5080,7 +5234,9 @@ fn reconstruct_missing_decimal(
 }
 
 fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -> AmountReading {
-    let text = cap_text(text, MAX_TEXT_BYTES);
+    let raw_text = cap_text(text, MAX_TEXT_BYTES);
+    let repaired = join_split_label_lines(raw_text);
+    let text = repaired.as_ref();
     let words = whole_text_words(text);
     let currency_choice = if let Some(code) = context.currency.and_then(normalize_currency_code) {
         CurrencyChoice {
@@ -5263,6 +5419,12 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
             .iter()
             .filter(|candidate| candidate.kind.priority_for(kind) == max_priority)
             .collect();
+        if best
+            .iter()
+            .any(|candidate| candidate.kind != LabelKind::Fare)
+        {
+            best.retain(|candidate| candidate.kind != LabelKind::Fare);
+        }
         let negative = best.iter().any(|candidate| candidate.raw.negative);
         let parenthesized_negative = best.iter().all(|candidate| {
             candidate.raw.negative
@@ -5457,6 +5619,8 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                                             | "credit"
                                             | "advance"
                                             | "down"
+                                            | "anzahlung"
+                                            | "depot"
                                     )
                                 });
                                 has_credit_word
@@ -5547,9 +5711,14 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
             });
         let paid_on_bill = matches!(kind, DocumentKind::Bill | DocumentKind::Invoice)
             && chosen_kind == LabelKind::AmountPaid;
+        let chosen_line_index = best
+            .first()
+            .map(|candidate| candidate.line_index)
+            .unwrap_or(0);
         let total_with_deposit = chosen_kind == LabelKind::Total
-            && infos.iter().any(|info| {
-                !info.amounts.is_empty()
+            && infos.iter().enumerate().any(|(line_index, info)| {
+                line_index > chosen_line_index
+                    && !info.amounts.is_empty()
                     && info.tokens.iter().any(|token| {
                         matches!(
                             normalize_label_token(token).as_str(),
@@ -5560,6 +5729,8 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                                 | "arrhes"
                                 | "advance"
                                 | "down"
+                                | "anzahlung"
+                                | "depot"
                         )
                     })
             });

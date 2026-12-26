@@ -8940,3 +8940,101 @@ fn q48_warranty_paper_and_receipt_with_guarantee_keep_drawer_and_reminder() {
     let reminder = receipt.reminder.expect("receipt warranty should remind");
     assert_eq!(reminder.date, d(2027, 11, 6));
 }
+
+#[test]
+fn japanese_korean_thai_and_polish_dates_are_read_in_their_own_words() {
+    let japanese = checked_suggest(input(
+        "scan.pdf",
+        "東京日本語学校\n請求書\n令和5年1月1日\n授業料 ¥120,000\n合計 ¥158,000\n",
+    ));
+    assert_eq!(japanese.date, d(2023, 1, 1));
+
+    let japanese_payment = checked_suggest(input(
+        "scan.pdf",
+        "令和7年度 住民税 納付書\n東京都世田谷区\n発行日 令和7年8月22日\n\
+         納期限 令和7年9月8日\n納付金額 ¥32,500\n",
+    ));
+    assert_eq!(japanese_payment.date, d(2025, 8, 22));
+    assert!(!japanese_payment.date_needs_check);
+    assert_eq!(
+        japanese_payment.reminder.map(|entry| entry.date),
+        Some(d(2025, 9, 8))
+    );
+
+    let korean = checked_suggest(input(
+        "scan.pdf",
+        "행복마트\n서울시 마포구 월드컵로 10\n2023년 1월 1일 14:32\n합계 24,500원\n",
+    ));
+    assert_eq!(korean.date, d(2023, 1, 1));
+
+    let thai = checked_suggest(input(
+        "scan.pdf",
+        "ร้านก๋วยเตี๋ยวป้าแดง\n15 พฤศจิกายน 2568\nรวมทั้งสิ้น 185.00 บาท\n",
+    ));
+    assert_eq!(thai.date, d(2025, 11, 15));
+
+    let polish = checked_suggest(input(
+        "scan.pdf",
+        "SKLEP SPOŻYWCZY\nData: 15 listopada 2024\nRazem 25,00\n",
+    ));
+    assert_eq!(polish.date, d(2024, 11, 15));
+
+    let danish = checked_suggest(input(
+        "scan.pdf",
+        "BAGERI\nDato: 8. marts 2025\nI alt 45,00 kr\n",
+    ));
+    assert_eq!(danish.date, d(2025, 3, 8));
+}
+
+#[test]
+fn german_datum_and_period_range_pick_the_invoice_date_and_due_date() {
+    let bill = checked_suggest(input(
+        "scan.pdf",
+        "STADTWERKE RHEINLAND\nAbrechnung Strom\nKunden-Nr. 00000000\n\
+         Zeitraum 11.11.2024–08.12.2024\nDatum: 22.12.2024\n\
+         Gesamtbetrag fällig 62,80 EUR\nZahlbar bis 08.01.2025\n",
+    ));
+    assert_eq!(bill.date, d(2024, 12, 22));
+    assert!(!bill.date_needs_check);
+    assert_eq!(bill.reminder.map(|entry| entry.date), Some(d(2025, 1, 8)));
+
+    let warranty = checked_suggest(input(
+        "scan.pdf",
+        "KFZ-WERKSTATT\nRechnung\nDatum: 08.02.2025\nGewährleistung 24 Monate\n",
+    ));
+    assert_eq!(warranty.date, d(2025, 2, 8));
+    assert_eq!(
+        warranty.reminder.map(|entry| entry.date),
+        Some(d(2027, 2, 8))
+    );
+}
+
+#[test]
+fn french_portuguese_and_japanese_duration_words_make_end_dates() {
+    let french = checked_suggest(input(
+        "scan.pdf",
+        "ELECTRO SERVICE\nFacture\nDate: 15/07/2023\nGarantie 12 mois\n",
+    ));
+    assert_eq!(
+        french.reminder.map(|entry| entry.date),
+        Some(d(2024, 7, 15))
+    );
+
+    let portuguese = checked_suggest(input(
+        "scan.pdf",
+        "ASSISTÊNCIA TÉCNICA\nOrçamento nº 0042\nData 01/05/2025\nValidade 30 dias\n",
+    ));
+    assert_eq!(
+        portuguese.reminder.map(|entry| entry.date),
+        Some(d(2025, 5, 31))
+    );
+
+    let japanese = checked_suggest(input(
+        "scan.pdf",
+        "ヤマダ電機サービス\n修理受付票\n令和5年10月8日\n保証期間 1年\n",
+    ));
+    assert_eq!(
+        japanese.reminder.map(|entry| entry.date),
+        Some(d(2024, 10, 8))
+    );
+}

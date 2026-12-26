@@ -3912,3 +3912,186 @@ fn times_and_years_together_do_not_hide_a_clean_total() {
         );
     }
 }
+
+#[test]
+fn broken_label_lines_keep_split_totals_and_currency_sure() {
+    let ctx = ReadContext::default();
+    let italian = read_total(
+        "FERRAMENTA BELLINI\nTOTA\nLE 89,30 EUR\nContanti 100,00\nResto 10,70",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(italian.total_minor, Some(8930), "split TOTALE total");
+    assert_eq!(italian.currency.as_deref(), Some("EUR"));
+    assert!(!italian.amount_needs_check, "split TOTALE should be sure");
+
+    let french = read_total(
+        "ELECTRO SERVICE\nTotal HT 105,00 EUR\nTVA 20% 21,00 EUR\nTotal TTC 126,00 EUR\n\
+         Depôt de garantie -30,00 EUR\nSolde à\npayer 96,00 EUR",
+        DocumentKind::Invoice,
+        &ctx,
+    );
+    assert_eq!(french.total_minor, Some(9600), "split Solde à payer");
+    assert!(!french.amount_needs_check, "deposit explains the balance");
+
+    let indian = read_total(
+        "VIDARBHA POWER\nCurrent charges ₹2,356.00\nElectricity duty ₹117.80\n\
+         Amou\nnt due\n₹2,473.80",
+        DocumentKind::Bill,
+        &ctx,
+    );
+    assert_eq!(indian.total_minor, Some(247380), "split Amount due");
+    assert_eq!(indian.currency.as_deref(), Some("INR"));
+    assert!(
+        !indian.amount_needs_check,
+        "split Amount due should be sure"
+    );
+
+    let japanese = read_total(
+        "東京日本語学校\n請求書\n令和5年1月1日\n授業料 ¥120,000\n教材費 ¥8,000\n合\n計 ¥158,000",
+        DocumentKind::Invoice,
+        &ctx,
+    );
+    assert_eq!(japanese.total_minor, Some(158000), "split 合計");
+    assert_eq!(japanese.currency.as_deref(), Some("JPY"));
+    assert!(!japanese.amount_needs_check, "split 合計 should be sure");
+
+    let next_line = read_total(
+        "SRI BALAJI ELECTRONICS\nLED Television ₹1,23,456.00\nCGST 9% ₹11,111.04\n\
+         SGST 9% ₹11,111.04\nTo\ntal invoice\n₹1,45,678.08\nPaid by UPI ₹1,45,678.08",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(next_line.total_minor, Some(14567808), "split Total invoice");
+    assert_eq!(next_line.currency.as_deref(), Some("INR"));
+    assert!(
+        !next_line.amount_needs_check,
+        "split label before figure is sure"
+    );
+}
+
+#[test]
+fn japanese_era_papers_read_zero_decimal_yen_without_guessing_unknown_yen() {
+    let none = CurrencyChoices::default();
+    let script_clue = resolve_currency("ドラッグストア\n令和7年8月22日\n合計 ¥3,480", none);
+    assert_eq!(script_clue.currency.as_deref(), Some("JPY"));
+    assert!(!script_clue.is_guess, "a Japanese era date settles yen");
+    let unknown = resolve_currency("文具\nノート ¥1,500\n合計 ¥3,278", none);
+    assert_eq!(unknown.currency, None, "plain Japanese still asks");
+    assert!(unknown.needs_check);
+
+    let ctx = ReadContext::default();
+    let receipt = read_total(
+        "ドラッグストア さくら\n令和7年8月22日 11:20\nのど飴 ¥620\nビタミン剤 ¥2,860\n\
+         合計 ¥3,480\n内消費税等 ¥316\nお預り ¥5,000\nお釣り ¥1,520",
+        DocumentKind::Receipt,
+        &ctx,
+    );
+    assert_eq!(receipt.total_minor, Some(3480));
+    assert_eq!(receipt.currency.as_deref(), Some("JPY"));
+    assert!(!receipt.amount_needs_check);
+
+    let payment = read_total(
+        "令和7年度 住民税 納付書\n発行日 令和7年8月22日\n納期限 令和7年9月8日\n\
+         納付金額 ¥32,500\n第4期分",
+        DocumentKind::Bill,
+        &ctx,
+    );
+    assert_eq!(payment.total_minor, Some(32500));
+    assert_eq!(payment.currency.as_deref(), Some("JPY"));
+    assert!(!payment.amount_needs_check);
+}
+
+#[test]
+fn polish_turkish_thai_and_arabic_totals_are_read_with_their_currency() {
+    let none = CurrencyChoices::default();
+    let polish = read_total(
+        "SKLEP SPOŻYWCZY\nChleb 4,50\nMleko 3,20\nRazem 25,00\nPTU 5% wliczony\n\
+         DO ZAPŁATY\n25,00 zł\nGotówka 50,00\nReszta 25,00",
+        DocumentKind::Receipt,
+        &ReadContext::default(),
+    );
+    assert_eq!(polish.total_minor, Some(2500));
+    assert_eq!(polish.currency.as_deref(), Some("PLN"));
+    assert!(!polish.amount_needs_check);
+    let polish_choice =
+        resolve_currency("SKLEP SPOŻYWCZY\nRazem 25,00\nDO ZAPŁATY\n25,00 zł", none);
+    assert_eq!(polish_choice.currency.as_deref(), Some("PLN"));
+    assert!(!polish_choice.is_guess);
+
+    let turkish = read_total(
+        "İSTANBUL TAKSİ\nAçılış ücreti 45,00 TL\nMesafe 86,50 TL\nToplam 13150 TL\n\
+         KDV dahil\nNakit 200,00 TL\nPara üstü 68,50 TL",
+        DocumentKind::Receipt,
+        &ReadContext::default(),
+    );
+    assert_eq!(turkish.total_minor, Some(13150));
+    assert!(turkish.amount_needs_check, "lost decimal stays marked");
+    assert_eq!(turkish.currency.as_deref(), Some("TRY"));
+
+    let thai = read_total(
+        "ร้านก๋วยเตี๋ยว\nก๋วยเตี๋ยว 145.00\nน้ำดื่ม 40.00\nรวมทั้งสิ้น 185.0O บาท\n\
+         ภาษีมูลค่าเพิ่ม 7% รวมแล้ว 12.10\nรับเงิน 500.00 บาท\nทอน 315.00 บาท",
+        DocumentKind::Receipt,
+        &ReadContext::default(),
+    );
+    assert_eq!(thai.total_minor, Some(18500));
+    assert_eq!(thai.currency.as_deref(), Some("THB"));
+    assert!(!thai.amount_needs_check);
+
+    let arabic = read_total(
+        "مطعم الأصيل\nالرياض\nالتاريخ 08/02/2025\nكبسة 95.00\nسلطة 15.00\nمشروب 5.00\n\
+         المجموع 115.00\nضريبة القيمة المضافة 15% مشمولة 15.00\nالإجمالي 115.00 ريال\n\
+         نقداً 150.00\nالباقي 35.00",
+        DocumentKind::Receipt,
+        &ReadContext::default(),
+    );
+    assert_eq!(arabic.total_minor, Some(11500));
+    assert_eq!(arabic.currency.as_deref(), Some("SAR"));
+    assert!(!arabic.amount_needs_check);
+    let arabic_choice = resolve_currency("مطعم الأصيل\nالرياض\nالإجمالي 115.00 ريال", none);
+    assert_eq!(arabic_choice.currency.as_deref(), Some("SAR"));
+    assert!(!arabic_choice.is_guess);
+}
+
+#[test]
+fn transport_fare_and_restbetrag_deposit_are_not_marked_or_overridden() {
+    let fare = read_total(
+        "RIFT VALLEY SHUTTLE\nFare KSh 150.00\nPaid KSh 200.00\nChange KSh 50.00",
+        DocumentKind::Receipt,
+        &ReadContext::default(),
+    );
+    assert_eq!(fare.total_minor, Some(15000));
+    assert_eq!(fare.currency.as_deref(), Some("KES"));
+    assert!(!fare.amount_needs_check, "fare is the amount due");
+
+    let rest = read_total(
+        "KFZ-WERKSTATT\nRechnungsbetrag 300,00 EUR\nAnzahlung erhalten -100,00 EUR\n\
+         Restbetrag zu zahlen\n200,00 EUR\nGewährleistung 24 Monate",
+        DocumentKind::Invoice,
+        &ReadContext::default(),
+    );
+    assert_eq!(rest.total_minor, Some(20000));
+    assert_eq!(rest.currency.as_deref(), Some("EUR"));
+    assert!(!rest.amount_needs_check, "deposit explains the rest");
+
+    let chinese = read_total(
+        "永康超市\n大米 39.90\n鸡蛋 12.80\n青菜 8.50\n总计\nCNY 61.20\n\
+         其中增值税已包含 7.04\n微信支付 61.20",
+        DocumentKind::Receipt,
+        &ReadContext::default(),
+    );
+    assert_eq!(chinese.total_minor, Some(6120));
+    assert_eq!(chinese.currency.as_deref(), Some("CNY"));
+    assert!(!chinese.amount_needs_check);
+
+    let french = read_total(
+        "MARCHÉ RIVOLI\nTotal articles 10,50\nRemise fidélité -0,50\nSOUS-TOTAL 10,00\n\
+         TVA 5,5 % incluse 0,52\nTOTAL TTC\n10,00 EUR\nEspèces 20,00\nRendu 10,00",
+        DocumentKind::Receipt,
+        &ReadContext::default(),
+    );
+    assert_eq!(french.total_minor, Some(1000));
+    assert_eq!(french.currency.as_deref(), Some("EUR"));
+    assert!(!french.amount_needs_check);
+}
