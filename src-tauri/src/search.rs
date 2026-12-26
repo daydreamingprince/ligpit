@@ -1,6 +1,6 @@
 //! Safe FTS5 search over file names and OCR text.
 
-use crate::db::{Db, DbError};
+use crate::db::{self, Db, DbError};
 use regex::RegexBuilder;
 use rusqlite::types::Value;
 use rusqlite::{params, Connection};
@@ -284,25 +284,50 @@ pub fn refresh_qr_search_row(root: &std::path::Path, db: &Db, id: i64) -> Result
 /// Damaged or newer records are skipped, leaving the picture findable by name.
 /// Run this once when opening or rebuilding a Vault, never during search.
 pub fn refresh_qr_search(root: &std::path::Path, db: &Db) -> Result<(), DbError> {
-    let rows = db.files()?;
+    let rows = db.files_for_qr_prefix()?;
     if !rows
         .iter()
         .any(|row| crate::qr::is_qr_rel_path(&row.vault_rel_path))
     {
         return Ok(());
     }
+    let stamps = db.qr_record_stamps()?;
     let mut record_text: HashMap<String, Option<String>> = HashMap::new();
+    let mut updates: Vec<db::QrRecordStamp> = Vec::new();
     for row in rows {
         if !crate::qr::is_qr_rel_path(&row.vault_rel_path) {
             continue;
         }
-        let text = record_text
-            .entry(row.sha256.clone())
-            .or_insert_with(|| match crate::qr::read_record(root, &row.sha256) {
-                Ok(Some(record)) => Some(qr_record_search_text(&record)),
-                _ => None,
-            })
-            .clone();
+        let text = match record_text.get(&row.sha256) {
+            Some(text) => text.clone(),
+            None => {
+                let record_path = crate::qr::record_path(root, &row.sha256);
+                let fingerprint = std::fs::symlink_metadata(&record_path)
+                    .ok()
+                    .filter(|meta| meta.is_file() && !meta.file_type().is_symlink())
+                    .and_then(|meta| {
+                        let modified = meta.modified().ok()?;
+                        let duration = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+                        Some((
+                            duration.as_nanos().min(i64::MAX as u128) as i64,
+                            meta.len() as i64,
+                        ))
+                    });
+                let text = if let (Some(stamp), Some((mtime, size))) =
+                    (stamps.get(&row.sha256), fingerprint)
+                {
+                    if stamp.mtime_ns == mtime && stamp.size == size {
+                        Some(stamp.search_text.clone())
+                    } else {
+                        read_qr_search_text(root, &row.sha256, &mut updates)
+                    }
+                } else {
+                    read_qr_search_text(root, &row.sha256, &mut updates)
+                };
+                record_text.insert(row.sha256.clone(), text.clone());
+                text
+            }
+        };
         let base = basename(&row.vault_rel_path);
         let name = match text {
             Some(extra) if !extra.is_empty() => format!("{base} {extra}"),
@@ -310,10 +335,39 @@ pub fn refresh_qr_search(root: &std::path::Path, db: &Db) -> Result<(), DbError>
         };
         db.set_search_name_if_changed(row.id, &name)?;
     }
+    if !updates.is_empty() {
+        db.write_qr_record_stamps_batch(&updates)?;
+    }
     Ok(())
 }
 
-fn qr_record_search_text(record: &crate::qr::QrRecord) -> String {
+fn read_qr_search_text(
+    root: &std::path::Path,
+    sha256: &str,
+    updates: &mut Vec<db::QrRecordStamp>,
+) -> Option<String> {
+    let record_path = crate::qr::record_path(root, sha256);
+    let meta = std::fs::symlink_metadata(&record_path).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return None;
+    }
+    let record = match crate::qr::read_record(root, sha256) {
+        Ok(Some(record)) => record,
+        _ => return None,
+    };
+    let search_text = qr_record_search_text(&record);
+    let modified = meta.modified().ok()?;
+    let duration = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    updates.push(db::QrRecordStamp {
+        sha256: sha256.to_string(),
+        mtime_ns: duration.as_nanos().min(i64::MAX as u128) as i64,
+        size: meta.len() as i64,
+        search_text: search_text.clone(),
+    });
+    Some(search_text)
+}
+
+pub(crate) fn qr_record_search_text(record: &crate::qr::QrRecord) -> String {
     let mut parts = Vec::new();
     if let Some(label) = &record.person_label {
         parts.push(label.clone());

@@ -3934,7 +3934,7 @@ impl AppState {
         let current_money = current_money_result.ok().flatten();
         let filed_path_held_elsewhere = session
             .db
-            .files()
+            .files_by_sha(&record.sha256)
             .map(|rows| {
                 rows.iter().any(|other| {
                     other.id != id
@@ -4715,7 +4715,7 @@ impl AppState {
         let session = self.session()?;
         let rows = session
             .db
-            .files()
+            .files_for_qr_prefix()
             .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
         let mut seen = std::collections::HashSet::new();
         let mut records = Vec::new();
@@ -4745,57 +4745,81 @@ impl AppState {
 
     pub fn shelf_summary(&self) -> Result<Vec<ShelfSummary>, CommandError> {
         let session = self.session()?;
-        let rows: Vec<FileRow> = session
+        let rows = session
             .db
-            .files()
-            .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?
-            .into_iter()
-            .filter(|row| metadata::is_valid_rel_path(&row.vault_rel_path))
-            .collect();
+            .shelf_summary_rows()
+            .map_err(|error| CommandError::from_db(error, "The index couldn't be read."))?;
         let last_filed: HashMap<String, String> = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .last_filed
             .clone();
+        let names: [&str; 6] = [
+            "Receipts",
+            "Warranties",
+            "Bills",
+            "IDs",
+            "Medical",
+            "Important",
+        ];
+        let mut counts = [0usize; 6];
+        let mut newest: [Option<&crate::db::ShelfSummaryRow>; 6] = [None; 6];
+        let mut last_filed_present = [false; 6];
+        for row in &rows {
+            if !metadata::is_valid_rel_path(&row.vault_rel_path) {
+                continue;
+            }
+            let Some(shelf) = row.shelf.as_deref() else {
+                continue;
+            };
+            let Some(index) = names.iter().position(|name| *name == shelf) else {
+                continue;
+            };
+            counts[index] += 1;
+            if let Some(title) = last_filed.get(names[index]) {
+                if basename(&row.vault_rel_path) == title.as_str() {
+                    last_filed_present[index] = true;
+                }
+            }
+            let better = match newest[index] {
+                None => true,
+                Some(current) => {
+                    let row_key = (
+                        row.year.unwrap_or(0),
+                        row.date_text.as_deref().unwrap_or(""),
+                        row.vault_rel_path.as_str(),
+                    );
+                    let current_key = (
+                        current.year.unwrap_or(0),
+                        current.date_text.as_deref().unwrap_or(""),
+                        current.vault_rel_path.as_str(),
+                    );
+                    row_key > current_key
+                }
+            };
+            if better {
+                newest[index] = Some(row);
+            }
+        }
         let mut summary = Vec::new();
         for shelf in paths::shelves() {
             let name = shelf.folder_name().to_string();
-            let mut shelf_rows: Vec<&FileRow> = rows
+            let index = names
                 .iter()
-                .filter(|row| row.shelf.as_deref() == Some(name.as_str()))
-                .collect();
-            shelf_rows.sort_by(|left, right| {
-                right
-                    .year
-                    .unwrap_or(0)
-                    .cmp(&left.year.unwrap_or(0))
-                    .then_with(|| {
-                        right
-                            .date_text
-                            .as_deref()
-                            .unwrap_or("")
-                            .cmp(left.date_text.as_deref().unwrap_or(""))
-                    })
-                    .then_with(|| right.vault_rel_path.cmp(&left.vault_rel_path))
-            });
+                .position(|candidate| *candidate == name)
+                .unwrap_or(0);
             let last_filed_title = last_filed
                 .get(&name)
-                .filter(|title| {
-                    shelf_rows
-                        .iter()
-                        .any(|row| basename(&row.vault_rel_path) == title.as_str())
-                })
+                .filter(|_| last_filed_present[index])
                 .map(|title| paths::display_safe(title))
                 .or_else(|| {
-                    shelf_rows
-                        .first()
-                        .map(|row| paths::display_safe(basename(&row.vault_rel_path)))
+                    newest[index].map(|row| paths::display_safe(basename(&row.vault_rel_path)))
                 });
             summary.push(ShelfSummary {
                 shelf: name,
                 key: shelf.key(),
-                count: shelf_rows.len(),
+                count: counts[index],
                 last_filed_title,
             });
         }

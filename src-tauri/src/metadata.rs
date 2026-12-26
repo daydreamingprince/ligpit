@@ -244,6 +244,19 @@ pub mod testing {
         static METADATA_READS: Cell<usize> = const { Cell::new(0) };
     }
     static OCR_MARK_READS: AtomicUsize = AtomicUsize::new(0);
+    static OCR_FULL_READS: AtomicUsize = AtomicUsize::new(0);
+
+    pub(crate) fn note_ocr_full_read() {
+        OCR_FULL_READS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn reset_ocr_full_reads() {
+        OCR_FULL_READS.store(0, Ordering::SeqCst);
+    }
+
+    pub fn ocr_full_reads() -> usize {
+        OCR_FULL_READS.load(Ordering::SeqCst)
+    }
 
     pub fn reset_ocr_mark_reads() {
         OCR_MARK_READS.store(0, Ordering::SeqCst);
@@ -446,7 +459,10 @@ pub fn normalize_rel_path(value: &str) -> String {
 
 /// Compares two Vault-relative paths after Unicode NFC normalization.
 pub fn same_rel_path(left: &str, right: &str) -> bool {
-    normalize_rel_path(left) == normalize_rel_path(right)
+    if left == right {
+        return true;
+    }
+    left.nfc().eq(right.nfc())
 }
 
 /// The filesystem rules used for Vault-relative paths. The same rules are
@@ -1803,10 +1819,20 @@ pub fn read_ocr_record_with_rotation(
 }
 
 /// Reads an OCR record with its saved turn and code-check version, if any.
+#[cfg(debug_assertions)]
+fn note_ocr_full_read() {
+    testing::note_ocr_full_read();
+}
+
+#[cfg(not(debug_assertions))]
+fn note_ocr_full_read() {}
+
 pub fn read_ocr_record_full(
     vault: &Path,
     sha256: &str,
 ) -> Result<Option<OcrRecordFull>, MetadataError> {
+    #[cfg(debug_assertions)]
+    note_ocr_full_read();
     if !is_valid_sha256(sha256) {
         return Err(MetadataError::InvalidHash);
     }

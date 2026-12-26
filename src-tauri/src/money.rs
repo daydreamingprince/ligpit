@@ -1252,7 +1252,7 @@ impl ChoiceCache {
             .loaded
     }
 
-    fn cached_record(&self, sha256: &str) -> Option<Option<MoneyRecord>> {
+    fn cached_record(&self, sha256: &str) -> Option<MoneyRecord> {
         let state = self
             .state
             .lock()
@@ -1260,7 +1260,18 @@ impl ChoiceCache {
         if !state.loaded {
             return None;
         }
-        Some(state.records.get(sha256).cloned())
+        state.records.get(sha256).cloned()
+    }
+
+    pub(crate) fn drop_records(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.loaded {
+            state.records.clear();
+            state.records.shrink_to_fit();
+        }
     }
 
     fn put_record_cache(
@@ -1434,12 +1445,18 @@ pub(crate) fn cached_record_or_read(
     vault: &Path,
     sha256: &str,
 ) -> Result<Option<MoneyRecord>, MoneyError> {
-    if let Some(Some(record)) =
-        active_choice_cache(vault).and_then(|cache| cache.cached_record(sha256))
-    {
+    if let Some(record) = active_choice_cache(vault).and_then(|cache| cache.cached_record(sha256)) {
         return Ok(Some(record));
     }
     read(vault, sha256)
+}
+
+/// Frees the full record copies kept by the choice cache after the startup
+/// backfill. Suggestions and later work read the one record they need.
+pub(crate) fn drop_choice_cache_records(vault: &Path) {
+    if let Some(cache) = active_choice_cache(vault) {
+        cache.drop_records();
+    }
 }
 
 /// The saved record for suggestions, taken from the list read once per
@@ -1449,7 +1466,7 @@ pub(crate) fn suggestion_record(vault: &Path, sha256: &str) -> Option<MoneyRecor
         return read(vault, sha256).ok().flatten();
     };
     match cache.cached_record(sha256) {
-        Some(record) => record,
+        Some(record) => Some(record),
         None => read(vault, sha256).ok().flatten(),
     }
 }
@@ -2125,7 +2142,24 @@ fn metadata_other_owner_blocks_path(
     normalized_rel_path: &str,
     new_sha256: &str,
     new_metadata: &metadata::Metadata,
+    known: Option<&HashMap<String, Vec<&metadata::Metadata>>>,
 ) -> bool {
+    if let Some(known) = known {
+        let Some(records) = known.get(normalized_rel_path) else {
+            return false;
+        };
+        for record in records {
+            if record.sha256 == new_sha256 {
+                continue;
+            }
+            let same_history = metadata_is_earlier_copy(record, new_metadata)
+                || (record.filed_at_us.is_some() && record.filed_at_us == new_metadata.filed_at_us);
+            if !same_history {
+                return true;
+            }
+        }
+        return false;
+    }
     let dir = metadata::metadata_dir(vault);
     match fs::symlink_metadata(&dir) {
         Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
@@ -2169,6 +2203,45 @@ fn metadata_other_owner_blocks_path(
     false
 }
 
+/// Reads only money records whose hash is not held by a paper in the Vault.
+/// A stable Vault with no orphans opens the money folder to list names but
+/// reads no JSON records at all.
+fn orphan_money_records(
+    vault: &Path,
+    present_hashes: &HashSet<&str>,
+) -> Result<Vec<MoneyRecord>, MoneyError> {
+    let Some(dir) = check_money_subdir(vault, false)? else {
+        return Ok(Vec::new());
+    };
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(MoneyError::Io { path: dir, source }),
+    };
+    let mut records = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with('.') || conflict_copy_hash(name).is_some() {
+            continue;
+        }
+        let Some(stem) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if !metadata::is_valid_sha256(stem) || present_hashes.contains(stem) {
+            continue;
+        }
+        note_money_read();
+        if let Ok(Some(record)) = read_record_file(&dir.join(name), stem) {
+            records.push(record);
+        }
+    }
+    records.sort_by(|left, right| left.sha256.cmp(&right.sha256));
+    Ok(records)
+}
+
 /// Finds money records left behind when an older Ligpit moved details to a
 /// new hash but did not move the money record.
 ///
@@ -2186,15 +2259,68 @@ pub fn recover_left_behind(
     vault: &Path,
     papers: &[(&str, &str)],
 ) -> Result<Vec<MoneyRecord>, MoneyError> {
-    let records = list(vault)?;
+    recover_left_behind_with_known(vault, papers, None)
+}
+
+/// Same recovery with the already loaded metadata records, so opening a
+/// large Vault never reads every metadata file again to check one old path.
+pub(crate) fn recover_left_behind_with_known(
+    vault: &Path,
+    papers: &[(&str, &str)],
+    known_metadata: Option<&BTreeMap<String, metadata::Metadata>>,
+) -> Result<Vec<MoneyRecord>, MoneyError> {
+    recover_left_behind_inner(vault, papers, known_metadata)
+}
+
+fn recover_left_behind_inner(
+    vault: &Path,
+    papers: &[(&str, &str)],
+    known_metadata: Option<&BTreeMap<String, metadata::Metadata>>,
+) -> Result<Vec<MoneyRecord>, MoneyError> {
     let mut present_hashes: HashSet<&str> = HashSet::new();
-    let mut papers_by_path: HashMap<String, Vec<(&str, &str)>> = HashMap::new();
     for &(sha256, rel_path) in papers {
         if !metadata::is_valid_sha256(sha256) || !metadata::is_valid_rel_path(rel_path) {
             continue;
         }
         present_hashes.insert(sha256);
-        let key = metadata::normalize_rel_path(rel_path);
+    }
+    let records = orphan_money_records(vault, &present_hashes)?;
+    if records.is_empty() {
+        return Ok(Vec::new());
+    }
+    let load_metadata = |sha256: &str| -> Option<metadata::Metadata> {
+        match known_metadata {
+            Some(known) => known.get(sha256).cloned(),
+            None => metadata::read_metadata(vault, sha256).ok().flatten(),
+        }
+    };
+    let mut wanted_paths: HashSet<String> = records
+        .iter()
+        .map(|record| metadata::normalize_rel_path(&record.last_known_rel_path))
+        .collect();
+    for record in &records {
+        if let Some(old_metadata) = load_metadata(&record.sha256) {
+            wanted_paths.insert(metadata::normalize_rel_path(
+                &old_metadata.last_known_rel_path,
+            ));
+        }
+    }
+    let mut papers_by_path: HashMap<String, Vec<(&str, &str)>> = HashMap::new();
+    for &(sha256, rel_path) in papers {
+        if !metadata::is_valid_sha256(sha256) || !metadata::is_valid_rel_path(rel_path) {
+            continue;
+        }
+        let key = if wanted_paths.contains(rel_path) {
+            rel_path.to_string()
+        } else if rel_path.is_ascii() {
+            continue;
+        } else {
+            let normalized = metadata::normalize_rel_path(rel_path);
+            if !wanted_paths.contains(&normalized) {
+                continue;
+            }
+            normalized
+        };
         let owners = papers_by_path.entry(key).or_default();
         if !owners
             .iter()
@@ -2216,9 +2342,8 @@ pub fn recover_left_behind(
                 // v0.1 moves and renames update details but leave money and QR
                 // record paths pointing at the old place. Follow the old
                 // details record for this same hash when the old path is empty.
-                let old_metadata = match metadata::read_metadata(vault, &record.sha256) {
-                    Ok(Some(metadata)) => metadata,
-                    _ => continue,
+                let Some(old_metadata) = load_metadata(&record.sha256) else {
+                    continue;
                 };
                 if !metadata::is_valid_rel_path(&old_metadata.last_known_rel_path) {
                     continue;
@@ -2235,6 +2360,22 @@ pub fn recover_left_behind(
         };
         candidates.entry(key).or_default().push(record);
     }
+    let metadata_by_path: Option<HashMap<String, Vec<&metadata::Metadata>>> =
+        if candidates.is_empty() {
+            None
+        } else {
+            known_metadata.map(|known| {
+                let wanted: HashSet<&str> = candidates.keys().map(String::as_str).collect();
+                let mut map: HashMap<String, Vec<&metadata::Metadata>> = HashMap::new();
+                for record in known.values() {
+                    let normalized = metadata::normalize_rel_path(&record.last_known_rel_path);
+                    if wanted.contains(normalized.as_str()) {
+                        map.entry(normalized).or_default().push(record);
+                    }
+                }
+                map
+            })
+        };
     let mut copied = Vec::new();
     for (key, candidates_for_path) in candidates {
         let Some(owners) = papers_by_path.get(&key) else {
@@ -2244,22 +2385,23 @@ pub fn recover_left_behind(
             continue;
         }
         let (new_sha256, new_rel_path) = owners[0];
-        let new_metadata = match metadata::read_metadata(vault, new_sha256) {
-            Ok(Some(metadata))
-                if metadata::normalize_rel_path(&metadata.last_known_rel_path) == key =>
-            {
-                metadata
-            }
-            _ => continue,
+        let Some(new_metadata) = load_metadata(new_sha256) else {
+            continue;
         };
+        if metadata::normalize_rel_path(&new_metadata.last_known_rel_path) != key {
+            continue;
+        }
         let mut compatible: Vec<(&MoneyRecord, Option<std::time::SystemTime>)> = Vec::new();
         for record in candidates_for_path {
             if record.source != MoneySource::Typed {
                 continue;
             }
-            let old_metadata = match metadata::read_metadata(vault, &record.sha256) {
-                Ok(metadata) => metadata,
-                Err(_) => continue,
+            let old_metadata = match known_metadata {
+                Some(known) => known.get(&record.sha256).cloned(),
+                None => match metadata::read_metadata(vault, &record.sha256) {
+                    Ok(metadata) => metadata,
+                    Err(_) => continue,
+                },
             };
             let modified = if let Some(old_metadata) = &old_metadata {
                 if metadata::normalize_rel_path(&old_metadata.last_known_rel_path) != key
@@ -2310,7 +2452,13 @@ pub fn recover_left_behind(
                 record
             }
         };
-        if metadata_other_owner_blocks_path(vault, &key, new_sha256, &new_metadata) {
+        if metadata_other_owner_blocks_path(
+            vault,
+            &key,
+            new_sha256,
+            &new_metadata,
+            metadata_by_path.as_ref(),
+        ) {
             continue;
         }
         if let Some(new_record) =

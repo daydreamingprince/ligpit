@@ -893,6 +893,8 @@ struct RecordCache {
     stamps: HashMap<String, db::RecordStamp>,
     metadata: HashMap<String, Metadata>,
     ocr: HashMap<String, (OcrRecord, Option<i32>)>,
+    code_marks: HashMap<String, db::OcrCodeMark>,
+    qr_records: HashMap<String, db::QrRecordStamp>,
 }
 
 impl RecordCache {
@@ -1622,6 +1624,7 @@ fn load_metadata_records(
     records
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load_ocr_records(
     vault: &Path,
     issues: &mut Vec<VaultIssue>,
@@ -1629,6 +1632,7 @@ fn load_ocr_records(
     cache: Option<&RecordCache>,
     stamps: &mut HashMap<String, db::RecordStamp>,
     changed: &mut HashSet<String>,
+    code_marks: &mut Vec<db::OcrCodeMark>,
 ) -> BTreeMap<String, (OcrRecord, Option<i32>, Option<u32>)> {
     let mut records = BTreeMap::new();
     let dir = metadata::ocr_dir(vault);
@@ -1706,31 +1710,48 @@ fn load_ocr_records(
             continue;
         }
         let fingerprint = entry_regular_file_fingerprint(&sorted);
-        let cached = cache.and_then(|cache| {
-            let stamp = cache.stamps.get(stem)?;
-            if !stamp.ocr_valid {
-                return None;
+        let mut cached_payload: Option<(OcrRecord, Option<i32>, Option<u32>)> = None;
+        if let Some(cache) = cache {
+            if let Some(stamp) = cache.stamps.get(stem) {
+                if stamp.ocr_valid {
+                    if let (Some((mtime, size)), Some((record, rotation))) =
+                        (fingerprint, cache.ocr.get(stem))
+                    {
+                        if stamp.ocr_mtime_ns == Some(mtime) && stamp.ocr_size == Some(size) {
+                            let code_check = if crate::qr::mentions_secret_sign(&record.text) {
+                                // A reading with a secret sign always reads its
+                                // header before it is shown, so a checked one
+                                // shows at once and an unchecked one stays hidden.
+                                let code_check = match metadata::read_ocr_record_mark(vault, stem) {
+                                    Ok(metadata::OcrRecordMark::Checked(version)) => Some(version),
+                                    _ => None,
+                                };
+                                code_marks.push(db::OcrCodeMark {
+                                    sha256: stem.to_string(),
+                                    ocr_mtime_ns: mtime,
+                                    ocr_size: size,
+                                    code_check: i64::from(code_check.unwrap_or(0)),
+                                });
+                                code_check
+                            } else {
+                                cache
+                                    .code_marks
+                                    .get(stem)
+                                    .filter(|mark| {
+                                        mark.ocr_mtime_ns == mtime && mark.ocr_size == size
+                                    })
+                                    .map(|mark| {
+                                        (mark.code_check > 0).then_some(mark.code_check as u32)
+                                    })
+                                    .unwrap_or(None)
+                            };
+                            cached_payload = Some((record.clone(), *rotation, code_check));
+                        }
+                    }
+                }
             }
-            let (mtime, size) = fingerprint?;
-            if stamp.ocr_mtime_ns == Some(mtime) && stamp.ocr_size == Some(size) {
-                // Ordinary cached readings cost no header read; the background
-                // scan reads their marks after opening. A reading whose saved
-                // text has a secret sign must know its check version now, so
-                // a checked one still shows at once and an unchecked one stays
-                // hidden without reading its file.
-                cache.ocr.get(stem).map(|(record, rotation)| {
-                    let code_check = if crate::qr::mentions_secret_sign(&record.text) {
-                        metadata::read_ocr_code_check(vault, stem).ok().flatten()
-                    } else {
-                        None
-                    };
-                    (record.clone(), *rotation, code_check)
-                })
-            } else {
-                None
-            }
-        });
-        if let Some(record) = cached {
+        }
+        if let Some(record) = cached_payload {
             records.insert(stem.to_string(), record);
             continue;
         }
@@ -1749,6 +1770,12 @@ fn load_ocr_records(
                         changed.insert(stem.to_string());
                     }
                     stamps.insert(stem.to_string(), stamp);
+                    code_marks.push(db::OcrCodeMark {
+                        sha256: stem.to_string(),
+                        ocr_mtime_ns: mtime,
+                        ocr_size: size,
+                        code_check: i64::from(code_check.unwrap_or(0)),
+                    });
                 }
                 records.insert(stem.to_string(), (record, rotation, code_check));
             }
@@ -1774,6 +1801,12 @@ fn load_ocr_records(
                         changed.insert(stem.to_string());
                     }
                     stamps.insert(stem.to_string(), stamp);
+                    code_marks.push(db::OcrCodeMark {
+                        sha256: stem.to_string(),
+                        ocr_mtime_ns: mtime,
+                        ocr_size: size,
+                        code_check: i64::from(metadata::OCR_CODE_CHECK_VERSION),
+                    });
                 }
             }
         }
@@ -2134,18 +2167,67 @@ fn qr_record_issue(error: &crate::qr::QrStoreError) -> (IssueKind, String) {
 /// Repairs a QR picture whose record is missing after a crash between the
 /// picture copy and its record. Existing records, newer records and damaged
 /// records are never overwritten; the next opening only adds what is missing.
-fn repair_qr_records(root: &Path, files: &[ScannedFile], issues: &mut Vec<VaultIssue>) {
+fn qr_record_fingerprint(path: &Path) -> Option<(i64, i64)> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return None;
+    }
+    let modified = meta.modified().ok()?;
+    let duration = modified.duration_since(UNIX_EPOCH).ok()?;
+    Some((
+        duration.as_nanos().min(i64::MAX as u128) as i64,
+        meta.len() as i64,
+    ))
+}
+
+fn repair_qr_records(
+    root: &Path,
+    files: &[ScannedFile],
+    issues: &mut Vec<VaultIssue>,
+    cache: Option<&RecordCache>,
+    updates: &mut Vec<db::QrRecordStamp>,
+) {
     for file in files {
         if !crate::qr::is_qr_rel_path(&file.rel_path) {
             continue;
         }
+        let record_path = crate::qr::record_path(root, &file.sha256);
+        let fingerprint = qr_record_fingerprint(&record_path);
+        if let (Some(cache), Some((mtime, size))) = (cache, fingerprint) {
+            if let Some(stamp) = cache.qr_records.get(&file.sha256) {
+                if stamp.mtime_ns == mtime && stamp.size == size {
+                    continue;
+                }
+            }
+        }
         match crate::qr::read_record(root, &file.sha256) {
-            Ok(Some(_)) => {}
+            Ok(Some(record)) => {
+                if let Some((mtime, size)) = qr_record_fingerprint(&record_path) {
+                    updates.push(db::QrRecordStamp {
+                        sha256: file.sha256.clone(),
+                        mtime_ns: mtime,
+                        size,
+                        search_text: search::qr_record_search_text(&record),
+                    });
+                }
+            }
             Ok(None) => {
                 let record = crate::qr::record_for_qr_picture(root, &file.rel_path, &file.sha256);
-                if let Err(error) = crate::qr::write_record(root, &record) {
-                    let (kind, detail) = qr_record_issue(&error);
-                    push_issue(issues, kind, Some(file.rel_path.clone()), detail);
+                match crate::qr::write_record(root, &record) {
+                    Ok(()) => {
+                        if let Some((mtime, size)) = qr_record_fingerprint(&record_path) {
+                            updates.push(db::QrRecordStamp {
+                                sha256: file.sha256.clone(),
+                                mtime_ns: mtime,
+                                size,
+                                search_text: search::qr_record_search_text(&record),
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        let (kind, detail) = qr_record_issue(&error);
+                        push_issue(issues, kind, Some(file.rel_path.clone()), detail);
+                    }
                 }
             }
             Err(error) => {
@@ -2216,12 +2298,19 @@ pub fn scan_vault(root: impl AsRef<Path>) -> Result<VaultScan, VaultError> {
     Ok(scan_vault_inner(root, None, None, None)?.0)
 }
 
+type ScanResult = (
+    VaultScan,
+    Vec<db::RecordStamp>,
+    Vec<db::OcrCodeMark>,
+    Vec<db::QrRecordStamp>,
+);
+
 fn scan_vault_inner(
     root: impl AsRef<Path>,
     known: Option<HashMap<String, KnownFile>>,
     cache: Option<&RecordCache>,
     predecessor_by_path: Option<&HashMap<String, String>>,
-) -> Result<(VaultScan, Vec<db::RecordStamp>), VaultError> {
+) -> Result<ScanResult, VaultError> {
     #[cfg(debug_assertions)]
     testing::record_scan_call();
     let root = root.as_ref().to_path_buf();
@@ -2276,6 +2365,7 @@ fn scan_vault_inner(
         &mut stamps,
         &mut changed_stamps,
     );
+    let mut code_marks: Vec<db::OcrCodeMark> = Vec::new();
     let ocr_records = load_ocr_records(
         &root,
         &mut issues,
@@ -2283,6 +2373,7 @@ fn scan_vault_inner(
         cache,
         &mut stamps,
         &mut changed_stamps,
+        &mut code_marks,
     );
 
     let mut walk = WalkState {
@@ -2308,7 +2399,8 @@ fn scan_vault_inner(
     let listed_dirs = walk.listed_dirs;
     let mut files = walk.files;
     files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
-    repair_qr_records(&root, &files, &mut issues);
+    let mut qr_updates: Vec<db::QrRecordStamp> = Vec::new();
+    repair_qr_records(&root, &files, &mut issues, cache, &mut qr_updates);
     let scan_complete = walk.complete;
     let migration_complete = scan_complete && !migration_possible_old_hash;
     let present_hashes: HashSet<&str> = files.iter().map(|file| file.sha256.as_str()).collect();
@@ -2317,15 +2409,15 @@ fn scan_vault_inner(
     let mut processed_paths: HashSet<(String, String)> = HashSet::new();
     let mut metadata_shas_by_path: Option<HashMap<String, Vec<String>>> = None;
     for file in &files {
-        let normalized_path = metadata::normalize_rel_path(&file.rel_path);
-        let key = (file.sha256.clone(), normalized_path.clone());
-        if !processed_paths.insert(key) {
-            continue;
-        }
         if metadata_records
             .get(&file.sha256)
             .is_some_and(Metadata::has_filed_details)
         {
+            continue;
+        }
+        let normalized_path = metadata::normalize_rel_path(&file.rel_path);
+        let key = (file.sha256.clone(), normalized_path.clone());
+        if !processed_paths.insert(key) {
             continue;
         }
         if metadata_shas_by_path.is_none() {
@@ -2439,7 +2531,14 @@ fn scan_vault_inner(
             .iter()
             .map(|file| (file.sha256.as_str(), file.rel_path.as_str()))
             .collect();
-        let _ = crate::money::recover_left_behind(&root, &papers);
+        // Damaged or unreadable metadata stays conservative: the slow path
+        // re-reads every record to prove no other owner blocks a path.
+        let known = if issues.is_empty() {
+            Some(&metadata_records)
+        } else {
+            None
+        };
+        let _ = crate::money::recover_left_behind_with_known(&root, &papers, known);
     }
 
     let mut paths_by_sha: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -2449,6 +2548,7 @@ fn scan_vault_inner(
             .or_default()
             .push(file.rel_path.as_str());
     }
+    let mut metadata_path_changed: HashSet<String> = HashSet::new();
     for (sha256, paths) in &paths_by_sha {
         let Some(record) = metadata_records.get(*sha256) else {
             continue;
@@ -2482,6 +2582,7 @@ fn scan_vault_inner(
         match metadata::write_metadata(&root, &updated) {
             Ok(()) => {
                 metadata_records.insert((*sha256).to_string(), updated);
+                metadata_path_changed.insert((*sha256).to_string());
             }
             Err(error) => push_issue(
                 &mut issues,
@@ -2491,7 +2592,47 @@ fn scan_vault_inner(
             ),
         }
     }
+    // A stable Vault has no moved or changed paths, so its money records
+    // are not read at all on open. Only moved, fresh, or freshly migrated
+    // hashes are checked for an old record path.
+    let fresh_index = predecessor_by_path.is_none_or(|previous| previous.is_empty());
+    let mut previous_counts: HashMap<&str, usize> = HashMap::new();
+    if let Some(previous) = predecessor_by_path {
+        for sha in previous.values() {
+            *previous_counts.entry(sha.as_str()).or_insert(0) += 1;
+        }
+    }
+    let affected_money_shas: HashSet<&str> = if fresh_index {
+        paths_by_sha.keys().copied().collect()
+    } else {
+        paths_by_sha
+            .keys()
+            .copied()
+            .filter_map(|sha256| {
+                if metadata_path_changed.contains(sha256) {
+                    return Some(sha256);
+                }
+                let paths = paths_by_sha.get(sha256)?;
+                if previous_counts.get(sha256).copied().unwrap_or(0) != paths.len() {
+                    return Some(sha256);
+                }
+                let previous = predecessor_by_path.expect("not fresh");
+                let moved = paths.iter().any(|path| {
+                    !(previous
+                        .get(*path)
+                        .is_some_and(|known| known.as_str() == sha256)
+                        || previous
+                            .get(&metadata::normalize_rel_path(path))
+                            .is_some_and(|known| known.as_str() == sha256))
+                });
+                moved.then_some(sha256)
+            })
+            .collect()
+    };
     for (sha256, paths) in &paths_by_sha {
+        if !affected_money_shas.contains(*sha256) {
+            continue;
+        }
         let Some(&new_path) = paths.first() else {
             continue;
         };
@@ -2528,22 +2669,32 @@ fn scan_vault_inner(
         readable_hashes.insert(file.sha256.clone());
         readable_paths.insert(metadata::normalize_rel_path(&file.rel_path));
     }
-    let mut hashes_by_path: HashMap<String, HashSet<&str>> = HashMap::new();
-    for file in &files {
-        hashes_by_path
-            .entry(metadata::normalize_rel_path(&file.rel_path))
-            .or_default()
-            .insert(file.sha256.as_str());
-    }
     let hashes_with_records: HashSet<String> = metadata_records.keys().cloned().collect();
+    let orphan_paths: HashSet<String> = metadata_records
+        .values()
+        .filter(|record| !readable_hashes.contains(&record.sha256))
+        .map(|record| metadata::normalize_rel_path(&record.last_known_rel_path))
+        .collect();
+    let mut hashes_by_path: HashMap<String, HashSet<&str>> = HashMap::new();
+    if !orphan_paths.is_empty() {
+        for file in &files {
+            let normalized = metadata::normalize_rel_path(&file.rel_path);
+            if orphan_paths.contains(&normalized) {
+                hashes_by_path
+                    .entry(normalized)
+                    .or_default()
+                    .insert(file.sha256.as_str());
+            }
+        }
+    }
     let mut reminder_metadata: Vec<Metadata> = metadata_records
         .into_values()
         .filter(|record| {
             let content_found = readable_hashes.contains(&record.sha256);
             let normalized_path = metadata::normalize_rel_path(&record.last_known_rel_path);
             let path_gone = listed_path_proved_gone(&listed_dirs, &record.last_known_rel_path);
-            let path_holds_other_paper_with_record =
-                hashes_by_path.get(&normalized_path).is_some_and(|hashes| {
+            let path_holds_other_paper_with_record = !orphan_paths.is_empty()
+                && hashes_by_path.get(&normalized_path).is_some_and(|hashes| {
                     hashes
                         .iter()
                         .any(|hash| *hash != record.sha256 && hashes_with_records.contains(*hash))
@@ -2708,6 +2859,8 @@ fn scan_vault_inner(
             requeued_ocr,
         },
         record_stamps,
+        code_marks,
+        qr_updates,
     ))
 }
 
@@ -2868,7 +3021,8 @@ fn path_proved_gone(
 pub fn rebuild_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, VaultError> {
     let previous_rows_before_scan = db.files()?;
     let predecessors = previous_sha_by_path(&previous_rows_before_scan);
-    let (mut scan, record_stamps) = scan_vault_inner(root, None, None, Some(&predecessors))?;
+    let (mut scan, record_stamps, code_marks, qr_stamps) =
+        scan_vault_inner(root, None, None, Some(&predecessors))?;
     let root = scan.root.clone();
     let conn = db.lock_conn()?;
     let result: Result<(usize, usize), db::DbError> = (|| {
@@ -2955,6 +3109,8 @@ pub fn rebuild_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, V
             }
         }
         db::write_record_stamps(&tx, &record_stamps)?;
+        db::write_ocr_code_marks(&tx, &code_marks)?;
+        db::write_qr_record_stamps(&tx, &qr_stamps)?;
         let reminders: i64 =
             tx.query_row("SELECT COUNT(*) FROM reminders", [], |row| row.get(0))?;
         tx.commit()?;
@@ -3075,6 +3231,8 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
     let root = root.as_ref().to_path_buf();
     let previous_rows = db.files()?;
     let stamps = db.record_stamps()?;
+    let code_marks = db.ocr_code_marks()?;
+    let qr_records = db.qr_record_stamps()?;
     let fts_ocr_by_id = db.fts_ocr_by_id()?;
     let known = known_files_from_rows(&previous_rows);
     let predecessors = previous_sha_by_path(&previous_rows);
@@ -3109,8 +3267,10 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
         stamps,
         metadata: cached_metadata,
         ocr: cached_ocr,
+        code_marks,
+        qr_records,
     };
-    let (scan, stamp_updates) =
+    let (scan, stamp_updates, mark_updates, qr_updates) =
         scan_vault_inner(&root, Some(known), Some(&cache), Some(&predecessors))?;
     let result: Result<(usize, usize), db::DbError> = (|| {
         let conn = db.lock_conn()?;
@@ -3301,6 +3461,8 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
             && inserts.is_empty()
             && removed.is_empty()
             && stamp_updates.is_empty()
+            && mark_updates.is_empty()
+            && qr_updates.is_empty()
         {
             conn.query_row("SELECT COUNT(*) FROM reminders", [], |row| row.get(0))?
         } else {
@@ -3402,6 +3564,8 @@ pub fn reconcile_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport,
                 insert_reconciled_row(&tx, file)?;
             }
             db::write_record_stamps(&tx, &stamp_updates)?;
+            db::write_ocr_code_marks(&tx, &mark_updates)?;
+            db::write_qr_record_stamps(&tx, &qr_updates)?;
             tx.execute("DELETE FROM reminders", [])?;
             for record in &scan.reminder_metadata {
                 if let Some(due_date) = record.due_date.as_deref() {

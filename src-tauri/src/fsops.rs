@@ -641,8 +641,23 @@ pub mod testing {
     use std::cell::{Cell, RefCell};
     use std::io;
     use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     pub use super::{FaultPoint, PublishStrategy};
+
+    static HASH_FILE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    pub(crate) fn record_hash_file() {
+        HASH_FILE_CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn reset_hash_file_calls() {
+        HASH_FILE_CALLS.store(0, Ordering::SeqCst);
+    }
+
+    pub fn hash_file_calls() -> usize {
+        HASH_FILE_CALLS.load(Ordering::SeqCst)
+    }
 
     type FaultHook = Box<dyn FnMut(FaultPoint) -> Option<io::Error>>;
 
@@ -875,7 +890,16 @@ fn create_private_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+#[cfg(debug_assertions)]
+fn note_hash_file() {
+    testing::record_hash_file();
+}
+
+#[cfg(not(debug_assertions))]
+fn note_hash_file() {}
+
 pub fn sha256_file(path: &Path) -> Result<String, FsError> {
+    note_hash_file();
     let meta = fs::symlink_metadata(path).map_err(|source| FsError::Hash {
         path: path.to_path_buf(),
         source,

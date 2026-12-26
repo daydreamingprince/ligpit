@@ -244,6 +244,9 @@ pub(crate) fn count_other_vault_copies(
     if check_root(session).is_err() {
         return 0;
     }
+    // Indexed rows of unchanged papers already know their hash. Hashing is
+    // only needed for new, changed, or unknown files of the same byte size.
+    let fingerprints = session.db.copy_fingerprints().unwrap_or_default();
     let mut stack: Vec<(PathBuf, String)> = vec![(session.root.join("Inbox"), "Inbox".to_string())];
     for shelf in paths::shelves() {
         stack.push((
@@ -260,9 +263,6 @@ pub(crate) fn count_other_vault_copies(
     }
     let mut count = 0usize;
     while let Some((dir, prefix)) = stack.pop() {
-        if !matches!(fsops::entry_kind_no_follow(&dir), Ok(Some(EntryKind::Dir))) {
-            continue;
-        }
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
@@ -279,21 +279,58 @@ pub(crate) fn count_other_vault_copies(
                 continue;
             }
             let path = entry.path();
-            match fsops::entry_kind_no_follow(&path) {
-                Ok(Some(EntryKind::Dir)) => stack.push((path, rel_path)),
-                Ok(Some(EntryKind::File)) => {
-                    if metadata::same_rel_path(&rel_path, exclude_rel_path) {
-                        continue;
-                    }
-                    if let Ok(meta) = fs::symlink_metadata(&path) {
-                        if meta.len() == expected_bytes
-                            && fsops::sha256_file(&path).ok().as_deref() == Some(sha256)
-                        {
-                            count += 1;
-                        }
-                    }
+            #[cfg(not(windows))]
+            let kind = match entry.file_type() {
+                Ok(file_type) if file_type.is_symlink() => continue,
+                Ok(file_type) if file_type.is_dir() => EntryKind::Dir,
+                Ok(file_type) if file_type.is_file() => EntryKind::File,
+                _ => continue,
+            };
+            #[cfg(windows)]
+            let kind = match fsops::entry_kind_no_follow(&path) {
+                Ok(Some(kind)) => kind,
+                _ => continue,
+            };
+            if kind == EntryKind::Dir {
+                if !metadata::same_rel_path(&rel_path, exclude_rel_path) {
+                    stack.push((path, rel_path));
                 }
-                _ => {}
+                continue;
+            }
+            if kind != EntryKind::File || metadata::same_rel_path(&rel_path, exclude_rel_path) {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() != expected_bytes {
+                continue;
+            }
+            let mtime_ms = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as i64)
+                .unwrap_or(0);
+            let lookup = fingerprints.get(&rel_path).or_else(|| {
+                if rel_path.is_ascii() {
+                    None
+                } else {
+                    fingerprints.get(&metadata::normalize_rel_path(&rel_path))
+                }
+            });
+            if let Some((known_sha, known_bytes, known_mtime)) = lookup {
+                if *known_bytes == expected_bytes && *known_mtime == mtime_ms {
+                    if known_sha == sha256 {
+                        count += 1;
+                    }
+                    // An unchanged indexed paper with another hash cannot be
+                    // a copy of this one without hashing it again.
+                    continue;
+                }
+            }
+            if fsops::sha256_file(&path).ok().as_deref() == Some(sha256) {
+                count += 1;
             }
         }
     }

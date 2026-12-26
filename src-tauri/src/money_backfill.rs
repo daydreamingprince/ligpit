@@ -362,6 +362,7 @@ fn run_worker(
         return;
     }
     run_backfill(root, db, gates, cancel);
+    crate::money::drop_choice_cache_records(root);
     activity.set_busy(false, false);
     #[cfg(debug_assertions)]
     testing::note_worker_waiting();
