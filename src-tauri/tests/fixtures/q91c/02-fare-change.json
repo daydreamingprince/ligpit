@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91c-r2-01",
+    "rule": "fare_change",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "TICKET OFFICE\nOriginal fare USD 100.00\nFare difference USD 30.00\nChange fee USD 20.00\nPaid USD 150.00\n",
+    "expected": {
+      "amount_minor": 15000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 15000,
+      "why": "Fare difference and change fee are costs that add to the paid answer."
+    }
+  },
+  {
+    "id": "q91c-r2-02",
+    "rule": "fare_change",
+    "language": "en",
+    "country": "GB",
+    "kind": "receipt",
+    "text": "AIR DESK\nFare GBP 200.00\nFare difference GBP 45.00\nChange penalty GBP 25.00\nPaid GBP 270.00\n",
+    "expected": {
+      "amount_minor": 27000,
+      "asks": false,
+      "currency": "GBP",
+      "first_total_minor": 27000,
+      "why": "Change penalty is a cost, not change money, so the paid line is the answer."
+    }
+  },
+  {
+    "id": "q91c-r2-03",
+    "rule": "fare_change",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "RAIL CHANGE\nFare USD 80.00\nFare difference USD 15.00\nRebooking fee USD 10.00\nPaid USD 105.00\n",
+    "expected": {
+      "amount_minor": 10500,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 10500,
+      "why": "Rebooking fee is a cost and the paid line is the answer."
+    }
+  },
+  {
+    "id": "q91c-r2-04",
+    "rule": "fare_change",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "FLIGHT CHANGE\nFare difference USD 60.00\nChange fee USD 25.00\nPaid USD 85.00\n",
+    "expected": {
+      "amount_minor": 8500,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 8500,
+      "why": "Fare difference is not a fare; with the change fee it adds to the paid amount."
+    }
+  },
+  {
+    "id": "q91c-r2-05",
+    "rule": "fare_change",
+    "language": "es",
+    "country": "ES",
+    "kind": "receipt",
+    "text": "TAQUILLA\nTarifa EUR 90,00\nDiferencia de tarifa EUR 20,00\nCargo por cambio EUR 15,00\nPagado EUR 125,00\n",
+    "expected": {
+      "amount_minor": 12500,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 12500,
+      "why": "Spanish fare difference and change charge are costs that add to the paid line."
+    }
+  },
+  {
+    "id": "q91c-r2-06",
+    "rule": "fare_change",
+    "language": "fr",
+    "country": "FR",
+    "kind": "receipt",
+    "text": "BILLET\nTarif EUR 120,00\nDifference tarifaire EUR 30,00\nFrais de modification EUR 20,00\nPaye EUR 170,00\n",
+    "expected": {
+      "amount_minor": 17000,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 17000,
+      "why": "French fare difference and change fee are costs that add to the paid line."
+    }
+  },
+  {
+    "id": "q91c-r2-07",
+    "rule": "fare_change",
+    "language": "de",
+    "country": "DE",
+    "kind": "receipt",
+    "text": "TICKETSCHALTER\nFahrpreis EUR 110,00\nPreisdifferenz EUR 25,00\nUmbuchungsgebuhr EUR 15,00\nBezahlt EUR 150,00\n",
+    "expected": {
+      "amount_minor": 15000,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 15000,
+      "why": "German fare difference and rebooking fee are costs that add to the paid line."
+    }
+  },
+  {
+    "id": "q91c-r2-08",
+    "rule": "fare_change",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "CITY TICKET\nFare USD 100.00\nFare difference USD 30.00\nChange fee USD 20.00\nPaid USD 140.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": null,
+      "why": "The paid line does not match fare plus difference plus change fee, so ask."
+    }
+  },
+  {
+    "id": "q91c-r2-09",
+    "rule": "fare_change",
+    "language": "es",
+    "country": "ES",
+    "kind": "receipt",
+    "text": "AUTOBUS\nTarifa EUR 12,00\nPagado EUR 20,00\nCambio EUR 8,00\n",
+    "expected": {
+      "amount_minor": 1200,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 1200,
+      "why": "Ordinary change money is still change and returns the fare, not a fee."
+    }
+  },
+  {
+    "id": "q91c-r2-10",
+    "rule": "fare_change",
+    "language": "fr",
+    "country": "FR",
+    "kind": "receipt",
+    "text": "TRAIN\nTarif EUR 50,00\nDifference de tarif EUR 10,00\nFrais de dossier EUR 5,00\nPaye EUR 65,00\n",
+    "expected": {
+      "amount_minor": 6500,
+      "asks": false,
+      "currency": "EUR",
+      "first_total_minor": 6500,
+      "why": "French fare difference and fee add up to the paid line."
+    }
+  },
+  {
+    "id": "q91c-r2-11",
+    "rule": "fare_change",
+    "language": "es",
+    "country": "MX",
+    "kind": "receipt",
+    "text": "BOLETO\nTarifa MXN 100.00\nDiferencia de tarifa MXN 20.00\nCargo por cambio MXN 10.00\nPagado MXN 130.00\n",
+    "expected": {
+      "amount_minor": 13000,
+      "asks": false,
+      "currency": "MXN",
+      "first_total_minor": 13000,
+      "why": "A charge for cambio is a cost even though cambio also means change money."
+    }
+  },
+  {
+    "id": "q91c-r2-12",
+    "rule": "fare_change",
+    "language": "en",
+    "country": "US",
+    "kind": "receipt",
+    "text": "TICKET\nFare USD 50.00\nFare difference USD 10.00\nChange penalty USD 5.00\nPaid USD 70.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "USD",
+      "first_total_minor": null,
+      "why": "Fare plus difference plus penalty is 65, not the 70 paid, so ask."
+    }
+  }
+]
