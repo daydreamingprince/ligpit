@@ -79,7 +79,23 @@ const HIDE_WORDS = `
   }
 `;
 
+/** Where every word and picture stands, to notice a page that is still settling. */
+const places = (page: Page) => page.evaluate(() => [...document.querySelectorAll('body *')].map((el) => {
+  const box = el.getBoundingClientRect();
+  return `${Math.round(box.left)},${Math.round(box.top)},${Math.round(box.width)},${Math.round(box.height)}`;
+}).join(';'));
+
+/** Measures words against a picture of the page, and again if anything moved between the two. */
 export async function measureTextContrast(page: Page): Promise<ContrastReport> {
+  for (let tries = 0; tries < 5; tries++) {
+    const before = await places(page);
+    const report = await measureTextOnce(page);
+    if (await places(page) === before) return report;
+  }
+  throw new Error('The page never stood still long enough to measure its contrast.');
+}
+
+async function measureTextOnce(page: Page): Promise<ContrastReport> {
   const info = await page.evaluate(() => {
     const rgbaOf = (value: string): [number, number, number, number] | null => {
       const rgb = value.match(/^rgba?\(([^)]+)\)$/);
