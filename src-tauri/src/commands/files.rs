@@ -2290,7 +2290,7 @@ impl AppState {
 
     fn ingest_changed_inbox_file(
         &self,
-        session: &VaultSession,
+        session: &Arc<VaultSession>,
         row: &FileRow,
         source_path: &Path,
         actual_sha: &str,
@@ -2298,6 +2298,7 @@ impl AppState {
     ) -> Result<(bool, bool), CommandError> {
         let prepared = prepare_edits(edits)?;
         let _content_gate = self.acquire_content_gate(actual_sha);
+        self.ensure_session_current(session)?;
         let meta = fs::symlink_metadata(source_path).map_err(|_| {
             CommandError::new(
                 "fileChanged",
@@ -3826,6 +3827,7 @@ impl AppState {
                 return Ok(file_view(&session, &fresh));
             }
         }
+        self.ensure_session_current(&session)?;
         let changed = session
             .db
             .requeue_for_reading(&row.sha256)
