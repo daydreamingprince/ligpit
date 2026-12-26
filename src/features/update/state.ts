@@ -1,7 +1,7 @@
 // The update slip's states. A real source holds an UpdateState, passes every action and
 // every piece of news from the updater through `next`, and does the work they ask for.
 
-export type Failure = 'offline' | 'stopped' | 'badFile' | 'diskFull' | 'storage' | 'installFailed' | 'noUpdate' | 'cannotReplace';
+export type Failure = 'offline' | 'stopped' | 'badFile' | 'diskFull' | 'storage' | 'installFailed' | 'openFailed' | 'noUpdate' | 'cannotReplace';
 
 export type UpdatePhase =
   /** Nothing on the desk. */
@@ -101,6 +101,7 @@ export function next(state: UpdateState, event: UpdateAction | UpdateNews): Upda
     case 'stop':
       return phase.kind === 'downloading' ? to({ kind: 'available', version: phase.version, aside: false }) : state;
     case 'later':
+      if (phase.kind === 'failed' && phase.why === 'openFailed') return to({ kind: 'idle' });
       return phase.kind === 'available' || phase.kind === 'failed' ? to({ ...phase, aside: true }) : state;
     case 'show':
       if (phase.kind === 'available' || phase.kind === 'failed') return to({ ...phase, aside: false });

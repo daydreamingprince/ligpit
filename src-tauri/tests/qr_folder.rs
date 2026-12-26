@@ -15,7 +15,9 @@ use ligpit_lib::fsops;
 use ligpit_lib::intake::ImportStatus;
 use ligpit_lib::money::{self, DocKind as MoneyDocKind, MoneyDirection, MoneyRecord, MoneySource};
 use ligpit_lib::ocr::{OcrEngine, OcrLine, OcrOutput};
-use ligpit_lib::qr::{qr_dir, read_record, record_path, understand, QrKind, QrStoreError};
+use ligpit_lib::qr::{
+    qr_dir, read_record, record_path, understand, write_record, QrKind, QrStoreError,
+};
 use ligpit_lib::trash::{Trash, TrashError};
 use ligpit_lib::vault;
 use qrcode::{types::Color, EcLevel, QrCode};
@@ -735,7 +737,7 @@ fn secrets_never_reach_saved_files_after_drop_rebuild_remove_and_undo() {
         assert!(!path.contains(account));
     }
     assert!(!env
-        .path("QR Codes/Sign-in code")
+        .path("QR Codes/Login code")
         .read_dir()
         .unwrap()
         .any(|entry| entry
@@ -859,7 +861,7 @@ fn opening_a_folder_with_an_older_index_removes_a_leaked_qr_amount() {
         )
         .expect("inject old stamp");
     assert_eq!(changed_stamp, 1);
-    conn.execute("DROP TABLE qr_search_marks", [])
+    conn.execute("DROP TABLE qr_search_marks_2", [])
         .expect("drop clean search marks written by this build");
     drop(conn);
 
@@ -1479,6 +1481,310 @@ fn old_folder_opens_unchanged_without_qr_folders_or_schema_bump() {
         .all(|file| !file.rel_path.starts_with("QR Codes/")));
 }
 
+#[test]
+fn legacy_kind_folders_open_list_search_rename_and_stay_put() {
+    let env = Env::new("qr-folder-legacy-kind-names");
+    vault::create_vault(&env.root).expect("vault folder");
+    let login_payload =
+        "otpauth://totp/InventedIssuer:demo?secret=INVENTEDSIGNINSECRET4422&issuer=InventedIssuer";
+    let unknown_payload = "INVENTED:WALLET:7777";
+    let login_rel = "QR Codes/Sign-in code/Signed_QR.png";
+    let unknown_rel = "QR Codes/Other/Mystery_QR.png";
+    let plain_rel = "QR Codes/Sign-in code/Legacy Name.png";
+    let login_bytes = png_bytes(&square_qr_image(login_payload, 5));
+    let unknown_bytes = png_bytes(&square_qr_image(unknown_payload, 5));
+    let plain_bytes = png_bytes(&RgbImage::from_fn(24, 24, |x, y| {
+        Rgb([(x * 9) as u8, (y * 13) as u8, 40])
+    }));
+    write_source(&env.path(login_rel), &login_bytes);
+    write_source(&env.path(unknown_rel), &unknown_bytes);
+    write_source(&env.path(plain_rel), &plain_bytes);
+    let login_sha = sha256_file(&env.path(login_rel));
+    let unknown_sha = sha256_file(&env.path(unknown_rel));
+    let plain_sha = sha256_file(&env.path(plain_rel));
+
+    let login_record = understand(login_payload).record(&login_sha, login_rel);
+    assert_eq!(login_record.kind, QrKind::SignInCode);
+    write_record(&env.root, &login_record).expect("old login record");
+    let unknown_record = understand(unknown_payload).record(&unknown_sha, unknown_rel);
+    assert_eq!(unknown_record.kind, QrKind::Other);
+    write_record(&env.root, &unknown_record).expect("old unknown record");
+
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+
+    for rel in [login_rel, unknown_rel, plain_rel] {
+        assert!(env.path(rel).is_file(), "old folder picture stays at {rel}");
+    }
+    assert!(!env.path("QR Codes/Login code").exists());
+    assert!(!env.path("QR Codes/Unknown").exists());
+
+    // A missing record in an old folder is rebuilt with the legacy kind name.
+    let repaired = read_record(&env.root, &plain_sha)
+        .expect("repaired record readable")
+        .expect("record repaired");
+    assert_eq!(repaired.kind, QrKind::SignInCode);
+    assert_eq!(repaired.last_known_rel_path, plain_rel);
+
+    let listed = state.qr_list().expect("qr list old folders");
+    assert_eq!(listed.len(), 3);
+    let login_listed = listed
+        .iter()
+        .find(|record| record.sha256 == login_sha)
+        .expect("old login picture listed");
+    assert_eq!(login_listed.kind, QrKind::SignInCode);
+    assert_eq!(login_listed.last_known_rel_path, login_rel);
+    let unknown_listed = listed
+        .iter()
+        .find(|record| record.sha256 == unknown_sha)
+        .expect("old unknown picture listed");
+    assert_eq!(unknown_listed.kind, QrKind::Other);
+    assert_eq!(unknown_listed.last_known_rel_path, unknown_rel);
+
+    let opened_login = state.qr_open(&login_sha).expect("open old login picture");
+    assert_eq!(opened_login.codes.len(), 1);
+    assert_eq!(opened_login.codes[0].kind, QrKind::SignInCode);
+    let opened_unknown = state
+        .qr_open(&unknown_sha)
+        .expect("open old unknown picture");
+    assert_eq!(opened_unknown.codes.len(), 1);
+    assert_eq!(opened_unknown.codes[0].kind, QrKind::Other);
+
+    for (query, rel) in [
+        ("login", login_rel),
+        ("Login code", login_rel),
+        ("unknown", unknown_rel),
+        ("Unknown", unknown_rel),
+    ] {
+        let answer = state.search(query).expect("search legacy kind");
+        assert!(
+            answer.results.iter().any(|hit| hit.path == rel),
+            "search {query:?} missed {rel}: {answer:?}"
+        );
+    }
+
+    // Rebuilding the index never moves old-folder pictures by itself.
+    state.rebuild_index().expect("rebuild keeps old folders");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    for rel in [login_rel, unknown_rel, plain_rel] {
+        assert!(env.path(rel).is_file(), "rebuild keeps {rel}");
+    }
+    assert!(!env.path("QR Codes/Login code").exists());
+    assert!(!env.path("QR Codes/Unknown").exists());
+
+    // Saving a name and kind moves each picture into the current kind folder.
+    let saved_login = state
+        .qr_set_labels(&login_sha, QrKind::SignInCode, Some("New Login"), None)
+        .expect("rename old login picture");
+    let new_login_rel = "QR Codes/Login code/New-Login_QR.png";
+    assert_eq!(saved_login.kind, QrKind::SignInCode);
+    assert_eq!(saved_login.last_known_rel_path, new_login_rel);
+    assert_eq!(read_file(&env.path(new_login_rel)), login_bytes);
+    assert!(!env.path(login_rel).exists());
+
+    let saved_unknown = state
+        .qr_set_labels(&unknown_sha, QrKind::Other, Some("Mystery"), None)
+        .expect("rename old unknown picture");
+    let new_unknown_rel = "QR Codes/Unknown/Mystery_QR.png";
+    assert_eq!(saved_unknown.kind, QrKind::Other);
+    assert_eq!(saved_unknown.last_known_rel_path, new_unknown_rel);
+    assert_eq!(read_file(&env.path(new_unknown_rel)), unknown_bytes);
+    assert!(!env.path(unknown_rel).exists());
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+
+    for (query, rel) in [("New Login", new_login_rel), ("Mystery", new_unknown_rel)] {
+        let answer = state.search(query).expect("search renamed code");
+        assert!(
+            answer.results.iter().any(|hit| hit.path == rel),
+            "search {query:?} missed {rel}: {answer:?}"
+        );
+    }
+}
+
+#[test]
+fn old_index_kind_words_refresh_once_when_reopened_and_later_opens_read_no_records() {
+    let env = Env::new("qr-folder-legacy-kind-search");
+    let state = env.ready(FixedEngine::new("SCAN FOR MENU"));
+    let login_payload =
+        "otpauth://totp/InventedIssuer:demo?secret=INVENTEDSIGNINSECRET4422&issuer=InventedIssuer";
+    let unknown_payload = "INVENTED:WALLET:7777";
+    let login_source = env.src("code-one.png");
+    write_source(
+        &login_source,
+        &png_bytes(&square_qr_image(login_payload, 5)),
+    );
+    let unknown_source = env.src("code-two.png");
+    write_source(
+        &unknown_source,
+        &png_bytes(&square_qr_image(unknown_payload, 5)),
+    );
+    let (login_id, login_rel, login_sha, login_qr) = import_one(&state, &login_source);
+    let (unknown_id, unknown_rel, unknown_sha, unknown_qr) = import_one(&state, &unknown_source);
+    assert!(login_qr && unknown_qr);
+    assert!(!login_rel
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_lowercase()
+        .contains("login"));
+    assert!(!unknown_rel
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_lowercase()
+        .contains("unknown"));
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    drop(state);
+
+    // An ordinary open wrote clean stamps and marks. Put the old build's kind
+    // words back, rename the marks table back to its old name, and keep the
+    // index at schema version 3.
+    let db_path = env.app_data.join("index.sqlite3");
+    {
+        let db = db::Db::open(&env.app_data).expect("open index");
+        ligpit_lib::search::refresh_qr_search(&env.root, &db).expect("write stamps and marks");
+        drop(db);
+        let conn = rusqlite::Connection::open(&db_path).expect("open index sqlite");
+        conn.pragma_update(None, "user_version", 3)
+            .expect("old schema version");
+        for id in [login_id, unknown_id] {
+            let changed = conn
+                .execute(
+                    "UPDATE files_fts SET name = replace(replace(name, 'Login code', 'Sign-in code'), 'Unknown', 'Other') WHERE rowid = ?1",
+                    [id],
+                )
+                .expect("rewrite old FTS words");
+            assert_eq!(changed, 1);
+        }
+        conn.execute(
+            "UPDATE qr_record_stamps SET search_text = replace(replace(search_text, 'Login code', 'Sign-in code'), 'Unknown', 'Other')",
+            [],
+        )
+        .expect("rewrite old stamp words");
+        conn.execute(
+            "ALTER TABLE qr_search_marks_2 RENAME TO qr_search_marks",
+            [],
+        )
+        .expect("rename marks table to its old name");
+        let old_words: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM qr_record_stamps WHERE search_text LIKE '%Sign-in code%' OR search_text LIKE '%Other%'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count old kind words");
+        assert_eq!(old_words, 2, "the fixture should hold the old kind words");
+        let old_marks: i64 = conn
+            .query_row("SELECT COUNT(*) FROM qr_search_marks", [], |row| row.get(0))
+            .expect("count old marks");
+        assert_eq!(old_marks, 2, "the old marks table should hold both marks");
+        let version: i32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("read old schema version");
+        assert_eq!(version, 3, "the fixture starts at version 3");
+        let new_table: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'qr_search_marks_2'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count new marks table");
+        assert_eq!(new_table, 0, "the old index has only the old table");
+    }
+
+    // The first ordinary open re-reads each record once and rewrites the words.
+    ligpit_lib::qr::testing::reset_record_reads();
+    let reopened = env.open(FixedEngine::new("SCAN FOR MENU"));
+    assert_eq!(reopened.vault_status().state, VaultState::Ready);
+    assert_eq!(
+        ligpit_lib::qr::testing::record_reads(),
+        2,
+        "the first open with only the old marks table re-reads each QR record once"
+    );
+    let answer = reopened.search("login").expect("search login after reopen");
+    assert!(
+        answer.results.iter().any(|hit| hit.path == login_rel),
+        "login did not find the old-word picture: {answer:?}"
+    );
+    let answer = reopened
+        .search("unknown")
+        .expect("search unknown after reopen");
+    assert!(
+        answer.results.iter().any(|hit| hit.path == unknown_rel),
+        "unknown did not find the old-word picture: {answer:?}"
+    );
+
+    let conn = rusqlite::Connection::open(&db_path).expect("open index after refresh");
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("schema version");
+    assert_eq!(version, 3, "the index schema must stay at version 3");
+    let old_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'qr_search_marks'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("check old marks table dropped");
+    assert_eq!(
+        old_table, 0,
+        "the old marks table should be dropped on open"
+    );
+    let new_marks: i64 = conn
+        .query_row("SELECT COUNT(*) FROM qr_search_marks_2", [], |row| {
+            row.get(0)
+        })
+        .expect("count new marks");
+    assert_eq!(
+        new_marks, 2,
+        "the first open should write trusted marks to the new table"
+    );
+    for (id, sha, old_word, new_word) in [
+        (login_id, &login_sha, "Sign-in code", "Login code"),
+        (unknown_id, &unknown_sha, "Other", "Unknown"),
+    ] {
+        let stamp: String = conn
+            .query_row(
+                "SELECT search_text FROM qr_record_stamps WHERE sha256 = ?1",
+                [sha],
+                |row| row.get(0),
+            )
+            .expect("stamp");
+        assert!(!stamp.contains(old_word), "old kind word stayed: {stamp}");
+        assert!(stamp.contains(new_word), "new kind word missing: {stamp}");
+        let fts_name: String = conn
+            .query_row("SELECT name FROM files_fts WHERE rowid = ?1", [id], |row| {
+                row.get(0)
+            })
+            .expect("fts name");
+        assert!(
+            !fts_name.contains(old_word),
+            "old kind word stayed in search: {fts_name}"
+        );
+        assert!(
+            fts_name.contains(new_word),
+            "new kind word missing from search: {fts_name}"
+        );
+    }
+    drop(conn);
+    drop(reopened);
+
+    // Later ordinary opens trust the marks and read no records again.
+    ligpit_lib::qr::testing::reset_record_reads();
+    let again = env.open(FixedEngine::new("SCAN FOR MENU"));
+    assert_eq!(again.vault_status().state, VaultState::Ready);
+    assert_eq!(
+        ligpit_lib::qr::testing::record_reads(),
+        0,
+        "a later open must not read every QR record again"
+    );
+    let answer = again.search("login").expect("search login later open");
+    assert!(answer.results.iter().any(|hit| hit.path == login_rel));
+    let answer = again.search("unknown").expect("search unknown later open");
+    assert!(answer.results.iter().any(|hit| hit.path == unknown_rel));
+    drop(again);
+}
+
 // ---------------------------------------------------------------------------
 // Point 8: Trash order, QR record, other copies, and money record order
 // ---------------------------------------------------------------------------
@@ -1854,7 +2160,10 @@ fn several_codes_of_different_kinds_get_the_other_kind() {
     write_source(&source, &png_bytes(&two_codes_page(&payment, &wifi)));
     let (_, rel, sha, in_qr) = import_one(&state, &source);
     assert!(in_qr, "two-code picture is still mainly codes");
-    assert!(rel.starts_with("QR Codes/Other/"), "unexpected path {rel}");
+    assert!(
+        rel.starts_with("QR Codes/Unknown/"),
+        "unexpected path {rel}"
+    );
     let record = read_record(&env.root, &sha)
         .expect("record readable")
         .expect("record exists");

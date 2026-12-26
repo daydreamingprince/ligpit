@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS qr_record_stamps (
   size INTEGER NOT NULL,
   search_text TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS qr_search_marks (
+CREATE TABLE IF NOT EXISTS qr_search_marks_2 (
   sha256 TEXT PRIMARY KEY,
   mtime_ns INTEGER NOT NULL,
   size INTEGER NOT NULL
@@ -154,7 +154,7 @@ pub(crate) fn write_qr_record_stamps(
             search_text = excluded.search_text",
     )?;
     let mut mark_stmt = conn.prepare_cached(
-        "INSERT INTO qr_search_marks (sha256, mtime_ns, size)
+        "INSERT INTO qr_search_marks_2 (sha256, mtime_ns, size)
          VALUES (?1, ?2, ?3)
          ON CONFLICT(sha256) DO UPDATE SET
             mtime_ns = excluded.mtime_ns,
@@ -436,7 +436,8 @@ fn migrate(conn: &mut Connection) -> Result<(), DbError> {
           size INTEGER NOT NULL,
           search_text TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS qr_search_marks (
+        DROP TABLE IF EXISTS qr_search_marks;
+        CREATE TABLE IF NOT EXISTS qr_search_marks_2 (
           sha256 TEXT PRIMARY KEY,
           mtime_ns INTEGER NOT NULL,
           size INTEGER NOT NULL
@@ -497,7 +498,7 @@ fn verify_schema(conn: &Connection) -> Result<(), DbError> {
         "SELECT id, last_id FROM file_id_highwater LIMIT 0",
         "SELECT sha256, ocr_mtime_ns, ocr_size, code_check FROM ocr_code_marks LIMIT 0",
         "SELECT sha256, mtime_ns, size, search_text FROM qr_record_stamps LIMIT 0",
-        "SELECT sha256, mtime_ns, size FROM qr_search_marks LIMIT 0",
+        "SELECT sha256, mtime_ns, size FROM qr_search_marks_2 LIMIT 0",
     ];
     for query in queries {
         if let Err(error) = conn.prepare(query) {
@@ -1152,7 +1153,7 @@ impl Db {
         &self,
     ) -> Result<std::collections::HashMap<String, (i64, i64)>, DbError> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare("SELECT sha256, mtime_ns, size FROM qr_search_marks")?;
+        let mut stmt = conn.prepare("SELECT sha256, mtime_ns, size FROM qr_search_marks_2")?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -1171,7 +1172,7 @@ impl Db {
     pub(crate) fn clear_qr_record_stamp(&self, sha256: &str) -> Result<(), DbError> {
         let conn = self.lock_conn()?;
         conn.execute("DELETE FROM qr_record_stamps WHERE sha256 = ?1", [sha256])?;
-        conn.execute("DELETE FROM qr_search_marks WHERE sha256 = ?1", [sha256])?;
+        conn.execute("DELETE FROM qr_search_marks_2 WHERE sha256 = ?1", [sha256])?;
         Ok(())
     }
 

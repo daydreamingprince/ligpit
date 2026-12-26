@@ -281,8 +281,8 @@ impl QrKind {
             QrKind::Contact => "Contact",
             QrKind::TicketOrPass => "Ticket or pass",
             QrKind::Event => "Event",
-            QrKind::SignInCode => "Sign-in code",
-            QrKind::Other => "Other",
+            QrKind::SignInCode => "Login code",
+            QrKind::Other => "Unknown",
         }
     }
 }
@@ -3377,8 +3377,22 @@ pub(crate) fn kind_folder_name(kind: QrKind) -> String {
 pub(crate) fn kind_from_folder_name(name: &str) -> Option<QrKind> {
     let key = paths::collision_key(name);
     QrKind::ALL.iter().copied().find(|kind| {
-        paths::collision_key(kind.display_name()) == key || kind.as_str().eq_ignore_ascii_case(name)
+        paths::collision_key(kind.display_name()) == key
+            || kind.as_str().eq_ignore_ascii_case(name)
+            || legacy_kind_folder_names(*kind)
+                .iter()
+                .any(|legacy| paths::collision_key(legacy) == key)
     })
+}
+
+/// Folder words used by earlier builds, kept readable after the display
+/// names changed.
+fn legacy_kind_folder_names(kind: QrKind) -> &'static [&'static str] {
+    match kind {
+        QrKind::SignInCode => &["Sign-in code"],
+        QrKind::Other => &["Other"],
+        _ => &[],
+    }
 }
 
 pub(crate) fn is_qr_rel_path(rel_path: &str) -> bool {

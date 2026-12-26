@@ -26,8 +26,8 @@ const KIND_FOLDER: Record<QrKind, string> = {
   contact: 'Contact',
   ticket_or_pass: 'Ticket or pass',
   event: 'Event',
-  sign_in_code: 'Sign-in code',
-  other: 'Other',
+  sign_in_code: 'Login code',
+  other: 'Unknown',
 };
 
 export function fakeQr(

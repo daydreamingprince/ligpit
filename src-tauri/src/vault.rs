@@ -3427,7 +3427,7 @@ fn cleanup_stale_helper_rows(
         ("record_stamps", present_hashes),
         ("ocr_code_marks", present_hashes),
         ("qr_record_stamps", qr_hashes),
-        ("qr_search_marks", qr_hashes),
+        ("qr_search_marks_2", qr_hashes),
     ] {
         let stale: Vec<String> = {
             let mut stmt = conn.prepare(&format!("SELECT sha256 FROM {table}"))?;
