@@ -184,30 +184,76 @@ describe('the real update source', () => {
     unavailable.source.stop();
   });
 
-  it('checks at the next local midnight instead of waking every minute', async () => {
+  it('wakes at most once an hour, reads the clock on waking, and still looks once a day', async () => {
     const clock = { now: new Date(2026, 11, 25, 9, 0) };
     const { source, calls, timers, canceled } = make(blank({ checking: true, lastAttemptDay: '2026-12-25' }), clock);
     await source.start();
     await flush();
     expect(calls.checkDaily).not.toHaveBeenCalled();
     expect(timers).toHaveLength(1);
-    const untilMidnight = new Date(2026, 11, 26, 0, 0, 0, 0).getTime() - clock.now.getTime();
-    expect(timers[0]!.ms).toBeGreaterThanOrEqual(untilMidnight);
-    expect(timers[0]!.ms).toBeLessThanOrEqual(untilMidnight + 1000);
-    expect(timers[0]!.ms).toBeGreaterThan(60_000);
+    expect(timers[0]!.ms).toBeLessThanOrEqual(60 * 60 * 1000);
+    expect(timers[0]!.ms).toBeGreaterThan(59 * 60 * 1000);
 
-    clock.now = new Date(2026, 11, 26, 0, 0, 0, 50);
+    // A sleeping laptop: the clock jumps 9 hours over midnight, then the
+    // hourly timer fires and reads the clock instead of trusting its old delay.
+    clock.now = new Date(2026, 11, 26, 6, 0, 0, 50);
     timers[0]!.task();
     await flush();
     expect(calls.checkDaily).toHaveBeenCalledTimes(1);
     expect(timers).toHaveLength(2);
-    expect(timers[1]!.ms).toBeGreaterThan(23 * 60 * 60 * 1000);
+    expect(timers[1]!.ms).toBeLessThanOrEqual(60 * 60 * 1000);
+    // Further hourly wakes on the same local day do not look again.
+    clock.now = new Date(2026, 11, 26, 10, 0, 0, 50);
+    timers[1]!.task();
+    await flush();
+    expect(calls.checkDaily).toHaveBeenCalledTimes(1);
+    expect(timers).toHaveLength(3);
+    expect(timers[2]!.ms).toBeLessThanOrEqual(60 * 60 * 1000);
+    // A clock set back a day is not a new day either.
+    clock.now = new Date(2026, 11, 25, 10, 0, 0, 50);
+    timers[2]!.task();
+    await flush();
+    expect(calls.checkDaily).toHaveBeenCalledTimes(1);
+    expect(timers).toHaveLength(4);
+    // Moving forward to the next local day looks once.
+    clock.now = new Date(2026, 11, 27, 1, 0, 0, 50);
+    timers[3]!.task();
+    await flush();
+    expect(calls.checkDaily).toHaveBeenCalledTimes(2);
+    expect(timers).toHaveLength(5);
 
     source.send({ type: 'setChecking', on: false });
     await flush();
-    expect(canceled).toContain(2);
-    expect(timers).toHaveLength(2);
+    expect(canceled).toContain(5);
+    expect(timers).toHaveLength(5);
     source.stop();
+  });
+
+  it('caps the once-a-day look at an hour when the clock now or time zone jumps ahead or back', async () => {
+    for (const [start, jump, expectedCalls] of [
+      [new Date(2026, 11, 25, 14, 0), new Date(2026, 11, 25, 22, 0), 0], // +8 h, same local day
+      [new Date(2026, 11, 25, 18, 0), new Date(2026, 11, 26, 2, 0), 1], // +8 h across midnight
+      [new Date(2026, 11, 25, 23, 40), new Date(2026, 11, 26, 8, 40), 1], // 9 h sleep over midnight
+      [new Date(2026, 11, 25, 10, 0), new Date(2026, 11, 24, 10, 0), 0], // clock set back a day
+    ] as const) {
+      const clock = { now: start };
+      const { source, calls, timers } = make(blank({ checking: true, lastAttemptDay: '2026-12-25' }), clock);
+      await source.start();
+      await flush();
+      expect(timers).toHaveLength(1);
+      expect(timers[0]!.ms).toBeLessThanOrEqual(60 * 60 * 1000);
+      clock.now = jump;
+      timers[0]!.task();
+      await flush();
+      expect(calls.checkDaily).toHaveBeenCalledTimes(expectedCalls);
+      expect(timers).toHaveLength(2);
+      expect(timers[1]!.ms).toBeLessThanOrEqual(60 * 60 * 1000);
+      // Another hourly wake on the same (possibly new) day still does not look twice.
+      timers[1]!.task();
+      await flush();
+      expect(calls.checkDaily).toHaveBeenCalledTimes(expectedCalls);
+      source.stop();
+    }
   });
 
   it('starts and stops the midnight timer when checking changes', async () => {

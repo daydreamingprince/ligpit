@@ -20,7 +20,7 @@ export function DeskCalendar({ store, onOpen, visible = true }: { store: Reminde
       timer = setTimeout(() => {
         refresh();
         arm();
-      }, msUntilNextLocalMidnight());
+      }, Math.min(msUntilNextLocalMidnight(), 60_000));
     };
     arm();
     return () => clearTimeout(timer);

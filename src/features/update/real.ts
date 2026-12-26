@@ -190,7 +190,7 @@ export function createRealUpdateSource(deps: RealDeps = {}): RealUpdateSource {
       dailyTimer = null;
       if (stopped || !started || !available || !state.checking) return;
       source.refresh();
-    }, msUntilNextMidnight(now()));
+    }, Math.min(msUntilNextMidnight(now()), 60 * 60 * 1000));
   };
 
   async function refreshDaily() {

@@ -38,6 +38,8 @@ import { isRealUpdateSource } from './features/update/real';
 import type { UpdateSource } from './features/update/state';
 import { WhatsNew } from './features/whatsnew/WhatsNew';
 
+const SHOW_REFRESH_WAIT_MS = 300;
+
 const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select, [contenteditable]'));
 
@@ -219,6 +221,8 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
   const [visibilityKnown, setVisibilityKnown] = useState(false);
   const wasShown = useRef(true);
   const visibilityState = useRef<'unknown' | 'shown' | 'hidden' | 'showing'>('unknown');
+  const showSequence = useRef(0);
+  const showTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const desk = state.phase === 'desk';
 
   const reminders = useMemo(createRemindersStore, []);
@@ -343,27 +347,44 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
   useEffect(() => {
     let live = true;
     let stop: (() => void) | null = null;
+    const clearShowTimer = () => {
+      if (showTimer.current !== null) clearTimeout(showTimer.current);
+      showTimer.current = null;
+    };
+    const reveal = (sequence: number) => {
+      if (!live || sequence !== showSequence.current || visibilityState.current !== 'showing') return;
+      clearShowTimer();
+      visibilityState.current = 'shown';
+      setWindowShown(true);
+      setVisibilityKnown(true);
+    };
     const show = (shown: boolean) => {
       if (!live) return;
       if (!shown) {
+        showSequence.current += 1;
+        clearShowTimer();
         visibilityState.current = 'hidden';
         setWindowShown(false);
         setVisibilityKnown(true);
         return;
       }
       if (visibilityState.current === 'hidden') {
-        // Refresh before the old desk is shown again, so no stale day or list flashes.
+        showSequence.current += 1;
+        const sequence = showSequence.current;
+        clearShowTimer();
         visibilityState.current = 'showing';
-        void Promise.all([store.checkFolder(true), reminders.load()]).catch(() => {}).finally(() => {
-          if (!live) return;
-          visibilityState.current = 'shown';
-          setWindowShown(true);
-          setVisibilityKnown(true);
-        });
+        reminders.syncToday();
+        // Refresh behind the window, but never leave it blank longer than 300 ms.
+        void Promise.all([store.checkFolder(true), reminders.load()]).then(
+          () => reveal(sequence),
+          () => reveal(sequence),
+        );
+        showTimer.current = setTimeout(() => reveal(sequence), SHOW_REFRESH_WAIT_MS);
         return;
       }
       if (visibilityState.current === 'showing') return;
       visibilityState.current = 'shown';
+      reminders.syncToday();
       setWindowShown(true);
       setVisibilityKnown(true);
     };
@@ -384,6 +405,8 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
       .catch(() => {});
     return () => {
       live = false;
+      showSequence.current += 1;
+      clearShowTimer();
       stop?.();
     };
   }, [reminders, store]);
