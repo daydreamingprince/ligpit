@@ -1,0 +1,152 @@
+[
+  {
+    "id": "q91e-r1-01",
+    "rule": "card_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SKYWAY RFID TOLL\nPlaza Sample, Metro Manila\nToll PHP 85.00\nRFID balance PHP 1,415.00\n",
+    "expected": {
+      "amount_minor": 8500,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": null,
+      "why": "The toll paid is the answer; the RFID balance left on the card is not the amount."
+    }
+  },
+  {
+    "id": "q91e-r1-02",
+    "rule": "card_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "HARBOR CARD STATEMENT\nTIN 000-111-222-000\nNew Balance PHP 2,316.48\nMinimum Payment Due PHP 46.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 231648,
+      "why": "A credit card new balance beside a minimum payment stays a question."
+    }
+  },
+  {
+    "id": "q91e-r1-03",
+    "rule": "card_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE BEEP CARD\nLoad PHP 200.00\nCard balance PHP 480.00\n",
+    "expected": {
+      "amount_minor": 20000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": null,
+      "why": "The load amount is the answer; the balance left on the card is not the amount."
+    }
+  },
+  {
+    "id": "q91e-r1-04",
+    "rule": "card_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE BEEP CARD\nCard balance PHP 500.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": null,
+      "why": "Only the balance left on the card is printed, so no paid amount is known."
+    }
+  },
+  {
+    "id": "q91e-r1-05",
+    "rule": "card_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE TELCO RELOAD\nReload PHP 50.00\nNew Ba1ance PHP 123.45\n",
+    "expected": {
+      "amount_minor": 5000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": null,
+      "why": "The reload paid is the answer; the new balance on the phone is not the amount."
+    }
+  },
+  {
+    "id": "q91e-r1-06",
+    "rule": "card_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE TOLL PLAZA\nToll PHP 85.00\nPaid PHP 120.00\nRFID balance PHP 1,415.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": null,
+      "why": "The toll and the paid amount disagree beside the RFID balance, so ask."
+    }
+  },
+  {
+    "id": "q91e-r1-07",
+    "rule": "card_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE MOBILE TOP UP\nTop up PHP 100.00\nRemaining load PHP 250.00\n",
+    "expected": {
+      "amount_minor": 10000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": null,
+      "why": "The top up paid is the answer; the load remaining after it is not the amount."
+    }
+  },
+  {
+    "id": "q91e-r1-08",
+    "rule": "card_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE BEEP CARD\nLoad PHP 300.00\nCash PHP 280.00\nCard balance PHP 500.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": null,
+      "why": "The load and the cash paid disagree beside the card balance, so ask."
+    }
+  },
+  {
+    "id": "q91e-r1-09",
+    "rule": "card_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE WALLET\nCash in PHP 1,000.00\nWallet balance PHP 5,320.50\nAvailable balance PHP 5,320.50\n",
+    "expected": {
+      "amount_minor": 100000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": null,
+      "why": "The cash in amount is the answer; the wallet and available balances left after it are not the amount."
+    }
+  },
+  {
+    "id": "q91e-r1-10",
+    "rule": "card_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE GIFT CARD\nGift card load PHP 300.00\nPaid PHP 280.00\nAvailable balance PHP 800.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": null,
+      "why": "The gift card load and the amount paid disagree beside the available balance, so ask."
+    }
+  }
+]

@@ -1,0 +1,152 @@
+[
+  {
+    "id": "q91e-r3-01",
+    "rule": "points_voucher",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE DEPARTMENT STORE\nTotal PHP 1,000.00\nPoints used PHP 200.00\nCard payment PHP 800.00\n",
+    "expected": {
+      "amount_minor": 80000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 100000,
+      "why": "Total less the points used equals the card payment."
+    }
+  },
+  {
+    "id": "q91e-r3-02",
+    "rule": "points_voucher",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE DEPARTMENT STORE\nTotal PHP 1,000.00\nPoints used PHP 250.00\nCard payment PHP 800.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 100000,
+      "why": "Total less the points used is 750, not the 800 card payment, so ask."
+    }
+  },
+  {
+    "id": "q91e-r3-03",
+    "rule": "points_voucher",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE BOOKSHOP\nT0TAL PHP 500.00\nV0ucher used PHP 100.00\nPaid PHP 400.00\n",
+    "expected": {
+      "amount_minor": 40000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 50000,
+      "why": "Total less the voucher used equals the amount paid."
+    }
+  },
+  {
+    "id": "q91e-r3-04",
+    "rule": "points_voucher",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE BOOKSHOP\nTotal PHP 500.00\nVoucher used PHP 100.00\nCash PHP 350.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 50000,
+      "why": "Total less the voucher used is 400, not the 350 cash paid, so ask."
+    }
+  },
+  {
+    "id": "q91e-r3-05",
+    "rule": "points_voucher",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE HOME STORE\nTotal PHP 1,200.00\nGift certificate PHP 300.00\nCash payment PHP 900.00\n",
+    "expected": {
+      "amount_minor": 90000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 120000,
+      "why": "Total less the gift certificate equals the cash payment."
+    }
+  },
+  {
+    "id": "q91e-r3-06",
+    "rule": "points_voucher",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE HOME STORE\nTotal PHP 1,200.00\nGift certificate PHP 300.00\nCard PHP 850.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 120000,
+      "why": "Total less the gift certificate is 900, not the 850 card payment, so ask."
+    }
+  },
+  {
+    "id": "q91e-r3-07",
+    "rule": "points_voucher",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE GROCERY\nTotal PHP 1,000.00\nPoints redeemed PHP 300.00\nCash payment PHP 700.00\n",
+    "expected": {
+      "amount_minor": 70000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 100000,
+      "why": "Total less the points redeemed equals the cash payment."
+    }
+  },
+  {
+    "id": "q91e-r3-08",
+    "rule": "points_voucher",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE GROCERY\nTotal PHP 1,000.00\nPoints redeemed PHP 300.00\nCash PHP 650.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 100000,
+      "why": "Total less the points redeemed is 700, not the 650 cash paid, so ask."
+    }
+  },
+  {
+    "id": "q91e-r3-09",
+    "rule": "points_voucher",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE PHARMACY\nTotal PHP 750.00\nVoucher used PHP 250.00\nPaid PHP 500.00\n",
+    "expected": {
+      "amount_minor": 50000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 75000,
+      "why": "Total less the voucher used equals the amount paid."
+    }
+  },
+  {
+    "id": "q91e-r3-10",
+    "rule": "points_voucher",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAMPLE OUTLET\nTotal PHP 900.00\nPoints used PHP 200.00\nCard PHP 700.00\nCash PHP 650.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 90000,
+      "why": "The card and cash payments disagree after the points used, so ask."
+    }
+  }
+]
