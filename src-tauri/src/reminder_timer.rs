@@ -266,14 +266,14 @@ impl TimerEngine {
                 reminders: report.reminders,
             };
         }
-        let (next, search_pending, folder_away_with_reminders) = {
+        let (next, search_wait, folder_away_with_reminders) = {
             let mut guard = self
                 .reminders
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let next = guard.next_due_moment(now, &settings.times);
             let folder_away = matches!(&next, Ok(None)) && !self.vault.is_dir();
-            (next, guard.search_pending(), folder_away)
+            (next, guard.search_retry_wait(), folder_away)
         };
         let wait = match next {
             Ok(Some(moment)) => {
@@ -288,7 +288,7 @@ impl TimerEngine {
                 }
             }
             Ok(None) if folder_away_with_reminders => Some(MAX_WAIT_SLICE),
-            Ok(None) if search_pending => Some(SEARCH_RETRY_DELAY),
+            Ok(None) if search_wait.is_some() => search_wait,
             Ok(None) => None,
             Err(_) => Some(NOTICE_RETRY_DELAY),
         };
