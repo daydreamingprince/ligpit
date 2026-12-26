@@ -502,7 +502,13 @@ fn assert_tree_has_no_bytes(root: &Path, secret: &str) {
         if path.is_dir() {
             continue;
         }
-        let bytes = read_file(&path);
+        // A save still running in the background may finish between the listing
+        // and the read, which takes its short-lived file away.
+        let bytes = match fs::read(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(bytes) => bytes,
+            Err(_) => read_file(&path),
+        };
         assert!(
             !contains_bytes(&bytes, secret.as_bytes()),
             "invented secret {secret:?} leaked into {}",

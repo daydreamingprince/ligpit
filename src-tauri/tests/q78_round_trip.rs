@@ -561,6 +561,19 @@ fn checked_in_q78_v010_folder_opens_with_details_reminders_and_amounts() {
     });
     if cfg!(windows) {
         expected_settings["hidden_ligpit_folders"] = serde_json::json!([vault.to_string_lossy()]);
+        // Remembering the hidden folder saves the settings, so the updater's
+        // values are written too, all still off or empty.
+        for off in ["updates_asked", "updates_checking", "updates_next_open"] {
+            expected_settings[off] = serde_json::json!(false);
+        }
+        for empty in [
+            "updates_first_opened_day",
+            "updates_installed",
+            "updates_last_attempt_day",
+            "updates_last_checked",
+        ] {
+            expected_settings[empty] = serde_json::Value::Null;
+        }
     }
     assert_eq!(settings, expected_settings);
     drop(state);
