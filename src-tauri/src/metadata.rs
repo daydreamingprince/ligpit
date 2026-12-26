@@ -10,6 +10,7 @@ use crate::paths::is_windows_reserved;
 use chrono::NaiveDate;
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
+use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -17,7 +18,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
 
@@ -731,6 +732,54 @@ const RECORD_READ_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_millis(80),
 ];
 
+thread_local! {
+    static RECORD_READ_BUDGET_END: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// How long one whole scan may keep waiting for saved records that will not
+/// read right now. After that, failures are recorded at once.
+pub(crate) const SCAN_RECORD_READ_BUDGET: Duration = Duration::from_millis(500);
+
+pub(crate) struct RecordReadBudgetGuard {
+    previous: Option<Instant>,
+}
+
+impl Drop for RecordReadBudgetGuard {
+    fn drop(&mut self) {
+        RECORD_READ_BUDGET_END.with(|slot| slot.set(self.previous));
+    }
+}
+
+/// Shares one waiting allowance across every record read in a scan. Once the
+/// allowance is spent, a failed read returns at once instead of waiting again.
+pub(crate) fn start_record_read_budget(budget: Duration) -> RecordReadBudgetGuard {
+    let end = Instant::now() + budget;
+    let previous = RECORD_READ_BUDGET_END.with(|slot| slot.replace(Some(end)));
+    RecordReadBudgetGuard { previous }
+}
+
+fn wait_for_retry(delay: Duration) -> bool {
+    let mut left = delay;
+    while !left.is_zero() {
+        if crate::vault::scan_cancelled() {
+            return false;
+        }
+        let step = left.min(Duration::from_millis(5));
+        std::thread::sleep(step);
+        left -= step;
+    }
+    !crate::vault::scan_cancelled()
+}
+
+fn within_record_read_budget(delay: Duration) -> bool {
+    RECORD_READ_BUDGET_END.with(|slot| match slot.get() {
+        None => true,
+        Some(end) => Instant::now()
+            .checked_add(delay)
+            .is_some_and(|wake| wake <= end),
+    })
+}
+
 /// Runs one saved-record read, retrying a short I/O failure a few times like
 /// the reminder search does. Errors that prove damage are returned at once.
 pub(crate) fn retry_record_read<T, E>(
@@ -742,7 +791,10 @@ pub(crate) fn retry_record_read<T, E>(
         match read() {
             Ok(value) => return Ok(value),
             Err(error) if attempt < RECORD_READ_RETRY_DELAYS.len() && is_io(&error) => {
-                std::thread::sleep(RECORD_READ_RETRY_DELAYS[attempt]);
+                let delay = RECORD_READ_RETRY_DELAYS[attempt];
+                if !within_record_read_budget(delay) || !wait_for_retry(delay) {
+                    return Err(error);
+                }
                 attempt += 1;
             }
             Err(error) => return Err(error),
@@ -872,7 +924,9 @@ fn retry_windows_in_use<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Res
             Ok(value) => return Ok(value),
             Err(error) if retries < WINDOWS_IN_USE_RETRIES && windows_in_use(&error) => {
                 retries += 1;
-                std::thread::sleep(WINDOWS_IN_USE_RETRY_DELAY);
+                if !wait_for_retry(WINDOWS_IN_USE_RETRY_DELAY) {
+                    return Err(error);
+                }
             }
             Err(error) => return Err(error),
         }

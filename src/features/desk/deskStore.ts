@@ -579,6 +579,7 @@ export class DeskStore {
 
   progress = (progress: OcrProgress) => {
     let unknown = false;
+    let filedChanged = false;
     let changed = false;
     let settled = false;
     const files = [...this.state.files];
@@ -586,7 +587,8 @@ export class DeskStore {
       this.heard.set(update.relPath, { n: ++this.news, state: update.state, detail: update.detail });
       const index = files.findIndex((f) => f.path === update.relPath);
       if (index < 0) {
-        unknown ||= update.relPath.startsWith('Inbox/');
+        if (update.relPath.startsWith('Inbox/')) unknown = true;
+        else filedChanged = true;
         continue;
       }
       const file = files[index]!;
@@ -603,7 +605,11 @@ export class DeskStore {
         this.askSeq.set(file.id, (this.askSeq.get(file.id) ?? 0) + 1);
       }
     }
-    this.set({ progress, files });
+    this.set({
+      progress,
+      files,
+      ...(filedChanged ? { touched: { n: this.state.touched.n + 1, id: null } } : {}),
+    });
     this.watchSlowReading(progress);
     if (unknown) void this.reload(true, !this.importing);
     else if (changed) {

@@ -5,7 +5,7 @@ mod common;
 
 use common::{read_file, temp_dir, write_file};
 use image::DynamicImage;
-use ligpit_lib::commands::{AppState, FileEdits};
+use ligpit_lib::commands::{AppState, FileEdits, OcrProgressPayload};
 use ligpit_lib::db::Db;
 use ligpit_lib::fsops;
 use ligpit_lib::metadata::testing as meta_testing;
@@ -14,10 +14,11 @@ use ligpit_lib::money::{self, DocKind, MoneyDirection, MoneyRecord, MoneySource}
 use ligpit_lib::ocr::{OcrEngine, OcrLine, OcrOutput};
 use ligpit_lib::qr::{self, Marks, QrKind, QrRecord, QR_RECORD_VERSION};
 use ligpit_lib::search;
+use ligpit_lib::trash::{Trash, TrashError};
 use ligpit_lib::vault;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -574,9 +575,10 @@ fn lasting_money_read_failure_is_not_replaced_or_deleted() {
         "an unreadable money record must not be replaced"
     );
     assert_eq!(read_file(&money_file), before, "money bytes stay");
+    let partial = money::list(&fx.vault).expect("partial list keeps other records");
     assert!(
-        matches!(money::list(&fx.vault), Err(money::MoneyError::Io { .. })),
-        "a lasting unreadable amount is not silently left out of the list"
+        partial.is_empty() && partial.unread == 1,
+        "a lasting unreadable amount is reported, not silently left out"
     );
     drop(hook);
     assert_eq!(money::list(&fx.vault).expect("list after release").len(), 1);
@@ -1152,4 +1154,1313 @@ fn unreadable_metadata_is_not_deleted_by_cleanup_or_pending_restore() {
         !metadata_file.exists(),
         "the old record is removed when readable"
     );
+}
+
+#[test]
+fn hidden_ocr_reading_comes_back_after_mark_read_lock_clears() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = fixture("ligpit-unread-hidden-ocr", "Receipts/2026/invented.pdf");
+    metadata::write_ocr_record_checked_with_rotation(
+        &fx.vault,
+        &fx.sha,
+        &ocr_record("password: invented-secret-words"),
+        None,
+        Some(metadata::OCR_CODE_CHECK_VERSION),
+    )
+    .expect("checked ocr record");
+    let ocr_file = metadata::ocr_path(&fx.vault, &fx.sha);
+    let db = open_db(&fx);
+    let first = vault::rebuild_index(&fx.vault, &db).expect("first rebuild");
+    assert!(first.complete);
+    assert_eq!(
+        search::search(&db, "invented-secret-words")
+            .expect("search")
+            .len(),
+        1,
+        "checked words show at first"
+    );
+
+    let hook = fail_until_cleared(&ocr_file);
+    let locked = vault::reconcile_index(&fx.vault, &db).expect("locked reconcile");
+    assert!(!locked.complete, "unread mark makes the scan incomplete");
+    assert!(
+        search::search(&db, "invented-secret-words")
+            .expect("search locked")
+            .is_empty(),
+        "no secret words while the mark could not be read"
+    );
+    assert_eq!(single_row(&db).ocr_state, "queued");
+    drop(hook);
+
+    let reopened = vault::reconcile_index(&fx.vault, &db).expect("ordinary reopening");
+    assert!(reopened.complete, "ordinary reopening completes");
+    assert_eq!(
+        search::search(&db, "invented-secret-words")
+            .expect("search reopened")
+            .len(),
+        1,
+        "words come back after the lock clears"
+    );
+    assert_eq!(single_row(&db).ocr_state, "done");
+}
+
+fn many_unread_metadata_fixture(
+    prefix: &str,
+    count: usize,
+) -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+    let temp = temp_dir(prefix);
+    let vault = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    vault::create_vault(&vault).expect("vault");
+    for index in 0..count {
+        let rel = format!("Receipts/2026/paper-{index:04}.pdf");
+        let path = vault.join(&rel);
+        write_file(&path, format!("invented bytes {index}").as_bytes());
+        let sha = fsops::sha256_file(&path).expect("hash");
+        metadata::write_metadata(
+            &vault,
+            &Metadata {
+                version: 1,
+                sha256: sha.clone(),
+                last_known_rel_path: rel,
+                store: Some("Acme Hardware".to_string()),
+                item: Some("Receipt".to_string()),
+                date: Some("2026-03-14".to_string()),
+                due_date: Some("2026-04-01".to_string()),
+                reminder_note: Some("Return by".to_string()),
+                state: "pending".to_string(),
+                snoozed_until: None,
+                filed_at_us: None,
+                rotated_deg: None,
+                extra: Default::default(),
+            },
+        )
+        .expect("metadata");
+    }
+    let metadata_dir = metadata::metadata_dir(&vault);
+    (temp, vault, app_data, metadata_dir)
+}
+
+#[test]
+fn many_unread_records_do_not_freeze_opening() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (_temp, vault, app_data, metadata_dir) =
+        many_unread_metadata_fixture("ligpit-unread-many", 20);
+    meta_testing::set_read_hook(move |candidate| {
+        if candidate.starts_with(&metadata_dir) {
+            Some(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "invented lasting sharing lock",
+            ))
+        } else {
+            None
+        }
+    });
+    let _hook = ReadHookGuard;
+    let state = AppState::new(&app_data, Arc::new(FixedEngine));
+    let started = Instant::now();
+    state.vault_use_existing(&vault).expect("vault opens");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(1500),
+        "opening with 20 unread records waited {elapsed:?}"
+    );
+    assert_eq!(state.list_shelf("Receipts").expect("shelf").len(), 20);
+    drop(state);
+}
+
+#[test]
+#[ignore]
+fn measure_many_unread_records_open() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let count: usize = std::env::var("UNREAD_COUNT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(200);
+    let (_temp, vault, app_data, metadata_dir) =
+        many_unread_metadata_fixture("ligpit-unread-measure", count);
+    meta_testing::set_read_hook(move |candidate| {
+        if candidate.starts_with(&metadata_dir) {
+            Some(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "invented lasting sharing lock",
+            ))
+        } else {
+            None
+        }
+    });
+    let _hook = ReadHookGuard;
+    let state = AppState::new(&app_data, Arc::new(FixedEngine));
+    let started = Instant::now();
+    state.vault_use_existing(&vault).expect("vault opens");
+    let elapsed = started.elapsed();
+    println!(
+        "MEASURE unread_records_open count={} ms={:.2}",
+        count,
+        elapsed.as_secs_f64() * 1000.0
+    );
+    assert_eq!(state.list_shelf("Receipts").expect("shelf").len(), count);
+    drop(state);
+}
+
+fn add_paper(vault: &Path, rel: &str, bytes: &[u8]) -> (String, PathBuf) {
+    let path = vault.join(rel);
+    write_file(&path, bytes);
+    let sha = fsops::sha256_file(&path).expect("hash paper");
+    (sha, path)
+}
+
+#[test]
+fn one_unread_money_record_does_not_stop_other_amounts_or_shop_currency() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = fixture("ligpit-unread-money-many", "Receipts/2026/good.pdf");
+    metadata::write_metadata(
+        &fx.vault,
+        &metadata_for(&fx, "Acme Hardware", "Receipt", "2026-04-01", "Return by"),
+    )
+    .expect("good metadata");
+    let mut good_money = money_record(&fx, "10000");
+    good_money.currency = Some("USD".to_string());
+    let typed_at_us = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("time")
+        .as_micros() as i64;
+    good_money
+        .extra
+        .insert("typed_at_us".to_string(), serde_json::json!(typed_at_us));
+    money::write(&fx.vault, &good_money).expect("good money");
+
+    let (bad_sha, _) = add_paper(
+        &fx.vault,
+        "Receipts/2026/unread.pdf",
+        b"invented unread money paper",
+    );
+    metadata::write_metadata(
+        &fx.vault,
+        &Metadata {
+            version: 1,
+            sha256: bad_sha.clone(),
+            last_known_rel_path: "Receipts/2026/unread.pdf".to_string(),
+            store: Some("Other Shop".to_string()),
+            item: Some("Receipt".to_string()),
+            date: Some("2026-03-14".to_string()),
+            due_date: None,
+            reminder_note: None,
+            state: "none".to_string(),
+            snoozed_until: None,
+            filed_at_us: None,
+            rotated_deg: None,
+            extra: Default::default(),
+        },
+    )
+    .expect("bad metadata");
+    let mut bad_money = MoneyRecord::new(
+        &bad_sha,
+        "Receipts/2026/unread.pdf",
+        DocKind::Receipt,
+        MoneySource::Typed,
+    );
+    bad_money.total_minor = Some("7777".to_string());
+    bad_money.places = 2;
+    bad_money.currency = Some("PHP".to_string());
+    bad_money.money_direction = Some(MoneyDirection::Out);
+    money::write(&fx.vault, &bad_money).expect("bad money");
+    let bad_money_file = money::record_path(&fx.vault, &bad_sha);
+    let hook = fail_until_cleared(&bad_money_file);
+
+    let listed = money::list(&fx.vault).expect("list keeps good records");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed.unread, 1);
+    assert_eq!(listed[0].total_minor.as_deref(), Some("10000"));
+
+    // A third paper for a suggestion whose shop has a readable saved answer.
+    let (new_sha, _) = add_paper(
+        &fx.vault,
+        "Inbox/receipt.pdf",
+        b"invented new paper for suggestion",
+    );
+    metadata::write_metadata(
+        &fx.vault,
+        &Metadata {
+            version: 1,
+            sha256: new_sha.clone(),
+            last_known_rel_path: "Inbox/receipt.pdf".to_string(),
+            store: Some("Acme Hardware".to_string()),
+            item: Some("Receipt".to_string()),
+            date: Some("2026-03-14".to_string()),
+            due_date: None,
+            reminder_note: None,
+            state: "none".to_string(),
+            snoozed_until: None,
+            filed_at_us: None,
+            rotated_deg: None,
+            extra: Default::default(),
+        },
+    )
+    .expect("new metadata");
+    metadata::write_ocr_record(
+        &fx.vault,
+        &new_sha,
+        &ocr_record("ACME HARDWARE\nRECEIPT\nTOTAL 12.34"),
+    )
+    .expect("new ocr");
+
+    let state = AppState::new(&fx.app_data, Arc::new(FixedEngine));
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    let rows = state.list_shelf("Receipts").expect("shelf");
+    let good_id = rows
+        .iter()
+        .find(|row| row.sha256 == fx.sha)
+        .expect("good row")
+        .id;
+    let good_view = state.money_get(good_id).expect("good amount still shown");
+    let good_total = good_view
+        .money
+        .as_ref()
+        .and_then(|money| money.total_minor.as_deref());
+    assert_eq!(good_total, Some("10000"));
+
+    assert!(
+        state.wait_until_money_idle(Duration::from_secs(10)),
+        "money backfill and list settle"
+    );
+    let inbox = state.list_inbox().expect("inbox");
+    assert_eq!(inbox.len(), 1);
+    let suggestion = state.suggest_file(inbox[0].id).expect("suggestion");
+    let guessed_currency = suggestion
+        .money
+        .as_ref()
+        .and_then(|money| money.currency.as_deref());
+    assert_eq!(
+        guessed_currency,
+        Some("USD"),
+        "the readable shop's remembered currency still works"
+    );
+    drop(hook);
+    drop(state);
+}
+
+#[test]
+fn one_unread_orphan_money_record_does_not_stop_other_carry_over() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = fixture("ligpit-unread-orphan-many", "Receipts/2026/good.pdf");
+    metadata::write_metadata(
+        &fx.vault,
+        &metadata_for(&fx, "Acme Hardware", "Receipt", "2026-04-01", "Return by"),
+    )
+    .expect("good metadata");
+    let (bad_sha, _) = add_paper(
+        &fx.vault,
+        "Bills/2026/unread.pdf",
+        b"invented unread orphan paper",
+    );
+    metadata::write_metadata(
+        &fx.vault,
+        &Metadata {
+            version: 1,
+            sha256: bad_sha.clone(),
+            last_known_rel_path: "Bills/2026/unread.pdf".to_string(),
+            store: Some("Other Shop".to_string()),
+            item: Some("Bill".to_string()),
+            date: Some("2026-03-14".to_string()),
+            due_date: None,
+            reminder_note: None,
+            state: "none".to_string(),
+            snoozed_until: None,
+            filed_at_us: None,
+            rotated_deg: None,
+            extra: Default::default(),
+        },
+    )
+    .expect("bad metadata");
+
+    let good_old = "b".repeat(64);
+    let mut good_orphan =
+        MoneyRecord::new(&good_old, &fx.rel, DocKind::Receipt, MoneySource::Typed);
+    good_orphan.total_minor = Some("1234".to_string());
+    good_orphan.places = 2;
+    good_orphan.currency = Some("USD".to_string());
+    good_orphan.money_direction = Some(MoneyDirection::Out);
+    money::write(&fx.vault, &good_orphan).expect("good orphan");
+    let good_new_file = money::record_path(&fx.vault, &fx.sha);
+    assert!(!good_new_file.exists());
+
+    let bad_old = "c".repeat(64);
+    let mut bad_orphan = MoneyRecord::new(
+        &bad_old,
+        "Bills/2026/unread.pdf",
+        DocKind::Bill,
+        MoneySource::Typed,
+    );
+    bad_orphan.total_minor = Some("7777".to_string());
+    bad_orphan.places = 2;
+    bad_orphan.currency = Some("PHP".to_string());
+    bad_orphan.money_direction = Some(MoneyDirection::Out);
+    money::write(&fx.vault, &bad_orphan).expect("bad orphan");
+    let bad_money_file = money::record_path(&fx.vault, &bad_old);
+    let bad_before = read_file(&bad_money_file);
+    let hook = fail_until_cleared(&bad_money_file);
+
+    let state = AppState::new(&fx.app_data, Arc::new(FixedEngine));
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !good_new_file.is_file() {
+        if Instant::now() >= deadline {
+            panic!("the good orphan money record was not carried over");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let recovered = money::read(&fx.vault, &fx.sha)
+        .expect("read carried")
+        .expect("carried record");
+    assert_eq!(recovered.total_minor.as_deref(), Some("1234"));
+    assert!(!money::record_path(&fx.vault, &bad_sha).exists());
+    assert_eq!(read_file(&bad_money_file), bad_before);
+    drop(hook);
+
+    let bad_new_file = money::record_path(&fx.vault, &bad_sha);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !bad_new_file.is_file() {
+        if Instant::now() >= deadline {
+            panic!("the unread orphan record was not retried");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    drop(state);
+}
+
+#[test]
+fn retry_paused_between_scan_and_write_does_not_undo_a_filed_paper() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = fixture("ligpit-q100b-pause-file", "Inbox/paper.pdf");
+    metadata::write_metadata(
+        &fx.vault,
+        &metadata_for(&fx, "Acme Hardware", "Receipt", "2026-04-01", "Return by"),
+    )
+    .expect("metadata");
+    let metadata_file = metadata::metadata_path(&fx.vault, &fx.sha);
+    let state = AppState::new(&fx.app_data, Arc::new(FixedEngine));
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    let hook = fail_until_cleared(&metadata_file);
+    let pause = vault::testing::pause_next_reconcile_between_scan_and_write();
+    let report = state.rebuild_index().expect("rebuild schedules retry");
+    assert!(!report.complete);
+    drop(hook);
+    assert!(
+        pause.wait_reached(Duration::from_secs(5)),
+        "retry did not reach the pause before the index write"
+    );
+    let rows = state.list_inbox().expect("inbox");
+    assert_eq!(rows.len(), 1);
+    state
+        .file_file(
+            rows[0].id,
+            FileEdits {
+                shelf: Some("Receipts".to_string()),
+                ..FileEdits::default()
+            },
+        )
+        .expect("person files the paper while the retry waits");
+    pause.release();
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(
+        state.list_inbox().expect("inbox").len(),
+        0,
+        "the person's filing must not be undone by the waiting retry"
+    );
+    assert_eq!(
+        state.list_shelf("Receipts").expect("shelf").len(),
+        1,
+        "the filed paper stays in its drawer"
+    );
+    drop(state);
+}
+
+struct MovingTrash {
+    root: PathBuf,
+}
+
+impl Trash for MovingTrash {
+    fn can_trash(&self, _path: &Path) -> bool {
+        true
+    }
+
+    fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
+        let name = path
+            .file_name()
+            .map(|name| name.to_os_string())
+            .unwrap_or_else(|| "paper".into());
+        let destination = self.root.join(name);
+        std::fs::create_dir_all(&self.root).map_err(|_| TrashError::Failed)?;
+        std::fs::rename(path, &destination).map_err(|_| TrashError::Failed)?;
+        Ok(Some(destination))
+    }
+}
+
+#[test]
+fn retry_paused_between_scan_and_write_does_not_undo_a_removed_paper() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = fixture("ligpit-q100b-pause-remove", "Receipts/2026/paper.pdf");
+    metadata::write_metadata(
+        &fx.vault,
+        &metadata_for(&fx, "Acme Hardware", "Receipt", "2026-04-01", "Return by"),
+    )
+    .expect("metadata");
+    let metadata_file = metadata::metadata_path(&fx.vault, &fx.sha);
+    let trash_root = fx._temp.path().join("TestTrash");
+    let state = AppState::new_with_trash(
+        &fx.app_data,
+        Arc::new(FixedEngine),
+        Arc::new(MovingTrash {
+            root: trash_root.clone(),
+        }),
+    );
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    let hook = fail_until_cleared(&metadata_file);
+    let pause = vault::testing::pause_next_reconcile_between_scan_and_write();
+    let report = state.rebuild_index().expect("rebuild schedules retry");
+    assert!(!report.complete);
+    drop(hook);
+    assert!(
+        pause.wait_reached(Duration::from_secs(5)),
+        "retry did not reach the pause before the index write"
+    );
+    let rows = state.list_shelf("Receipts").expect("shelf");
+    assert_eq!(rows.len(), 1);
+    state.remove_file(rows[0].id).expect("person removes paper");
+    pause.release();
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(
+        state.list_shelf("Receipts").expect("shelf").len(),
+        0,
+        "the removed paper must not come back into the index"
+    );
+    assert!(!fx.vault.join(&fx.rel).exists());
+    assert!(trash_root.is_dir());
+    drop(state);
+}
+
+#[test]
+fn retry_paused_between_scan_and_write_does_not_undo_an_imported_paper() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = fixture("ligpit-q100b-pause-import", "Receipts/2026/paper.pdf");
+    metadata::write_metadata(
+        &fx.vault,
+        &metadata_for(&fx, "Acme Hardware", "Receipt", "2026-04-01", "Return by"),
+    )
+    .expect("metadata");
+    let metadata_file = metadata::metadata_path(&fx.vault, &fx.sha);
+    let state = AppState::new(&fx.app_data, Arc::new(FixedEngine));
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    let hook = fail_until_cleared(&metadata_file);
+    let pause = vault::testing::pause_next_reconcile_between_scan_and_write();
+    let report = state.rebuild_index().expect("rebuild schedules retry");
+    assert!(!report.complete);
+    drop(hook);
+    assert!(
+        pause.wait_reached(Duration::from_secs(5)),
+        "retry did not reach the pause before the index write"
+    );
+    let source = fx._temp.path().join("source.png");
+    write_file(&source, &tiny_png());
+    let imported = state
+        .import_paths(vec![source.to_string_lossy().into_owned()])
+        .expect("person imports a paper while the retry waits");
+    assert_eq!(imported.len(), 1);
+    let imported_sha = imported[0].sha256.clone().expect("imported sha");
+    pause.release();
+    std::thread::sleep(Duration::from_millis(1200));
+    let inbox = state.list_inbox().expect("inbox");
+    assert!(
+        inbox.iter().any(|row| row.sha256 == imported_sha),
+        "the imported paper must not be dropped by the waiting retry"
+    );
+    drop(state);
+}
+
+fn fixture_with_papers(
+    prefix: &str,
+    count: usize,
+) -> (tempfile::TempDir, PathBuf, PathBuf, Vec<(String, PathBuf)>) {
+    let temp = temp_dir(prefix);
+    let vault = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    vault::create_vault(&vault).expect("vault");
+    let mut records = Vec::new();
+    for index in 0..count {
+        let rel = format!("Receipts/2026/paper-{index:04}.pdf");
+        let path = vault.join(&rel);
+        write_file(&path, format!("invented retry bytes {index}").as_bytes());
+        let sha = fsops::sha256_file(&path).expect("hash");
+        metadata::write_metadata(
+            &vault,
+            &Metadata {
+                version: 1,
+                sha256: sha.clone(),
+                last_known_rel_path: rel,
+                store: Some("Acme Hardware".to_string()),
+                item: Some("Receipt".to_string()),
+                date: Some("2026-03-14".to_string()),
+                due_date: Some("2026-04-01".to_string()),
+                reminder_note: Some("Return by".to_string()),
+                state: "pending".to_string(),
+                snoozed_until: None,
+                filed_at_us: None,
+                rotated_deg: None,
+                extra: Default::default(),
+            },
+        )
+        .expect("metadata");
+        records.push((sha.clone(), metadata::metadata_path(&vault, &sha)));
+    }
+    (temp, vault, app_data, records)
+}
+
+#[test]
+fn lasting_record_failure_retries_only_the_failed_record_not_the_folder() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (_temp, vault, app_data, records) = fixture_with_papers("ligpit-q100b-targeted-retry", 3);
+    let failed_file = records[0].1.clone();
+    let failed_reads = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&failed_reads);
+    let hook_path = failed_file.clone();
+    meta_testing::set_read_hook(move |candidate| {
+        if candidate == hook_path {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Some(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "invented lasting sharing lock",
+            ))
+        } else {
+            None
+        }
+    });
+    let hook = ReadHookGuard;
+    let state = AppState::new(&app_data, Arc::new(FixedEngine));
+    state.vault_use_existing(&vault).expect("vault opens");
+    assert_eq!(state.list_shelf("Receipts").expect("shelf").len(), 3);
+    vault::testing::reset_reconcile_scans();
+    vault::testing::reset_retry_probes();
+    failed_reads.store(0, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        vault::testing::reconcile_scans(),
+        0,
+        "trying the unread record again must not rescan the whole folder"
+    );
+    let probes = vault::testing::retry_probes();
+    assert!(
+        (2..=5).contains(&probes),
+        "the failed record should be probed once per backoff step, got {probes}"
+    );
+    assert!(failed_reads.load(Ordering::SeqCst) >= 1);
+    drop(hook);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let rows = state.list_shelf("Receipts").expect("shelf");
+        let recovered = rows
+            .iter()
+            .filter(|row| row.store.as_deref() == Some("Acme Hardware"))
+            .count();
+        if recovered == 3 {
+            break;
+        }
+        if Instant::now() >= deadline {
+            panic!("the unread record was not recovered after the lock cleared");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    drop(state);
+}
+
+#[test]
+fn permanent_incomplete_scan_is_not_retried_on_its_own() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = fixture("ligpit-q100b-permanent", "Bills/2026/paper.pdf");
+    write_file(
+        &fx.vault.join("Receipts").join("2026"),
+        b"invented file where a year folder belongs",
+    );
+    let state = AppState::new(&fx.app_data, Arc::new(FixedEngine));
+    let pause = vault::testing::pause_next_reconcile_between_scan_and_write();
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    assert!(
+        !pause.wait_reached(Duration::from_millis(800)),
+        "a permanent reason for an incomplete scan must not be retried forever"
+    );
+    pause.release();
+    let report = state.rebuild_index().expect("rebuild");
+    assert!(!report.complete);
+    let pause = vault::testing::pause_next_reconcile_between_scan_and_write();
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(
+        !pause.wait_reached(Duration::from_millis(1)),
+        "a rebuild with only permanent causes must not schedule a retry thread"
+    );
+    pause.release();
+    drop(state);
+}
+
+#[test]
+fn retry_success_sends_existing_progress_event_for_the_recovered_paper() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = fixture("ligpit-q100b-event", "Receipts/2026/paper.pdf");
+    metadata::write_metadata(
+        &fx.vault,
+        &metadata_for(&fx, "Acme Hardware", "Receipt", "2026-04-01", "Return by"),
+    )
+    .expect("metadata");
+    let metadata_file = metadata::metadata_path(&fx.vault, &fx.sha);
+    let events: Arc<Mutex<Vec<OcrProgressPayload>>> = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&events);
+    let sink = Arc::new(move |payload: OcrProgressPayload| {
+        heard
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(payload);
+    });
+    let state = AppState::new_with_sink(&fx.app_data, Arc::new(FixedEngine), sink);
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    assert!(state.wait_until_ocr_idle(Duration::from_secs(10)));
+    events.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    let hook = fail_until_cleared(&metadata_file);
+    let report = state.rebuild_index().expect("rebuild schedules retry");
+    assert!(!report.complete);
+    events.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    drop(hook);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let recovered = state
+            .list_shelf("Receipts")
+            .expect("shelf")
+            .first()
+            .and_then(|row| row.store.clone());
+        let seen = events
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|payload| payload.files.iter().any(|file| file.rel_path == fx.rel));
+        if recovered.as_deref() == Some("Acme Hardware") && seen {
+            break;
+        }
+        if Instant::now() >= deadline {
+            panic!("retry success did not recover the paper and send the existing progress event");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let rows = state.list_shelf("Receipts").expect("shelf");
+    assert_eq!(rows[0].store.as_deref(), Some("Acme Hardware"));
+    drop(state);
+}
+
+#[test]
+fn rebuilding_while_a_retry_waits_does_not_start_a_second_retry_thread() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = fixture("ligpit-q100b-single-retry", "Receipts/2026/paper.pdf");
+    metadata::write_metadata(
+        &fx.vault,
+        &metadata_for(&fx, "Acme Hardware", "Receipt", "2026-04-01", "Return by"),
+    )
+    .expect("metadata");
+    let metadata_file = metadata::metadata_path(&fx.vault, &fx.sha);
+    let state = AppState::new(&fx.app_data, Arc::new(FixedEngine));
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    ligpit_lib::commands::testing::reset_scan_retry_threads();
+    let hook = fail_until_cleared(&metadata_file);
+    let pause = vault::testing::pause_next_reconcile_between_scan_and_write();
+    let report = state
+        .rebuild_index()
+        .expect("first rebuild schedules retry");
+    assert!(!report.complete);
+    drop(hook);
+    assert!(
+        pause.wait_reached(Duration::from_secs(5)),
+        "retry did not reach the pause"
+    );
+    let hook = fail_until_cleared(&metadata_file);
+    let second = state
+        .rebuild_index()
+        .expect("second rebuild while retry waits");
+    assert!(!second.complete);
+    drop(hook);
+    assert_eq!(
+        ligpit_lib::commands::testing::scan_retry_threads(),
+        1,
+        "a rebuild during a waiting retry must not start a second retry thread"
+    );
+    pause.release();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let rows = state.list_shelf("Receipts").expect("shelf");
+        if rows
+            .first()
+            .is_some_and(|row| row.store.as_deref() == Some("Acme Hardware"))
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            panic!("the single retry thread did not recover the paper");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(ligpit_lib::commands::testing::scan_retry_threads(), 1);
+    drop(state);
+}
+
+#[test]
+fn switching_folders_stops_a_paused_retry_and_never_touches_the_new_folder() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = fixture("ligpit-q100b-folder-switch", "Receipts/2026/paper.pdf");
+    metadata::write_metadata(
+        &fx.vault,
+        &metadata_for(&fx, "Acme Hardware", "Receipt", "2026-04-01", "Return by"),
+    )
+    .expect("metadata");
+    let other_vault = fx._temp.path().join("OtherVault");
+    vault::create_vault(&other_vault).expect("other vault");
+    let metadata_file = metadata::metadata_path(&fx.vault, &fx.sha);
+    let state = AppState::new(&fx.app_data, Arc::new(FixedEngine));
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    let hook = fail_until_cleared(&metadata_file);
+    let pause = vault::testing::pause_next_reconcile_between_scan_and_write();
+    let report = state.rebuild_index().expect("rebuild schedules retry");
+    assert!(!report.complete);
+    drop(hook);
+    assert!(
+        pause.wait_reached(Duration::from_secs(5)),
+        "retry did not reach the pause"
+    );
+    vault::testing::reset_reconcile_scans();
+    vault::testing::reset_retry_probes();
+    state
+        .vault_choose(&other_vault)
+        .expect("person switches folders while the retry waits");
+    pause.release();
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(
+        vault::testing::reconcile_scans(),
+        0,
+        "the old folder's retry must stop when the person switches folders"
+    );
+    assert_eq!(
+        vault::testing::retry_probes(),
+        0,
+        "the old folder's retry must not keep probing after the switch"
+    );
+    assert_eq!(
+        state.vault_status().vault.as_deref(),
+        Some(other_vault.to_string_lossy().as_ref())
+    );
+    drop(state);
+}
+
+#[test]
+fn closing_the_app_stops_a_paused_retry_at_once() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = fixture("ligpit-q100b-app-close", "Receipts/2026/paper.pdf");
+    metadata::write_metadata(
+        &fx.vault,
+        &metadata_for(&fx, "Acme Hardware", "Receipt", "2026-04-01", "Return by"),
+    )
+    .expect("metadata");
+    let metadata_file = metadata::metadata_path(&fx.vault, &fx.sha);
+    let state = AppState::new(&fx.app_data, Arc::new(FixedEngine));
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    let hook = fail_until_cleared(&metadata_file);
+    let pause = vault::testing::pause_next_reconcile_between_scan_and_write();
+    let report = state.rebuild_index().expect("rebuild schedules retry");
+    assert!(!report.complete);
+    drop(hook);
+    assert!(
+        pause.wait_reached(Duration::from_secs(5)),
+        "retry did not reach the pause"
+    );
+    let started = Instant::now();
+    drop(state);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "closing the app took {elapsed:?} to stop the waiting retry"
+    );
+    pause.release();
+}
+
+#[test]
+fn retry_paused_between_scan_and_write_keeps_a_person_rotation() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = fixture("ligpit-q100b-pause-rotate", "Receipts/2026/invented.txt");
+    let initial = metadata_for(&fx, "Acme Hardware", "Receipt", "2026-04-01", "Return by");
+    metadata::write_metadata(&fx.vault, &initial).expect("metadata");
+    let metadata_file = metadata::metadata_path(&fx.vault, &fx.sha);
+    let state = AppState::new(&fx.app_data, Arc::new(FixedEngine));
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    let row = state
+        .list_shelf("Receipts")
+        .expect("shelf")
+        .into_iter()
+        .next()
+        .expect("row");
+    let mut stale = initial;
+    stale.extra.insert(
+        "invented".to_string(),
+        serde_json::Value::String("fresh read".to_string()),
+    );
+    metadata::write_metadata(&fx.vault, &stale).expect("metadata rewritten");
+    let hook = fail_until_cleared(&metadata_file);
+    let pause = vault::testing::pause_next_reconcile_between_scan_and_write();
+    let report = state.rebuild_index().expect("rebuild schedules retry");
+    assert!(!report.complete);
+    drop(hook);
+    if !pause.wait_reached(Duration::from_secs(5)) {
+        pause.release();
+        panic!("retry did not reach the pause before the index write");
+    }
+    let turned = state
+        .rotate_file(row.id, true)
+        .expect("person rotates while retry waits");
+    assert_eq!(turned.rotated_deg, 90);
+    pause.release();
+    std::thread::sleep(Duration::from_millis(1200));
+    let rows = state.list_shelf("Receipts").expect("shelf");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].rotated_deg, 90,
+        "the person's rotation must not be undone by the waiting retry"
+    );
+    let saved = metadata::read_metadata(&fx.vault, &fx.sha)
+        .expect("metadata read")
+        .expect("record");
+    assert_eq!(
+        saved.rotated_deg,
+        Some(90),
+        "the saved rotation must not be overwritten by the waiting retry"
+    );
+    drop(state);
+}
+
+#[test]
+fn retry_paused_between_scan_and_write_keeps_a_person_reminder() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = fixture("ligpit-q100b-pause-reminder", "Receipts/2026/invented.pdf");
+    metadata::write_metadata(
+        &fx.vault,
+        &metadata_for(&fx, "Acme Hardware", "Receipt", "2026-04-01", "Return by"),
+    )
+    .expect("metadata");
+    let metadata_file = metadata::metadata_path(&fx.vault, &fx.sha);
+    let state = AppState::new(&fx.app_data, Arc::new(FixedEngine));
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    let hook = fail_until_cleared(&metadata_file);
+    let pause = vault::testing::pause_next_reconcile_between_scan_and_write();
+    let report = state.rebuild_index().expect("rebuild schedules retry");
+    assert!(!report.complete);
+    drop(hook);
+    if !pause.wait_reached(Duration::from_secs(5)) {
+        pause.release();
+        panic!("retry did not reach the pause before the index write");
+    }
+    state
+        .set_reminder(&fx.sha, "2026-10-01", Some("Changed note"))
+        .expect("person changes the reminder while retry waits");
+    pause.release();
+    std::thread::sleep(Duration::from_millis(1200));
+    let rows = state.list_shelf("Receipts").expect("shelf");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].due_date.as_deref(),
+        Some("2026-10-01"),
+        "the person's reminder date must not be undone by the waiting retry"
+    );
+    assert_eq!(
+        rows[0].reminder_note.as_deref(),
+        Some("Changed note"),
+        "the person's reminder note must not be undone by the waiting retry"
+    );
+    let saved = metadata::read_metadata(&fx.vault, &fx.sha)
+        .expect("metadata read")
+        .expect("record");
+    assert_eq!(saved.due_date.as_deref(), Some("2026-10-01"));
+    assert_eq!(saved.reminder_note.as_deref(), Some("Changed note"));
+    drop(state);
+}
+
+#[test]
+fn retry_paused_before_apply_lock_keeps_a_person_rotation() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = fixture(
+        "ligpit-q100b-pause-before-lock",
+        "Receipts/2026/invented.txt",
+    );
+    let initial = metadata_for(&fx, "Acme Hardware", "Receipt", "2026-04-01", "Return by");
+    metadata::write_metadata(&fx.vault, &initial).expect("metadata");
+    let metadata_file = metadata::metadata_path(&fx.vault, &fx.sha);
+    let state = AppState::new(&fx.app_data, Arc::new(FixedEngine));
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    let row = state
+        .list_shelf("Receipts")
+        .expect("shelf")
+        .into_iter()
+        .next()
+        .expect("row");
+    let mut stale = initial;
+    stale.extra.insert(
+        "invented".to_string(),
+        serde_json::Value::String("fresh read".to_string()),
+    );
+    metadata::write_metadata(&fx.vault, &stale).expect("metadata rewritten");
+    let hook = fail_until_cleared(&metadata_file);
+    let pause = vault::testing::pause_next_reconcile_before_apply_lock();
+    let report = state.rebuild_index().expect("rebuild schedules retry");
+    assert!(!report.complete);
+    drop(hook);
+    if !pause.wait_reached(Duration::from_secs(5)) {
+        pause.release();
+        panic!("retry did not reach the pause before the index write lock");
+    }
+    let turned = state
+        .rotate_file(row.id, true)
+        .expect("person rotates while retry waits for the index write lock");
+    assert_eq!(turned.rotated_deg, 90);
+    pause.release();
+    std::thread::sleep(Duration::from_millis(1200));
+    let rows = state.list_shelf("Receipts").expect("shelf");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].rotated_deg, 90,
+        "the person's rotation must not be undone after the retry passed its first check"
+    );
+    let saved = metadata::read_metadata(&fx.vault, &fx.sha)
+        .expect("metadata read")
+        .expect("record");
+    assert_eq!(saved.rotated_deg, Some(90));
+    drop(state);
+}
+
+fn path_mismatch_fixture(prefix: &str) -> (Fixture, PathBuf) {
+    let fx = fixture(prefix, "Receipts/2026/invented.pdf");
+    let mut record = metadata_for(&fx, "Acme Hardware", "Receipt", "2026-04-01", "Return by");
+    record.last_known_rel_path = "Inbox/invented.pdf".to_string();
+    metadata::write_metadata(&fx.vault, &record).expect("metadata");
+    let metadata_file = metadata::metadata_path(&fx.vault, &fx.sha);
+    (fx, metadata_file)
+}
+
+#[test]
+fn switching_folders_during_a_retry_scan_stops_it_before_it_touches_metadata() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (fx, metadata_file) = path_mismatch_fixture("ligpit-q100b-scan-switch");
+    let before = read_file(&metadata_file);
+    let other_vault = fx._temp.path().join("OtherVault");
+    vault::create_vault(&other_vault).expect("other vault");
+    let hook = fail_until_cleared(&metadata_file);
+    let pause = vault::testing::pause_next_reconcile_during_scan();
+    let state = Arc::new(AppState::new(&fx.app_data, Arc::new(FixedEngine)));
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    drop(hook);
+    if !pause.wait_reached(Duration::from_secs(5)) {
+        pause.release();
+        panic!("retry did not pause during its scan");
+    }
+    assert_eq!(read_file(&metadata_file), before);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let choosing = Arc::clone(&state);
+    let other = other_vault.clone();
+    let chooser = std::thread::spawn(move || {
+        let result = choosing.vault_choose(&other);
+        let _ = tx.send(result.is_ok());
+    });
+    let switched = rx.recv_timeout(Duration::from_millis(700)).unwrap_or(false);
+    pause.release();
+    chooser.join().expect("switch thread finished");
+    assert!(
+        switched,
+        "switching folders must not wait for the paused retry scan"
+    );
+    assert_eq!(
+        state.vault_status().vault.as_deref(),
+        Some(other_vault.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        read_file(&metadata_file),
+        before,
+        "a retry scan cancelled by a folder switch must not repair metadata afterwards"
+    );
+}
+
+#[test]
+fn closing_the_app_during_a_retry_scan_stops_it_without_touching_metadata() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (fx, metadata_file) = path_mismatch_fixture("ligpit-q100b-scan-close");
+    let before = read_file(&metadata_file);
+    let hook = fail_until_cleared(&metadata_file);
+    let pause = vault::testing::pause_next_reconcile_during_scan();
+    let state = AppState::new(&fx.app_data, Arc::new(FixedEngine));
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    drop(hook);
+    if !pause.wait_reached(Duration::from_secs(5)) {
+        pause.release();
+        panic!("retry did not pause during its scan");
+    }
+    assert_eq!(read_file(&metadata_file), before);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let closer = std::thread::spawn(move || {
+        drop(state);
+        let _ = tx.send(());
+    });
+    let closed_in_time = rx.recv_timeout(Duration::from_millis(500)).is_ok();
+    pause.release();
+    closer.join().expect("close thread finished");
+    assert!(
+        closed_in_time,
+        "closing the app must not wait for a paused retry scan"
+    );
+    assert_eq!(
+        read_file(&metadata_file),
+        before,
+        "a retry scan cancelled by app close must not repair metadata afterwards"
+    );
+}
+
+#[test]
+#[ignore]
+fn measure_lasting_record_failure_work_5000() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let count: usize = std::env::var("Q100B_PAPERS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(5000);
+    let seconds: u64 = std::env::var("Q100B_SECONDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(62);
+    let temp = temp_dir("ligpit-q100b-measure-lasting");
+    let vault = temp.path().join("Vault");
+    let app_data = temp.path().join("app-data");
+    vault::create_vault(&vault).expect("vault");
+    let setup = Instant::now();
+    let mut first_file = None;
+    for index in 0..count {
+        let rel = format!("Receipts/2026/paper-{index:04}.txt");
+        let path = vault.join(&rel);
+        write_file(&path, format!("invented lasting bytes {index}").as_bytes());
+        let sha = fsops::sha256_file(&path).expect("hash");
+        metadata::write_metadata(
+            &vault,
+            &Metadata {
+                version: 1,
+                sha256: sha.clone(),
+                last_known_rel_path: rel,
+                store: Some("Acme Hardware".to_string()),
+                item: Some("Receipt".to_string()),
+                date: Some("2026-03-14".to_string()),
+                due_date: Some("2026-04-01".to_string()),
+                reminder_note: Some("Return by".to_string()),
+                state: "pending".to_string(),
+                snoozed_until: None,
+                filed_at_us: None,
+                rotated_deg: None,
+                extra: Default::default(),
+            },
+        )
+        .expect("metadata");
+        if index == 0 {
+            first_file = Some(metadata::metadata_path(&vault, &sha));
+        }
+    }
+    let setup_ms = setup.elapsed().as_secs_f64() * 1000.0;
+    let failed_file = first_file.expect("first record");
+    let state = AppState::new(&app_data, Arc::new(FixedEngine));
+    let opened = Instant::now();
+    state.vault_use_existing(&vault).expect("vault opens");
+    let open_ms = opened.elapsed().as_secs_f64() * 1000.0;
+    assert!(state.wait_until_ocr_idle(Duration::from_secs(60)));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let times: Arc<Mutex<Vec<Duration>>> = Arc::new(Mutex::new(Vec::new()));
+    let started = Instant::now();
+    let counted = Arc::clone(&reads);
+    let stamped = Arc::clone(&times);
+    let hook_path = failed_file.clone();
+    meta_testing::set_read_hook(move |candidate| {
+        if candidate == hook_path {
+            counted.fetch_add(1, Ordering::SeqCst);
+            stamped
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(started.elapsed());
+            Some(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "invented lasting sharing lock",
+            ))
+        } else {
+            None
+        }
+    });
+    let _hook = ReadHookGuard;
+    let rebuild = Instant::now();
+    let report = state.rebuild_index().expect("rebuild schedules retry");
+    assert!(!report.complete);
+    let rebuild_ms = rebuild.elapsed().as_secs_f64() * 1000.0;
+    vault::testing::reset_reconcile_scans();
+    vault::testing::reset_retry_probes();
+    reads.store(0, Ordering::SeqCst);
+    times.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    let measured = Instant::now();
+    std::thread::sleep(Duration::from_secs(seconds));
+    let probe_times = times.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let first_minute = probe_times
+        .iter()
+        .filter(|at| at.as_secs_f64() <= 60.0)
+        .count();
+    let after_minute = probe_times.len().saturating_sub(first_minute);
+    println!(
+        "MEASURE lasting_failure papers={} setup_ms={:.2} open_ms={:.2} rebuild_ms={:.2} window_s={} meta_reads={} retry_probes={} reconcile_scans={} first_minute_probes={} after_minute_probes={} hourly_probes_steady={} probe_times_ms={:?}",
+        count,
+        setup_ms,
+        open_ms,
+        rebuild_ms,
+        seconds,
+        reads.load(Ordering::SeqCst),
+        vault::testing::retry_probes(),
+        vault::testing::reconcile_scans(),
+        first_minute,
+        after_minute,
+        12,
+        probe_times
+            .iter()
+            .map(|at| (at.as_secs_f64() * 1000.0).round() as u64)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(vault::testing::reconcile_scans(), 0);
+    assert!(measured.elapsed() >= Duration::from_secs(seconds));
+    drop(state);
+}
+
+#[test]
+fn recovered_record_shows_and_wakes_when_another_issue_is_permanent() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let fx = fixture("ligpit-q100b-mixed", "Bills/2026/paper.pdf");
+    metadata::write_metadata(
+        &fx.vault,
+        &metadata_for(&fx, "Acme Hardware", "Bill", "2026-04-01", "Pay by"),
+    )
+    .expect("metadata");
+    write_file(
+        &fx.vault.join("Receipts").join("2026"),
+        b"invented file where a year folder belongs",
+    );
+    let metadata_file = metadata::metadata_path(&fx.vault, &fx.sha);
+    let events: Arc<Mutex<Vec<OcrProgressPayload>>> = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&events);
+    let sink = Arc::new(move |payload: OcrProgressPayload| {
+        heard
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(payload);
+    });
+    let hook = fail_until_cleared(&metadata_file);
+    let state = AppState::new_with_sink(&fx.app_data, Arc::new(FixedEngine), sink);
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    drop(hook);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let recovered = state
+            .list_shelf("Bills")
+            .expect("shelf")
+            .first()
+            .and_then(|row| row.store.clone());
+        let seen = events
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|payload| payload.files.iter().any(|file| file.rel_path == fx.rel));
+        if recovered.as_deref() == Some("Acme Hardware") && seen {
+            break;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "a recovered record must still show and send the event beside a permanent issue"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    drop(state);
+}
+
+#[test]
+fn one_ready_record_recovers_while_another_stays_locked() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (_temp, vault, app_data, records) = fixture_with_papers("ligpit-q100b-partial-recover", 2);
+    let first_file = records[0].1.clone();
+    let second_file = records[1].1.clone();
+    let first_sha = records[0].0.clone();
+    let second_sha = records[1].0.clone();
+    let second_rel = "Receipts/2026/paper-0001.pdf".to_string();
+    let fail_second = Arc::new(AtomicBool::new(true));
+    let flag_second = Arc::clone(&fail_second);
+    let hook_first = first_file.clone();
+    let hook_second = second_file.clone();
+    meta_testing::set_read_hook(move |candidate| {
+        if candidate == hook_first {
+            Some(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "invented lasting sharing lock",
+            ))
+        } else if candidate == hook_second && flag_second.load(Ordering::SeqCst) {
+            Some(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "invented temporary sharing lock",
+            ))
+        } else {
+            None
+        }
+    });
+    let _hook = ReadHookGuard;
+    let events: Arc<Mutex<Vec<OcrProgressPayload>>> = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&events);
+    let sink = Arc::new(move |payload: OcrProgressPayload| {
+        heard
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(payload);
+    });
+    let state = AppState::new_with_sink(&app_data, Arc::new(FixedEngine), sink);
+    state.vault_use_existing(&vault).expect("vault opens");
+    assert_eq!(state.list_shelf("Receipts").expect("shelf").len(), 2);
+    fail_second.store(false, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let rows = state.list_shelf("Receipts").expect("shelf");
+        let recovered_second = rows
+            .iter()
+            .find(|row| row.sha256 == second_sha)
+            .and_then(|row| row.store.clone());
+        let first_still_unread = rows
+            .iter()
+            .find(|row| row.sha256 == first_sha)
+            .and_then(|row| row.store.clone())
+            .is_none();
+        let event_seen = events
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|payload| payload.files.iter().any(|file| file.rel_path == second_rel));
+        if recovered_second.as_deref() == Some("Acme Hardware") && first_still_unread && event_seen
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            panic!("the ready record did not recover while the other stayed locked");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let state_after = state.list_shelf("Receipts").expect("shelf");
+    assert_eq!(
+        state_after
+            .iter()
+            .find(|row| row.sha256 == first_sha)
+            .and_then(|row| row.store.clone()),
+        None,
+        "the still-locked record stays unread"
+    );
+    drop(state);
 }

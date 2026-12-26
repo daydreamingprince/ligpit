@@ -410,7 +410,8 @@ fn store_for_sha(root: &Path, db: &Db, sha256: &str) -> Option<String> {
 }
 
 fn shop_answer_current(root: &Path, shop_key: &str, currency: Option<&str>) -> bool {
-    money::remembered_shop_currency(root, shop_key).as_deref() == currency
+    money::remembered_shop_currency_is_known(root, shop_key)
+        && money::remembered_shop_currency(root, shop_key).as_deref() == currency
 }
 
 /// Fills older untyped papers for one shop answer. Every paper is checked

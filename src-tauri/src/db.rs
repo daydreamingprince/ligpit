@@ -1083,7 +1083,11 @@ impl Db {
 
     pub(crate) fn write_ocr_code_marks_batch(&self, marks: &[OcrCodeMark]) -> Result<(), DbError> {
         let conn = self.lock_conn()?;
-        Ok(write_ocr_code_marks(&conn, marks)?)
+        write_ocr_code_marks(&conn, marks)?;
+        if !marks.is_empty() {
+            self.bump_index_generation();
+        }
+        Ok(())
     }
 
     pub(crate) fn ocr_record_stamp(&self, sha256: &str) -> Result<Option<(i64, i64)>, DbError> {
@@ -1126,12 +1130,19 @@ impl Db {
         stamps: &[QrRecordStamp],
     ) -> Result<(), DbError> {
         let conn = self.lock_conn()?;
-        Ok(write_qr_record_stamps(&conn, stamps)?)
+        write_qr_record_stamps(&conn, stamps)?;
+        if !stamps.is_empty() {
+            self.bump_index_generation();
+        }
+        Ok(())
     }
 
     pub(crate) fn clear_qr_record_stamp(&self, sha256: &str) -> Result<(), DbError> {
         let conn = self.lock_conn()?;
-        conn.execute("DELETE FROM qr_record_stamps WHERE sha256 = ?1", [sha256])?;
+        let changed = conn.execute("DELETE FROM qr_record_stamps WHERE sha256 = ?1", [sha256])?;
+        if changed > 0 {
+            self.bump_index_generation();
+        }
         Ok(())
     }
 
@@ -1472,6 +1483,9 @@ impl Db {
                 excluding_id,
             ],
         )?;
+        if changed > 0 {
+            self.bump_index_generation();
+        }
         Ok(changed)
     }
 
@@ -1587,6 +1601,9 @@ impl Db {
             "UPDATE files SET ocr_state = 'queued', ocr_engine = NULL WHERE ocr_state = 'running'",
             [],
         )?;
+        if changed > 0 {
+            self.bump_index_generation();
+        }
         Ok(changed)
     }
 
@@ -1625,6 +1642,9 @@ impl Db {
              WHERE sha256 = ?1 AND vault_rel_path = ?2",
             params![sha256, rel_path],
         )?;
+        if changed > 0 {
+            self.bump_index_generation();
+        }
         Ok(changed > 0)
     }
 
@@ -1636,6 +1656,9 @@ impl Db {
              WHERE sha256 = ?1 AND ocr_state IN ('queued', 'failed', 'partial')",
             params![sha256],
         )?;
+        if changed > 0 {
+            self.bump_index_generation();
+        }
         Ok(changed)
     }
 
@@ -1646,6 +1669,9 @@ impl Db {
              WHERE sha256 = ?1 AND vault_rel_path = ?2 AND ocr_state = 'running'",
             params![sha256, rel_path],
         )?;
+        if changed > 0 {
+            self.bump_index_generation();
+        }
         Ok(changed > 0)
     }
 
@@ -1656,6 +1682,9 @@ impl Db {
              WHERE sha256 = ?1 AND ocr_state = 'running'",
             params![sha256],
         )?;
+        if changed > 0 {
+            self.bump_index_generation();
+        }
         Ok(changed)
     }
 
@@ -1788,6 +1817,9 @@ impl Db {
             "UPDATE files SET rotated_deg = ?2 WHERE sha256 = ?1",
             params![sha256, degrees],
         )?;
+        if changed > 0 {
+            self.bump_index_generation();
+        }
         Ok(changed)
     }
 
@@ -1800,6 +1832,9 @@ impl Db {
              WHERE sha256 = ?1 AND ocr_state NOT IN ('needs_password', 'unsupported')",
             params![sha256],
         )?;
+        if changed > 0 {
+            self.bump_index_generation();
+        }
         Ok(changed)
     }
 
@@ -1824,6 +1859,9 @@ impl Db {
             [],
         )?;
         tx.commit()?;
+        if !paths.is_empty() {
+            self.bump_index_generation();
+        }
         Ok(paths)
     }
 
@@ -1850,6 +1888,9 @@ impl Db {
                 params![stored_path],
             )?;
             changed |= updated > 0;
+        }
+        if changed {
+            self.bump_index_generation();
         }
         Ok(changed)
     }
