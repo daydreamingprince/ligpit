@@ -3,8 +3,14 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseChangelog } from './changelog.mjs';
 
-const site = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'site', 'public');
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const site = resolve(root, 'site', 'public');
+const read = (path) => readFileSync(join(root, path), 'utf8');
+const squash = (text) => text.replace(/\s+/g, ' ').trim();
+const TRUTH = 'Reading, filing, search, QR codes and reminders never use the internet. Your papers are never sent anywhere. Checking for a new version is off until you turn it on. When it is on, Ligpit asks GitHub about once a day. Pressing Check now asks once whether it is on or off. Ligpit downloads an update only when you say so. It sends nothing about your papers; GitHub sees your internet address, as with any website.';
+const BANNED = /\b(calm|gentle|cozy|delightful|effortless|seamless|thoughtful|crafted|journey|elevate|peace of mind|powerful|robust|simply|just)\b/i;
 
 test("help says the search index holds your papers' words", () => {
   const help = readFileSync(join(site, 'help', 'index.html'), 'utf8');
@@ -35,5 +41,110 @@ test('CI checks the What\'s new page is current', () => {
 test('the Get page does not say Ligpit never goes online and says the update truth plainly', () => {
   const get = readFileSync(join(site, 'get', 'index.html'), 'utf8');
   assert.doesNotMatch(get, /Ligpit itself never goes online/i);
-  assert.ok(get.includes('Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it.'));
+  assert.ok(squash(get).includes(TRUTH));
+});
+
+test('every public page and doc says plainly what uses the internet and what never does', () => {
+  for (const path of ['README.md', 'docs/install.md', 'SECURITY.md', 'site/public/index.html', 'site/public/get/index.html', 'site/public/help/index.html']) {
+    assert.ok(squash(read(path)).includes(TRUTH), path);
+  }
+  for (const path of ['README.md', 'docs/install.md', 'SECURITY.md', 'docs/RELEASING.md', 'site/public/index.html', 'site/public/get/index.html', 'site/public/help/index.html', 'site/public/404.html']) {
+    assert.doesNotMatch(read(path), /never goes online|100% offline/i, path);
+  }
+});
+
+test('current public copy drops the old offline, planned and Mac-only statements', () => {
+  const help = read('site/public/help/index.html');
+  assert.doesNotMatch(help, /without the internet/i);
+  assert.doesNotMatch(help, /Reminders are planned|Find QR codes|Remind you when something is due/i);
+  assert.doesNotMatch(help, /Mac only/i);
+  assert.doesNotMatch(help, /On a Mac, it also puts back/i);
+  const home = read('site/public/index.html');
+  assert.doesNotMatch(home, /Reminders are planned|It works offline/i);
+  assert.doesNotMatch(home, /<dt>Planned<\/dt><dd>[^<]*Reminders/i);
+  assert.doesNotMatch(home, /On Windows, you can't remove a paper from inside Ligpit yet/);
+  const get = read('site/public/get/index.html');
+  assert.doesNotMatch(get, /It works offline/i);
+  assert.doesNotMatch(get, /There is a folder for each drawer, and inside it one for each year\./);
+  const install = read('docs/install.md');
+  assert.doesNotMatch(install, /works without the internet|It works offline/i);
+  const readme = read('README.md');
+  assert.doesNotMatch(readme, /- Reminders for things that expire or need paying\./);
+  assert.doesNotMatch(readme, /Find and sort QR codes of every kind/);
+  assert.doesNotMatch(readme, /These are not in version 0\.1\.0\./);
+});
+
+test('the Help page has short sections for each 0.2 feature in its existing form', () => {
+  const help = read('site/public/help/index.html');
+  for (const id of ['amounts', 'reminders', 'codes', 'login', 'updates', 'remove-paper']) {
+    assert.match(help, new RegExp(`<li><a href="#${id}">[^<]+</a></li>`), `index link ${id}`);
+    assert.match(help, new RegExp(`<article id="${id}"[\\s\\S]*?<h2[^>]*>[^<]+</h2>[\\s\\S]*?</article>`), `article ${id}`);
+  }
+  const article = (id) => help.match(new RegExp(`<article id="${id}"[\\s\\S]*?</article>`))[0];
+  assert.match(article('amounts'), /receipt, bill or warranty/i);
+  assert.match(article('amounts'), /Add the amount/);
+  assert.match(article('amounts'), /Money out.*Money in.*Not a payment/i);
+  assert.match(article('amounts'), /\.ligpit/);
+  assert.match(article('reminders'), /Coming Up/);
+  assert.match(article('reminders'), /Add a reminder/);
+  assert.match(article('reminders'), /Show notices on this computer/);
+  assert.match(article('reminders'), /When to tell you/);
+  assert.match(article('reminders'), /only while Ligpit is running/i);
+  assert.match(article('codes'), /QR Codes/);
+  assert.match(article('codes'), /Wi-Fi/);
+  assert.match(article('codes'), /Login code/);
+  assert.match(article('codes'), /Show the full address/);
+  assert.match(article('codes'), /Open this link/);
+  assert.match(article('codes'), /safe QR code details|secrets? (are|is) not|does not write/i);
+  assert.match(article('login'), /Start when I log in/);
+  assert.match(article('login'), /off until you (choose|turn it on)/i);
+  assert.match(article('login'), /hidden/);
+  assert.match(article('login'), /Applications/);
+  assert.match(article('updates'), /off until you turn it on/i);
+  assert.match(article('updates'), /about once a day/i);
+  assert.match(article('updates'), /Check now/);
+  assert.match(article('updates'), /downloads? it only when you say so/i);
+  assert.match(article('updates'), /GitHub sees your internet address/i);
+  assert.match(article('remove-paper'), /Recycle Bin/);
+  assert.match(article('remove-paper'), /Undo/);
+  assert.match(article('remove-paper'), /asks first|asks you first/i);
+  const cannot = article('cannot');
+  assert.doesNotMatch(cannot, /Remind you when something is due|Find QR codes/i);
+  assert.match(cannot, /Money page/i);
+  const keys = article('keys');
+  assert.match(keys, /<dt><kbd>Q<\/kbd><\/dt>/);
+  assert.match(keys, /<dt><kbd>U<\/kbd><\/dt>/);
+});
+
+test('the Unreleased changelog entry describes 0.2 in the 0.1.0 shape and keeps the known problems honest', () => {
+  const raw = read('CHANGELOG.md');
+  const parsed = parseChangelog(raw);
+  const entry = parsed.versions.find((v) => v.version === 'Unreleased');
+  assert.ok(entry, 'Unreleased entry exists');
+  assert.deepEqual(entry.sections.map((s) => s.title), ['What you can do', 'Your papers stay yours', 'Known problems']);
+  const what = entry.sections[0];
+  assert.ok(what.groups.length >= 4, 'features are grouped');
+  assert.ok(what.groups.every((g) => g.items.length > 0));
+  const text = squash(raw.slice(raw.indexOf('## [Unreleased]'), raw.indexOf('## [0.1.0]')));
+  for (const needed of [
+    /total and currency/i, /receipt, bill or warranty/i, /Coming Up/i, /notices/i, /QR code/i,
+    /Start when I log in/i, /off until you/i, /Check now/i, /downloads (it|an update) only when you say so/i,
+    /It sends nothing about your papers/i, /GitHub sees your internet address/i, /Recycle Bin/i,
+    /version/i, /Apple Silicon/i, /not tried the Windows version by hand/i, /unsigned/i,
+    /Locked PDFs/i, /no button to change your folder/i, /Money page/i, /phone photos/i, /PDF tools/i,
+  ]) assert.match(text, needed);
+  assert.doesNotMatch(text, /On Windows, you can't remove a paper|Reminders, phone photos, PDF tools, QR codes/i);
+  assert.doesNotMatch(text, BANNED);
+  const entryText = text.replace(/Kumusta!/g, '');
+  assert.doesNotMatch(entryText, /!/, 'no exclamation marks outside Kumusta!');
+});
+
+test('the generated website changelog shows Unreleased as in progress, not released', () => {
+  const page = read('site/public/changelog/index.html');
+  assert.match(page, /id="unreleased"/);
+  assert.match(page, /<h2>Unreleased/);
+  assert.match(page, /In progress/);
+  assert.match(page, /not released yet/);
+  assert.doesNotMatch(page, /stamp released[^<]*<small>version Unreleased/);
+  assert.match(page, /Ligpit never goes online/, 'the 0.1.0 entry stays as historical record');
 });

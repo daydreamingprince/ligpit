@@ -14,8 +14,8 @@ Outside code cannot be merged yet because the project's contributor terms are st
 
 A few promises are not up for negotiation:
 
-- **Offline:** Ligpit works offline at runtime, with no accounts, telemetry, cloud calls or external AI services.
-- **Plain folders the user owns:** documents stay in ordinary folders that open in Finder or Explorer. `.ligpit` inside the Vault holds readable metadata and OCR text; the app's search index is a rebuildable cache, never the only copy.
+- **Offline:** Ligpit reads, files, searches, handles QR codes and runs reminders on your own computer, with no accounts, telemetry or external AI services. Checking for a new version is off until the person turns it on. When it is on, it asks GitHub about once a day; pressing Check now asks once whether it is on or off. It sends nothing about their papers.
+- **Plain folders the user owns:** documents stay in ordinary folders that open in Finder or Explorer. `.ligpit` inside the Vault holds readable metadata, OCR text, amounts, reminders and safe QR code details; the app's search index is a rebuildable cache, never the only copy.
 - **Permissive dependencies:** every dependency must be GPL-3.0-compatible and permissive (MIT, BSD, Apache-2.0, ISC or Zlib). SIL OFL-1.1 is allowed for bundled fonts only; MPL-2.0 is flagged, and GPL, AGPL or proprietary dependencies are not used. The one exception is Microsoft's WebView2 bootstrapper and loader in the Windows version, named in the [third-party notices](docs/licenses/THIRD_PARTY_NOTICES.md).
 - **License:** Ligpit is licensed under GPL-3.0-or-later.
 

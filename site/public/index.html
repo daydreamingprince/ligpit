@@ -4,13 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Ligpit: put your papers away</title>
-<meta name="description" content="Ligpit is a free desktop app for macOS and Windows that files receipts, bills, warranties and IDs into ordinary folders. It works offline.">
+<meta name="description" content="Ligpit is a free desktop app for macOS and Windows that files receipts, bills, warranties and IDs into ordinary folders you own. Your papers are never sent anywhere.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#F6F3EC" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#171614" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Ligpit: put your papers away">
-<meta property="og:description" content="A free desktop app for macOS and Windows that files receipts, bills and IDs into ordinary folders you own. It works offline.">
+<meta property="og:description" content="A free desktop app for macOS and Windows that files receipts, bills and IDs into ordinary folders you own. Your papers are never sent anywhere.">
 <meta property="og:url" content="https://ligpit.princegrivialde.dev/">
 <meta property="og:image" content="https://ligpit.princegrivialde.dev/preview.jpg">
 <meta property="og:image:width" content="1200">
@@ -184,7 +184,7 @@
 <section class="found when stop" id="calendar" data-stop="calendar" aria-labelledby="when-h">
 <div class="wrap">
 <div class="remind">
-<div class="remind-say"><h2 id="when-h">Reminders for due dates.</h2><p class="sub">Reminders are planned. Bills to pay and things that run out will show up as calendar pages, up to 30 days ahead.</p></div>
+<div class="remind-say"><h2 id="when-h">Reminders for due dates.</h2><p class="sub">Bills to pay and things that run out show up in Coming Up. Dates in the next 30 days also stand on the desk as calendar pages.</p></div>
 <div class="cal" id="cal">
 <div class="leaf"><p class="day"><small id="cal-m">Dec</small><span id="cal-d">29</span></p><p class="what"><b id="cal-t">Water bill, Meridian Water</b><small id="cal-s">Due 29 Dec 2026, and 1 more coming up</small></p></div>
 <p class="cal-acts"><button type="button" class="secondary" id="cal-done" hidden>Done</button><button type="button" class="undo" id="cal-undo" hidden>Undo</button><span role="status" id="cal-msg"></span></p>
@@ -197,8 +197,8 @@
 <div class="litter l5" aria-hidden="true"><svg class="scrap k1 note"><use href="#s-note"/></svg></div>
 <div class="wrap">
 <h2 id="off-h">Ligpit does not upload your papers.</h2>
-<p>Ligpit works without the internet. It reads your papers on your own computer. Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it. Sending a photo from your phone is planned; it will use your home Wi-Fi, only while you have that window open.</p>
-<p>For search, it keeps the text it reads, with your notes and dates, in a hidden <code>.ligpit</code> folder inside your folder, as readable text. If that folder syncs to a cloud service, those sync too.</p>
+<p>Ligpit reads your papers on your own computer. Reading, filing, search, QR codes and reminders never use the internet. Your papers are never sent anywhere. Checking for a new version is off until you turn it on. When it is on, Ligpit asks GitHub about once a day. Pressing Check now asks once whether it is on or off. Ligpit downloads an update only when you say so. It sends nothing about your papers; GitHub sees your internet address, as with any website. Sending a photo from your phone is planned; it will use your home Wi-Fi, only while you have that window open.</p>
+<p>For search and your paper details, it keeps the text it reads, your notes and dates, amounts, reminders and safe QR code details in a hidden <code>.ligpit</code> folder inside your folder, as readable text. If that folder syncs to a cloud service, those sync too.</p>
 </div>
 </section>
 <section class="stands" aria-labelledby="stands-h">
@@ -207,11 +207,11 @@
 <h2 id="stands-h">What is built so far.</h2>
 <dl>
 <div><dt>Design</dt><dd>Approved. You can <a href="/museum/">try the first preview</a>.</dd></div>
-<div><dt>Works now</dt><dd>Importing photos, scans and PDFs, reading them on your computer, naming, filing into folders, undo, preview, and search by name, words or date, even with a misspelled word.</dd></div>
+<div><dt>Works now</dt><dd>Importing photos, scans and PDFs, reading them on your computer, naming, filing into folders, undo, preview, search by name, words or date, amounts and currency from papers, QR codes, reminders with notices, Start when I log in, checking for new versions, and removing papers on Mac and Windows.</dd></div>
 <!-- known problems: written by site/changelog.mjs -->
-<div><dt>Known problems</dt><dd>Ligpit can guess wrong. The Mac version needs an Apple Silicon Mac with macOS 13 or later. I have not tried the Windows version by hand yet. On Windows, you can't remove a paper from inside Ligpit yet. On a Mac, the first photo can take a few minutes, and reading sometimes pauses. Locked PDFs are not read. There is no button to change your folder yet. Reminders, phone photos, PDF tools, QR codes and the Money page are not in this version.</dd></div>
+<div><dt>Known problems</dt><dd>Ligpit can guess wrong. The Mac version needs an Apple Silicon Mac with macOS 13 or later. I have not tried the Windows version by hand yet, including removing a paper to the Recycle Bin and updating in place. The builds are unsigned, so your computer warns you the first time you open Ligpit, and may warn again after an update. Updating from one published version to the next has not been tried by hand yet. On a Mac, the first photo can take a few minutes, and reading sometimes pauses. Locked PDFs are not read. There is no button to change your folder yet. Phone photos, PDF tools and the Money page are not in this version.</dd></div>
 <!-- end known problems -->
-<div><dt>Planned</dt><dd>Reminders, phone photos, PDF tools, QR codes and a Money page.</dd></div>
+<div><dt>Planned</dt><dd>Phone photos, PDF tools and a Money page.</dd></div>
 <div><dt>macOS and Windows</dt><dd>Every change is built and tested on both.</dd></div>
 <div><dt>Release</dt><dd><a href="/get/">0.1.0</a>, an early preview.</dd></div>
 </dl>

@@ -109,7 +109,7 @@ export function FirstRun({ settingsUnreadable, onDone }: Props) {
           <p id="first-state" className="first-state">
             {folder.isVault
               ? 'This is already a Ligpit folder. Ligpit will open it as it is, and your files stay where they are.'
-              : 'This folder already has files. Ligpit will leave them where they are and add any missing folders. It only reads what is in Inbox and the six drawers.'}
+              : 'This folder already has files. Ligpit will leave them where they are and add any missing folders. It reads what is in Inbox, the six drawers and QR Codes.'}
           </p>
         )}
         <div className="first-where">

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { vi } from 'vitest';
+import { AboutUpdates } from './AboutUpdates';
 import { pretendSource } from './pretend';
 import { next, START } from './state';
 import { DONE_MS, UpdateSlip } from './UpdateSlip';
@@ -54,6 +55,33 @@ describe('updates', () => {
     expect(screen.queryByText(/did not pass its check/i)).toBeNull();
   });
 
+
+  it('says when Ligpit asks GitHub, keeps the paper sentence, and does not blame the internet for a failed look', () => {
+    const asking = pretendSource({ phase: { kind: 'ask' } });
+    const ask = render(<UpdateSlip source={asking} onSeeNews={() => {}} windows={false} />);
+    expect(screen.getByText('Once a day, or when you press Check now, Ligpit asks GitHub if there is a newer one. It sends nothing about your papers.')).toBeInTheDocument();
+    ask.unmount();
+
+    const checking = pretendSource({ checking: true, asked: true });
+    const on = render(<AboutUpdates source={checking} />);
+    expect(screen.getByText('Once a day, or when you press Check now, Ligpit asks GitHub if there is a newer one. It sends nothing about your papers.')).toBeInTheDocument();
+    on.unmount();
+
+    const offSource = pretendSource({ checking: false, asked: true });
+    const off = render(<AboutUpdates source={offSource} />);
+    expect(screen.getByText('Off. Ligpit asks GitHub only when you turn this on or press Check now.')).toBeInTheDocument();
+    off.unmount();
+
+    const failed = pretendSource({ checking: true, phase: { kind: 'failed', version: '0.3', why: 'offline', aside: false } });
+    const slip = render(<UpdateSlip source={failed} onSeeNews={() => {}} windows={false} />);
+    expect(screen.getByRole('heading', { name: 'Couldn’t reach GitHub' })).toBeInTheDocument();
+    slip.unmount();
+
+    const look = pretendSource({ checking: true, asked: true, look: 'noInternet' });
+    render(<AboutUpdates source={look} />);
+    expect(screen.getByText('Ligpit couldn’t reach GitHub. Try again later.')).toBeInTheDocument();
+    expect(screen.queryByText(/no internet/i)).toBeNull();
+  });
 
   it('shows nothing while the window is hidden and starts the Updated to stamp only when shown', async () => {
     vi.useFakeTimers();

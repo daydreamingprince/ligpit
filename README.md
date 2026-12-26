@@ -9,7 +9,7 @@
 
 **Put your papers away.**
 
-[![Build status](https://img.shields.io/github/actions/workflow/status/daydreamingprince/ligpit/ci.yml?branch=main&label=build&labelColor=2A251F)](https://github.com/daydreamingprince/ligpit/actions/workflows/ci.yml) [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-3B6B54?labelColor=2A251F)](LICENSE) ![For macOS and Windows](https://img.shields.io/badge/for-macOS_and_Windows-2F5D73?labelColor=2A251F) ![Works offline](https://img.shields.io/badge/works-offline-8E6038?labelColor=2A251F) [![Sponsor](https://img.shields.io/badge/%E2%99%A5-sponsor-A8324A?labelColor=2A251F)](https://github.com/sponsors/daydreamingprince)
+[![Build status](https://img.shields.io/github/actions/workflow/status/daydreamingprince/ligpit/ci.yml?branch=main&label=build&labelColor=2A251F)](https://github.com/daydreamingprince/ligpit/actions/workflows/ci.yml) [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-3B6B54?labelColor=2A251F)](LICENSE) ![For macOS and Windows](https://img.shields.io/badge/for-macOS_and_Windows-2F5D73?labelColor=2A251F) ![Works on your computer](https://img.shields.io/badge/works-on_your_computer-8E6038?labelColor=2A251F) [![Sponsor](https://img.shields.io/badge/%E2%99%A5-sponsor-A8324A?labelColor=2A251F)](https://github.com/sponsors/daydreamingprince)
 
 [See the design](#see-the-design) · [What's planned](#planned) · [What's new](CHANGELOG.md) · [How to help](#how-to-help) · [Support](#support-ligpit)
 
@@ -19,7 +19,7 @@
 
 </div>
 
-Ligpit is a free desktop app for macOS and Windows that files your receipts, bills, warranties, IDs and PDFs into ordinary folders you own, with no account. Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it.
+Ligpit is a free desktop app for macOS and Windows that files your receipts, bills, warranties, IDs and PDFs into ordinary folders you own, with no account. Reading, filing, search, QR codes and reminders never use the internet. Your papers are never sent anywhere. Checking for a new version is off until you turn it on. When it is on, Ligpit asks GitHub about once a day. Pressing Check now asks once whether it is on or off. Ligpit downloads an update only when you say so. It sends nothing about your papers; GitHub sees your internet address, as with any website.
 
 **Download version 0.1.0:** [Mac](https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/Ligpit_0.1.0_aarch64.dmg) · [Windows](https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/Ligpit_0.1.0_x64-setup.exe) · [SHA256SUMS.txt](https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/SHA256SUMS.txt)
 
@@ -47,27 +47,30 @@ Read [how to install it](docs/install.md) first. It is an early preview, and the
 | Part | Today |
 | --- | --- |
 | Design | Approved. You can [try the preview](#see-the-design). |
-| App | Importing, text reading, naming, filing, undo and search work. [See what's new](CHANGELOG.md). |
+| App | Importing, reading, amounts, reminders, QR codes, filing, undo, search and in-app updates work. [See what's new](CHANGELOG.md). |
 | macOS and Windows | Automated checks build and test the app on both. It has not been tried by hand on Windows. |
-| Release | 0.1.0, an early preview. |
+| Release | 0.1.0, an early preview. The next version is in progress. |
 
 ## What works
 
 - Drop in a photo, scan or PDF. Ligpit suggests a name, a date and one of six drawers: Receipts, Warranties, Bills, IDs, Medical and Important. You check it and press Enter.
+- Read the total and currency from a receipt, bill or warranty. The amount stays with the paper, and you can change it later.
+- Set a reminder on a filed paper and see it in Coming Up. Notices are off until you turn them on.
+- Keep QR code pictures in their own `QR Codes` folder and screen, with labels, warnings and Undo.
+- Remove a paper on a Mac or Windows. It goes to the Trash or Recycle Bin, and Undo puts it back.
+- Start Ligpit when you log in, and check for new versions in About. Both are off until you choose them.
 - Search by file name, by the words on the page or by a date. A misspelled word finds the closest word in your papers.
 - Undo a filing, a move or a rename.
 
-For search, Ligpit keeps the text it reads, with your notes and dates, in a hidden `.ligpit` folder inside your folder, and a search index in its own app folder. If your folder syncs to a cloud service, the `.ligpit` folder syncs too.
+For search, Ligpit keeps the text it reads, with your notes and dates, amounts, reminders and safe QR code details, in a hidden `.ligpit` folder inside your folder, and a search index in its own app folder. If your folder syncs to a cloud service, the `.ligpit` folder syncs too.
 
 ## Planned
 
-These are not in version 0.1.0.
+These are not built yet.
 
-- Reminders for things that expire or need paying.
 - Send a photo from your phone over your home Wi-Fi.
 - Shrink, merge, clean up, visually sign and black out PDFs.
-- Find and sort QR codes of every kind (payment, Wi-Fi, link, contact, ticket or pass, event, sign-in code and other), read offline, with the original ready to scan.
-- Read amounts and currency from receipts, bills and payslips, and see spending by month, shop and drawer on a Money page.
+- See spending by month, shop and drawer on a Money page.
 
 The details are in the [UI spec](docs/design/v1-ui-spec.md), the [architecture](docs/plans/v1-architecture.md) and the [task list](docs/plans/v1-tasks.md).
 

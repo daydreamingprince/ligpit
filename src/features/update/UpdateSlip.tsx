@@ -18,7 +18,7 @@ export const amount = (received: number, total: number | null) =>
 function failureWords(why: Failure, version: string, windows: boolean) {
   switch (why) {
     case 'offline':
-      return { title: 'No internet', line: `Ligpit ${version} was not downloaded.`, act: 'Try again' };
+      return { title: 'Couldn’t reach GitHub', line: `Ligpit ${version} was not downloaded.`, act: 'Try again' };
     case 'stopped':
       return { title: 'The download stopped half way', line: 'Start it again when you like.', act: 'Try again' };
     case 'badFile':
@@ -46,7 +46,7 @@ function spoken(phase: UpdatePhase, windows: boolean): string {
     case 'idle':
       return '';
     case 'ask':
-      return 'Check for new versions? Once a day, Ligpit asks GitHub if there is a newer one. It sends nothing about your papers.';
+      return 'Check for new versions? Once a day, or when you press Check now, Ligpit asks GitHub if there is a newer one. It sends nothing about your papers.';
     case 'available':
       return phase.aside ? 'Update put aside.' : `Ligpit ${phase.version} is ready.`;
     case 'downloading':
@@ -140,7 +140,7 @@ export function UpdateSlip({ source, onSeeNews, soundOn = () => false, windows =
       <div className="upd-paper">
         <div className="upd-words">
           <h2>Check for new versions?</h2>
-          <p>Once a day, Ligpit asks GitHub if there is a newer one. It sends nothing about your papers.</p>
+          <p>Once a day, or when you press Check now, Ligpit asks GitHub if there is a newer one. It sends nothing about your papers.</p>
         </div>
         <div className="upd-acts">
           <button type="button" className="secondary" onClick={() => source.send({ type: 'answer', yes: true })}>Yes, check</button>

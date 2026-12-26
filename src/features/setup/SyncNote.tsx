@@ -12,8 +12,9 @@ const SERVICE: Record<SyncKind, string> = {
 export function SyncNote({ kind }: { kind: SyncKind }) {
   return (
     <p className="boxed">
-      This folder syncs with {SERVICE[kind]}. That works well. Ligpit keeps the words it reads from your files, plus
-      your notes and dates, in a hidden .ligpit folder here as readable text, so those sync too.
+      This folder syncs with {SERVICE[kind]}. That works well. Ligpit keeps the words it reads from your files, your
+      notes and dates, amounts, reminders and safe QR code details in a hidden .ligpit folder here as readable text, so
+      those sync too.
     </p>
   );
 }

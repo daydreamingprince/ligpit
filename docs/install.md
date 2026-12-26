@@ -1,7 +1,13 @@
 # Installing Ligpit
 
 Ligpit is a free desktop app that puts your receipts, bills, IDs and PDFs into
-ordinary folders you choose. It works offline and has no account. Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it. Version 0.1.0 is an early preview.
+ordinary folders you choose, and it has no account. Reading, filing, search, QR
+codes and reminders never use the internet. Your papers are never sent anywhere.
+Checking for a new version is off until you turn it on. When it is on, Ligpit
+asks GitHub about once a day. Pressing Check now asks once whether it is on or
+off. Ligpit downloads an update only when you say so. It sends nothing about
+your papers; GitHub sees your internet address, as with any website. Version
+0.1.0 is an early preview.
 
 Ligpit does not have a paid signing certificate yet. That means macOS and
 Windows show a warning the first time you open it. This page tells you what
@@ -23,7 +29,9 @@ another site.
 - **Windows WebView2:** Ligpit uses Microsoft Edge WebView2, which comes with
   Windows 11 and is often already present on updated Windows 10. If it is
   missing, the installer downloads it from Microsoft, so that one time it needs
-  the internet. Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it.
+  the internet. Your papers are never sent anywhere. Inside Ligpit, the only
+  time it uses the internet is to check for a new version, and only when you
+  allow it.
 - **Reading on Windows:** Ligpit reads photos and scans with Windows' own text
   recognition, which needs a language that supports it to be installed. iPhone
   HEIC photos also need **HEIF Image Extensions** and **HEVC Video Extensions**
@@ -77,7 +85,7 @@ To open it anyway:
 3. Scroll to **Security** and click **Open Anyway**. Apple says this button is
    available for about an hour after you try to open the app. If it is not
    there, double-click Ligpit again, then look again. Apple's Mac User Guide
-   also lists a click on **Open** just before **Open Anyway**; if you see that
+   also lists a click on **Open** before **Open Anyway**; if you see that
    button, click it. We have not been able to confirm what it looks like.
 4. The warning appears again. Click **Open**.
 5. Enter your Mac login password, then click **OK**.
@@ -165,16 +173,18 @@ any real papers.
 ## Your papers stay in your folder
 
 Ligpit does not have an account, cloud service, telemetry or ads. It reads
-papers on your own computer and works without the internet.
+papers on your own computer. Reading, filing, search, QR codes and reminders
+never use the internet. Checking for a new version is the only time Ligpit
+itself uses the internet, and only when you allow it.
 
 When you choose a folder, your filed papers live there as ordinary files that
 you can open with or without Ligpit. Ligpit also keeps a hidden `.ligpit`
-folder inside your chosen folder with the words read from your papers, plus your
-notes and dates.
+folder inside your chosen folder with the words read from your papers, your
+notes and dates, amounts, reminders and safe QR code details.
 **Keep `.ligpit` with your papers when you copy or back up the folder.** Deleting
-it does not delete your papers, but the notes and dates you typed and the pages
-you turned are lost. Ligpit can read the papers again, but it cannot bring those
-back. Removing Ligpit does not remove your papers folder.
+it does not delete your papers, but your notes, dates, amounts, reminders, QR
+code details and turned pages are lost. Ligpit can read the papers again, but it
+cannot bring those back. Removing Ligpit does not remove your papers folder.
 
 ## Remove Ligpit
 
@@ -189,8 +199,9 @@ If you turned on **Start when I log in**, open Ligpit, open **When to tell you**
 3. Drag **Ligpit** to the Trash and empty the Trash.
 
 Ligpit also keeps its settings and a search list, which holds the words read
-from your papers, in `~/Library/Application Support/app.ligpit.desktop`. Delete
-that folder too if you want those removed. The part of macOS that draws the
+from your papers and safe QR code details, in
+`~/Library/Application Support/app.ligpit.desktop`. Delete that folder too if
+you want those removed. The part of macOS that draws the
 window may also leave folders named `app.ligpit.desktop` in `~/Library/Caches`
 and `~/Library/WebKit`; delete them if they are there. (Not yet confirmed on a
 real install.) Your papers folder is not touched.
@@ -203,8 +214,8 @@ real install.) Your papers folder is not touched.
 3. Find **Ligpit**, choose **Uninstall**, and follow the uninstaller.
 
 Ligpit also keeps its settings and a search list, which holds the words read
-from your papers, in `%APPDATA%\app.ligpit.desktop`. Delete that folder too if
-you want those removed. The part of Windows that draws the window may also leave
+from your papers and safe QR code details, in `%APPDATA%\app.ligpit.desktop`.
+Delete that folder too if you want those removed. The part of Windows that draws the window may also leave
 a folder at `%LOCALAPPDATA%\app.ligpit.desktop`; delete it if it is there. (Not
 yet confirmed on a real install.) Your papers folder is not touched.
 
