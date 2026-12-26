@@ -42,6 +42,44 @@ test('popups, cards and an open drawer have edges and show what is chosen', asyn
   await filled(page, '.seg [aria-pressed="true"]', '.seg [aria-pressed="false"]');
 });
 
+test('the version beside the name has readable contrast when shown and is gone when hidden', async ({ page }) => {
+  const ratio = (page: Page) =>
+    page.evaluate(() => {
+      const parse = (value: string) => {
+        const m = value.match(/^rgba?\(([^)]+)\)$/);
+        if (!m) return null;
+        const parts = m[1]!.trim().split(/[\s,/]+/).filter(Boolean).map(Number);
+        return { r: parts[0]!, g: parts[1]!, b: parts[2]!, a: parts[3] ?? 1 };
+      };
+      const channel = (value: number) => {
+        const n = value / 255;
+        return n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+      };
+      const lum = (c: { r: number; g: number; b: number }) => 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b);
+      const version = document.querySelector<HTMLElement>('.about-name-version')!;
+      const fg = parse(getComputedStyle(version).color)!;
+      const bg = parse(getComputedStyle(document.querySelector<HTMLElement>('.top')!).backgroundColor)!;
+      const a = lum(fg);
+      const b = lum(bg);
+      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    });
+
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    for (const [width, height] of [[960, 640], [1024, 640], [1200, 780], [1440, 900]] as const) {
+      await page.setViewportSize({ width, height });
+      await show(page, SCREENS.find((screen) => screen.name === 'desk-4')!, 100);
+      const version = page.locator('.about-name-version');
+      if (width >= 1200) {
+        await expect(version).toBeVisible();
+        expect(await ratio(page)).toBeGreaterThanOrEqual(4.5);
+      } else {
+        await expect(version).toBeHidden();
+      }
+    }
+  }
+});
+
 test('a searched word stays readable and a button that is off looks off', async ({ page }) => {
   await open(page, 'search');
   await filled(page, '.hit[aria-selected="true"]', '.hit[aria-selected="false"]');

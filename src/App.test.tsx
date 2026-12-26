@@ -207,7 +207,7 @@ describe('the desk', () => {
 
   it('opens the About links by name and shows the plain failure line', async () => {
     const core = await open({ inbox: two() });
-    fireEvent.click(screen.getByRole('button', { name: 'About Ligpit' }));
+    fireEvent.click(screen.getByRole('button', { name: /^About Ligpit/ }));
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Support Ligpit' }));
     });
@@ -379,7 +379,7 @@ describe('QR codes does not take the keyboard from what opened over it', () => {
     const timer = holdNextTimer();
     await press('q');
     timer.restore();
-    fireEvent.click(screen.getByRole('button', { name: 'About Ligpit' }));
+    fireEvent.click(screen.getByRole('button', { name: /^About Ligpit/ }));
     const about = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('.about');
       if (!found) throw new Error('about not open');

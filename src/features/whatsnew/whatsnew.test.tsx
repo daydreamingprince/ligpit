@@ -36,7 +36,7 @@ const sample = () =>
 async function open(load?: typeof source.load) {
   if (load) source.load = load;
   render(<AboutName />);
-  fireEvent.click(screen.getByRole('button', { name: 'About Ligpit' }));
+  fireEvent.click(screen.getByRole('button', { name: /^About Ligpit/ }));
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'What’s new' }));
   });
@@ -64,7 +64,7 @@ describe('What’s new', () => {
     expect(screen.getByRole('button', { name: 'What’s new' })).toHaveFocus();
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.getByRole('button', { name: 'About Ligpit' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: /^About Ligpit/ })).toHaveFocus();
     expect(outside).not.toHaveBeenCalled();
     window.removeEventListener('keydown', outside);
   });
