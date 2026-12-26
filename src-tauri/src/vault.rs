@@ -2235,7 +2235,7 @@ fn qr_record_issue(error: &crate::qr::QrStoreError) -> (IssueKind, String) {
             "QR record is too large".to_string(),
         ),
         crate::qr::QrStoreError::Write { .. } => (
-            IssueKind::CorruptMetadata,
+            IssueKind::MetadataWriteFailed,
             "QR record could not be saved".to_string(),
         ),
         _ => (

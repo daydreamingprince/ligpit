@@ -32,12 +32,14 @@ export interface Note {
 }
 
 const DETAILS = '.ligpit/metadata';
+/** Amounts and codes are kept beside the details, and a syncing folder can copy them the same way. */
+const EXTRA_COPY = /^\.ligpit\/(money|qr)\//;
 
 export function groupOf({ kind, relPath, detail }: VaultIssue): Group | null {
   const record = relPath?.startsWith(`${DETAILS}/`) ?? false;
   switch (kind) {
     case 'ambiguousMetadata':
-      return record ? 'twoVersions' : 'unsure';
+      return record || EXTRA_COPY.test(relPath ?? '') ? 'twoVersions' : 'unsure';
     case 'migrationDeferred':
       return detail.includes('the earlier file is still') ? 'copied' : 'waiting';
     case 'migrationFailed':

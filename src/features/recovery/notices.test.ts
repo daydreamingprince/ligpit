@@ -11,6 +11,9 @@ beforeEach(() => localStorage.clear());
 describe('which findings are worth words', () => {
   it.each([
     [copy(' (conflicted copy)'), 'twoVersions'],
+    [issue('ambiguousMetadata', `.ligpit/money/${hash} (conflicted copy).json`), 'twoVersions'],
+    [issue('ambiguousMetadata', `.ligpit/qr/${hash} (conflicted copy).json`), 'twoVersions'],
+    [issue('metadataWriteFailed', 'QR Codes/Wi-Fi/home.png'), null],
     [issue('ambiguousMetadata', 'Bills/2026/power.pdf', 'multiple metadata records match this path'), 'unsure'],
     [issue('migrationDeferred', 'Bills/a.pdf', 'metadata migration held: the earlier file is still in the Vault'), 'copied'],
     [issue('migrationDeferred', 'Bills/a.pdf', 'metadata migration held: the scan is incomplete'), 'waiting'],
