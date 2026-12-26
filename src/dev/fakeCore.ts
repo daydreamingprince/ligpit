@@ -1468,7 +1468,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const record = {
         version: 1,
         sha256: view.sha256,
-        last_known_rel_path: `QR Codes/Other/${view.filename}`,
+        last_known_rel_path: `QR Codes/Unknown/${view.filename}`,
         kind: 'other' as const,
         person_label: label,
         app_label: null,

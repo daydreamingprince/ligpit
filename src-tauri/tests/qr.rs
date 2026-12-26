@@ -995,7 +995,53 @@ fn unsure_payloads_are_other_and_ask_for_kind() {
     );
     assert_eq!(QrKind::Wifi.display_name(), "Wi-Fi");
     assert_eq!(QrKind::TicketOrPass.display_name(), "Ticket or pass");
-    assert_eq!(QrKind::SignInCode.display_name(), "Sign-in code");
+    assert_eq!(QrKind::SignInCode.display_name(), "Login code");
+    assert_eq!(QrKind::Other.display_name(), "Unknown");
+}
+
+#[test]
+fn kind_display_words_match_the_app_kind_names_for_every_kind() {
+    let model_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/features/qr/model.ts");
+    let source = fs::read_to_string(&model_path).expect("read the app QR model");
+    let start = source
+        .find("export const KIND_NAME")
+        .expect("KIND_NAME block in the app QR model");
+    let rest = &source[start..];
+    let open = rest.find('{').expect("KIND_NAME object start");
+    let close = rest[open..].find('}').expect("KIND_NAME object end") + open;
+    let body = &rest[open + 1..close];
+
+    let mut model: Vec<(String, String)> = Vec::new();
+    for line in body.lines() {
+        let line = line.trim().trim_end_matches(',');
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        let (key, value) = line
+            .split_once(':')
+            .expect("kind entry has a key and a word");
+        let key = key.trim().trim_matches(['\'', '"']).to_string();
+        let value = value.trim().trim_matches(['\'', '"']).to_string();
+        model.push((key, value));
+    }
+
+    assert_eq!(
+        model.len(),
+        QrKind::ALL.len(),
+        "the app model should name every kind once: {model:?}"
+    );
+    for kind in QrKind::ALL {
+        let (_, word) = model
+            .iter()
+            .find(|(key, _)| key == kind.as_str())
+            .unwrap_or_else(|| panic!("the app model is missing kind {}", kind.as_str()));
+        assert_eq!(
+            kind.display_name(),
+            word,
+            "Rust display words differ from the app model for {}",
+            kind.as_str()
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

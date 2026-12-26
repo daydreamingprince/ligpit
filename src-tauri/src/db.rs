@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use thiserror::Error;
 
-pub const SCHEMA_VERSION: i32 = 3;
+pub const SCHEMA_VERSION: i32 = 4;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS files (
@@ -399,6 +399,27 @@ fn migrate(conn: &mut Connection) -> Result<(), DbError> {
                   metadata_rel_path TEXT, metadata_has_rotation INTEGER NOT NULL DEFAULT 0,
                   ocr_mtime_ns INTEGER, ocr_size INTEGER, ocr_valid INTEGER NOT NULL DEFAULT 1
                 );",
+            ) {
+                if looks_like_wrong_schema(&error) {
+                    return Err(DbError::WrongSchema {
+                        detail: error.to_string(),
+                    });
+                }
+                return Err(DbError::Sqlite(error));
+            }
+        }
+        if version < 4 {
+            // The QR kind display words changed. Forget the marks that say
+            // saved record search words match this build, so the next open
+            // reads each QR record once and writes the current words; later
+            // opens read no records again.
+            if let Err(error) = tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS qr_search_marks (
+                  sha256 TEXT PRIMARY KEY,
+                  mtime_ns INTEGER NOT NULL,
+                  size INTEGER NOT NULL
+                );
+                DELETE FROM qr_search_marks;",
             ) {
                 if looks_like_wrong_schema(&error) {
                     return Err(DbError::WrongSchema {

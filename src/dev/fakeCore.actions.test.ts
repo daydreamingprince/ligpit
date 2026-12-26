@@ -920,7 +920,7 @@ const steps: { rust: string; run: () => Promise<void> }[] = [
       expect(await refusal(qrOpenLink('home-wifi', 0))).toMatchObject({ code: 'invalidLink', message: 'That link isn’t available.' });
       const saved = await qrSetLabels('home-wifi', 'other', '  Lobby  ', 'Sample App');
       expect(saved).toMatchObject({ kind: 'other', person_label: 'Lobby', app_label: 'Sample App' });
-      expect(saved.last_known_rel_path).toBe('QR Codes/Other/Lobby_Sample-App_QR.png');
+      expect(saved.last_known_rel_path).toBe('QR Codes/Unknown/Lobby_Sample-App_QR.png');
       expect(await refusal(qrSetLabels('home-wifi', 'payment', 'x'.repeat(81), null))).toMatchObject({ code: 'invalidLabel' });
       const restored = await undoFiling((await qrOpen('home-wifi')).id);
       expect(restored.file).toMatchObject({ path: 'QR Codes/Wi-Fi/home-wifi.png', id: expect.any(Number) });
@@ -934,7 +934,7 @@ const steps: { rust: string; run: () => Promise<void> }[] = [
       const paper = fake(2, 'receipt', { date: '2026-04-20' });
       const core = installFakeCore({ inbox: [code, paper], qr: [] });
       const kept = await qrKeep(1);
-      expect(kept.path).toMatch(/^QR Codes\/Other\//);
+      expect(kept.path).toMatch(/^QR Codes\/Unknown\//);
       expect(kept.sha256).toBe(code.view.sha256);
       expect(await qrList()).toHaveLength(1);
       expect((await listInbox()).map((file) => file.id)).toEqual([2]);
@@ -949,7 +949,7 @@ const steps: { rust: string; run: () => Promise<void> }[] = [
       expect(await qrList()).toEqual([]);
       expect((await listInbox()).map((file) => file.id)).toEqual([1, 2]);
       const undoNot = await undoFiling(1);
-      expect(undoNot.file.path).toMatch(/^QR Codes\/Other\//);
+      expect(undoNot.file.path).toMatch(/^QR Codes\/Unknown\//);
       expect(await qrList()).toHaveLength(1);
       await fileFile(2, { shelf: 'Receipts' });
       expect(await refusal(qrKeep(2))).toMatchObject({ code: 'notInInbox', message: 'Only a picture waiting on your desk can go to QR codes. A filed paper stays filed.' });
