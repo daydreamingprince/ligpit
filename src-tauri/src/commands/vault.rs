@@ -268,7 +268,9 @@ impl AppState {
         match settings::read_settings(&self.app_data_dir) {
             Ok(current) => Ok(current),
             Err(settings::SettingsError::Corrupt { .. })
-            | Err(settings::SettingsError::TooLarge { .. }) => {
+            | Err(settings::SettingsError::TooLarge { .. })
+            | Err(settings::SettingsError::Link { .. })
+            | Err(settings::SettingsError::NotFile { .. }) => {
                 settings::keep_aside_broken_settings(&self.app_data_dir).map_err(|_| {
                     CommandError::new("settingsUnreadable", super::SETTINGS_UNREADABLE_MESSAGE)
                 })?;

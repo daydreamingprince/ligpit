@@ -952,11 +952,20 @@ struct PendingMeta {
     date: String,
     notes: String,
     raw_json: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    package_bytes: Option<u64>,
 }
 
 fn prepare_updates_dir(app_data: &Path) -> Result<(), UpdateError> {
     let dir = updates_dir(app_data);
-    fs::create_dir_all(&dir).map_err(|error| file_error(&error))?;
+    match fsops::entry_kind_no_follow(&dir) {
+        Ok(Some(fsops::EntryKind::Dir)) => {}
+        Ok(Some(fsops::EntryKind::Link)) | Ok(Some(_)) => return Err(UpdateError::Storage),
+        Ok(None) => {
+            fs::create_dir_all(&dir).map_err(|error| file_error(&error))?;
+        }
+        Err(error) => return Err(file_error(&error)),
+    }
     let _ = fsops::set_private_dir_permissions(&dir);
     Ok(())
 }
@@ -1007,12 +1016,16 @@ pub fn save_cached(
         date: release.date.clone(),
         notes: release.notes.clone(),
         raw_json: release.raw_json.clone(),
+        package_bytes: Some(bytes.len() as u64),
     };
     let meta_bytes = serde_json::to_vec_pretty(&meta)
         .map_err(|_| UpdateError::BadFile("the update details are not valid".to_string()))?;
     let package_path = pending_pkg_path(app_data);
     let meta_path = pending_meta_path(app_data);
-    let previous_pkg = fs::read(&package_path).ok();
+    let previous_pkg = match fsops::entry_kind_no_follow(&package_path) {
+        Ok(Some(fsops::EntryKind::File)) => fs::read(&package_path).ok(),
+        _ => None,
+    };
     write_atomic(&package_path, bytes)?;
     if let Err(error) = write_atomic(&meta_path, &meta_bytes) {
         match previous_pkg {
@@ -1038,6 +1051,14 @@ pub fn save_cached(
 pub fn load_cached_meta(app_data: &Path, policy: &UpdatePolicy) -> Option<CachedUpdate> {
     let meta_path = pending_meta_path(app_data);
     let pkg_path = pending_pkg_path(app_data);
+    match fsops::entry_kind_no_follow(&meta_path) {
+        Ok(Some(fsops::EntryKind::File)) => {}
+        Ok(None) => return None,
+        _ => {
+            remove_cached(app_data);
+            return None;
+        }
+    }
     let meta_bytes = fs::read(&meta_path).ok()?;
     if meta_bytes.len() > policy.max_manifest_bytes.saturating_add(4096) {
         remove_cached(app_data);
@@ -1050,8 +1071,28 @@ pub fn load_cached_meta(app_data: &Path, policy: &UpdatePolicy) -> Option<Cached
             return None;
         }
     };
-    let pkg_meta = fs::metadata(&pkg_path).ok()?;
+    if !matches!(
+        fsops::entry_kind_no_follow(&pkg_path),
+        Ok(Some(fsops::EntryKind::File))
+    ) {
+        remove_cached(app_data);
+        return None;
+    }
+    let pkg_meta = match fs::symlink_metadata(&pkg_path) {
+        Ok(meta) => meta,
+        Err(_) => {
+            remove_cached(app_data);
+            return None;
+        }
+    };
     if !pkg_meta.is_file() || pkg_meta.len() == 0 || pkg_meta.len() > policy.max_update_bytes {
+        remove_cached(app_data);
+        return None;
+    }
+    if meta
+        .package_bytes
+        .is_some_and(|expected| expected != pkg_meta.len())
+    {
         remove_cached(app_data);
         return None;
     }
@@ -1068,10 +1109,17 @@ pub fn load_cached_meta(app_data: &Path, policy: &UpdatePolicy) -> Option<Cached
 }
 
 pub fn remove_cached(app_data: &Path) {
+    let dir = updates_dir(app_data);
+    if !matches!(
+        fsops::entry_kind_no_follow(&dir),
+        Ok(Some(fsops::EntryKind::Dir))
+    ) {
+        return;
+    }
     let _ = fs::remove_file(pending_meta_path(app_data));
     let _ = fs::remove_file(pending_pkg_path(app_data));
     // Only succeeds when the folder is empty, so a kept partial file stays.
-    let _ = fs::remove_dir(updates_dir(app_data));
+    let _ = fs::remove_dir(&dir);
 }
 
 /// Removes temporary files left by a save that was interrupted when Ligpit
@@ -1090,7 +1138,13 @@ pub fn cleanup_partial_saves(app_data: &Path) {
     }
     let pkg = pending_pkg_path(app_data);
     let meta = pending_meta_path(app_data);
-    if pkg.is_file() != meta.is_file() {
+    let is_file = |path: &Path| {
+        matches!(
+            fsops::entry_kind_no_follow(path),
+            Ok(Some(fsops::EntryKind::File))
+        )
+    };
+    if is_file(&pkg) != is_file(&meta) {
         let _ = fs::remove_file(&pkg);
         let _ = fs::remove_file(&meta);
     }

@@ -204,7 +204,10 @@ pub fn update_settings_or_repair<R>(
     let _guard = lock_settings();
     let mut settings = match read_settings(app_data_dir) {
         Ok(settings) => settings,
-        Err(SettingsError::Corrupt { .. }) | Err(SettingsError::TooLarge { .. }) => {
+        Err(SettingsError::Corrupt { .. })
+        | Err(SettingsError::TooLarge { .. })
+        | Err(SettingsError::Link { .. })
+        | Err(SettingsError::NotFile { .. }) => {
             keep_aside_broken_settings(app_data_dir)?;
             Settings::default()
         }
@@ -284,22 +287,19 @@ pub fn keep_aside_broken_settings(app_data_dir: &Path) -> Result<Option<PathBuf>
     let path = settings_path(app_data_dir);
     match kind_of(&path)? {
         None => return Ok(None),
-        Some(EntryKind::File) => {}
-        Some(EntryKind::Link) => return Err(SettingsError::Link { path }),
-        Some(_) => return Err(SettingsError::NotFile { path }),
+        Some(EntryKind::File) => match read_settings(app_data_dir) {
+            Ok(_) => return Ok(None),
+            Err(SettingsError::Corrupt { .. }) | Err(SettingsError::TooLarge { .. }) => {}
+            Err(error) => return Err(error),
+        },
+        Some(EntryKind::Link) | Some(_) => {}
     }
-    match read_settings(app_data_dir) {
-        Ok(_) => Ok(None),
-        Err(SettingsError::Corrupt { .. }) | Err(SettingsError::TooLarge { .. }) => {
-            let target = next_broken_settings_path(app_data_dir);
-            fs::rename(&path, &target).map_err(|source| SettingsError::Io {
-                path: path.clone(),
-                source,
-            })?;
-            Ok(Some(target))
-        }
-        Err(error) => Err(error),
-    }
+    let target = next_broken_settings_path(app_data_dir);
+    fs::rename(&path, &target).map_err(|source| SettingsError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(Some(target))
 }
 
 pub fn set_mute(app_data_dir: &Path, mute: bool) -> Result<Settings, SettingsError> {

@@ -398,10 +398,20 @@ fn migrate(conn: &mut Connection) -> Result<(), DbError> {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
     }
-    // Auxiliary table added without a schema bump so 0.2 indexes keep their
-    // version and still open in either direction.
+    // Auxiliary tables can be rebuilt from the Vault, so a missing one is
+    // created again even when the main schema version is already current.
     if let Err(error) = conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS ocr_code_marks (
+        "CREATE TABLE IF NOT EXISTS record_stamps (
+          sha256 TEXT PRIMARY KEY,
+          metadata_mtime_ns INTEGER, metadata_size INTEGER, metadata_valid INTEGER NOT NULL DEFAULT 1,
+          metadata_rel_path TEXT, metadata_has_rotation INTEGER NOT NULL DEFAULT 0,
+          ocr_mtime_ns INTEGER, ocr_size INTEGER, ocr_valid INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE IF NOT EXISTS file_id_highwater (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          last_id INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS ocr_code_marks (
           sha256 TEXT PRIMARY KEY,
           ocr_mtime_ns INTEGER NOT NULL,
           ocr_size INTEGER NOT NULL,
@@ -465,6 +475,10 @@ fn verify_schema(conn: &Connection) -> Result<(), DbError> {
         files_query.as_str(),
         "SELECT id, sha256, due_date, note, state, snoozed_until FROM reminders LIMIT 0",
         "SELECT file_id, name, ocr_text FROM files_fts LIMIT 0",
+        "SELECT sha256, metadata_mtime_ns, metadata_size, metadata_valid, metadata_rel_path, metadata_has_rotation, ocr_mtime_ns, ocr_size, ocr_valid FROM record_stamps LIMIT 0",
+        "SELECT id, last_id FROM file_id_highwater LIMIT 0",
+        "SELECT sha256, ocr_mtime_ns, ocr_size, code_check FROM ocr_code_marks LIMIT 0",
+        "SELECT sha256, mtime_ns, size, search_text FROM qr_record_stamps LIMIT 0",
     ];
     for query in queries {
         if let Err(error) = conn.prepare(query) {

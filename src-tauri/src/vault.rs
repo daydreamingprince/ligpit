@@ -2222,22 +2222,122 @@ fn qr_record_issue(error: &crate::qr::QrStoreError) -> (IssueKind, String) {
             IssueKind::NewerMetadata,
             "newer QR record left as it is".to_string(),
         ),
-        crate::qr::QrStoreError::Corrupt { .. }
-        | crate::qr::QrStoreError::InvalidField { .. }
-        | crate::qr::QrStoreError::InvalidPath { .. }
-        | crate::qr::QrStoreError::InvalidHash
-        | crate::qr::QrStoreError::HashMismatch { .. } => (
+        crate::qr::QrStoreError::Link { .. } | crate::qr::QrStoreError::NotDirectory { .. } => (
+            IssueKind::CorruptMetadata,
+            "linked QR record path not used".to_string(),
+        ),
+        crate::qr::QrStoreError::NotFile { .. } => (
+            IssueKind::CorruptMetadata,
+            "QR record path is not a file".to_string(),
+        ),
+        crate::qr::QrStoreError::TooLarge { .. } => (
+            IssueKind::CorruptMetadata,
+            "QR record is too large".to_string(),
+        ),
+        crate::qr::QrStoreError::Write { .. } => (
+            IssueKind::CorruptMetadata,
+            "QR record could not be saved".to_string(),
+        ),
+        _ => (
             IssueKind::CorruptMetadata,
             "QR record left as it is".to_string(),
         ),
-        crate::qr::QrStoreError::Link { .. } | crate::qr::QrStoreError::NotDirectory { .. } => (
-            IssueKind::SkippedLink,
-            "linked QR record path not used".to_string(),
-        ),
-        _ => (
-            IssueKind::MetadataWriteFailed,
-            "QR record could not be saved".to_string(),
-        ),
+    }
+}
+
+fn report_money_record_issues(
+    vault: &Path,
+    issues: &mut Vec<VaultIssue>,
+    recovery: &mut Vec<VaultIssue>,
+) {
+    let dir = vault.join(".ligpit").join("money");
+    let report =
+        |issues: &mut Vec<VaultIssue>, recovery: &mut Vec<VaultIssue>, issue: VaultIssue| {
+            issues.push(issue.clone());
+            recovery.push(issue);
+        };
+    match kind_of(&dir) {
+        Ok(Some(EntryKind::Dir)) => {}
+        Ok(None) => return,
+        Ok(Some(_)) | Err(_) => {
+            report(
+                issues,
+                recovery,
+                VaultIssue {
+                    kind: IssueKind::CorruptMetadata,
+                    rel_path: Some(".ligpit/money".to_string()),
+                    detail: "money records folder is not usable".to_string(),
+                },
+            );
+            return;
+        }
+    }
+    let entries = match sorted_entries(&dir) {
+        Ok(entries) => entries,
+        Err(_) => {
+            report(
+                issues,
+                recovery,
+                VaultIssue {
+                    kind: IssueKind::CorruptMetadata,
+                    rel_path: Some(".ligpit/money".to_string()),
+                    detail: "money records folder could not be read".to_string(),
+                },
+            );
+            return;
+        }
+    };
+    for sorted in entries {
+        let Some(name) = sorted.name.to_str() else {
+            continue;
+        };
+        if is_ignored_name(name) {
+            continue;
+        }
+        let Some(canonical) = metadata_conflict_copy_hash(name) else {
+            continue;
+        };
+        report(
+            issues,
+            recovery,
+            VaultIssue {
+                kind: IssueKind::AmbiguousMetadata,
+                rel_path: Some(format!(".ligpit/money/{name}")),
+                detail: format!("conflict copy of money record {canonical}; kept and not merged"),
+            },
+        );
+    }
+}
+
+fn report_qr_conflict_copies(
+    vault: &Path,
+    issues: &mut Vec<VaultIssue>,
+    recovery: &mut Vec<VaultIssue>,
+) {
+    let dir = crate::qr::qr_dir(vault);
+    if !matches!(kind_of(&dir), Ok(Some(EntryKind::Dir))) {
+        return;
+    }
+    let Ok(entries) = sorted_entries(&dir) else {
+        return;
+    };
+    for sorted in entries {
+        let Some(name) = sorted.name.to_str() else {
+            continue;
+        };
+        if is_ignored_name(name) {
+            continue;
+        }
+        let Some(canonical) = metadata_conflict_copy_hash(name) else {
+            continue;
+        };
+        let issue = VaultIssue {
+            kind: IssueKind::AmbiguousMetadata,
+            rel_path: Some(format!(".ligpit/qr/{name}")),
+            detail: format!("conflict copy of QR record {canonical}; kept and not merged"),
+        };
+        issues.push(issue.clone());
+        recovery.push(issue);
     }
 }
 
@@ -2248,6 +2348,7 @@ fn repair_qr_records(
     root: &Path,
     files: &[ScannedFile],
     issues: &mut Vec<VaultIssue>,
+    recovery: &mut Vec<VaultIssue>,
     cache: Option<&RecordCache>,
     updates: &mut Vec<db::QrRecordStamp>,
 ) {
@@ -2297,13 +2398,25 @@ fn repair_qr_records(
                     }
                     Err(error) => {
                         let (kind, detail) = qr_record_issue(&error);
-                        push_issue(issues, kind, Some(file.rel_path.clone()), detail);
+                        let issue = VaultIssue {
+                            kind,
+                            rel_path: Some(file.rel_path.clone()),
+                            detail,
+                        };
+                        issues.push(issue.clone());
+                        recovery.push(issue);
                     }
                 }
             }
             Err(error) => {
                 let (kind, detail) = qr_record_issue(&error);
-                push_issue(issues, kind, Some(file.rel_path.clone()), detail);
+                let issue = VaultIssue {
+                    kind,
+                    rel_path: Some(file.rel_path.clone()),
+                    detail,
+                };
+                issues.push(issue.clone());
+                recovery.push(issue);
             }
         }
     }
@@ -2471,7 +2584,16 @@ fn scan_vault_inner(
     let mut files = walk.files;
     files.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
     let mut qr_updates: Vec<db::QrRecordStamp> = Vec::new();
-    repair_qr_records(&root, &files, &mut issues, cache, &mut qr_updates);
+    repair_qr_records(
+        &root,
+        &files,
+        &mut issues,
+        &mut recovery,
+        cache,
+        &mut qr_updates,
+    );
+    report_money_record_issues(&root, &mut issues, &mut recovery);
+    report_qr_conflict_copies(&root, &mut issues, &mut recovery);
     let scan_complete = walk.complete;
     let migration_complete = scan_complete && !migration_possible_old_hash;
     let present_hashes: HashSet<&str> = files.iter().map(|file| file.sha256.as_str()).collect();
