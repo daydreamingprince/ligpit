@@ -5,8 +5,71 @@
 <id>https://ligpit.princegrivialde.dev/changelog/</id>
 <link href="https://ligpit.princegrivialde.dev/changelog/"/>
 <link rel="self" type="application/atom+xml" href="https://ligpit.princegrivialde.dev/changelog/feed.xml"/>
-<updated>2026-12-24T00:00:00Z</updated>
+<updated>2026-12-26T01:22:30Z</updated>
 <author><name>Ligpit</name></author>
+<entry>
+<title>In progress, not released yet</title>
+<id>https://ligpit.princegrivialde.dev/changelog/#unreleased</id>
+<link href="https://ligpit.princegrivialde.dev/changelog/#unreleased"/>
+<updated>2026-12-26T01:22:30Z</updated>
+<content type="html">&lt;p&gt;Kumusta! This is what is new since 0.1.0. Ligpit is still an early preview, so please keep your own copy of anything you cannot lose.&lt;/p&gt;
+&lt;section class=&quot;section&quot;&gt;
+&lt;h3&gt;What you can do&lt;/h3&gt;
+&lt;h4&gt;Amounts&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;Ligpit reads the total on a receipt, bill or warranty and puts it in the sentence, with its currency. Check it before you file.&lt;/li&gt;
+&lt;li&gt;If a shop's papers don't show a currency, choose it once. Ligpit remembers it for that shop.&lt;/li&gt;
+&lt;li&gt;Change an amount later, or say it was money in. The amount stays with the paper.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Reminders&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;Set a reminder on a filed paper, for a bill to pay or a warranty that runs out. Coming Up shows what is ahead and what is late.&lt;/li&gt;
+&lt;li&gt;Notices are off until you turn them on. Choose how early each kind of paper tells you.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;QR codes&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;Drop in screenshots of QR codes. Ligpit sorts them by kind and keeps them on their own screen. Press Q to see it.&lt;/li&gt;
+&lt;li&gt;Wi-Fi passwords, sign-in secrets and full account numbers from a code are not saved in the words, the search or the records.&lt;/li&gt;
+&lt;li&gt;A link shows its site, and any warning, before you open it.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;The app&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;Ligpit can start when you log in, so notices can reach you. Start when I log in is off until you turn it on.&lt;/li&gt;
+&lt;li&gt;Get new versions from inside Ligpit. Checking is off until you say yes.&lt;/li&gt;
+&lt;li&gt;On Windows, remove a paper you don't want. It goes to the Recycle Bin, and Undo puts it back.&lt;/li&gt;
+&lt;li&gt;The version now sits beside the Ligpit name.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;h4&gt;Repairs&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;Ligpit reads dates, amounts and shop names more carefully.&lt;/li&gt;
+&lt;li&gt;Undo now follows papers that were moved or copied.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;
+&lt;section class=&quot;section&quot;&gt;
+&lt;h3&gt;Your papers stay yours&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;No account, no tracking, no ads. Your papers are never sent anywhere.&lt;/li&gt;
+&lt;li&gt;Reading, filing, search, QR codes and reminders never use the internet. (On Windows, the installer may download Microsoft's WebView2 once, if your computer does not have it.)&lt;/li&gt;
+&lt;li&gt;If you turn on checking for new versions, Ligpit asks GitHub about once a day, and downloads one only when you say so. It sends nothing about your papers. GitHub sees your internet address, as with any website.&lt;/li&gt;
+&lt;li&gt;Ligpit keeps the words it reads, with your notes, dates, amounts and reminders, in a hidden &lt;code&gt;.ligpit&lt;/code&gt; folder inside your folder. If that folder syncs to a cloud service, those sync too.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;
+&lt;section class=&quot;section known&quot;&gt;
+&lt;h3&gt;Known problems&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;Ligpit can guess wrong. Read the sentence before you press Enter, above all the date and the amount.&lt;/li&gt;
+&lt;li&gt;The Mac version needs an Apple Silicon Mac with macOS 13 or later.&lt;/li&gt;
+&lt;li&gt;I have not tried the Windows version by hand yet. Automated checks build and test it.&lt;/li&gt;
+&lt;li&gt;Ligpit is unsigned, so your computer warns you the first time you open it, and may warn you again after an update.&lt;/li&gt;
+&lt;li&gt;Updating from one published version to the next has not been tried by hand yet.&lt;/li&gt;
+&lt;li&gt;On a Mac, the first photo can take a few minutes, and reading sometimes pauses. You can file by hand while you wait.&lt;/li&gt;
+&lt;li&gt;Locked PDFs are not read. You can still name them and file them.&lt;/li&gt;
+&lt;li&gt;There is no button to change your folder yet. The Help page says how.&lt;/li&gt;
+&lt;li&gt;Phone photos, PDF tools and the Money page are not in this version.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;/section&gt;
+&lt;p&gt;Ligpit is free, and it will stay free. Salamat for trying it.&lt;/p&gt;</content>
+</entry>
 <entry>
 <title>Version 0.1.0</title>
 <id>https://ligpit.princegrivialde.dev/changelog/#v0-1-0</id>

@@ -21,7 +21,7 @@ You can also find it under the repository's **Security** tab, under **Report a v
 
 ## What is in scope
 
-Ligpit is a desktop app for people's personal documents. Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it. These areas are in scope:
+Ligpit is a desktop app for people's personal documents. Your papers are never sent anywhere. Reading, filing, search, QR codes and reminders never use the internet. Checking for new versions is off until you turn it on. Then Ligpit asks GitHub about once a day, and downloads a new version only when you say so. It sends nothing about your papers; GitHub sees your internet address, as with any website. These areas are in scope:
 
 - **Blacking out PDFs** (planned, not built yet): a blacked-out copy that still leaks hidden content through extracted text, metadata, annotations, old revisions, hidden streams, backups, `.ligpit` files or the search list.
 - **Sending photos from your phone** (planned, not built yet): a pairing or token bypass, secret leakage in URLs, logs or requests, missing upload limits, binding to an address other than the chosen LAN address, or a session that stays open after the dialog closes.

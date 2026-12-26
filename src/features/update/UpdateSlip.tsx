@@ -18,7 +18,7 @@ export const amount = (received: number, total: number | null) =>
 function failureWords(why: Failure, version: string, windows: boolean) {
   switch (why) {
     case 'offline':
-      return { title: 'No internet', line: `Ligpit ${version} was not downloaded.`, act: 'Try again' };
+      return { title: 'Couldn’t reach GitHub', line: `Ligpit ${version} was not downloaded.`, act: 'Try again' };
     case 'stopped':
       return { title: 'The download stopped half way', line: 'Start it again when you like.', act: 'Try again' };
     case 'badFile':

@@ -51,7 +51,7 @@ describe('FirstRun', () => {
 
   it('says a folder already has files', async () => {
     await open({ folders: { [path]: { exists: true, hasFiles: true } } });
-    expect(await screen.findByText(/^This folder already has files\. Ligpit will leave them where they are/)).toHaveTextContent('It only reads what is in Inbox and the six drawers.');
+    expect(await screen.findByText(/^This folder already has files\. Ligpit will leave them where they are/)).toHaveTextContent('It reads what is in Inbox, the six drawers and QR Codes.');
     expect(screen.queryByText(/searchable/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Use this folder' })).toBeEnabled();
   });

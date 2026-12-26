@@ -22,7 +22,7 @@ export function AboutUpdates({ source }: { source: UpdateSource }) {
   const result = look === 'looking'
     ? 'Looking…'
     : look === 'noInternet'
-      ? 'No internet, so Ligpit couldn’t look. Try again later.'
+      ? 'Ligpit couldn’t reach GitHub. Try again later.'
       : newer
         ? `Ligpit ${newer} is ready. It is on your desk.`
         : look === 'newest'
@@ -37,7 +37,7 @@ export function AboutUpdates({ source }: { source: UpdateSource }) {
       <p className="fine" id="upd-about-how">
         {checking
           ? 'Once a day, Ligpit asks GitHub if there is a newer one. It sends nothing about your papers.'
-          : 'Off. Ligpit asks GitHub only when you press Check now.'}
+          : 'Off. Ligpit asks GitHub only when you turn this on or press Check now.'}
       </p>
       <div className="upd-about-foot">
         <div>

@@ -6,6 +6,60 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+Kumusta! This is what is new since 0.1.0. Ligpit is still an early preview, so please keep your own copy of anything you cannot lose.
+
+### What you can do
+
+**Amounts**
+
+- Ligpit reads the total on a receipt, bill or warranty and puts it in the sentence, with its currency. Check it before you file.
+- If a shop's papers don't show a currency, choose it once. Ligpit remembers it for that shop.
+- Change an amount later, or say it was money in. The amount stays with the paper.
+
+**Reminders**
+
+- Set a reminder on a filed paper, for a bill to pay or a warranty that runs out. Coming Up shows what is ahead and what is late.
+- Notices are off until you turn them on. Choose how early each kind of paper tells you.
+
+**QR codes**
+
+- Drop in screenshots of QR codes. Ligpit sorts them by kind and keeps them on their own screen. Press Q to see it.
+- Wi-Fi passwords, sign-in secrets and full account numbers from a code are not saved in the words, the search or the records.
+- A link shows its site, and any warning, before you open it.
+
+**The app**
+
+- Ligpit can start when you log in, so notices can reach you. Start when I log in is off until you turn it on.
+- Get new versions from inside Ligpit. Checking is off until you say yes.
+- On Windows, remove a paper you don't want. It goes to the Recycle Bin, and Undo puts it back.
+- The version now sits beside the Ligpit name.
+
+**Repairs**
+
+- Ligpit reads dates, amounts and shop names more carefully.
+- Undo now follows papers that were moved or copied.
+
+### Your papers stay yours
+
+- No account, no tracking, no ads. Your papers are never sent anywhere.
+- Reading, filing, search, QR codes and reminders never use the internet. (On Windows, the installer may download Microsoft's WebView2 once, if your computer does not have it.)
+- If you turn on checking for new versions, Ligpit asks GitHub about once a day, and downloads one only when you say so. It sends nothing about your papers. GitHub sees your internet address, as with any website.
+- Ligpit keeps the words it reads, with your notes, dates, amounts and reminders, in a hidden `.ligpit` folder inside your folder. If that folder syncs to a cloud service, those sync too.
+
+### Known problems
+
+- Ligpit can guess wrong. Read the sentence before you press Enter, above all the date and the amount.
+- The Mac version needs an Apple Silicon Mac with macOS 13 or later.
+- I have not tried the Windows version by hand yet. Automated checks build and test it.
+- Ligpit is unsigned, so your computer warns you the first time you open it, and may warn you again after an update.
+- Updating from one published version to the next has not been tried by hand yet.
+- On a Mac, the first photo can take a few minutes, and reading sometimes pauses. You can file by hand while you wait.
+- Locked PDFs are not read. You can still name them and file them.
+- There is no button to change your folder yet. The Help page says how.
+- Phone photos, PDF tools and the Money page are not in this version.
+
+Ligpit is free, and it will stay free. Salamat for trying it.
+
 ## [0.1.0] - 2026-12-24
 
 Kumusta! This is the first version of Ligpit. It is an early preview, so please keep your own copy of anything you cannot lose. Before you open it, read [how to install it](https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md). Your computer will warn you, because I have not paid for a signing certificate.

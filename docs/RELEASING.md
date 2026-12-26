@@ -6,7 +6,7 @@ Ligpit is an early preview. This page sets the rules for cutting releases, expla
 
 Ligpit uses [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html). Tag releases `vMAJOR.MINOR.PATCH`, such as `v0.2.0`; the version fields in app files hold the bare version, `0.2.0`.
 
-A change is breaking when existing user data may stop working: the Vault folder layout (`Vault/<Shelf>/<Year>/` and `Vault/Inbox`), the `.ligpit` metadata or OCR text, or settings that an older or newer version can no longer read. Internal code and command names do not break users by themselves; their files and settings do.
+A change is breaking when existing user data may stop working: the Vault folder layout (`Vault/<Shelf>/<Year>/`, `Vault/QR Codes/<Kind>/` and `Vault/Inbox`), the `.ligpit` metadata, OCR, money or QR records, or settings that an older or newer version can no longer read. Internal code and command names do not break users by themselves; their files and settings do.
 
 During 0.x, Ligpit is a preview. SemVer allows breaking changes in a MINOR release while the version starts with 0, but we still call them out plainly in the changelog. PATCH releases fix bugs and must not break existing data. From 1.0.0 on, a breaking change needs a new MAJOR version.
 
@@ -15,7 +15,7 @@ During 0.x, Ligpit is a preview. SemVer allows breaking changes in a MINOR relea
 | Version | When it is cut |
 | --- | --- |
 | `v0.1.0` | After acceptance gate T11 (milestone M1, filing and search) |
-| `v0.2.0` | After acceptance gate T23 (milestone M2, amounts with currency and QR codes) |
+| `v0.2.0` | After acceptance gate T23 (milestone M2: amounts with currency, QR codes, reminders, login start, in-app updates and Windows removal) |
 | `v0.3.0` | After acceptance gate T32 (milestone M3, PDF tools) |
 | `v0.4.0` | After acceptance gate T43 (milestone M4, Money page) |
 | `v1.0.0` | After the last v1 task (T36) and its acceptance checks (milestone M5, launch and polish) |

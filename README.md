@@ -47,27 +47,32 @@ Read [how to install it](docs/install.md) first. It is an early preview, and the
 | Part | Today |
 | --- | --- |
 | Design | Approved. You can [try the preview](#see-the-design). |
-| App | Importing, text reading, naming, filing, undo and search work. [See what's new](CHANGELOG.md). |
+| App | Importing, reading, amounts, reminders, QR codes, filing, undo, search and in-app updates work. [See what's new](CHANGELOG.md). |
 | macOS and Windows | Automated checks build and test the app on both. It has not been tried by hand on Windows. |
-| Release | 0.1.0, an early preview. |
+| Release | 0.1.0, an early preview. The next version is in progress. |
 
 ## What works
 
 - Drop in a photo, scan or PDF. Ligpit suggests a name, a date and one of six drawers: Receipts, Warranties, Bills, IDs, Medical and Important. You check it and press Enter.
+- Read the total and currency from a receipt, bill or warranty. The amount stays with the paper, and you can change it later.
+- Set a reminder on a filed paper and see it in Coming Up. Notices are off until you turn them on.
+- Keep QR code pictures in their own `QR Codes` folder and screen, with labels, warnings and Undo.
+- Remove a paper on a Mac or Windows. It goes to the Trash or Recycle Bin, and Undo puts it back.
+- Start Ligpit when you log in, and check for new versions in About. Both are off until you choose them.
 - Search by file name, by the words on the page or by a date. A misspelled word finds the closest word in your papers.
 - Undo a filing, a move or a rename.
 
-For search, Ligpit keeps the text it reads, with your notes and dates, in a hidden `.ligpit` folder inside your folder, and a search index in its own app folder. If your folder syncs to a cloud service, the `.ligpit` folder syncs too.
+Your papers are never sent anywhere. Reading, filing, search, QR codes and reminders never use the internet. Checking for new versions is off until you turn it on. Then Ligpit asks GitHub about once a day, and downloads a new version only when you say so. It sends nothing about your papers; GitHub sees your internet address, as with any website.
+
+For search, Ligpit keeps the text it reads, with your notes and dates, amounts, reminders and safe QR code details, in a hidden `.ligpit` folder inside your folder, and a search index in its own app folder. If your folder syncs to a cloud service, the `.ligpit` folder syncs too.
 
 ## Planned
 
-These are not in version 0.1.0.
+These are not built yet.
 
-- Reminders for things that expire or need paying.
 - Send a photo from your phone over your home Wi-Fi.
 - Shrink, merge, clean up, visually sign and black out PDFs.
-- Find and sort QR codes of every kind (payment, Wi-Fi, link, contact, ticket or pass, event, sign-in code and other), read offline, with the original ready to scan.
-- Read amounts and currency from receipts, bills and payslips, and see spending by month, shop and drawer on a Money page.
+- See spending by month, shop and drawer on a Money page.
 
 The details are in the [UI spec](docs/design/v1-ui-spec.md), the [architecture](docs/plans/v1-architecture.md) and the [task list](docs/plans/v1-tasks.md).
 

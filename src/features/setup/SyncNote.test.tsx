@@ -14,7 +14,7 @@ describe('SyncNote', () => {
   ] as const)('names %s and what syncs, without a warning style', (kind, name) => {
     const { container } = render(<SyncNote kind={kind} />);
     expect(container).toHaveTextContent(`This folder syncs with ${name}. That works well.`);
-    expect(container).toHaveTextContent('hidden .ligpit folder here as readable text, so those sync too.');
+    expect(container).toHaveTextContent('Ligpit keeps the words it reads from your files, your notes and dates, amounts, reminders and safe QR code details in a hidden .ligpit folder here as readable text, so those sync too.');
     expect(container.querySelector('p')!.className).toBe('boxed');
   });
 });

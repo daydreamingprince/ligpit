@@ -26,7 +26,7 @@
 <main id="main" tabindex="-1">
 <div class="intro">
 <h1>Get Ligpit</h1>
-<p class="lede">A free app for Mac and Windows that files your receipts, bills and IDs into ordinary folders. It works offline. Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it. Here is how to get it and open it the first time.</p>
+<p class="lede">A free app for Mac and Windows that files your receipts, bills and IDs into ordinary folders. Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it. Here is how to get it and open it the first time.</p>
 <p class="soon-only status"><b>Ligpit is not out yet.</b> There is nothing to download yet. The steps below show how it will go. <a href="https://github.com/daydreamingprince/ligpit">Follow on GitHub</a> to hear when it is.</p>
 <p class="out-only status"><b>Version 0.1.0 is out.</b> It is an early preview.</p>
 <nav class="pick" aria-label="Choose your computer">
@@ -75,7 +75,7 @@ shasum -a 256 Ligpit_0.1.0_aarch64.dmg</code></pre>
 </li>
 <li class="step">
 <div class="say"><h4>Allow this one app</h4>
-<p>Open <b>System Settings</b>, then <b>Privacy &amp; Security</b> in the list on the left. Scroll down to <b>Security</b> and click <b>Open Anyway</b>.</p><p class="note">The button stays for about an hour. If it is gone, double-click Ligpit again, then look again. Apple’s Mac guide also lists a click on <b>Open</b> just before it; if you see that button, click it.</p></div>
+<p>Open <b>System Settings</b>, then <b>Privacy &amp; Security</b> in the list on the left. Scroll down to <b>Security</b> and click <b>Open Anyway</b>.</p><p class="note">The button stays for about an hour. If it is gone, double-click Ligpit again, then look again. Apple’s Mac guide also lists a click on <b>Open</b> before it; if you see that button, click it.</p></div>
 <div class="draw " role="img" aria-label="Drawing: the System Settings window with Privacy and Security chosen in the list on the left, and under Security a line saying Ligpit was blocked beside the Open Anyway button."><div class="win "><p class="winbar"><i></i><span>System Settings</span></p><div class="winbody"><div class="settings"><ul><li>General</li><li class="on">Privacy &amp; Security</li><li>Desktop</li></ul><div><p class="sub">Security</p><p>“Ligpit” was blocked.</p><span class="key here">Open Anyway</span></div></div></div></div></div>
 </li>
 <li class="step">
@@ -97,7 +97,7 @@ shasum -a 256 Ligpit_0.1.0_aarch64.dmg</code></pre>
 <h3>What you need</h3>
 <ul>
 <li>64-bit Windows 10 or 11.</li>
-<li>Microsoft Edge WebView2. It comes with Windows 11 and is often already on an updated Windows 10. If it is missing, the installer downloads it from Microsoft, so that one time it needs the internet. Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it.</li>
+<li>Microsoft Edge WebView2. It comes with Windows 11 and is often already on an updated Windows 10. If it is missing, the installer downloads it from Microsoft, so that one time it needs the internet. Your papers are never sent anywhere. Inside Ligpit, the only time it uses the internet is to check for a new version, and only when you allow it.</li>
 <li>To read photos and scans, Windows needs a language installed that its text reader supports. iPhone HEIC photos also need <b>HEIF Image Extensions</b> from the Microsoft Store, and may need <b>HEVC Video Extensions</b>. This has not been confirmed on a real PC.</li>
 </ul>
 <h3>The download</h3>
@@ -169,14 +169,14 @@ Get-FileHash .\Ligpit_0.1.0_x64-setup.exe -Algorithm SHA256</code></pre>
 <section class="paper" id="keep" aria-labelledby="keep-h">
 <h2 id="keep-h">Where your files are</h2>
 <div class="step">
-<div class="say"><p>In the folder you chose, as ordinary files you can open with or without Ligpit. There is a folder for each drawer, and inside it one for each year.</p>
-<p>Ligpit also keeps a hidden <code>.ligpit</code> folder there, with the words read from your papers, your notes and dates. <b>Keep it with your papers</b> when you copy or back up the folder. Deleting it does not delete your papers, but your notes, dates and turned pages are lost.</p></div>
+<div class="say"><p>In the folder you chose, as ordinary files you can open with or without Ligpit. There is a folder for each of the six drawers, with a folder for each year inside. QR code pictures go in their own <code>QR Codes</code> folder, sorted by kind. Inbox holds papers waiting.</p>
+<p>Ligpit also keeps a hidden <code>.ligpit</code> folder there, with the words read from your papers, your notes and dates, amounts, reminders and safe QR code details. <b>Keep it with your papers</b> when you copy or back up the folder. Deleting it does not delete your papers, but your notes, dates, amounts, reminders, QR code details and turned pages are lost.</p></div>
 <div class="draw " role="img" aria-label="Drawing: the folder tree. Ligpit Vault holds Inbox and six drawer folders; Warranties holds a folder for 2026, which holds a warranty file."><ul class="tree"><li>Ligpit Vault<ul><li>Inbox</li><li class="t1">Receipts</li><li class="t2">Warranties<ul><li>2026<ul><li class="leaf">2026-03-04_Harbourside_<wbr>hedge-trimmer-warranty.pdf</li></ul></li></ul></li><li class="t3">Bills</li><li class="t4">IDs</li><li class="t5">Medical</li><li class="t6">Important</li></ul></li></ul></div>
 </div>
 <h3>Removing Ligpit keeps your files</h3>
 <p>Removing the app does not remove your papers folder.</p>
-<p class="sys sys-mac"><b>Mac:</b> quit Ligpit (Command-Q), open <b>Applications</b> in Finder, drag <b>Ligpit</b> to the Trash and empty it. Its settings and search list stay behind, and the search list holds words read from your papers. To remove them too, delete <code>~/Library/Application Support/app.ligpit.desktop</code>. If you find folders called <code>app.ligpit.desktop</code> in <code>~/Library/Caches</code> or <code>~/Library/WebKit</code>, you can delete those as well.</p>
-<p class="sys sys-windows"><b>Windows:</b> quit Ligpit, open <b>Settings</b> &gt; <b>Apps</b> &gt; <b>Installed apps</b> (Windows 11) or <b>Apps &amp; features</b> (Windows 10), find <b>Ligpit</b> and choose <b>Uninstall</b>. Its settings and search list may stay behind, and the search list holds words read from your papers. To remove them too, delete <code>%APPDATA%\app.ligpit.desktop</code>. If there is a folder <code>%LOCALAPPDATA%\app.ligpit.desktop</code>, you can delete it as well.</p>
+<p class="sys sys-mac"><b>Mac:</b> quit Ligpit (Command-Q), open <b>Applications</b> in Finder, drag <b>Ligpit</b> to the Trash and empty it. Its settings and search list stay behind, and the search list holds words read from your papers and safe QR code details. To remove them too, delete <code>~/Library/Application Support/app.ligpit.desktop</code>. If you find folders called <code>app.ligpit.desktop</code> in <code>~/Library/Caches</code> or <code>~/Library/WebKit</code>, you can delete those as well.</p>
+<p class="sys sys-windows"><b>Windows:</b> quit Ligpit, open <b>Settings</b> &gt; <b>Apps</b> &gt; <b>Installed apps</b> (Windows 11) or <b>Apps &amp; features</b> (Windows 10), find <b>Ligpit</b> and choose <b>Uninstall</b>. Its settings and search list may stay behind, and the search list holds words read from your papers and safe QR code details. To remove them too, delete <code>%APPDATA%\app.ligpit.desktop</code>. If there is a folder <code>%LOCALAPPDATA%\app.ligpit.desktop</code>, you can delete it as well.</p>
 </section>
 </main>
 <footer class="foot"><nav aria-label="Footer"><a href="/">Home</a><a href="/get/" aria-current="page">Get Ligpit</a><a href="/help/">Help</a><a href="/changelog/">What’s new</a><a href="https://github.com/daydreamingprince/ligpit">Source code</a><a href="https://github.com/sponsors/daydreamingprince">Support</a></nav><p><a href="https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md">The same steps as plain text, with sources</a></p></footer>
