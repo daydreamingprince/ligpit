@@ -259,9 +259,8 @@ for (const theme of THEMES) {
     expect((await focusInfo(page)).name).toBe('USD US Dollar');
     await page.keyboard.press('Enter');
     await expect(page.locator('.sentence')).toContainText('$1,240.00');
-    const changed = await focusInfo(page);
-    expect(changed.name).toMatch(/^USD, money out\. Change$/);
-    expect(changed.ring).toBe(true);
+    await expect.poll(async () => (await focusInfo(page)).name).toMatch(/^USD, money out\. Change$/);
+    expect((await focusInfo(page)).ring).toBe(true);
 
     await page.keyboard.press('Enter');
     await expect(menu).toBeVisible();
@@ -722,7 +721,7 @@ for (const theme of THEMES) {
     await tabUntil(page, (info) => info.name === 'Check for new versions');
     await page.keyboard.press('Space');
     await expect(check).toHaveAttribute('aria-checked', 'false');
-    await expect(page.getByText('Off. Ligpit asks GitHub only when you press Check now.')).toBeVisible();
+    await expect(page.getByText('Off. Ligpit asks GitHub only when you turn this on or press Check now.')).toBeVisible();
     await expect(check).toBeFocused();
     expect((await focusInfo(page)).ring).toBe(true);
     await tabUntil(page, (info) => info.name === 'Check now');
@@ -735,7 +734,7 @@ for (const theme of THEMES) {
     await openApp(page, { shelves: SHELF_COUNTS, inbox: [{ id: 1, key: 'warranty' }] });
     await page.waitForTimeout(300);
     const aboutName = page.getByRole('button', { name: 'About Ligpit' });
-    await tabUntil(page, (info) => info.name === 'About Ligpit');
+    await tabUntil(page, (info) => info.name.startsWith('About Ligpit, version '));
     await page.keyboard.press('Enter');
     const about = page.getByRole('dialog', { name: 'Ligpit' });
     await expect(about).toBeVisible();
