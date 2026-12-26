@@ -15,7 +15,7 @@ const mb = (bytes: number) => Math.round(bytes / 1_000_000);
 export const amount = (received: number, total: number | null) =>
   total ? `${mb(received)} of ${mb(total)} MB` : `${mb(received)} MB so far`;
 
-function failureWords(why: Failure, version: string, windows: boolean) {
+function failureWords(why: Failure, version: string, windows: boolean): { title: string; line: string; act?: string } {
   switch (why) {
     case 'offline':
       return { title: 'Couldn’t reach GitHub', line: `Ligpit ${version} was not downloaded.`, act: 'Try again' };
@@ -29,6 +29,8 @@ function failureWords(why: Failure, version: string, windows: boolean) {
       return { title: 'Ligpit couldn’t save the update', line: 'Check its folder and try again.', act: 'Try again' };
     case 'installFailed':
       return { title: 'Ligpit couldn’t install the update', line: 'Ligpit is still working with your papers.', act: 'Try again' };
+    case 'openFailed':
+      return { title: 'Ligpit was updated, but couldn’t open itself again', line: 'Close Ligpit and open it again.' };
     case 'noUpdate':
       return { title: 'There is no update to get', line: 'You have the newest version.', act: 'Look again' };
     case 'cannotReplace':
@@ -58,8 +60,9 @@ function spoken(phase: UpdatePhase, windows: boolean): string {
     case 'done':
       return `Updated to Ligpit ${phase.version}.`;
     case 'failed': {
-      if (phase.aside) return 'Update put aside.';
+      if (phase.aside) return phase.why === 'openFailed' ? '' : 'Update put aside.';
       const words = failureWords(phase.why, phase.version, windows);
+      if (phase.why === 'openFailed') return `${words.title}. ${words.line}`;
       return `${words.title}. ${words.line} Nothing on your computer has changed.`;
     }
   }
@@ -213,21 +216,28 @@ export function UpdateSlip({ source, onSeeNews, soundOn = () => false, windows =
     }
   } else if (phase.kind === 'failed') {
     const failed = failureWords(phase.why, phase.version, windows);
-    view = phase.aside
-      ? small(`${phase.version} not downloaded`, `Ligpit ${phase.version} was not downloaded. Show why.`)
-      : slip(
-          'failed',
-          <div className="upd-paper">
-            <div className="upd-words">
-              <h2>{failed.title}</h2>
-              <p>{failed.line} Nothing on your computer has changed.</p>
-            </div>
-            <div className="upd-acts">
-              <button type="button" className="tb" onClick={act('later')}>Later</button>
-              <button type="button" className="secondary" onClick={act(phase.why === 'cannotReplace' ? 'openDownloadPage' : 'download')}>{failed.act}</button>
-            </div>
-          </div>,
-        );
+    if (phase.why === 'openFailed' && phase.aside) view = null;
+    else
+      view = phase.aside
+        ? small(`${phase.version} not downloaded`, `Ligpit ${phase.version} was not downloaded. Show why.`)
+        : slip(
+            'failed',
+            <div className="upd-paper">
+              <div className="upd-words">
+                <h2>{failed.title}</h2>
+                <p>
+                  {failed.line}
+                  {phase.why === 'openFailed' ? '' : ' Nothing on your computer has changed.'}
+                </p>
+              </div>
+              <div className="upd-acts">
+                <button type="button" className="tb" onClick={act('later')}>Later</button>
+                {failed.act && (
+                  <button type="button" className="secondary" onClick={act(phase.why === 'cannotReplace' ? 'openDownloadPage' : 'download')}>{failed.act}</button>
+                )}
+              </div>
+            </div>,
+          );
   } else if (phase.kind === 'done') {
     view = <Done key={phase.version} source={source} version={phase.version} date={phase.date} soundOn={soundOn} />;
   }

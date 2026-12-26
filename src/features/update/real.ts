@@ -116,7 +116,8 @@ function failureOf(error: unknown): Failure {
   if (code === 'stopped') return 'stopped';
   if (code === 'diskFull') return 'diskFull';
   if (code === 'storage') return 'storage';
-  if (code === 'installFailed' || code === 'openFailed') return 'installFailed';
+  if (code === 'installFailed') return 'installFailed';
+  if (code === 'openFailed') return 'openFailed';
   if (code === 'noUpdate') return 'noUpdate';
   if (code === 'cannotReplace') return 'cannotReplace';
   return 'badFile';

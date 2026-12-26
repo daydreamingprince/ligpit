@@ -56,6 +56,32 @@ describe('updates', () => {
   });
 
 
+  it('says an updated copy could not open again, with only Later putting the slip away completely', async () => {
+    const source = pretendSource({ phase: { kind: 'failed', version: '0.3', why: 'openFailed', aside: false } });
+    render(<UpdateSlip source={source} onSeeNews={() => {}} windows={false} />);
+    expect(screen.getByRole('heading', { name: 'Ligpit was updated, but couldn’t open itself again' })).toBeInTheDocument();
+    expect(screen.getByText('Close Ligpit and open it again.')).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing on your computer has changed/)).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('Ligpit was updated, but couldn’t open itself again. Close Ligpit and open it again.');
+    expect(screen.getByRole('status').textContent).not.toMatch(/Nothing on your computer has changed/);
+    expect(screen.getByRole('button', { name: 'Later' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Try again|Download again|Open the download page/ })).toBeNull();
+
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Later' })));
+    expect(source.getState().phase).toEqual({ kind: 'idle' });
+    expect(screen.queryByRole('heading', { name: 'Ligpit was updated, but couldn’t open itself again' })).toBeNull();
+    expect(screen.queryByText(/not downloaded/)).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('');
+  });
+
+  it('never shows a not-downloaded put-aside slip for an updated copy that could not open', () => {
+    const source = pretendSource({ phase: { kind: 'failed', version: '0.3', why: 'openFailed', aside: true } });
+    render(<UpdateSlip source={source} onSeeNews={() => {}} windows={false} />);
+    expect(screen.queryByText(/not downloaded/)).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('');
+    expect(screen.queryByRole('region', { name: 'Ligpit update' })).toBeNull();
+  });
+
   it('shows the no-update slip with the newest-version line and a look-again button', () => {
     const source = pretendSource({ phase: { kind: 'failed', version: '0.3', why: 'noUpdate', aside: false } });
     render(<UpdateSlip source={source} onSeeNews={() => {}} windows={false} />);

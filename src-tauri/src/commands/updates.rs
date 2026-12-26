@@ -386,6 +386,27 @@ fn run_install_with<R: tauri::Runtime>(
     prepared: &updates::PreparedInstall,
     install: impl FnOnce(&updates::PreparedInstall) -> Result<(), UpdateError>,
 ) -> Result<(), CommandError> {
+    run_install_with_relaunch(app, state, prepared, install, relaunch_now)
+}
+
+fn relaunch_now() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        schedule_relaunch()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+fn run_install_with_relaunch<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    state: &Arc<AppState>,
+    prepared: &updates::PreparedInstall,
+    install: impl FnOnce(&updates::PreparedInstall) -> Result<(), UpdateError>,
+    relaunch: impl FnOnce() -> bool,
+) -> Result<(), CommandError> {
     let today = today_local();
     let root = state.session_opt().map(|session| session.root.clone());
     let restore_next_open = crate::settings::read_settings(&state.app_data_dir)
@@ -416,17 +437,14 @@ fn run_install_with<R: tauri::Runtime>(
         }
         return Err(command_error(error));
     }
-    #[cfg(target_os = "macos")]
-    {
-        if !schedule_relaunch() {
-            if let Some(root) = root {
-                let _ = state.reopen_after_failed_install(&root);
-            }
-            return Err(CommandError::new(
-                "openFailed",
-                "Ligpit couldn't start itself again. Close and open it again.",
-            ));
+    if !relaunch() {
+        if let Some(root) = root {
+            let _ = state.reopen_after_failed_install(&root);
         }
+        return Err(CommandError::new(
+            "openFailed",
+            "Ligpit couldn't start itself again. Close and open it again.",
+        ));
     }
     app.exit(0);
     Ok(())
@@ -669,21 +687,27 @@ mod tests {
             )
             .expect("cache");
             let app = mock_handle();
-            let error = run_install_with(&app, &state, &prepared, |bundle| {
-                // Marker and saved cache are in place before the installer
-                // starts, the same order Windows needs.
-                let saved = settings::read_settings(&app_data).expect("settings during install");
-                assert_eq!(
-                    saved
-                        .updates_installed
-                        .as_ref()
-                        .map(|item| item.version.as_str()),
-                    Some(bundle.release.version.as_str())
-                );
-                assert!(!saved.updates_next_open);
-                assert!(!updates::pending_pkg_path(&app_data).exists());
-                Err(UpdateError::InstallFailed)
-            })
+            let error = run_install_with_relaunch(
+                &app,
+                &state,
+                &prepared,
+                |bundle| {
+                    // Marker and saved cache are in place before the installer
+                    // starts, the same order Windows needs.
+                    let saved = settings::read_settings(&app_data).expect("settings during install");
+                    assert_eq!(
+                        saved
+                            .updates_installed
+                            .as_ref()
+                            .map(|item| item.version.as_str()),
+                        Some(bundle.release.version.as_str())
+                    );
+                    assert!(!saved.updates_next_open);
+                    assert!(!updates::pending_pkg_path(&app_data).exists());
+                    Err(UpdateError::InstallFailed)
+                },
+                || panic!("relaunch must not run after an install failure"),
+            )
             .expect_err("install fails");
             assert_eq!(error.code, "installFailed");
             let saved = settings::read_settings(&app_data).expect("settings after failure");
@@ -702,6 +726,96 @@ mod tests {
                 crate::commands::VaultState::Ready
             );
         }
+    }
+
+    #[test]
+    fn open_failed_is_only_returned_after_the_new_version_is_in_place() {
+        let temp = tempfile::tempdir().expect("temp");
+        let vault = temp.path().join("vault");
+        std::fs::create_dir_all(&vault).expect("vault folder");
+        let app_data = temp.path().join("app-data");
+        settings::write_settings(
+            &app_data,
+            &settings::Settings {
+                vault_path: Some(vault.clone()),
+                updates_checking: false,
+                updates_next_open: false,
+                ..Default::default()
+            },
+        )
+        .expect("settings");
+        let state = Arc::new(AppState::new(
+            &app_data,
+            Arc::new(crate::ocr::UnavailableEngine),
+        ));
+        assert!(state.session_opt().is_some());
+        let raw: Value = serde_json::from_str(
+            "{\"version\":\"0.2.0\",\"pub_date\":\"2026-12-25T00:00:00Z\",\"notes\":\"Notes.\",\"platforms\":{}}",
+        )
+        .expect("json");
+        let release = updates::CachedUpdate {
+            version: "0.2.0".to_string(),
+            date: "2026-12-25".to_string(),
+            notes: "Notes.".to_string(),
+            raw_json: raw.clone(),
+        };
+        let prepared = updates::PreparedInstall {
+            release,
+            bytes: b"signed package bytes".to_vec(),
+        };
+        updates::save_cached(
+            &app_data,
+            &updates::FoundRelease {
+                version: "0.2.0".to_string(),
+                date: "2026-12-25".to_string(),
+                notes: "Notes.".to_string(),
+                raw_json: raw,
+            },
+            &prepared.bytes,
+            &UpdatePolicy::default(),
+        )
+        .expect("cache");
+        let app = mock_handle();
+        let installed = std::cell::Cell::new(false);
+        let relaunched = std::cell::Cell::new(false);
+        let error = run_install_with_relaunch(
+            &app,
+            &state,
+            &prepared,
+            |bundle| {
+                assert!(!installed.get());
+                assert_eq!(bundle.release.version, "0.2.0");
+                let saved = settings::read_settings(&app_data).expect("settings during install");
+                assert_eq!(
+                    saved
+                        .updates_installed
+                        .as_ref()
+                        .map(|item| item.version.as_str()),
+                    Some("0.2.0")
+                );
+                assert!(!updates::pending_pkg_path(&app_data).exists());
+                installed.set(true);
+                Ok(())
+            },
+            || {
+                assert!(installed.get(), "relaunch must wait until the installer returns");
+                let saved = settings::read_settings(&app_data).expect("settings during relaunch");
+                assert_eq!(
+                    saved
+                        .updates_installed
+                        .as_ref()
+                        .map(|item| item.version.as_str()),
+                    Some("0.2.0")
+                );
+                relaunched.set(true);
+                false
+            },
+        )
+        .expect_err("relaunch fails");
+        assert_eq!(error.code, "openFailed");
+        assert_eq!(error.message, "Ligpit couldn't start itself again. Close and open it again.");
+        assert!(installed.get());
+        assert!(relaunched.get());
     }
 
     #[test]

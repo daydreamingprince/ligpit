@@ -353,7 +353,7 @@ describe('the real update source', () => {
 
   it('keeps folder and install failures apart from a bad file check', async () => {
     const clock = { now: new Date(2026, 11, 25, 9, 0) };
-    for (const [code, why] of [['storage', 'storage'], ['installFailed', 'installFailed'], ['openFailed', 'installFailed']] as const) {
+    for (const [code, why] of [['storage', 'storage'], ['installFailed', 'installFailed'], ['openFailed', 'openFailed']] as const) {
       const { source, calls } = make(blank({ checking: true, cached: { version: '0.2.0', date: '2026-12-25', notes: 'Sample.' } }), clock, {
         install: vi.fn(async () => { throw { code }; }),
       });
