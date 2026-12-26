@@ -89,6 +89,7 @@ export function updateScenes(desk: Scene['scenario']): Record<string, Scene> {
     'update-stopped': slip('stopped half way', failed('stopped')),
     'update-bad-file': slip('did not pass its check', failed('badFile')),
     'update-disk-full': slip('disk full', failed('diskFull')),
+    'update-open-failed': slip('updated, could not open again', failed('openFailed')),
     'update-cannot-replace': slip('cannot replace itself', failed('cannotReplace')),
     'update-windows-restart': slip('Windows, ready', ready(), {}, true),
     'update-windows-waiting': slip('Windows, waiting for papers', ready('restart'), { papersBusy: true }, true),
