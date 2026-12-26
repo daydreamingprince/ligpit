@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91d-r6-01",
+    "rule": "vat_subtotal_tail",
+    "language": "tr",
+    "country": "TR",
+    "kind": "receipt",
+    "text": "MERKEZ MARKET\nİstanbul, Türkiye\nFiş No. 000123\nÜrünler 100,00\nTOPLAM TRY 112,00\nTOPLAM KDV 12,00\nNakit 120,00\nPara Üstü 8,00\n",
+    "expected": {
+      "amount_minor": 11200,
+      "asks": false,
+      "currency": "TRY",
+      "first_total_minor": 11200,
+      "why": "Turkish TOPLAM 112 is the total; TOPLAM KDV is excluded and cash less change agrees."
+    }
+  },
+  {
+    "id": "q91d-r6-02",
+    "rule": "vat_subtotal_tail",
+    "language": "th",
+    "country": "TH",
+    "kind": "receipt",
+    "text": "ร้านกาแฟบ้านสวน\nรายการ 200.00\nVAT 14.00\nรวม 200.00\nรวมทั้งสิ้น THB 214.00\nเงินสด 220.00\nทอน 6.00\n",
+    "expected": {
+      "amount_minor": 21400,
+      "asks": false,
+      "currency": "THB",
+      "first_total_minor": 21400,
+      "why": "Thai subtotal รวม 200 plus VAT 14 makes the final รวมทั้งสิ้น 214."
+    }
+  },
+  {
+    "id": "q91d-r6-03",
+    "rule": "vat_subtotal_tail",
+    "language": "tr",
+    "country": "TR",
+    "kind": "receipt",
+    "text": "BAKER LALE\nAnkara, Türkiye\nFiş No. 000456\nEkmek 50,00\nSüt 30,00\nAra Toplam 80,00\nKDV 8,00\nT0PLAM TRY 88,00\nT0PLAM KDV 8,00\nNakit 100,00\nPara Üstü 12,00\n",
+    "expected": {
+      "amount_minor": 8800,
+      "asks": false,
+      "currency": "TRY",
+      "first_total_minor": 8800,
+      "why": "OCR-misread Turkish TOPLAM labels; total 88 with cash less change agreeing."
+    }
+  },
+  {
+    "id": "q91d-r6-04",
+    "rule": "vat_subtotal_tail",
+    "language": "th",
+    "country": "TH",
+    "kind": "receipt",
+    "text": "ร้านขายของชำ\nสินค้า 250.00\nรวม 250.00\nVAT 17.50\nรวมทั้งสิ้น THB 267.50\nบัตรเครดิต 267.50\n",
+    "expected": {
+      "amount_minor": 26750,
+      "asks": false,
+      "currency": "THB",
+      "first_total_minor": 26750,
+      "why": "Thai subtotal 250 plus VAT 17.50 makes the final total 267.50."
+    }
+  },
+  {
+    "id": "q91d-r6-05",
+    "rule": "vat_subtotal_tail",
+    "language": "tr",
+    "country": "TR",
+    "kind": "receipt",
+    "text": "TEKNIK MARKET\nÜrün 250,00\nTOPLAM TRY 280,00\nTOPLAM KDV 30,00\nNakit 280,00\nPara Üstü 0,00\n",
+    "expected": {
+      "amount_minor": 28000,
+      "asks": false,
+      "currency": "TRY",
+      "first_total_minor": 28000,
+      "why": "Turkish TOPLAM 280 is the total; TOPLAM KDV is not the total."
+    }
+  },
+  {
+    "id": "q91d-r6-06",
+    "rule": "vat_subtotal_tail",
+    "language": "th",
+    "country": "TH",
+    "kind": "receipt",
+    "text": "ร้านอาหารไทย\nข้าวผัด 12O.00\nเครื่องดื่ม 3O.00\nรวม 15O.00\nVAT 1O.5O\nรวมทั้งสิ้น THB 160.50\nเงินสด 200.00\nทอน 39.50\n",
+    "expected": {
+      "amount_minor": 16050,
+      "asks": false,
+      "currency": "THB",
+      "first_total_minor": 16050,
+      "why": "OCR O-for-zero Thai amounts; subtotal 150 plus VAT 10.50 makes the final total 160.50."
+    }
+  },
+  {
+    "id": "q91d-r6-07",
+    "rule": "vat_subtotal_tail",
+    "language": "tr",
+    "country": "TR",
+    "kind": "receipt",
+    "text": "MAGAZA\nTOPLAM KDV TRY 18,00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "TRY",
+      "first_total_minor": null,
+      "why": "Only a TOPLAM KDV tax total is printed, so ask."
+    }
+  },
+  {
+    "id": "q91d-r6-08",
+    "rule": "vat_subtotal_tail",
+    "language": "th",
+    "country": "TH",
+    "kind": "receipt",
+    "text": "ร้านค้า\nรวม ส่วนลด THB 20.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "THB",
+      "first_total_minor": null,
+      "why": "Only a รวม discount total is printed, so ask."
+    }
+  },
+  {
+    "id": "q91d-r6-09",
+    "rule": "vat_subtotal_tail",
+    "language": "tr",
+    "country": "TR",
+    "kind": "receipt",
+    "text": "OPTIK MAGAZA\nGözlük 500,00\nTOPLAM TRY 560,00\nTOPLAM KDV 60,00\nNakit 600,00\nPara Üstü 40,00\n",
+    "expected": {
+      "amount_minor": 56000,
+      "asks": false,
+      "currency": "TRY",
+      "first_total_minor": 56000,
+      "why": "Turkish TOPLAM 560 is the total; TOPLAM KDV is excluded and cash less change agrees."
+    }
+  },
+  {
+    "id": "q91d-r6-10",
+    "rule": "vat_subtotal_tail",
+    "language": "th",
+    "country": "TH",
+    "kind": "receipt",
+    "text": "ร้านกาแฟสด\nกาแฟ 8O.00\nรวม 8O.00\nVAT 5.60\nรวมทั้งสิ้น THB 85.60\nเงินสด 100.00\nทอน 14.40\n",
+    "expected": {
+      "amount_minor": 8560,
+      "asks": false,
+      "currency": "THB",
+      "first_total_minor": 8560,
+      "why": "OCR O-for-zero Thai subtotal; subtotal 80 plus VAT 5.60 makes the final total 85.60."
+    }
+  },
+  {
+    "id": "q91d-r6-11",
+    "rule": "vat_subtotal_tail",
+    "language": "tr",
+    "country": "TR",
+    "kind": "receipt",
+    "text": "BÜRO MALZEMELERİ\nKalem 100,00\nAra Toplam 100,00\nKDV 18,00\nGenel Toplam TRY 118,00\nTOPLAM KDV 18,00\nNakit 120,00\nPara Üstü 2,00\n",
+    "expected": {
+      "amount_minor": 11800,
+      "asks": false,
+      "currency": "TRY",
+      "first_total_minor": 11800,
+      "why": "Turkish subtotal and KDV add to Genel Toplam 118; TOPLAM KDV is excluded."
+    }
+  },
+  {
+    "id": "q91d-r6-12",
+    "rule": "vat_subtotal_tail",
+    "language": "th",
+    "country": "TH",
+    "kind": "receipt",
+    "text": "ร้านขายของ\nสินค้า 2OO.00\nรวม 2OO.00\nVAT 14.00\nรวมทั้งสิ้น THB 220.00\nส่วนลด 10.00\nยอดชำระ 225.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "THB",
+      "first_total_minor": 22000,
+      "why": "OCR Thai amounts: total 220 less discount 10 is 210 but amount paid says 225, so ask."
+    }
+  }
+]

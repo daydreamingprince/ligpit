@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91d-r2-01",
+    "rule": "one_amount_ticket",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "BALIWAG BUS LINES\nTIN 000-222-333-000\nOR No. 0007781\nTrip No. 4\nSeat 12\nFare PHP 760.00\n",
+    "expected": {
+      "amount_minor": 76000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 76000,
+      "why": "One money amount; the trip number and seat number are not money."
+    }
+  },
+  {
+    "id": "q91d-r2-02",
+    "rule": "one_amount_ticket",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SANTOLAN JEEPNEY TERMINAL\nTIN 000-345-670-000\nOR No. 0012345\nTickets 2\nKm 8\nFare PHP 45.00\n",
+    "expected": {
+      "amount_minor": 4500,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 4500,
+      "why": "One money amount; ticket count and kilometres are not money."
+    }
+  },
+  {
+    "id": "q91d-r2-03",
+    "rule": "one_amount_ticket",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "CEBU FERRY LINES\nTIN 000-456-780-000\nOR No. 0098761\nC1ass 2\nTrip 7\nFerry fare PHP 520.00\n",
+    "expected": {
+      "amount_minor": 52000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 52000,
+      "why": "OCR-misread class label is not money; the ferry fare is the only money amount."
+    }
+  },
+  {
+    "id": "q91d-r2-04",
+    "rule": "one_amount_ticket",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "HARBOR PARKING\nTIN 000-567-890-000\nOR No. 0032109\nPlate No. ABC 1234\nHours 3\nParking fee PHP 85.00\n",
+    "expected": {
+      "amount_minor": 8500,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 8500,
+      "why": "Plate digits and hours are not money; the parking fee is the only money amount."
+    }
+  },
+  {
+    "id": "q91d-r2-05",
+    "rule": "one_amount_ticket",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SKYWAY TOLL PLAZA\nTIN 000-678-900-000\nOR No. 0078123\nTrip 2\nP1ate No. XYZ 5678\nToll fee PHP 265.00\n",
+    "expected": {
+      "amount_minor": 26500,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 26500,
+      "why": "OCR-misread plate label is not money; the toll fee is the only money amount."
+    }
+  },
+  {
+    "id": "q91d-r2-06",
+    "rule": "one_amount_ticket",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "PNR TICKET OFFICE\nTIN 000-789-010-000\nOR No. 0004567\nSeat 21\nCoach 3\nFare PHP 155.00\nCash PHP 200.00\nChange PHP 45.00\n",
+    "expected": {
+      "amount_minor": 15500,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 15500,
+      "why": "One fare amount and cash less change gives the same fare."
+    }
+  },
+  {
+    "id": "q91d-r2-07",
+    "rule": "one_amount_ticket",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "METRO BUS\nTIN 000-890-120-000\nOR No. 0011220\nTrip 4\nSeat 12\nFare PHP 760.00\nPaid PHP 700.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 76000,
+      "why": "The money lines for fare and paid disagree with no total, so ask."
+    }
+  },
+  {
+    "id": "q91d-r2-08",
+    "rule": "one_amount_ticket",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "CITY FERRY\nTIN 000-901-230-000\nOR No. 0022330\nClass 1\nTrip 3\nFare PHP 180.00\nCash PHP 200.00\nChange PHP 10.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 18000,
+      "why": "Cash less change is 190, not the 180 fare, so ask."
+    }
+  },
+  {
+    "id": "q91d-r2-09",
+    "rule": "one_amount_ticket",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "BGC PARKING\nTIN 000-111-222-000\nOR No. 0055551\nP1ate No. LMN 0042\nTrip 5\nFare PHP 1,2O0.00\n",
+    "expected": {
+      "amount_minor": 120000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 120000,
+      "why": "OCR-misread plate label and O-for-zero amount still give one fare amount."
+    }
+  },
+  {
+    "id": "q91d-r2-10",
+    "rule": "one_amount_ticket",
+    "language": "en",
+    "country": "GB",
+    "kind": "receipt",
+    "text": "THAMES RAIL\nTicket No. 000123\nCoach 4\nSeat 16\nPrice GBP 23.40\n",
+    "expected": {
+      "amount_minor": 2340,
+      "asks": false,
+      "currency": "GBP",
+      "first_total_minor": 2340,
+      "why": "Ticket, coach and seat numbers are not money; the price is the only money amount."
+    }
+  },
+  {
+    "id": "q91d-r2-11",
+    "rule": "one_amount_ticket",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "SAKAY JEEPNEY\nTIN 000-333-440-000\nOR No. 0087654\nTrip 9\nSeat 5\nKm 12\nPamasahe PHP 32.00\n",
+    "expected": {
+      "amount_minor": 3200,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 3200,
+      "why": "Trip, seat and kilometre numbers are not money; the Filipino fare is the only money amount."
+    }
+  },
+  {
+    "id": "q91d-r2-12",
+    "rule": "one_amount_ticket",
+    "language": "en",
+    "country": "PH",
+    "kind": "receipt",
+    "text": "TOLL GATE\nTIN 000-444-550-000\nOR No. 0098760\nTrip 6\nP1ate No. QRS 9090\nToll fee PHP 265.00\nPaid PHP 250.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 26500,
+      "why": "OCR-misread plate label is not money, and the toll fee and paid amount disagree, so ask."
+    }
+  }
+]

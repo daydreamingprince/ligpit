@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91d-r4-01",
+    "rule": "statement_minimum",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "HARBOR BANK CREDIT CARD\nStatement of Account\nCard No. 0000-0000-0000-1234\nStatement Date 2026-02-05\nPrevious Balance PHP 10,000.00\nPayments -PHP 2,000.00\nPurchases PHP 3,500.00\nFinance Charge PHP 150.00\nStatement Balance PHP 11,650.00\nMinimum Amount Due PHP 583.00\nPayment Due Date 2026-02-25\n",
+    "expected": {
+      "amount_minor": 1165000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 1165000,
+      "why": "Statement rows add up to the statement balance beside the minimum due."
+    }
+  },
+  {
+    "id": "q91d-r4-02",
+    "rule": "statement_minimum",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "METRO CARD SERVICES\nCard No. 0000-0000-0000-2222\nPrevious Balance PHP 6,000.00\nPayments -PHP 1,500.00\nPurchases PHP 2,300.00\nFees PHP 200.00\nOutstanding Balance PHP 7,000.00\nMinimum Due PHP 350.00\n",
+    "expected": {
+      "amount_minor": 700000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 700000,
+      "why": "Statement rows add up to the outstanding balance beside the minimum due."
+    }
+  },
+  {
+    "id": "q91d-r4-03",
+    "rule": "statement_minimum",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "BAYAN CARD\nCard No. 0000-0000-0000-3333\nPrevious Balance PHP 4,000.00\nPayments -PHP 500.00\nPurchases PHP 1,200.00\nInterest PHP 100.00\nCurrent Balance PHP 4,800.00\nMinimum Payment Due PHP 240.00\n",
+    "expected": {
+      "amount_minor": 480000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 480000,
+      "why": "Statement rows add up to the current balance beside the minimum payment due."
+    }
+  },
+  {
+    "id": "q91d-r4-04",
+    "rule": "statement_minimum",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "PALM BANK CARD\nCard No. 0000-0000-0000-4444\nPrevious Balance PHP 15,000.00\nPayments -PHP 3,000.00\nPurchases PHP 5,000.00\nFinance Charge PHP 250.00\nTotal Balance PHP 17,250.00\nMinimum Amount Due PHP 862.50\n",
+    "expected": {
+      "amount_minor": 1725000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 1725000,
+      "why": "Statement rows add up to the total balance beside the minimum due."
+    }
+  },
+  {
+    "id": "q91d-r4-05",
+    "rule": "statement_minimum",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "ISLA CARD\nCard No. 0000-0000-0000-5555\nPrevious Balance PHP 8,000.00\nPayments -PHP 2,000.00\nPurchases PHP 1,500.00\nFees PHP 100.00\nStatement Ba1ance PHP 7,600.00\nMinimum Due PHP 380.00\n",
+    "expected": {
+      "amount_minor": 760000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 760000,
+      "why": "OCR-misread statement balance label; the rows add up to 7,600."
+    }
+  },
+  {
+    "id": "q91d-r4-06",
+    "rule": "statement_minimum",
+    "language": "en",
+    "country": "US",
+    "kind": "bill",
+    "text": "NORTH CARD\nCard No. 0000-0000-0000-6666\nPrevious Balance USD 900.00\nPayments -USD 100.00\nPurchases USD 250.00\nOutstanding Balance USD 1,050.00\n",
+    "expected": {
+      "amount_minor": 105000,
+      "asks": false,
+      "currency": "USD",
+      "first_total_minor": 105000,
+      "why": "Statement rows add up to the outstanding balance with no minimum due."
+    }
+  },
+  {
+    "id": "q91d-r4-07",
+    "rule": "statement_minimum",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "HARBOR CARD\nCard No. 0000-0000-0000-7777\nPrevious Balance PHP 8,000.00\nPayments -PHP 1,000.00\nPurchases PHP 2,000.00\nStatement Balance PHP 9,500.00\nMinimum Due PHP 475.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 950000,
+      "why": "Statement rows add to 9,000 but the statement balance says 9,500 beside the minimum due, so ask."
+    }
+  },
+  {
+    "id": "q91d-r4-08",
+    "rule": "statement_minimum",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "BAYAN CARD\nCard No. 0000-0000-0000-8888\nPrevious Balance PHP 5,000.00\nPayments -PHP 500.00\nPurchases PHP 1,000.00\nCurrent Balance PHP 6,200.00\nMinimum Amount Due PHP 310.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 620000,
+      "why": "Statement rows add to 5,500 but the current balance says 6,200 beside the minimum due, so ask."
+    }
+  },
+  {
+    "id": "q91d-r4-09",
+    "rule": "statement_minimum",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "PALM BANK CARD\nCard No. 0000-0000-0000-9999\nPrevious Balance PHP 12,000.00\nPayments -PHP 4,000.00\nPurchases PHP 3,000.00\nFinance Charge PHP 180.00\nTotal Balance PHP 11,180.00\nMinimum Due PHP 559.00\n",
+    "expected": {
+      "amount_minor": 1118000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 1118000,
+      "why": "Statement rows add up to the total balance beside the minimum due."
+    }
+  },
+  {
+    "id": "q91d-r4-10",
+    "rule": "statement_minimum",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "METRO CARD SERVICES\nCard No. 0000-0000-0000-1010\nPrevious Balance PHP 3,000.00\nPayments -PHP 800.00\nPurchases PHP 1,600.00\nFees PHP 100.00\nCurrent Ba1ance PHP 3,900.00\nMinimum Due PHP 195.00\n",
+    "expected": {
+      "amount_minor": 390000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 390000,
+      "why": "OCR-misread current balance label; statement rows add up to 3,900."
+    }
+  },
+  {
+    "id": "q91d-r4-11",
+    "rule": "statement_minimum",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "ISLA CARD\nCard No. 0000-0000-0000-1111\nPrevious Balance PHP 20,000.00\nPayments -PHP 5,000.00\nPurchases PHP 2,500.00\n0utstanding Ba1ance PHP 17,500.00\nMinimum Payment Due PHP 875.00\n",
+    "expected": {
+      "amount_minor": 1750000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 1750000,
+      "why": "OCR-misread outstanding balance label; statement rows add up to 17,500."
+    }
+  },
+  {
+    "id": "q91d-r4-12",
+    "rule": "statement_minimum",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "ISLA CARD\nCard No. 0000-0000-0000-1212\nPrevious Balance PHP 7,000.00\nPayments -PHP 700.00\nPurchases PHP 2,000.00\nStatement Ba1ance PHP 9,500.00\nMinimum Due PHP 475.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 950000,
+      "why": "OCR-misread statement balance: rows add to 8,300, not 9,500 beside the minimum due, so ask."
+    }
+  }
+]

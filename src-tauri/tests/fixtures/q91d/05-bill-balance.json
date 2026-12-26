@@ -1,0 +1,182 @@
+[
+  {
+    "id": "q91d-r5-01",
+    "rule": "bill_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "ST. CLARA ACADEMY\nTIN 000-111-222-000\nOR No. 0011223\nTuition Fee PHP 18,000.00\nMiscellaneous PHP 3,000.00\nTotal Assessment PHP 21,000.00\nEnrollment Payment PHP 5,000.00\nBalance Due PHP 16,000.00\n",
+    "expected": {
+      "amount_minor": 1600000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 2100000,
+      "why": "Total assessment less the enrolment payment equals the balance due."
+    }
+  },
+  {
+    "id": "q91d-r5-02",
+    "rule": "bill_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "HARBOR MEDICAL CENTER\nTIN 000-222-333-000\nOR No. 0044556\nRoom Charges PHP 12,000.00\nDoctor Fee PHP 8,000.00\nTotal Hospital Charges PHP 20,000.00\nPhilHealth Deduction PHP 6,000.00\nHMO Coverage PHP 4,000.00\nBalance PHP 10,000.00\n",
+    "expected": {
+      "amount_minor": 1000000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 2000000,
+      "why": "Total charges less PhilHealth and HMO coverage equals the balance."
+    }
+  },
+  {
+    "id": "q91d-r5-03",
+    "rule": "bill_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "invoice",
+    "text": "S0LID BUILD C0NTRACTORS\nTIN 000-333-444-000\nOR No. 0077889\nLabor PHP 35,000.00\nMaterials PHP 45,000.00\nTotal Contract Price PHP 80,000.00\nDown Payment PHP 20,000.00\nPartial Payment PHP 10,000.00\nBa1ance Due PHP 50,000.00\n",
+    "expected": {
+      "amount_minor": 5000000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 8000000,
+      "why": "OCR-misread header and balance label; contract price less payments equals the balance due."
+    }
+  },
+  {
+    "id": "q91d-r5-04",
+    "rule": "bill_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "HARBOR SCHOOL\nTIN 000-444-555-000\nOR No. 0088990\nTuition PHP 30,000.00\nTotal Billed PHP 30,000.00\nEnrollment Payment PHP 6,000.00\nScholarship PHP 4,000.00\nBalance PHP 20,000.00\n",
+    "expected": {
+      "amount_minor": 2000000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 3000000,
+      "why": "Total billed less the enrolment payment and scholarship equals the balance."
+    }
+  },
+  {
+    "id": "q91d-r5-05",
+    "rule": "bill_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "RIVERVIEW MEDICAL\nTIN 000-555-666-000\nOR No. 0099001\nTotal Charges PHP 75,000.00\nPhilHealth PHP 20,000.00\nHMO PHP 15,000.00\nInsurance PHP 10,000.00\nRemaining Balance PHP 30,000.00\n",
+    "expected": {
+      "amount_minor": 3000000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 7500000,
+      "why": "Total charges less PhilHealth, HMO and insurance equals the remaining balance."
+    }
+  },
+  {
+    "id": "q91d-r5-06",
+    "rule": "bill_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "invoice",
+    "text": "RIVER CONSTRUCTION\nTIN 000-666-777-000\nOR No. 0001122\nTotal Billed PHP 120,000.00\nD0wn Payment PHP 15,000.00\nProgress Payment PHP 25,000.00\nBa1ance Due PHP 80,000.00\n",
+    "expected": {
+      "amount_minor": 8000000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 12000000,
+      "why": "OCR-misread payment and balance labels; total billed less both payments equals the balance due."
+    }
+  },
+  {
+    "id": "q91d-r5-07",
+    "rule": "bill_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "ST. CLARA ACADEMY\nTIN 000-777-888-000\nOR No. 0022334\nTuition Fee PHP 18,000.00\nMiscellaneous PHP 3,000.00\nTotal Assessment PHP 21,000.00\nEnrollment Payment PHP 5,000.00\nBalance Due PHP 15,000.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 2100000,
+      "why": "Total assessment less the enrolment payment is 16,000 but the balance says 15,000, so ask."
+    }
+  },
+  {
+    "id": "q91d-r5-08",
+    "rule": "bill_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "HARBOR MEDICAL CENTER\nTIN 000-888-999-000\nOR No. 0044556\nTotal Hospital Charges PHP 20,000.00\nPhilHealth Deduction PHP 6,000.00\nHMO Coverage PHP 4,000.00\nBalance PHP 10,000.00\nBalance Due PHP 11,000.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 2000000,
+      "why": "Two balances disagree after the same coverages, so ask."
+    }
+  },
+  {
+    "id": "q91d-r5-09",
+    "rule": "bill_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "HILLTOP SCHOOL\nTIN 000-999-101-000\nOR No. 0055667\nTuition Fee PHP 25,000.00\nTotal Assessment PHP 25,000.00\nEnrollment Payment PHP 7,500.00\nBalance PHP 17,500.00\n",
+    "expected": {
+      "amount_minor": 1750000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 2500000,
+      "why": "Total assessment less the enrolment payment equals the balance."
+    }
+  },
+  {
+    "id": "q91d-r5-10",
+    "rule": "bill_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "HARBOR MEDICAL\nTIN 000-101-202-000\nOR No. 0066778\nTotal Charges PHP 60,000.00\nPhi1Hea1th PHP 12,000.00\nHMO Coverage PHP 8,000.00\nBa1ance Due PHP 40,000.00\n",
+    "expected": {
+      "amount_minor": 4000000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 6000000,
+      "why": "OCR-misread PhilHealth and balance labels; charges less coverages equals the balance due."
+    }
+  },
+  {
+    "id": "q91d-r5-11",
+    "rule": "bill_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "invoice",
+    "text": "BRIDGE BUILDERS\nTIN 000-202-303-000\nOR No. 0077889\nTotal Contract Price PHP 200,000.00\nDown Payment PHP 40,000.00\nInsurance Coverage PHP 10,000.00\nBalance PHP 150,000.00\n",
+    "expected": {
+      "amount_minor": 15000000,
+      "asks": false,
+      "currency": "PHP",
+      "first_total_minor": 20000000,
+      "why": "Contract price less the down payment and insurance coverage equals the balance."
+    }
+  },
+  {
+    "id": "q91d-r5-12",
+    "rule": "bill_balance",
+    "language": "en",
+    "country": "PH",
+    "kind": "bill",
+    "text": "HARBOR SCHOOL\nTIN 000-303-404-000\nOR No. 0088990\nT0tal Assessment PHP 30,000.00\nEnrollment Payment PHP 6,000.00\nBa1ance Due PHP 22,000.00\n",
+    "expected": {
+      "amount_minor": null,
+      "asks": true,
+      "currency": "PHP",
+      "first_total_minor": 3000000,
+      "why": "OCR-misread total and balance: 30,000 less 6,000 is 24,000 but the balance says 22,000, so ask."
+    }
+  }
+]
