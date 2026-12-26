@@ -59,12 +59,12 @@ describe('updates', () => {
   it('says when Ligpit asks GitHub, keeps the paper sentence, and does not blame the internet for a failed look', () => {
     const asking = pretendSource({ phase: { kind: 'ask' } });
     const ask = render(<UpdateSlip source={asking} onSeeNews={() => {}} windows={false} />);
-    expect(screen.getByText('Once a day, or when you press Check now, Ligpit asks GitHub if there is a newer one. It sends nothing about your papers.')).toBeInTheDocument();
+    expect(screen.getByText('Once a day, Ligpit asks GitHub if there is a newer one. It sends nothing about your papers.')).toBeInTheDocument();
     ask.unmount();
 
     const checking = pretendSource({ checking: true, asked: true });
     const on = render(<AboutUpdates source={checking} />);
-    expect(screen.getByText('Once a day, or when you press Check now, Ligpit asks GitHub if there is a newer one. It sends nothing about your papers.')).toBeInTheDocument();
+    expect(screen.getByText('Once a day, Ligpit asks GitHub if there is a newer one. It sends nothing about your papers.')).toBeInTheDocument();
     on.unmount();
 
     const offSource = pretendSource({ checking: false, asked: true });

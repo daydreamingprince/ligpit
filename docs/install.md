@@ -1,12 +1,8 @@
 # Installing Ligpit
 
 Ligpit is a free desktop app that puts your receipts, bills, IDs and PDFs into
-ordinary folders you choose, and it has no account. Reading, filing, search, QR
-codes and reminders never use the internet. Your papers are never sent anywhere.
-Checking for a new version is off until you turn it on. When it is on, Ligpit
-asks GitHub about once a day. Pressing Check now asks once whether it is on or
-off. Ligpit downloads an update only when you say so. It sends nothing about
-your papers; GitHub sees your internet address, as with any website. Version
+ordinary folders you choose, and it has no account. Your papers are never sent anywhere. Ligpit goes online only to look
+for a new version, and only if you allow it. Version
 0.1.0 is an early preview.
 
 Ligpit does not have a paid signing certificate yet. That means macOS and

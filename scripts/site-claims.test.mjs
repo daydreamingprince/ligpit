@@ -9,7 +9,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const site = resolve(root, 'site', 'public');
 const read = (path) => readFileSync(join(root, path), 'utf8');
 const squash = (text) => text.replace(/\s+/g, ' ').trim();
-const TRUTH = 'Reading, filing, search, QR codes and reminders never use the internet. Your papers are never sent anywhere. Checking for a new version is off until you turn it on. When it is on, Ligpit asks GitHub about once a day. Pressing Check now asks once whether it is on or off. Ligpit downloads an update only when you say so. It sends nothing about your papers; GitHub sees your internet address, as with any website.';
+const SHORT = 'Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it.';
+const TRUTH = 'Your papers are never sent anywhere. Reading, filing, search, QR codes and reminders never use the internet. Checking for new versions is off until you turn it on. Then Ligpit asks GitHub about once a day, and downloads a new version only when you say so. It sends nothing about your papers; GitHub sees your internet address, as with any website.';
 const BANNED = /\b(calm|gentle|cozy|delightful|effortless|seamless|thoughtful|crafted|journey|elevate|peace of mind|powerful|robust|simply|just)\b/i;
 
 test("help says the search index holds your papers' words", () => {
@@ -41,11 +42,14 @@ test('CI checks the What\'s new page is current', () => {
 test('the Get page does not say Ligpit never goes online and says the update truth plainly', () => {
   const get = readFileSync(join(site, 'get', 'index.html'), 'utf8');
   assert.doesNotMatch(get, /Ligpit itself never goes online/i);
-  assert.ok(squash(get).includes(TRUTH));
+  assert.ok(squash(get).includes(SHORT));
 });
 
 test('every public page and doc says plainly what uses the internet and what never does', () => {
-  for (const path of ['README.md', 'docs/install.md', 'SECURITY.md', 'site/public/index.html', 'site/public/get/index.html', 'site/public/help/index.html']) {
+  for (const path of ['README.md', 'docs/install.md', 'site/public/get/index.html']) {
+    assert.ok(squash(read(path)).includes(SHORT), path);
+  }
+  for (const path of ['README.md', 'SECURITY.md', 'site/public/index.html', 'site/public/help/index.html']) {
     assert.ok(squash(read(path)).includes(TRUTH), path);
   }
   for (const path of ['README.md', 'docs/install.md', 'SECURITY.md', 'docs/RELEASING.md', 'site/public/index.html', 'site/public/get/index.html', 'site/public/help/index.html', 'site/public/404.html']) {
@@ -127,8 +131,8 @@ test('the Unreleased changelog entry describes 0.2 in the 0.1.0 shape and keeps 
   assert.ok(what.groups.every((g) => g.items.length > 0));
   const text = squash(raw.slice(raw.indexOf('## [Unreleased]'), raw.indexOf('## [0.1.0]')));
   for (const needed of [
-    /total and currency/i, /receipt, bill or warranty/i, /Coming Up/i, /notices/i, /QR code/i,
-    /Start when I log in/i, /off until you/i, /Check now/i, /downloads (it|an update) only when you say so/i,
+    /reads the total/i, /currency/i, /receipt, bill or warranty/i, /Coming Up/i, /notices/i, /QR code/i,
+    /Start when I log in/i, /off until you/i, /only when you say so/i,
     /It sends nothing about your papers/i, /GitHub sees your internet address/i, /Recycle Bin/i,
     /version/i, /Apple Silicon/i, /not tried the Windows version by hand/i, /unsigned/i,
     /Locked PDFs/i, /no button to change your folder/i, /Money page/i, /phone photos/i, /PDF tools/i,

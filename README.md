@@ -9,7 +9,7 @@
 
 **Put your papers away.**
 
-[![Build status](https://img.shields.io/github/actions/workflow/status/daydreamingprince/ligpit/ci.yml?branch=main&label=build&labelColor=2A251F)](https://github.com/daydreamingprince/ligpit/actions/workflows/ci.yml) [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-3B6B54?labelColor=2A251F)](LICENSE) ![For macOS and Windows](https://img.shields.io/badge/for-macOS_and_Windows-2F5D73?labelColor=2A251F) ![Works on your computer](https://img.shields.io/badge/works-on_your_computer-8E6038?labelColor=2A251F) [![Sponsor](https://img.shields.io/badge/%E2%99%A5-sponsor-A8324A?labelColor=2A251F)](https://github.com/sponsors/daydreamingprince)
+[![Build status](https://img.shields.io/github/actions/workflow/status/daydreamingprince/ligpit/ci.yml?branch=main&label=build&labelColor=2A251F)](https://github.com/daydreamingprince/ligpit/actions/workflows/ci.yml) [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-3B6B54?labelColor=2A251F)](LICENSE) ![For macOS and Windows](https://img.shields.io/badge/for-macOS_and_Windows-2F5D73?labelColor=2A251F) ![Works offline](https://img.shields.io/badge/works-offline-8E6038?labelColor=2A251F) [![Sponsor](https://img.shields.io/badge/%E2%99%A5-sponsor-A8324A?labelColor=2A251F)](https://github.com/sponsors/daydreamingprince)
 
 [See the design](#see-the-design) · [What's planned](#planned) · [What's new](CHANGELOG.md) · [How to help](#how-to-help) · [Support](#support-ligpit)
 
@@ -19,7 +19,7 @@
 
 </div>
 
-Ligpit is a free desktop app for macOS and Windows that files your receipts, bills, warranties, IDs and PDFs into ordinary folders you own, with no account. Reading, filing, search, QR codes and reminders never use the internet. Your papers are never sent anywhere. Checking for a new version is off until you turn it on. When it is on, Ligpit asks GitHub about once a day. Pressing Check now asks once whether it is on or off. Ligpit downloads an update only when you say so. It sends nothing about your papers; GitHub sees your internet address, as with any website.
+Ligpit is a free desktop app for macOS and Windows that files your receipts, bills, warranties, IDs and PDFs into ordinary folders you own, with no account. Your papers are never sent anywhere. Ligpit goes online only to look for a new version, and only if you allow it.
 
 **Download version 0.1.0:** [Mac](https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/Ligpit_0.1.0_aarch64.dmg) · [Windows](https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/Ligpit_0.1.0_x64-setup.exe) · [SHA256SUMS.txt](https://github.com/daydreamingprince/ligpit/releases/download/v0.1.0/SHA256SUMS.txt)
 
@@ -61,6 +61,8 @@ Read [how to install it](docs/install.md) first. It is an early preview, and the
 - Start Ligpit when you log in, and check for new versions in About. Both are off until you choose them.
 - Search by file name, by the words on the page or by a date. A misspelled word finds the closest word in your papers.
 - Undo a filing, a move or a rename.
+
+Your papers are never sent anywhere. Reading, filing, search, QR codes and reminders never use the internet. Checking for new versions is off until you turn it on. Then Ligpit asks GitHub about once a day, and downloads a new version only when you say so. It sends nothing about your papers; GitHub sees your internet address, as with any website.
 
 For search, Ligpit keeps the text it reads, with your notes and dates, amounts, reminders and safe QR code details, in a hidden `.ligpit` folder inside your folder, and a search index in its own app folder. If your folder syncs to a cloud service, the `.ligpit` folder syncs too.
 
