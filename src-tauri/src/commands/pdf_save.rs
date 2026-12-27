@@ -16,6 +16,7 @@ use crate::pdf::clean::{
     clean_pdf_join_to_file, CleanRefusal, CleanRefusalCode, JobControl, JoinPage, PageTurn,
     PdfSource,
 };
+use crate::trash::TrashError;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -45,6 +46,23 @@ pub struct NewPdfFile {
     pub name: String,
     pub folder: String,
     pub pages: Vec<NewPdfPage>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PdfSaveUndoFile {
+    pub(crate) id: i64,
+    pub(crate) rel_path: String,
+    pub(crate) name: String,
+    pub(crate) sha256: String,
+    pub(crate) identity: Option<String>,
+    pub(crate) bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PdfSaveUndoRecord {
+    pub(crate) vault_root: PathBuf,
+    pub(crate) files: Vec<PdfSaveUndoFile>,
+    pub(crate) created_folders: Vec<String>,
 }
 
 #[derive(Default)]
@@ -460,8 +478,10 @@ fn plan_missing_folders(root: &Path, folders: &[String]) -> Result<Vec<String>, 
 
 struct PublishedRecord {
     path: PathBuf,
+    rel_path: String,
     sha256: String,
     identity: Option<String>,
+    bytes: u64,
 }
 
 enum OwnedRemoval {
@@ -690,8 +710,10 @@ fn place_files(
                     let rel = relative_in_vault(root, &result.path).ok_or_else(save_failed)?;
                     published.push(PublishedRecord {
                         path: result.path.clone(),
+                        rel_path: rel.clone(),
                         sha256: result.sha256.clone(),
                         identity: identity.clone(),
+                        bytes: result.bytes,
                     });
                     if let Some(entry) = journal.record.files.last_mut() {
                         entry.path = rel;
@@ -722,8 +744,12 @@ fn place_files(
                         let identity = fsops::identity_token(path);
                         published.push(PublishedRecord {
                             path: path.to_path_buf(),
+                            rel_path: relative_in_vault(root, path).unwrap_or_default(),
                             sha256: sha256.clone(),
                             identity,
+                            bytes: fs::symlink_metadata(path)
+                                .map(|meta| meta.len())
+                                .unwrap_or(0),
                         });
                     }
                     return Err(save_failed());
@@ -929,6 +955,27 @@ impl AppState {
                     let _ = rollback_placement(&journal, &published, &created_folders);
                     return Err(save_failed());
                 }
+                let undo_files = published
+                    .iter()
+                    .zip(names.iter())
+                    .zip(ids.iter())
+                    .map(|((published, name), id)| PdfSaveUndoFile {
+                        id: *id,
+                        rel_path: published.rel_path.clone(),
+                        name: name.clone(),
+                        sha256: published.sha256.clone(),
+                        identity: published.identity.clone(),
+                        bytes: published.bytes,
+                    })
+                    .collect();
+                self.store_pdf_save_undo(
+                    job_id.to_string(),
+                    PdfSaveUndoRecord {
+                        vault_root: root.clone(),
+                        files: undo_files,
+                        created_folders: journal.record.folders.clone(),
+                    },
+                );
                 session
                     .queue
                     .enqueue(published.iter().map(|record| record.path.clone()).collect());
@@ -939,6 +986,149 @@ impl AppState {
                 Err(error)
             }
         }
+    }
+
+    /// Takes every file of one save to the Trash and removes it from the
+    /// index. Answers the names written, in order. Nothing is moved when a
+    /// file has moved or changed since it was saved.
+    pub fn undo_pdf_save(&self, job_id: &str) -> Result<Vec<String>, CommandError> {
+        let session = self.session()?;
+        let record = self
+            .pdf_save_undo_record(job_id)
+            .ok_or_else(CommandError::undo_unavailable)?;
+        if record.vault_root != session.root || record.files.is_empty() {
+            return Err(CommandError::undo_unavailable());
+        }
+        let mut file_ids: Vec<i64> = record.files.iter().map(|file| file.id).collect();
+        file_ids.sort_unstable();
+        file_ids.dedup();
+        let _file_gates: Vec<_> = file_ids
+            .into_iter()
+            .map(|id| self.acquire_file_gate(id))
+            .collect();
+        let mut shas: Vec<&str> = record
+            .files
+            .iter()
+            .map(|file| file.sha256.as_str())
+            .collect();
+        shas.sort_unstable();
+        shas.dedup();
+        let _content_gates: Vec<_> = shas
+            .into_iter()
+            .map(|sha| self.acquire_content_gate(sha))
+            .collect();
+        self.ensure_session_current(&session)?;
+
+        let _storage = self.lock_storage();
+        self.ensure_session_current(&session)?;
+
+        let mut targets = Vec::with_capacity(record.files.len());
+        for file in &record.files {
+            let path = match vault_regular_file(&session.root, &file.rel_path) {
+                VaultFile::File(path) => path,
+                VaultFile::Missing | VaultFile::Refused => {
+                    return Err(CommandError::undo_unavailable());
+                }
+            };
+            if file
+                .identity
+                .as_deref()
+                .is_some_and(|expected| fsops::identity_token(&path).as_deref() != Some(expected))
+            {
+                return Err(CommandError::undo_unavailable());
+            }
+            match fsops::sha256_file(&path) {
+                Ok(actual) if actual == file.sha256 => {}
+                Ok(_) => return Err(CommandError::undo_unavailable()),
+                Err(error) if error.is_sharing_violation() => {
+                    return Err(super::remove::in_use_error());
+                }
+                Err(_) => return Err(CommandError::undo_unavailable()),
+            }
+            if !self.trash.can_trash(&path) {
+                return Err(super::remove::no_trash_error());
+            }
+            targets.push(path);
+        }
+
+        for path in &targets {
+            let was_reading = session.queue.is_active_for(path);
+            if was_reading {
+                session.queue.cancel_path(path);
+            }
+            match self.trash.trash(path) {
+                Ok(_) => {}
+                Err(TrashError::Failed)
+                    if cfg!(windows) && super::remove::trash_failed_file_is_gone(path) => {}
+                Err(error) => {
+                    if was_reading {
+                        session.queue.enqueue(vec![path.clone()]);
+                    }
+                    return Err(match error {
+                        TrashError::InUse => super::remove::in_use_error(),
+                        TrashError::Unavailable => super::remove::no_trash_error(),
+                        TrashError::Failed => super::remove::remove_unchanged_error(),
+                    });
+                }
+            }
+        }
+
+        if !super::take_fail_next_index_update() {
+            for file in &record.files {
+                let matches_row =
+                    session
+                        .db
+                        .file_by_id(file.id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|row| {
+                            row.sha256 == file.sha256
+                                && metadata::same_rel_path(&row.vault_rel_path, &file.rel_path)
+                        });
+                if matches_row {
+                    let _ = session.db.remove_file_row(file.id);
+                }
+            }
+        }
+        for file in &record.files {
+            self.clear_filing_undo(file.id);
+            self.clear_older_undo_for_action(file.id);
+        }
+
+        let mut seen_shas = HashSet::new();
+        for file in &record.files {
+            if !seen_shas.insert(file.sha256.as_str()) {
+                continue;
+            }
+            if !super::remove::another_copy_may_need_records(
+                &session,
+                &file.rel_path,
+                file.bytes,
+                &file.sha256,
+            ) {
+                let _ = metadata::remove_ocr_record(&session.root, &file.sha256);
+            }
+        }
+
+        let mut folders: Vec<&String> = record.created_folders.iter().collect();
+        folders.sort_by(|left, right| {
+            let left_depth = left.split('/').count();
+            let right_depth = right.split('/').count();
+            right_depth.cmp(&left_depth).then_with(|| right.cmp(left))
+        });
+        for rel in folders {
+            if let Some(dir) = vault_real_dir(&session.root, rel) {
+                if fs::remove_dir(&dir).is_ok() {
+                    if let Some(parent) = dir.parent() {
+                        sync_directory(parent);
+                    }
+                }
+            }
+        }
+
+        let names = record.files.iter().map(|file| file.name.clone()).collect();
+        self.forget_pdf_save_undo(job_id);
+        Ok(names)
     }
 }
 
@@ -961,6 +1151,17 @@ pub async fn cancel_pdf_job(
 ) -> Result<(), CommandError> {
     state.cancel_pdf_job(&job_id);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn undo_pdf_save(
+    state: State<'_, Arc<AppState>>,
+    job_id: String,
+) -> Result<Vec<String>, CommandError> {
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || state.undo_pdf_save(&job_id))
+        .await
+        .map_err(|_| CommandError::internal())?
 }
 
 enum VaultFile {

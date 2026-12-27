@@ -8,10 +8,12 @@ use image::DynamicImage;
 use ligpit_lib::commands::pdftools::{NewPdfFile, NewPdfPage};
 use ligpit_lib::commands::{AppState, CommandError, PdfSaveProgressPayload, PdfSaveProgressSink};
 use ligpit_lib::ocr::{OcrEngine, OcrOutput};
+use ligpit_lib::trash::{Trash, TrashError};
 use lopdf::{dictionary, Document, Object, Stream};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -36,12 +38,70 @@ impl OcrEngine for QuietEngine {
     }
 }
 
-fn quiet_state(temp: &tempfile::TempDir) -> (AppState, PathBuf) {
+struct FakeTrash {
+    root: PathBuf,
+    available: AtomicBool,
+}
+
+impl FakeTrash {
+    fn new(root: PathBuf) -> Arc<Self> {
+        fs::create_dir_all(&root).expect("fake Trash folder");
+        Arc::new(Self {
+            root,
+            available: AtomicBool::new(true),
+        })
+    }
+
+    fn set_available(&self, available: bool) {
+        self.available.store(available, Ordering::SeqCst);
+    }
+
+    fn names(&self) -> Vec<String> {
+        entry_names(&self.root)
+    }
+}
+
+impl Trash for FakeTrash {
+    fn can_trash(&self, _path: &Path) -> bool {
+        self.available.load(Ordering::SeqCst)
+    }
+
+    fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
+        if !self.available.load(Ordering::SeqCst) {
+            return Err(TrashError::Unavailable);
+        }
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or(TrashError::Unavailable)?;
+        let mut number = 1usize;
+        loop {
+            let candidate = if number == 1 {
+                self.root.join(name)
+            } else {
+                self.root.join(format!("{number}-{name}"))
+            };
+            if fs::symlink_metadata(&candidate).is_err() {
+                fs::rename(path, &candidate).map_err(|_| TrashError::Failed)?;
+                return Ok(Some(candidate));
+            }
+            number += 1;
+        }
+    }
+}
+
+fn quiet_state_with_trash(temp: &tempfile::TempDir) -> (AppState, PathBuf, Arc<FakeTrash>) {
     let app_data = temp.path().join("app-data");
     let vault_root = temp.path().join("Vault");
-    let state = AppState::new(&app_data, Arc::new(QuietEngine));
+    let trash = FakeTrash::new(temp.path().join("fake-trash"));
+    let state = AppState::new_with_trash(&app_data, Arc::new(QuietEngine), trash.clone());
     state.vault_choose(&vault_root).expect("choose vault");
-    (state, vault_root)
+    (state, vault_root, trash)
+}
+
+fn quiet_state(temp: &tempfile::TempDir) -> (AppState, PathBuf) {
+    let (state, vault, _trash) = quiet_state_with_trash(temp);
+    (state, vault)
 }
 
 struct FaultCleanup;
@@ -290,6 +350,61 @@ fn save_pdfs_writes_one_new_file_from_chosen_pages() {
 }
 
 #[test]
+fn save_pdfs_undo_trashes_the_whole_job_and_removes_created_folders() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-undo-basic");
+    let (state, vault, trash) = quiet_state_with_trash(&temp);
+    let a_bytes = build_text_pages(&["ALPHA", "BETA", "GAMMA"]);
+    let b_bytes = build_text_pages(&["DELTA"]);
+    write_pdfs(
+        &vault,
+        &[
+            ("Inbox/a.pdf", a_bytes.clone()),
+            ("Inbox/b.pdf", b_bytes.clone()),
+        ],
+    );
+    rebuild_and_wait(&state);
+    let a_id = id_named(&state, "a.pdf");
+    let b_id = id_named(&state, "b.pdf");
+    open_id(&state, &a_id);
+    open_id(&state, &b_id);
+
+    let files = vec![
+        file(
+            "new",
+            "Saved/Sub",
+            vec![page(&a_id, 2, 90), page(&b_id, 0, 0)],
+        ),
+        file("second.pdf", "", vec![page(&a_id, 0, 270)]),
+    ];
+    let names = state.save_pdfs(&files, "job-basic").expect("save PDFs");
+    assert_eq!(names, vec!["new.pdf", "second.pdf"]);
+    let new_path = vault.join("Saved/Sub/new.pdf");
+    let second_path = vault.join("second.pdf");
+    let new_bytes = read_file(&new_path);
+    let second_bytes = read_file(&second_path);
+    let papers = state.list_pdfs().expect("list PDFs");
+    assert!(papers.iter().any(|paper| paper.name == "new.pdf"));
+    assert!(papers.iter().any(|paper| paper.name == "second.pdf"));
+
+    let undone = state.undo_pdf_save("job-basic").expect("undo saved PDFs");
+    assert_eq!(undone, names);
+    assert!(!new_path.exists());
+    assert!(!second_path.exists());
+    assert!(!vault.join("Saved/Sub").exists());
+    assert!(!vault.join("Saved").exists());
+    assert_eq!(read_file(&vault.join("Inbox/a.pdf")), a_bytes);
+    assert_eq!(read_file(&vault.join("Inbox/b.pdf")), b_bytes);
+    assert_eq!(read_file(&trash.root.join("new.pdf")), new_bytes);
+    assert_eq!(read_file(&trash.root.join("second.pdf")), second_bytes);
+    assert_eq!(trash.names(), vec!["new.pdf", "second.pdf"]);
+    let papers = state.list_pdfs().expect("list PDFs after undo");
+    assert!(!papers.iter().any(|paper| paper.name == "new.pdf"));
+    assert!(!papers.iter().any(|paper| paper.name == "second.pdf"));
+    assert_eq!(code_of(state.undo_pdf_save("job-basic")), "undoUnavailable");
+}
+
+#[test]
 fn save_pdfs_numbers_taken_names() {
     let _serial = serial();
     let temp = temp_dir("ligpit-pdf-save-numbers");
@@ -330,6 +445,32 @@ fn save_pdfs_numbers_taken_names() {
         assert!(
             names_on_disk.iter().any(|name| name == expected),
             "expected {expected} in {names_on_disk:?}"
+        );
+    }
+    assert_eq!(read_file(&vault.join("Inbox/Already.pdf")), b"old already");
+    assert_eq!(read_file(&vault.join("Inbox/caf\u{e9}.pdf")), b"old cafe");
+
+    for (job, expected) in [
+        ("job-4", "same (2).pdf"),
+        ("job-3", "same.pdf"),
+        ("job-2", "caf\u{e9} (2).pdf"),
+        ("job-1", "already (2).pdf"),
+    ] {
+        assert_eq!(
+            state.undo_pdf_save(job).expect("undo numbered PDF"),
+            vec![expected]
+        );
+    }
+    let remaining = entry_names(&vault.join("Inbox"));
+    for gone in [
+        "already (2).pdf",
+        "caf\u{e9} (2).pdf",
+        "same.pdf",
+        "same (2).pdf",
+    ] {
+        assert!(
+            !remaining.iter().any(|name| name == gone),
+            "undone {gone} still in {remaining:?}"
         );
     }
     assert_eq!(read_file(&vault.join("Inbox/Already.pdf")), b"old already");
@@ -724,6 +865,134 @@ fn save_pdfs_writes_every_file_or_none() {
         "leftovers: {:?}",
         leftovers(&vault)
     );
+
+    {
+        let _cleanup = FaultCleanup;
+        ligpit_lib::fsops::testing::set_publish_strategy(
+            ligpit_lib::fsops::testing::PublishStrategy::ForceReserveFallback,
+        );
+        let reserve = vec![
+            file(
+                "reserve-one.pdf",
+                "Atomic/Deep",
+                vec![page(&source_id, 0, 0)],
+            ),
+            file(
+                "reserve-two.pdf",
+                "Atomic/Deep",
+                vec![page(&source_id, 1, 0)],
+            ),
+        ];
+        let names = state
+            .save_pdfs(&reserve, "job-reserve-ok")
+            .expect("reserve fallback saves");
+        assert_eq!(names, vec!["reserve-one.pdf", "reserve-two.pdf"]);
+        assert!(vault.join("Atomic/Deep/reserve-one.pdf").is_file());
+        assert!(vault.join("Atomic/Deep/reserve-two.pdf").is_file());
+        let undone = state
+            .undo_pdf_save("job-reserve-ok")
+            .expect("undo reserve save");
+        assert_eq!(undone, names);
+        assert!(!vault.join("Atomic").exists());
+    }
+}
+
+#[test]
+fn undo_pdf_save_refuses_if_any_file_changed_or_missing() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-undo-refuse");
+    let (state, vault, trash) = quiet_state_with_trash(&temp);
+    write_pdfs(&vault, &[("Inbox/source.pdf", build_text_pages(&["UNDO"]))]);
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    // Missing file: neither file is removed from the folder or the Trash.
+    let files = vec![
+        file("missing-a.pdf", "Undo", vec![page(&source_id, 0, 0)]),
+        file("missing-b.pdf", "Undo", vec![page(&source_id, 0, 0)]),
+    ];
+    state.save_pdfs(&files, "job-missing").expect("save PDFs");
+    fs::remove_file(vault.join("Undo/missing-a.pdf")).expect("remove one");
+    assert_eq!(
+        code_of(state.undo_pdf_save("job-missing")),
+        "undoUnavailable"
+    );
+    assert!(vault.join("Undo/missing-b.pdf").is_file());
+    assert!(trash.names().is_empty());
+    let papers = state.list_pdfs().expect("list PDFs");
+    assert!(papers.iter().any(|paper| paper.name == "missing-b.pdf"));
+
+    // Changed file: neither file is removed from the folder or the Trash.
+    let files = vec![
+        file("changed-a.pdf", "Undo", vec![page(&source_id, 0, 0)]),
+        file("changed-b.pdf", "Undo", vec![page(&source_id, 0, 0)]),
+    ];
+    state
+        .save_pdfs(&files, "job-changed-file")
+        .expect("save PDFs");
+    let mut changed = read_file(&vault.join("Undo/changed-a.pdf"));
+    changed.extend_from_slice(b"tampered");
+    write_file(&vault.join("Undo/changed-a.pdf"), &changed);
+    assert_eq!(
+        code_of(state.undo_pdf_save("job-changed-file")),
+        "undoUnavailable"
+    );
+    assert_eq!(read_file(&vault.join("Undo/changed-a.pdf")), changed);
+    assert!(vault.join("Undo/changed-b.pdf").is_file());
+    assert!(trash.names().is_empty());
+
+    // A good job removes only its own files and keeps unrelated ones.
+    write_file(&vault.join("Undo/unrelated.txt"), b"keep me");
+    let files = vec![file("good.pdf", "Undo", vec![page(&source_id, 0, 0)])];
+    state.save_pdfs(&files, "job-good").expect("save PDF");
+    let good_bytes = read_file(&vault.join("Undo/good.pdf"));
+    let undone = state.undo_pdf_save("job-good").expect("undo good save");
+    assert_eq!(undone, vec!["good.pdf"]);
+    assert!(!vault.join("Undo/good.pdf").exists());
+    assert_eq!(read_file(&trash.root.join("good.pdf")), good_bytes);
+    assert_eq!(trash.names(), vec!["good.pdf"]);
+    assert_eq!(read_file(&vault.join("Undo/unrelated.txt")), b"keep me");
+    assert!(vault.join("Undo/changed-b.pdf").is_file());
+    assert!(vault.join("Undo").is_dir());
+    assert_eq!(code_of(state.undo_pdf_save("job-good")), "undoUnavailable");
+    assert_eq!(
+        code_of(state.undo_pdf_save("job-unknown")),
+        "undoUnavailable"
+    );
+}
+
+#[test]
+fn undo_pdf_save_refuses_without_trash_and_keeps_the_job_undoable() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-undo-no-trash");
+    let (state, vault, trash) = quiet_state_with_trash(&temp);
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["TRASH"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+    let files = vec![file("out.pdf", "Out", vec![page(&source_id, 0, 0)])];
+    state.save_pdfs(&files, "job-no-trash").expect("save PDF");
+
+    trash.set_available(false);
+    assert_eq!(code_of(state.undo_pdf_save("job-no-trash")), "noTrash");
+    assert!(vault.join("Out/out.pdf").is_file());
+    assert!(trash.names().is_empty());
+    let papers = state.list_pdfs().expect("list PDFs");
+    assert!(papers.iter().any(|paper| paper.name == "out.pdf"));
+
+    trash.set_available(true);
+    assert_eq!(
+        state
+            .undo_pdf_save("job-no-trash")
+            .expect("undo after Trash returns"),
+        vec!["out.pdf"]
+    );
+    assert!(!vault.join("Out").exists());
+    assert_eq!(trash.names(), vec!["out.pdf"]);
 }
 
 #[test]

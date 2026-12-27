@@ -231,6 +231,7 @@ pub fn run() {
             commands::pdftools::close_pdfs,
             commands::pdf_save::save_pdfs,
             commands::pdf_save::cancel_pdf_job,
+            commands::pdf_save::undo_pdf_save,
             commands::files::shelf_summary,
             commands::files::list_shelf,
             commands::files::recent_filings,

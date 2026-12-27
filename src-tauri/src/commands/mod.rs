@@ -861,6 +861,7 @@ pub(crate) struct Inner {
     copied_in: HashSet<String>,
     import_undo: HashMap<i64, ImportUndoEntry>,
     qr_undo: HashMap<i64, QrUndoRecord>,
+    pdf_save_undo: HashMap<String, pdf_save::PdfSaveUndoRecord>,
 }
 
 impl Inner {
@@ -879,6 +880,7 @@ impl Inner {
         self.copied_in.clear();
         self.import_undo.clear();
         self.qr_undo.clear();
+        self.pdf_save_undo.clear();
     }
 }
 
@@ -1193,6 +1195,7 @@ impl AppState {
                 copied_in: HashSet::new(),
                 import_undo: HashMap::new(),
                 qr_undo: HashMap::new(),
+                pdf_save_undo: HashMap::new(),
             }),
             init: Mutex::new(InitPhase::Pending),
             init_cv: Condvar::new(),
@@ -1344,6 +1347,7 @@ impl AppState {
                     copied_in: HashSet::new(),
                     import_undo: HashMap::new(),
                     qr_undo: HashMap::new(),
+                    pdf_save_undo: HashMap::new(),
                 };
             }
             Err(error) => {
@@ -1486,6 +1490,7 @@ impl AppState {
             inner.own_filenames.clear();
             inner.removed.clear();
             inner.copied_in.clear();
+            inner.pdf_save_undo.clear();
         }
         // Refresh QR search words once on open from saved records; search
         // itself never opens record files.
@@ -1851,6 +1856,7 @@ impl AppState {
                 inner.copied_in = HashSet::new();
                 inner.import_undo = HashMap::new();
                 inner.qr_undo = HashMap::new();
+                inner.pdf_save_undo = HashMap::new();
                 true
             }
             Err(error) => {
@@ -2116,6 +2122,37 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .removed
             .remove(&id);
+    }
+
+    pub(crate) fn store_pdf_save_undo(&self, job_id: String, record: pdf_save::PdfSaveUndoRecord) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner
+            .session
+            .as_ref()
+            .is_some_and(|session| session.root == record.vault_root)
+        {
+            inner.pdf_save_undo.insert(job_id, record);
+        }
+    }
+
+    pub(crate) fn pdf_save_undo_record(&self, job_id: &str) -> Option<pdf_save::PdfSaveUndoRecord> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pdf_save_undo
+            .get(job_id)
+            .cloned()
+    }
+
+    pub(crate) fn forget_pdf_save_undo(&self, job_id: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pdf_save_undo
+            .remove(job_id);
     }
 
     /// Identical copies share one money or QR record. When the last copy was
