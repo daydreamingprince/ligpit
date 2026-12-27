@@ -131,6 +131,9 @@ pub(crate) async fn handle_done(
     };
     let pending = {
         let mut guard = session.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(done) = guard.finished_upload(&upload_id) {
+            return json_response(format!("{{\"sealed\":\"{}\"}}", hex_encode(&done.reply)));
+        }
         match guard.begin_finish(&upload_id) {
             Ok(pending) => pending,
             Err(error) => return error_response(error),
