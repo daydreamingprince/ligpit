@@ -6,14 +6,14 @@ use common::pdf_clean_fixtures_more::build_text_pages;
 use common::{entry_names, make_dir_link, read_file, temp_dir, write_file, WAIT_TIMEOUT};
 use image::DynamicImage;
 use ligpit_lib::commands::pdftools::{NewPdfFile, NewPdfPage};
-use ligpit_lib::commands::{AppState, CommandError};
+use ligpit_lib::commands::{AppState, CommandError, PdfSaveProgressPayload, PdfSaveProgressSink};
 use ligpit_lib::ocr::{OcrEngine, OcrOutput};
 use lopdf::{dictionary, Document, Object, Stream};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -509,6 +509,141 @@ fn save_pdfs_indexes_new_files() {
     let papers = state.list_pdfs().expect("list PDFs after failure");
     assert!(!papers.iter().any(|paper| paper.name == "never.pdf"));
     assert_eq!(read_file(&vault.join("Inbox/source.pdf")), source);
+}
+
+#[test]
+fn save_pdfs_reports_cumulative_progress_without_duplicates() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-progress");
+    let app_data = temp.path().join("app-data");
+    let vault = temp.path().join("Vault");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&seen);
+    let sink: PdfSaveProgressSink = Arc::new(move |payload: PdfSaveProgressPayload| {
+        captured.lock().unwrap_or_else(|p| p.into_inner()).push((
+            payload.job_id,
+            payload.done,
+            payload.total,
+        ));
+    });
+    let state = AppState::new_with_pdf_save_sink(&app_data, Arc::new(QuietEngine), sink);
+    state.vault_choose(&vault).expect("choose vault");
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["P1", "P2", "P3"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let files = vec![
+        file(
+            "first.pdf",
+            "Out",
+            vec![page(&source_id, 0, 0), page(&source_id, 1, 0)],
+        ),
+        file("second.pdf", "Out", vec![page(&source_id, 2, 0)]),
+    ];
+    state
+        .save_pdfs(&files, "job-progress")
+        .expect("save with progress");
+    let events = seen.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    assert_eq!(
+        events,
+        vec![
+            ("job-progress".to_string(), 0, 3),
+            ("job-progress".to_string(), 1, 3),
+            ("job-progress".to_string(), 2, 3),
+            ("job-progress".to_string(), 3, 3),
+        ]
+    );
+}
+
+#[test]
+fn save_pdfs_stops_when_cancelled_and_rejects_busy_or_empty_jobs() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-cancel");
+    let app_data = temp.path().join("app-data");
+    let vault = temp.path().join("Vault");
+    let reached = Arc::new((Mutex::new(false), Condvar::new()));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let sink = {
+        let reached = Arc::clone(&reached);
+        let release = Arc::clone(&release);
+        Arc::new(move |payload: PdfSaveProgressPayload| {
+            if payload.job_id == "job-cancel" && payload.done == 1 {
+                let (lock, cv) = &*reached;
+                *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+                cv.notify_all();
+                let (lock, cv) = &*release;
+                let mut go = lock.lock().unwrap_or_else(|p| p.into_inner());
+                while !*go {
+                    go = cv.wait(go).unwrap_or_else(|p| p.into_inner());
+                }
+            }
+        }) as PdfSaveProgressSink
+    };
+    let state = Arc::new(AppState::new_with_pdf_save_sink(
+        &app_data,
+        Arc::new(QuietEngine),
+        sink,
+    ));
+    state.vault_choose(&vault).expect("choose vault");
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["ONE", "TWO"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let empty_job = vec![file("empty.pdf", "Out", vec![page(&source_id, 0, 0)])];
+    assert_eq!(code_of(state.save_pdfs(&empty_job, "")), "saveFailed");
+
+    let files = vec![file(
+        "cancel.pdf",
+        "Out",
+        vec![page(&source_id, 0, 0), page(&source_id, 1, 0)],
+    )];
+    let worker_state = Arc::clone(&state);
+    let worker_files = files.clone();
+    let worker = std::thread::spawn(move || worker_state.save_pdfs(&worker_files, "job-cancel"));
+
+    let (lock, cv) = &*reached;
+    let mut started = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    while !*started {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "save never reached progress 1");
+        let (next, _) = cv
+            .wait_timeout(started, left)
+            .unwrap_or_else(|p| p.into_inner());
+        started = next;
+    }
+    drop(started);
+
+    let busy = vec![file("busy.pdf", "Out", vec![page(&source_id, 0, 0)])];
+    assert_eq!(code_of(state.save_pdfs(&busy, "job-cancel")), "saveFailed");
+
+    state.cancel_pdf_job("job-cancel");
+    state.cancel_pdf_job("never-started");
+    {
+        let (lock, cv) = &*release;
+        *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        cv.notify_all();
+    }
+    let result = worker.join().expect("save thread finishes");
+    assert_eq!(code_of(result), "cancelled");
+    assert!(!vault.join("Out").exists());
+    assert!(!vault.join("cancel.pdf").exists());
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    let papers = state.list_pdfs().expect("list PDFs");
+    assert!(!papers.iter().any(|paper| paper.name == "cancel.pdf"));
 }
 
 #[test]

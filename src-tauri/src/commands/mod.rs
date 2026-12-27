@@ -212,11 +212,26 @@ pub struct ImportProgressPayload {
 
 pub type ImportProgressSink = Arc<dyn Fn(ImportProgressPayload) + Send + Sync>;
 
+/// Typed payload of the `pdf-save-progress` event. `done` counts copied
+/// pages, and `total` is every page the save will copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfSaveProgressPayload {
+    pub job_id: String,
+    pub done: usize,
+    pub total: usize,
+}
+
+pub type PdfSaveProgressSink = Arc<dyn Fn(PdfSaveProgressPayload) + Send + Sync>;
+
 /// Single window event name for OCR progress updates.
 pub const OCR_PROGRESS_EVENT: &str = "ocr-progress";
 
 /// Single window event name for adding files progress updates.
 pub const IMPORT_PROGRESS_EVENT: &str = "import-progress";
+
+/// Single window event name for saving PDF pages progress updates.
+pub const PDF_SAVE_PROGRESS_EVENT: &str = "pdf-save-progress";
 
 pub(crate) struct VaultSession {
     pub(crate) root: PathBuf,
@@ -879,6 +894,8 @@ pub struct AppState {
     pub(crate) trash: Arc<dyn crate::trash::Trash>,
     pub(crate) sink: ProgressSink,
     pub(crate) import_sink: ImportProgressSink,
+    pub(crate) pdf_save_sink: PdfSaveProgressSink,
+    pub(crate) pdf_save_jobs: pdf_save::PdfSaveJobs,
     pub(crate) inner: Mutex<Inner>,
     init: Mutex<InitPhase>,
     init_cv: Condvar,
@@ -944,6 +961,21 @@ impl AppState {
         )
     }
 
+    pub fn new_with_pdf_save_sink(
+        app_data_dir: impl Into<PathBuf>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        pdf_save_sink: PdfSaveProgressSink,
+    ) -> Self {
+        Self::with_trash_and_pdf_save_sink(
+            app_data_dir,
+            engine,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            pdf_save_sink,
+            crate::trash::system_trash(),
+        )
+    }
+
     pub fn new_with_trash(
         app_data_dir: impl Into<PathBuf>,
         engine: Arc<dyn OcrEngine + Send + Sync>,
@@ -965,7 +997,32 @@ impl AppState {
         import_sink: ImportProgressSink,
         trash: Arc<dyn crate::trash::Trash>,
     ) -> Self {
-        let state = Self::with_parts(app_data_dir.into(), engine, sink, import_sink, trash);
+        Self::with_trash_and_pdf_save_sink(
+            app_data_dir,
+            engine,
+            sink,
+            import_sink,
+            Arc::new(|_| {}),
+            trash,
+        )
+    }
+
+    fn with_trash_and_pdf_save_sink(
+        app_data_dir: impl Into<PathBuf>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        sink: ProgressSink,
+        import_sink: ImportProgressSink,
+        pdf_save_sink: PdfSaveProgressSink,
+        trash: Arc<dyn crate::trash::Trash>,
+    ) -> Self {
+        let state = Self::with_parts(
+            app_data_dir.into(),
+            engine,
+            sink,
+            import_sink,
+            pdf_save_sink,
+            trash,
+        );
         state.initialize();
         state
     }
@@ -992,6 +1049,7 @@ impl AppState {
             engine,
             sink,
             import_sink,
+            Arc::new(|_| {}),
             crate::trash::system_trash(),
         ));
         let background = Arc::clone(&state);
@@ -1017,6 +1075,7 @@ impl AppState {
             engine,
             Arc::new(|_| {}),
             Arc::new(|_| {}),
+            Arc::new(|_| {}),
             crate::trash::system_trash(),
             system,
             clock,
@@ -1033,11 +1092,32 @@ impl AppState {
         reminder_system: Arc<ReminderNotificationSystem>,
         reminder_clock: Arc<dyn TimerClock>,
     ) -> Arc<Self> {
+        Self::deferred_with_all_sinks_and_reminder_runtime(
+            app_data_dir,
+            engine,
+            sink,
+            import_sink,
+            Arc::new(|_| {}),
+            reminder_system,
+            reminder_clock,
+        )
+    }
+
+    pub fn deferred_with_all_sinks_and_reminder_runtime(
+        app_data_dir: impl Into<PathBuf>,
+        engine: Arc<dyn OcrEngine + Send + Sync>,
+        sink: ProgressSink,
+        import_sink: ImportProgressSink,
+        pdf_save_sink: PdfSaveProgressSink,
+        reminder_system: Arc<ReminderNotificationSystem>,
+        reminder_clock: Arc<dyn TimerClock>,
+    ) -> Arc<Self> {
         let state = Arc::new(Self::with_parts_and_runtime(
             app_data_dir.into(),
             engine,
             sink,
             import_sink,
+            pdf_save_sink,
             crate::trash::system_trash(),
             reminder_system,
             reminder_clock,
@@ -1057,6 +1137,7 @@ impl AppState {
         engine: Arc<dyn OcrEngine + Send + Sync>,
         sink: ProgressSink,
         import_sink: ImportProgressSink,
+        pdf_save_sink: PdfSaveProgressSink,
         trash: Arc<dyn crate::trash::Trash>,
     ) -> Self {
         let system =
@@ -1066,6 +1147,7 @@ impl AppState {
             engine,
             sink,
             import_sink,
+            pdf_save_sink,
             trash,
             system,
             Arc::new(SystemTimerClock),
@@ -1077,6 +1159,7 @@ impl AppState {
         engine: Arc<dyn OcrEngine + Send + Sync>,
         sink: ProgressSink,
         import_sink: ImportProgressSink,
+        pdf_save_sink: PdfSaveProgressSink,
         trash: Arc<dyn crate::trash::Trash>,
         reminder_system: Arc<ReminderNotificationSystem>,
         reminder_clock: Arc<dyn TimerClock>,
@@ -1087,6 +1170,8 @@ impl AppState {
             trash,
             sink,
             import_sink,
+            pdf_save_sink,
+            pdf_save_jobs: pdf_save::PdfSaveJobs::default(),
             inner: Mutex::new(Inner {
                 session: None,
                 status: VaultStatus {
