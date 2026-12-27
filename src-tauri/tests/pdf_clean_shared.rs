@@ -119,3 +119,55 @@ fn pages_that_are_exact_copies_can_be_removed() {
     let same: &[&str] = &["BT /F1 12 Tf 48 700 Td (SAMEWORDS) Tj ET q 612 0 0 900 0 -50 cm /Im0 Do Q"];
     clean_pdf(&two_pages([(same, FULL), (same, FULL)]), &[0]).expect("exact copy cleans");
 }
+
+#[test]
+fn a_shared_see_through_picture_shown_whole_is_allowed() {
+    let kept: &[&str] = &["q 40 0 0 40 20 20 cm /Im0 Do Q"];
+    let removed: &[&str] = &["q 80 0 0 80 90 90 cm /Im0 Do Q"];
+    let plain = two_pages([(kept, FULL), (removed, FULL)]);
+    let mut doc = Document::load_mem(&plain).expect("made-up file loads");
+    let mask = doc.add_object(marker_image("SEE-THROUGH-MASK", 20, 20));
+    for object in doc.objects.values_mut() {
+        if let Object::Stream(stream) = object {
+            let image = stream.dict.get(b"Subtype").and_then(Object::as_name).ok();
+            if image == Some(b"Image".as_slice()) && !stream.dict.has(b"SMask") {
+                if stream.content.len() > 0 {
+                    stream.dict.set("SMask", mask);
+                }
+            }
+        }
+    }
+    if let Ok(Object::Stream(stream)) = doc.get_object_mut(mask) {
+        stream.dict.remove(b"SMask");
+        stream.dict.set("ColorSpace", "DeviceGray");
+    }
+    clean_pdf(&save(&mut doc), &[0]).expect("a whole see-through picture cleans");
+}
+
+#[test]
+fn a_file_pinned_to_a_kept_page_is_left_out() {
+    let page: &[&str] = &["BT /F1 12 Tf 48 700 Td (KEPTWORDS) Tj ET"];
+    let other: &[&str] = &["BT /F1 12 Tf 48 700 Td (REMOVEDWORDS) Tj ET"];
+    let plain = two_pages([(page, FULL), (other, FULL)]);
+    let mut doc = Document::load_mem(&plain).expect("made-up file loads");
+    let file = doc.add_object(stream_text("ATTACHED-REMOVEDWORDS"));
+    let spec = doc.add_object(dictionary! {
+        "Type" => "Filespec",
+        "F" => Object::string_literal("REMOVEDWORDS.txt"),
+        "EF" => dictionary! { "F" => file },
+    });
+    let pin = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "FileAttachment",
+        "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+        "FS" => spec,
+    });
+    let first = *doc.get_pages().get(&1).expect("first page");
+    doc.get_object_mut(first)
+        .and_then(Object::as_dict_mut)
+        .expect("page dictionary")
+        .set("Annots", vec![Object::Reference(pin)]);
+    let output = clean_pdf(&save(&mut doc), &[0]).expect("attachment is dropped");
+    let places = marker_places_many(&output, &["REMOVEDWORDS"]);
+    assert!(places[0].is_empty(), "removed words in {:?}", places[0]);
+}

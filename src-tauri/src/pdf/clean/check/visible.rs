@@ -262,6 +262,15 @@ impl<'a> Walker<'a> {
         if super::b_nm(&stream.dict, b"Subtype") != Some(b"Form".as_slice()) {
             let part = seen(state.ctm, UNIT, state.clip);
             view.draws.entry(print).or_default().push(part);
+            // A mask is shown exactly where its picture is.
+            for key in [b"SMask".as_slice(), b"Mask"] {
+                if let Ok(value) = stream.dict.get(key) {
+                    if let Object::Stream(mask) = b_obj(doc, value)? {
+                        let print = b_fingerprint(mask);
+                        view.draws.entry(print).or_default().push(part);
+                    }
+                }
+            }
             return Ok(());
         }
         let ctm = then(matrix_of(doc, &stream.dict), state.ctm);
