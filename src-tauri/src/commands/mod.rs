@@ -2659,6 +2659,7 @@ pub mod testing {
         static FAIL_NEXT_MONEY_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_POST_MOVE_MONEY_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_IMPORT_INDEX_INSERT: Cell<bool> = const { Cell::new(false) };
+        static FAIL_NEXT_PDF_SAVE_INDEX_INSERT: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_SETTINGS_WRITE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_LIVE_INDEX_MOVE: Cell<bool> = const { Cell::new(false) };
         static FAIL_NEXT_QR_RECORD_WRITE: Cell<bool> = const { Cell::new(false) };
@@ -3017,6 +3018,12 @@ pub mod testing {
         FAIL_NEXT_IMPORT_INDEX_INSERT.with(|flag| flag.set(true));
     }
 
+    /// Makes the next `save_pdfs` index insert on this thread fail after the
+    /// new files are placed.
+    pub fn fail_next_pdf_save_index_insert() {
+        FAIL_NEXT_PDF_SAVE_INDEX_INSERT.with(|flag| flag.set(true));
+    }
+
     /// Makes the next Vault switch fail when saving settings on this thread.
     pub fn fail_next_settings_write() {
         FAIL_NEXT_SETTINGS_WRITE.with(|flag| flag.set(true));
@@ -3072,6 +3079,14 @@ pub mod testing {
 
     pub(crate) fn take_fail_next_import_index_insert() -> bool {
         FAIL_NEXT_IMPORT_INDEX_INSERT.with(|flag| {
+            let value = flag.get();
+            flag.set(false);
+            value
+        })
+    }
+
+    pub(crate) fn take_fail_next_pdf_save_index_insert() -> bool {
+        FAIL_NEXT_PDF_SAVE_INDEX_INSERT.with(|flag| {
             let value = flag.get();
             flag.set(false);
             value
@@ -3137,6 +3152,11 @@ pub(crate) fn take_fail_next_import_index_insert() -> bool {
 }
 
 #[cfg(not(debug_assertions))]
+pub(crate) fn take_fail_next_pdf_save_index_insert() -> bool {
+    false
+}
+
+#[cfg(not(debug_assertions))]
 pub(crate) fn take_fail_next_settings_write() -> bool {
     false
 }
@@ -3160,8 +3180,9 @@ pub(crate) fn take_fail_next_update_install() -> bool {
 pub(crate) use testing::{
     take_fail_next_import_index_insert, take_fail_next_index_update,
     take_fail_next_live_index_move, take_fail_next_money_write,
-    take_fail_next_post_move_metadata_write, take_fail_next_post_move_money_write,
-    take_fail_next_qr_record_write, take_fail_next_settings_write, take_fail_next_update_install,
+    take_fail_next_pdf_save_index_insert, take_fail_next_post_move_metadata_write,
+    take_fail_next_post_move_money_write, take_fail_next_qr_record_write,
+    take_fail_next_settings_write, take_fail_next_update_install,
 };
 
 #[cfg(test)]

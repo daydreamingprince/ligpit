@@ -441,6 +441,69 @@ fn rollback_placement(
     complete
 }
 
+fn saved_mtime_ms(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn saved_file_rows(
+    root: &Path,
+    published: &[PublishedRecord],
+) -> Result<Vec<FileRow>, CommandError> {
+    let mut rows = Vec::with_capacity(published.len());
+    for record in published {
+        let meta = fs::symlink_metadata(&record.path).map_err(|_| save_failed())?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(save_failed());
+        }
+        let rel = relative_in_vault(root, &record.path).ok_or_else(save_failed)?;
+        let (shelf, year) = crate::vault::shelf_and_year_for_path(&rel);
+        rows.push(FileRow {
+            id: 0,
+            vault_rel_path: rel,
+            sha256: record.sha256.clone(),
+            bytes: i64::try_from(meta.len()).map_err(|_| save_failed())?,
+            mtime_ms: saved_mtime_ms(&meta),
+            ext: "pdf".to_string(),
+            shelf,
+            year,
+            date_text: None,
+            store_text: None,
+            item_text: None,
+            due_date: None,
+            reminder_note: None,
+            state: Some("none".to_string()),
+            snoozed_until: None,
+            ocr_state: "queued".to_string(),
+            ocr_engine: None,
+            rotated_deg: 0,
+            filed_at_us: None,
+        });
+    }
+    Ok(rows)
+}
+
+fn index_saved_files(
+    session: &VaultSession,
+    published: &[PublishedRecord],
+) -> Result<Vec<i64>, CommandError> {
+    let rows = saved_file_rows(&session.root, published)?;
+    if super::take_fail_next_pdf_save_index_insert() {
+        return Err(save_failed());
+    }
+    let ids = session
+        .db
+        .insert_file_rows_with_ids(&rows)
+        .map_err(|_| save_failed())?;
+    for id in &ids {
+        let _ = crate::search::refresh_qr_search_row(&session.root, &session.db, *id);
+    }
+    Ok(ids)
+}
+
 fn pause_after_publish(job_id: &str) {
     #[cfg(debug_assertions)]
     {
@@ -684,10 +747,23 @@ impl AppState {
                     let _ = rollback_placement(&journal, &published, &created_folders);
                     return Err(error);
                 }
+                let ids = match index_saved_files(&session, &published) {
+                    Ok(ids) => ids,
+                    Err(error) => {
+                        let _ = rollback_placement(&journal, &published, &created_folders);
+                        return Err(error);
+                    }
+                };
                 if !journal.remove() {
+                    for id in ids {
+                        let _ = session.db.remove_file_row(id);
+                    }
                     let _ = rollback_placement(&journal, &published, &created_folders);
                     return Err(save_failed());
                 }
+                session
+                    .queue
+                    .enqueue(published.iter().map(|record| record.path.clone()).collect());
                 Ok(names)
             }
             Err(error) => {

@@ -839,14 +839,21 @@ impl Db {
 
     /// Inserts many file rows and their search entries in one transaction.
     pub fn insert_file_rows(&self, rows: &[FileRow]) -> Result<(), DbError> {
+        self.insert_file_rows_with_ids(rows).map(|_| ())
+    }
+
+    /// Inserts many file rows and their search entries in one transaction and
+    /// answers the ids given to them, in the same order.
+    pub fn insert_file_rows_with_ids(&self, rows: &[FileRow]) -> Result<Vec<i64>, DbError> {
         let conn = self.lock_conn()?;
         let tx = conn.unchecked_transaction()?;
+        let mut ids = Vec::with_capacity(rows.len());
         for row in rows {
-            insert_file_row_in(&tx, row)?;
+            ids.push(insert_file_row_in(&tx, row)?);
         }
         tx.commit()?;
         self.bump_index_generation();
-        Ok(())
+        Ok(ids)
     }
 
     /// Updates the path and user fields of one row after filing, keeping OCR

@@ -458,6 +458,60 @@ fn save_pdfs_refuses_moved_changed_and_damaged_sources() {
 }
 
 #[test]
+fn save_pdfs_indexes_new_files() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-index");
+    let (state, vault) = quiet_state(&temp);
+    let source = build_text_pages(&["INDEX-A", "INDEX-B"]);
+    write_pdfs(&vault, &[("Inbox/source.pdf", source.clone())]);
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let files = vec![
+        file("indexed", "Saved/Sub", vec![page(&source_id, 0, 0)]),
+        file("second.pdf", "", vec![page(&source_id, 1, 0)]),
+    ];
+    let names = state.save_pdfs(&files, "job-index").expect("save PDFs");
+    assert_eq!(names, vec!["indexed.pdf", "second.pdf"]);
+    let papers = state.list_pdfs().expect("list PDFs");
+    let indexed = papers
+        .iter()
+        .find(|paper| paper.name == "indexed.pdf")
+        .expect("saved file is indexed");
+    assert_eq!(indexed.folder, "Saved/Sub");
+    let second = papers
+        .iter()
+        .find(|paper| paper.name == "second.pdf")
+        .expect("root saved file is indexed");
+    assert_eq!(second.folder, "");
+    assert_eq!(open_id(&state, &indexed.id).len(), 1);
+    assert_eq!(open_id(&state, &second.id).len(), 1);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+
+    {
+        let _cleanup = FaultCleanup;
+        ligpit_lib::commands::testing::fail_next_pdf_save_index_insert();
+        let request = vec![file("never.pdf", "Fail/Deep", vec![page(&source_id, 0, 0)])];
+        assert_eq!(
+            code_of(state.save_pdfs(&request, "job-index-fail")),
+            "saveFailed"
+        );
+    }
+    assert!(!vault.join("Fail").exists());
+    assert!(!vault.join("never.pdf").exists());
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    let papers = state.list_pdfs().expect("list PDFs after failure");
+    assert!(!papers.iter().any(|paper| paper.name == "never.pdf"));
+    assert_eq!(read_file(&vault.join("Inbox/source.pdf")), source);
+}
+
+#[test]
 fn save_pdfs_writes_every_file_or_none() {
     let _serial = serial();
     let temp = temp_dir("ligpit-pdf-save-many");
