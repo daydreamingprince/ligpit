@@ -23,6 +23,9 @@ import { TopBar } from './features/shell/TopBar';
 import { isMac } from './features/shell/platform';
 import { ShelfView } from './features/look/ShelfView';
 import { MoneyPage } from './features/money/MoneyPage';
+import { PdfDesk } from './features/pdftools/PdfDesk';
+import { realCore } from './features/pdftools/real';
+import { PDF_PAGES } from './features/pdftools/switch';
 import { QrView } from './features/qr/QrView';
 import { PLACE_KEYS, isPlaceEnabled, placesFor, type Place } from './features/shell/places';
 import { Preview } from './features/look/Preview';
@@ -89,7 +92,7 @@ function Spread({ children }: { children: (height: number) => ReactNode }) {
   );
 }
 
-function Desk({ store, onPreview, onChoose, visible }: { store: DeskStore; onPreview: (id: number) => void; onChoose: () => void; visible: boolean }) {
+function Desk({ store, onPreview, onChoose, onPdfPages, visible }: { store: DeskStore; onPreview: (id: number) => void; onChoose: () => void; onPdfPages?: (ids: string[]) => void; visible: boolean }) {
   const state = useDesk(store);
   const papers = store.papers();
   const current = papers.find((paper) => paper.id === state.currentId) ?? null;
@@ -173,6 +176,7 @@ function Desk({ store, onPreview, onChoose, visible }: { store: DeskStore; onPre
             onMenu={(open) => (open ? store.openMenu(true) : closeMenu())}
             onByHand={() => store.byHand(current.id)}
             onFile={() => store.file(flight)}
+            onPdfPages={onPdfPages && current.file.ext.toLowerCase() === 'pdf' ? () => onPdfPages([String(current.id)]) : undefined}
             onDone={doneWithWord}
           />
         </>
@@ -268,6 +272,31 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
     if (store.getState().slip?.undo) store.hideSlip();
     setPlace(next);
   }, [place, leave, store, dev]);
+  const pdfCore = useMemo(realCore, []);
+  const [pdfStart, setPdfStart] = useState<string[] | null>(null);
+  const pdfOpener = useRef<HTMLElement | null>(null);
+  const closePdfPages = useCallback(() => {
+    const from = pdfOpener.current;
+    pdfOpener.current = null;
+    setPdfStart(null);
+    setTimeout(() => {
+      if (from && from !== document.body && from.isConnected) from.focus();
+      else focusDesk();
+    });
+  }, []);
+  const openPdfPages = useCallback((ids: string[]) => {
+    if (!PDF_PAGES) return;
+    const active = document.activeElement;
+    pdfOpener.current = active instanceof HTMLElement ? active : null;
+    setPreview(null);
+    setSearching(false);
+    setOpened(null);
+    setPlace(null);
+    setQrInitial(null);
+    store.openMenu(false);
+    if (store.getState().slip?.undo) store.hideSlip();
+    setPdfStart(ids);
+  }, [store]);
   useEffect(() => {
     if (!desk) return;
     void reminders.load();
@@ -306,7 +335,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
     const dialogOpen = typeof document !== 'undefined' && !!document.querySelector(
       '[role="dialog"], [role="menu"], .preview, .shelfview, .about, .news, .keys-card, .qr-full, .qr-drop, .qr-pick',
     );
-    const layerOpen = searching || !!preview || !!opened || state.menuOpen || state.view === 'all' || !!place || news || snap || dialogOpen;
+    const layerOpen = searching || !!preview || !!opened || !!pdfStart || state.menuOpen || state.view === 'all' || !!place || news || snap || dialogOpen;
     updates.setContext({
       ready: state.phase === 'desk',
       hasFiled,
@@ -315,7 +344,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
       papersBusy: filing,
       windowShown: visibilityKnown && windowShown,
     });
-  }, [updates, state.phase, state.adding, state.progress, state.filed, state.files, state.shelves, state.pending, state.view, state.menuOpen, searching, preview, opened, place, news, snap, visibilityKnown, windowShown, store]);
+  }, [updates, state.phase, state.adding, state.progress, state.filed, state.files, state.shelves, state.pending, state.view, state.menuOpen, searching, preview, opened, pdfStart, place, news, snap, visibilityKnown, windowShown, store]);
 
   useEffect(() => {
     if (!searching) return;
@@ -465,6 +494,8 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
   useEffect(() => {
     setPreview(null);
     setOpened(null);
+    setPdfStart(null);
+    pdfOpener.current = null;
   }, [state.vaultPath]);
 
   const choose = useCallback(async () => {
@@ -494,6 +525,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
 
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
+      if (pdfStart) return;
       if (event.key === 'Enter' && event.repeat) {
         event.preventDefault();
         return;
@@ -595,7 +627,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
     };
     window.addEventListener('keydown', keys);
     return () => window.removeEventListener('keydown', keys);
-  }, [store, search, choose, look, opened, backToDesk, openDrawer, place, go, leave]);
+  }, [store, search, choose, look, opened, backToDesk, openDrawer, place, go, leave, pdfStart]);
 
   useEffect(() => {
     const front = () => void store.checkFolder(true);
@@ -619,6 +651,8 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
       : state.notice.lines)
     : [];
   const notice = state.notice && noticeLines.length ? { ...state.notice, lines: noticeLines, known: knownNow } : null;
+
+  if (pdfStart) return <PdfDesk core={pdfCore} start={pdfStart} onExit={closePdfPages} />;
 
   return (
     <div className="win" tabIndex={-1} onMouseDown={hold}>
@@ -725,7 +759,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
           />
         )}
         {desk && !place && opened && <ShelfView shelf={opened} store={store} count={store.drawers().find((d) => d.shelf === opened)!.count} onLook={look} onBack={backToDesk} />}
-        {desk && !place && !opened && <Desk store={store} onPreview={look} onChoose={() => void choose()} visible={visibilityKnown && windowShown} />}
+        {desk && !place && !opened && <Desk store={store} onPreview={look} onChoose={() => void choose()} onPdfPages={PDF_PAGES ? openPdfPages : undefined} visible={visibilityKnown && windowShown} />}
       </main>
       {desk && !place && (
         <>
@@ -784,7 +818,18 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
           onClose={() => setSearching(false)}
         />
       )}
-      {desk && preview && <Preview key={preview.id} onChanged={store.turned} id={preview.id} withText={preview.withText} query={preview.query} onClose={() => setPreview(null)} onNoFolder={() => void store.checkFolder()} />}
+      {desk && preview && (
+        <Preview
+          key={preview.id}
+          onChanged={store.turned}
+          id={preview.id}
+          withText={preview.withText}
+          query={preview.query}
+          onClose={() => setPreview(null)}
+          onNoFolder={() => void store.checkFolder()}
+          onPdfPages={PDF_PAGES ? () => openPdfPages([String(preview.id)]) : undefined}
+        />
+      )}
       {desk && <RemoveLayer store={store} onRemoved={() => setPreview(null)} />}
       <DropOverlay visible={dropping && desk} />
       {PHONE_SNAP && snap && desk && (

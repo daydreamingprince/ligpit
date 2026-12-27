@@ -407,6 +407,7 @@ impl AppState {
                 }
             }
         }
+        self.discard_pending_pdf_saves();
         let previous_session = {
             let inner = self
                 .inner
@@ -421,6 +422,7 @@ impl AppState {
         {
             let _storage = self.lock_storage();
             vault_mod::recover_move_journals(&layout.root);
+            super::pdf_save::recover_pdf_save_journals(&layout.root);
             crate::leftovers::cleanup_vault_work_files(&layout.root);
             let _ = vault_mod::prepare_created_year_dirs(&layout.root);
         }

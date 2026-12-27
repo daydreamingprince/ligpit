@@ -44,6 +44,8 @@ const scenario: Scenario = {
   stores: setup.stores,
   documents: setup.documents,
   importDelayMs: setup.importDelayMs,
+  pdfSaveDelayMs: setup.pdfSaveDelayMs,
+  pdfSaveWarning: setup.pdfSaveWarning,
   textSize: setup.textSize,
   onlyCopy: setup.onlyCopy,
   noTrash: setup.noTrash,

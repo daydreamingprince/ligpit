@@ -177,6 +177,10 @@ pub fn run() {
             let import_sink: commands::ImportProgressSink = Arc::new(move |payload| {
                 let _ = handle.emit(commands::IMPORT_PROGRESS_EVENT, payload);
             });
+            let handle = app.handle().clone();
+            let pdf_save_sink: commands::PdfSaveProgressSink = Arc::new(move |payload| {
+                let _ = handle.emit(commands::PDF_SAVE_PROGRESS_EVENT, payload);
+            });
             let reminder_system = ReminderNotificationSystem::new(
                 Box::new(DesktopNotifications {
                     app: app.handle().clone(),
@@ -185,11 +189,12 @@ pub fn run() {
                     app: app.handle().clone(),
                 }),
             );
-            let state = commands::AppState::deferred_with_sinks_and_reminder_runtime(
+            let state = commands::AppState::deferred_with_all_sinks_and_reminder_runtime(
                 app_data_dir,
                 ocr::default_engine(),
                 sink,
                 import_sink,
+                pdf_save_sink,
                 reminder_system,
                 Arc::new(reminder_timer::SystemTimerClock),
             );
@@ -253,6 +258,15 @@ pub fn run() {
             commands::files::get_preview_text,
             commands::files::get_page_image,
             commands::files::get_page_count,
+            commands::pdftools::list_pdfs,
+            commands::pdftools::get_pdf_paper_states,
+            commands::pdftools::open_pdf,
+            commands::pdftools::get_pdf_page_image,
+            commands::pdftools::close_pdfs,
+            commands::pdf_save::save_pdfs,
+            commands::pdf_save::place_pdf_save,
+            commands::pdf_save::cancel_pdf_job,
+            commands::pdf_save::undo_pdf_save,
             commands::files::shelf_summary,
             commands::files::list_shelf,
             commands::files::recent_filings,

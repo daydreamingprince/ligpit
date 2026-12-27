@@ -22,6 +22,7 @@ interface Props {
   onMenu: (open: boolean) => void;
   onByHand: () => void;
   onFile: () => void;
+  onPdfPages?: () => void;
   /** Gives the keyboard back to the desk after a word is finished. */
   onDone: () => void;
 }
@@ -163,7 +164,7 @@ function sizeFor(length: number) {
 }
 
 export function Sentence(props: Props) {
-  const { paper, edits, menuOpen, nudge, slowRead, alone, onEdit, onRestore, onShelf, onMenu, onByHand, onFile, onDone } = props;
+  const { paper, edits, menuOpen, nudge, slowRead, alone, onEdit, onRestore, onShelf, onMenu, onByHand, onFile, onPdfPages, onDone } = props;
   const before = useRef<Edits>({});
   // While the name is being typed its sentence stays, whatever reading finds meanwhile.
   const [naming, setNaming] = useState<{ id: number; keys: MessageKey[] } | null>(null);
@@ -401,18 +402,25 @@ export function Sentence(props: Props) {
               Fill it in by hand
             </button>
           ) : (
-            <button
-              type="button"
-              className="primary large"
-              data-keep-focus
-              aria-disabled={!canFile}
-              aria-describedby={canFile ? undefined : 'file-hint'}
-              onClick={(event) => {
-                if (event.detail < 2) onFile();
-              }}
-            >
-              File it <kbd>⏎</kbd>
-            </button>
+            <>
+              <button
+                type="button"
+                className="primary large"
+                data-keep-focus
+                aria-disabled={!canFile}
+                aria-describedby={canFile ? undefined : 'file-hint'}
+                onClick={(event) => {
+                  if (event.detail < 2) onFile();
+                }}
+              >
+                File it <kbd>⏎</kbd>
+              </button>
+              {onPdfPages && (
+                <button type="button" className="secondary" data-keep-focus onClick={onPdfPages}>
+                  PDF pages
+                </button>
+              )}
+            </>
           )}
         </div>
         <p className="hint" id="file-hint">
@@ -420,6 +428,7 @@ export function Sentence(props: Props) {
           : unread ? <>Change the date, or press <kbd>Esc</kbd> to put the old one back.</>
           : nudge && !paper.shelf ? <>Choose a drawer first: press <kbd>1</kbd> to <kbd>6</kbd>.</>
           : !paper.shelf ? <>Press <kbd>1</kbd> to <kbd>6</kbd> to choose a drawer.</>
+          : onPdfPages && pdf ? 'Split it, join it, turn or remove pages.'
           : 'Underlined words can be changed.'}
         </p>
       </div>

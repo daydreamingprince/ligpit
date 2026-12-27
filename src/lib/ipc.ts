@@ -5,6 +5,7 @@ import { documentDir, join } from '@tauri-apps/api/path';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import type { QrKind, QrOpened, QrRecord } from '../features/qr/types';
+import type { NewFile, OpenPdf, PdfPaper, PdfPaperState } from '../features/pdftools/core';
 export type { QrKind, QrOpened, QrRecord, QrBox, LinkFlags, LinkPreview, QrFound, Marks, FixedAmount } from '../features/qr/types';
 
 export type Shelf = 'Receipts' | 'Warranties' | 'Bills' | 'IDs' | 'Medical' | 'Important';
@@ -561,3 +562,30 @@ export interface SnapReport {
 export const snapStart = () => invoke<SnapStarted>('snap_start');
 export const snapReport = () => invoke<SnapReport>('snap_report');
 export const snapStop = () => invoke<void>('snap_stop');
+
+/* ----- PDF pages ----- */
+
+export const listPdfs = () => invoke<PdfPaper[]>('list_pdfs');
+export const getPdfPaperStates = (ids: string[]) => invoke<PdfPaperState[]>('get_pdf_paper_states', { ids });
+export const openPdf = (id: string, password?: string) =>
+  invoke<OpenPdf>('open_pdf', password === undefined ? { id } : { id, password });
+export const getPdfPageImage = (id: string, page: number, maxPx: number) =>
+  invoke<ArrayBuffer>('get_pdf_page_image', { id, page, maxPx });
+export const closePdfs = (ids: string[]) => invoke<void>('close_pdfs', { ids });
+
+export interface PdfSaveProgress {
+  jobId: string;
+  done: number;
+  total: number;
+}
+
+export const savePdfs = (files: NewFile[], jobId: string) =>
+  invoke<string[]>('save_pdfs', { files, jobId });
+export const placePdfSave = (jobId: string) =>
+  invoke<string[]>('place_pdf_save', { jobId });
+export const cancelPdfJob = (jobId: string) =>
+  invoke<void>('cancel_pdf_job', { jobId });
+export const undoPdfSave = (jobId: string) =>
+  invoke<string[]>('undo_pdf_save', { jobId });
+export const onPdfSaveProgress = (handler: (progress: PdfSaveProgress) => void) =>
+  listen<PdfSaveProgress>('pdf-save-progress', (event) => handler(event.payload));

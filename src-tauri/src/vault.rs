@@ -1472,7 +1472,7 @@ fn extension_for_path(rel_path: &str) -> String {
         .to_lowercase()
 }
 
-fn shelf_and_year_for_path(rel_path: &str) -> (Option<String>, Option<i32>) {
+pub(crate) fn shelf_and_year_for_path(rel_path: &str) -> (Option<String>, Option<i32>) {
     let parts: Vec<&str> = rel_path.split('/').collect();
     if parts.len() >= 2 {
         let first = parts[0];

@@ -17,6 +17,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+pub mod clean;
 pub mod self_check;
 pub mod worker;
 
@@ -87,9 +88,93 @@ pub const MAX_EXTRACTED_PAGES: usize = 5_000;
 /// Largest extracted text size accepted before reporting the document as too large.
 pub const MAX_EXTRACTED_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
+/// Largest password, in bytes, passed to PDFium.
+pub(crate) const MAX_PASSWORD_BYTES: usize = 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PdfDocumentInfo {
     pub pages: usize,
+}
+
+/// What a PDF has that making a new file from its pages would lose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PdfLosses {
+    pub signature: bool,
+    pub filled_fields: bool,
+    pub form_fields: bool,
+    pub attachments: bool,
+    pub notes: bool,
+    pub bookmarks: bool,
+    pub jump_links: bool,
+    pub tags: bool,
+    pub password: bool,
+}
+
+impl PdfLosses {
+    const SIGNATURE: u16 = 1 << 0;
+    const FILLED_FIELDS: u16 = 1 << 1;
+    const FORM_FIELDS: u16 = 1 << 2;
+    const ATTACHMENTS: u16 = 1 << 3;
+    const NOTES: u16 = 1 << 4;
+    const BOOKMARKS: u16 = 1 << 5;
+    const JUMP_LINKS: u16 = 1 << 6;
+    const TAGS: u16 = 1 << 7;
+    const PASSWORD: u16 = 1 << 8;
+    const ALL: u16 = Self::SIGNATURE
+        | Self::FILLED_FIELDS
+        | Self::FORM_FIELDS
+        | Self::ATTACHMENTS
+        | Self::NOTES
+        | Self::BOOKMARKS
+        | Self::JUMP_LINKS
+        | Self::TAGS
+        | Self::PASSWORD;
+
+    pub(crate) fn to_bits(self) -> u16 {
+        let mut bits = 0;
+        for (set, bit) in [
+            (self.signature, Self::SIGNATURE),
+            (self.filled_fields, Self::FILLED_FIELDS),
+            (self.form_fields, Self::FORM_FIELDS),
+            (self.attachments, Self::ATTACHMENTS),
+            (self.notes, Self::NOTES),
+            (self.bookmarks, Self::BOOKMARKS),
+            (self.jump_links, Self::JUMP_LINKS),
+            (self.tags, Self::TAGS),
+            (self.password, Self::PASSWORD),
+        ] {
+            if set {
+                bits |= bit;
+            }
+        }
+        bits
+    }
+
+    pub(crate) fn from_bits(bits: u16) -> Option<Self> {
+        if bits & !Self::ALL != 0 {
+            return None;
+        }
+        Some(Self {
+            signature: bits & Self::SIGNATURE != 0,
+            filled_fields: bits & Self::FILLED_FIELDS != 0,
+            form_fields: bits & Self::FORM_FIELDS != 0,
+            attachments: bits & Self::ATTACHMENTS != 0,
+            notes: bits & Self::NOTES != 0,
+            bookmarks: bits & Self::BOOKMARKS != 0,
+            jump_links: bits & Self::JUMP_LINKS != 0,
+            tags: bits & Self::TAGS != 0,
+            password: bits & Self::PASSWORD != 0,
+        })
+    }
+}
+
+/// Page count, which pages PDFium could not load one by one, and what is lost
+/// when a new file is made from the pages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PdfReadInfo {
+    pub pages: usize,
+    pub damaged: Vec<bool>,
+    pub losses: PdfLosses,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,6 +358,28 @@ fn lock_operations() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Overwrites bytes of a password before their storage is reused or freed.
+pub(crate) fn wipe_secret(secret: &mut [u8]) {
+    for byte in secret.iter_mut() {
+        // SAFETY: `byte` is a valid, aligned mutable reference for this write.
+        unsafe {
+            std::ptr::write_volatile(byte, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+fn password_from_secret(secret: &[u8]) -> Result<Option<&str>, PdfError> {
+    if secret.is_empty() {
+        return Ok(None);
+    }
+    if secret.len() > MAX_PASSWORD_BYTES || secret.contains(&0) {
+        return Err(PdfError::NeedsPassword);
+    }
+    let password = std::str::from_utf8(secret).map_err(|_| PdfError::NeedsPassword)?;
+    Ok(Some(password))
+}
+
 fn library_file_name() -> &'static str {
     if cfg!(target_os = "windows") {
         "pdfium.dll"
@@ -418,12 +525,20 @@ fn is_password_error(error: &PdfiumError) -> bool {
     )
 }
 
-fn load_document<'a>(pdfium: &'a Pdfium, bytes: &'a [u8]) -> Result<PdfDocument<'a>, PdfError> {
-    match pdfium.load_pdf_from_byte_slice(bytes, None) {
+fn load_document_with_password<'a>(
+    pdfium: &'a Pdfium,
+    bytes: &'a [u8],
+    password: Option<&str>,
+) -> Result<PdfDocument<'a>, PdfError> {
+    match pdfium.load_pdf_from_byte_slice(bytes, password) {
         Ok(document) => Ok(document),
         Err(error) if is_password_error(&error) => Err(PdfError::NeedsPassword),
         Err(_) => Err(PdfError::Invalid),
     }
+}
+
+fn load_document<'a>(pdfium: &'a Pdfium, bytes: &'a [u8]) -> Result<PdfDocument<'a>, PdfError> {
+    load_document_with_password(pdfium, bytes, None)
 }
 
 fn map_page_error(error: PdfiumError) -> PdfError {
@@ -454,6 +569,177 @@ pub(crate) fn direct_open(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
         }
         Err(error) if is_password_error(&error) => PdfOpen::NeedsPassword,
         Err(_) => PdfOpen::Invalid,
+    })
+}
+
+/// Opens a PDF with an optional password and reports its page count, password
+/// state or invalid state. Passwords are never logged or returned.
+pub(crate) fn direct_open_with_password(bytes: &[u8], secret: &[u8]) -> Result<PdfOpen, PdfError> {
+    let password = password_from_secret(secret)?;
+    let _guard = lock_operations();
+    let pdfium = ensure_pdfium()?;
+    Ok(match pdfium.load_pdf_from_byte_slice(bytes, password) {
+        Ok(document) => {
+            let page_count = document.pages().len();
+            if page_count < 0 {
+                PdfOpen::Invalid
+            } else {
+                PdfOpen::Ok(PdfDocumentInfo {
+                    pages: page_count as usize,
+                })
+            }
+        }
+        Err(error) if is_password_error(&error) => PdfOpen::NeedsPassword,
+        Err(_) => PdfOpen::Invalid,
+    })
+}
+
+/// PDFium counts blank signature fields too; only a field with a signature
+/// value counts as a signed PDF.
+fn has_signature(document: &PdfDocument<'_>) -> bool {
+    let signatures = document.signatures();
+    for index in 0..signatures.len() {
+        let Ok(signature) = signatures.get(index) else {
+            break;
+        };
+        if signature.byte_range().is_ok_and(|range| !range.is_empty())
+            || !signature.bytes().is_empty()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Opens a PDF and checks each page can be loaded, marking only the pages that
+/// cannot. Refuses documents above the page limit before walking them.
+pub(crate) fn direct_open_reading(bytes: &[u8], secret: &[u8]) -> Result<PdfReadInfo, PdfError> {
+    let password = password_from_secret(secret)?;
+    let _guard = lock_operations();
+    let pdfium = ensure_pdfium()?;
+    let document = load_document_with_password(pdfium, bytes, password)?;
+    let page_count = document.pages().len();
+    if page_count < 0 {
+        return Err(PdfError::Invalid);
+    }
+    let pages = page_count as usize;
+    if pages > MAX_EXTRACTED_PAGES {
+        return Err(PdfError::DocumentTooLarge);
+    }
+    let mut losses = PdfLosses {
+        signature: has_signature(&document),
+        form_fields: document.form().is_some(),
+        attachments: !document.attachments().is_empty(),
+        bookmarks: document.bookmarks().root().is_some(),
+        tags: document.catalog().is_tagged(),
+        password: !matches!(
+            document.permissions().security_handler_revision(),
+            Ok(PdfSecurityHandlerRevision::Unprotected)
+        ),
+        ..PdfLosses::default()
+    };
+    let mut damaged = Vec::with_capacity(pages);
+    for index in 0..pages {
+        let page_index = i32::try_from(index).map_err(|_| PdfError::DocumentTooLarge)?;
+        let broken = match document.pages().get(page_index) {
+            Ok(page) => {
+                let width = page.width().value;
+                let height = page.height().value;
+                let broken =
+                    !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0;
+                for annotation in page.annotations().iter() {
+                    match annotation.annotation_type() {
+                        PdfPageAnnotationType::Widget | PdfPageAnnotationType::XfaWidget => {
+                            losses.form_fields = true;
+                            if let Some(field) = annotation.as_form_field() {
+                                let filled = match field.field_type() {
+                                    PdfFormFieldType::Text => field
+                                        .as_text_field()
+                                        .and_then(|text| text.value())
+                                        .is_some_and(|value| !value.trim().is_empty()),
+                                    PdfFormFieldType::Checkbox => {
+                                        field.as_checkbox_field().is_some_and(|checkbox| {
+                                            checkbox.is_checked().unwrap_or(false)
+                                        })
+                                    }
+                                    PdfFormFieldType::RadioButton => field
+                                        .as_radio_button_field()
+                                        .is_some_and(|radio| radio.is_checked().unwrap_or(false)),
+                                    PdfFormFieldType::ComboBox => field
+                                        .as_combo_box_field()
+                                        .and_then(|combo| combo.value())
+                                        .is_some_and(|value| !value.trim().is_empty()),
+                                    PdfFormFieldType::ListBox => field
+                                        .as_list_box_field()
+                                        .and_then(|list| list.value())
+                                        .is_some_and(|value| !value.trim().is_empty()),
+                                    PdfFormFieldType::PushButton
+                                    | PdfFormFieldType::Signature
+                                    | PdfFormFieldType::Unknown => false,
+                                };
+                                if filled {
+                                    losses.filled_fields = true;
+                                }
+                            }
+                        }
+                        PdfPageAnnotationType::Link => {
+                            if let Some(link) = annotation
+                                .as_link_annotation()
+                                .and_then(|link| link.link().ok())
+                            {
+                                let local = match link.action() {
+                                    Some(PdfAction::LocalDestination(_)) => true,
+                                    Some(_) => false,
+                                    None => link.destination().is_some(),
+                                };
+                                if local {
+                                    losses.jump_links = true;
+                                }
+                            }
+                        }
+                        PdfPageAnnotationType::FileAttachment => {
+                            losses.attachments = true;
+                        }
+                        PdfPageAnnotationType::Text
+                        | PdfPageAnnotationType::FreeText
+                        | PdfPageAnnotationType::Line
+                        | PdfPageAnnotationType::Square
+                        | PdfPageAnnotationType::Circle
+                        | PdfPageAnnotationType::Polygon
+                        | PdfPageAnnotationType::Polyline
+                        | PdfPageAnnotationType::Highlight
+                        | PdfPageAnnotationType::Underline
+                        | PdfPageAnnotationType::Squiggly
+                        | PdfPageAnnotationType::Strikeout
+                        | PdfPageAnnotationType::Stamp
+                        | PdfPageAnnotationType::Caret
+                        | PdfPageAnnotationType::Ink
+                        | PdfPageAnnotationType::Popup
+                        | PdfPageAnnotationType::Redacted => {
+                            losses.notes = true;
+                        }
+                        PdfPageAnnotationType::Unknown
+                        | PdfPageAnnotationType::Sound
+                        | PdfPageAnnotationType::Movie
+                        | PdfPageAnnotationType::Screen
+                        | PdfPageAnnotationType::PrinterMark
+                        | PdfPageAnnotationType::TrapNet
+                        | PdfPageAnnotationType::Watermark
+                        | PdfPageAnnotationType::ThreeD
+                        | PdfPageAnnotationType::RichMedia => {}
+                    }
+                }
+                broken
+            }
+            Err(error) if is_password_error(&error) => return Err(PdfError::NeedsPassword),
+            Err(_) => true,
+        };
+        damaged.push(broken);
+    }
+    Ok(PdfReadInfo {
+        pages,
+        damaged,
+        losses,
     })
 }
 
@@ -1241,7 +1527,7 @@ pub(crate) fn direct_render_page(
     }
     let _guard = lock_operations();
     let pdfium = ensure_pdfium()?;
-    render_page_with_locked(pdfium, bytes, page, RenderSize::Dpi(dpi))
+    render_page_with_locked(pdfium, bytes, page, RenderSize::Dpi(dpi), None)
 }
 
 pub(crate) fn direct_render_page_fitted(
@@ -1254,7 +1540,22 @@ pub(crate) fn direct_render_page_fitted(
     }
     let _guard = lock_operations();
     let pdfium = ensure_pdfium()?;
-    render_page_with_locked(pdfium, bytes, page, RenderSize::Fit(max_px))
+    render_page_with_locked(pdfium, bytes, page, RenderSize::Fit(max_px), None)
+}
+
+pub(crate) fn direct_render_page_fitted_with_password(
+    bytes: &[u8],
+    page: usize,
+    max_px: u32,
+    secret: &[u8],
+) -> Result<DynamicImage, PdfError> {
+    if max_px == 0 {
+        return Err(PdfError::InvalidDpi);
+    }
+    let password = password_from_secret(secret)?;
+    let _guard = lock_operations();
+    let pdfium = ensure_pdfium()?;
+    render_page_with_locked(pdfium, bytes, page, RenderSize::Fit(max_px), password)
 }
 
 fn open_for_extraction(session: &mut PdfSession, bytes: &[u8]) -> Result<(), PdfError> {
@@ -1274,6 +1575,17 @@ pub fn open(bytes: &[u8]) -> Result<PdfOpen, PdfError> {
 /// Opens a PDF whose helper and cache belong to `folder`.
 pub(crate) fn open_in_folder(bytes: &[u8], folder: &Path) -> Result<PdfOpen, PdfError> {
     worker::open_cached_in_folder(bytes, folder)
+}
+
+/// Opens a PDF for the pages screen with an optional password, reusing the
+/// folder's cached helper document when it is the same file.
+pub(crate) fn read_open_in_folder_with_password(
+    key: &str,
+    bytes: &[u8],
+    secret: &[u8],
+    folder: &Path,
+) -> Result<PdfReadInfo, PdfError> {
+    worker::read_open_cached_in_folder(key, bytes, secret, folder)
 }
 
 /// Extracts the embedded text layer in the timed reader process.
@@ -1324,6 +1636,34 @@ pub(crate) fn render_page_fitted_in_folder(
     worker::render_page_fitted_cached_in_folder(bytes, page, max_px, folder)
 }
 
+/// Renders a page of an optionally locked PDF with a helper and cache that
+/// belong to `folder`, using the document the helper already holds when it is
+/// the same file. A missing held document returns `Ok(None)`.
+pub(crate) fn render_page_fitted_if_held_in_folder_with_password(
+    key: &str,
+    page: usize,
+    max_px: u32,
+    secret: &[u8],
+    folder: &Path,
+) -> Result<Option<DynamicImage>, PdfError> {
+    worker::render_page_fitted_if_held_in_folder_with_password(key, page, max_px, secret, folder)
+}
+
+/// Renders a page of an optionally locked PDF with a helper and cache that
+/// belong to `folder`, loading the file into a new helper when needed.
+pub(crate) fn render_page_fitted_cached_in_folder_with_password(
+    key: &str,
+    bytes: &[u8],
+    page: usize,
+    max_px: u32,
+    secret: &[u8],
+    folder: &Path,
+) -> Result<DynamicImage, PdfError> {
+    worker::render_page_fitted_cached_in_folder_with_password(
+        key, bytes, page, max_px, secret, folder,
+    )
+}
+
 /// Renders with an already loaded PDFium while serializing against the app's calls.
 pub(crate) fn render_page_with(
     pdfium: &Pdfium,
@@ -1335,7 +1675,7 @@ pub(crate) fn render_page_with(
         return Err(PdfError::InvalidDpi);
     }
     let _guard = lock_operations();
-    render_page_with_locked(pdfium, bytes, page, RenderSize::Dpi(dpi))
+    render_page_with_locked(pdfium, bytes, page, RenderSize::Dpi(dpi), None)
 }
 
 #[derive(Clone, Copy)]
@@ -1349,8 +1689,9 @@ fn render_page_with_locked(
     bytes: &[u8],
     page: usize,
     size: RenderSize,
+    password: Option<&str>,
 ) -> Result<DynamicImage, PdfError> {
-    let document = load_document(pdfium, bytes)?;
+    let document = load_document_with_password(pdfium, bytes, password)?;
     let page_count = document.pages().len();
     if page_count < 0 {
         return Err(PdfError::Invalid);
@@ -1403,8 +1744,8 @@ fn render_page_with_locked(
         RenderSize::Fit(max_px) => {
             let edge = f64::from(max_px.min(MAX_RENDER_EDGE_PX)).max(1.0);
             let longest = width_points.max(height_points);
-            let mut width = width_points * edge / longest;
-            let mut height = height_points * edge / longest;
+            let mut width = (width_points / longest) * edge;
+            let mut height = (height_points / longest) * edge;
             let pixels = width * height;
             let max_pixels = MAX_RENDER_PIXELS as f64;
             if !pixels.is_finite() || pixels <= 0.0 {

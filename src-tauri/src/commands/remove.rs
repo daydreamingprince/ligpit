@@ -45,21 +45,21 @@ pub(crate) struct RemovalRecord {
     pub(crate) removed_qr: Option<Vec<u8>>,
 }
 
-fn no_trash_error() -> CommandError {
+pub(crate) fn no_trash_error() -> CommandError {
     CommandError::new(
         "noTrash",
         "There’s no Trash on this drive, so nothing was removed. The file is where it was.",
     )
 }
 
-fn remove_unchanged_error() -> CommandError {
+pub(crate) fn remove_unchanged_error() -> CommandError {
     CommandError::new(
         "moveFailed",
         "Ligpit couldn’t remove this. Your file is unchanged.",
     )
 }
 
-fn in_use_error() -> CommandError {
+pub(crate) fn in_use_error() -> CommandError {
     CommandError::new(
         "fileInUse",
         "This file is open in another app. Close it and try again.",
@@ -91,7 +91,7 @@ fn check_root(session: &VaultSession) -> Result<PathBuf, CommandError> {
     }
 }
 
-fn trash_failed_file_is_gone(path: &Path) -> bool {
+pub(crate) fn trash_failed_file_is_gone(path: &Path) -> bool {
     matches!(
         fs::symlink_metadata(path),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound
