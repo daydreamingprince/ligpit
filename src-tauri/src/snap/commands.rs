@@ -7,12 +7,13 @@ use crate::snap::server::{self, RunningServer, ServerConfig};
 use crate::snap::session::{Session, SnapReport};
 use crate::snap::{PhotoImporter, SessionOptions, SnapError, SnapState, UploadedSnap};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnapSession {
     pub url: String,
@@ -23,6 +24,19 @@ pub struct SnapSession {
     pub expires_at: u64,
 }
 
+impl fmt::Debug for SnapSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SnapSession")
+            .field("url", &"<redacted>")
+            .field("qr_svg", &"<redacted>")
+            .field("lan_address", &self.lan_address)
+            .field("addresses", &self.addresses)
+            .field("port", &self.port)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
 pub(crate) struct SnapRuntime {
     server: RunningServer,
     session: Arc<Mutex<Session>>,
@@ -30,24 +44,25 @@ pub(crate) struct SnapRuntime {
 
 impl SnapRuntime {
     fn stop(self) {
-        if let Ok(mut session) = self.session.lock() {
-            session.stop();
-        }
+        self.session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .stop();
         drop(self.server);
     }
 
     fn uploads(&self) -> u32 {
         self.session
             .lock()
-            .map(|session| session.completed_photos() as u32)
-            .unwrap_or(0)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .completed_photos() as u32
     }
 
     fn active(&self) -> bool {
         self.session
             .lock()
-            .map(|mut session| session.is_active())
-            .unwrap_or(false)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_active()
     }
 }
 
@@ -56,6 +71,29 @@ fn no_network_error() -> CommandError {
         "noNetwork",
         "Ligpit can't find a home network. Connect to Wi-Fi and try again, or send the photo with AirDrop, a USB cable or Nearby Share.",
     )
+}
+
+pub(crate) fn clear_snap_temp(temp_dir: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(temp_dir) else {
+        return;
+    };
+    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(temp_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if kind.file_type().is_dir() && !kind.file_type().is_symlink() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 fn qr_svg_for(url: &str) -> Result<String, CommandError> {
@@ -165,6 +203,7 @@ impl AppState {
         crate::fsops::ensure_dir(&temp_dir)
             .map_err(|_| CommandError::new("snapFailed", "Phone Snap couldn't start."))?;
         let _ = crate::fsops::set_private_dir_permissions(&temp_dir);
+        clear_snap_temp(&temp_dir);
 
         let mut options = SessionOptions::new(inbox_dir, temp_dir);
         options.importer = Some(importer);

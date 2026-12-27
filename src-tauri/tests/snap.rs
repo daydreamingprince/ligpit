@@ -117,7 +117,7 @@ fn phone_proves_knowledge_and_server_proves_back_without_sending_the_secret() {
 }
 
 #[test]
-fn wrong_proof_is_counted_and_the_session_ends_after_five() {
+fn wrong_proofs_refuse_that_peer_and_keep_the_session_open() {
     let dir = tempfile::tempdir().unwrap();
     let clock = FakeClock::new();
     let mut session = test_session(dir.path(), dir.path(), clock);
@@ -131,10 +131,16 @@ fn wrong_proof_is_counted_and_the_session_ends_after_five() {
     }
     let err = session.verify_hello(&phone, &fixed(0x44)).unwrap_err();
     assert_eq!(err, SnapError::TooManyAttempts);
-    assert!(!session.is_active());
+    assert!(
+        session.is_active(),
+        "wrong proofs must not end the whole session"
+    );
     let good = protocol::phone_proof(&fixed(0x11), &fixed(0x22), &phone);
-    assert!(session.verify_hello(&phone, &good).is_err());
-    assert!(session.server_random().is_err());
+    assert_eq!(
+        session.verify_hello(&phone, &good).unwrap_err(),
+        SnapError::TooManyAttempts
+    );
+    assert!(session.server_random().is_ok());
 }
 
 #[test]
@@ -741,6 +747,23 @@ fn a_second_phone_can_neither_pair_nor_upload() {
 }
 
 #[test]
+fn heic_box_size_wraparound_is_refused() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&20u32.to_be_bytes());
+    bytes.extend_from_slice(b"ftypheic");
+    bytes.extend_from_slice(&[0u8; 4]);
+    bytes.extend_from_slice(b"mif1");
+    bytes.extend_from_slice(&1u32.to_be_bytes());
+    bytes.extend_from_slice(b"free");
+    bytes.extend_from_slice(&0u64.wrapping_sub(20).to_be_bytes());
+    assert_eq!(bytes.len(), 36);
+    assert_eq!(
+        ligpit_lib::snap::image::inspect_image(&bytes).unwrap_err(),
+        SnapError::UnsupportedType
+    );
+}
+
+#[test]
 fn same_name_gets_a_numbered_copy_and_bad_names_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let inbox = dir.path().join("Inbox");
@@ -943,6 +966,14 @@ fn server_binds_only_a_chosen_private_address_and_finds_it_via_a_stand_in() {
     assert!(is_private_bind_address(Ipv4Addr::new(172, 16, 4, 4)));
     assert!(is_private_bind_address(Ipv4Addr::new(169, 254, 1, 1)));
     assert!(is_private_bind_address(Ipv4Addr::new(100, 64, 1, 1)));
+    assert_eq!(
+        choose_address(&FakeFinder(vec![
+            Ipv4Addr::new(100, 64, 1, 1),
+            Ipv4Addr::new(192, 168, 1, 20),
+        ])),
+        Some(Ipv4Addr::new(192, 168, 1, 20)),
+        "carrier NAT and VPN ranges are not picked automatically"
+    );
     assert_eq!(
         choose_address(&FakeFinder(vec![
             Ipv4Addr::UNSPECIFIED,
@@ -1874,6 +1905,11 @@ fn snap_commands_start_report_stop_follow_vault_and_close() {
             .starts_with(&format!("http://127.0.0.1:{}/#", view.port)));
         let (before_fragment, secret_hex) = view.url.split_once('#').unwrap();
         assert!(!before_fragment.contains(secret_hex));
+        let debug = format!("{view:?}");
+        assert!(
+            !debug.contains(secret_hex),
+            "SnapSession Debug hides the pairing secret"
+        );
         let secret = array32(&ligpit_lib::snap::crypto::hex_decode(secret_hex).unwrap());
         assert!(view.qr_svg.starts_with("<svg"));
         assert!(view.qr_svg.contains("<path"));
@@ -2016,4 +2052,360 @@ fn the_page_the_phone_opens_asks_only_for_what_the_server_has() {
     assert!(page.contains("href=\"/app.css\""));
     assert!(page.contains("src=\"/app.js\""));
     assert!(!page.contains("phone.js") && !page.contains("phone.css"));
+}
+
+// ---------- Safety findings ----------
+
+#[test]
+fn snap_commands_accept_the_apps_managed_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let app_data = dir.path().join("app-data");
+    std::fs::create_dir_all(&app_data).unwrap();
+    let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            ligpit_lib::snap::commands::snap_status,
+            ligpit_lib::snap::commands::snap_stop
+        ])
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("mock app");
+    let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .expect("mock webview");
+    let invoke = |cmd: &str| {
+        tauri::test::get_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: cmd.into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: if cfg!(any(windows, target_os = "android")) {
+                    "http://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                }
+                .parse()
+                .unwrap(),
+                body: tauri::ipc::InvokeBody::default(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        )
+    };
+    let response = invoke("snap_status").expect("snap_status finds the app state");
+    let status: serde_json::Value = response.deserialize().unwrap();
+    assert_eq!(status["active"], serde_json::json!(false));
+    assert_eq!(status["uploads"], serde_json::json!(0));
+    invoke("snap_stop").expect("snap_stop finds the app state");
+}
+
+#[test]
+fn slow_import_releases_the_session_lock() {
+    struct BlockingImporter {
+        started: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+    impl PhotoImporter for BlockingImporter {
+        fn import(&self, source: &Path) -> Result<UploadedSnap, SnapError> {
+            {
+                let (lock, cvar) = &*self.started;
+                *lock.lock().unwrap() = true;
+                cvar.notify_all();
+            }
+            {
+                let (lock, cvar) = &*self.release;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = cvar.wait(released).unwrap();
+                }
+            }
+            Ok(UploadedSnap {
+                filename: source
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                bytes: std::fs::metadata(source)
+                    .map(|meta| meta.len())
+                    .unwrap_or(0),
+                reply: Vec::new(),
+            })
+        }
+    }
+    let started = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Inbox");
+        let temp = dir.path().join("tmp");
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        let mut options = SessionOptions::new(inbox.clone(), temp.clone());
+        options.secret = Some(fixed(0x11));
+        options.server_random = Some(fixed(0x22));
+        options.clock = Some(FakeClock::new());
+        options.importer = Some(Arc::new(BlockingImporter {
+            started: started.clone(),
+            release: release.clone(),
+        }));
+        let session = Arc::new(Mutex::new(Session::with_options(options).unwrap()));
+        let id = fixed_id(0x5a);
+        let data = jpeg_fake(20, 20, 120);
+        {
+            let mut guard = session.lock().unwrap();
+            pair(&mut guard, &fixed(0x33));
+            start_upload(&mut guard, &id, "slow.jpg", "image/jpeg", &data).unwrap();
+            send_data_pieces(&mut guard, &id, &data).unwrap();
+        }
+        let server = bind(
+            session.clone(),
+            Ipv4Addr::new(127, 0, 0, 1),
+            ServerConfig::default(),
+        )
+        .await
+        .unwrap();
+        let addr = server.address;
+        let host = addr.to_string();
+        let origin = format!("http://{host}");
+        let body = serde_json::to_vec(
+            &serde_json::json!({"upload": ligpit_lib::snap::crypto::hex_encode(&id)}),
+        )
+        .unwrap();
+        let raw = request_bytes("POST", "/api/done", &host, Some(&body), Some(&origin));
+        let done = tokio::spawn(async move { send_raw(addr, &raw).await });
+        let start = Instant::now();
+        while !*started.0.lock().unwrap() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "import never started"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let lock_free = session.try_lock().is_ok();
+        {
+            let (lock, cvar) = &*release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        let response = tokio::time::timeout(Duration::from_secs(5), done)
+            .await
+            .expect("done finishes")
+            .unwrap();
+        assert!(lock_free, "import must not hold the session lock");
+        assert_eq!(parse_response(&response).0, 200);
+        server.shutdown().await;
+    });
+}
+
+#[test]
+fn connections_are_capped_per_peer_and_default_to_sixteen() {
+    let rt = runtime();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Inbox");
+        let temp = dir.path().join("tmp");
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        let session = session_arc(&inbox, &temp, FakeClock::new());
+        let config = ServerConfig {
+            max_connections: 16,
+            ..ServerConfig::default()
+        };
+        let server = bind(session.clone(), Ipv4Addr::new(127, 0, 0, 1), config)
+            .await
+            .unwrap();
+        let addr = server.address;
+        let host = addr.to_string();
+        let _idle = [
+            TcpStream::connect(addr).await.unwrap(),
+            TcpStream::connect(addr).await.unwrap(),
+            TcpStream::connect(addr).await.unwrap(),
+            TcpStream::connect(addr).await.unwrap(),
+        ];
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let mut fifth = TcpStream::connect(addr).await.unwrap();
+        let _ = fifth
+            .write_all(&request_bytes("GET", "/", &host, None, None))
+            .await;
+        let mut buf = [0u8; 64];
+        let read = tokio::time::timeout(Duration::from_millis(150), fifth.read(&mut buf)).await;
+        assert!(
+            matches!(read, Ok(Ok(0)) | Ok(Err(_)) | Err(_)),
+            "a fifth connection from one peer must be dropped, got {read:?}"
+        );
+        assert!(
+            ServerConfig::default().max_connections >= 16,
+            "the default total connection cap must allow about sixteen"
+        );
+        server.shutdown().await;
+    });
+}
+
+#[test]
+fn unfinished_uploads_are_limited_and_bad_ones_are_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("Inbox");
+    let temp = dir.path().join("tmp");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let make = |max_session_bytes: u64| {
+        let mut options = SessionOptions::new(inbox.clone(), temp.clone());
+        options.secret = Some(fixed(0x11));
+        options.server_random = Some(fixed(0x22));
+        options.clock = Some(FakeClock::new());
+        options.limits = Limits {
+            max_photo_bytes: 200,
+            max_photos: 10,
+            max_session_bytes,
+            max_failed_proofs: 5,
+        };
+        let mut session = Session::with_options(options).unwrap();
+        pair(&mut session, &fixed(0x33));
+        session
+    };
+    let mut capped = make(1000);
+    let one = fixed_id(0x61);
+    let two = fixed_id(0x62);
+    let three = fixed_id(0x63);
+    capped
+        .open_piece(&one, 0, &seal_meta(&one, "one.jpg", "image/jpeg", 150, 1))
+        .unwrap();
+    capped
+        .open_piece(&two, 0, &seal_meta(&two, "two.jpg", "image/jpeg", 100, 1))
+        .unwrap();
+    assert_eq!(
+        capped
+            .open_piece(
+                &three,
+                0,
+                &seal_meta(&three, "three.jpg", "image/jpeg", 50, 1)
+            )
+            .unwrap_err(),
+        SnapError::SessionFull
+    );
+    assert_eq!(capped.upload_count(), 2);
+
+    let mut bytes = make(200);
+    let a = fixed_id(0x71);
+    let b = fixed_id(0x72);
+    bytes
+        .open_piece(&a, 0, &seal_meta(&a, "a.jpg", "image/jpeg", 150, 1))
+        .unwrap();
+    assert_eq!(
+        bytes
+            .open_piece(&b, 0, &seal_meta(&b, "b.jpg", "image/jpeg", 100, 1))
+            .unwrap_err(),
+        SnapError::SessionFull
+    );
+    assert_eq!(bytes.upload_count(), 1);
+
+    let mut bad = test_session(&inbox, &temp, FakeClock::new());
+    pair(&mut bad, &fixed(0x33));
+    let id = fixed_id(0x79);
+    let junk = b"not an image at all";
+    start_upload(&mut bad, &id, "broken.jpg", "image/jpeg", junk).unwrap();
+    send_data_pieces(&mut bad, &id, junk).unwrap();
+    assert_eq!(
+        bad.finish_upload(&id).unwrap_err(),
+        SnapError::UnsupportedType
+    );
+    assert_eq!(bad.upload_count(), 0, "failed photo bytes must be dropped");
+    assert_eq!(
+        bad.finish_upload(&id).unwrap_err(),
+        SnapError::UnknownUpload
+    );
+}
+
+#[test]
+fn snap_start_clears_leftover_temp_but_keeps_symlink_targets() {
+    let rt = runtime();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("Vault");
+        let app_data = dir.path().join("app-data");
+        let snap_tmp = app_data.join("snap-tmp");
+        let leftover = snap_tmp.join("snap-old");
+        std::fs::create_dir_all(&leftover).unwrap();
+        std::fs::write(leftover.join("photo.jpg"), b"leftover").unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, snap_tmp.join("link")).unwrap();
+        ligpit_lib::vault::create_vault(&vault).unwrap();
+        let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+        state.vault_use_existing(&vault).unwrap();
+        let importer = Arc::new(StateImporter {
+            state: Arc::downgrade(&state),
+            seen: Mutex::new(Vec::new()),
+        });
+        let finder = FakeFinder(vec![Ipv4Addr::new(127, 0, 0, 1)]);
+        let _view = state
+            .snap_start_core(&finder, importer, Some(Ipv4Addr::new(127, 0, 0, 1)))
+            .await
+            .unwrap();
+        assert!(!leftover.exists(), "crash leftovers are removed on start");
+        assert!(!snap_tmp.join("link").exists(), "symlink itself is removed");
+        assert!(
+            outside.join("keep.txt").exists(),
+            "symlink target is untouched"
+        );
+        state.snap_stop();
+    });
+}
+
+#[test]
+fn dropped_server_closes_open_connections_promptly() {
+    let rt = runtime();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Inbox");
+        let temp = dir.path().join("tmp");
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        let session = session_arc(&inbox, &temp, FakeClock::new());
+        let server = bind(
+            session.clone(),
+            Ipv4Addr::new(127, 0, 0, 1),
+            ServerConfig::default(),
+        )
+        .await
+        .unwrap();
+        let addr = server.address;
+        let mut silent = TcpStream::connect(addr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(server);
+        let mut buf = [0u8; 16];
+        let read = tokio::time::timeout(Duration::from_millis(900), silent.read(&mut buf)).await;
+        assert!(
+            matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+            "drop must stop connection tasks promptly, got {read:?}"
+        );
+    });
+}
+
+#[test]
+fn repeating_done_returns_the_same_sealed_reply_and_counts_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("Inbox");
+    let temp = dir.path().join("tmp");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let mut session = test_session(&inbox, &temp, FakeClock::new());
+    pair(&mut session, &fixed(0x33));
+    let id = fixed_id(0x55);
+    let data = jpeg_fake(20, 20, 120);
+    start_upload(&mut session, &id, "once.jpg", "image/jpeg", &data).unwrap();
+    send_data_pieces(&mut session, &id, &data).unwrap();
+    let first = session.finish_upload(&id).unwrap();
+    let again = session.finish_upload(&id).unwrap();
+    assert_eq!(first, again, "a repeated done gets the same reply");
+    assert_eq!(session.completed_photos(), 1);
+    assert_eq!(session.upload_count(), 0);
+    assert_eq!(std::fs::read_dir(&inbox).unwrap().count(), 1);
 }

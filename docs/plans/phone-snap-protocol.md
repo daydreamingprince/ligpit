@@ -33,8 +33,8 @@ times a phone visited the computer. The secret is single-use and expires after
 ten minutes, so a stolen page cannot be replayed against a new session.
 
 Why there is no six-digit code path: six digits carry only about 20 bits of
-entropy. The lockout of five wrong proofs stops online guessing, but anyone who
-records one handshake or upload could try all one million codes offline against
+entropy. A five-try lockout per peer is only a small brake, not a guess barrier:
+anyone who records one handshake or upload could try all one million codes offline against
 the HKDF/HMAC output and recover the keys. A typed code cannot honestly carry
 the same guarantee as the 256-bit QR secret. The code field in the old plan
 should not be built. If a typed route is wanted later, it needs a password
@@ -91,16 +91,18 @@ is the declared total number of data pieces.
    `{"c":"<hex C>","proof":"<hex phone_proof>"}`.
    - Correct: `{"proof":"<hex server_proof>"}` with status 200. The session is
      now paired with this phone's `C`; one phone at a time.
-   - Wrong: status 403 `{"error":"wrong_proof"}`. Wrong proofs are counted; the
-     fifth ends the session.
+   - Wrong: status 403 `{"error":"wrong_proof"}`. Wrong proofs are counted per
+     peer address; after five, that peer is refused with status 410
+     `{"error":"too_many_attempts"}` while the session stays open for the phone.
    - A different `C` while already paired: status 409
      `{"error":"already_paired"}`.
 3. The phone checks the server proof in constant time. Either side can now
    make the four keys.
 
 A session ends and wipes its secret, keys and partial photos on `snap_stop`,
-when the vault switches or the app closes, after ten minutes without a phone
-or with no activity, or after five wrong proofs.
+when the vault switches or the app closes, or after ten minutes without a
+phone or with no activity. Five wrong proofs refuse only that peer address; the
+session stays open for the real phone.
 
 ## Upload
 
@@ -153,7 +155,8 @@ removed at once. The reply is `{"sealed":"<hex>"}` sealed with
 ## HTTP rules
 
 - The listener binds one chosen private IPv4 address (loopback allowed for
-  tests; never `0.0.0.0` or a public address) on a free port.
+  tests; never `0.0.0.0` or a public address) on a free port. Automatic choice
+  skips 100.64.0.0/10 carrier NAT and VPN addresses; an explicit choice may use it.
 - Routes: `GET /`, `GET /app.js`, `GET /app.css`, `GET /api/hello` (challenge),
   `POST /api/hello` (proof), `POST /api/piece`, `POST /api/done`. Everything
   else is 404, including directory or file paths. There is no listing and no
@@ -164,7 +167,8 @@ removed at once. The reply is `{"sealed":"<hex>"}` sealed with
   `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
   `Connection: close`, and no `Server` header.
-- At most four connections are served at once. Headers are limited to 8 KiB
+- At most sixteen connections are served at once, and at most four from one
+  peer address. Headers are limited to 8 KiB
   and dropped after 5 seconds without a complete header. A body is dropped
   10 seconds after its headers start. A declared body above one piece (600 KiB
   JSON) is refused with 413 before reading.
@@ -183,7 +187,7 @@ removed at once. The reply is `{"sealed":"<hex>"}` sealed with
 | 401 | No phone paired yet |
 | 403 | Wrong phone proof |
 | 409 | Another phone is already paired |
-| 410 | Session stopped, expired, or ended after too many wrong proofs |
+| 410 | Session stopped or expired, or this peer sent too many wrong proofs |
 | 413 | Photo or piece too large, or too many pixels |
 | 415 | File type not accepted |
 | 429 | Ten photos or 50 MiB session limit reached |

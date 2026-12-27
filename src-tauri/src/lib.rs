@@ -131,6 +131,7 @@ pub fn run() {
             )?;
 
             let app_data_dir = app.path().app_data_dir()?;
+            snap::commands::clear_snap_temp(&app_data_dir.join("snap-tmp"));
             #[cfg(target_os = "macos")]
             {
                 intake::start_first_photo_warmup(
