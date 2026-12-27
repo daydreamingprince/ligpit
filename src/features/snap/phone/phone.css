@@ -1,0 +1,92 @@
+/* The phone page. The colours are the desk's own; no fonts or files are asked for. */
+:root {
+  color-scheme: light dark;
+  --desk: #EDE7DA; --paper: #FDFBF7; --ink: #1F1C18; --soft: #6E665B; --accent: #B24C32; --on-accent: #FDFBF7;
+  --sheet: #FFFDF8; --sheet-ink: #231F1A; --kraft: #E4D7BD; --stamp: #3B6B54;
+  --wood: #C6842F; --grain: rgb(92 40 2 / 0.45); --shine: rgb(255 214 140 / 0.42); --brass: #9A6C1E; --brass-light: #F4D88E;
+  --lift: 0 1px 2px rgb(60 45 20 / 0.14), 0 8px 18px rgb(60 45 20 / 0.14);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --desk: #121110; --paper: #201E1B; --ink: #EFECE6; --soft: #958C7F; --accent: #D46A4E; --on-accent: #171614;
+    --kraft: #2B2721; --wood: #5A3617; --grain: rgb(20 7 0 / 0.5); --shine: rgb(255 196 120 / 0.14); --brass: #8C6520; --brass-light: #D9B86C;
+    --lift: 0 2px 3px rgb(0 0 0 / 0.5), 0 10px 24px rgb(0 0 0 / 0.45);
+  }
+}
+/* On an iPhone the words follow the text size chosen in Settings. */
+@supports (-webkit-touch-callout: none) { html { font: -apple-system-body; } }
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+[hidden] { display: none !important; }
+body { background: var(--desk); color: var(--ink); font-family: system-ui, -apple-system, Roboto, sans-serif; font-size: 1.0625rem; line-height: 1.4; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overflow-wrap: anywhere; }
+input[type='file'] { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+main { max-width: 440px; margin: 0 auto; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; gap: 14px; padding: calc(env(safe-area-inset-top) + 16px) calc(env(safe-area-inset-right) + 16px) calc(env(safe-area-inset-bottom) + 12px) calc(env(safe-area-inset-left) + 16px); }
+h1 { font-size: 1.5rem; line-height: 1.2; letter-spacing: -0.02em; }
+h1::after { content: ''; display: inline-block; width: 8px; height: 8px; margin-left: 3px; border-radius: 1px; background: var(--accent); }
+
+.sheet { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 22px 20px; background: var(--paper); border-radius: 4px; box-shadow: var(--lift); text-align: center; }
+.lead { font-size: 1.25rem; font-weight: 600; line-height: 1.3; text-wrap: balance; }
+.tip { margin-top: 8px; color: var(--soft); font-size: 1rem; }
+
+.art { display: none; width: 100%; max-width: 270px; max-height: 28vh; }
+.art * { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.art .table { fill: var(--kraft); }
+.art .page { fill: var(--sheet); stroke: var(--soft); stroke-width: 1.5; }
+.art .words { stroke: var(--sheet-ink); stroke-width: 3; opacity: 0.3; }
+.art .corner { stroke: var(--accent); stroke-width: 4; }
+.art .line { stroke: var(--ink); stroke-width: 2.5; }
+.art .way { stroke: var(--soft); stroke-width: 2.5; stroke-dasharray: 2 8; }
+.art .squares { fill: var(--sheet-ink); opacity: 0.18; }
+.art .face { fill: var(--paper); stroke: var(--ink); stroke-width: 2.5; }
+[data-state='ready'] .art-frame,
+[data-state='notPicture'] .art-frame,
+[data-state='closed'] .art-broken,
+[data-state='tooLarge'] .art-big,
+[data-state='expired'] .art-clock { display: block; }
+
+/* the photo, as a print lying on the sheet */
+.print { display: none; position: relative; max-width: 100%; padding: 8px; background: var(--sheet); border-radius: 3px; box-shadow: var(--lift); rotate: -1.2deg; }
+[data-state='look'] .print,
+[data-state='sending'] .print,
+[data-state='sent'] .print,
+[data-state='failed'] .print { display: block; }
+.print canvas { display: block; max-width: 100%; max-height: 35vh; min-width: 120px; }
+[data-state='sending'] .print canvas,
+[data-state='sent'] .print canvas,
+[data-state='failed'] .print canvas { max-height: 28vh; }
+.no-look { display: none; max-width: 14rem; padding: 24px 8px; color: var(--sheet-ink); }
+.blind canvas { display: none !important; }
+.blind .no-look { display: block; }
+.stamp { display: none; position: absolute; right: -10px; bottom: -14px; rotate: -10deg; white-space: nowrap; text-align: center; text-transform: uppercase; font-size: 1.625rem; font-weight: 600; line-height: 1.2; letter-spacing: 0.14em; color: var(--stamp); border: 5px double var(--stamp); border-radius: 12px; padding: 0.2em 0.8em; background: rgb(255 253 248 / 0.88); }
+.stamp small { display: block; font: 500 0.875rem/1.4 ui-monospace, monospace; letter-spacing: 0.04em; }
+[data-state='sent'] .stamp { display: block; animation: ink 160ms cubic-bezier(0.23, 1, 0.32, 1); }
+@keyframes ink { from { opacity: 0; scale: 1.5; } }
+
+progress { display: none; appearance: none; -webkit-appearance: none; width: 100%; height: 12px; border: 0; border-radius: 6px; overflow: hidden; background: var(--desk); box-shadow: inset 0 0 0 1px var(--soft); }
+progress::-webkit-progress-bar { background: var(--desk); box-shadow: inset 0 0 0 1px var(--soft); border-radius: 6px; }
+progress::-webkit-progress-value { background: var(--accent); }
+progress::-moz-progress-bar { background: var(--accent); }
+[data-state='sending'] progress { display: block; }
+
+/* the buttons sit on a drawer front, within reach of the thumb */
+.drawer { position: relative; isolation: isolate; overflow: hidden; display: flex; flex-direction: column; gap: 10px; padding: 14px 14px 10px; background: var(--wood); border-radius: 12px; box-shadow: inset 0 1.5px 0 var(--shine), inset 0 -3px 0 rgb(0 0 0 / 0.2), var(--lift); }
+.grain { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; fill: none; stroke: var(--grain); stroke-linecap: round; }
+.grain .light { stroke: var(--shine); }
+.pull { align-self: center; width: 64px; height: 9px; border-radius: 5px; background: var(--brass); box-shadow: inset 0 2px 0 var(--brass-light), 0 2px 2px rgb(0 0 0 / 0.3); }
+.btn { min-height: 56px; width: 100%; padding: 10px 14px; border: 1px solid var(--soft); border-radius: 10px; background: var(--paper); color: var(--ink); font: inherit; font-weight: 600; box-shadow: var(--lift); cursor: pointer; touch-action: manipulation; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-size: 1.1875rem; }
+.btn.quiet { font-size: 0.9375rem; font-weight: 500; box-shadow: none; }
+.btn:active { transform: scale(0.98); }
+.btn:focus-visible { outline: 3px solid var(--paper); outline-offset: 2px; box-shadow: 0 0 0 7px var(--ink); }
+.note { font-size: 0.875rem; color: var(--soft); text-align: center; text-wrap: balance; }
+@media (max-height: 700px) {
+  main { gap: 10px; }
+  .sheet { gap: 12px; padding: 14px 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
+@media (forced-colors: active) {
+  .sheet, .drawer { border: 1px solid CanvasText; }
+}

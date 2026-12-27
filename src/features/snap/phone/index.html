@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>Add to Ligpit</title>
+<link rel="stylesheet" href="phone.css">
+<script src="phone.js" defer></script>
+</head>
+<body data-state="ready">
+<main>
+  <h1>Add to Ligpit</h1>
+  <div class="sheet">
+    <svg class="art art-frame" viewBox="0 0 240 200" role="img" aria-label="A sheet of paper lying flat, with all four corners inside the camera frame">
+      <rect class="table" x="20" y="6" width="200" height="188" rx="14"/>
+      <rect class="page" x="72" y="36" width="96" height="128" rx="2"/>
+      <path class="words" d="M82 52h48M82 66h76M82 76h72M82 86h76M82 96h62M82 148h34"/>
+      <path class="corner" d="M52 42v-22h22M166 20h22v22M188 158v22h-22M74 180h-22v-22"/>
+    </svg>
+    <svg class="art art-broken" viewBox="0 0 240 200" role="img" aria-label="The line between your phone and the computer is broken">
+      <rect class="line" x="26" y="58" width="44" height="80" rx="9"/><path class="line" d="M42 66h12"/>
+      <path class="way" d="M80 98h24M136 98h24"/><path class="corner" d="M112 84l16 28M128 84l-16 28"/>
+      <rect class="line" x="170" y="70" width="52" height="42" rx="5"/><path class="line" d="M162 124h68"/>
+    </svg>
+    <svg class="art art-big" viewBox="0 0 240 200" role="img" aria-label="A photo too large for the frame">
+      <rect class="page" x="52" y="8" width="136" height="184" rx="2"/>
+      <path class="words" d="M66 28h68M66 46h108M66 60h100M66 74h108M66 168h48"/>
+      <path class="corner" d="M72 66v-22h22M146 44h22v22M168 134v22h-22M94 156h-22v-22"/>
+    </svg>
+    <svg class="art art-clock" viewBox="0 0 240 200" role="img" aria-label="A code that has run out of time">
+      <rect class="page" x="62" y="24" width="116" height="116" rx="3"/>
+      <path class="squares" d="M76 38h24v24H76zM140 38h24v24h-24zM76 102h24v24H76zM112 44h12v12h-12zM112 78h24v12h-24zM142 104h12v24h-12zM82 74h18v12H82z"/>
+      <circle class="face" cx="176" cy="140" r="30"/><path class="corner" d="M176 122v18l14 8"/>
+    </svg>
+    <div class="print">
+      <canvas id="photo" role="img" aria-label="The photo you took"></canvas>
+      <span class="no-look">This phone can’t show the photo here. You can still send it.</span>
+      <span class="stamp" aria-hidden="true">Sent<small id="when"></small></span>
+    </div>
+    <div class="message" role="status">
+      <p class="lead" id="lead">Lay the paper flat in good light, then take one photo.</p>
+      <p class="tip" id="tip">Keep all four corners in view.</p>
+    </div>
+    <progress id="bar" max="1" value="0" aria-label="Sending the photo"></progress>
+  </div>
+  <div class="drawer">
+    <svg class="grain" viewBox="0 0 200 100" preserveAspectRatio="none" aria-hidden="true"><path class="streak" stroke-width="17.1" vector-effect="non-scaling-stroke" d="M0 21.4L10 21.9L20 22.4L30 23.0L40 23.6L50 24.3L60 24.9L70 25.4L80 25.7L90 25.9L100 25.9L110 25.8L120 25.5L130 25.1L140 24.6L150 24.1L160 23.6L170 23.1L180 22.6L190 22.2L200 21.8"/><path class="streak" stroke-width="10.1" vector-effect="non-scaling-stroke" d="M0 55.5L10 56.0L20 56.7L30 57.5L40 58.3L50 59.1L60 59.8L70 60.4L80 60.9L90 61.1L100 61.2L110 61.0L120 60.7L130 60.2L140 59.7L150 59.1L160 58.4L170 57.8L180 57.1L190 56.5L200 56.0"/><path class="streak" stroke-width="11.6" vector-effect="non-scaling-stroke" d="M0 85.5L10 86.1L20 86.9L30 87.8L40 88.8L50 89.7L60 90.6L70 91.3L80 91.8L90 92.1L100 92.2L110 92.1L120 91.7L130 91.2L140 90.6L150 89.9L160 89.1L170 88.3L180 87.5L190 86.8L200 86.1"/><path class="fine" stroke-width="0.7" vector-effect="non-scaling-stroke" d="M0 -6.6L10 -6.3L20 -5.9L30 -5.4L40 -4.9L50 -4.3L60 -3.9L70 -3.5L80 -3.2L90 -3.1L100 -3.1L110 -3.3L120 -3.5L130 -3.9L140 -4.3L150 -4.7L160 -5.1L170 -5.4L180 -5.8L190 -6.1L200 -6.4"/><path class="fine" stroke-width="2.3" vector-effect="non-scaling-stroke" d="M0 3.9L10 4.2L20 4.7L30 5.2L40 5.8L50 6.3L60 6.8L70 7.3L80 7.6L90 7.7L100 7.7L110 7.5L120 7.3L130 6.9L140 6.5L150 6.1L160 5.6L170 5.2L180 4.8L190 4.5L200 4.1"/><path class="fine" stroke-width="1.1" vector-effect="non-scaling-stroke" d="M0 11.1L10 11.5L20 12.0L30 12.5L40 13.1L50 13.7L60 14.3L70 14.7L80 15.0L90 15.2L100 15.2L110 15.1L120 14.8L130 14.4L140 14.0L150 13.5L160 13.0L170 12.6L180 12.2L190 11.8L200 11.4"/><path class="fine" stroke-width="1.3" vector-effect="non-scaling-stroke" d="M0 13.3L10 13.7L20 14.2L30 14.8L40 15.4L50 16.0L60 16.6L70 17.0L80 17.3L90 17.5L100 17.5L110 17.4L120 17.1L130 16.7L140 16.3L150 15.8L160 15.3L170 14.9L180 14.4L190 14.0L200 13.6"/><path class="fine" stroke-width="1.4" vector-effect="non-scaling-stroke" d="M0 16.4L10 16.8L20 17.3L30 17.9L40 18.5L50 19.2L60 19.7L70 20.2L80 20.5L90 20.7L100 20.7L110 20.5L120 20.3L130 19.9L140 19.4L150 18.9L160 18.5L170 18.0L180 17.5L190 17.1L200 16.7"/><path class="fine" stroke-width="0.8" vector-effect="non-scaling-stroke" d="M0 21.6L10 22.0L20 22.6L30 23.2L40 23.8L50 24.5L60 25.1L70 25.6L80 25.9L90 26.1L100 26.1L110 26.0L120 25.7L130 25.3L140 24.8L150 24.3L160 23.8L170 23.3L180 22.8L190 22.4L200 22.0"/><path class="fine" stroke-width="2.2" vector-effect="non-scaling-stroke" d="M0 24.6L10 25.0L20 25.6L30 26.2L40 26.9L50 27.5L60 28.1L70 28.6L80 29.0L90 29.2L100 29.2L110 29.0L120 28.7L130 28.3L140 27.9L150 27.4L160 26.8L170 26.3L180 25.9L190 25.4L200 25.0"/><path class="fine" stroke-width="0.7" vector-effect="non-scaling-stroke" d="M0 32.7L10 33.2L20 33.7L30 34.4L40 35.1L50 35.8L60 36.4L70 37.0L80 37.3L90 37.5L100 37.6L110 37.4L120 37.1L130 36.7L140 36.2L150 35.7L160 35.1L170 34.6L180 34.1L190 33.6L200 33.1"/><path class="fine" stroke-width="1.2" vector-effect="non-scaling-stroke" d="M0 35.6L10 36.1L20 36.7L30 37.4L40 38.1L50 38.8L60 39.5L70 40.0L80 40.4L90 40.6L100 40.6L110 40.5L120 40.2L130 39.7L140 39.2L150 38.7L160 38.1L170 37.6L180 37.0L190 36.5L200 36.1"/><path class="fine" stroke-width="0.7" vector-effect="non-scaling-stroke" d="M0 43.7L10 44.2L20 44.9L30 45.6L40 46.3L50 47.1L60 47.8L70 48.3L80 48.7L90 49.0L100 49.0L110 48.9L120 48.5L130 48.1L140 47.6L150 47.0L160 46.4L170 45.8L180 45.2L190 44.7L200 44.2"/><path class="fine" stroke-width="0.7" vector-effect="non-scaling-stroke" d="M0 51.3L10 51.8L20 52.5L30 53.2L40 54.0L50 54.8L60 55.5L70 56.1L80 56.6L90 56.8L100 56.8L110 56.7L120 56.4L130 55.9L140 55.4L150 54.8L160 54.2L170 53.5L180 52.9L190 52.3L200 51.8"/><path class="light" stroke-width="2.1" vector-effect="non-scaling-stroke" d="M0 58.0L10 58.5L20 59.2L30 60.0L40 60.8L50 61.6L60 62.4L70 63.0L80 63.4L90 63.7L100 63.7L110 63.6L120 63.3L130 62.8L140 62.2L150 61.6L160 61.0L170 60.3L180 59.7L190 59.1L200 58.5"/><path class="fine" stroke-width="1.3" vector-effect="non-scaling-stroke" d="M0 62.0L10 62.6L20 63.3L30 64.1L40 65.0L50 65.8L60 66.5L70 67.2L80 67.6L90 67.9L100 68.0L110 67.8L120 67.5L130 67.0L140 66.4L150 65.8L160 65.1L170 64.5L180 63.8L190 63.2L200 62.6"/><path class="fine" stroke-width="2.4" vector-effect="non-scaling-stroke" d="M0 64.8L10 65.4L20 66.1L30 66.9L40 67.8L50 68.6L60 69.4L70 70.0L80 70.5L90 70.8L100 70.8L110 70.7L120 70.3L130 69.9L140 69.3L150 68.6L160 67.9L170 67.3L180 66.6L190 65.9L200 65.3"/><path class="light" stroke-width="0.7" vector-effect="non-scaling-stroke" d="M0 70.3L10 70.9L20 71.6L30 72.4L40 73.3L50 74.2L60 75.0L70 75.6L80 76.1L90 76.4L100 76.5L110 76.3L120 76.0L130 75.5L140 74.9L150 74.2L160 73.5L170 72.8L180 72.1L190 71.5L200 70.8"/><path class="fine" stroke-width="0.8" vector-effect="non-scaling-stroke" d="M0 78.3L10 78.9L20 79.7L30 80.5L40 81.5L50 82.4L60 83.2L70 83.9L80 84.4L90 84.7L100 84.8L110 84.6L120 84.3L130 83.8L140 83.2L150 82.5L160 81.7L170 81.0L180 80.3L190 79.5L200 78.9"/><path class="fine" stroke-width="1.2" vector-effect="non-scaling-stroke" d="M0 80.8L10 81.5L20 82.2L30 83.1L40 84.1L50 85.0L60 85.8L70 86.5L80 87.0L90 87.3L100 87.4L110 87.3L120 86.9L130 86.4L140 85.8L150 85.1L160 84.3L170 83.6L180 82.8L190 82.1L200 81.4"/><path class="fine" stroke-width="0.6" vector-effect="non-scaling-stroke" d="M0 83.2L10 83.8L20 84.6L30 85.5L40 86.5L50 87.4L60 88.2L70 88.9L80 89.5L90 89.8L100 89.9L110 89.7L120 89.4L130 88.9L140 88.2L150 87.5L160 86.8L170 86.0L180 85.2L190 84.5L200 83.8"/><path class="fine" stroke-width="0.7" vector-effect="non-scaling-stroke" d="M0 90.7L10 91.4L20 92.2L30 93.1L40 94.1L50 95.1L60 96.0L70 96.7L80 97.2L90 97.6L100 97.6L110 97.5L120 97.1L130 96.6L140 96.0L150 95.2L160 94.4L170 93.6L180 92.9L190 92.1L200 91.4"/><path class="fine" stroke-width="0.8" vector-effect="non-scaling-stroke" d="M0 93.1L10 93.8L20 94.6L30 95.6L40 96.5L50 97.5L60 98.4L70 99.1L80 99.7L90 100.0L100 100.1L110 100.0L120 99.6L130 99.1L140 98.4L150 97.7L160 96.9L170 96.1L180 95.3L190 94.5L200 93.8"/><path class="fine" stroke-width="1.8" vector-effect="non-scaling-stroke" d="M0 95.3L10 96.0L20 96.8L30 97.8L40 98.8L50 99.8L60 100.7L70 101.4L80 102.0L90 102.3L100 102.4L110 102.2L120 101.9L130 101.4L140 100.7L150 99.9L160 99.1L170 98.3L180 97.5L190 96.7L200 96.0"/><path class="fine" stroke-width="2.2" vector-effect="non-scaling-stroke" d="M0 101.7L10 102.5L20 103.4L30 104.3L40 105.4L50 106.4L60 107.3L70 108.1L80 108.7L90 109.0L100 109.1L110 109.0L120 108.6L130 108.0L140 107.4L150 106.6L160 105.8L170 104.9L180 104.1L190 103.2L200 102.5"/></svg>
+    <button type="button" class="btn primary" id="first">Take a photo</button>
+    <button type="button" class="btn" id="second" hidden></button>
+    <button type="button" class="btn quiet" id="library">Choose a photo already on this phone</button>
+    <span class="pull" aria-hidden="true"></span>
+  </div>
+  <p class="note">The photo goes straight to your computer and nowhere else.</p>
+</main>
+<input type="file" id="camera" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
+<input type="file" id="saved" accept="image/*" tabindex="-1" aria-hidden="true">
+</body>
+</html>
