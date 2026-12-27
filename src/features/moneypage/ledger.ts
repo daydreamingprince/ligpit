@@ -51,14 +51,21 @@ function merged(book: Book) {
   for (const d of book.doubles) {
     if (d.decision !== 'same') continue;
     const group = d.ids.map((id) => byId.get(id)).filter((p): p is BookPaper => !!p);
-    const chosen = group.find((p) => p.id === d.countId && !why(p)) ?? group.find((p) => !why(p)) ?? group.find((p) => p.id === d.countId) ?? group[0];
-    for (const p of group) if (chosen && p !== chosen) into.set(p.id, chosen.id);
+    const chosen = group.find((p) => p.id === d.countId && !why(p)) ?? group.find((p) => !why(p));
+    if (!chosen) continue;
+    for (const p of group) if (p !== chosen) into.set(p.id, chosen.id);
   }
   return into;
 }
 
 /** A paper with no direction shows on both sides, waiting, so it cannot go missing. */
 export const onSide = (p: BookPaper, way: Way) => p.moneyDirection === way || !p.moneyDirection;
+
+/** Papers with no date, with duplicates folded into one payment counted under their group's paper. */
+export const undatedPapers = (book: Book, way: Way) => {
+  const into = merged(book);
+  return book.papers.filter((p) => !p.date && onSide(p, way) && !into.has(p.id));
+};
 
 const byDate = (a: BookPaper, b: BookPaper) => (a.date ?? '').localeCompare(b.date ?? '') || a.id - b.id;
 

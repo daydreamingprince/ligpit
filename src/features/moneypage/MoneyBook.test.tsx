@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tauriCore, type Book, type BookPaper, type MoneyCore } from './core';
 import { MoneyBook } from './MoneyBook';
@@ -140,6 +140,25 @@ describe('an amount saved with other decimal places than its currency has', () =
     await click('That’s right');
     expect(core.set).toHaveBeenCalledWith(1, { totalMinor: '12', currency: 'JPY' });
   });
+});
+
+it('lists every paper in a one-payment group with no countable paper in waiting and CSV', async () => {
+  const core = await open({
+    papers: [
+      paper({ id: 1, store: 'Unreadable Amount', totalMinor: null }),
+      paper({ id: 2, store: 'Unsure Amount', amountNeedsCheck: true }),
+    ],
+    doubles: [{ ids: [1, 2], countId: 2, reason: 'Same shop.', decision: 'same' }],
+  });
+  const waiting = screen.getByRole('region', { name: '2 papers are not counted' });
+  expect(within(waiting).getAllByRole('listitem')).toHaveLength(2);
+  expect(waiting.textContent).toContain('Unreadable Amount');
+  expect(waiting.textContent).toContain('Unsure Amount');
+  await click('Save CSV');
+  expect(vi.mocked(core.saveCsv).mock.calls[0]![1].slice(1).map((row) => [row[1], row[6], row[7]])).toEqual([
+    ['Unreadable Amount', 'no', 'no amount'],
+    ['Unsure Amount', 'no', 'amount not checked'],
+  ]);
 });
 
 it('marks in the CSV the payments that may be counted twice', async () => {

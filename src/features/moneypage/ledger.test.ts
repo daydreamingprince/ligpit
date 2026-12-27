@@ -69,6 +69,34 @@ describe('adding up', () => {
     expect(monthBook(b, '2026-12', 'out').waiting).toEqual([]);
   });
 
+  it('lists every paper of a one-payment group with no countable paper in waiting and CSV', () => {
+    const noAmount = paper({ id: 301, date: '2026-12-05', store: 'Unreadable Amount', totalMinor: null });
+    const unsure = paper({ id: 302, date: '2026-12-06', store: 'Unsure Amount', amountNeedsCheck: true });
+    const b = book([noAmount, unsure], [{ ids: [noAmount.id, unsure.id], countId: unsure.id, reason: 'Same shop.', decision: 'same' }]);
+    const of = monthBook(b, '2026-12', 'out');
+    expect(of.lines).toEqual([]);
+    expect(of.waiting.map((p) => p.id)).toEqual([noAmount.id, unsure.id]);
+    expect(csvRows(of).slice(1).map((row) => [row[1], row[6], row[7]])).toEqual([
+      ['Unreadable Amount', 'no', 'no amount'],
+      ['Unsure Amount', 'no', 'amount not checked'],
+    ]);
+    const said = text(monthSheet(b, '2026-12', 'out', 'list', false));
+    expect(said).toContain('2 papers are not counted');
+    expect(said).toContain('Unreadable Amount');
+    expect(said).toContain('Unsure Amount');
+  });
+
+  it('does not count a paper folded into a dated one as undated in the year', () => {
+    const dated = paper({ id: 401, date: '2026-12-05', store: 'Dated Shop' });
+    const undated = paper({ id: 402, date: null, store: 'Undated Copy' });
+    const b = book([dated, undated], [{ ids: [dated.id, undated.id], countId: undated.id, reason: 'Same shop.', decision: 'same' }]);
+    expect(totals(b)).toEqual([['PHP', 1000n]]);
+    const year = text(yearSheet(b, '2026', 'out', false));
+    expect(year).not.toContain('no date, so no month');
+    const onlyUndated = book([paper({ id: 403, date: null })]);
+    expect(text(yearSheet(onlyUndated, '2026', 'out', false))).toContain('1 paper has no date, so no month.');
+  });
+
   it('sorts drawers and shops by size and compares with the month before', () => {
     const b = book([paper(), paper({ drawer: 'Bills', totalMinor: '5000', store: 'Hilltop' }), paper({ date: '2026-11-05', totalMinor: '9000' })]);
     expect(groups(monthBook(b, '2026-12', 'out').lines, 'drawer')[0]!.groups.map((g) => g.label)).toEqual(['Bills', 'Receipts']);
