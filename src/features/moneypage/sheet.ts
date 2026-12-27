@@ -70,7 +70,7 @@ export function monthSheet(book: Book, month: string, way: Way, layout: Layout, 
   } else if (layout === 'list') {
     // A long month says its totals first as well, so they are seen without scrolling to the end.
     if (of.lines.length > HEADLINE) {
-      for (const t of of.totals) rows.push({ kind: 'total', label: `${t.currency}${t.doubtful ? ' *' : ''}`, amount: money(t.minor, t.currency) });
+      for (const t of of.totals) rows.push({ kind: 'total', label: `TOTAL ${t.currency}${t.doubtful ? ' *' : ''}`, amount: money(t.minor, t.currency) });
       rows.push({ kind: 'rule' });
     }
     for (const p of of.lines) {

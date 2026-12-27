@@ -8,10 +8,11 @@
 /* The printer's mouth. The paper feeds out from under it and scrolls there. */
 .mp-slot { flex: none; position: relative; z-index: 2; height: 26px; margin: 8px -4px 0; border-radius: 9px; background: linear-gradient(var(--color-cabinet-lip), var(--color-cabinet)); box-shadow: 0 6px 10px -4px rgb(40 24 6 / 0.45), inset 0 1px 0 rgb(255 255 255 / 0.28); }
 .mp-slot i { position: absolute; left: 12px; right: 12px; bottom: 6px; height: 5px; border-radius: 3px; background: #1B1008; }
-.mp-feed { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; margin-top: -9px; padding: 0 6px 28px; }
+.mp-feed { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; margin: -9px -18px 0; padding: 0 24px 28px; }
 .mp-lift { transform: none; }
 .mp-rc { padding-inline: 22px; }
 .mp-long { filter: none; }
+.mp-long .mp-rc { background: var(--color-sheet); }
 @media (prefers-reduced-motion: no-preference) {
   .mp-lift { animation: mp-print 420ms steps(14, end); }
   .mp-long { animation: none; }
@@ -20,13 +21,15 @@
 
 .mp-center { text-align: center; }
 .mp-rc .mp-title { margin: 0 0 4px; }
+.mp-rc .mp-line + .mp-title { margin-top: 14px; }
 .mp-rc .mp-title:has(> span:last-child:empty) { color: inherit; font-weight: var(--weight-medium); }
 .mp-note { overflow-wrap: anywhere; margin-top: 2px; }
-.mp-rc .mp-line { flex-wrap: nowrap; align-items: flex-start; gap: 10px; padding-block: 3px; content-visibility: auto; contain-intrinsic-size: auto 42px; }
+.mp-rc .mp-line { flex-wrap: wrap; row-gap: 0; align-items: flex-start; gap: 10px; padding-block: 3px; content-visibility: auto; contain-intrinsic-size: auto 42px; }
 .mp-rc .mp-line > .mp-day { flex: none; width: 6ch; white-space: nowrap; }
-.mp-rc .mp-line > .mp-shop { flex: 1 1 0; }
+/* A very large amount takes its own row, so the shop keeps a readable width. */
+.mp-rc .mp-line > .mp-shop { flex: 1 1 13ch; }
 .mp-shop small { display: block; color: var(--dim); font-size: 0.71875rem; }
-.mp-rc .mp-line > .rc-amount { max-width: 62%; }
+.mp-rc .mp-line > .rc-amount { max-width: 100%; }
 .mp-rc .mp-line[aria-pressed='true'] small { color: inherit; }
 .mp-month .rc-amount { display: flex; flex-direction: column; }
 .mp-total { align-items: baseline; flex-wrap: wrap; column-gap: 12px; font-size: 1.1875rem; font-weight: var(--weight-medium); }

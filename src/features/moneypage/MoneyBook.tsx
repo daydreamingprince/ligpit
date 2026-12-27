@@ -352,7 +352,7 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
               </>
             )}
           </aside>
-          <aside className="mp-tools" aria-label="The receipt">
+          {book.papers.length > 0 && <aside className="mp-tools" aria-label="The receipt">
             {view === 'month' && (
               <div>
                 <h2 className="side-title">Print the month as</h2>
@@ -371,7 +371,7 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
             <p className="mp-keys">
               <kbd>←</kbd> <kbd>→</kbd> {view} · <kbd>↑</kbd> <kbd>↓</kbd> lines · <kbd>Y</kbd> {view === 'year' ? 'month' : 'year'} · <kbd>I</kbd> money in · <kbd>H</kbd> cover
             </p>
-          </aside>
+          </aside>}
         </div>
       )}
       <div className="money-lip" aria-hidden="true" />
