@@ -35,7 +35,8 @@ UnexpectedObject => "unexpectedObject", UnexpectedStructure => "unexpectedStruct
 UnexpectedEntry => "unexpectedEntry", SharedHiddenContent => "sharedHiddenContent",
 UnusedResource => "unusedResource",
 RemovedStreamContent => "removedStreamContent", RemovedTextString => "removedTextString",
-OutputUnreadable => "outputUnreadable", Verification => "verification",}
+OutputUnreadable => "outputUnreadable", Verification => "verification",
+Cancelled => "cancelled",}
 
 /// A plain refusal with a reason code and a short detail for logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,13 +233,33 @@ pub struct CleanOutput {
     pub source_losses: Vec<Vec<PdfLoss>>,
 }
 
+/// Whether a page job should keep going after a progress message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JobControl {
+    Continue,
+    Stop,
+}
+
 /// Joins chosen pages from several sources into one fresh PDF.
 pub fn clean_pdf_join(
     sources: &[PdfSource<'_>],
     pages: &[JoinPage],
 ) -> Result<CleanOutput, CleanRefusal> {
+    clean_pdf_join_with_progress(sources, pages, &mut |_, _| JobControl::Continue)
+}
+
+/// Joins chosen pages and reports `(done, total)` after each copied page.
+pub fn clean_pdf_join_with_progress(
+    sources: &[PdfSource<'_>],
+    pages: &[JoinPage],
+    progress: &mut dyn FnMut(usize, usize) -> JobControl,
+) -> Result<CleanOutput, CleanRefusal> {
     if pages.is_empty() {
         return Err(refusal(C::EmptySelection, "no pages were listed to keep"));
+    }
+    let total = pages.len();
+    if progress(0, total) == JobControl::Stop {
+        return fail(C::Cancelled, "the page job was stopped before it began");
     }
     let mut docs = Vec::with_capacity(sources.len());
     for source in sources {
@@ -272,13 +293,42 @@ pub fn clean_pdf_join(
         ids.push(id);
     }
     let source_losses: Vec<Vec<PdfLoss>> = docs.iter().map(losses::detect).collect();
-    let output = build_joined(&docs, pages, &ids)?;
+    let output = build_joined(&docs, pages, &ids, progress)?;
     let findings = check::check_finished(sources, &output, pages)?;
     Ok(CleanOutput {
         bytes: output,
         kept_shared_font: findings.kept_shared_font,
         source_losses,
     })
+}
+
+/// Cleans and checks a page job, then writes it to a new file without overwriting.
+pub fn clean_pdf_join_to_file(
+    sources: &[PdfSource<'_>],
+    pages: &[JoinPage],
+    destination: &Path,
+    progress: &mut dyn FnMut(usize, usize) -> JobControl,
+) -> Result<CleanOutput, CleanRefusal> {
+    let output = clean_pdf_join_with_progress(sources, pages, progress)?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                refusal(C::Io, "the destination already exists")
+            } else {
+                refusal(C::Io, format!("could not create the destination: {error}"))
+            }
+        })?;
+    let written =
+        std::io::Write::write_all(&mut file, &output.bytes).and_then(|()| file.sync_all());
+    if let Err(error) = written {
+        drop(file);
+        let _ = std::fs::remove_file(destination);
+        return fail(C::Io, format!("could not write the destination: {error}"));
+    }
+    Ok(output)
 }
 
 /// Reports what a fresh copy of `source` would lose.
@@ -708,7 +758,12 @@ impl<'s, 'o> Cleaner<'s, 'o> {
     }
 }
 
-fn build_joined(docs: &[Document], pages: &[JoinPage], ids: &[ObjectId]) -> Res<Vec<u8>> {
+fn build_joined(
+    docs: &[Document],
+    pages: &[JoinPage],
+    ids: &[ObjectId],
+    progress: &mut dyn FnMut(usize, usize) -> JobControl,
+) -> Res<Vec<u8>> {
     let mut out = Document::with_version("1.7");
     let pages_id = out
         .try_new_object_id()
@@ -717,18 +772,29 @@ fn build_joined(docs: &[Document], pages: &[JoinPage], ids: &[ObjectId]) -> Res<
         let cleaner = Cleaner::new(doc, &mut out);
         cleaner.refuse_xfa()?;
     }
-    let mut page_dicts: Vec<Option<Dictionary>> = Vec::with_capacity(pages.len());
-    page_dicts.resize_with(pages.len(), || None);
-    for (source_index, doc) in docs.iter().enumerate() {
-        if !pages.iter().any(|page| page.source == source_index) {
-            continue;
-        }
+    let total = pages.len();
+    let mut page_dicts: Vec<Option<Dictionary>> = Vec::with_capacity(total);
+    page_dicts.resize_with(total, || None);
+    let mut caches: Vec<(BTreeMap<ObjectId, ObjectId>, BTreeMap<ObjectId, ObjectId>)> =
+        vec![(BTreeMap::new(), BTreeMap::new()); docs.len()];
+    for (position, page) in pages.iter().enumerate() {
+        let doc = docs
+            .get(page.source)
+            .ok_or_else(|| refusal(C::PageOutOfRange, "source index is outside the join"))?;
         let mut cleaner = Cleaner::new(doc, &mut out);
-        for (position, page) in pages.iter().enumerate() {
-            if page.source != source_index {
-                continue;
-            }
-            page_dicts[position] = Some(cleaner.import_page(ids[position], pages_id, page.turn)?);
+        let (plain_cache, font_cache) = std::mem::take(&mut caches[page.source]);
+        cleaner.plain_cache = plain_cache;
+        cleaner.font_cache = font_cache;
+        let result = cleaner.import_page(ids[position], pages_id, page.turn);
+        let caches_after = (
+            std::mem::take(&mut cleaner.plain_cache),
+            std::mem::take(&mut cleaner.font_cache),
+        );
+        drop(cleaner);
+        caches[page.source] = caches_after;
+        page_dicts[position] = Some(result?);
+        if progress(position + 1, total) == JobControl::Stop {
+            return fail(C::Cancelled, "the page job was stopped between pages");
         }
     }
     let mut kids = Vec::with_capacity(pages.len());
