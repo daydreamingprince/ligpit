@@ -1265,11 +1265,28 @@ fn money_view_from_record(
     } else {
         None
     };
+    // The window puts the point where the sure currency puts it, or in hundredths. A record
+    // can hold other places, as when 12.50 is later called yen; only the view is moved.
+    let places = record
+        .currency
+        .as_deref()
+        .and_then(crate::amounts::decimal_places)
+        .unwrap_or(2);
+    let total = record
+        .total_minor
+        .as_deref()
+        .and_then(money::parse_total_minor_text);
+    let (total_minor, lossy) = match total {
+        Some(total) if record.places != places => {
+            money::rescaled_total(total, record.places, places)
+        }
+        _ => (record.total_minor.clone(), false),
+    };
     MoneyView {
-        total_minor: record.total_minor.clone(),
+        total_minor,
         currency: record.currency.clone().or(guess.clone()),
         money_direction: record.money_direction,
-        amount_needs_check: record.amount_needs_check,
+        amount_needs_check: record.amount_needs_check || lossy,
         currency_is_guess: guess.is_some(),
     }
 }
@@ -3827,7 +3844,7 @@ impl AppState {
                 "Ligpit can't read this type of file.",
             ));
         }
-        if session.queue.is_active_for(&path) {
+        if session.queue.is_active_for(&path) && session.queue.is_reading_for(&path) {
             return Ok(file_view(&session, &row));
         }
         if row

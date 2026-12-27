@@ -1109,6 +1109,61 @@ fn trait_engine(engine: &Arc<CountingEngine>) -> Arc<dyn OcrEngine + Send + Sync
     engine.clone()
 }
 
+fn measure_enqueue_with_old_checks(
+    vault: &Path,
+    db: &Arc<Db>,
+    engine: &Arc<CountingEngine>,
+    old_paths: &[PathBuf],
+    paths: &[PathBuf],
+) -> Duration {
+    let queue = OcrQueue::with_engine(vault, Arc::clone(db), trait_engine(engine)).expect("queue");
+    queue_testing::hold_workers(&queue, true);
+    queue_testing::enqueue_old_checks(&queue, old_paths.to_vec());
+    let target = min_cpu_span();
+    let mut total = Duration::ZERO;
+    let mut count = 0u32;
+    loop {
+        let batch = paths.to_vec();
+        let ((), elapsed) = cpu_duration_once("enqueue after old checks", || queue.enqueue(batch));
+        total += elapsed;
+        count += 1;
+        queue_testing::clear_waiting_reads(&queue);
+        if count >= 3 && total >= target {
+            break;
+        }
+    }
+    queue.shutdown();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    total / count
+}
+
+fn measure_repeated_enqueue(
+    vault: &Path,
+    db: &Arc<Db>,
+    engine: &Arc<CountingEngine>,
+    paths: &[PathBuf],
+) -> Duration {
+    let queue = OcrQueue::with_engine(vault, Arc::clone(db), trait_engine(engine)).expect("queue");
+    queue_testing::hold_workers(&queue, true);
+    queue.enqueue(paths.to_vec());
+    let target = min_cpu_span();
+    let mut total = Duration::ZERO;
+    let mut count = 0u32;
+    loop {
+        let batch = paths.to_vec();
+        let ((), elapsed) =
+            cpu_duration_once("repeated enqueue while waiting", || queue.enqueue(batch));
+        total += elapsed;
+        count += 1;
+        if count >= 3 && total >= target {
+            break;
+        }
+    }
+    queue.shutdown();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    total / count
+}
+
 #[test]
 fn enqueue_fifty_images_returns_quickly_and_uses_at_most_two_workers() {
     let fixture = queue_fixture("ligpit-queue-50");
@@ -3929,6 +3984,76 @@ fn enqueue_ten_thousand_paths_is_fast_and_emits_a_batch_event() {
 }
 
 #[test]
+fn enqueue_behind_old_code_checks_grows_linearly() {
+    let fixture = queue_fixture("ligpit-queue-perf-old-waiting");
+    let engine = mock_engine("mock", "unused", EngineOptions::default());
+    let small_old: Vec<PathBuf> = (0..2_500)
+        .map(|index| fixture.vault.join(format!("Inbox/old-small-{index}.png")))
+        .collect();
+    let large_old: Vec<PathBuf> = (0..10_000)
+        .map(|index| fixture.vault.join(format!("Inbox/old-large-{index}.png")))
+        .collect();
+    let small_paths: Vec<PathBuf> = (0..2_500)
+        .map(|index| fixture.vault.join(format!("Inbox/new-small-{index}.png")))
+        .collect();
+    let large_paths: Vec<PathBuf> = (0..10_000)
+        .map(|index| fixture.vault.join(format!("Inbox/new-large-{index}.png")))
+        .collect();
+    let small = measure_enqueue_with_old_checks(
+        &fixture.vault,
+        &fixture.db,
+        &engine,
+        &small_old,
+        &small_paths,
+    );
+    let large = measure_enqueue_with_old_checks(
+        &fixture.vault,
+        &fixture.db,
+        &engine,
+        &large_old,
+        &large_paths,
+    );
+    let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-9);
+    eprintln!(
+        "enqueue after old checks growth: 2500 paths {small:?} cpu, 10000 paths {large:?} cpu ({ratio:.2}x)"
+    );
+    assert!(
+        ratio < 8.0,
+        "enqueue behind old checks must grow linearly: 2500 paths took {small:?}, 10000 paths took {large:?} ({ratio:.1}x)"
+    );
+}
+
+#[test]
+fn repeating_enqueue_while_paths_wait_grows_linearly() {
+    let fixture = queue_fixture("ligpit-queue-perf-repeat");
+    let engine = mock_engine("mock", "unused", EngineOptions::default());
+    let small_paths: Vec<PathBuf> = (0..2_500)
+        .map(|index| {
+            fixture
+                .vault
+                .join(format!("Inbox/repeat-small-{index}.png"))
+        })
+        .collect();
+    let large_paths: Vec<PathBuf> = (0..10_000)
+        .map(|index| {
+            fixture
+                .vault
+                .join(format!("Inbox/repeat-large-{index}.png"))
+        })
+        .collect();
+    let small = measure_repeated_enqueue(&fixture.vault, &fixture.db, &engine, &small_paths);
+    let large = measure_repeated_enqueue(&fixture.vault, &fixture.db, &engine, &large_paths);
+    let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-9);
+    eprintln!(
+        "repeated enqueue growth: 2500 paths {small:?} cpu, 10000 paths {large:?} cpu ({ratio:.2}x)"
+    );
+    assert!(
+        ratio < 8.0,
+        "repeated enqueue while waiting must grow linearly: 2500 paths took {small:?}, 10000 paths took {large:?} ({ratio:.1}x)"
+    );
+}
+
+#[test]
 fn a_new_batch_after_idle_replaces_finished_entries() {
     let fixture = queue_fixture("ligpit-queue-batches");
     let first = write_inbox(&fixture, "first.png", &synthetic_png(131));
@@ -4625,4 +4750,39 @@ fn truncated_heic_is_never_reported_as_decodable() {
         Err(DecodeError::HeicUnavailable) => {}
         other => panic!("truncated HEIC should be an error, got {other:?}"),
     }
+}
+
+#[test]
+fn reread_path_during_a_running_reading_runs_the_reader_once_more() {
+    let fixture = queue_fixture("ligpit-queue-reread-running");
+    let path = write_inbox(&fixture, "paper.png", &synthetic_png(241));
+    let gate = Gate::new();
+    let engine = mock_engine(
+        "mock",
+        "FRESH READING 2424",
+        EngineOptions {
+            gate: Some(Arc::clone(&gate)),
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    rebuild(&fixture);
+    queue.enqueue(vec![path.clone()]);
+    assert!(
+        gate.wait_for_waiters(1),
+        "the first reading should reach the engine"
+    );
+    queue.reread_path(&path);
+    gate.release();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        2,
+        "Read again asks for one fresh reading after the running one"
+    );
 }
