@@ -57,8 +57,8 @@ h1::after { content: ''; display: inline-block; width: 8px; height: 8px; margin-
 .no-look { display: none; max-width: 14rem; padding: 24px 8px; color: var(--sheet-ink); }
 .blind canvas { display: none !important; }
 .blind .no-look { display: block; }
-.stamp { display: none; position: absolute; right: -10px; bottom: -14px; rotate: -10deg; white-space: nowrap; text-align: center; text-transform: uppercase; font-size: 1.625rem; font-weight: 600; line-height: 1.2; letter-spacing: 0.14em; color: var(--stamp); border: 5px double var(--stamp); border-radius: 12px; padding: 0.2em 0.8em; background: rgb(255 253 248 / 0.88); }
-.stamp small { display: block; font: 500 0.875rem/1.4 ui-monospace, monospace; letter-spacing: 0.04em; }
+.stamp { display: none; position: absolute; right: -8px; bottom: 6px; rotate: -10deg; white-space: nowrap; text-align: center; text-transform: uppercase; font-size: min(1.625rem, 34px); font-weight: 600; line-height: 1.2; letter-spacing: 0.14em; color: var(--stamp); border: 5px double var(--stamp); border-radius: 12px; padding: 0.2em 0.8em; background: rgb(255 253 248 / 0.88); }
+.stamp small { display: block; font: 500 min(0.875rem, 17px)/1.4 ui-monospace, monospace; letter-spacing: 0.04em; }
 [data-state='sent'] .stamp { display: block; animation: ink 160ms cubic-bezier(0.23, 1, 0.32, 1); }
 @keyframes ink { from { opacity: 0; scale: 1.5; } }
 
