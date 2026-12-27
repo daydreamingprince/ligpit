@@ -4137,13 +4137,16 @@ fn scanned_metadata_fields(file: &ScannedFile) -> ScannedMetadataFields {
 
 fn insert_reconciled_row(tx: &Transaction<'_>, file: &ScannedFile) -> Result<i64, rusqlite::Error> {
     let fields = scanned_metadata_fields(file);
+    // Never an id that left the index: an Undo may still remember it.
+    let id = db::allocate_file_id(tx)?;
     tx.execute(
         "INSERT INTO files (
-            vault_rel_path, sha256, bytes, mtime_ms, ext, shelf, year,
+            id, vault_rel_path, sha256, bytes, mtime_ms, ext, shelf, year,
             date_text, store_text, item_text, due_date, reminder_note,
             state, snoozed_until, ocr_state, ocr_engine, rotated_deg, filed_at_us
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
+            id,
             file.rel_path,
             file.sha256,
             file.bytes as i64,
@@ -4164,7 +4167,6 @@ fn insert_reconciled_row(tx: &Transaction<'_>, file: &ScannedFile) -> Result<i64
             fields.filed_at_us,
         ],
     )?;
-    let id = tx.last_insert_rowid();
     let name = search::index_text(basename(&file.rel_path));
     let ocr_text = search::index_text(file.ocr_text.as_deref().unwrap_or(""));
     tx.execute(
