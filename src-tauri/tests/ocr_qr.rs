@@ -3516,3 +3516,161 @@ fn an_unmarked_mark_scan_does_not_mark_a_reading_replaced_after_its_header_was_r
     );
     let _ = fs::read(metadata::ocr_path(&vault_root, &sha)).expect("new record readable");
 }
+
+#[test]
+fn a_dropped_paper_is_read_before_the_old_code_check_work() {
+    const OLD: usize = 120;
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-new-before-old");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    vault::create_vault(&vault_root).expect("vault");
+    for i in 0..OLD {
+        let picture = RgbImage::from_pixel(20 + i as u32, 20, Rgb([240, 240, 240]));
+        write_file(
+            &vault_root.join(format!("Inbox/old-{i:03}.png")),
+            &png_bytes(&picture),
+        );
+    }
+    let db = Arc::new(ligpit_lib::db::Db::open(&app_data).expect("db"));
+    vault::rebuild_index(&vault_root, &db).expect("rebuild");
+    let old_hashes: Vec<String> = db
+        .files()
+        .expect("files")
+        .into_iter()
+        .map(|row| row.sha256)
+        .collect();
+    for hash in &old_hashes {
+        metadata::write_ocr_record(
+            &vault_root,
+            hash,
+            &OcrRecord {
+                engine: Some("mock".to_string()),
+                state: "done".to_string(),
+                text: "Older invented line".to_string(),
+            },
+        )
+        .expect("unmarked old record");
+    }
+    vault::rebuild_index(&vault_root, &db).expect("rebuild unmarked");
+
+    // Holds the old work at its first saves until the new paper is in line.
+    let gate = metadata::lock_rotation_gate();
+    let engine = GatedEngine::new("New paper words 4410");
+    let queue =
+        ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+            .expect("queue");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let new_path = vault_root.join("Inbox/new-paper.png");
+    write_file(
+        &new_path,
+        &png_bytes(&RgbImage::from_pixel(300, 40, Rgb([235, 235, 235]))),
+    );
+    queue.enqueue(vec![new_path]);
+    assert_eq!(queue.progress().total, 1, "old work is not counted");
+    drop(gate);
+    assert!(engine.wait_entered(1), "the new paper is read");
+    let unchecked = old_hashes
+        .iter()
+        .filter(|hash| {
+            metadata::read_ocr_record_mark(&vault_root, hash).expect("mark")
+                == metadata::OcrRecordMark::Unmarked
+        })
+        .count();
+    engine.release();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert!(
+        unchecked >= OLD - 8,
+        "the new paper waited behind old work: {unchecked} of {OLD} left"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_midway_through_the_old_code_check_goes_on_where_it_was() {
+    use std::os::unix::fs::MetadataExt;
+    const OLD: usize = 120;
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-old-midway");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    vault::create_vault(&vault_root).expect("vault");
+    for i in 0..OLD {
+        let picture = RgbImage::from_pixel(20 + i as u32, 20, Rgb([240, 240, 240]));
+        write_file(
+            &vault_root.join(format!("Inbox/old-{i:03}.png")),
+            &png_bytes(&picture),
+        );
+    }
+    let db = Arc::new(ligpit_lib::db::Db::open(&app_data).expect("db"));
+    vault::rebuild_index(&vault_root, &db).expect("rebuild");
+    let hashes: Vec<String> = db
+        .files()
+        .expect("files")
+        .into_iter()
+        .map(|row| row.sha256)
+        .collect();
+    for hash in &hashes {
+        metadata::write_ocr_record(
+            &vault_root,
+            hash,
+            &OcrRecord {
+                engine: Some("mock".to_string()),
+                state: "done".to_string(),
+                text: "Older invented line".to_string(),
+            },
+        )
+        .expect("unmarked old record");
+    }
+    vault::rebuild_index(&vault_root, &db).expect("rebuild unmarked");
+    let checked = || -> Vec<(PathBuf, u64)> {
+        hashes
+            .iter()
+            .filter(|hash| {
+                metadata::read_ocr_record_mark(&vault_root, hash).expect("mark")
+                    != metadata::OcrRecordMark::Unmarked
+            })
+            .map(|hash| {
+                let path = vault_root.join(".ligpit/ocr").join(format!("{hash}.txt"));
+                let id = fs::metadata(&path).expect("record").ino();
+                (path, id)
+            })
+            .collect()
+    };
+    let engine = TextEngine::new("SHOULD NOT RUN 0009");
+    let queue =
+        ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+            .expect("queue");
+    let start = std::time::Instant::now();
+    while checked().len() < 5 {
+        assert!(start.elapsed() < WAIT_TIMEOUT);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    queue.shutdown();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    drop(queue);
+    let before = checked();
+    assert!(before.len() < OLD, "closed midway");
+
+    let queue =
+        ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+            .expect("queue again");
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(checked().len(), OLD);
+    for (path, id) in before {
+        assert_eq!(
+            fs::metadata(&path).expect("record").ino(),
+            id,
+            "checked once"
+        );
+    }
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        0,
+        "no paper is read again"
+    );
+    for row in db.files().expect("files") {
+        assert_eq!(row.ocr_state, "done");
+    }
+    drop(queue);
+}

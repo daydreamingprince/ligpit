@@ -515,7 +515,6 @@ impl State {
         let known = &self.known;
         self.order.retain(|path| known.contains_key(path));
         self.completed = 0;
-        self.scheduled_paths.clear();
     }
 }
 
@@ -684,13 +683,27 @@ fn emit(inner: &Inner, path: &Path, state: OcrFileState, detail: Option<&str>) {
     }
 }
 
+/// Puts a job in line. Old code-check work always waits behind papers that
+/// need reading now.
+fn put_in_line(queue: &mut VecDeque<Job>, job: Job) {
+    match queue.iter().position(|queued| queued.keep_state) {
+        Some(first_old) if !job.keep_state => queue.insert(first_old, job),
+        _ => queue.push_back(job),
+    }
+}
+
 fn schedule_jobs(inner: &Inner, jobs: Vec<Job>) {
     let events = {
         let mut state = lock_state(inner);
         if state.cancelled {
             return;
         }
-        if state.active == 0 && state.queue.is_empty() && jobs.iter().any(|job| !job.keep_state) {
+        let only_old_work_left = state.queue.iter().all(|job| job.keep_state)
+            && !state
+                .known
+                .values()
+                .any(|entry| matches!(entry.state, OcrFileState::Queued | OcrFileState::Running));
+        if only_old_work_left && jobs.iter().any(|job| !job.keep_state) {
             state.start_new_batch();
         }
         let mut added_paths = Vec::new();
@@ -706,7 +719,7 @@ fn schedule_jobs(inner: &Inner, jobs: Vec<Job>) {
                 continue;
             }
             if job.keep_state {
-                state.queue.push_back(job);
+                put_in_line(&mut state.queue, job);
                 continue;
             }
             if !state.known.contains_key(&job.path) {
@@ -740,7 +753,7 @@ fn schedule_jobs(inner: &Inner, jobs: Vec<Job>) {
                 );
             }
             added_paths.push(job.path.clone());
-            state.queue.push_back(job);
+            put_in_line(&mut state.queue, job);
         }
         let mut events = Vec::new();
         if let Some(first) = added_paths.first() {
@@ -1890,11 +1903,12 @@ fn retry_waiting_after_wake(inner: &Arc<Inner>) {
                 entry.state = OcrFileState::Queued;
                 entry.detail = None;
             }
-            state.queue.push_back(Job {
+            let job = Job {
                 path: path.clone(),
                 rel_path,
                 keep_state: false,
-            });
+            };
+            put_in_line(&mut state.queue, job);
             requeued.push(path);
         }
     }
@@ -2314,11 +2328,12 @@ fn worker_loop(inner: Arc<Inner>) {
                         },
                     );
                 }
-                state.queue.push_back(Job {
+                let again = Job {
                     path: job.path.clone(),
                     rel_path: job.rel_path.clone(),
                     keep_state: job.keep_state,
-                });
+                };
+                put_in_line(&mut state.queue, again);
             }
             drop(state);
         }
@@ -2705,6 +2720,15 @@ impl OcrQueue {
             return;
         }
         state.force_paths.insert(resolved.clone());
+        // A paper still in line for its old code check is read now instead.
+        if let Some(at) = state
+            .queue
+            .iter()
+            .position(|job| job.keep_state && job.path == resolved)
+        {
+            state.queue.remove(at);
+            state.scheduled_paths.remove(&resolved);
+        }
         if state.scheduled_paths.contains(&resolved) {
             if state
                 .known
