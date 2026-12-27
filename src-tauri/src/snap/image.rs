@@ -213,7 +213,7 @@ fn find_ispe(bytes: &[u8], mut pos: usize, end: usize, depth: usize) -> Option<(
         } else {
             (u64::from(size32), 8usize)
         };
-        if size < header as u64 || pos as u64 + size > end as u64 {
+        if size < header as u64 || size > (end - pos) as u64 {
             return None;
         }
         let body = pos + header;

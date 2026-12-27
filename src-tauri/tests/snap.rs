@@ -741,6 +741,23 @@ fn a_second_phone_can_neither_pair_nor_upload() {
 }
 
 #[test]
+fn heic_box_size_wraparound_is_refused() {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&20u32.to_be_bytes());
+    bytes.extend_from_slice(b"ftypheic");
+    bytes.extend_from_slice(&[0u8; 4]);
+    bytes.extend_from_slice(b"mif1");
+    bytes.extend_from_slice(&1u32.to_be_bytes());
+    bytes.extend_from_slice(b"free");
+    bytes.extend_from_slice(&0u64.wrapping_sub(20).to_be_bytes());
+    assert_eq!(bytes.len(), 36);
+    assert_eq!(
+        ligpit_lib::snap::image::inspect_image(&bytes).unwrap_err(),
+        SnapError::UnsupportedType
+    );
+}
+
+#[test]
 fn same_name_gets_a_numbered_copy_and_bad_names_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let inbox = dir.path().join("Inbox");
