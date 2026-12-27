@@ -6,6 +6,15 @@ use lopdf::content::Operation;
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy)]
+enum FontStreamKind {
+    Program { font_file3: bool },
+    ToUnicode,
+    CMap,
+    CidToGidMap,
+    CidSet,
+}
+
 fn source_function_type(dict: &Dictionary) -> Res<i64> {
     match dict.get(b"FunctionType") {
         Ok(value) => plain_int(value)
@@ -203,7 +212,7 @@ impl<'a> SrcScan<'a> {
                             items.len() == 2,
                             "ExtGState Font array has the wrong size"
                         );
-                        self.font(&items[0], depth + 1)?;
+                        let _ = self.font(&items[0], depth + 1)?;
                         need!(
                             UnsupportedStructure,
                             plain_number(b_obj(doc, &items[1])?),
@@ -1311,7 +1320,601 @@ impl<'a> SrcScan<'a> {
         self.support(object, depth + 1)
     }
 
-    fn font(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+    fn font_base(&self, dict: &'a Dictionary) -> Res<(Vec<u8>, bool)> {
+        let doc = self.doc;
+        let value = b_req(
+            dict,
+            b"BaseFont",
+            C::UnsupportedStructure,
+            "font lacks BaseFont",
+        )?;
+        let name = b_obj(doc, value)?
+            .as_name()
+            .map_err(|_| refusal(C::UnsupportedStructure, "font BaseFont is not a name"))?;
+        Ok((name.to_vec(), b_subset_font_name(name)))
+    }
+
+    fn font_filter(&self, object: &'a Object) -> Res<()> {
+        let doc = self.doc;
+        match b_obj(doc, object)? {
+            Object::Name(name) => {
+                need!(
+                    UnsupportedStructure,
+                    standard_stream_filter(name),
+                    "font stream Filter is not supported"
+                );
+                Ok(())
+            }
+            Object::Array(items) => {
+                need!(
+                    UnsupportedStructure,
+                    !items.is_empty(),
+                    "font stream Filter array is empty"
+                );
+                for item in items {
+                    let Object::Name(name) = b_obj(doc, item)? else {
+                        return fail(
+                            C::UnsupportedStructure,
+                            "font stream Filter entry is not a name",
+                        );
+                    };
+                    need!(
+                        UnsupportedStructure,
+                        standard_stream_filter(name),
+                        "font stream Filter is not supported"
+                    );
+                }
+                Ok(())
+            }
+            _ => fail(
+                C::UnsupportedStructure,
+                "font stream Filter is not a name or array",
+            ),
+        }
+    }
+
+    fn font_stream(
+        &mut self,
+        value: &'a Object,
+        kind: FontStreamKind,
+        depth: usize,
+    ) -> Res<Vec<u8>> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "font stream graph is too deep"
+        );
+        let doc = self.doc;
+        let Object::Stream(stream) = b_obj(doc, value)? else {
+            return fail(C::UnsupportedStructure, "font stream is not a stream");
+        };
+        if let Ok(filter) = stream.dict.get(b"Filter") {
+            self.font_filter(filter)?;
+        }
+        if let Ok(params) = stream.dict.get(b"DecodeParms") {
+            self.image_decode_parms(params, depth + 1)?;
+        }
+        match kind {
+            FontStreamKind::Program { font_file3 } => {
+                for key in [b"Length1".as_slice(), b"Length2", b"Length3"] {
+                    if let Ok(length) = stream.dict.get(key) {
+                        need!(
+                            UnsupportedStructure,
+                            plain_int(b_obj(doc, length)?)
+                                .is_some_and(|number| number >= 0),
+                            "font program length is invalid"
+                        );
+                    }
+                }
+                if font_file3 {
+                    if let Ok(subtype) = stream.dict.get(b"Subtype") {
+                        let name = b_obj(doc, subtype)?.as_name().map_err(|_| {
+                            refusal(C::UnsupportedStructure, "FontFile3 Subtype is not a name")
+                        })?;
+                        need!(
+                            UnsupportedStructure,
+                            valid_font_program_subtype(name),
+                            "FontFile3 Subtype is not supported"
+                        );
+                    }
+                }
+            }
+            FontStreamKind::CidToGidMap => {
+                let bytes = b_decode(stream)?;
+                need!(
+                    UnsupportedStructure,
+                    bytes.len() % 2 == 0 && bytes.len() <= 131_072,
+                    "CIDToGIDMap stream has an invalid length"
+                );
+            }
+            FontStreamKind::ToUnicode | FontStreamKind::CMap | FontStreamKind::CidSet => {}
+        }
+        let print = b_fingerprint(stream);
+        self.usage.streams.insert(print.clone());
+        Ok(print)
+    }
+
+    fn font_descriptor(
+        &mut self,
+        value: &'a Object,
+        prints: &mut Vec<Vec<u8>>,
+        depth: usize,
+    ) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "font descriptor graph is too deep"
+        );
+        let doc = self.doc;
+        let Object::Dictionary(dict) = b_obj(doc, value)? else {
+            return fail(
+                C::UnsupportedStructure,
+                "FontDescriptor is not a dictionary",
+            );
+        };
+        if let Ok(kind) = dict.get(b"Type") {
+            need!(
+                UnsupportedStructure,
+                b_obj(doc, kind)?.as_name().ok() == Some(b"FontDescriptor".as_slice()),
+                "FontDescriptor Type is not FontDescriptor"
+            );
+        }
+        let name_obj = b_req(
+            dict,
+            b"FontName",
+            C::UnsupportedStructure,
+            "FontDescriptor lacks FontName",
+        )?;
+        need!(
+            UnsupportedStructure,
+            b_obj(doc, name_obj)?.as_name().is_ok(),
+            "FontName is not a name"
+        );
+        for key in [b"FontFamily".as_slice(), b"CharSet"] {
+            if let Ok(string_obj) = dict.get(key) {
+                let Object::String(bytes, _) = b_obj(doc, string_obj)? else {
+                    return fail(
+                        C::UnsupportedStructure,
+                        "FontDescriptor string is invalid",
+                    );
+                };
+                self.usage.strings.insert(bytes.clone());
+            }
+        }
+        for key in [b"FontStretch".as_slice(), b"Style"] {
+            if let Ok(name_obj) = dict.get(key) {
+                need!(
+                    UnsupportedStructure,
+                    b_obj(doc, name_obj)?.as_name().is_ok(),
+                    "FontDescriptor name is invalid"
+                );
+            }
+        }
+        if let Ok(flags) = dict.get(b"Flags") {
+            need!(
+                UnsupportedStructure,
+                plain_int(b_obj(doc, flags)?).is_some(),
+                "FontDescriptor Flags is invalid"
+            );
+        }
+        for key in [
+            b"FontWeight".as_slice(),
+            b"ItalicAngle",
+            b"Ascent",
+            b"Descent",
+            b"Leading",
+            b"CapHeight",
+            b"XHeight",
+            b"StemV",
+            b"StemH",
+            b"AvgWidth",
+            b"MaxWidth",
+            b"MissingWidth",
+        ] {
+            if let Ok(number) = dict.get(key) {
+                need!(
+                    UnsupportedStructure,
+                    plain_number(b_obj(doc, number)?),
+                    "FontDescriptor number is invalid"
+                );
+            }
+        }
+        if let Ok(bbox) = dict.get(b"FontBBox") {
+            need!(
+                UnsupportedStructure,
+                valid_number_array(b_obj(doc, bbox)?, Some(4)),
+                "FontDescriptor FontBBox is invalid"
+            );
+        }
+        for (key, font_file3) in [
+            (b"FontFile".as_slice(), false),
+            (b"FontFile2", false),
+            (b"FontFile3", true),
+        ] {
+            if let Ok(stream) = dict.get(key) {
+                let print = self.font_stream(
+                    stream,
+                    FontStreamKind::Program { font_file3 },
+                    depth + 1,
+                )?;
+                prints.push(print);
+            }
+        }
+        if let Ok(stream) = dict.get(b"CIDSet") {
+            let _ = self.font_stream(stream, FontStreamKind::CidSet, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn font_widths(&self, dict: &'a Dictionary, required: bool) -> Res<()> {
+        let doc = self.doc;
+        let present = [b"FirstChar".as_slice(), b"LastChar", b"Widths"]
+            .into_iter()
+            .filter(|key| dict.get(key).is_ok())
+            .count();
+        if !required && present == 0 {
+            return Ok(());
+        }
+        need!(
+            UnsupportedStructure,
+            present == 3,
+            "font width fields are incomplete"
+        );
+        let first = b_obj(
+            doc,
+            b_req(dict, b"FirstChar", C::UnsupportedStructure, "font lacks FirstChar")?,
+        )?;
+        let last = b_obj(
+            doc,
+            b_req(dict, b"LastChar", C::UnsupportedStructure, "font lacks LastChar")?,
+        )?;
+        let widths = b_obj(
+            doc,
+            b_req(dict, b"Widths", C::UnsupportedStructure, "font lacks Widths")?,
+        )?;
+        need!(
+            UnsupportedStructure,
+            valid_font_widths(first, last, widths),
+            "font Widths are invalid"
+        );
+        Ok(())
+    }
+
+    fn simple_encoding(&self, value: &'a Object, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "font encoding graph is too deep"
+        );
+        let doc = self.doc;
+        match b_obj(doc, value)? {
+            Object::Name(name) => {
+                need!(
+                    UnsupportedStructure,
+                    simple_encoding_name(name),
+                    "font Encoding name is not supported"
+                );
+                Ok(())
+            }
+            Object::Dictionary(encoding) => {
+                if let Ok(kind) = encoding.get(b"Type") {
+                    need!(
+                        UnsupportedStructure,
+                        b_obj(doc, kind)?.as_name().ok() == Some(b"Encoding".as_slice()),
+                        "font Encoding Type is not Encoding"
+                    );
+                }
+                if let Ok(base) = encoding.get(b"BaseEncoding") {
+                    let name = b_obj(doc, base)?.as_name().map_err(|_| {
+                        refusal(C::UnsupportedStructure, "BaseEncoding is not a name")
+                    })?;
+                    need!(
+                        UnsupportedStructure,
+                        simple_encoding_name(name),
+                        "BaseEncoding name is not supported"
+                    );
+                }
+                if let Ok(differences) = encoding.get(b"Differences") {
+                    need!(
+                        UnsupportedStructure,
+                        valid_font_differences(b_obj(doc, differences)?),
+                        "font Encoding Differences is invalid"
+                    );
+                }
+                Ok(())
+            }
+            _ => fail(
+                C::UnsupportedStructure,
+                "font Encoding is not a name or dictionary",
+            ),
+        }
+    }
+
+    fn cid_system_info(&mut self, value: &'a Object, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "CIDSystemInfo graph is too deep"
+        );
+        let doc = self.doc;
+        let Object::Dictionary(dict) = b_obj(doc, value)? else {
+            return fail(C::UnsupportedStructure, "CIDSystemInfo is not a dictionary");
+        };
+        need!(
+            UnsupportedStructure,
+            valid_cid_system_info(dict),
+            "CIDSystemInfo is invalid"
+        );
+        for key in [b"Registry".as_slice(), b"Ordering"] {
+            let Ok(Object::String(bytes, _)) = dict.get(key) else {
+                return fail(C::UnsupportedStructure, "CIDSystemInfo string is invalid");
+            };
+            self.usage.strings.insert(bytes.clone());
+        }
+        Ok(())
+    }
+
+    fn simple_font_fields(
+        &mut self,
+        dict: &'a Dictionary,
+        prints: &mut Vec<Vec<u8>>,
+        depth: usize,
+    ) -> Res<()> {
+        self.font_widths(dict, false)?;
+        if let Ok(descriptor) = dict.get(b"FontDescriptor") {
+            self.font_descriptor(descriptor, prints, depth + 1)?;
+        }
+        if let Ok(encoding) = dict.get(b"Encoding") {
+            self.simple_encoding(encoding, depth + 1)?;
+        }
+        if let Ok(stream) = dict.get(b"ToUnicode") {
+            let _ = self.font_stream(stream, FontStreamKind::ToUnicode, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn type0_font_fields(
+        &mut self,
+        dict: &'a Dictionary,
+        prints: &mut Vec<Vec<u8>>,
+        depth: usize,
+    ) -> Res<()> {
+        let doc = self.doc;
+        let encoding = b_req(
+            dict,
+            b"Encoding",
+            C::UnsupportedStructure,
+            "Type0 font lacks Encoding",
+        )?;
+        match b_obj(doc, encoding)? {
+            Object::Name(name) => {
+                need!(
+                    UnsupportedStructure,
+                    predefined_cmap_name(name),
+                    "Type0 Encoding name is not supported"
+                );
+            }
+            Object::Stream(_) => {
+                let _ = self.font_stream(encoding, FontStreamKind::CMap, depth + 1)?;
+            }
+            _ => {
+                return fail(
+                    C::UnsupportedStructure,
+                    "Type0 font Encoding is not a name or CMap stream",
+                )
+            }
+        }
+        let descendants_obj = b_req(
+            dict,
+            b"DescendantFonts",
+            C::UnsupportedStructure,
+            "Type0 font lacks DescendantFonts",
+        )?;
+        let Object::Array(items) = b_obj(doc, descendants_obj)? else {
+            return fail(
+                C::UnsupportedStructure,
+                "Type0 DescendantFonts is not an array",
+            );
+        };
+        need!(
+            UnsupportedStructure,
+            items.len() == 1,
+            "Type0 DescendantFonts must hold one font"
+        );
+        let Object::Reference(_) = &items[0] else {
+            return fail(
+                C::UnsupportedStructure,
+                "Type0 descendant font is not an indirect object",
+            );
+        };
+        let Object::Dictionary(target) = b_obj(doc, &items[0])? else {
+            return fail(
+                C::UnsupportedStructure,
+                "Type0 descendant is not a dictionary",
+            );
+        };
+        need!(
+            UnsupportedStructure,
+            matches!(
+                b_nm(target, b"Subtype"),
+                Some(b"CIDFontType0" | b"CIDFontType2")
+            ),
+            "Type0 descendant is not a CIDFont"
+        );
+        let child_prints = self.font(&items[0], depth + 1)?;
+        prints.extend(child_prints);
+        if let Ok(stream) = dict.get(b"ToUnicode") {
+            let _ = self.font_stream(stream, FontStreamKind::ToUnicode, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn cidfont_fields(
+        &mut self,
+        dict: &'a Dictionary,
+        subtype: &[u8],
+        prints: &mut Vec<Vec<u8>>,
+        depth: usize,
+    ) -> Res<()> {
+        let doc = self.doc;
+        let info = b_req(
+            dict,
+            b"CIDSystemInfo",
+            C::UnsupportedStructure,
+            "CIDFont lacks CIDSystemInfo",
+        )?;
+        self.cid_system_info(info, depth + 1)?;
+        if let Ok(descriptor) = dict.get(b"FontDescriptor") {
+            self.font_descriptor(descriptor, prints, depth + 1)?;
+        }
+        if let Ok(dw) = dict.get(b"DW") {
+            need!(
+                UnsupportedStructure,
+                plain_number(b_obj(doc, dw)?),
+                "CIDFont DW is not a number"
+            );
+        }
+        if let Ok(dw2) = dict.get(b"DW2") {
+            need!(
+                UnsupportedStructure,
+                valid_number_array(b_obj(doc, dw2)?, Some(2)),
+                "CIDFont DW2 is not two numbers"
+            );
+        }
+        if let Ok(w) = dict.get(b"W") {
+            need!(
+                UnsupportedStructure,
+                valid_cid_w_array(b_obj(doc, w)?),
+                "CIDFont W is invalid"
+            );
+        }
+        if let Ok(w2) = dict.get(b"W2") {
+            need!(
+                UnsupportedStructure,
+                valid_cid_w2_array(b_obj(doc, w2)?),
+                "CIDFont W2 is invalid"
+            );
+        }
+        if subtype == b"CIDFontType2" {
+            if let Ok(map) = dict.get(b"CIDToGIDMap") {
+                match b_obj(doc, map)? {
+                    Object::Name(name) => {
+                        need!(
+                            UnsupportedStructure,
+                            name == b"Identity",
+                            "CIDToGIDMap name is not Identity"
+                        );
+                    }
+                    Object::Stream(_) => {
+                        let _ = self.font_stream(map, FontStreamKind::CidToGidMap, depth + 1)?;
+                    }
+                    _ => {
+                        return fail(
+                            C::UnsupportedStructure,
+                            "CIDToGIDMap is not a name or stream",
+                        )
+                    }
+                }
+            }
+        }
+        for key in [
+            b"CIDFontVersion".as_slice(),
+            b"CIDFontRevision",
+            b"CIDFontType",
+            b"CIDCount",
+        ] {
+            if let Ok(number) = dict.get(key) {
+                need!(
+                    UnsupportedStructure,
+                    plain_int(b_obj(doc, number)?).is_some(),
+                    "CIDFont integer field is invalid"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn type3_font_fields(
+        &mut self,
+        dict: &'a Dictionary,
+        prints: &mut Vec<Vec<u8>>,
+        depth: usize,
+    ) -> Res<()> {
+        let doc = self.doc;
+        if let Ok(name_obj) = dict.get(b"Name") {
+            need!(
+                UnsupportedStructure,
+                b_obj(doc, name_obj)?.as_name().is_ok(),
+                "Type3 Name is not a name"
+            );
+        }
+        let bbox = b_req(
+            dict,
+            b"FontBBox",
+            C::UnsupportedStructure,
+            "Type3 font lacks FontBBox",
+        )?;
+        need!(
+            UnsupportedStructure,
+            valid_number_array(b_obj(doc, bbox)?, Some(4)),
+            "Type3 FontBBox is not four numbers"
+        );
+        let matrix = b_req(
+            dict,
+            b"FontMatrix",
+            C::UnsupportedStructure,
+            "Type3 font lacks FontMatrix",
+        )?;
+        need!(
+            UnsupportedStructure,
+            valid_number_array(b_obj(doc, matrix)?, Some(6)),
+            "Type3 FontMatrix is not six numbers"
+        );
+        self.font_widths(dict, true)?;
+        let encoding = b_req(
+            dict,
+            b"Encoding",
+            C::UnsupportedStructure,
+            "Type3 font lacks Encoding",
+        )?;
+        self.simple_encoding(encoding, depth + 1)?;
+        if let Ok(descriptor) = dict.get(b"FontDescriptor") {
+            self.font_descriptor(descriptor, prints, depth + 1)?;
+        }
+        if let Ok(stream) = dict.get(b"ToUnicode") {
+            let _ = self.font_stream(stream, FontStreamKind::ToUnicode, depth + 1)?;
+        }
+        let font_res = match dict.get(b"Resources") {
+            Ok(value) => Some(b_dict(b_obj(doc, value)?)?),
+            Err(_) => None,
+        };
+        let char_obj = b_req(
+            dict,
+            b"CharProcs",
+            C::UnsupportedStructure,
+            "Type3 font lacks CharProcs",
+        )?;
+        let Object::Dictionary(char_procs) = b_obj(doc, char_obj)? else {
+            return fail(
+                C::UnsupportedStructure,
+                "Type3 CharProcs is not a dictionary",
+            );
+        };
+        for (_, glyph_obj) in char_procs.iter() {
+            let Object::Stream(glyph) = b_obj(doc, glyph_obj)? else {
+                return fail(C::UnsupportedStructure, "Type3 glyph is not a stream");
+            };
+            let print = b_fingerprint(glyph);
+            self.usage.streams.insert(print.clone());
+            prints.push(print);
+            let bytes = b_decode(glyph)?;
+            let ops = b_parse(&bytes)?;
+            self.content(&ops, font_res, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn font(&mut self, object: &'a Object, depth: usize) -> Res<Vec<Vec<u8>>> {
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1322,27 +1925,53 @@ impl<'a> SrcScan<'a> {
             Object::Reference(id) => Some(*id),
             _ => None,
         };
-        let dict = match b_obj(doc, object)? {
-            Object::Dictionary(dict) => dict,
-            _ => {
-                self.support(object, depth + 1)?;
-                return Ok(());
-            }
+        let Object::Dictionary(dict) = b_obj(doc, object)? else {
+            return fail(C::UnsupportedStructure, "font is not a dictionary");
         };
-        let type3 = b_nm(dict, b"Subtype") == Some(b"Type3".as_slice());
-        let base = b_nm(dict, b"BaseFont").map(|name| name.to_vec());
-        let subset = base.as_deref().map(b_subset_font_name).unwrap_or(false);
+        if let Ok(kind) = dict.get(b"Type") {
+            need!(
+                UnsupportedStructure,
+                b_obj(doc, kind)?.as_name().ok() == Some(b"Font".as_slice()),
+                "font Type is not Font"
+            );
+        }
+        let subtype_obj = b_req(
+            dict,
+            b"Subtype",
+            C::UnsupportedStructure,
+            "font lacks Subtype",
+        )?;
+        let subtype = b_obj(doc, subtype_obj)?
+            .as_name()
+            .map_err(|_| refusal(C::UnsupportedStructure, "font Subtype is not a name"))?
+            .to_vec();
+        let type3 = subtype == b"Type3".as_slice();
+        let mut base_name = None;
+        let mut subset = false;
         let mut prints = Vec::new();
-        if let Ok(descriptor_obj) = dict.get(b"FontDescriptor") {
-            if let Object::Dictionary(descriptor) = b_obj(doc, descriptor_obj)? {
-                for key in [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"] {
-                    if let Ok(file_obj) = descriptor.get(key) {
-                        if let Object::Stream(stream) = b_obj(doc, file_obj)? {
-                            prints.push(b_fingerprint(stream));
-                        }
-                    }
-                }
+        match subtype.as_slice() {
+            b"Type1" | b"MMType1" | b"TrueType" => {
+                let (name, is_subset) = self.font_base(dict)?;
+                base_name = Some(name);
+                subset = is_subset;
+                self.simple_font_fields(dict, &mut prints, depth)?;
             }
+            b"Type3" => {
+                self.type3_font_fields(dict, &mut prints, depth)?;
+            }
+            b"Type0" => {
+                let (name, is_subset) = self.font_base(dict)?;
+                base_name = Some(name);
+                subset = is_subset;
+                self.type0_font_fields(dict, &mut prints, depth)?;
+            }
+            b"CIDFontType0" | b"CIDFontType2" => {
+                let (name, is_subset) = self.font_base(dict)?;
+                base_name = Some(name);
+                subset = is_subset;
+                self.cidfont_fields(dict, &subtype, &mut prints, depth)?;
+            }
+            _ => return fail(C::UnsupportedStructure, "font Subtype is not supported"),
         }
         let embedded = type3 || subset || !prints.is_empty();
         if embedded {
@@ -1354,7 +1983,7 @@ impl<'a> SrcScan<'a> {
                 }
             }
             if subset {
-                if let Some(name) = base.as_deref() {
+                if let Some(name) = base_name.as_deref() {
                     let key = b_key(b'n', name);
                     self.usage.font_keys.insert(key.clone());
                     if type3 {
@@ -1370,41 +1999,7 @@ impl<'a> SrcScan<'a> {
                 }
             }
         }
-        if type3 {
-            let font_res = match dict.get(b"Resources") {
-                Ok(value) => Some(b_dict(b_obj(doc, value)?)?),
-                Err(_) => None,
-            };
-            let char_obj = b_req(
-                dict,
-                b"CharProcs",
-                C::UnsupportedStructure,
-                "Type3 font lacks CharProcs",
-            )?;
-            let char_procs = b_dict(b_obj(doc, char_obj)?)?;
-            for (_, glyph_obj) in char_procs.iter() {
-                let glyph = b_stream(b_obj(doc, glyph_obj)?)?;
-                let print = b_fingerprint(glyph);
-                self.usage.streams.insert(print.clone());
-                let key = b_key(b's', &print);
-                self.usage.font_keys.insert(key.clone());
-                self.usage.type3_font_keys.insert(key);
-                let bytes = b_decode(glyph)?;
-                let ops = b_parse(&bytes)?;
-                self.content(&ops, font_res, depth + 1)?;
-            }
-            for (key, value) in dict.iter() {
-                if !matches!(
-                    key.as_slice(),
-                    b"CharProcs" | b"Resources" | b"Type" | b"Subtype"
-                ) {
-                    self.support(value, depth + 1)?;
-                }
-            }
-        } else {
-            self.support(object, depth + 1)?;
-        }
-        Ok(())
+        Ok(prints)
     }
 
     fn content(&mut self, ops: &[Operation], res: Option<&'a Dictionary>, depth: usize) -> Res<()> {
@@ -1425,7 +2020,7 @@ impl<'a> SrcScan<'a> {
                 "Tf" => {
                     let name = b_operand_name(op)?;
                     let value = b_resource(doc, res, b"Font", name)?;
-                    self.font(value, depth + 1)?;
+                    let _ = self.font(value, depth + 1)?;
                 }
                 "gs" => {
                     let name = b_operand_name(op)?;

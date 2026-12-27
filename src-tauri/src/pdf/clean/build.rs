@@ -354,7 +354,7 @@ impl Cleaner<'_, '_> {
         result
     }
 
-    fn import_filter(&mut self, value: &Object) -> Res<Object> {
+    pub(super) fn import_filter(&mut self, value: &Object) -> Res<Object> {
         let (_, resolved) = self.deref_id(value)?;
         match resolved {
             Object::Name(name) => Ok(Object::Name(name)),
@@ -398,7 +398,7 @@ impl Cleaner<'_, '_> {
         Ok(Object::Dictionary(fresh))
     }
 
-    fn import_decode_parms(&mut self, value: &Object, depth: usize) -> Res<Object> {
+    pub(super) fn import_decode_parms(&mut self, value: &Object, depth: usize) -> Res<Object> {
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,

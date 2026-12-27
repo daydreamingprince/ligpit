@@ -6,9 +6,13 @@ use common::pdf_clean_break_search::{
     assert_kept_pages_render_same, places, places_many, strict_load,
 };
 use common::pdf_clean_fixtures::{
-    add_helvetica, compressed_stream, form_xobject, marker_image, page_object, save, stream_text,
+    add_helvetica, compressed_stream, form_xobject, marker_image, page_object, real, save,
+    stream_text, type3_font,
 };
-use ligpit_lib::pdf::clean::{clean_pdf, CleanRefusalCode};
+use common::pdf_clean_fonts::{
+    build_shared_truetype_removed_encodings_fixture, build_shared_type0_stream_fixture,
+};
+use ligpit_lib::pdf::clean::{clean_pdf, clean_pdf_detailed, CleanRefusalCode};
 use lopdf::{dictionary, Document, Object};
 
 #[test]
@@ -1691,5 +1695,554 @@ fn break_malformed_image_fields_are_refused() {
     for (label, source) in cases {
         let error = clean_pdf(&source, &[0]).expect_err(label);
         assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SimpleFontParts {
+    font: lopdf::ObjectId,
+    descriptor: lopdf::ObjectId,
+    encoding: lopdf::ObjectId,
+    program: lopdf::ObjectId,
+    to_unicode: lopdf::ObjectId,
+}
+
+fn simple_font_break_fixture(
+    customize: impl FnOnce(&mut Document, SimpleFontParts),
+) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let helvetica = add_helvetica(&mut doc);
+    let program = doc.add_object(compressed_stream(b"KEEP-FONT-PROGRAM-MARK"));
+    let descriptor = doc.add_object(dictionary! {
+        "Type" => "FontDescriptor",
+        "FontName" => "MadeUpBreakFont",
+        "Flags" => 32,
+        "FontBBox" => vec![real(0.0), real(0.0), real(640.0), real(750.0)],
+        "ItalicAngle" => 0,
+        "Ascent" => 800,
+        "Descent" => -200,
+        "CapHeight" => 700,
+        "StemV" => 80,
+        "FontFile2" => program,
+    });
+    let encoding = doc.add_object(dictionary! {
+        "Type" => "Encoding",
+        "BaseEncoding" => "WinAnsiEncoding",
+        "Differences" => vec![
+            Object::Integer(65),
+            Object::Name(b"A".to_vec()),
+            Object::Name(b"B".to_vec()),
+        ],
+    });
+    let to_unicode = doc.add_object(stream_text(
+        "% KEEP-TOUNICODE-MARK\n/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+         /CMapName /MadeUpBreak def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n\
+         2 beginbfchar\n<41> <0041>\n<42> <0042>\nendbfchar\nendcmap\n\
+         CMapName currentdict /CMap defineresource pop\nend\nend\n",
+    ));
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "TrueType",
+        "BaseFont" => "MadeUpBreakFont",
+        "FirstChar" => 65,
+        "LastChar" => 66,
+        "Widths" => vec![600.into(), 610.into()],
+        "Encoding" => encoding,
+        "FontDescriptor" => descriptor,
+        "ToUnicode" => to_unicode,
+    });
+    customize(
+        &mut doc,
+        SimpleFontParts {
+            font,
+            descriptor,
+            encoding,
+            program,
+            to_unicode,
+        },
+    );
+    let kept_content = doc.add_object(stream_text("BT /F2 18 Tf 48 720 Td (AB) Tj ET"));
+    let removed_content =
+        doc.add_object(stream_text("BT /F1 14 Tf 48 720 Td (REMOVED-FONT-PAGE) Tj ET"));
+    let kept_resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => helvetica, "F2" => font },
+    });
+    let removed_resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => helvetica } });
+    let kept_page = doc.add_object(page_object(
+        pages_id,
+        Some(kept_resources.into()),
+        Object::Reference(kept_content),
+        None,
+    ));
+    let removed_page = doc.add_object(page_object(
+        pages_id,
+        Some(removed_resources.into()),
+        Object::Reference(removed_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => Object::Array(vec![
+                Object::Reference(kept_page),
+                Object::Reference(removed_page),
+            ]),
+            "Count" => 2,
+        }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+fn dict_mut(doc: &mut Document, id: lopdf::ObjectId) -> &mut lopdf::Dictionary {
+    match doc.get_object_mut(id).expect("dictionary object") {
+        Object::Dictionary(dict) => dict,
+        _ => panic!("object is not a dictionary"),
+    }
+}
+
+fn rewrite_pdf(source: &[u8], change: impl FnOnce(&mut Document)) -> Vec<u8> {
+    let mut doc = Document::load_mem(source).expect("fixture loads");
+    change(&mut doc);
+    save(&mut doc)
+}
+
+fn id_with_subtype(doc: &Document, subtype: &[u8]) -> lopdf::ObjectId {
+    doc.objects
+        .iter()
+        .find_map(|(id, object)| match object {
+            Object::Dictionary(dict)
+                if dict
+                    .get(b"Subtype")
+                    .ok()
+                    .and_then(|value| value.as_name().ok())
+                    == Some(subtype) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("font with subtype {:?} missing", String::from_utf8_lossy(subtype)))
+}
+
+#[test]
+fn break_font_extras_are_dropped_and_kept_font_programs_stay() {
+    let source = simple_font_break_fixture(|doc, parts| {
+        let font_metadata = doc.add_object(stream_text("<x>FONT-METADATA-MARK</x>"));
+        let descriptor_metadata =
+            doc.add_object(stream_text("<x>DESCRIPTOR-METADATA-MARK</x>"));
+        dict_mut(doc, parts.font).set("Metadata", Object::Reference(font_metadata));
+        dict_mut(doc, parts.font).set(
+            "PieceInfo",
+            Object::Dictionary(dictionary! {
+                "MadeUp" => dictionary! {
+                    "Private" => Object::string_literal("FONT-PIECEINFO-MARK"),
+                },
+            }),
+        );
+        dict_mut(doc, parts.font).set("Private", Object::string_literal("FONT-PRIVATE-MARK"));
+        dict_mut(doc, parts.font).set("Extra", Object::string_literal("FONT-EXTRA-MARK"));
+        dict_mut(doc, parts.descriptor)
+            .set("Metadata", Object::Reference(descriptor_metadata));
+        dict_mut(doc, parts.descriptor)
+            .set("PieceInfo", Object::string_literal("DESCRIPTOR-PIECEINFO-MARK"));
+        dict_mut(doc, parts.descriptor)
+            .set("Private", Object::string_literal("DESCRIPTOR-PRIVATE-MARK"));
+        dict_mut(doc, parts.descriptor)
+            .set("Extra", Object::string_literal("DESCRIPTOR-EXTRA-MARK"));
+        dict_mut(doc, parts.encoding).set("Extra", Object::string_literal("ENCODING-EXTRA-MARK"));
+        dict_mut(doc, parts.encoding)
+            .set("Private", Object::string_literal("ENCODING-PRIVATE-MARK"));
+        stream_dict_mut(doc, parts.to_unicode)
+            .set("Extra", Object::string_literal("TOUNICODE-EXTRA-MARK"));
+        stream_dict_mut(doc, parts.program)
+            .set("Extra", Object::string_literal("PROGRAM-EXTRA-MARK"));
+        stream_dict_mut(doc, parts.program)
+            .set("Private", Object::string_literal("PROGRAM-PRIVATE-MARK"));
+    });
+    let output = clean_pdf(&source, &[0]).expect("font extras clean");
+    strict_load(&output);
+    assert_kept_pages_render_same(&source, &[0], &output, "font extras");
+    assert!(places(&output, "REMOVED-FONT-PAGE").is_empty());
+    assert!(
+        !places(&output, "KEEP-FONT-PROGRAM-MARK").is_empty(),
+        "kept font program stays"
+    );
+    assert!(
+        !places(&output, "KEEP-TOUNICODE-MARK").is_empty(),
+        "kept ToUnicode stays"
+    );
+    for marker in [
+        "FONT-METADATA-MARK",
+        "DESCRIPTOR-METADATA-MARK",
+        "FONT-PIECEINFO-MARK",
+        "FONT-PRIVATE-MARK",
+        "FONT-EXTRA-MARK",
+        "DESCRIPTOR-PIECEINFO-MARK",
+        "DESCRIPTOR-PRIVATE-MARK",
+        "DESCRIPTOR-EXTRA-MARK",
+        "ENCODING-EXTRA-MARK",
+        "ENCODING-PRIVATE-MARK",
+        "TOUNICODE-EXTRA-MARK",
+        "PROGRAM-EXTRA-MARK",
+        "PROGRAM-PRIVATE-MARK",
+    ] {
+        assert!(
+            places(&output, marker).is_empty(),
+            "font extra marker {marker} survived"
+        );
+    }
+    let doc = strict_load(&output);
+    let font_id = id_with_subtype(&doc, b"TrueType");
+    let font = doc.get_dictionary(font_id).expect("font");
+    let font_keys: Vec<&[u8]> = font.iter().map(|(key, _)| key.as_slice()).collect();
+    for key in [b"Metadata".as_slice(), b"PieceInfo", b"Private", b"Extra"] {
+        assert!(!font_keys.contains(&key), "font key survived");
+    }
+    let descriptor_id = font
+        .get(b"FontDescriptor")
+        .ok()
+        .and_then(|value| match value {
+            Object::Reference(id) => Some(*id),
+            _ => None,
+        })
+        .expect("sanitized descriptor reference");
+    let descriptor = doc.get_dictionary(descriptor_id).expect("descriptor");
+    let descriptor_keys: Vec<&[u8]> = descriptor.iter().map(|(key, _)| key.as_slice()).collect();
+    for key in [b"Metadata".as_slice(), b"PieceInfo", b"Private", b"Extra"] {
+        assert!(!descriptor_keys.contains(&key), "descriptor key survived");
+    }
+}
+
+#[test]
+fn break_malformed_font_fields_are_refused() {
+    let mut cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "font Widths string",
+            simple_font_break_fixture(|doc, parts| {
+                dict_mut(doc, parts.font).set(
+                    "Widths",
+                    vec![600.into(), Object::string_literal("FONT-WIDTHS-MARK")],
+                );
+            }),
+        ),
+        (
+            "font Widths short",
+            simple_font_break_fixture(|doc, parts| {
+                dict_mut(doc, parts.font).set("Widths", vec![600.into()]);
+            }),
+        ),
+        (
+            "font FirstChar string",
+            simple_font_break_fixture(|doc, parts| {
+                dict_mut(doc, parts.font)
+                    .set("FirstChar", Object::string_literal("FONT-FIRSTCHAR-MARK"));
+            }),
+        ),
+        (
+            "font descriptor not dictionary",
+            simple_font_break_fixture(|doc, parts| {
+                dict_mut(doc, parts.font)
+                    .set("FontDescriptor", Object::string_literal("FONT-DESCRIPTOR-MARK"));
+            }),
+        ),
+        (
+            "font descriptor BBox string",
+            simple_font_break_fixture(|doc, parts| {
+                dict_mut(doc, parts.descriptor).set(
+                    "FontBBox",
+                    vec![
+                        0.into(),
+                        0.into(),
+                        640.into(),
+                        Object::string_literal("DESCRIPTOR-BBOX-MARK"),
+                    ],
+                );
+            }),
+        ),
+        (
+            "font descriptor FontFile2 not stream",
+            simple_font_break_fixture(|doc, parts| {
+                dict_mut(doc, parts.descriptor)
+                    .set("FontFile2", Object::string_literal("FONT-FILE-STRING-MARK"));
+            }),
+        ),
+        (
+            "font encoding Differences string",
+            simple_font_break_fixture(|doc, parts| {
+                dict_mut(doc, parts.encoding).set(
+                    "Differences",
+                    vec![
+                        Object::Integer(65),
+                        Object::string_literal("ENCODING-DIFF-MARK"),
+                    ],
+                );
+            }),
+        ),
+        (
+            "font encoding Differences starts with name",
+            simple_font_break_fixture(|doc, parts| {
+                dict_mut(doc, parts.encoding)
+                    .set("Differences", vec![Object::Name(b"A".to_vec())]);
+            }),
+        ),
+        (
+            "font ToUnicode string",
+            simple_font_break_fixture(|doc, parts| {
+                dict_mut(doc, parts.font)
+                    .set("ToUnicode", Object::string_literal("FONT-TOUNICODE-STRING-MARK"));
+            }),
+        ),
+        (
+            "font BaseFont string",
+            simple_font_break_fixture(|doc, parts| {
+                dict_mut(doc, parts.font)
+                    .set("BaseFont", Object::string_literal("FONT-BASEFONT-MARK"));
+            }),
+        ),
+        (
+            "font Type wrong",
+            simple_font_break_fixture(|doc, parts| {
+                dict_mut(doc, parts.font).set("Type", "NotAFont");
+            }),
+        ),
+        (
+            "font Subtype unknown",
+            simple_font_break_fixture(|doc, parts| {
+                dict_mut(doc, parts.font).set("Subtype", "MadeUpFontType");
+            }),
+        ),
+    ];
+
+    let base_type0 = build_shared_type0_stream_fixture().source;
+    cases.push((
+        "type0 DescendantFonts string",
+        rewrite_pdf(&base_type0, |doc| {
+            let type0 = id_with_subtype(doc, b"Type0");
+            dict_mut(doc, type0)
+                .set("DescendantFonts", Object::string_literal("TYPE0-DESCENDANTS-MARK"));
+        }),
+    ));
+    cases.push((
+        "type0 Encoding dictionary",
+        rewrite_pdf(&base_type0, |doc| {
+            let type0 = id_with_subtype(doc, b"Type0");
+            dict_mut(doc, type0).set(
+                "Encoding",
+                Object::Dictionary(dictionary! {
+                    "Type" => "Encoding",
+                    "Differences" => vec![Object::Integer(1), Object::Name(b"A".to_vec())],
+                }),
+            );
+        }),
+    ));
+    cases.push((
+        "cidfont CIDToGIDMap odd stream",
+        rewrite_pdf(&base_type0, |doc| {
+            let cid = id_with_subtype(doc, b"CIDFontType2");
+            let bad_map = doc.add_object(lopdf::Stream::new(dictionary! {}, vec![0, 1, 2]));
+            dict_mut(doc, cid).set("CIDToGIDMap", Object::Reference(bad_map));
+        }),
+    ));
+    cases.push((
+        "cidfont CIDToGIDMap wrong name",
+        rewrite_pdf(&base_type0, |doc| {
+            let cid = id_with_subtype(doc, b"CIDFontType2");
+            dict_mut(doc, cid).set("CIDToGIDMap", "NotIdentity");
+        }),
+    ));
+    cases.push((
+        "cidfont W string entry",
+        rewrite_pdf(&base_type0, |doc| {
+            let cid = id_with_subtype(doc, b"CIDFontType2");
+            dict_mut(doc, cid).set(
+                "W",
+                Object::Array(vec![
+                    Object::Integer(1),
+                    Object::Array(vec![Object::string_literal("CID-W-MARK")]),
+                ]),
+            );
+        }),
+    ));
+    cases.push((
+        "cidfont DW string",
+        rewrite_pdf(&base_type0, |doc| {
+            let cid = id_with_subtype(doc, b"CIDFontType2");
+            dict_mut(doc, cid)
+                .set("DW", Object::string_literal("CID-DW-MARK"));
+        }),
+    ));
+    cases.push((
+        "cidfont CIDSystemInfo Registry wrong type",
+        rewrite_pdf(&base_type0, |doc| {
+            let cid = id_with_subtype(doc, b"CIDFontType2");
+            let Object::Dictionary(info) = dict_mut(doc, cid)
+                .get_mut(b"CIDSystemInfo")
+                .expect("CIDSystemInfo")
+            else {
+                panic!("CIDSystemInfo dictionary");
+            };
+            info.set("Registry", 7);
+        }),
+    ));
+
+    let type3_source = {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let helvetica = add_helvetica(&mut doc);
+        let t3 = type3_font(
+            &mut doc,
+            "700 0 0 0 700 700 d1 0 0.4 1 rg 80 80 540 540 re f",
+            None,
+        );
+        let content = doc.add_object(stream_text(
+            "BT /F1 18 Tf 48 735 Td (KEEP-TYPE3-FONT) Tj ET\nBT /T3 32 Tf 48 680 Td <01> Tj ET",
+        ));
+        let resources = doc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => helvetica, "T3" => t3 },
+        });
+        let page = doc.add_object(page_object(
+            pages_id,
+            Some(resources.into()),
+            Object::Reference(content),
+            None,
+        ));
+        let removed_content =
+            doc.add_object(stream_text("BT /F1 18 Tf 48 735 Td (REMOVED-TYPE3-PAGE) Tj ET"));
+        let removed_resources =
+            doc.add_object(dictionary! { "Font" => dictionary! { "F1" => helvetica } });
+        let removed = doc.add_object(page_object(
+            pages_id,
+            Some(removed_resources.into()),
+            Object::Reference(removed_content),
+            None,
+        ));
+        doc.objects.insert(
+            pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page), Object::Reference(removed)],
+                "Count" => 2,
+            }
+            .into(),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog);
+        save(&mut doc)
+    };
+    cases.push((
+        "type3 Widths string",
+        rewrite_pdf(&type3_source, |doc| {
+            let t3 = id_with_subtype(doc, b"Type3");
+            dict_mut(doc, t3).set("Widths", vec![Object::string_literal("TYPE3-WIDTHS-MARK")]);
+        }),
+    ));
+    cases.push((
+        "type3 BBox string",
+        rewrite_pdf(&type3_source, |doc| {
+            let t3 = id_with_subtype(doc, b"Type3");
+            dict_mut(doc, t3).set(
+                "FontBBox",
+                vec![
+                    0.into(),
+                    0.into(),
+                    700.into(),
+                    Object::string_literal("TYPE3-BBOX-MARK"),
+                ],
+            );
+        }),
+    ));
+    cases.push((
+        "type3 Encoding Differences string",
+        rewrite_pdf(&type3_source, |doc| {
+            let t3 = id_with_subtype(doc, b"Type3");
+            let Object::Dictionary(encoding) = dict_mut(doc, t3)
+                .get_mut(b"Encoding")
+                .expect("Type3 Encoding")
+            else {
+                panic!("Type3 encoding dictionary");
+            };
+            encoding.set(
+                "Differences",
+                vec![
+                    Object::Integer(1),
+                    Object::string_literal("TYPE3-DIFF-MARK"),
+                ],
+            );
+        }),
+    ));
+    for (label, source) in cases {
+        let error = clean_pdf(&source, &[0]).expect_err(label);
+        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+    }
+}
+
+#[test]
+fn break_shared_font_extras_are_dropped_but_shared_font_content_stays() {
+    let fixture = build_shared_truetype_removed_encodings_fixture();
+    let source = rewrite_pdf(&fixture.source, |doc| {
+        let font = id_with_subtype(doc, b"TrueType");
+        let metadata = doc.add_object(stream_text("<x>SHARED-FONT-METADATA-MARK</x>"));
+        dict_mut(doc, font).set("Metadata", Object::Reference(metadata));
+        dict_mut(doc, font).set("Extra", Object::string_literal("SHARED-FONT-EXTRA-MARK"));
+        dict_mut(doc, font).set(
+            "PieceInfo",
+            Object::string_literal("SHARED-FONT-PIECEINFO-MARK"),
+        );
+        let descriptor_id = match dict_mut(doc, font)
+            .get(b"FontDescriptor")
+            .ok()
+            .cloned()
+            .expect("shared descriptor")
+        {
+            Object::Reference(id) => id,
+            _ => panic!("descriptor reference"),
+        };
+        dict_mut(doc, descriptor_id)
+            .set("Extra", Object::string_literal("SHARED-DESCRIPTOR-EXTRA-MARK"));
+        dict_mut(doc, descriptor_id)
+            .set("Private", Object::string_literal("SHARED-DESCRIPTOR-PRIVATE-MARK"));
+        let Object::Dictionary(encoding) = dict_mut(doc, font)
+            .get_mut(b"Encoding")
+            .expect("shared encoding")
+        else {
+            panic!("shared encoding dictionary");
+        };
+        encoding.set("Extra", Object::string_literal("SHARED-ENCODING-EXTRA-MARK"));
+    });
+    let cleaned =
+        clean_pdf_detailed(&source, &fixture.keep).expect("shared font extras clean");
+    assert!(cleaned.kept_shared_font, "shared TrueType font is flagged");
+    strict_load(&cleaned.bytes);
+    assert_kept_pages_render_same(&source, &fixture.keep, &cleaned.bytes, "shared font extras");
+    assert!(
+        places(&cleaned.bytes, "SHARED-FONT-INTERNAL-MARK").contains(&"stream-decoded"),
+        "shared font file stays whole"
+    );
+    assert!(
+        !places(&cleaned.bytes, "SHARED-FONT-TOUNICODE-MARK").is_empty(),
+        "shared ToUnicode stays"
+    );
+    for marker in &fixture.removed_markers {
+        assert!(
+            places(&cleaned.bytes, marker).is_empty(),
+            "removed marker {marker} survived"
+        );
+    }
+    for marker in [
+        "SHARED-FONT-METADATA-MARK",
+        "SHARED-FONT-EXTRA-MARK",
+        "SHARED-FONT-PIECEINFO-MARK",
+        "SHARED-DESCRIPTOR-EXTRA-MARK",
+        "SHARED-DESCRIPTOR-PRIVATE-MARK",
+        "SHARED-ENCODING-EXTRA-MARK",
+    ] {
+        assert!(
+            places(&cleaned.bytes, marker).is_empty(),
+            "shared font extra marker {marker} survived"
+        );
     }
 }

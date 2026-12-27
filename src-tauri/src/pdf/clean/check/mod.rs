@@ -2,9 +2,11 @@
 
 use super::{
     clean_group_dict, decode_parm_key_allowed, fail, non_zero_number, open_source, plain_int,
-    plain_number, positive_number, refusal, rotated_rotate, valid_decode_parm,
-    valid_even_number_array, valid_number_array, valid_user_unit, JoinPage, PageTurn, PdfSource,
-    Res, C, MAX_DECOMP, MAX_DEPTH,
+    plain_number, positive_number, predefined_cmap_name, refusal, rotated_rotate,
+    simple_encoding_name, standard_stream_filter, valid_cid_system_info, valid_cid_w2_array,
+    valid_cid_w_array, valid_decode_parm, valid_even_number_array, valid_font_differences,
+    valid_font_program_subtype, valid_font_widths, valid_font_widths_dict, valid_number_array,
+    valid_user_unit, JoinPage, PageTurn, PdfSource, Res, C, MAX_DECOMP, MAX_DEPTH,
 };
 use lopdf::content::{Content, Operation};
 use lopdf::xref::XrefType;

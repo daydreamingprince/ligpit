@@ -793,6 +793,265 @@ pub(super) fn positive_number(object: &Object) -> bool {
     }
 }
 
+pub(super) fn simple_encoding_name(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"WinAnsiEncoding"
+            | b"MacRomanEncoding"
+            | b"MacExpertEncoding"
+            | b"StandardEncoding"
+    )
+}
+
+pub(super) fn valid_font_program_subtype(name: &[u8]) -> bool {
+    matches!(name, b"Type1C" | b"CIDFontType0C" | b"OpenType")
+}
+
+pub(super) fn standard_stream_filter(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"FlateDecode"
+            | b"LZWDecode"
+            | b"ASCII85Decode"
+            | b"ASCIIHexDecode"
+            | b"RunLengthDecode"
+            | b"CCITTFaxDecode"
+            | b"JBIG2Decode"
+            | b"DCTDecode"
+            | b"JPXDecode"
+    )
+}
+
+pub(super) fn predefined_cmap_name(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"Identity-H"
+            | b"Identity-V"
+            | b"GB-EUC-H"
+            | b"GB-EUC-V"
+            | b"GBpc-EUC-H"
+            | b"GBpc-EUC-V"
+            | b"GBK-EUC-H"
+            | b"GBK-EUC-V"
+            | b"GBKp-EUC-H"
+            | b"GBKp-EUC-V"
+            | b"GBK2K-H"
+            | b"GBK2K-V"
+            | b"UniGB-UCS2-H"
+            | b"UniGB-UCS2-V"
+            | b"UniGB-UTF16-H"
+            | b"UniGB-UTF16-V"
+            | b"B5pc-H"
+            | b"B5pc-V"
+            | b"HKscs-B5-H"
+            | b"HKscs-B5-V"
+            | b"ETen-B5-H"
+            | b"ETen-B5-V"
+            | b"ETenms-B5-H"
+            | b"ETenms-B5-V"
+            | b"CNS-EUC-H"
+            | b"CNS-EUC-V"
+            | b"UniCNS-UCS2-H"
+            | b"UniCNS-UCS2-V"
+            | b"UniCNS-UTF16-H"
+            | b"UniCNS-UTF16-V"
+            | b"83pv-RKSJ-H"
+            | b"90ms-RKSJ-H"
+            | b"90ms-RKSJ-V"
+            | b"90msp-RKSJ-H"
+            | b"90msp-RKSJ-V"
+            | b"90pv-RKSJ-H"
+            | b"Add-RKSJ-H"
+            | b"Add-RKSJ-V"
+            | b"EUC-H"
+            | b"EUC-V"
+            | b"Ext-RKSJ-H"
+            | b"Ext-RKSJ-V"
+            | b"H"
+            | b"V"
+            | b"UniJIS-UCS2-H"
+            | b"UniJIS-UCS2-V"
+            | b"UniJIS-UCS2-HW-H"
+            | b"UniJIS-UCS2-HW-V"
+            | b"UniJIS-UTF16-H"
+            | b"UniJIS-UTF16-V"
+            | b"KSC-EUC-H"
+            | b"KSC-EUC-V"
+            | b"KSCms-UHC-H"
+            | b"KSCms-UHC-V"
+            | b"KSCms-UHC-HW-H"
+            | b"KSCms-UHC-HW-V"
+            | b"KSCpc-EUC-H"
+            | b"UniKS-UCS2-H"
+            | b"UniKS-UCS2-V"
+            | b"UniKS-UTF16-H"
+            | b"UniKS-UTF16-V"
+    )
+}
+
+pub(super) fn valid_font_differences(object: &Object) -> bool {
+    let Object::Array(items) = object else {
+        return false;
+    };
+    if items.is_empty() {
+        return false;
+    }
+    let mut index = 0;
+    while index < items.len() {
+        let Object::Integer(code) = items[index] else {
+            return false;
+        };
+        if !(0..=255).contains(&code) {
+            return false;
+        }
+        index += 1;
+        let start = index;
+        while index < items.len() {
+            match &items[index] {
+                Object::Name(name) if !name.is_empty() => index += 1,
+                _ => break,
+            }
+        }
+        if index == start {
+            return false;
+        }
+    }
+    true
+}
+
+pub(super) fn valid_font_widths(first: &Object, last: &Object, widths: &Object) -> bool {
+    let (Some(first), Some(last)) = (plain_int(first), plain_int(last)) else {
+        return false;
+    };
+    if !(0..=255).contains(&first) || !(0..=255).contains(&last) || last < first {
+        return false;
+    }
+    let Object::Array(items) = widths else {
+        return false;
+    };
+    items.len() == (last - first + 1) as usize && items.iter().all(plain_number)
+}
+
+pub(super) fn valid_font_widths_dict(dict: &Dictionary, required: bool) -> bool {
+    let present = [b"FirstChar".as_slice(), b"LastChar", b"Widths"]
+        .into_iter()
+        .filter(|key| dict.get(key).is_ok())
+        .count();
+    if !required && present == 0 {
+        return true;
+    }
+    if present != 3 {
+        return false;
+    }
+    let (Ok(first), Ok(last), Ok(widths)) = (
+        dict.get(b"FirstChar"),
+        dict.get(b"LastChar"),
+        dict.get(b"Widths"),
+    ) else {
+        return false;
+    };
+    valid_font_widths(first, last, widths)
+}
+
+pub(super) fn valid_cid_w_array(object: &Object) -> bool {
+    let Object::Array(items) = object else {
+        return false;
+    };
+    if items.is_empty() {
+        return false;
+    }
+    let mut index = 0;
+    while index < items.len() {
+        let Some(first) = plain_int(&items[index]).filter(|cid| *cid >= 0) else {
+            return false;
+        };
+        index += 1;
+        let Some(entry) = items.get(index) else {
+            return false;
+        };
+        match entry {
+            Object::Array(widths) => {
+                if widths.is_empty() || !widths.iter().all(plain_number) {
+                    return false;
+                }
+                index += 1;
+            }
+            other => {
+                let Some(last) = plain_int(other).filter(|cid| *cid >= first) else {
+                    return false;
+                };
+                let _ = last;
+                index += 1;
+                let Some(width) = items.get(index) else {
+                    return false;
+                };
+                if !plain_number(width) {
+                    return false;
+                }
+                index += 1;
+            }
+        }
+    }
+    true
+}
+
+pub(super) fn valid_cid_w2_array(object: &Object) -> bool {
+    let Object::Array(items) = object else {
+        return false;
+    };
+    if items.is_empty() {
+        return false;
+    }
+    let mut index = 0;
+    while index < items.len() {
+        let Some(first) = plain_int(&items[index]).filter(|cid| *cid >= 0) else {
+            return false;
+        };
+        index += 1;
+        let Some(entry) = items.get(index) else {
+            return false;
+        };
+        match entry {
+            Object::Array(entries) => {
+                if entries.is_empty()
+                    || entries.len() % 3 != 0
+                    || !entries.iter().all(plain_number)
+                {
+                    return false;
+                }
+                index += 1;
+            }
+            other => {
+                let Some(last) = plain_int(other).filter(|cid| *cid >= first) else {
+                    return false;
+                };
+                let _ = last;
+                index += 1;
+                for _ in 0..3 {
+                    let Some(number) = items.get(index) else {
+                        return false;
+                    };
+                    if !plain_number(number) {
+                        return false;
+                    }
+                    index += 1;
+                }
+            }
+        }
+    }
+    true
+}
+
+pub(super) fn valid_cid_system_info(dict: &Dictionary) -> bool {
+    matches!(dict.get(b"Registry"), Ok(Object::String(_, _)))
+        && matches!(dict.get(b"Ordering"), Ok(Object::String(_, _)))
+        && dict
+            .get(b"Supplement")
+            .ok()
+            .and_then(plain_int)
+            .is_some()
+}
+
 pub(super) fn clean_group_dict(dict: &Dictionary) -> Res<Dictionary> {
     need!(
         UnsupportedStructure,
@@ -1023,16 +1282,6 @@ impl<'s, 'o> Cleaner<'s, 'o> {
         dict.iter()
             .map(|(key, value)| Ok((key.clone(), self.plain(value)?)))
             .collect()
-    }
-
-    fn plain_to_id(&mut self, object: &Object) -> Res<ObjectId> {
-        match object {
-            Object::Reference(id) => self.plain_ref(*id),
-            other => {
-                let imported = self.plain(other)?;
-                self.out_add(imported)
-            }
-        }
     }
 
     fn copy_keys(&mut self, dst: &mut Dictionary, src: &Dictionary, keys: &[&str]) -> Res<()> {
