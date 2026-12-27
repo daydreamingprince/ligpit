@@ -2357,13 +2357,14 @@ fn stop_lets_a_started_import_finish_and_answers_the_phone() {
         assert!(text.contains("\"name\":\"finish.jpg\""));
         assert_eq!(std::fs::read(inbox.join("finish.jpg")).unwrap(), data);
         assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 0);
-        let mut guard = session.lock().unwrap();
-        assert!(!guard.is_active());
-        assert_eq!(guard.completed_photos(), 1);
-        assert_eq!(guard.completed_bytes(), data.len() as u64);
-        assert_eq!(guard.upload_count(), 0);
-        assert_eq!(guard.report().names, vec!["finish.jpg".to_string()]);
-        drop(guard);
+        {
+            let mut guard = session.lock().unwrap();
+            assert!(!guard.is_active());
+            assert_eq!(guard.completed_photos(), 1);
+            assert_eq!(guard.completed_bytes(), data.len() as u64);
+            assert_eq!(guard.upload_count(), 0);
+            assert_eq!(guard.report().names, vec!["finish.jpg".to_string()]);
+        }
         let start = Instant::now();
         while !server.is_stopped() && start.elapsed() < Duration::from_secs(2) {
             tokio::time::sleep(Duration::from_millis(20)).await;

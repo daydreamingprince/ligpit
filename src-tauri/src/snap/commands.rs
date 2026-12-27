@@ -405,7 +405,17 @@ mod tests {
             let importer = Arc::new(crate::snap::InboxImporter {
                 inbox_dir: vault.join("Inbox"),
             });
-            let lifecycle = state.lock_lifecycle();
+            let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let holder = {
+                let state = Arc::clone(&state);
+                std::thread::spawn(move || {
+                    let _lifecycle = state.lock_lifecycle();
+                    locked_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                })
+            };
+            locked_rx.recv().unwrap();
             let starting = {
                 let state = Arc::clone(&state);
                 tokio::spawn(async move {
@@ -420,7 +430,8 @@ mod tests {
                 "start waits for the vault lifecycle before installing its session"
             );
             assert!(!state.snap_status().active);
-            drop(lifecycle);
+            release_tx.send(()).unwrap();
+            holder.join().unwrap();
             let result = tokio::time::timeout(Duration::from_secs(5), starting)
                 .await
                 .expect("start finishes")
