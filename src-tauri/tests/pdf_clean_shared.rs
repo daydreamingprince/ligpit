@@ -170,3 +170,51 @@ fn a_file_pinned_to_a_kept_page_is_left_out() {
     let places = marker_places_many(&output, &["REMOVEDWORDS"]);
     assert!(places[0].is_empty(), "removed words in {:?}", places[0]);
 }
+
+#[test]
+fn shared_text_hidden_on_kept_page_but_shown_on_removed_page_is_refused() {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let shared_content = doc.add_object(stream_text(
+        "q /GS gs BT /F1 12 Tf 48 700 Td (SHAREDHIDDENTEXT) Tj ET Q",
+    ));
+    let kept_resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+        "ExtGState" => dictionary! {
+            "GS" => dictionary! { "Type" => "ExtGState", "ca" => 0 },
+        },
+    });
+    let removed_resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+        "ExtGState" => dictionary! {
+            "GS" => dictionary! { "Type" => "ExtGState", "ca" => 1 },
+        },
+    });
+    let kept = doc.add_object(page_object(
+        pages_id,
+        Some(Object::Reference(kept_resources)),
+        Object::Reference(shared_content),
+        None,
+    ));
+    let removed = doc.add_object(page_object(
+        pages_id,
+        Some(Object::Reference(removed_resources)),
+        Object::Reference(shared_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(kept), Object::Reference(removed)],
+            "Count" => 2,
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    let source = save(&mut doc);
+    let refusal = clean_pdf(&source, &[0]).expect_err("hidden shared text is refused");
+    assert_eq!(refusal.code, CleanRefusalCode::SharedHiddenContent);
+}

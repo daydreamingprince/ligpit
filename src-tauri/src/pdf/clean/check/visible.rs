@@ -160,6 +160,7 @@ fn hides(doc: &Document, state: &Dictionary) -> bool {
 struct View {
     draws: BTreeMap<Vec<u8>, Vec<Option<Rect>>>,
     text: Vec<u8>,
+    hidden_text: bool,
     parts: Vec<Vec<u8>>,
     area: Rect,
 }
@@ -167,7 +168,9 @@ struct View {
 impl View {
     /// Everything `other` can show of its content, this page shows too.
     fn covers(&self, other: &View) -> bool {
-        self.parts == other.parts && holds(self.area, other.area, 0.5)
+        self.parts == other.parts
+            && holds(self.area, other.area, 0.5)
+            && (!self.hidden_text || other.hidden_text)
     }
 }
 
@@ -228,6 +231,7 @@ impl<'a> Walker<'a> {
                     }
                 }
                 "Tj" | "TJ" | "'" | "\"" => {
+                    let mut has_text = false;
                     for operand in &op.operands {
                         let items = match operand {
                             Object::Array(items) => items.as_slice(),
@@ -235,9 +239,13 @@ impl<'a> Walker<'a> {
                         };
                         for item in items {
                             if let Object::String(bytes, _) = item {
+                                has_text = true;
                                 view.text.extend_from_slice(bytes);
                             }
                         }
+                    }
+                    if has_text && state.clip.is_none() {
+                        view.hidden_text = true;
                     }
                 }
                 "Do" => {
