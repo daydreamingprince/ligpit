@@ -11,7 +11,7 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,8 +42,19 @@ pub(crate) struct SnapRuntime {
     session: Arc<Mutex<Session>>,
 }
 
+/// How long quitting waits for a photo import already started by Phone Snap.
+const EXIT_STOP_LIMIT: Duration = Duration::from_secs(3);
+
 impl SnapRuntime {
     fn stop(self) {
+        self.stop_until(None);
+    }
+
+    fn stop_within(self, limit: Duration) {
+        self.stop_until(Some(Instant::now() + limit));
+    }
+
+    fn stop_until(self, deadline: Option<Instant>) {
         {
             let mut guard = self
                 .session
@@ -52,9 +63,25 @@ impl SnapRuntime {
             guard.stop();
             let done = guard.pending_condvar();
             while guard.has_pending_uploads() {
-                guard = done
-                    .wait(guard)
+                let Some(deadline) = deadline else {
+                    guard = done
+                        .wait(guard)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    continue;
+                };
+                let now = Instant::now();
+                if now >= deadline {
+                    guard.abandon_pending();
+                    break;
+                }
+                let (next, _) = done
+                    .wait_timeout(guard, deadline - now)
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard = next;
+                if guard.has_pending_uploads() && Instant::now() >= deadline {
+                    guard.abandon_pending();
+                    break;
+                }
             }
         }
         drop(self.server);
@@ -187,6 +214,17 @@ impl AppState {
             .take();
         if let Some(runtime) = runtime {
             runtime.stop();
+        }
+    }
+
+    pub(crate) fn snap_stop_for_exit(&self) {
+        let runtime = self
+            .snap
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(runtime) = runtime {
+            runtime.stop_within(EXIT_STOP_LIMIT);
         }
     }
 

@@ -1704,9 +1704,9 @@ impl AppState {
         reading || importing || storage || self.gates.is_busy()
     }
 
-    pub(crate) fn close_for_exit(&self) {
+    pub fn close_for_exit(&self) {
         self.stop_away_timer();
-        self.snap_stop();
+        self.snap_stop_for_exit();
         if let Some(session) = self.session_opt() {
             session.close();
         }

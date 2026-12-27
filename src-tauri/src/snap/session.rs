@@ -221,6 +221,12 @@ impl Session {
         Arc::clone(&self.pending_done)
     }
 
+    /// Gives up waiting for imports that have not finished by the exit limit.
+    pub(crate) fn abandon_pending(&mut self) {
+        self.pending.clear();
+        self.pending_done.notify_all();
+    }
+
     pub fn completed_photos(&self) -> usize {
         self.completed_photos
     }
@@ -507,7 +513,14 @@ impl Session {
         let pending = self.begin_finish(upload_id)?;
         let upload_id = pending.upload_id;
         let size = pending.size;
-        let imported = pending.import();
+        let imported =
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pending.import())) {
+                Ok(imported) => imported,
+                Err(payload) => {
+                    let _ = self.complete_finish(&upload_id, size, Err(SnapError::ImportFailed));
+                    std::panic::resume_unwind(payload);
+                }
+            };
         self.complete_finish(&upload_id, size, imported)
     }
 

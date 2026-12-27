@@ -3005,3 +3005,319 @@ fn repeating_done_returns_the_same_sealed_reply_and_counts_once() {
     assert_eq!(session.upload_count(), 0);
     assert_eq!(std::fs::read_dir(&inbox).unwrap().count(), 1);
 }
+
+struct ReleasePauseOnDrop(Arc<ligpit_lib::commands::testing::PauseGate>);
+
+impl Drop for ReleasePauseOnDrop {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+#[test]
+fn exit_goes_on_closing_after_a_short_limit_when_a_photo_waits_behind_import_gate() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_root = dir.path().join("Vault");
+        let app_data = dir.path().join("app-data");
+        std::fs::create_dir_all(&app_data).unwrap();
+        ligpit_lib::vault::create_vault(&vault_root).unwrap();
+        let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+        state.vault_use_existing(&vault_root).unwrap();
+        let importer: Arc<dyn PhotoImporter> = Arc::new(StateImporter {
+            state: Arc::downgrade(&state),
+            seen: Mutex::new(Vec::new()),
+        });
+        let finder = FakeFinder(vec![Ipv4Addr::new(127, 0, 0, 1)]);
+        let view = state
+            .snap_start_core(&finder, importer, Some(Ipv4Addr::new(127, 0, 0, 1)))
+            .await
+            .unwrap();
+        let (_, secret_hex) = view.url.split_once('#').unwrap();
+        let secret = array32(&ligpit_lib::snap::crypto::hex_decode(secret_hex).unwrap());
+        let addr = SocketAddr::from((Ipv4Addr::new(127, 0, 0, 1), view.port));
+        let temp_dir = app_data.join("snap-tmp");
+
+        let blocker_path = dir.path().join("blocker-two.jpg");
+        std::fs::write(&blocker_path, jpeg_fake(20, 20, 100)).unwrap();
+        let pause = ligpit_lib::commands::testing::pause_next_import("blocker-two");
+        let _release_pause = ReleasePauseOnDrop(Arc::clone(&pause));
+        let blocker_state = Arc::clone(&state);
+        let blocker = std::thread::spawn(move || blocker_state.import_paths(vec![blocker_path]));
+        assert!(
+            pause.wait_started(Duration::from_secs(5)),
+            "the slow add holds import_gate"
+        );
+
+        let data = jpeg_fake(30, 20, 300);
+        let id = fixed_id(0x61);
+        let _ = http_upload_pieces(addr, &secret, &id, "exit-blocked.jpg", &data)
+            .await
+            .unwrap();
+        let raw = http_done_request(addr, &id);
+        let done = tokio::spawn(async move { send_raw(addr, &raw).await });
+        let start = Instant::now();
+        while std::fs::read_dir(&temp_dir)
+            .map(|mut entries| entries.next().is_none())
+            .unwrap_or(true)
+        {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "the photo import writes its temp copy before waiting on import_gate"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let (closed_tx, closed_rx) = std::sync::mpsc::channel();
+        let exit_state = Arc::clone(&state);
+        let exit = std::thread::spawn(move || {
+            let started = Instant::now();
+            exit_state.close_for_exit();
+            let _ = closed_tx.send(started.elapsed());
+        });
+        let elapsed = match closed_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(elapsed) => elapsed,
+            Err(_) => {
+                pause.release();
+                panic!("close_for_exit waited past the short exit limit");
+            }
+        };
+        assert!(
+            elapsed >= Duration::from_secs(1),
+            "exit gives a started import a short time before giving up: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "exit gives up after the short limit: {elapsed:?}"
+        );
+        exit.join().unwrap();
+        assert!(!state.snap_status().active);
+        let inbox_names = || {
+            let mut names: Vec<String> = std::fs::read_dir(vault_root.join("Inbox"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        assert!(
+            inbox_names().is_empty(),
+            "nothing is half written in Inbox after the limit: {:?}",
+            inbox_names()
+        );
+        assert!(
+            std::fs::read_dir(&temp_dir).unwrap().next().is_some(),
+            "the temporary photo waits for next-start cleanup"
+        );
+        ligpit_lib::snap::commands::clear_snap_temp(&temp_dir);
+        assert_eq!(
+            std::fs::read_dir(&temp_dir).unwrap().count(),
+            0,
+            "next start clears the temporary photo"
+        );
+        pause.release();
+        let blocker_results = blocker.join().unwrap().unwrap();
+        assert!(
+            blocker_results
+                .iter()
+                .all(|result| result.status != ImportStatus::Imported),
+            "the abandoned add writes nothing: {blocker_results:?}"
+        );
+        let _ = tokio::time::timeout(Duration::from_secs(5), done).await;
+        assert!(
+            inbox_names().is_empty(),
+            "the abandoned photo is never copied into Inbox"
+        );
+    });
+}
+
+#[test]
+fn a_quick_import_still_finishes_and_answers_the_phone_at_exit() {
+    let started: ImportSignal = Arc::new((Mutex::new(false), Condvar::new()));
+    let release: ImportSignal = Arc::new((Mutex::new(false), Condvar::new()));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let _unblock = ReleaseOnDrop(release.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let vault_root = dir.path().join("Vault");
+        let app_data = dir.path().join("app-data");
+        std::fs::create_dir_all(&app_data).unwrap();
+        ligpit_lib::vault::create_vault(&vault_root).unwrap();
+        let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+        state.vault_use_existing(&vault_root).unwrap();
+        let importer: Arc<dyn PhotoImporter> = Arc::new(GatedImporter {
+            inner: Arc::new(StateImporter {
+                state: Arc::downgrade(&state),
+                seen: Mutex::new(Vec::new()),
+            }),
+            started: started.clone(),
+            release: release.clone(),
+        });
+        let finder = FakeFinder(vec![Ipv4Addr::new(127, 0, 0, 1)]);
+        let view = state
+            .snap_start_core(&finder, importer, Some(Ipv4Addr::new(127, 0, 0, 1)))
+            .await
+            .unwrap();
+        let (_, secret_hex) = view.url.split_once('#').unwrap();
+        let secret = array32(&ligpit_lib::snap::crypto::hex_decode(secret_hex).unwrap());
+        let addr = SocketAddr::from((Ipv4Addr::new(127, 0, 0, 1), view.port));
+        let data = jpeg_fake(24, 18, 180);
+        let id = fixed_id(0x62);
+        let server_random = http_upload_pieces(addr, &secret, &id, "exit-quick.jpg", &data)
+            .await
+            .unwrap();
+        let raw = http_done_request(addr, &id);
+        let done = tokio::spawn(async move { send_raw(addr, &raw).await });
+        let start = Instant::now();
+        while !*started.0.lock().unwrap() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "import never started"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (closed_tx, closed_rx) = std::sync::mpsc::channel();
+        let exit_state = Arc::clone(&state);
+        let exit = std::thread::spawn(move || {
+            exit_state.close_for_exit();
+            let _ = closed_tx.send(());
+        });
+        assert!(
+            closed_rx.recv_timeout(Duration::from_millis(150)).is_err(),
+            "exit still waits for a quick started import"
+        );
+        {
+            let (lock, cvar) = &*release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        let response = tokio::time::timeout(Duration::from_secs(5), done)
+            .await
+            .expect("done answers at exit")
+            .unwrap();
+        let (status, _, body) = parse_response(&response);
+        assert_eq!(status, 200);
+        let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let sealed_reply =
+            ligpit_lib::snap::crypto::hex_decode(reply["sealed"].as_str().unwrap()).unwrap();
+        let opened = protocol::open_upload_reply(
+            &secret,
+            &server_random,
+            &fixed(0x33),
+            &id,
+            protocol::DONE_REPLY_INDEX,
+            &sealed_reply,
+        )
+        .unwrap();
+        let text = String::from_utf8(opened).unwrap();
+        assert!(text.contains("\"ok\":true"));
+        assert!(text.contains("\"name\":\"exit-quick.jpg\""));
+        closed_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("exit finishes after the import");
+        exit.join().unwrap();
+        assert_eq!(
+            std::fs::read(vault_root.join("Inbox/exit-quick.jpg")).unwrap(),
+            data
+        );
+        assert_eq!(
+            std::fs::read_dir(app_data.join("snap-tmp"))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert!(!state.snap_status().active);
+    });
+}
+
+struct PanicsOnImport;
+
+impl PhotoImporter for PanicsOnImport {
+    fn import(&self, _source: &Path) -> Result<UploadedSnap, SnapError> {
+        panic!("made-up panic in photo import");
+    }
+}
+
+#[test]
+fn one_import_that_panics_never_leaves_stop_waiting_for_ever() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("Inbox");
+    let temp = dir.path().join("tmp");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let mut options = SessionOptions::new(inbox, temp);
+    options.secret = Some(fixed(0x11));
+    options.server_random = Some(fixed(0x22));
+    options.clock = Some(FakeClock::new());
+    options.importer = Some(Arc::new(PanicsOnImport));
+    let mut session = Session::with_options(options).unwrap();
+    pair(&mut session, &fixed(0x33));
+    let id = fixed_id(0x63);
+    let data = jpeg_fake(20, 20, 120);
+    start_upload(&mut session, &id, "panic.jpg", "image/jpeg", &data).unwrap();
+    send_data_pieces(&mut session, &id, &data).unwrap();
+    let panicked =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.finish_upload(&id)));
+    assert!(panicked.is_err(), "the test importer panics");
+    assert!(
+        !session.has_pending_uploads(),
+        "a panicking import must clear its pending slot so stop cannot wait for ever"
+    );
+    session.stop();
+    assert!(
+        !session.has_pending_uploads(),
+        "stop has nothing left to wait for after a panic"
+    );
+}
+
+#[test]
+fn a_panicking_import_over_http_lets_snap_stop_finish() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_root = dir.path().join("Vault");
+        let app_data = dir.path().join("app-data");
+        std::fs::create_dir_all(&app_data).unwrap();
+        ligpit_lib::vault::create_vault(&vault_root).unwrap();
+        let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+        state.vault_use_existing(&vault_root).unwrap();
+        let importer: Arc<dyn PhotoImporter> = Arc::new(PanicsOnImport);
+        let finder = FakeFinder(vec![Ipv4Addr::new(127, 0, 0, 1)]);
+        let view = state
+            .snap_start_core(&finder, importer, Some(Ipv4Addr::new(127, 0, 0, 1)))
+            .await
+            .unwrap();
+        let (_, secret_hex) = view.url.split_once('#').unwrap();
+        let secret = array32(&ligpit_lib::snap::crypto::hex_decode(secret_hex).unwrap());
+        let addr = SocketAddr::from((Ipv4Addr::new(127, 0, 0, 1), view.port));
+        let data = jpeg_fake(20, 20, 120);
+        let id = fixed_id(0x64);
+        let _ = http_upload_pieces(addr, &secret, &id, "panic-http.jpg", &data)
+            .await
+            .unwrap();
+        let raw = http_done_request(addr, &id);
+        let _ = tokio::time::timeout(Duration::from_secs(5), send_raw(addr, &raw))
+            .await
+            .expect("done answers after the panic");
+        let stop_state = Arc::clone(&state);
+        let stop = tokio::task::spawn_blocking(move || stop_state.snap_stop());
+        tokio::time::timeout(Duration::from_secs(5), stop)
+            .await
+            .expect("snap_stop returns after a panicking import")
+            .unwrap();
+        assert!(!state.snap_status().active);
+    });
+}
