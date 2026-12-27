@@ -1121,6 +1121,246 @@ fn save_pdfs_numbers_taken_names() {
 }
 
 #[test]
+fn save_pdfs_strips_trailing_dots_and_spaces_from_names() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-trailing-names");
+    let (state, vault) = quiet_state(&temp);
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["TRAILING-NAMES"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let files = vec![
+        file("report.pdf. . ", "Trailing", vec![page(&source_id, 0, 0)]),
+        file("mixed.pdf.", "Trailing", vec![page(&source_id, 0, 0)]),
+        file("dots... ", "Trailing", vec![page(&source_id, 0, 0)]),
+        file("CON . ", "Trailing", vec![page(&source_id, 0, 0)]),
+    ];
+    assert_eq!(
+        state
+            .save_pdfs(&files, "job-trailing-names")
+            .expect("save trailing-dot names"),
+        vec!["report.pdf", "mixed.pdf", "dots.pdf", "_CON.pdf"]
+    );
+    for name in ["report.pdf", "mixed.pdf", "dots.pdf", "_CON.pdf"] {
+        assert!(vault.join("Trailing").join(name).is_file(), "{name} saved");
+        assert!(
+            !name.ends_with([' ', '.']),
+            "{name} has no trailing dot or space"
+        );
+    }
+    assert_eq!(
+        state
+            .undo_pdf_save("job-trailing-names")
+            .expect("undo trailing names"),
+        vec!["report.pdf", "mixed.pdf", "dots.pdf", "_CON.pdf"]
+    );
+    assert!(!vault.join("Trailing").exists());
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+}
+
+#[test]
+fn save_pdfs_handles_long_case_unicode_and_reserved_names() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-edge-names");
+    let (state, vault, _trash) = quiet_state_with_trash(&temp);
+    let existing_upper = build_text_pages(&["EXISTING-UPPER"]);
+    let existing_cafe = build_text_pages(&["EXISTING-CAFE"]);
+    write_pdfs(
+        &vault,
+        &[
+            ("Inbox/source.pdf", build_text_pages(&["EDGE-NAME-SOURCE"])),
+            ("Inbox/REPORT.PDF", existing_upper.clone()),
+            ("Inbox/CAF\u{c9}.pdf", existing_cafe.clone()),
+        ],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let long_ascii = format!("{}.pdf", "a".repeat(300));
+    let first = state
+        .save_pdfs(
+            &[file(&long_ascii, "Long", vec![page(&source_id, 0, 0)])],
+            "job-long-1",
+        )
+        .expect("save long ASCII name");
+    assert_eq!(first.len(), 1);
+    let first_name = &first[0];
+    assert!(first_name.ends_with(".pdf"), "{first_name}");
+    assert!(first_name.chars().count() <= 120, "{first_name}");
+    assert!(first_name.encode_utf16().count() <= 120, "{first_name}");
+    assert!(first_name.len() <= 255, "{first_name}");
+    assert!(vault.join("Long").join(first_name).is_file());
+    assert!(page_texts(&read_file(&vault.join("Long").join(first_name)))
+        .join("\n")
+        .contains("EDGE-NAME-SOURCE"));
+    let second = state
+        .save_pdfs(
+            &[file(&long_ascii, "Long", vec![page(&source_id, 0, 0)])],
+            "job-long-2",
+        )
+        .expect("save second long ASCII name");
+    assert_eq!(second.len(), 1);
+    let second_name = &second[0];
+    assert!(second_name.ends_with(" (2).pdf"), "{second_name}");
+    assert_ne!(second_name, first_name);
+    assert!(second_name.chars().count() <= 120, "{second_name}");
+    assert!(second_name.encode_utf16().count() <= 120, "{second_name}");
+    assert!(second_name.len() <= 255, "{second_name}");
+    assert_eq!(
+        state.undo_pdf_save("job-long-2").expect("undo second long"),
+        vec![second_name.clone()]
+    );
+    assert_eq!(
+        state.undo_pdf_save("job-long-1").expect("undo first long"),
+        vec![first_name.clone()]
+    );
+    assert!(!vault.join("Long").exists());
+
+    let long_emoji = format!("{}.pdf", "\u{1f600}".repeat(120));
+    let first = state
+        .save_pdfs(
+            &[file(&long_emoji, "Emoji", vec![page(&source_id, 0, 0)])],
+            "job-emoji-1",
+        )
+        .expect("save long emoji name");
+    assert_eq!(first.len(), 1);
+    let first_name = &first[0];
+    assert!(first_name.ends_with(".pdf"), "{first_name}");
+    assert!(first_name.encode_utf16().count() <= 120, "{first_name}");
+    assert!(first_name.len() <= 255, "{first_name}");
+    assert!(first_name.starts_with('\u{1f600}'));
+    let second = state
+        .save_pdfs(
+            &[file(&long_emoji, "Emoji", vec![page(&source_id, 0, 0)])],
+            "job-emoji-2",
+        )
+        .expect("save second long emoji name");
+    assert_eq!(second.len(), 1);
+    let second_name = &second[0];
+    assert!(second_name.ends_with(" (2).pdf"), "{second_name}");
+    assert!(second_name.encode_utf16().count() <= 120, "{second_name}");
+    assert!(second_name.len() <= 255, "{second_name}");
+    assert!(vault.join("Emoji").join(first_name).is_file());
+    assert!(vault.join("Emoji").join(second_name).is_file());
+    assert_eq!(
+        state
+            .undo_pdf_save("job-emoji-2")
+            .expect("undo second emoji"),
+        vec![second_name.clone()]
+    );
+    assert_eq!(
+        state
+            .undo_pdf_save("job-emoji-1")
+            .expect("undo first emoji"),
+        vec![first_name.clone()]
+    );
+    assert!(!vault.join("Emoji").exists());
+
+    assert_eq!(
+        state
+            .save_pdfs(
+                &[file("report.pdf", "Inbox", vec![page(&source_id, 0, 0)])],
+                "job-case-report",
+            )
+            .expect("save case-colliding report"),
+        vec!["report (2).pdf"]
+    );
+    assert_eq!(
+        state
+            .save_pdfs(
+                &[file(
+                    "cafe\u{301}.pdf",
+                    "Inbox",
+                    vec![page(&source_id, 0, 0)],
+                )],
+                "job-case-cafe",
+            )
+            .expect("save normalization-colliding cafe"),
+        vec!["caf\u{e9} (2).pdf"]
+    );
+    assert_eq!(
+        state
+            .save_pdfs(
+                &[file("Caf\u{e9}.pdf", "Inbox", vec![page(&source_id, 0, 0)],)],
+                "job-case-upper-cafe",
+            )
+            .expect("save uppercase colliding cafe"),
+        vec!["Caf\u{e9} (3).pdf"]
+    );
+    assert_eq!(
+        read_file(&vault.join("Inbox/REPORT.PDF")),
+        existing_upper,
+        "existing uppercase report is unchanged"
+    );
+    assert_eq!(
+        read_file(&vault.join("Inbox/CAF\u{c9}.pdf")),
+        existing_cafe,
+        "existing uppercase cafe is unchanged"
+    );
+    for job in ["job-case-upper-cafe", "job-case-cafe", "job-case-report"] {
+        state.undo_pdf_save(job).expect("undo collision save");
+    }
+    assert!(!vault.join("Inbox/report (2).pdf").exists());
+    assert!(!vault.join("Inbox/caf\u{e9} (2).pdf").exists());
+    assert!(!vault.join("Inbox/Caf\u{e9} (3).pdf").exists());
+    assert_eq!(read_file(&vault.join("Inbox/REPORT.PDF")), existing_upper);
+    assert_eq!(read_file(&vault.join("Inbox/CAF\u{c9}.pdf")), existing_cafe);
+
+    let reserved_requests = [
+        "CON",
+        "nul.pdf",
+        "COM1.txt",
+        "LPT9.pdf",
+        "COM\u{b9}.pdf",
+        "CONOUT$",
+    ];
+    let reserved_files: Vec<_> = reserved_requests
+        .iter()
+        .map(|name| file(name, "Reserved", vec![page(&source_id, 0, 0)]))
+        .collect();
+    let reserved_names = state
+        .save_pdfs(&reserved_files, "job-reserved-names")
+        .expect("save Windows reserved names");
+    assert_eq!(
+        reserved_names,
+        vec![
+            "_CON.pdf",
+            "_nul.pdf",
+            "_COM1.txt.pdf",
+            "_LPT9.pdf",
+            "_COM\u{b9}.pdf",
+            "_CONOUT$.pdf"
+        ]
+    );
+    for name in &reserved_names {
+        assert!(vault.join("Reserved").join(name).is_file(), "{name} saved");
+    }
+    assert_eq!(
+        state
+            .undo_pdf_save("job-reserved-names")
+            .expect("undo reserved names"),
+        reserved_names
+    );
+    assert!(!vault.join("Reserved").exists());
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+}
+
+#[test]
 fn save_pdfs_keeps_names_and_folders_inside_the_vault() {
     let _serial = serial();
     let temp = temp_dir("ligpit-pdf-save-safety");
@@ -1846,6 +2086,7 @@ fn save_pdfs_writes_every_file_or_none() {
     assert!(copy_text.contains("MANY-ONE"), "copy text: {copy_text}");
     assert_eq!(read_file(&vault.join("Inbox/source.pdf")), source);
     assert!(journal_names(&vault).is_empty());
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(
         leftovers(&vault).is_empty(),
         "leftovers: {:?}",
