@@ -5747,3 +5747,34 @@ fn a_guessed_amount_is_in_hundredths_with_and_without_a_saved_record() {
         assert_eq!(with_record, waiting, "{code} {text}");
     }
 }
+
+#[test]
+fn a_saved_total_is_shown_in_the_places_of_its_currency() {
+    let _serial = test_lock();
+    // The text's total, the currency chosen, what is saved, what is shown.
+    for (seed, text, code, saved_total, saved_places, shown, lossy) in [
+        (71, "12.50", "JPY", "1250", 2, "12", true),
+        (72, "12.50", "KRW", "1250", 2, "12", true),
+        (73, "1,500.00", "JPY", "1500", 0, "1500", false),
+    ] {
+        let engine = TestEngine::fixed(&format!(
+            "CORNER SHOP\nOFFICIAL RECEIPT\nTOTAL {text}\nThank you"
+        ));
+        let fx = fixture_with(engine, "ligpit-money-shown-places");
+        let (id, _, sha) = import_ready(&fx, "receipt.png", seed);
+        file_paper(&fx.state, id, shelf_only("Receipts"));
+        fx.state.money_set_currency(id, Some(code)).expect("choose");
+        let saved = money::read(&fx.root, &sha).expect("read").expect("record");
+        assert_eq!(
+            saved.total_minor.as_deref(),
+            Some(saved_total),
+            "{text} {code}"
+        );
+        assert_eq!(saved.places, saved_places, "{text} {code}");
+        let view = fx.state.money_get(id).expect("get").money.expect("money");
+        assert_eq!(view.total_minor.as_deref(), Some(shown), "{text} {code}");
+        assert_eq!(view.amount_needs_check, lossy, "{text} {code}");
+        let kept = money::read(&fx.root, &sha).expect("read").expect("record");
+        assert_eq!(kept, saved, "showing it changes nothing saved");
+    }
+}

@@ -150,6 +150,8 @@ export function createRealUpdateSource(deps: RealDeps = {}): RealUpdateSource {
   let downloadSeq = 0;
   let stopping = false;
   let pendingNextOpen = false;
+  /** News of an unfinished install that no window has shown yet. */
+  let untold = false;
   let retryTimer: TimerHandle | null = null;
   let dailyTimer: TimerHandle | null = null;
   let stopProgress: (() => void) | null = null;
@@ -280,8 +282,10 @@ export function createRealUpdateSource(deps: RealDeps = {}): RealUpdateSource {
       if (stopped) return;
       if (busyCodes.has(codeOf(error))) {
         scheduleRetry();
-      } else if (state.phase.kind === 'ready') {
-        apply({ type: 'failed', why: failureOf(error) });
+      } else {
+        // One failure is enough: the core has dropped the choice too.
+        pendingNextOpen = false;
+        if (state.phase.kind === 'ready') apply({ type: 'failed', why: failureOf(error) });
       }
     } finally {
       installing = false;
@@ -478,6 +482,9 @@ export function createRealUpdateSource(deps: RealDeps = {}): RealUpdateSource {
       };
       if (snapshot.installed) {
         base = next(base, { type: 'installed', version: snapshot.installed.version, date: snapshot.installed.date });
+      } else if (snapshot.unfinished) {
+        base = next(base, { type: 'unfinished', version: snapshot.unfinished.version });
+        untold = true;
       } else if (snapshot.cached) {
         registerNotes(snapshot.cached.version, snapshot.cached.date, snapshot.cached.notes);
         base = next(base, { type: 'found', version: snapshot.cached.version, at: snapshot.lastChecked ?? nowIso() });
@@ -505,6 +512,10 @@ export function createRealUpdateSource(deps: RealDeps = {}): RealUpdateSource {
     },
     setContext(patch) {
       Object.assign(context, patch);
+      if (untold && context.ready && context.windowShown) {
+        untold = false;
+        void backend.ackInstalled().catch(() => {});
+      }
       const busy = context.papersBusy || context.filing;
       if (state.papersBusy !== busy) apply({ type: 'papers', busy });
       if (busy) return;

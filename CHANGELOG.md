@@ -6,6 +6,48 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
+This version is repairs only. Your folder and your papers stay where they are. If you turned on checking for new versions in 0.2.0, Ligpit offers this one to you. Otherwise, [download it](https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md) and install it over the old one.
+
+### Repairs
+
+**Reading**
+
+- Read again now works while Ligpit is still checking that paper for codes.
+- Papers you add are read first, before Ligpit checks older papers for codes.
+- A second copy of a paper with a QR code no longer makes Ligpit forget that the code is there.
+- When opening another folder fails, Ligpit still finishes reading what was waiting in the old one.
+
+**Amounts**
+
+- An amount such as 12.50 is no longer shown as 1,250 after you choose a currency without cents. It is marked for you to check.
+
+**Updates and opening**
+
+- If an update does not finish, Ligpit says so the next time it opens and offers to try again.
+- An update set for the next open that fails is no longer tried again at every open.
+- On a Mac, a start that was cut short no longer lets later starts open a second Ligpit.
+
+**Large text**
+
+- With very large text, the drawer menu and very long amounts stay inside the window.
+
+### Known problems
+
+- Ligpit can guess wrong. Read the sentence before you press Enter, above all the date and the amount.
+- The Mac version needs an Apple Silicon Mac with macOS 13 or later.
+- I have not tried the Windows version by hand yet. Automated checks build and test it.
+- Ligpit is unsigned, so your computer warns you the first time you open it, and may warn you again after an update.
+- Updating from one published version to the next has not been tried by hand yet.
+- Notices come only while Ligpit is running.
+- On a Mac, the first photo can take a few minutes, and reading sometimes pauses. You can file by hand while you wait.
+- Locked PDFs are not read. You can still name them and file them.
+- There is no button to change your folder yet. The Help page says how.
+- Phone photos, PDF tools and the Money page are not in this version.
+
+Ligpit is free, and it will stay free. Salamat for trying it.
+
 ## [0.2.0] - 2026-12-27
 
 Kumusta! This is what is new since 0.1.0. Ligpit is still an early preview, so please keep your own copy of anything you cannot lose.
@@ -111,5 +153,6 @@ Kumusta! This is the first version of Ligpit. It is an early preview, so please 
 Ligpit is free, and it will stay free. Salamat for trying it.
 
 [Unreleased]: https://github.com/daydreamingprince/ligpit/commits/main
+[0.2.1]: https://github.com/daydreamingprince/ligpit/releases/tag/v0.2.1
 [0.2.0]: https://github.com/daydreamingprince/ligpit/releases/tag/v0.2.0
 [0.1.0]: https://github.com/daydreamingprince/ligpit/releases/tag/v0.1.0

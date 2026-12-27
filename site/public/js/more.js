@@ -51,6 +51,32 @@
     }
   }
 
+  /* ---- the receipt has a dollar sign and no currency: asked once, as the app does ---- */
+  const cur = $('#f-cur'), curs = $('#f-curs'), amount = $('#f-amount');
+  cur.disabled = false;
+  cur.addEventListener('click', () => {
+    curs.hidden = !curs.hidden;
+    cur.setAttribute('aria-expanded', !curs.hidden);
+    if (!curs.hidden) $('[data-code="USD"]', curs).focus({ preventScroll: true });
+  });
+  $$('button', curs).forEach(b => b.addEventListener('click', () => {
+    const { code, sign } = b.dataset;
+    const shown = sign + '73.03';
+    $$('button', curs).forEach(o => o.setAttribute('aria-pressed', o === b));
+    amount.textContent = shown;
+    cur.textContent = code;
+    cur.setAttribute('aria-label', `${code}. Change`);
+    $('#f-note').textContent = `Ligpit remembers ${code} for ${store.value.trim() || 'this shop'}.`;
+    curs.hidden = true;
+    cur.setAttribute('aria-expanded', 'false');
+    cur.focus({ preventScroll: true });
+    tell('ligpit:amount', { shown, code });
+  }));
+  for (const [on, off] of [['focus', 'blur'], ['pointerenter', 'pointerleave']]) {
+    cur.addEventListener(on, () => check.classList.add('on-amount'));
+    cur.addEventListener(off, () => { if (document.activeElement !== cur) check.classList.remove('on-amount'); });
+  }
+
   /* ---- found again: search the words that are really on the made-up pages ---- */
   const q = $('#q'), results = $('#results'), shown = $('#shown');
   const linesOf = svg => {

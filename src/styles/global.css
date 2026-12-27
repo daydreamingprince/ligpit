@@ -166,6 +166,8 @@ button.sheet { cursor: zoom-in; }
 @keyframes settle { from { opacity: 0; transform: translateY(-14px); } }
 
 .say:focus, .say:focus-visible { outline: none; }
+/* With larger text a very long amount breaks rather than run off the window. */
+:root[style*='font-size'] .sentence .ed.sum { white-space: pre-wrap; overflow-wrap: anywhere; }
 .say { position: relative; width: var(--say-width); max-width: var(--say-max); flex: none; display: flex; flex-direction: column; min-height: 0; padding: 0 40px 0 var(--space-4); }
 .say > .pop { position: absolute; }
 .say-mid { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; }

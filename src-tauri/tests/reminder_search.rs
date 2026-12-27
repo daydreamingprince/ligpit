@@ -528,6 +528,7 @@ struct TimerHarness {
     notices: Arc<Mutex<Vec<Notice>>>,
     sha: String,
     now: chrono::DateTime<chrono::FixedOffset>,
+    early_notices: usize,
 }
 
 fn renamed_timer_harness(prefix: &str, marker: u64) -> TimerHarness {
@@ -568,6 +569,7 @@ fn renamed_timer_harness(prefix: &str, marker: u64) -> TimerHarness {
         notices,
         sha,
         now: local_at(today(), 9, 0),
+        early_notices: 0,
     }
 }
 
@@ -578,13 +580,18 @@ impl TimerHarness {
 
     fn run_to_idle(&mut self) {
         reset_search_stats();
-        let step = self.engine.step(self.now);
-        assert_eq!(step.notices, 0);
+        // The background search can already be done before this step looks for
+        // papers, and then the notice comes in this step instead of the next.
+        self.early_notices += self.engine.step(self.now).notices;
         wait_for_search_idle();
     }
 
+    /// The next step, with any notice that already came in `run_to_idle`, so a
+    /// reminder that comes twice is still counted twice.
     fn next_step(&mut self) -> TimerStep {
-        self.engine.step(self.now)
+        let mut step = self.engine.step(self.now);
+        step.notices += std::mem::take(&mut self.early_notices);
+        step
     }
 }
 
@@ -818,7 +825,7 @@ fn renamed_reminder_comes_when_entry_kind_says_missing_once() {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut fired = 0;
     while std::time::Instant::now() < deadline {
-        let step = h.engine.step(h.now);
+        let step = h.next_step();
         if step.notices > 0 {
             fired = step.notices;
             break;
@@ -843,7 +850,7 @@ fn renamed_reminder_comes_when_file_metadata_says_missing_once() {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut fired = 0;
     while std::time::Instant::now() < deadline {
-        let step = h.engine.step(h.now);
+        let step = h.next_step();
         if step.notices > 0 {
             fired = step.notices;
             break;
@@ -871,7 +878,7 @@ fn renamed_reminder_comes_when_listed_folder_says_missing_once() {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut fired = 0;
     while std::time::Instant::now() < deadline {
-        let step = h.engine.step(h.now);
+        let step = h.next_step();
         if step.notices > 0 {
             fired = step.notices;
             break;
@@ -910,10 +917,7 @@ fn lasting_lock_keeps_search_pending_with_longer_timer_waits() {
         );
     }
     clear_walk_failures();
-    reset_search_stats();
-    let step = h.engine.step(h.now);
-    assert_eq!(step.notices, 0);
-    wait_for_search_idle();
+    h.run_to_idle();
     let step = h.next_step();
     assert_eq!(
         step.notices, 1,

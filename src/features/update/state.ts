@@ -1,7 +1,7 @@
 // The update slip's states. A real source holds an UpdateState, passes every action and
 // every piece of news from the updater through `next`, and does the work they ask for.
 
-export type Failure = 'offline' | 'stopped' | 'badFile' | 'diskFull' | 'storage' | 'installFailed' | 'openFailed' | 'noUpdate' | 'cannotReplace';
+export type Failure = 'offline' | 'stopped' | 'badFile' | 'diskFull' | 'storage' | 'installFailed' | 'openFailed' | 'noUpdate' | 'cannotReplace' | 'unfinished';
 
 export type UpdatePhase =
   /** Nothing on the desk. */
@@ -55,7 +55,9 @@ export type UpdateNews =
   | { type: 'downloaded' }
   | { type: 'failed'; why: Failure }
   | { type: 'papers'; busy: boolean }
-  | { type: 'installed'; version: string; date: string };
+  | { type: 'installed'; version: string; date: string }
+  /** The install that was under way last time never happened. */
+  | { type: 'unfinished'; version: string };
 
 export interface UpdateSource {
   getState: () => UpdateState;
@@ -82,6 +84,8 @@ export function next(state: UpdateState, event: UpdateAction | UpdateNews): Upda
       const seen = { ...state, look: 'none' as const, lastChecked: event.at };
       // A download under way, or one already on disk, is not started over by a later look.
       if (phase.kind === 'downloading' || phase.kind === 'ready') return seen;
+      // News of an install that did not finish stays until the person answers it.
+      if (phase.kind === 'failed' && phase.why === 'unfinished') return seen;
       const aside = phase.kind === 'available' && phase.version === event.version && phase.aside;
       return { ...seen, phase: { kind: 'available', version: event.version, aside } };
     }
@@ -101,7 +105,7 @@ export function next(state: UpdateState, event: UpdateAction | UpdateNews): Upda
     case 'stop':
       return phase.kind === 'downloading' ? to({ kind: 'available', version: phase.version, aside: false }) : state;
     case 'later':
-      if (phase.kind === 'failed' && phase.why === 'openFailed') return to({ kind: 'idle' });
+      if (phase.kind === 'failed' && (phase.why === 'openFailed' || phase.why === 'unfinished')) return to({ kind: 'idle' });
       return phase.kind === 'available' || phase.kind === 'failed' ? to({ ...phase, aside: true }) : state;
     case 'show':
       if (phase.kind === 'available' || phase.kind === 'failed') return to({ ...phase, aside: false });
@@ -114,6 +118,8 @@ export function next(state: UpdateState, event: UpdateAction | UpdateNews): Upda
       return { ...state, papersBusy: event.busy };
     case 'installed':
       return to({ kind: 'done', version: event.version, date: event.date });
+    case 'unfinished':
+      return phase.kind === 'idle' ? to({ kind: 'failed', version: event.version, why: 'unfinished', aside: false }) : state;
     case 'doneLeft':
       return phase.kind === 'done' ? to({ kind: 'idle' }) : state;
     case 'openDownloadPage':

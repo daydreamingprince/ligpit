@@ -314,6 +314,8 @@ export interface UpdateSnapshot {
   lastAttemptDay: string | null;
   firstOpenedDay: string | null;
   installed: UpdateInstalled | null;
+  /** An install that was under way while this copy is still older: it did not finish. */
+  unfinished?: UpdateInstalled | null;
   cached: UpdateRelease | null;
   nextOpen: boolean;
   currentVersion: string;

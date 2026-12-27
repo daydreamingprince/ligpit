@@ -113,7 +113,7 @@ pub struct MoneyRecord {
 /// Rescales an amount between decimal scales with checked arithmetic. A
 /// downward change that drops digits or an upward overflow returns the value
 /// only when exact and safe; the caller marks anything lossy for checking.
-fn rescaled_total(total: i64, from_places: u8, to_places: u8) -> (Option<String>, bool) {
+pub(crate) fn rescaled_total(total: i64, from_places: u8, to_places: u8) -> (Option<String>, bool) {
     if from_places >= to_places {
         let mut divisor = 1i64;
         for _ in 0..from_places.saturating_sub(to_places) {

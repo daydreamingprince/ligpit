@@ -125,12 +125,16 @@ fn listen_on_socket<R: Runtime>(app: &tauri::AppHandle<R>, socket: &std::path::P
 }
 
 #[cfg(target_os = "macos")]
-struct SocketLock(std::path::PathBuf);
+struct SocketLock {
+    path: std::path::PathBuf,
+    /// Held open for its advisory lock, which the system drops if Ligpit dies.
+    _file: std::fs::File,
+}
 
 #[cfg(target_os = "macos")]
 impl Drop for SocketLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -141,13 +145,56 @@ fn leave_second_start(lock: SocketLock, cleanup: impl FnOnce(), exit: impl FnOnc
     exit();
 }
 
+/// How long a lock that names no process is watched before it counts as left
+/// over. A live start writes its number at once, so this is far more than enough.
+#[cfg(target_os = "macos")]
+const UNNAMED_LOCK_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+#[cfg(target_os = "macos")]
+fn lock_owner(lock_path: &std::path::Path) -> Option<u32> {
+    std::fs::read_to_string(lock_path)
+        .ok()
+        .and_then(|pid| pid.trim().parse().ok())
+}
+
+/// Whether the path still leads to the file that is open.
+#[cfg(target_os = "macos")]
+fn is_still_at(file: &std::fs::File, path: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (file.metadata(), std::fs::symlink_metadata(path)) {
+        (Ok(open), Ok(named)) => open.dev() == named.dev() && open.ino() == named.ino(),
+        _ => false,
+    }
+}
+
+/// Removes a left-over lock. Only the holder of that file's own advisory lock
+/// may, and only while the path still leads to it, so two starts that saw the
+/// same left-over file cannot remove each other's new one.
+#[cfg(target_os = "macos")]
+fn remove_left_over(lock_path: &std::path::Path, watched_long_enough: bool) -> bool {
+    let Ok(file) = std::fs::File::open(lock_path) else {
+        return false;
+    };
+    if file.try_lock().is_err() || !is_still_at(&file, lock_path) {
+        return false;
+    }
+    let left_over = match lock_owner(lock_path) {
+        Some(pid) => !crate::fsops::process_is_alive(pid),
+        None => watched_long_enough,
+    };
+    left_over && std::fs::remove_file(lock_path).is_ok()
+}
+
 #[cfg(target_os = "macos")]
 fn acquire_socket_lock(socket: &std::path::Path) -> Option<SocketLock> {
     use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
     use std::time::{Duration, Instant};
 
     let lock_path = socket.with_extension("lock");
     let deadline = Instant::now() + Duration::from_secs(2);
+    // Which file has named no process, and since when.
+    let mut unnamed: Option<(u64, Instant)> = None;
     loop {
         match std::fs::OpenOptions::new()
             .write(true)
@@ -155,16 +202,33 @@ fn acquire_socket_lock(socket: &std::path::Path) -> Option<SocketLock> {
             .open(&lock_path)
         {
             Ok(mut file) => {
+                let _ = file.lock();
+                // A start held up for long enough may find its file was removed.
+                if !is_still_at(&file, &lock_path) {
+                    continue;
+                }
                 let _ = write!(file, "{}", std::process::id());
-                return Some(SocketLock(lock_path));
+                return Some(SocketLock {
+                    path: lock_path,
+                    _file: file,
+                });
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = std::fs::read_to_string(&lock_path)
-                    .ok()
-                    .and_then(|pid| pid.trim().parse::<u32>().ok())
-                    .is_some_and(|pid| !crate::fsops::process_is_alive(pid));
-                if stale {
-                    let _ = std::fs::remove_file(&lock_path);
+                let watched_long_enough = match std::fs::symlink_metadata(&lock_path) {
+                    Ok(meta) if lock_owner(&lock_path).is_none() => {
+                        let since = match unnamed {
+                            Some((file, since)) if file == meta.ino() => since,
+                            _ => Instant::now(),
+                        };
+                        unnamed = Some((meta.ino(), since));
+                        since.elapsed() >= UNNAMED_LOCK_GRACE
+                    }
+                    _ => {
+                        unnamed = None;
+                        false
+                    }
+                };
+                if remove_left_over(&lock_path, watched_long_enough) {
                     continue;
                 }
                 if Instant::now() >= deadline {
@@ -336,5 +400,69 @@ mod tests {
         let _listener = UnixListener::bind(&path).expect("bind");
         assert_eq!(inspect_socket(&path, user), SocketKind::Trusted);
         assert_eq!(inspect_socket(&path, user.wrapping_add(1)), SocketKind::Odd);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_lock_left_without_a_process_number_is_taken_over() {
+        for left in [&b""[..], b"\xff\xfe", b"not a number"] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let socket = dir.path().join("si.sock");
+            std::fs::write(socket.with_extension("lock"), left).expect("left-over lock");
+            assert!(acquire_socket_lock(&socket).is_some(), "{left:?}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_lock_still_being_written_is_not_taken() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let socket = dir.path().join("si.sock");
+        let lock_path = socket.with_extension("lock");
+        std::fs::write(&lock_path, b"").expect("lock being written");
+        let writer = lock_path.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::fs::write(&writer, std::process::id().to_string()).expect("number");
+        });
+        assert!(acquire_socket_lock(&socket).is_none());
+        handle.join().expect("writer");
+        assert!(lock_path.is_file());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn starts_at_once_never_hold_a_left_over_lock_together() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        // An empty file, and the number of a process that cannot be running.
+        // The empty one costs its one second of watching, so it gets fewer rounds.
+        for (left, rounds) in [("", 3), ("2147483646", 30)] {
+            for _ in 0..rounds {
+                let dir = tempfile::tempdir().expect("temp dir");
+                let socket = dir.path().join("si.sock");
+                std::fs::write(socket.with_extension("lock"), left).expect("left-over lock");
+                let barrier = Arc::new(Barrier::new(8));
+                let holders = Arc::new(AtomicUsize::new(0));
+                let starts: Vec<_> = (0..8)
+                    .map(|_| {
+                        let (socket, barrier, holders) =
+                            (socket.clone(), barrier.clone(), holders.clone());
+                        std::thread::spawn(move || {
+                            barrier.wait();
+                            let lock = acquire_socket_lock(&socket).expect("a turn");
+                            assert_eq!(holders.fetch_add(1, Ordering::SeqCst), 0);
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                            holders.fetch_sub(1, Ordering::SeqCst);
+                            drop(lock);
+                        })
+                    })
+                    .collect();
+                for start in starts {
+                    start.join().expect("one holder at a time");
+                }
+            }
+        }
     }
 }

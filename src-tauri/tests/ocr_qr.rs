@@ -10,6 +10,7 @@ use ligpit_lib::commands::{AppState, FileEdits, OcrProgressPayload, OcrState};
 use ligpit_lib::fsops::testing as fsops_testing;
 use ligpit_lib::metadata::{self, OcrRecord};
 use ligpit_lib::ocr::{OcrEngine, OcrOutput};
+use ligpit_lib::qr::{self, Marks, QrKind, QrRecord, QR_RECORD_VERSION};
 use ligpit_lib::vault;
 use lopdf::{dictionary, Document, Object, Stream};
 use qrcode::{types::Color, EcLevel, QrCode};
@@ -3515,4 +3516,421 @@ fn an_unmarked_mark_scan_does_not_mark_a_reading_replaced_after_its_header_was_r
         "a reading replaced after its header was read must not receive a checked mark: {marks:?}"
     );
     let _ = fs::read(metadata::ocr_path(&vault_root, &sha)).expect("new record readable");
+}
+
+#[test]
+fn a_dropped_paper_is_read_before_the_old_code_check_work() {
+    const OLD: usize = 120;
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-new-before-old");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    vault::create_vault(&vault_root).expect("vault");
+    for i in 0..OLD {
+        let picture = RgbImage::from_pixel(20 + i as u32, 20, Rgb([240, 240, 240]));
+        write_file(
+            &vault_root.join(format!("Inbox/old-{i:03}.png")),
+            &png_bytes(&picture),
+        );
+    }
+    let db = Arc::new(ligpit_lib::db::Db::open(&app_data).expect("db"));
+    vault::rebuild_index(&vault_root, &db).expect("rebuild");
+    let old_hashes: Vec<String> = db
+        .files()
+        .expect("files")
+        .into_iter()
+        .map(|row| row.sha256)
+        .collect();
+    for hash in &old_hashes {
+        metadata::write_ocr_record(
+            &vault_root,
+            hash,
+            &OcrRecord {
+                engine: Some("mock".to_string()),
+                state: "done".to_string(),
+                text: "Older invented line".to_string(),
+            },
+        )
+        .expect("unmarked old record");
+    }
+    vault::rebuild_index(&vault_root, &db).expect("rebuild unmarked");
+
+    // Holds the old work at its first saves until the new paper is in line.
+    let gate = metadata::lock_rotation_gate();
+    let engine = GatedEngine::new("New paper words 4410");
+    let queue =
+        ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+            .expect("queue");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let new_path = vault_root.join("Inbox/new-paper.png");
+    write_file(
+        &new_path,
+        &png_bytes(&RgbImage::from_pixel(300, 40, Rgb([235, 235, 235]))),
+    );
+    queue.enqueue(vec![new_path]);
+    assert_eq!(queue.progress().total, 1, "old work is not counted");
+    drop(gate);
+    assert!(engine.wait_entered(1), "the new paper is read");
+    let unchecked = old_hashes
+        .iter()
+        .filter(|hash| {
+            metadata::read_ocr_record_mark(&vault_root, hash).expect("mark")
+                == metadata::OcrRecordMark::Unmarked
+        })
+        .count();
+    engine.release();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert!(
+        unchecked >= OLD - 8,
+        "the new paper waited behind old work: {unchecked} of {OLD} left"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_midway_through_the_old_code_check_goes_on_where_it_was() {
+    use std::os::unix::fs::MetadataExt;
+    const OLD: usize = 120;
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-old-midway");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    vault::create_vault(&vault_root).expect("vault");
+    for i in 0..OLD {
+        let picture = RgbImage::from_pixel(20 + i as u32, 20, Rgb([240, 240, 240]));
+        write_file(
+            &vault_root.join(format!("Inbox/old-{i:03}.png")),
+            &png_bytes(&picture),
+        );
+    }
+    let db = Arc::new(ligpit_lib::db::Db::open(&app_data).expect("db"));
+    vault::rebuild_index(&vault_root, &db).expect("rebuild");
+    let hashes: Vec<String> = db
+        .files()
+        .expect("files")
+        .into_iter()
+        .map(|row| row.sha256)
+        .collect();
+    for hash in &hashes {
+        metadata::write_ocr_record(
+            &vault_root,
+            hash,
+            &OcrRecord {
+                engine: Some("mock".to_string()),
+                state: "done".to_string(),
+                text: "Older invented line".to_string(),
+            },
+        )
+        .expect("unmarked old record");
+    }
+    vault::rebuild_index(&vault_root, &db).expect("rebuild unmarked");
+    let checked = || -> Vec<(PathBuf, u64)> {
+        hashes
+            .iter()
+            .filter(|hash| {
+                metadata::read_ocr_record_mark(&vault_root, hash).expect("mark")
+                    != metadata::OcrRecordMark::Unmarked
+            })
+            .map(|hash| {
+                let path = vault_root.join(".ligpit/ocr").join(format!("{hash}.txt"));
+                let id = fs::metadata(&path).expect("record").ino();
+                (path, id)
+            })
+            .collect()
+    };
+    let engine = TextEngine::new("SHOULD NOT RUN 0009");
+    let queue =
+        ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+            .expect("queue");
+    let start = std::time::Instant::now();
+    while checked().len() < 5 {
+        assert!(start.elapsed() < WAIT_TIMEOUT);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    queue.shutdown();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    drop(queue);
+    let before = checked();
+    assert!(before.len() < OLD, "closed midway");
+
+    let queue =
+        ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+            .expect("queue again");
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(checked().len(), OLD);
+    for (path, id) in before {
+        assert_eq!(
+            fs::metadata(&path).expect("record").ino(),
+            id,
+            "checked once"
+        );
+    }
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        0,
+        "no paper is read again"
+    );
+    for row in db.files().expect("files") {
+        assert_eq!(row.ocr_state, "done");
+    }
+    drop(queue);
+}
+
+#[test]
+fn a_second_reading_of_a_copied_code_paper_keeps_its_code_mark() {
+    let _serial = serial();
+    for (index, first_name) in ["original.png", "copy.png"].into_iter().enumerate() {
+        let second_name = if first_name == "original.png" {
+            "copy.png"
+        } else {
+            "original.png"
+        };
+        let temp = temp_dir(&format!("ligpit-qr-copy-mark-{index}"));
+        let app_data = temp.path().join("app-data");
+        let vault_root = temp.path().join("Vault");
+        vault::create_vault(&vault_root).expect("vault");
+        let bytes = png_bytes(&square_qr_page(
+            "https://example.invalid/invented-copy-code-8842",
+            6,
+        ));
+        let first_path = vault_root.join("Inbox").join(first_name);
+        let second_path = vault_root.join("Inbox").join(second_name);
+        write_file(&first_path, &bytes);
+        let db = Arc::new(ligpit_lib::db::Db::open(&app_data).expect("db"));
+        vault::rebuild_index(&vault_root, &db).expect("index first");
+        let engine = TextEngine::new("Saved words beside the code 8842");
+        let queue =
+            ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+                .expect("queue");
+        assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+        let sha = ligpit_lib::fsops::sha256_file(&first_path).expect("hash");
+        let record_path = vault_root.join(".ligpit/ocr").join(format!("{sha}.txt"));
+        let raw = String::from_utf8(read_file(&record_path)).expect("record utf8");
+        assert!(
+            raw.contains("has-code: yes\n"),
+            "{first_name} read first: {raw}"
+        );
+        write_file(&second_path, &bytes);
+        vault::rebuild_index(&vault_root, &db).expect("index second");
+        queue.enqueue(vec![second_path.clone()]);
+        assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+        let raw = String::from_utf8(read_file(&record_path)).expect("record utf8");
+        assert!(
+            raw.contains("has-code: yes\n"),
+            "{first_name} then {second_name}: {raw}"
+        );
+        assert_eq!(
+            engine.calls.load(Ordering::SeqCst),
+            1,
+            "the copy reuses the saved words"
+        );
+        let saved = metadata::read_ocr_record(&vault_root, &sha)
+            .expect("record read")
+            .expect("record present");
+        assert!(
+            saved.text.contains("Saved words beside the code 8842"),
+            "{first_name} then {second_name}: {}",
+            saved.text
+        );
+    }
+}
+
+#[test]
+fn a_second_reading_of_a_cached_sign_in_code_keeps_its_filed_record_flag() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-cached-signin-flag");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    vault::create_vault(&vault_root).expect("vault");
+    let secret = "COPYOTPSECRET6731";
+    let payload = format!("otpauth://totp/Sample:copy?secret={secret}&issuer=Sample");
+    let bytes = png_bytes(&square_qr_page(&payload, 6));
+    let rel = "QR Codes/SignInCode/setup.png";
+    let filed_path = vault_root.join(rel);
+    write_file(&filed_path, &bytes);
+    let sha = ligpit_lib::fsops::sha256_file(&filed_path).expect("hash");
+    let filed = QrRecord {
+        version: QR_RECORD_VERSION,
+        sha256: sha.clone(),
+        last_known_rel_path: rel.to_string(),
+        kind: QrKind::SignInCode,
+        person_label: Some("Sample".to_string()),
+        app_label: None,
+        masked_details: Vec::new(),
+        marks: Marks::default(),
+        contains_sign_in_code: Some(true),
+    };
+    qr::write_record(&vault_root, &filed).expect("filed record");
+    metadata::write_ocr_record_checked_with_qr(
+        &vault_root,
+        &sha,
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "no_text".to_string(),
+            text: String::new(),
+        },
+        None,
+        Some(metadata::OCR_CODE_CHECK_VERSION),
+        Some(true),
+    )
+    .expect("checked saved reading");
+    let copy_path = vault_root.join("Inbox/copy.png");
+    write_file(&copy_path, &bytes);
+    let db = Arc::new(ligpit_lib::db::Db::open(&app_data).expect("db"));
+    vault::rebuild_index(&vault_root, &db).expect("index");
+    let engine = TextEngine::new("SHOULD NOT RUN 6731");
+    let queue =
+        ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+            .expect("queue");
+    queue.enqueue(vec![copy_path]);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        0,
+        "the checked saved reading is reused"
+    );
+    let after = qr::read_record(&vault_root, &sha)
+        .expect("record read")
+        .expect("record present");
+    assert_eq!(
+        after.contains_sign_in_code,
+        Some(true),
+        "the second reading cleared the filed sign-in record flag"
+    );
+    let record_path = vault_root.join(".ligpit/ocr").join(format!("{sha}.txt"));
+    let raw = String::from_utf8(read_file(&record_path)).expect("record utf8");
+    assert!(raw.contains("has-code: yes\n"), "second read: {raw}");
+}
+
+#[test]
+fn read_again_during_old_code_check_reads_new_words_once() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-read-again-old-check");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let engine = TextEngine::new("NEW WORDS AFTER PRESS 8821");
+    let state = AppState::new(&app_data, engine.clone());
+    state.vault_choose(&vault_root).expect("choose vault");
+    let rel = "Inbox/old-check.png";
+    let picture = RgbImage::from_pixel(320, 240, Rgb([245, 245, 240]));
+    let path = vault_root.join(rel);
+    write_file(&path, &png_bytes(&picture));
+    let sha = ligpit_lib::fsops::sha256_file(&path).expect("hash");
+    metadata::write_ocr_record(
+        &vault_root,
+        &sha,
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: "OLD SAVED WORDS 4159".to_string(),
+        },
+    )
+    .expect("old record");
+    let gate = metadata::lock_rotation_gate();
+    ligpit_lib::ocr::testing::reset_activity();
+    state.rebuild_index().expect("rebuild");
+    let started = std::time::Instant::now();
+    while ligpit_lib::qr_detect::testing::finder_runs_for(320, 240) == 0 {
+        assert!(
+            started.elapsed() < WAIT_TIMEOUT,
+            "the old code check did not start"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let id = state
+        .list_inbox()
+        .expect("inbox")
+        .into_iter()
+        .find(|row| row.path.ends_with("old-check.png"))
+        .expect("row")
+        .id;
+    state.read_again(id).expect("read again during old check");
+    drop(gate);
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        1,
+        "one press runs the reader once"
+    );
+    let preview = state.get_preview_text(id).expect("preview");
+    assert_eq!(preview.text, "NEW WORDS AFTER PRESS 8821");
+    let saved = metadata::read_ocr_record(&vault_root, &sha)
+        .expect("record read")
+        .expect("record present");
+    assert_eq!(saved.text, "NEW WORDS AFTER PRESS 8821");
+    assert_eq!(
+        state.search("NEW WORDS AFTER PRESS").expect("search").len(),
+        1
+    );
+    assert!(state
+        .search("OLD SAVED WORDS")
+        .expect("old search")
+        .is_empty());
+}
+
+#[test]
+fn read_again_after_old_check_started_but_before_its_force_read_runs_once() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-read-again-old-check-early");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let engine = TextEngine::new("NEW WORDS AFTER EARLY PRESS 9937");
+    let state = AppState::new(&app_data, engine.clone());
+    state.vault_choose(&vault_root).expect("choose vault");
+    let rel = "Inbox/old-check.png";
+    let picture = RgbImage::from_pixel(320, 240, Rgb([245, 245, 240]));
+    let path = vault_root.join(rel);
+    write_file(&path, &png_bytes(&picture));
+    let sha = ligpit_lib::fsops::sha256_file(&path).expect("hash");
+    metadata::write_ocr_record(
+        &vault_root,
+        &sha,
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: "OLD SAVED WORDS 7241".to_string(),
+        },
+    )
+    .expect("old record");
+    let pause = ligpit_lib::ocr::queue::testing::pause_before_force_read(&path);
+    ligpit_lib::ocr::testing::reset_activity();
+    state.rebuild_index().expect("rebuild");
+    assert!(
+        pause.wait_started(WAIT_TIMEOUT),
+        "the old code check did not start"
+    );
+    let id = state
+        .list_inbox()
+        .expect("inbox")
+        .into_iter()
+        .find(|row| row.path.ends_with("old-check.png"))
+        .expect("row")
+        .id;
+    state
+        .read_again(id)
+        .expect("read again after the old check became active");
+    pause.release();
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        1,
+        "one press runs the reader once"
+    );
+    let preview = state.get_preview_text(id).expect("preview");
+    assert_eq!(preview.text, "NEW WORDS AFTER EARLY PRESS 9937");
+    let saved = metadata::read_ocr_record(&vault_root, &sha)
+        .expect("record read")
+        .expect("record present");
+    assert_eq!(saved.text, "NEW WORDS AFTER EARLY PRESS 9937");
+    assert_eq!(
+        state
+            .search("NEW WORDS AFTER EARLY PRESS")
+            .expect("search")
+            .len(),
+        1
+    );
+    assert!(state
+        .search("OLD SAVED WORDS")
+        .expect("old search")
+        .is_empty());
 }
