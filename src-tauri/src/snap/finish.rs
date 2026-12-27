@@ -8,6 +8,14 @@ use super::types::{Limits, PhotoImporter, SnapError, UploadedSnap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+struct TempDirCleanup(PathBuf);
+
+impl Drop for TempDirCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 pub(crate) struct FinishedUpload {
     pub(crate) upload_id: [u8; 16],
     pub(crate) size: u64,
@@ -30,15 +38,14 @@ impl FinishedUpload {
         let dir_name = format!("snap-{}", crypto::hex_encode(&crypto::random_bytes(16)?));
         let dir = self.temp_dir.join(dir_name);
         std::fs::create_dir_all(&dir).map_err(|_| SnapError::Io)?;
+        let _cleanup = TempDirCleanup(dir.clone());
         let _ = crate::fsops::set_private_dir_permissions(&dir);
         let path = dir.join(&file_name);
         let write_result = std::fs::write(&path, &self.data).map_err(|_| SnapError::Io);
         if write_result.is_ok() {
             let _ = crate::fsops::set_private_file_permissions(&path);
         }
-        let imported = write_result.and_then(|_| self.importer.import(&path));
-        let _ = std::fs::remove_dir_all(&dir);
-        imported
+        write_result.and_then(|_| self.importer.import(&path))
     }
 }
 

@@ -3280,6 +3280,34 @@ fn one_import_that_panics_never_leaves_stop_waiting_for_ever() {
 }
 
 #[test]
+fn a_panicking_import_removes_its_temporary_photo() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("Inbox");
+    let temp = dir.path().join("tmp");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let mut options = SessionOptions::new(inbox, temp.clone());
+    options.secret = Some(fixed(0x11));
+    options.server_random = Some(fixed(0x22));
+    options.clock = Some(FakeClock::new());
+    options.importer = Some(Arc::new(PanicsOnImport));
+    let mut session = Session::with_options(options).unwrap();
+    pair(&mut session, &fixed(0x33));
+    let id = fixed_id(0x65);
+    let data = jpeg_fake(20, 20, 120);
+    start_upload(&mut session, &id, "panic-temp.jpg", "image/jpeg", &data).unwrap();
+    send_data_pieces(&mut session, &id, &data).unwrap();
+    let panicked =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session.finish_upload(&id)));
+    assert!(panicked.is_err(), "the test importer panics");
+    assert_eq!(
+        std::fs::read_dir(&temp).unwrap().count(),
+        0,
+        "a panicking import must not leave its temporary photo behind"
+    );
+}
+
+#[test]
 fn a_panicking_import_over_http_lets_snap_stop_finish() {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
