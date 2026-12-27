@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { FONT_WARNING_TEXT, LOSSES, REFUSALS, refusalCode, type Loss, type PdfCore, type SavePdfs } from './core';
+import { words } from '../remove/words';
 import { PdfDesk } from './PdfDesk';
 
 // Pages are not drawn here: the image never arrives.
@@ -17,6 +18,8 @@ const core = (
 });
 const saved = async () => ['bill_copy.pdf'];
 const refusing = (code: string) => async () => Promise.reject({ code });
+const windows = () => vi.stubGlobal('navigator', { platform: 'Win32', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' });
+const mac = () => vi.stubGlobal('navigator', { platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' });
 
 beforeEach(() => vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -136,42 +139,99 @@ test('Undo takes a saved file back and returns to the form with a notice', async
   const done = document.querySelector<HTMLElement>('.pdf-done')!;
   fireEvent.click(within(done).getByRole('button', { name: 'Undo' }));
   expect(undoPdfSave).toHaveBeenCalledWith(jobId);
-  expect(await screen.findByText('Undone. The new file is no longer in your folder.')).toBeTruthy();
+  expect(await screen.findByText('Undone. 1 new file is no longer in your folder.')).toBeTruthy();
   await waitFor(() => expect(screen.queryByText('Saved the new file in Bills/2026')).toBeNull());
   expect(screen.getByRole('button', { name: 'Save as a new file' })).toBeTruthy();
 });
 
-test('an Undo that cannot take the file back says why and keeps it saved', async () => {
+test('each Undo refusal shows the sentence for what went wrong and keeps it saved', async () => {
+  windows();
   expect(REFUSALS.undoUnavailable).toBe("Couldn't undo. The file has since moved or changed, so it stays where it is.");
-  for (const code of ['undoUnavailable', 'noTrash']) {
+  const cases = [
+    ['undoUnavailable', "Couldn't undo. The file has since moved or changed, so it stays where it is."],
+    ['noTrash', 'This file can’t go to the Recycle Bin, so nothing was removed. The file is where it was.'],
+    ['fileInUse', 'This file is open in another app. Close it and try again.'],
+    ['inUse', 'This file is open in another app. Close it and try again.'],
+    ['moveFailed', 'Ligpit couldn’t remove this. Your file is unchanged.'],
+    ['noVault', 'Choose a folder for your Vault first.'],
+    ['vaultMissing', "This Vault folder isn't available. Reconnect the drive or choose another folder."],
+    ['vaultUnavailable', "This Vault couldn't be opened. Choose another folder."],
+    ['vaultChanged', 'The Vault changed. Try again.'],
+    ['settingsUnreadable', "Settings couldn't be read. Choose a folder for your Vault."],
+    ['indexFailed', "Ligpit couldn't update its list of your papers. Your files are safe in your folder."],
+    ['readingFailed', "Text reading couldn't start."],
+    ['internal', 'Something went wrong. Try again.'],
+  ] as const;
+  for (const [code, sentence] of cases) {
     render(<PdfDesk core={core(async () => ['bill_copy.pdf'], { undoPdfSave: refusing(code) })} start={['a']} />);
     fireEvent.click(await save());
     await screen.findByText('Saved the new file in Bills/2026');
     const done = document.querySelector<HTMLElement>('.pdf-done')!;
     fireEvent.click(within(done).getByRole('button', { name: 'Undo' }));
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(REFUSALS.undoUnavailable));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(sentence));
     expect(screen.getByText('Saved the new file in Bills/2026')).toBeTruthy();
     cleanup();
   }
 });
 
-test('a partial Undo says some files moved and lets Undo finish the rest', async () => {
-  expect(REFUSALS.undoPartial).toBe('Some new files were moved to the Trash, but not all. Try Undo again for the rest.');
+test('Undo says Recycle Bin on Windows and Trash on a Mac', async () => {
+  for (const [computer, bin] of [[windows, 'Recycle Bin'], [mac, 'Trash']] as const) {
+    computer();
+    expect(REFUSALS.undoPartial).toBe(`Some new files were moved to the ${bin}, but not all. Try Undo again for the rest.`);
+    expect(REFUSALS.noTrash).toBe(words.noBin());
+    const partial = await (async () => {
+      let calls = 0;
+      const undoPdfSave = vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) throw { code: 'undoPartial' };
+        return ['bill_copy.pdf'];
+      });
+      render(<PdfDesk core={core(async () => ['bill_copy.pdf'], { undoPdfSave })} start={['a']} />);
+      fireEvent.click(await save());
+      await screen.findByText('Saved the new file in Bills/2026');
+      const done = document.querySelector<HTMLElement>('.pdf-done')!;
+      fireEvent.click(within(done).getByRole('button', { name: 'Undo' }));
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(`Some new files were moved to the ${bin}, but not all. Try Undo again for the rest.`));
+      expect(screen.getByText('Saved the new file in Bills/2026')).toBeTruthy();
+      fireEvent.click(within(done).getByRole('button', { name: 'Undo' }));
+      expect(await screen.findByText('Undone. 1 new file is no longer in your folder.')).toBeTruthy();
+      expect(undoPdfSave).toHaveBeenCalledTimes(2);
+      return screen.getByText('Undone. 1 new file is no longer in your folder.').textContent;
+    })();
+    expect(partial).not.toContain('Trash');
+    expect(partial).not.toContain('Recycle Bin');
+    cleanup();
+
+    render(<PdfDesk core={core(async () => ['bill_copy.pdf'], { undoPdfSave: refusing('noTrash') })} start={['a']} />);
+    fireEvent.click(await save());
+    await screen.findByText('Saved the new file in Bills/2026');
+    const done = document.querySelector<HTMLElement>('.pdf-done')!;
+    fireEvent.click(within(done).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(`This file can’t go to the ${bin}, so nothing was removed. The file is where it was.`));
+    cleanup();
+  }
+});
+
+test('a finished Undo after a partial one gives the true number of files', async () => {
+  windows();
+  const savePdfs = vi.fn<SavePdfs>(async () => ['bill_part-1.pdf', 'bill_part-2.pdf']);
   let calls = 0;
   const undoPdfSave = vi.fn(async () => {
     calls += 1;
     if (calls === 1) throw { code: 'undoPartial' };
-    return ['bill_copy.pdf'];
+    return ['bill_part-2.pdf'];
   });
-  render(<PdfDesk core={core(async () => ['bill_copy.pdf'], { undoPdfSave })} start={['a']} />);
-  fireEvent.click(await save());
-  await screen.findByText('Saved the new file in Bills/2026');
+  render(<PdfDesk core={core(savePdfs, { undoPdfSave, pages: 2 })} start={['a']} />);
+  fireEvent.click(await screen.findByRole('button', { name: /Page 2 of 2/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Split here/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Save 2 new files' }));
+  await screen.findByText('Saved 2 new files in Bills/2026');
   const done = document.querySelector<HTMLElement>('.pdf-done')!;
   fireEvent.click(within(done).getByRole('button', { name: 'Undo' }));
   await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(REFUSALS.undoPartial));
-  expect(screen.getByText('Saved the new file in Bills/2026')).toBeTruthy();
+  expect(screen.getByText('Saved 2 new files in Bills/2026')).toBeTruthy();
   fireEvent.click(within(done).getByRole('button', { name: 'Undo' }));
-  expect(await screen.findByText('Undone. The new file is no longer in your folder.')).toBeTruthy();
+  expect(await screen.findByText('Undone. 2 new files are no longer in your folder.')).toBeTruthy();
   expect(undoPdfSave).toHaveBeenCalledTimes(2);
 });
 

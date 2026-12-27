@@ -563,7 +563,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
       await undoPdfSave(saved.jobId);
       const count = saved.names.length;
       setSaved(null);
-      setNotice(count === 1 ? 'Undone. The new file is no longer in your folder.' : 'Undone. The new files are no longer in your folder.');
+      setNotice(count === 1 ? 'Undone. 1 new file is no longer in your folder.' : `Undone. ${count} new files are no longer in your folder.`);
     } catch (error) {
       setUndoTrouble(refusalCode(error, 'undoUnavailable'));
     }
