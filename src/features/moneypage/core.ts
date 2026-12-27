@@ -32,11 +32,19 @@ export interface BookPaper extends Omit<MoneyPaper, 'totalMinor' | 'moneyDirecti
   drawer: Shelf | null;
 }
 
+/** A saved record that could not be used. With an id it is a paper in no total; without, an answer about doubles. */
+export interface BookProblem {
+  id: number | null;
+  name: string;
+  reason: 'damaged' | 'newer' | 'unread';
+}
+
 export interface Book {
   /** The computer's date, so the page opens on this month. */
   today: string;
   papers: BookPaper[];
   doubles: PossibleDouble[];
+  problems: BookProblem[];
 }
 
 export interface MoneyCore {

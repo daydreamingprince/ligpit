@@ -8,7 +8,7 @@ const paper = (over: Partial<BookPaper> = {}): BookPaper => ({
   id: next++, date: '2026-12-05', store: 'Fennel & Rye', item: 'groceries', type: 'Groceries', docKind: 'receipt', drawer: 'Receipts',
   totalMinor: '1000', currency: 'PHP', moneyDirection: 'out', amountNeedsCheck: false, ...over,
 });
-const book = (papers: BookPaper[], doubles: Book['doubles'] = []): Book => ({ today: '2026-12-23', papers, doubles });
+const book = (papers: BookPaper[], doubles: Book['doubles'] = []): Book => ({ today: '2026-12-23', papers, doubles, problems: [] });
 const totals = (b: Book) => monthBook(b, '2026-12', 'out').totals.map((t) => [t.currency, t.minor]);
 const text = (rows: SheetRow[]) => JSON.stringify(rows);
 

@@ -2,7 +2,7 @@
 // so what is saved is what was read.
 import { currencyName, formatMoney, formatNumber } from '../money/money';
 import type { Book, BookPaper } from './core';
-import { addMonths, compare, groups, monthBook, monthName, monthWord, MONTHS, monthsUsed, onSide, openDoubtful, shopOf, totalsOf, why, type By, type Why, type Way } from './ledger';
+import { addMonths, compare, groups, monthBook, monthName, monthWord, MONTHS, monthsUsed, onSide, openDoubtful, shopOf, totalsOf, unreadPapers, why, type By, type Why, type Way } from './ledger';
 
 export const COVERED = '•••';
 
@@ -28,6 +28,12 @@ export const WHY: Record<Why, string> = {
 
 export type Layout = 'list' | By;
 
+export const UNREAD = {
+  damaged: 'its saved amount is damaged.',
+  newer: 'saved by a newer Ligpit. Update Ligpit to count it.',
+  unread: 'it couldn’t be opened.',
+};
+
 export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
 const amounts = (covered: boolean) => ({
@@ -36,6 +42,24 @@ const amounts = (covered: boolean) => ({
 });
 
 export const notCounted = (n: number) => `${plural(n, 'paper is', 'papers are')} not counted`;
+
+export const unreadTitle = (n: number) => `${plural(n, 'paper')} couldn’t be read`;
+
+/** Said above and below the totals, so they are never taken for all of it. */
+const incomplete = (book: Book): SheetRow[] => {
+  const n = unreadPapers(book).length;
+  return n ? [{ kind: 'note', text: `Not complete: ${unreadTitle(n)}.` }] : [];
+};
+
+const unreadRows = (book: Book): SheetRow[] => {
+  const unread = unreadPapers(book);
+  if (!unread.length) return [];
+  return [
+    { kind: 'rule' },
+    { kind: 'title', left: unreadTitle(unread.length), right: '' },
+    ...unread.map((p): SheetRow => ({ kind: 'note', text: `${p.name}: ${UNREAD[p.reason]}` })),
+  ];
+};
 
 const spokenAmount = (covered: boolean, amount: string) => (covered ? 'amount covered' : amount);
 
@@ -48,6 +72,7 @@ export function monthSheet(book: Book, month: string, way: Way, layout: Layout, 
     { kind: 'head', text: `${way === 'in' ? 'Money in' : 'Spending'} · ${monthName(month)}` },
     { kind: 'head', text: 'From papers you filed. Nothing else.', dim: true },
     { kind: 'rule' },
+    ...incomplete(book),
   ];
   const doubtful = openDoubtful(book);
   const paperRow = (p: BookPaper, extra = ''): SheetRow => {
@@ -62,7 +87,7 @@ export function monthSheet(book: Book, month: string, way: Way, layout: Layout, 
 
   if (!of.lines.length && !of.waiting.length) {
     const used = monthsUsed(book, way);
-    if (!book.papers.length) {
+    if (!book.papers.length && !unreadPapers(book).length) {
       rows.push({ kind: 'note', text: 'Nothing to print yet.' }, { kind: 'note', text: 'Drop a receipt or bill in this window. It prints here once it’s filed.' });
     } else {
       rows.push({ kind: 'note', text: `${way === 'in' ? 'No money-in papers' : 'No papers'} dated ${monthName(month)}.` });
@@ -96,6 +121,7 @@ export function monthSheet(book: Book, month: string, way: Way, layout: Layout, 
     for (const t of of.totals) rows.push({ kind: 'total', label: `TOTAL ${t.currency}${t.doubtful ? ' *' : ''}`, amount: money(t.minor, t.currency) });
     if (of.totals.some((t) => t.doubtful)) rows.push({ kind: 'note', text: '* A payment may be in this twice. It is counted each time until you answer.' });
     if (of.totals.length > 1) rows.push({ kind: 'note', text: 'Currencies are never added together.' });
+    rows.push(...incomplete(book));
   }
 
   if (of.waiting.length) {
@@ -125,7 +151,7 @@ export function monthSheet(book: Book, month: string, way: Way, layout: Layout, 
     }
   }
 
-  rows.push({ kind: 'rule' });
+  rows.push(...unreadRows(book), { kind: 'rule' });
   const count = of.lines.length + of.waiting.filter((p) => p.date).length + of.lines.reduce((n, p) => n + (of.folded.get(p.id)?.length ?? 0), 0);
   if (count) rows.push({ kind: 'head', text: `Made from ${plural(count, 'paper')} in your folder.`, dim: true });
   rows.push({ kind: 'total', label: 'Ligpit', amount: '0.00' });
@@ -138,6 +164,7 @@ export function yearSheet(book: Book, year: string, way: Way, covered: boolean):
     { kind: 'head', text: `${way === 'in' ? 'Money in' : 'Spending'} · ${year}` },
     { kind: 'head', text: 'From papers you filed. Nothing else.', dim: true },
     { kind: 'rule' },
+    ...incomplete(book),
   ];
   const sums = new Map<string, { minor: bigint; count: number; doubtful: boolean }>();
   let waiting = 0;
@@ -171,10 +198,11 @@ export function yearSheet(book: Book, year: string, way: Way, covered: boolean):
     }
     if ([...sums.values()].some((s) => s.doubtful)) rows.push({ kind: 'note', text: '* A payment may be in this twice.' });
     if (sums.size > 1) rows.push({ kind: 'note', text: 'Currencies are never added together.' });
+    rows.push(...incomplete(book));
   }
   const undated = book.papers.filter((p) => !p.date && onSide(p, way)).length;
   if (waiting) rows.push({ kind: 'note', text: `${notCounted(waiting)}. Open a month to settle them.` });
   if (undated) rows.push({ kind: 'note', text: `${plural(undated, 'paper has', 'papers have')} no date, so no month.` });
-  rows.push({ kind: 'rule' }, { kind: 'total', label: 'Ligpit', amount: '0.00' });
+  rows.push(...unreadRows(book), { kind: 'rule' }, { kind: 'total', label: 'Ligpit', amount: '0.00' });
   return rows;
 }

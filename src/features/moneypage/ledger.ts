@@ -1,7 +1,7 @@
 // What the filed papers add up to. Whole smallest units in BigInt only, and each currency on its own.
 import type { PossibleDouble } from '../../lib/ipc';
 import { toDecimal, placesOf } from '../money/money';
-import type { Book, BookPaper } from './core';
+import type { Book, BookPaper, BookProblem } from './core';
 
 export type Way = 'out' | 'in';
 /** Why a paper is in no total. */
@@ -15,6 +15,9 @@ export function why(p: BookPaper): Why | null {
   if (!p.date) return 'noDate';
   return null;
 }
+
+/** Papers missing from every total because their record could not be used. They have no date, so any month may miss them. */
+export const unreadPapers = (book: Book) => book.problems.filter((p) => p.id !== null);
 
 export const shopOf = (p: BookPaper) => p.store?.trim() || p.item?.trim() || 'No shop name';
 
@@ -152,7 +155,7 @@ export const monthsUsed = (book: Book, way: Way) =>
 const REASONS: Record<Why, string> = { noDirection: 'money out or in not known', noAmount: 'no amount', noCurrency: 'no currency', unsure: 'amount not checked', noDate: 'no date' };
 
 /** Every paper behind the receipt, the uncounted ones too. The core writes the file and stops names running as formulas. */
-export function csvRows(of: MonthBook): string[][] {
+export function csvRows(of: MonthBook, unread: BookProblem[] = []): string[][] {
   const rows = [['Date', 'Shop', 'What', 'Drawer', 'Amount', 'Currency', 'Counted', 'Why not']];
   const add = (p: BookPaper, counted: boolean, reason: string) => {
     const amount = p.totalMinor === null ? '' : toDecimal(BigInt(p.totalMinor), placesOf(p.currency));
@@ -163,5 +166,6 @@ export function csvRows(of: MonthBook): string[][] {
     for (const same of of.folded.get(p.id) ?? []) add(same, false, 'same payment as the line above');
   }
   for (const p of of.waiting) add(p, false, REASONS[why(p)!]);
+  for (const p of unread) rows.push(['', '', p.name, '', '', '', 'no', 'couldn’t be read']);
   return rows;
 }

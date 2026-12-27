@@ -6,7 +6,7 @@ import { fake, type FakePaper } from './papers';
 
 interface Extra {
   currency?: string | null;
-  way?: MoneyDirection;
+  way?: MoneyDirection | null;
   check?: boolean;
   kind?: DocKind;
 }
@@ -83,13 +83,14 @@ export function demo(rows: Row[], today = '2026-12-23') {
     pictures.push(picture);
     return {
       id, date, store, item: type.toLowerCase(), type, drawer, docKind: kind, totalMinor: minor, currency,
-      moneyDirection: extra.way ?? 'out', amountNeedsCheck: !!extra.check,
+      moneyDirection: extra.way === undefined ? 'out' : extra.way, amountNeedsCheck: !!extra.check,
     };
   });
   const same = papers.filter((p) => p.store === 'Hilltop Power' && p.totalMinor === '184000');
   const book: Book = {
     today,
     papers,
+    problems: [],
     doubles: same.length > 1
       ? [{ ids: same.map((p) => p.id), countId: same.at(-1)!.id, reason: 'Same shop, amount and reference HP-4471: a bill, a payment and a receipt.', decision: null }]
       : [],
@@ -124,6 +125,21 @@ export function demo(rows: Row[], today = '2026-12-23') {
   return { core, pictures };
 }
 
+/** A month with a paper that says neither paid nor received, and two whose records can't be used. */
+function troubled() {
+  const made = demo([...ORDINARY, ['2026-12-16', 'Padala Express', 'Transfer', '150000', { way: null }]]);
+  const read = made.core.book;
+  made.core.book = () =>
+    read().then((book) => ({
+      ...book,
+      problems: [
+        { id: 7000, name: '2026-12-03 Lantern Books receipt with a rather long name.jpg', reason: 'damaged' },
+        { id: 7001, name: 'hilltop-power.pdf', reason: 'newer' },
+      ],
+    }));
+  return made;
+}
+
 export interface MoneyPageScene {
   title: string;
   make: () => ReturnType<typeof demo>;
@@ -146,5 +162,6 @@ export const MONEYPAGE_SCENES: Record<string, MoneyPageScene> = {
   'moneypage-paper': scene('Money page, a paper brought out', () => ORDINARY, (_, click) => click('[data-line="paper:7023"]')),
   'moneypage-shop': scene('Money page, by shop', () => ORDINARY, (_, click) => click('[aria-label="Print the month as"] button:nth-child(3)')),
   'moneypage-drawer': scene('Money page, by drawer', () => ORDINARY, (_, click) => click('[aria-label="Print the month as"] button:nth-child(2)')),
+  'moneypage-problems': { title: 'Money page, papers that could not be read', make: troubled },
   'moneypage-covered': scene('Money page, amounts covered', () => ORDINARY, (key) => key('h')),
 };

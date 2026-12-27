@@ -6,11 +6,11 @@ import { PlaceHead } from '../shell/PlaceHead';
 import { shortcut } from '../shell/platform';
 import { Slip } from '../shell/Slip';
 import { tauriCore, type Book, type BookPaper, type MoneyCore } from './core';
-import { addMonths, csvRows, monthBook, monthName, monthsUsed, shopOf, why, type Way } from './ledger';
+import { addMonths, csvRows, monthBook, monthName, monthsUsed, shopOf, unreadPapers, why, type Way } from './ledger';
 import { amountOf, dayOf, Opened } from './Paper';
 import { Receipt } from './Receipt';
 import { Settle } from './Settle';
-import { monthSheet, notCounted, plural, WHY, yearSheet, type Layout } from './sheet';
+import { monthSheet, notCounted, plural, UNREAD, unreadTitle, WHY, yearSheet, type Layout } from './sheet';
 import '../money/money.css';
 import './moneypage.css';
 
@@ -197,7 +197,7 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
     // Undated papers wait in every month; in a year's file they are listed once.
     const waitingOnce = [...new Map(parts.flatMap((p) => p.waiting).map((p) => [p.id, p])).values()];
     const all = { ...parts[0]!, lines: parts.flatMap((p) => p.lines), waiting: waitingOnce };
-    void save(() => core.saveCsv(`${fileName}.csv`, csvRows(all)), 'The CSV couldn’t be saved. Try again.');
+    void save(() => core.saveCsv(`${fileName}.csv`, csvRows(all, unreadPapers(book))), 'The CSV couldn’t be saved. Try again.');
   };
   const savePdf = () => void save(() => core.savePdf(`${fileName}.pdf`, rows), 'The PDF couldn’t be saved. Try again.');
 
@@ -263,7 +263,9 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
     </div>
   );
   const doubles = view === 'month' ? (of?.doubles ?? []) : [];
-  const quiet = !open && !settling && !waiting.length && !doubles.length;
+  const unread = book ? unreadPapers(book) : [];
+  const lostAnswers = !!book?.problems.some((p) => p.id === null);
+  const quiet = !open && !settling && !waiting.length && !doubles.length && !unread.length && !lostAnswers;
 
   return (
     <div className="money mp" ref={page} tabIndex={-1} role="region" aria-label="Money">
@@ -312,6 +314,22 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
               <Opened label={open.label} papers={open.papers} covered={hidden} onLook={onLook} onClose={close} />
             ) : (
               <>
+                {unread.length > 0 && (
+                  <section className="ask mp-waiting" aria-label={unreadTitle(unread.length)}>
+                    <h3>{unreadTitle(unread.length)}</h3>
+                    <p>The totals may not be complete.</p>
+                    <ul>
+                      {unread.map((p) => (
+                        <li key={p.id}>
+                          <button type="button" onClick={() => onLook(p.id!)}>
+                            <span>{p.name}<small>{UNREAD[p.reason]}</small></span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
+                {lostAnswers && <p className="mp-quiet">A saved answer about two payments couldn’t be read. Ligpit may ask you again.</p>}
                 {waiting.length > 0 && (
                   <section className="ask mp-waiting" aria-label={notCounted(waiting.length)}>
                     <h3>{notCounted(waiting.length)}</h3>
