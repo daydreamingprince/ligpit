@@ -1,6 +1,6 @@
 //! Walking the finished file and checking every reached object on its own.
 
-use super::scan::BExpectedAnnot;
+use super::scan::{BExpectedAnnot, BExpectedAnnotKind};
 use super::*;
 use lopdf::content::Operation;
 use lopdf::{Dictionary, Object, ObjectId, Stream};
@@ -243,7 +243,11 @@ impl<'a> BOutputChecker<'a> {
             "annotation is not an indirect dictionary"
         );
         let dict = b_dict(b_out_obj(self.out, object)?)?;
-        b_allowed(dict, &["AP", "AS", "C", "F", "Rect", "Subtype", "Type"])?;
+        let allowed: &[&str] = match &expected.kind {
+            BExpectedAnnotKind::Appearance(_) => &["AP", "AS", "C", "F", "Rect", "Subtype", "Type"],
+            BExpectedAnnotKind::WebLink(_) => &["A", "Rect", "Subtype", "Type"],
+        };
+        b_allowed(dict, allowed)?;
         need!(
             UnexpectedEntry,
             b_nm(dict, b"Type") == Some(b"Annot".as_slice()),
@@ -265,29 +269,54 @@ impl<'a> BOutputChecker<'a> {
         if rect != &expected.rect {
             return fail(C::Verification, "annotation Rect differs from the source");
         }
-        let ap_obj = b_req(dict, b"AP", C::UnexpectedEntry, "annotation lacks AP")?;
-        let Object::Dictionary(ap) = ap_obj else {
-            return fail(C::UnexpectedEntry, "annotation AP is not a dictionary");
-        };
-        need!(
-            UnexpectedEntry,
-            ap.len() == 1 && ap.get(b"N").is_ok(),
-            "annotation AP has more than the normal appearance"
-        );
-        let normal = b_req(ap, b"N", C::UnexpectedEntry, "annotation AP lacks N")?;
-        let content = self.validate_form_object(normal, 1)?;
-        if content != expected.content {
-            return fail(
-                C::Verification,
-                "annotation appearance differs from the source",
-            );
-        }
-        for (key, value) in dict.iter() {
-            if matches!(key.as_slice(), b"AS" | b"C" | b"F") {
-                self.validate_support(value, 1)?;
+        match &expected.kind {
+            BExpectedAnnotKind::WebLink(uri) => {
+                let action_obj = b_req(dict, b"A", C::UnexpectedEntry, "web link lacks action")?;
+                let Object::Dictionary(action) = action_obj else {
+                    return fail(C::UnexpectedEntry, "web link action is not a dictionary");
+                };
+                b_allowed(action, &["S", "URI"])?;
+                need!(
+                    UnexpectedEntry,
+                    b_nm(action, b"S") == Some(b"URI".as_slice()),
+                    "web link action is not a URI action"
+                );
+                let uri_obj = b_req(action, b"URI", C::UnexpectedEntry, "web link lacks URI")?;
+                let Object::String(actual_uri, _) = uri_obj else {
+                    return fail(C::UnexpectedEntry, "web link URI is not a string");
+                };
+                if actual_uri != uri {
+                    return fail(C::Verification, "web link URI differs from the source");
+                }
+                self.check_output_string(actual_uri)?;
+                Ok(())
+            }
+            BExpectedAnnotKind::Appearance(content) => {
+                let ap_obj = b_req(dict, b"AP", C::UnexpectedEntry, "annotation lacks AP")?;
+                let Object::Dictionary(ap) = ap_obj else {
+                    return fail(C::UnexpectedEntry, "annotation AP is not a dictionary");
+                };
+                need!(
+                    UnexpectedEntry,
+                    ap.len() == 1 && ap.get(b"N").is_ok(),
+                    "annotation AP has more than the normal appearance"
+                );
+                let normal = b_req(ap, b"N", C::UnexpectedEntry, "annotation AP lacks N")?;
+                let actual_content = self.validate_form_object(normal, 1)?;
+                if &actual_content != content {
+                    return fail(
+                        C::Verification,
+                        "annotation appearance differs from the source",
+                    );
+                }
+                for (key, value) in dict.iter() {
+                    if matches!(key.as_slice(), b"AS" | b"C" | b"F") {
+                        self.validate_support(value, 1)?;
+                    }
+                }
+                Ok(())
             }
         }
-        Ok(())
     }
 
     fn validate_ops_and_resources(

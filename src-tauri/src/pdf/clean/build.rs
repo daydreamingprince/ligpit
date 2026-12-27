@@ -93,7 +93,24 @@ impl Cleaner<'_, '_> {
             let Some(subtype) = nm(&annot, b"Subtype").map(|name| name.to_vec()) else {
                 return fail(C::UnsupportedStructure, "annotation lacks Subtype");
             };
-            if subtype == b"Link" || subtype == b"Popup" {
+            if subtype == b"Popup" {
+                continue;
+            }
+            if subtype == b"Link" {
+                if let Some(uri) = self.web_link_uri(&annot)? {
+                    if let Some(rect) = self.link_rect(&annot)? {
+                        let fresh = dictionary! {
+                            "Type" => "Annot",
+                            "Subtype" => "Link",
+                            "Rect" => rect,
+                            "A" => Object::Dictionary(dictionary! {
+                                "S" => Object::Name(b"URI".to_vec()),
+                                "URI" => uri,
+                            }),
+                        };
+                        kept.push(Object::Reference(self.out_add(Object::Dictionary(fresh))?));
+                    }
+                }
                 continue;
             }
             let Ok(ap_obj) = annot.get(b"AP") else {
@@ -141,6 +158,41 @@ impl Cleaner<'_, '_> {
             kept.push(Object::Reference(self.out_add(Object::Dictionary(fresh))?));
         }
         Ok(if kept.is_empty() { None } else { Some(kept) })
+    }
+
+    fn web_link_uri(&self, annot: &Dictionary) -> Res<Option<Object>> {
+        let Ok(action_obj) = annot.get(b"A") else {
+            return Ok(None);
+        };
+        let (_, action) = self.deref_id(action_obj)?;
+        let Object::Dictionary(action) = action else {
+            return Ok(None);
+        };
+        if nm(&action, b"S") != Some(b"URI".as_slice()) {
+            return Ok(None);
+        }
+        let Ok(uri_obj) = action.get(b"URI") else {
+            return Ok(None);
+        };
+        let (_, uri) = self.deref_id(uri_obj)?;
+        let Object::String(bytes, _) = &uri else {
+            return Ok(None);
+        };
+        if !is_web_uri(bytes) {
+            return Ok(None);
+        }
+        Ok(Some(uri))
+    }
+
+    fn link_rect(&self, annot: &Dictionary) -> Res<Option<Object>> {
+        let Ok(rect_obj) = annot.get(b"Rect") else {
+            return Ok(None);
+        };
+        let (_, rect) = self.deref_id(rect_obj)?;
+        if !matches!(rect, Object::Array(_)) {
+            return Ok(None);
+        }
+        Ok(Some(rect))
     }
 
     pub(super) fn import_xobject(

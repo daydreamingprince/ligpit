@@ -1,6 +1,7 @@
 //! Scanning each source page independently to learn what it uses.
 
 use super::*;
+use crate::pdf::clean::is_web_uri;
 use lopdf::content::Operation;
 use lopdf::{Document, Object, ObjectId};
 use std::collections::BTreeSet;
@@ -15,10 +16,15 @@ pub(super) struct BUsage {
     pub(super) seen_support: BTreeSet<ObjectId>,
 }
 
+pub(super) enum BExpectedAnnotKind {
+    Appearance(Vec<u8>),
+    WebLink(Vec<u8>),
+}
+
 pub(super) struct BExpectedAnnot {
     pub(super) subtype: Vec<u8>,
     pub(super) rect: Object,
-    pub(super) content: Vec<u8>,
+    pub(super) kind: BExpectedAnnotKind,
 }
 
 pub(super) struct BSourcePage {
@@ -471,6 +477,12 @@ impl<'a> SrcScan<'a> {
                     return Ok(());
                 }
                 let target = b_obj(doc, object)?;
+                // Link destinations point at pages; those pages do not belong to this annotation.
+                if let Object::Dictionary(dict) = target {
+                    if matches!(b_nm(dict, b"Type"), Some(b"Page" | b"Pages")) {
+                        return Ok(());
+                    }
+                }
                 self.annot(target, res, depth + 1, seen)
             }
             Object::Dictionary(dict) => {
@@ -532,7 +544,17 @@ pub(super) fn b_expected_annots(doc: &Document, page: &Dictionary) -> Res<Vec<BE
         let Some(subtype) = b_nm(annot, b"Subtype").map(|name| name.to_vec()) else {
             return fail(C::UnsupportedStructure, "annotation lacks Subtype");
         };
-        if subtype == b"Link" || subtype == b"Popup" {
+        if subtype == b"Popup" {
+            continue;
+        }
+        if subtype == b"Link" {
+            if let Some((rect, uri)) = b_web_link(doc, annot)? {
+                out.push(BExpectedAnnot {
+                    subtype,
+                    rect,
+                    kind: BExpectedAnnotKind::WebLink(uri),
+                });
+            }
             continue;
         }
         let Ok(ap_obj) = annot.get(b"AP") else {
@@ -569,10 +591,40 @@ pub(super) fn b_expected_annots(doc: &Document, page: &Dictionary) -> Res<Vec<BE
         out.push(BExpectedAnnot {
             subtype,
             rect,
-            content: b_decode(chosen_stream)?,
+            kind: BExpectedAnnotKind::Appearance(b_decode(chosen_stream)?),
         });
     }
     Ok(out)
+}
+
+fn b_web_link(doc: &Document, annot: &Dictionary) -> Res<Option<(Object, Vec<u8>)>> {
+    let Ok(action_obj) = annot.get(b"A") else {
+        return Ok(None);
+    };
+    let action = match b_obj(doc, action_obj)? {
+        Object::Dictionary(action) => action,
+        _ => return Ok(None),
+    };
+    if b_nm(action, b"S") != Some(b"URI".as_slice()) {
+        return Ok(None);
+    }
+    let Ok(uri_obj) = action.get(b"URI") else {
+        return Ok(None);
+    };
+    let Object::String(bytes, _) = b_obj(doc, uri_obj)? else {
+        return Ok(None);
+    };
+    if !is_web_uri(bytes) {
+        return Ok(None);
+    }
+    let Ok(rect_obj) = annot.get(b"Rect") else {
+        return Ok(None);
+    };
+    let rect = b_obj(doc, rect_obj)?.clone();
+    if !matches!(rect, Object::Array(_)) {
+        return Ok(None);
+    }
+    Ok(Some((rect, bytes.clone())))
 }
 
 pub(super) fn b_scan_source_page(doc: &Document, page_id: ObjectId) -> Res<BSourcePage> {

@@ -310,6 +310,21 @@ fn nm<'a>(d: &'a Dictionary, key: &[u8]) -> Option<&'a [u8]> {
     d.get(key).ok().and_then(|v| v.as_name().ok())
 }
 
+// Keep only plain printable web URLs; anything doubtful is dropped like other links.
+pub(super) fn is_web_uri(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || !bytes.iter().all(|byte| (0x21..=0x7e).contains(byte)) {
+        return false;
+    }
+    let rest = if bytes.len() > 7 && bytes[..7].eq_ignore_ascii_case(b"http://") {
+        &bytes[7..]
+    } else if bytes.len() > 8 && bytes[..8].eq_ignore_ascii_case(b"https://") {
+        &bytes[8..]
+    } else {
+        return false;
+    };
+    !rest.is_empty()
+}
+
 fn int(d: &Dictionary, key: &[u8]) -> Option<i64> {
     d.get(key).ok().and_then(|v| v.as_i64().ok())
 }
