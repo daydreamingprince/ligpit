@@ -933,6 +933,11 @@ fn phone_snap_scripts_send_only_the_listed_calls_to_their_own_origin() {
             "serviceWorker",
             "importScripts",
             "import",
+            "BroadcastChannel",
+            "MessageChannel",
+            "postMessage",
+            "RTCDataChannel",
+            "navigator",
             "Image",
             "Audio",
             "src",
@@ -976,5 +981,21 @@ fn phone_snap_scripts_send_only_the_listed_calls_to_their_own_origin() {
     assert_eq!(words(&send, "ask"), calls.len(), "ask() has other uses");
     for call in calls {
         assert_eq!(send.matches(call).count(), 1, "missing or repeated: {call}");
+    }
+
+    // The phone may keep only its own number and the computer's number for this code.
+    // The secret and derived keys stay in memory.
+    assert_eq!(send.matches("'ligpit-phone'").count(), 2);
+    assert_eq!(
+        send.matches("keptCode = { s: hex(s), c: hex(c) };").count(),
+        1
+    );
+    for line in send
+        .lines()
+        .filter(|line| line.contains("localStorage") || line.contains("keptCode"))
+    {
+        for hidden in ["secret", "ikm", "request", "answer"] {
+            assert_eq!(words(line, hidden), 0, "{hidden} kept on the phone: {line}");
+        }
     }
 }
