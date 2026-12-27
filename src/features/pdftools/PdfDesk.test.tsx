@@ -41,6 +41,17 @@ test('a full disk and an unknown failure say what happened', async () => {
   }
 });
 
+test('an unsafe removal and a missing page show their own words', async () => {
+  expect(REFUSALS.cannotRemoveSafely).toBe('Ligpit cannot remove pages from this PDF safely. Nothing was saved. Your PDF has not changed.');
+  expect(REFUSALS.pageOutOfRange).toBe("This page isn't in the file.");
+  for (const [code, words] of [['cannotRemoveSafely', REFUSALS.cannotRemoveSafely], ['pageOutOfRange', REFUSALS.pageOutOfRange]] as const) {
+    render(<PdfDesk core={core(refusing(code))} start={['a']} />);
+    fireEvent.click(await save());
+    expect((await screen.findByRole('alert')).textContent).toBe(words);
+    cleanup();
+  }
+});
+
 test('a file from the Inbox is said to be on the desk', async () => {
   render(<PdfDesk core={core(saved, { folder: 'Inbox' })} start={['a']} />);
   fireEvent.click(await save());

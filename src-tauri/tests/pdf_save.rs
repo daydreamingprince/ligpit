@@ -2,7 +2,9 @@
 
 mod common;
 
+use common::pdf_clean_fixtures::{add_helvetica, marker_image, page_object, save, stream_text};
 use common::pdf_clean_fixtures_more::build_text_pages;
+use common::pdf_clean_fixtures_ui::build_shared_embedded_font_fixture;
 use common::pdf_clean_fonts::build_shared_truetype_removed_encodings_fixture;
 use common::{entry_names, make_dir_link, read_file, temp_dir, write_file, WAIT_TIMEOUT};
 use image::DynamicImage;
@@ -309,6 +311,235 @@ fn damaged_page_pdf() -> Vec<u8> {
     let mut bytes = Vec::new();
     doc.save_to(&mut bytes).expect("damaged PDF saves");
     bytes
+}
+
+fn split_scan_pdf() -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let picture = doc.add_object(marker_image("SHARED-SPLIT-PICTURE", 20, 20));
+    let resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+        "XObject" => dictionary! { "Im0" => picture },
+    });
+    let content = doc.add_object(stream_text("q 612 0 0 792 0 0 cm /Im0 Do Q"));
+    let mut kids = Vec::new();
+    for crop in [[0, 0, 306, 792], [306, 0, 612, 792]] {
+        let mut page = page_object(
+            pages_id,
+            Some(Object::Reference(resources)),
+            Object::Reference(content),
+            None,
+        );
+        page.set(
+            "CropBox",
+            crop.iter().map(|&v| Object::Integer(v)).collect::<Vec<_>>(),
+        );
+        kids.push(Object::Reference(doc.add_object(page)));
+    }
+    doc.objects.insert(
+        pages_id,
+        dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => 2 }.into(),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+fn disk_full_error() -> io::Error {
+    #[cfg(windows)]
+    {
+        io::Error::from_raw_os_error(112)
+    }
+    #[cfg(not(windows))]
+    {
+        io::Error::from_raw_os_error(28)
+    }
+}
+
+#[test]
+fn save_pdfs_maps_engine_refusals_without_leaving_files() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-refusals");
+    let (state, vault) = quiet_state(&temp);
+    let split = split_scan_pdf();
+    let type3 = build_shared_embedded_font_fixture(true);
+    write_pdfs(
+        &vault,
+        &[
+            ("Inbox/split.pdf", split.clone()),
+            ("Inbox/type3.pdf", type3.clone()),
+        ],
+    );
+    rebuild_and_wait(&state);
+    let split_id = id_named(&state, "split.pdf");
+    let type3_id = id_named(&state, "type3.pdf");
+    assert_eq!(open_id(&state, &split_id), vec![false, false]);
+    assert_eq!(open_id(&state, &type3_id), vec![false, false]);
+    let names_before: Vec<String> = state
+        .list_pdfs()
+        .expect("list PDFs")
+        .into_iter()
+        .map(|paper| paper.name)
+        .collect();
+
+    let check_unchanged = |label: &str| {
+        assert!(!vault.join("Refused").exists(), "{label}: folder removed");
+        assert!(
+            journal_names(&vault).is_empty(),
+            "{label}: save journal removed"
+        );
+        assert!(
+            leftovers(&vault).is_empty(),
+            "{label}: leftovers {:?}",
+            leftovers(&vault)
+        );
+        assert_eq!(read_file(&vault.join("Inbox/split.pdf")), split);
+        assert_eq!(read_file(&vault.join("Inbox/type3.pdf")), type3);
+        let names_after: Vec<String> = state
+            .list_pdfs()
+            .expect("list PDFs")
+            .into_iter()
+            .map(|paper| paper.name)
+            .collect();
+        assert_eq!(names_after, names_before, "{label}: index unchanged");
+    };
+
+    let hidden = vec![file("hidden", "Refused/Deep", vec![page(&split_id, 0, 0)])];
+    let error = state
+        .save_pdfs(&hidden, "job-hidden")
+        .expect_err("hidden shared content is refused");
+    assert_eq!(error.code, "removedContentRemains");
+    assert_eq!(
+        error.message,
+        "Part of a page you left out may still be inside the new file, so Ligpit did not hand it over."
+    );
+    check_unchanged("hidden");
+
+    let unsafe_font = vec![file("unsafe", "Refused", vec![page(&type3_id, 0, 0)])];
+    let error = state
+        .save_pdfs(&unsafe_font, "job-type3")
+        .expect_err("shared Type 3 font is refused");
+    assert_eq!(error.code, "cannotRemoveSafely");
+    assert_eq!(
+        error.message,
+        "Ligpit cannot remove pages from this PDF safely. Nothing was saved. Your PDF has not changed."
+    );
+    check_unchanged("type3");
+}
+
+#[test]
+fn save_pdfs_maps_disk_full_and_rolls_back_all_files() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-disk-full");
+    let (state, vault) = quiet_state(&temp);
+    let source = build_text_pages(&["FULL-DISK"]);
+    write_pdfs(&vault, &[("Inbox/source.pdf", source.clone())]);
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let files = vec![
+        file("one.pdf", "Full/Deep", vec![page(&source_id, 0, 0)]),
+        file("two.pdf", "Full/Deep", vec![page(&source_id, 0, 0)]),
+    ];
+    let check_clean = |label: &str| {
+        assert!(!vault.join("Full").exists(), "{label}: folder removed");
+        assert!(!vault.join("one.pdf").exists(), "{label}: one.pdf absent");
+        assert!(!vault.join("two.pdf").exists(), "{label}: two.pdf absent");
+        assert!(
+            journal_names(&vault).is_empty(),
+            "{label}: save journal removed"
+        );
+        assert!(
+            leftovers(&vault).is_empty(),
+            "{label}: leftovers {:?}",
+            leftovers(&vault)
+        );
+        assert_eq!(read_file(&vault.join("Inbox/source.pdf")), source);
+        let papers = state.list_pdfs().expect("list PDFs");
+        assert!(!papers.iter().any(|paper| paper.name == "one.pdf"));
+        assert!(!papers.iter().any(|paper| paper.name == "two.pdf"));
+    };
+
+    {
+        let _cleanup = FaultCleanup;
+        let mut seen = 0;
+        ligpit_lib::fsops::testing::set_fault(move |point| {
+            if point == ligpit_lib::fsops::testing::FaultPoint::MidCopyRead {
+                seen += 1;
+                if seen == 2 {
+                    return Some(disk_full_error());
+                }
+            }
+            None
+        });
+        assert_eq!(
+            code_of(state.save_pdfs(&files, "job-full-mid-copy")),
+            "diskFull"
+        );
+    }
+    check_clean("mid-copy");
+
+    {
+        let _cleanup = FaultCleanup;
+        let mut seen = 0;
+        ligpit_lib::fsops::testing::set_fault(move |point| {
+            if point == ligpit_lib::fsops::testing::FaultPoint::BeforePublish {
+                seen += 1;
+                if seen == 2 {
+                    return Some(disk_full_error());
+                }
+            }
+            None
+        });
+        assert_eq!(
+            code_of(state.save_pdfs(&files, "job-full-before-publish")),
+            "diskFull"
+        );
+    }
+    check_clean("before-publish");
+
+    {
+        let _cleanup = FaultCleanup;
+        ligpit_lib::fsops::testing::set_publish_strategy(
+            ligpit_lib::fsops::testing::PublishStrategy::ForceReserveFallback,
+        );
+        let mut seen = 0;
+        ligpit_lib::fsops::testing::set_fault(move |point| {
+            if point == ligpit_lib::fsops::testing::FaultPoint::AfterReserveCreate {
+                seen += 1;
+                if seen == 2 {
+                    return Some(disk_full_error());
+                }
+            }
+            None
+        });
+        assert_eq!(
+            code_of(state.save_pdfs(&files, "job-full-reserve")),
+            "diskFull"
+        );
+    }
+    check_clean("reserve");
+
+    {
+        let _cleanup = FaultCleanup;
+        let mut seen = 0;
+        ligpit_lib::fsops::testing::set_fault(move |point| {
+            if point == ligpit_lib::fsops::testing::FaultPoint::BeforeVerify {
+                seen += 1;
+                if seen == 1 {
+                    return Some(io::Error::other("verify stopped"));
+                }
+            }
+            None
+        });
+        assert_eq!(
+            code_of(state.save_pdfs(&files, "job-verify-fail")),
+            "saveFailed"
+        );
+    }
+    check_clean("verify-fail");
 }
 
 #[test]

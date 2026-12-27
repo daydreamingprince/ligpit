@@ -264,6 +264,27 @@ fn save_failed() -> CommandError {
     CommandError::new("saveFailed", "It could not be saved. No new file was made.")
 }
 
+fn disk_full() -> CommandError {
+    CommandError::new(
+        "diskFull",
+        "The disk is full, so nothing was saved. Free some space, then save again.",
+    )
+}
+
+fn removed_content_remains() -> CommandError {
+    CommandError::new(
+        "removedContentRemains",
+        "Part of a page you left out may still be inside the new file, so Ligpit did not hand it over.",
+    )
+}
+
+fn cannot_remove_safely() -> CommandError {
+    CommandError::new(
+        "cannotRemoveSafely",
+        "Ligpit cannot remove pages from this PDF safely. Nothing was saved. Your PDF has not changed.",
+    )
+}
+
 fn file_moved() -> CommandError {
     CommandError::new(
         "fileMoved",
@@ -294,6 +315,81 @@ fn map_clean_refusal(error: CleanRefusal) -> CommandError {
     match error.code {
         CleanRefusalCode::Cancelled => cancelled(),
         CleanRefusalCode::PageOutOfRange => page_out_of_range(),
+        CleanRefusalCode::SharedHiddenContent
+        | CleanRefusalCode::RemovedStreamContent
+        | CleanRefusalCode::RemovedTextString => removed_content_remains(),
+        CleanRefusalCode::Io | CleanRefusalCode::EmptySelection => save_failed(),
+        CleanRefusalCode::UnreadableSource
+        | CleanRefusalCode::EncryptedSource
+        | CleanRefusalCode::DamagedSource
+        | CleanRefusalCode::ContentUnreadable
+        | CleanRefusalCode::ContentParse
+        | CleanRefusalCode::MissingResource
+        | CleanRefusalCode::UnsupportedOperator
+        | CleanRefusalCode::UnsupportedStructure
+        | CleanRefusalCode::SharedEmbeddedFont
+        | CleanRefusalCode::TooDeepOrCyclic
+        | CleanRefusalCode::UnexpectedObject
+        | CleanRefusalCode::UnexpectedStructure
+        | CleanRefusalCode::UnexpectedEntry
+        | CleanRefusalCode::UnusedResource
+        | CleanRefusalCode::OutputUnreadable
+        | CleanRefusalCode::Verification => cannot_remove_safely(),
+    }
+}
+
+fn is_storage_full(error: &std::io::Error) -> bool {
+    if matches!(error.kind(), std::io::ErrorKind::StorageFull) {
+        return true;
+    }
+    matches!(error.raw_os_error(), Some(28) | Some(112))
+}
+
+fn map_io_error(error: &std::io::Error) -> CommandError {
+    if is_storage_full(error) {
+        disk_full()
+    } else {
+        save_failed()
+    }
+}
+
+fn fs_error_io_source(error: &FsError) -> Option<&std::io::Error> {
+    match error {
+        FsError::SourceRead { source, .. }
+        | FsError::SourceDelete { source, .. }
+        | FsError::DestinationWrite { source, .. }
+        | FsError::Flush { source, .. }
+        | FsError::Publish { source, .. }
+        | FsError::PartialCleanup { source, .. }
+        | FsError::Discard { source, .. }
+        | FsError::CaseRenameUnsupported { source, .. }
+        | FsError::SyncDirectory { source, .. }
+        | FsError::Hash { source, .. } => Some(source),
+        FsError::SourceSymlink { .. }
+        | FsError::SourceNotRegular { .. }
+        | FsError::SourceUnstable { .. }
+        | FsError::SourceChanged { .. }
+        | FsError::SourceCheck { .. }
+        | FsError::MovePublished { .. }
+        | FsError::PublishedChanged { .. }
+        | FsError::Verify { .. }
+        | FsError::PathTooLong { .. }
+        | FsError::DestinationLink { .. }
+        | FsError::DestinationNotDir { .. }
+        | FsError::NameTaken { .. } => None,
+    }
+}
+
+fn map_fs_error(error: &FsError) -> CommandError {
+    match fs_error_io_source(error) {
+        Some(source) if is_storage_full(source) => disk_full(),
+        _ => save_failed(),
+    }
+}
+
+fn map_metadata_error(error: metadata::MetadataError) -> CommandError {
+    match error {
+        metadata::MetadataError::Io { source, .. } => map_io_error(&source),
         _ => save_failed(),
     }
 }
@@ -416,7 +512,7 @@ fn relative_in_vault(root: &Path, path: &Path) -> Option<String> {
 
 fn allocate_temp_paths(session: &VaultSession, count: usize) -> Result<Vec<PathBuf>, CommandError> {
     let stash = session.root.join(".ligpit");
-    fsops::ensure_dir(&stash).map_err(|_| save_failed())?;
+    fsops::ensure_dir(&stash).map_err(|error| map_fs_error(&error))?;
     let mut chosen = Vec::with_capacity(count);
     for _ in 0..count {
         let mut found = None;
@@ -480,7 +576,7 @@ struct SaveJournal {
 impl SaveJournal {
     fn create(root: &Path, job_id: &str, temps: Vec<String>) -> Result<Self, CommandError> {
         let stash = root.join(".ligpit");
-        fsops::ensure_dir(&stash).map_err(|_| save_failed())?;
+        fsops::ensure_dir(&stash).map_err(|error| map_fs_error(&error))?;
         let mut journal_path = None;
         for _ in 0..32 {
             let nonce: u64 = rand::random();
@@ -509,7 +605,7 @@ impl SaveJournal {
 
     fn write(&self) -> Result<(), CommandError> {
         let bytes = serde_json::to_vec(&self.record).map_err(|_| save_failed())?;
-        metadata::atomic_replace_file(&self.path, &bytes).map_err(|_| save_failed())
+        metadata::atomic_replace_file(&self.path, &bytes).map_err(map_metadata_error)
     }
 
     fn remove(&self) -> bool {
@@ -773,8 +869,11 @@ fn place_files(
         created_folders.push(root.join(rel));
     }
     for folder in &folders {
-        if !folder.is_empty() && ensure_real_folders(root, folder).is_err() {
-            return Err(save_failed());
+        if folder.is_empty() {
+            continue;
+        }
+        if let Err(error) = ensure_real_folders(root, folder) {
+            return Err(map_fs_error(&error));
         }
     }
 
@@ -797,9 +896,9 @@ fn place_files(
             if cancel.load(Ordering::SeqCst) {
                 return Err(cancelled());
             }
-            let candidate =
-                fsops::next_available_name(&dir, &item.name).map_err(|_| save_failed())?;
-            let sha256 = fsops::sha256_file(temp).map_err(|_| save_failed())?;
+            let candidate = fsops::next_available_name(&dir, &item.name)
+                .map_err(|error| map_fs_error(&error))?;
+            let sha256 = fsops::sha256_file(temp).map_err(|error| map_fs_error(&error))?;
             let planned_rel = if item.folder.is_empty() {
                 candidate.clone()
             } else {
@@ -811,9 +910,9 @@ fn place_files(
                 identity: None,
                 temp: temp_rel.clone(),
             });
-            if journal.write().is_err() {
+            if let Err(error) = journal.write() {
                 journal.record.files.pop();
-                return Err(save_failed());
+                return Err(error);
             }
             match fsops::copy_into_dir_exact(temp, &dir, &candidate) {
                 Ok(result) => {
@@ -831,8 +930,8 @@ fn place_files(
                         entry.sha256 = result.sha256;
                         entry.identity = identity;
                     }
-                    if journal.write().is_err() {
-                        return Err(save_failed());
+                    if let Err(error) = journal.write() {
+                        return Err(error);
                     }
                     pause_after_publish(job_id);
                     let name = result
@@ -846,8 +945,8 @@ fn place_files(
                 }
                 Err(FsError::NameTaken { .. }) => {
                     journal.record.files.pop();
-                    if journal.write().is_err() {
-                        return Err(save_failed());
+                    if let Err(error) = journal.write() {
+                        return Err(error);
                     }
                 }
                 Err(error) => {
@@ -863,7 +962,7 @@ fn place_files(
                                 .unwrap_or(0),
                         });
                     }
-                    return Err(save_failed());
+                    return Err(map_fs_error(&error));
                 }
             }
         }
@@ -1640,5 +1739,203 @@ pub(crate) fn recover_pdf_save_journals(root: &Path) {
             let _ = fs::remove_file(&journal_path);
             sync_directory(&dir);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+
+    const SAVE_FAILED: &str = "It could not be saved. No new file was made.";
+    const REMOVED_CONTENT: &str =
+        "Part of a page you left out may still be inside the new file, so Ligpit did not hand it over.";
+    const CANNOT_REMOVE_SAFELY: &str =
+        "Ligpit cannot remove pages from this PDF safely. Nothing was saved. Your PDF has not changed.";
+    const DISK_FULL: &str =
+        "The disk is full, so nothing was saved. Free some space, then save again.";
+
+    fn assert_error(error: CommandError, code: &str, message: &str, context: &str) {
+        assert_eq!(error.code, code, "{context}");
+        assert_eq!(error.message, message, "{context}");
+    }
+
+    #[test]
+    fn every_engine_refusal_maps_to_a_code_and_sentence() {
+        let cases = [
+            (
+                CleanRefusalCode::Cancelled,
+                "cancelled",
+                "Cancelled. No new file was saved.",
+            ),
+            (
+                CleanRefusalCode::PageOutOfRange,
+                "pageOutOfRange",
+                "This page isn't in the file.",
+            ),
+            (
+                CleanRefusalCode::SharedHiddenContent,
+                "removedContentRemains",
+                REMOVED_CONTENT,
+            ),
+            (
+                CleanRefusalCode::RemovedStreamContent,
+                "removedContentRemains",
+                REMOVED_CONTENT,
+            ),
+            (
+                CleanRefusalCode::RemovedTextString,
+                "removedContentRemains",
+                REMOVED_CONTENT,
+            ),
+            (CleanRefusalCode::Io, "saveFailed", SAVE_FAILED),
+            (CleanRefusalCode::EmptySelection, "saveFailed", SAVE_FAILED),
+            (
+                CleanRefusalCode::UnreadableSource,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+            (
+                CleanRefusalCode::EncryptedSource,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+            (
+                CleanRefusalCode::DamagedSource,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+            (
+                CleanRefusalCode::ContentUnreadable,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+            (
+                CleanRefusalCode::ContentParse,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+            (
+                CleanRefusalCode::MissingResource,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+            (
+                CleanRefusalCode::UnsupportedOperator,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+            (
+                CleanRefusalCode::UnsupportedStructure,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+            (
+                CleanRefusalCode::SharedEmbeddedFont,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+            (
+                CleanRefusalCode::TooDeepOrCyclic,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+            (
+                CleanRefusalCode::UnexpectedObject,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+            (
+                CleanRefusalCode::UnexpectedStructure,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+            (
+                CleanRefusalCode::UnexpectedEntry,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+            (
+                CleanRefusalCode::UnusedResource,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+            (
+                CleanRefusalCode::OutputUnreadable,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+            (
+                CleanRefusalCode::Verification,
+                "cannotRemoveSafely",
+                CANNOT_REMOVE_SAFELY,
+            ),
+        ];
+        assert_eq!(cases.len(), 23);
+        for (code, expected_code, expected_message) in cases {
+            assert_error(
+                map_clean_refusal(CleanRefusal::new(code, "detail")),
+                expected_code,
+                expected_message,
+                code.as_str(),
+            );
+        }
+    }
+
+    #[test]
+    fn storage_full_errors_become_disk_full_and_others_stay_generic() {
+        let full = [
+            io::Error::new(io::ErrorKind::StorageFull, "full"),
+            io::Error::from_raw_os_error(28),
+            io::Error::from_raw_os_error(112),
+        ];
+        for error in full {
+            assert_error(
+                map_io_error(&error),
+                "diskFull",
+                DISK_FULL,
+                &format!("{error:?}"),
+            );
+        }
+        let other = io::Error::other("other");
+        assert_error(map_io_error(&other), "saveFailed", SAVE_FAILED, "other io");
+
+        let fs_full = FsError::Publish {
+            path: PathBuf::from("out.pdf"),
+            source: io::Error::from_raw_os_error(28),
+        };
+        assert_error(
+            map_fs_error(&fs_full),
+            "diskFull",
+            DISK_FULL,
+            "fs publish full",
+        );
+        let fs_verify = FsError::Verify {
+            path: PathBuf::from("out.pdf"),
+            reason: "bad".to_string(),
+        };
+        assert_error(
+            map_fs_error(&fs_verify),
+            "saveFailed",
+            SAVE_FAILED,
+            "fs verify",
+        );
+
+        let metadata_full = metadata::MetadataError::Io {
+            path: PathBuf::from("journal.json"),
+            source: io::Error::from_raw_os_error(112),
+        };
+        assert_error(
+            map_metadata_error(metadata_full),
+            "diskFull",
+            DISK_FULL,
+            "metadata full",
+        );
+        assert_error(
+            map_metadata_error(metadata::MetadataError::InvalidHash),
+            "saveFailed",
+            SAVE_FAILED,
+            "metadata other",
+        );
     }
 }

@@ -84,6 +84,8 @@ export const REFUSALS = {
   fileMoved: 'A file was moved or changed since you chose it. Nothing was saved. Choose the papers again.',
   // save_pdfs
   removedContentRemains: 'Part of a page you left out may still be inside the new file, so Ligpit did not hand it over.',
+  cannotRemoveSafely: 'Ligpit cannot remove pages from this PDF safely. Nothing was saved. Your PDF has not changed.',
+  pageOutOfRange: "This page isn't in the file.",
   pageDamaged: 'A damaged page could not be copied. Nothing was saved. Remove that page and save again.',
   diskFull: 'The disk is full, so nothing was saved. Free some space, then save again.',
   cancelled: 'Cancelled. No new file was saved.',
