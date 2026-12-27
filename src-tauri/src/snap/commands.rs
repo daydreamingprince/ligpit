@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -206,23 +207,24 @@ impl AppState {
         }
     }
 
-    pub fn snap_stop(&self) {
-        let runtime = self
+    fn take_snap_for_stop(&self) -> Option<SnapRuntime> {
+        let mut slot = self
             .snap
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.snap_epoch.fetch_add(1, Ordering::SeqCst);
+        slot.take()
+    }
+
+    pub fn snap_stop(&self) {
+        let runtime = self.take_snap_for_stop();
         if let Some(runtime) = runtime {
             runtime.stop();
         }
     }
 
     pub(crate) fn snap_stop_for_exit(&self) {
-        let runtime = self
-            .snap
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let runtime = self.take_snap_for_stop();
         if let Some(runtime) = runtime {
             runtime.stop_within(EXIT_STOP_LIMIT);
         }
@@ -236,6 +238,13 @@ impl AppState {
         importer: Arc<dyn PhotoImporter>,
         chosen: Option<Ipv4Addr>,
     ) -> Result<SnapSession, CommandError> {
+        let epoch = {
+            let _slot = self
+                .snap
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.snap_epoch.load(Ordering::SeqCst)
+        };
         let vault = self.session()?;
         let found: Vec<Ipv4Addr> = finder
             .lan_ipv4()
@@ -307,10 +316,17 @@ impl AppState {
                     "Phone Snap couldn't start.",
                 ));
             }
-            self.snap
+            let mut slot = self
+                .snap
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .replace(runtime)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.snap_epoch.load(Ordering::SeqCst) != epoch {
+                return Err(CommandError::new(
+                    "snapFailed",
+                    "Phone Snap couldn't start.",
+                ));
+            }
+            slot.replace(runtime)
         };
         if let Some(old) = old {
             let _ = tokio::task::spawn_blocking(move || old.stop()).await;
@@ -420,6 +436,77 @@ mod tests {
         fn lan_ipv4(&self) -> Vec<Ipv4Addr> {
             vec![Ipv4Addr::LOCALHOST]
         }
+    }
+
+    #[test]
+    fn stop_cancels_a_start_that_has_not_installed_its_session() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let vault = dir.path().join("Vault");
+            let app_data = dir.path().join("app-data");
+            std::fs::create_dir_all(&app_data).unwrap();
+            crate::vault::create_vault(&vault).unwrap();
+            let state = Arc::new(AppState::new(
+                &app_data,
+                Arc::new(crate::ocr::UnavailableEngine),
+            ));
+            state.vault_use_existing(&vault).unwrap();
+            let importer = Arc::new(crate::snap::InboxImporter {
+                inbox_dir: vault.join("Inbox"),
+            });
+            struct SignalingFinder(std::sync::Arc<std::sync::atomic::AtomicBool>);
+            impl AddressFinder for SignalingFinder {
+                fn lan_ipv4(&self) -> Vec<Ipv4Addr> {
+                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                    vec![Ipv4Addr::LOCALHOST]
+                }
+            }
+            let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let finder = SignalingFinder(std::sync::Arc::clone(&seen));
+            let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let holder = {
+                let state = Arc::clone(&state);
+                std::thread::spawn(move || {
+                    let _lifecycle = state.lock_lifecycle();
+                    locked_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                })
+            };
+            locked_rx.recv().unwrap();
+            let starting = {
+                let state = Arc::clone(&state);
+                tokio::spawn(async move {
+                    state
+                        .snap_start_core(&finder, importer, Some(Ipv4Addr::LOCALHOST))
+                        .await
+                })
+            };
+            let wait = Instant::now();
+            while !seen.load(std::sync::atomic::Ordering::SeqCst) {
+                assert!(wait.elapsed() < Duration::from_secs(2), "start never began");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!starting.is_finished(), "start waits to install");
+            state.snap_stop();
+            release_tx.send(()).unwrap();
+            holder.join().unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(5), starting)
+                .await
+                .expect("start finishes")
+                .unwrap();
+            assert!(
+                result.is_err(),
+                "a stop after start began cancels the install"
+            );
+            assert!(!state.snap_status().active);
+        });
     }
 
     #[test]

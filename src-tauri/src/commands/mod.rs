@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
@@ -879,6 +879,7 @@ pub struct AppState {
     pub(crate) reminder_settings_lock: Mutex<()>,
     away_timer: Mutex<Option<ReminderTimer>>,
     pub(crate) snap: Mutex<Option<crate::snap::commands::SnapRuntime>>,
+    pub(crate) snap_epoch: AtomicU64,
 }
 
 struct SilentNotifier;
@@ -1109,6 +1110,7 @@ impl AppState {
             reminder_settings_lock: Mutex::new(()),
             away_timer: Mutex::new(None),
             snap: Mutex::new(None),
+            snap_epoch: AtomicU64::new(0),
         }
     }
 
