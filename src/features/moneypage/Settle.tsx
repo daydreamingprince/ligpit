@@ -11,7 +11,7 @@ const ASK = {
   noAmount: 'Ligpit found no amount. Type the total you see on it.',
   noCurrency: 'It names no currency. Which one is it?',
   unsure: 'The amount was hard to read. Check it against the paper.',
-  noDate: 'It has no date, so it is in no month. Open it and give it a date.',
+  noDate: 'It has no date, so it is in no month. Open its drawer to give it a date.',
 };
 
 interface Props {

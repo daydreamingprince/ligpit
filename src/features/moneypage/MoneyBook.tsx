@@ -221,6 +221,8 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
         return;
       }
       if (typing) return;
+      // While a paper is being settled, the other keys must not turn the page under it.
+      if (target.closest?.('.mp-settle') && key !== 'h') return;
       if (key === 'arrowleft' || key === 'arrowright') {
         event.preventDefault();
         step(key === 'arrowleft' ? -1 : 1);
