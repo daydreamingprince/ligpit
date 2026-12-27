@@ -44,8 +44,7 @@ impl Cleaner<'_> {
         let joined = Self::join_content(&parts);
         let operations = Self::parse_content(&joined)?;
         let mut built = BuiltResources::default();
-        let mut state = super::fonts::TextState::default();
-        self.scan_content(&operations, res.as_ref(), &mut built, &mut state)?;
+        self.scan_content(&operations, res.as_ref(), &mut built)?;
         let mut fresh = dictionary! {
         "Type" => "Page", "Parent" => Object::Reference(pages_root_id), "MediaBox" => media,};
         if let Some(value) = crop {
@@ -112,7 +111,7 @@ impl Cleaner<'_> {
                 _ => None,
             };
             let Some(chosen) = chosen else { continue };
-            let form_id = self.import_form(&chosen, page_resources, None)?;
+            let form_id = self.import_form(&chosen, page_resources)?;
             let mut fresh = dictionary! {
             "Type" => "Annot", "Subtype" => Object::Name(subtype),};
             let rect = req(
@@ -147,7 +146,6 @@ impl Cleaner<'_> {
         &mut self,
         value: &Object,
         caller: Option<&Dictionary>,
-        caller_state: Option<&super::fonts::TextState>,
     ) -> Res<Object> {
         let stream = match self.deref_id(value)?.1 {
             Object::Stream(stream) => stream,
@@ -155,11 +153,7 @@ impl Cleaner<'_> {
         };
         let subtype = nm(&stream.dict, b"Subtype").map(|n| n.to_vec());
         match subtype.as_deref() {
-            Some(b"Form") => Ok(Object::Reference(self.import_form(
-                value,
-                caller,
-                caller_state,
-            )?)),
+            Some(b"Form") => Ok(Object::Reference(self.import_form(value, caller)?)),
             Some(b"Image") => self.import_image(value),
             _ => fail(C::UnsupportedStructure, "XObject is neither Form nor Image"),
         }
@@ -170,7 +164,6 @@ impl Cleaner<'_> {
         &mut self,
         value: &Object,
         caller: Option<&Dictionary>,
-        caller_state: Option<&super::fonts::TextState>,
     ) -> Res<ObjectId> {
         let (id, resolved) = self.deref_id(value)?;
         let stream = match resolved {
@@ -192,8 +185,7 @@ impl Cleaner<'_> {
             let resources = own.as_ref().or(caller);
             let operations = Self::parse_content(&bytes)?;
             let mut built = BuiltResources::default();
-            let mut state = caller_state.cloned().unwrap_or_default();
-            self.scan_content(&operations, resources, &mut built, &mut state)?;
+            self.scan_content(&operations, resources, &mut built)?;
             let mut fresh = Dictionary::new();
             fresh.set("Type", Object::Name(b"XObject".to_vec()));
             fresh.set("Subtype", Object::Name(b"Form".to_vec()));
@@ -257,7 +249,6 @@ impl Cleaner<'_> {
         &mut self,
         value: &Object,
         caller: Option<&Dictionary>,
-        caller_state: Option<&super::fonts::TextState>,
     ) -> Res<Object> {
         let (id, resolved) = self.deref_id(value)?;
         match resolved {
@@ -277,8 +268,7 @@ impl Cleaner<'_> {
                     let resources = own.as_ref().or(caller);
                     let operations = Self::parse_content(&bytes)?;
                     let mut built = BuiltResources::default();
-                    let mut state = caller_state.cloned().unwrap_or_default();
-                    self.scan_content(&operations, resources, &mut built, &mut state)?;
+                    self.scan_content(&operations, resources, &mut built)?;
                     let mut fresh = dictionary! { "Type" => "Pattern", "PatternType" => 1 };
                     self.copy_keys(
                         &mut fresh,
@@ -317,10 +307,7 @@ impl Cleaner<'_> {
                 fresh.set("Shading", shading);
                 self.copy_keys(&mut fresh, &pattern, &["Matrix"])?;
                 if let Ok(value) = pattern.get(b"ExtGState") {
-                    fresh.set(
-                        "ExtGState",
-                        self.import_extgstate(value, caller, caller_state)?,
-                    );
+                    fresh.set("ExtGState", self.import_extgstate(value, caller)?);
                 }
                 Ok(Object::Reference(self.out_add(Object::Dictionary(fresh))?))
             }
@@ -397,7 +384,6 @@ impl Cleaner<'_> {
         &mut self,
         value: &Object,
         caller: Option<&Dictionary>,
-        caller_state: Option<&super::fonts::TextState>,
     ) -> Res<Object> {
         let dict = match self.deref_id(value)?.1 {
             Object::Dictionary(dict) => dict,
@@ -413,8 +399,7 @@ impl Cleaner<'_> {
                         for (mask_key, mask_value) in mask.iter() {
                             match mask_key.as_slice() {
                                 b"G" => {
-                                    let form =
-                                        self.import_form(mask_value, caller, caller_state)?;
+                                    let form = self.import_form(mask_value, caller)?;
                                     out.set("G", Object::Reference(form));
                                 }
                                 b"S" | b"BC" | b"TR" => {

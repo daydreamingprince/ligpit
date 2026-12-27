@@ -4,7 +4,6 @@
 pub mod pdf_clean_fixtures;
 pub mod pdf_clean_fixtures_more;
 pub mod pdf_clean_fixtures_ui;
-pub mod pdf_clean_fonts;
 pub mod pdf_clean_random_support;
 pub mod pdf_clean_support;
 

@@ -30,9 +30,7 @@ UnreadableSource => "unreadableSource", EncryptedSource => "encryptedSource",
 DamagedSource => "damagedSource", ContentUnreadable => "contentUnreadable",
 ContentParse => "contentParse", MissingResource => "missingResource",
 UnsupportedOperator => "unsupportedOperator", UnsupportedStructure => "unsupportedStructure",
-SharedEmbeddedFont => "sharedEmbeddedFont", CffFont => "cffFont", Type1Font => "type1Font",
-FontMapping => "fontMapping", UnsupportedFont => "unsupportedFont",
-TooDeepOrCyclic => "tooDeepOrCyclic",
+SharedEmbeddedFont => "sharedEmbeddedFont", TooDeepOrCyclic => "tooDeepOrCyclic",
 UnexpectedObject => "unexpectedObject", UnexpectedStructure => "unexpectedStructure",
 UnexpectedEntry => "unexpectedEntry", UnusedResource => "unusedResource",
 RemovedStreamContent => "removedStreamContent", RemovedTextString => "removedTextString",
@@ -184,11 +182,6 @@ fn int(d: &Dictionary, key: &[u8]) -> Option<i64> {
 mod build;
 mod check;
 mod content;
-mod font_cmap;
-mod font_encoding;
-mod font_glyph_names;
-mod font_ttf;
-mod font_type0;
 mod fonts;
 
 #[derive(Default)]
@@ -230,10 +223,8 @@ struct Cleaner<'a> {
     plain_cache: BTreeMap<ObjectId, ObjectId>,
     plain_active: BTreeSet<ObjectId>,
     plain_depth: usize,
-    font_plans: Vec<fonts::FontPlan>,
-    font_by_id: BTreeMap<ObjectId, usize>,
-    font_by_direct: BTreeMap<Vec<u8>, usize>,
-    finalizing_fonts: BTreeSet<usize>,
+    font_cache: BTreeMap<ObjectId, ObjectId>,
+    active_fonts: BTreeSet<ObjectId>,
     active_content: BTreeSet<ObjectId>,
     content_depth: usize,
 }
@@ -246,10 +237,8 @@ impl<'a> Cleaner<'a> {
             plain_cache: BTreeMap::new(),
             plain_active: BTreeSet::new(),
             plain_depth: 0,
-            font_plans: Vec::new(),
-            font_by_id: BTreeMap::new(),
-            font_by_direct: BTreeMap::new(),
-            finalizing_fonts: BTreeSet::new(),
+            font_cache: BTreeMap::new(),
+            active_fonts: BTreeSet::new(),
             active_content: BTreeSet::new(),
             content_depth: 0,
         }
@@ -461,7 +450,6 @@ impl<'a> Cleaner<'a> {
         let pages = dictionary! {
         "Type" => "Pages", "Kids" => Object::Array(kids), "Count" => Object::Integer(page_ids.len() as i64),};
         self.out.objects.insert(pages_id, Object::Dictionary(pages));
-        self.finalize_fonts()?;
         let catalog = self.out_add(dictionary! {
         "Type" => "Catalog", "Pages" => Object::Reference(pages_id),})?;
         self.out.trailer.set("Root", Object::Reference(catalog));

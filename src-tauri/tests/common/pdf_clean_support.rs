@@ -290,18 +290,6 @@ pub fn assert_kept_pages_render_same(
             .zip(after.2.iter())
             .filter(|(a, b)| a != b)
             .count();
-        eprintln!("DEBUG {label} page {new_index} differing={differing}");
-        let w = before.0 as usize;
-        let h = before.1 as usize;
-        let mut minx=w; let mut maxx=0; let mut miny=h; let mut maxy=0;
-        for y in 0..h { for x in 0..w {
-            let i=(y*w+x)*4;
-            if before.2[i..i+4] != after.2[i..i+4] {
-                if x<minx {minx=x;} if x>maxx {maxx=x;}
-                if y<miny {miny=y;} if y>maxy {maxy=y;}
-            }
-        }}
-        if differing>0 { eprintln!("DEBUG bbox x {minx}..{maxx} y {miny}..{maxy} size {}x{}", before.0, before.1); }
         assert_eq!(
             differing, 0,
             "{label}: page {new_index} has {differing} differing pixel bytes"
