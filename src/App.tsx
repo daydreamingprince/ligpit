@@ -287,7 +287,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
   useEffect(() => {
     if (!updates || !isRealUpdateSource(updates)) return;
     const reading = state.progress ? state.progress.running + state.progress.queued > 0 : false;
-    const filing = !!state.adding || reading || state.filed.some((entry) => entry.at === undefined && !entry.undone);
+    const filing = !!state.adding || reading || state.filed.some((entry) => !entry.answered && !entry.undone);
     const hasFiled = state.filed.length > 0 || store.drawers().some((drawer) => drawer.count > 0);
     const dialogOpen = typeof document !== 'undefined' && !!document.querySelector(
       '[role="dialog"], [role="menu"], .preview, .shelfview, .about, .news, .keys-card, .qr-full, .qr-drop, .qr-pick',

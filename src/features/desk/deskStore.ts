@@ -54,6 +54,8 @@ interface Filing extends Filed {
   moved?: boolean;
   copy: { cancel: () => void } | null;
   undone: boolean;
+  /** The engine has said how this filing went, so nothing is still on its way. */
+  answered?: boolean;
 }
 
 interface AddJob {
@@ -929,6 +931,7 @@ export class DeskStore {
     const generation = this.generation;
     return fileFile(file.id, edits).then(
       (result): Where => {
+        filing.answered = true;
         if (generation !== this.generation) return 'drawer';
         filing.title = titleFromFilename(result.file.filename);
         filing.at = result.file.path;
@@ -947,11 +950,13 @@ export class DeskStore {
         return 'drawer';
       },
       (error: unknown): Where => {
+        filing.answered = true;
         if (generation !== this.generation) return 'desk';
         const code = errorCode(error);
         const message = (error as { message?: string }).message;
         if (movedButNotChecked(code, message)) {
           // The file has moved; only a later check is behind. Do not put it back in Inbox.
+          this.set({ filed: [...this.state.filed] });
           this.refreshWaiting();
           this.warn(refusal(code, 'moved', message), shelf);
           void this.settle(shelf, 1);
