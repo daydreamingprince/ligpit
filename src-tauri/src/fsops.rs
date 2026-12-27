@@ -1784,6 +1784,7 @@ fn cleanup_reserved(file: File, guard: &mut CreatedGuard) {
     let _ = guard.remove_now();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn try_reserve_publish(
     partial: &Path,
     candidate: &Path,
