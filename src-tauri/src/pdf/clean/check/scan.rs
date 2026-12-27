@@ -2002,6 +2002,68 @@ impl<'a> SrcScan<'a> {
         Ok(prints)
     }
 
+    fn property(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "marked content property graph is too deep"
+        );
+        let doc = self.doc;
+        let dict = b_dict(b_obj(doc, object)?)?;
+        for (key, value) in dict.iter() {
+            match key.as_slice() {
+                b"MCID" => {
+                    need!(
+                        UnsupportedStructure,
+                        plain_int(b_obj(doc, value)?).is_some(),
+                        "marked content property MCID is not an integer"
+                    );
+                }
+                b"ActualText" | b"Alt" | b"E" | b"Lang" => {
+                    let Object::String(bytes, _) = b_obj(doc, value)? else {
+                        return fail(
+                            C::UnsupportedStructure,
+                            "marked content property text is not a string",
+                        );
+                    };
+                    self.usage.strings.insert(bytes.clone());
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn inline_property(&mut self, dict: &Dictionary, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "marked content property graph is too deep"
+        );
+        for (key, value) in dict.iter() {
+            match key.as_slice() {
+                b"MCID" => {
+                    need!(
+                        UnsupportedStructure,
+                        plain_int(value).is_some(),
+                        "inline marked content MCID is not an integer"
+                    );
+                }
+                b"ActualText" | b"Alt" | b"E" | b"Lang" => {
+                    let Object::String(bytes, _) = value else {
+                        return fail(
+                            C::UnsupportedStructure,
+                            "inline marked content text is not a string",
+                        );
+                    };
+                    self.usage.strings.insert(bytes.clone());
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn content(&mut self, ops: &[Operation], res: Option<&'a Dictionary>, depth: usize) -> Res<()> {
         need!(
             TooDeepOrCyclic,
@@ -2049,9 +2111,15 @@ impl<'a> SrcScan<'a> {
                 }
                 "BDC" | "DP" => {
                     if op.operands.len() >= 2 {
-                        if let Some(Object::Name(name)) = op.operands.last() {
-                            let value = b_resource(doc, res, b"Properties", name)?;
-                            self.support(value, depth + 1)?;
+                        match op.operands.last() {
+                            Some(Object::Name(name)) => {
+                                let value = b_resource(doc, res, b"Properties", name)?;
+                                self.property(value, depth + 1)?;
+                            }
+                            Some(Object::Dictionary(dict)) => {
+                                self.inline_property(dict, depth + 1)?;
+                            }
+                            _ => {}
                         }
                     }
                 }

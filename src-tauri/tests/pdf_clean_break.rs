@@ -2246,3 +2246,252 @@ fn break_shared_font_extras_are_dropped_but_shared_font_content_stays() {
         );
     }
 }
+
+fn marked_content_fixture(customize: impl FnOnce(&mut Document, lopdf::ObjectId)) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let property = doc.add_object(dictionary! {
+        "MCID" => 7,
+        "ActualText" => Object::string_literal("KEEP-MC-ACTUAL-MARK"),
+        "Alt" => Object::string_literal("KEEP-MC-ALT-MARK"),
+        "E" => Object::string_literal("KEEP-MC-E-MARK"),
+        "Lang" => Object::string_literal("KEEP-MC-LANG-MARK"),
+    });
+    customize(&mut doc, property);
+    let optional = doc.add_object(dictionary! {
+        "Type" => "OCG",
+        "Name" => Object::string_literal("OPTIONAL-PROPERTY-NAME-MARK"),
+    });
+    let removed_property = doc.add_object(dictionary! {
+        "MCID" => 5,
+        "ActualText" => Object::string_literal("REMOVED-MC-ACTUAL-MARK"),
+    });
+    let resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+        "Properties" => dictionary! {
+            "PKeep" => property,
+            "POptional" => optional,
+            "PRemoved" => removed_property,
+        },
+    });
+    let kept_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (KEEP-MC-PAGE-MARK) Tj ET\n\
+         /Span /PKeep BDC 0 0 1 rg 40 620 80 40 re f EMC\n\
+         /OC /POptional BDC 0 0.5 0 rg 140 620 80 40 re f EMC",
+    ));
+    let removed_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (REMOVED-MC-PAGE-MARK) Tj ET\n\
+         /Span /PRemoved BDC 1 0 0 rg 40 620 80 40 re f EMC",
+    ));
+    let kept = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(kept_content),
+        None,
+    ));
+    let removed = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(removed_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(kept), Object::Reference(removed)],
+            "Count" => 2,
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+#[test]
+fn break_marked_content_extras_and_optional_names_are_dropped() {
+    let source = marked_content_fixture(|doc, property| {
+        let indirect = doc.add_object(Object::string_literal("KEEP-INDIRECT-ALT-MARK"));
+        let extra_stream = doc.add_object(stream_text("PROPERTY-EXTRA-STREAM-MARK"));
+        let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+            panic!("property dictionary");
+        };
+        dict.set("Alt", Object::Reference(indirect));
+        dict.set("Type", 7);
+        dict.set("Extra", Object::string_literal("PROPERTY-EXTRA-MARK"));
+        dict.set("Blob", Object::Reference(extra_stream));
+        dict.set("OCGs", vec![Object::string_literal("PROPERTY-OCG-MARK")]);
+    });
+    let output = clean_pdf(&source, &[0]).expect("marked content extras clean");
+    strict_load(&output);
+    assert_kept_pages_render_same(&source, &[0], &output, "marked content extras");
+    for marker in [
+        "REMOVED-MC-PAGE-MARK",
+        "REMOVED-MC-ACTUAL-MARK",
+        "OPTIONAL-PROPERTY-NAME-MARK",
+        "PROPERTY-EXTRA-MARK",
+        "PROPERTY-EXTRA-STREAM-MARK",
+        "PROPERTY-OCG-MARK",
+    ] {
+        assert!(
+            places(&output, marker).is_empty(),
+            "marked content removed or extra marker {marker} survived"
+        );
+    }
+    for marker in [
+        "KEEP-MC-PAGE-MARK",
+        "KEEP-MC-ACTUAL-MARK",
+        "KEEP-MC-E-MARK",
+        "KEEP-MC-LANG-MARK",
+        "KEEP-INDIRECT-ALT-MARK",
+    ] {
+        assert!(
+            !places(&output, marker).is_empty(),
+            "marked content kept marker {marker} is missing"
+        );
+    }
+    let doc = strict_load(&output);
+    let page = doc
+        .get_dictionary(doc.get_pages()[&1])
+        .expect("kept page");
+    let resources = page
+        .get(b"Resources")
+        .ok()
+        .and_then(|v| v.as_dict().ok())
+        .expect("page resources");
+    let properties = resources
+        .get(b"Properties")
+        .ok()
+        .and_then(|v| v.as_dict().ok())
+        .expect("properties resource category");
+    let names: Vec<Vec<u8>> = properties.iter().map(|(key, _)| key.clone()).collect();
+    assert_eq!(names.len(), 2, "only kept marked content names remain");
+    let keep = properties
+        .get(b"PKeep")
+        .ok()
+        .and_then(|v| v.as_dict().ok())
+        .expect("kept property dictionary");
+    let keys: Vec<Vec<u8>> = keep.iter().map(|(key, _)| key.clone()).collect();
+    assert_eq!(keys.len(), 5, "property extras are stripped: {:?}", keys);
+    let optional = properties
+        .get(b"POptional")
+        .ok()
+        .and_then(|v| v.as_dict().ok())
+        .expect("optional content property dictionary");
+    assert!(
+        optional.is_empty(),
+        "optional content fields are stripped from properties"
+    );
+}
+
+#[test]
+fn break_malformed_marked_content_properties_are_refused() {
+    let indirect_number = 7;
+    let indirect_stream_marker = "ACTUALTEXT-STREAM-MARK";
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "property MCID string",
+            marked_content_fixture(|doc, property| {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                    panic!("property dictionary");
+                };
+                dict.set("MCID", Object::string_literal("MCID-STRING-MARK"));
+            }),
+        ),
+        (
+            "property MCID array",
+            marked_content_fixture(|doc, property| {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                    panic!("property dictionary");
+                };
+                dict.set("MCID", vec![0.into()]);
+            }),
+        ),
+        (
+            "property MCID real",
+            marked_content_fixture(|doc, property| {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                    panic!("property dictionary");
+                };
+                dict.set("MCID", 1.5);
+            }),
+        ),
+        (
+            "property ActualText integer",
+            marked_content_fixture(|doc, property| {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                    panic!("property dictionary");
+                };
+                dict.set("ActualText", 7);
+            }),
+        ),
+        (
+            "property ActualText dictionary",
+            marked_content_fixture(|doc, property| {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                    panic!("property dictionary");
+                };
+                dict.set(
+                    "ActualText",
+                    Object::Dictionary(dictionary! {
+                        "Nested" => Object::string_literal("ACTUALTEXT-DICT-MARK"),
+                    }),
+                );
+            }),
+        ),
+        (
+            "property ActualText stream",
+            marked_content_fixture(|doc, property| {
+                let stream = doc.add_object(stream_text(indirect_stream_marker));
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                    panic!("property dictionary");
+                };
+                dict.set("ActualText", Object::Reference(stream));
+            }),
+        ),
+        (
+            "property Alt name",
+            marked_content_fixture(|doc, property| {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                    panic!("property dictionary");
+                };
+                dict.set("Alt", Object::Name(b"ALT-NAME-MARK".to_vec()));
+            }),
+        ),
+        (
+            "property E array",
+            marked_content_fixture(|doc, property| {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                    panic!("property dictionary");
+                };
+                dict.set("E", vec![Object::string_literal("E-ARRAY-MARK")]);
+            }),
+        ),
+        (
+            "property Lang boolean",
+            marked_content_fixture(|doc, property| {
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                    panic!("property dictionary");
+                };
+                dict.set("Lang", Object::Boolean(true));
+            }),
+        ),
+        (
+            "property Alt indirect number",
+            marked_content_fixture(|doc, property| {
+                let number = doc.add_object(Object::Integer(indirect_number));
+                let Object::Dictionary(dict) = doc.get_object_mut(property).expect("property") else {
+                    panic!("property dictionary");
+                };
+                dict.set("Alt", Object::Reference(number));
+            }),
+        ),
+    ];
+    for (label, source) in cases {
+        let error = clean_pdf(&source, &[0]).expect_err(label);
+        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+    }
+}
+

@@ -1505,21 +1505,35 @@ impl Cleaner<'_, '_> {
     }
 
     pub(super) fn import_property(&mut self, value: &Object) -> Res<Object> {
-        let dict = match self.deref_id(value)?.1 {
-            Object::Dictionary(dict) => dict,
-            _ => {
-                return fail(
-                    C::UnsupportedStructure,
-                    "marked content property is not a dictionary",
-                )
-            }
+        let (_, resolved) = self.deref_id(value)?;
+        let Object::Dictionary(dict) = resolved else {
+            return fail(
+                C::UnsupportedStructure,
+                "marked content property is not a dictionary",
+            );
         };
         let mut fresh = Dictionary::new();
-        self.copy_keys(
-            &mut fresh,
-            &dict,
-            &["MCID", "ActualText", "Alt", "E", "Lang"],
-        )?;
+        if let Ok(value) = dict.get(b"MCID") {
+            let (_, resolved) = self.deref_id(value)?;
+            need!(
+                UnsupportedStructure,
+                plain_int(&resolved).is_some(),
+                "marked content property MCID is not an integer"
+            );
+            fresh.set("MCID", resolved);
+        }
+        for key in ["ActualText", "Alt", "E", "Lang"] {
+            if let Ok(value) = dict.get(key.as_bytes()) {
+                let (_, resolved) = self.deref_id(value)?;
+                let Object::String(bytes, format) = resolved else {
+                    return fail(
+                        C::UnsupportedStructure,
+                        "marked content property text is not a string",
+                    );
+                };
+                fresh.set(key, Object::String(bytes, format));
+            }
+        }
         Ok(Object::Dictionary(fresh))
     }
 

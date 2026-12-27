@@ -1133,9 +1133,6 @@ impl BuiltResources {
 struct Cleaner<'s, 'o> {
     src: &'s Document,
     out: &'o mut Document,
-    plain_cache: BTreeMap<ObjectId, ObjectId>,
-    plain_active: BTreeSet<ObjectId>,
-    plain_depth: usize,
     font_cache: BTreeMap<ObjectId, ObjectId>,
     active_fonts: BTreeSet<ObjectId>,
     active_content: BTreeSet<ObjectId>,
@@ -1147,20 +1144,11 @@ impl<'s, 'o> Cleaner<'s, 'o> {
         Self {
             src,
             out,
-            plain_cache: BTreeMap::new(),
-            plain_active: BTreeSet::new(),
-            plain_depth: 0,
             font_cache: BTreeMap::new(),
             active_fonts: BTreeSet::new(),
             active_content: BTreeSet::new(),
             content_depth: 0,
         }
-    }
-
-    fn out_id(&mut self) -> Res<ObjectId> {
-        self.out
-            .try_new_object_id()
-            .map_err(|_| refusal(C::OutputUnreadable, "could not make an output object id"))
     }
 
     fn out_add(&mut self, object: impl Into<Object>) -> Res<ObjectId> {
@@ -1227,71 +1215,6 @@ impl<'s, 'o> Cleaner<'s, 'o> {
         if let Some(id) = id {
             self.active_content.remove(&id);
         }
-    }
-
-    fn plain_ref(&mut self, id: ObjectId) -> Res<ObjectId> {
-        if let Some(&new_id) = self.plain_cache.get(&id) {
-            return Ok(new_id);
-        }
-        need!(
-            TooDeepOrCyclic,
-            self.plain_active.insert(id),
-            "object references form a loop"
-        );
-        if self.plain_depth >= MAX_DEPTH {
-            self.plain_active.remove(&id);
-            return fail(C::TooDeepOrCyclic, "object references are too deep");
-        }
-        self.plain_depth += 1;
-        let result = (|| {
-            let source = self
-                .src
-                .get_object(id)
-                .cloned()
-                .map_err(|_| refusal(C::MissingResource, "missing source object"))?;
-            let new_id = self.out_id()?;
-            let imported = self.plain(&source)?;
-            self.out.objects.insert(new_id, imported);
-            self.plain_cache.insert(id, new_id);
-            Ok(new_id)
-        })();
-        self.plain_depth -= 1;
-        self.plain_active.remove(&id);
-        result
-    }
-
-    fn plain(&mut self, object: &Object) -> Res<Object> {
-        match object {
-            Object::Reference(id) => Ok(Object::Reference(self.plain_ref(*id)?)),
-            Object::Array(items) => Ok(Object::Array(
-                items
-                    .iter()
-                    .map(|item| self.plain(item))
-                    .collect::<Res<Vec<_>>>()?,
-            )),
-            Object::Dictionary(dict) => Ok(Object::Dictionary(self.plain_dict(dict)?)),
-            Object::Stream(stream) => {
-                let dict = self.plain_dict(&stream.dict)?;
-                Ok(Object::Stream(Stream::new(dict, stream.content.clone())))
-            }
-            other => Ok(other.clone()),
-        }
-    }
-
-    fn plain_dict(&mut self, dict: &Dictionary) -> Res<Dictionary> {
-        dict.iter()
-            .map(|(key, value)| Ok((key.clone(), self.plain(value)?)))
-            .collect()
-    }
-
-    fn copy_keys(&mut self, dst: &mut Dictionary, src: &Dictionary, keys: &[&str]) -> Res<()> {
-        for key in keys {
-            if let Ok(value) = src.get(key.as_bytes()) {
-                let value = self.plain(value)?;
-                dst.set(*key, value);
-            }
-        }
-        Ok(())
     }
 
     fn deref_id(&self, object: &Object) -> Res<(Option<ObjectId>, Object)> {
@@ -1427,23 +1350,17 @@ fn build_joined(
     let total = pages.len();
     let mut page_dicts: Vec<Option<Dictionary>> = Vec::with_capacity(total);
     page_dicts.resize_with(total, || None);
-    let mut caches: Vec<(BTreeMap<ObjectId, ObjectId>, BTreeMap<ObjectId, ObjectId>)> =
-        vec![(BTreeMap::new(), BTreeMap::new()); docs.len()];
+    let mut caches: Vec<BTreeMap<ObjectId, ObjectId>> = vec![BTreeMap::new(); docs.len()];
     for (position, page) in pages.iter().enumerate() {
         let doc = docs
             .get(page.source)
             .ok_or_else(|| refusal(C::PageOutOfRange, "source index is outside the join"))?;
         let mut cleaner = Cleaner::new(doc, &mut out);
-        let (plain_cache, font_cache) = std::mem::take(&mut caches[page.source]);
-        cleaner.plain_cache = plain_cache;
-        cleaner.font_cache = font_cache;
+        cleaner.font_cache = std::mem::take(&mut caches[page.source]);
         let result = cleaner.import_page(ids[position], pages_id, page.turn);
-        let caches_after = (
-            std::mem::take(&mut cleaner.plain_cache),
-            std::mem::take(&mut cleaner.font_cache),
-        );
+        let cache_after = std::mem::take(&mut cleaner.font_cache);
         drop(cleaner);
-        caches[page.source] = caches_after;
+        caches[page.source] = cache_after;
         page_dicts[position] = Some(result?);
         if progress(position + 1, total) == JobControl::Stop {
             return fail(C::Cancelled, "the page job was stopped between pages");

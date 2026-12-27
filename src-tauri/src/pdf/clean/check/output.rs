@@ -2542,7 +2542,20 @@ impl<'a> BOutputChecker<'a> {
         }
         let dict = b_dict(self.resolve(object)?)?;
         b_allowed(dict, &["MCID", "ActualText", "Alt", "E", "Lang"])?;
-        for (_, value) in dict.iter() {
+        for (key, value) in dict.iter() {
+            match key.as_slice() {
+                b"MCID" => need!(
+                    UnexpectedStructure,
+                    plain_int(self.resolve(value)?).is_some(),
+                    "marked content property MCID is not an integer"
+                ),
+                b"ActualText" | b"Alt" | b"E" | b"Lang" => need!(
+                    UnexpectedStructure,
+                    matches!(self.resolve(value)?, Object::String(_, _)),
+                    "marked content property text is not a string"
+                ),
+                _ => {}
+            }
             self.validate_support(value, depth + 1)?;
         }
         Ok(())
