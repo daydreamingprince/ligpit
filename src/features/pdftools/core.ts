@@ -20,6 +20,7 @@
 //   - answers `fileMoved` when a source is gone or no longer the file that was opened;
 //   - keeps every name and folder inside the vault, and passwords only in the open session;
 //   - adds the new files to the index, with one undo that removes only what it wrote.
+import { binName, words } from '../remove/words';
 
 export interface PdfPaper {
   id: string;
@@ -98,9 +99,27 @@ export const REFUSALS = {
   diskFull: 'The disk is full, so nothing was saved. Free some space, then save again.',
   cancelled: 'Cancelled. No new file was saved.',
   saveFailed: 'It could not be saved. No new file was made.',
+  // session and command errors
+  noVault: 'Choose a folder for your Vault first.',
+  vaultMissing: "This Vault folder isn't available. Reconnect the drive or choose another folder.",
+  vaultUnavailable: "This Vault couldn't be opened. Choose another folder.",
+  vaultChanged: 'The Vault changed. Try again.',
+  settingsUnreadable: "Settings couldn't be read. Choose a folder for your Vault.",
+  indexFailed: "Ligpit couldn't update its list of your papers. Your files are safe in your folder.",
+  readingFailed: "Text reading couldn't start.",
+  internal: 'Something went wrong. Try again.',
   // undo_pdf_save
   undoUnavailable: "Couldn't undo. The file has since moved or changed, so it stays where it is.",
-  undoPartial: 'Some new files were moved to the Trash, but not all. Try Undo again for the rest.',
+  get undoPartial() {
+    return `Some new files were moved to the ${binName()}, but not all. Try Undo again for the rest.`;
+  },
+  get noTrash() {
+    return words.noBin();
+  },
+  fileInUse: 'This file is open in another app. Close it and try again.',
+  // The core says fileInUse; accept the shorter spelling too.
+  inUse: 'This file is open in another app. Close it and try again.',
+  moveFailed: words.failed,
 } as const;
 export type RefusalCode = keyof typeof REFUSALS;
 

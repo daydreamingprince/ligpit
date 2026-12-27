@@ -16,7 +16,7 @@ use lopdf::{dictionary, Document, Object, Stream};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -131,6 +131,32 @@ struct FaultCleanup;
 impl Drop for FaultCleanup {
     fn drop(&mut self) {
         ligpit_lib::fsops::testing::clear();
+    }
+}
+
+struct ReplaceHookCleanup;
+
+impl Drop for ReplaceHookCleanup {
+    fn drop(&mut self) {
+        ligpit_lib::metadata::testing::clear_replace_hook();
+    }
+}
+
+struct PdfSaveRemoveDirHookCleanup;
+
+impl PdfSaveRemoveDirHookCleanup {
+    fn new<F>(hook: F) -> Self
+    where
+        F: Fn(&Path) -> Option<io::Error> + Send + Sync + 'static,
+    {
+        ligpit_lib::commands::testing::set_pdf_save_remove_dir_hook(hook);
+        Self
+    }
+}
+
+impl Drop for PdfSaveRemoveDirHookCleanup {
+    fn drop(&mut self) {
+        ligpit_lib::commands::testing::clear_pdf_save_remove_dir_hook();
     }
 }
 
@@ -562,6 +588,351 @@ fn save_pdfs_maps_disk_full_and_rolls_back_all_files() {
 }
 
 #[test]
+fn save_pdfs_journal_write_failures_clean_up_every_step() {
+    let _serial = serial();
+    let _hook_cleanup = ReplaceHookCleanup;
+    let _faults = FaultCleanup;
+    let temp = temp_dir("ligpit-pdf-save-journal-writes");
+    let (state, vault, trash) = quiet_state_with_trash(&temp);
+    let source = build_text_pages(&["JOURNAL-ONE", "JOURNAL-TWO"]);
+    write_pdfs(&vault, &[("Inbox/source.pdf", source.clone())]);
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+    let files = vec![
+        file("one.pdf", "Writes/Deep", vec![page(&source_id, 0, 0)]),
+        file("two.pdf", "Writes/Deep", vec![page(&source_id, 1, 0)]),
+    ];
+
+    let check_clean = |label: &str| {
+        assert!(
+            !vault.join("Writes").exists(),
+            "{label}: created folder removed"
+        );
+        assert!(
+            !vault.join("Writes/Deep/one.pdf").exists(),
+            "{label}: one.pdf absent"
+        );
+        assert!(
+            !vault.join("Writes/Deep/two.pdf").exists(),
+            "{label}: two.pdf absent"
+        );
+        assert!(
+            journal_names(&vault).is_empty(),
+            "{label}: save journal removed"
+        );
+        assert!(
+            leftovers(&vault).is_empty(),
+            "{label}: leftovers {:?}",
+            leftovers(&vault)
+        );
+        assert_eq!(
+            read_file(&vault.join("Inbox/source.pdf")),
+            source,
+            "{label}: source unchanged"
+        );
+        let papers = state.list_pdfs().expect("list PDFs");
+        assert!(
+            !papers
+                .iter()
+                .any(|paper| paper.name == "one.pdf" || paper.name == "two.pdf"),
+            "{label}: no new file indexed"
+        );
+    };
+
+    let mut cases = Vec::new();
+    for fail_at in 1..=7 {
+        cases.push((
+            ligpit_lib::fsops::testing::PublishStrategy::Auto,
+            fail_at,
+            true,
+        ));
+        cases.push((
+            ligpit_lib::fsops::testing::PublishStrategy::Auto,
+            fail_at,
+            false,
+        ));
+    }
+    for fail_at in 1..=9 {
+        cases.push((
+            ligpit_lib::fsops::testing::PublishStrategy::ForceReserveFallback,
+            fail_at,
+            true,
+        ));
+        cases.push((
+            ligpit_lib::fsops::testing::PublishStrategy::ForceReserveFallback,
+            fail_at,
+            false,
+        ));
+    }
+    for (case_index, (strategy, fail_at, disk_full)) in cases.into_iter().enumerate() {
+        ligpit_lib::fsops::testing::set_publish_strategy(strategy);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls = Arc::clone(&calls);
+        ligpit_lib::metadata::testing::set_replace_hook(move |path| {
+            let is_journal = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("save-") && name.ends_with(".json"));
+            if !is_journal {
+                return None;
+            }
+            let count = hook_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if count == fail_at {
+                return Some(if disk_full {
+                    disk_full_error()
+                } else {
+                    io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "injected journal permission failure",
+                    )
+                });
+            }
+            None
+        });
+        let job = format!("job-journal-write-{case_index}");
+        let label = format!("{strategy:?} write {fail_at} full={disk_full}");
+        let error = state
+            .save_pdfs(&files, &job)
+            .expect_err("journal write failure must stop the save");
+        assert_eq!(
+            error.code,
+            if disk_full { "diskFull" } else { "saveFailed" },
+            "{label}: right error code"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            fail_at,
+            "{label}: no journal write after the failure"
+        );
+        check_clean(&label);
+    }
+
+    ligpit_lib::metadata::testing::clear_replace_hook();
+    ligpit_lib::fsops::testing::set_publish_strategy(
+        ligpit_lib::fsops::testing::PublishStrategy::Auto,
+    );
+    assert_eq!(
+        state
+            .save_pdfs(&files, "job-journal-write-final")
+            .expect("save after journal failures"),
+        vec!["one.pdf", "two.pdf"]
+    );
+    assert_eq!(
+        state
+            .undo_pdf_save("job-journal-write-final")
+            .expect("undo final save"),
+        vec!["one.pdf", "two.pdf"]
+    );
+    assert_eq!(trash.names(), vec!["one.pdf", "two.pdf"]);
+    assert!(!vault.join("Writes").exists());
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+}
+
+#[test]
+fn save_pdfs_copy_stage_faults_map_errors_and_clean_up() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-copy-faults");
+    let (state, vault) = quiet_state(&temp);
+    let source = build_text_pages(&["FAULT-ONE", "FAULT-TWO"]);
+    write_pdfs(&vault, &[("Inbox/source.pdf", source.clone())]);
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+    let files = vec![
+        file("one.pdf", "Faults/Deep", vec![page(&source_id, 0, 0)]),
+        file("two.pdf", "Faults/Deep", vec![page(&source_id, 1, 0)]),
+    ];
+
+    let check_clean = |label: &str| {
+        assert!(
+            !vault.join("Faults").exists(),
+            "{label}: created folder removed"
+        );
+        assert!(
+            !vault.join("Faults/Deep/one.pdf").exists(),
+            "{label}: one.pdf absent"
+        );
+        assert!(
+            !vault.join("Faults/Deep/two.pdf").exists(),
+            "{label}: two.pdf absent"
+        );
+        assert!(
+            journal_names(&vault).is_empty(),
+            "{label}: save journal removed"
+        );
+        assert!(
+            leftovers(&vault).is_empty(),
+            "{label}: leftovers {:?}",
+            leftovers(&vault)
+        );
+        assert_eq!(read_file(&vault.join("Inbox/source.pdf")), source);
+        let papers = state.list_pdfs().expect("list PDFs");
+        assert!(
+            !papers
+                .iter()
+                .any(|paper| paper.name == "one.pdf" || paper.name == "two.pdf"),
+            "{label}: no new file indexed"
+        );
+    };
+
+    let points = [
+        (
+            ligpit_lib::fsops::testing::PublishStrategy::Auto,
+            ligpit_lib::fsops::testing::FaultPoint::MidCopyRead,
+        ),
+        (
+            ligpit_lib::fsops::testing::PublishStrategy::Auto,
+            ligpit_lib::fsops::testing::FaultPoint::BeforeVerify,
+        ),
+        (
+            ligpit_lib::fsops::testing::PublishStrategy::Auto,
+            ligpit_lib::fsops::testing::FaultPoint::BeforePublish,
+        ),
+        (
+            ligpit_lib::fsops::testing::PublishStrategy::ForceReserveFallback,
+            ligpit_lib::fsops::testing::FaultPoint::AfterReserveCreate,
+        ),
+    ];
+    for (point_index, (strategy, point)) in points.into_iter().enumerate() {
+        for disk_full in [true, false] {
+            let _cleanup = FaultCleanup;
+            ligpit_lib::fsops::testing::set_publish_strategy(strategy);
+            let mut seen = 0;
+            ligpit_lib::fsops::testing::set_fault(move |candidate| {
+                if candidate == point {
+                    seen += 1;
+                    if seen == 2 {
+                        return Some(if disk_full {
+                            disk_full_error()
+                        } else {
+                            io::Error::new(io::ErrorKind::PermissionDenied, "injected copy fault")
+                        });
+                    }
+                }
+                None
+            });
+            let job = format!("job-copy-fault-{point_index}-{disk_full}");
+            let label = format!("{point:?} full={disk_full}");
+            assert_eq!(
+                code_of(state.save_pdfs(&files, &job)),
+                if disk_full { "diskFull" } else { "saveFailed" },
+                "{label}: right error code"
+            );
+            check_clean(&label);
+        }
+    }
+
+    assert_eq!(
+        state
+            .save_pdfs(&files, "job-copy-fault-final")
+            .expect("save after copy faults"),
+        vec!["one.pdf", "two.pdf"]
+    );
+    assert_eq!(
+        state
+            .undo_pdf_save("job-copy-fault-final")
+            .expect("undo final save"),
+        vec!["one.pdf", "two.pdf"]
+    );
+    assert!(!vault.join("Faults").exists());
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+}
+
+#[test]
+fn save_pdfs_retries_when_an_outside_file_claims_the_name_before_copy() {
+    let _serial = serial();
+    let _hook_cleanup = ReplaceHookCleanup;
+    let temp = temp_dir("ligpit-pdf-save-collision-race");
+    let (state, vault, trash) = quiet_state_with_trash(&temp);
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["COLLISION-RACE"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let writes = Arc::new(AtomicUsize::new(0));
+    let hook_writes = Arc::clone(&writes);
+    let hook_vault = vault.clone();
+    ligpit_lib::metadata::testing::set_replace_hook(move |path| {
+        let is_journal = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("save-") && name.ends_with(".json"));
+        if !is_journal {
+            return None;
+        }
+        let count = hook_writes.fetch_add(1, Ordering::SeqCst) + 1;
+        if count == 4 {
+            fs::write(hook_vault.join("Collision/out.pdf"), b"outside file")
+                .expect("outside file claims the name");
+        }
+        None
+    });
+
+    let request = vec![file("out.pdf", "Collision", vec![page(&source_id, 0, 0)])];
+    assert_eq!(
+        state
+            .save_pdfs(&request, "job-collision-race")
+            .expect("save retries under a free name"),
+        vec!["out (2).pdf"]
+    );
+    assert_eq!(writes.load(Ordering::SeqCst), 7, "one retry journal round");
+    assert_eq!(
+        read_file(&vault.join("Collision/out.pdf")),
+        b"outside file",
+        "the outside file is not overwritten"
+    );
+    let saved_bytes = read_file(&vault.join("Collision/out (2).pdf"));
+    assert!(page_texts(&saved_bytes)
+        .join("\n")
+        .contains("COLLISION-RACE"));
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    let papers = state.list_pdfs().expect("list PDFs");
+    assert_eq!(
+        papers
+            .iter()
+            .filter(|paper| paper.name == "out (2).pdf")
+            .count(),
+        1
+    );
+    assert!(!papers.iter().any(|paper| paper.name == "out.pdf"));
+
+    assert_eq!(
+        state
+            .undo_pdf_save("job-collision-race")
+            .expect("undo numbered file"),
+        vec!["out (2).pdf"]
+    );
+    assert_eq!(
+        read_file(&vault.join("Collision/out.pdf")),
+        b"outside file",
+        "the outside file survives undo"
+    );
+    assert!(vault.join("Collision").is_dir());
+    assert!(!vault.join("Collision/out (2).pdf").exists());
+    assert_eq!(trash.names(), vec!["out (2).pdf"]);
+    assert!(journal_names(&vault).is_empty());
+}
+
+#[test]
 fn save_pdfs_writes_one_new_file_from_chosen_pages() {
     let _serial = serial();
     let temp = temp_dir("ligpit-pdf-save-one");
@@ -760,6 +1131,246 @@ fn save_pdfs_numbers_taken_names() {
     }
     assert_eq!(read_file(&vault.join("Inbox/Already.pdf")), b"old already");
     assert_eq!(read_file(&vault.join("Inbox/caf\u{e9}.pdf")), b"old cafe");
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+}
+
+#[test]
+fn save_pdfs_strips_trailing_dots_and_spaces_from_names() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-trailing-names");
+    let (state, vault) = quiet_state(&temp);
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["TRAILING-NAMES"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let files = vec![
+        file("report.pdf. . ", "Trailing", vec![page(&source_id, 0, 0)]),
+        file("mixed.pdf.", "Trailing", vec![page(&source_id, 0, 0)]),
+        file("dots... ", "Trailing", vec![page(&source_id, 0, 0)]),
+        file("CON . ", "Trailing", vec![page(&source_id, 0, 0)]),
+    ];
+    assert_eq!(
+        state
+            .save_pdfs(&files, "job-trailing-names")
+            .expect("save trailing-dot names"),
+        vec!["report.pdf", "mixed.pdf", "dots.pdf", "_CON.pdf"]
+    );
+    for name in ["report.pdf", "mixed.pdf", "dots.pdf", "_CON.pdf"] {
+        assert!(vault.join("Trailing").join(name).is_file(), "{name} saved");
+        assert!(
+            !name.ends_with([' ', '.']),
+            "{name} has no trailing dot or space"
+        );
+    }
+    assert_eq!(
+        state
+            .undo_pdf_save("job-trailing-names")
+            .expect("undo trailing names"),
+        vec!["report.pdf", "mixed.pdf", "dots.pdf", "_CON.pdf"]
+    );
+    assert!(!vault.join("Trailing").exists());
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+}
+
+#[test]
+fn save_pdfs_handles_long_case_unicode_and_reserved_names() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-edge-names");
+    let (state, vault, _trash) = quiet_state_with_trash(&temp);
+    let existing_upper = build_text_pages(&["EXISTING-UPPER"]);
+    let existing_cafe = build_text_pages(&["EXISTING-CAFE"]);
+    write_pdfs(
+        &vault,
+        &[
+            ("Inbox/source.pdf", build_text_pages(&["EDGE-NAME-SOURCE"])),
+            ("Inbox/REPORT.PDF", existing_upper.clone()),
+            ("Inbox/CAF\u{c9}.pdf", existing_cafe.clone()),
+        ],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let long_ascii = format!("{}.pdf", "a".repeat(300));
+    let first = state
+        .save_pdfs(
+            &[file(&long_ascii, "Long", vec![page(&source_id, 0, 0)])],
+            "job-long-1",
+        )
+        .expect("save long ASCII name");
+    assert_eq!(first.len(), 1);
+    let first_name = &first[0];
+    assert!(first_name.ends_with(".pdf"), "{first_name}");
+    assert!(first_name.chars().count() <= 120, "{first_name}");
+    assert!(first_name.encode_utf16().count() <= 120, "{first_name}");
+    assert!(first_name.len() <= 255, "{first_name}");
+    assert!(vault.join("Long").join(first_name).is_file());
+    assert!(page_texts(&read_file(&vault.join("Long").join(first_name)))
+        .join("\n")
+        .contains("EDGE-NAME-SOURCE"));
+    let second = state
+        .save_pdfs(
+            &[file(&long_ascii, "Long", vec![page(&source_id, 0, 0)])],
+            "job-long-2",
+        )
+        .expect("save second long ASCII name");
+    assert_eq!(second.len(), 1);
+    let second_name = &second[0];
+    assert!(second_name.ends_with(" (2).pdf"), "{second_name}");
+    assert_ne!(second_name, first_name);
+    assert!(second_name.chars().count() <= 120, "{second_name}");
+    assert!(second_name.encode_utf16().count() <= 120, "{second_name}");
+    assert!(second_name.len() <= 255, "{second_name}");
+    assert_eq!(
+        state.undo_pdf_save("job-long-2").expect("undo second long"),
+        vec![second_name.clone()]
+    );
+    assert_eq!(
+        state.undo_pdf_save("job-long-1").expect("undo first long"),
+        vec![first_name.clone()]
+    );
+    assert!(!vault.join("Long").exists());
+
+    let long_emoji = format!("{}.pdf", "\u{1f600}".repeat(120));
+    let first = state
+        .save_pdfs(
+            &[file(&long_emoji, "Emoji", vec![page(&source_id, 0, 0)])],
+            "job-emoji-1",
+        )
+        .expect("save long emoji name");
+    assert_eq!(first.len(), 1);
+    let first_name = &first[0];
+    assert!(first_name.ends_with(".pdf"), "{first_name}");
+    assert!(first_name.encode_utf16().count() <= 120, "{first_name}");
+    assert!(first_name.len() <= 255, "{first_name}");
+    assert!(first_name.starts_with('\u{1f600}'));
+    let second = state
+        .save_pdfs(
+            &[file(&long_emoji, "Emoji", vec![page(&source_id, 0, 0)])],
+            "job-emoji-2",
+        )
+        .expect("save second long emoji name");
+    assert_eq!(second.len(), 1);
+    let second_name = &second[0];
+    assert!(second_name.ends_with(" (2).pdf"), "{second_name}");
+    assert!(second_name.encode_utf16().count() <= 120, "{second_name}");
+    assert!(second_name.len() <= 255, "{second_name}");
+    assert!(vault.join("Emoji").join(first_name).is_file());
+    assert!(vault.join("Emoji").join(second_name).is_file());
+    assert_eq!(
+        state
+            .undo_pdf_save("job-emoji-2")
+            .expect("undo second emoji"),
+        vec![second_name.clone()]
+    );
+    assert_eq!(
+        state
+            .undo_pdf_save("job-emoji-1")
+            .expect("undo first emoji"),
+        vec![first_name.clone()]
+    );
+    assert!(!vault.join("Emoji").exists());
+
+    assert_eq!(
+        state
+            .save_pdfs(
+                &[file("report.pdf", "Inbox", vec![page(&source_id, 0, 0)])],
+                "job-case-report",
+            )
+            .expect("save case-colliding report"),
+        vec!["report (2).pdf"]
+    );
+    assert_eq!(
+        state
+            .save_pdfs(
+                &[file(
+                    "cafe\u{301}.pdf",
+                    "Inbox",
+                    vec![page(&source_id, 0, 0)],
+                )],
+                "job-case-cafe",
+            )
+            .expect("save normalization-colliding cafe"),
+        vec!["caf\u{e9} (2).pdf"]
+    );
+    assert_eq!(
+        state
+            .save_pdfs(
+                &[file("Caf\u{e9}.pdf", "Inbox", vec![page(&source_id, 0, 0)],)],
+                "job-case-upper-cafe",
+            )
+            .expect("save uppercase colliding cafe"),
+        vec!["Caf\u{e9} (3).pdf"]
+    );
+    assert_eq!(
+        read_file(&vault.join("Inbox/REPORT.PDF")),
+        existing_upper,
+        "existing uppercase report is unchanged"
+    );
+    assert_eq!(
+        read_file(&vault.join("Inbox/CAF\u{c9}.pdf")),
+        existing_cafe,
+        "existing uppercase cafe is unchanged"
+    );
+    for job in ["job-case-upper-cafe", "job-case-cafe", "job-case-report"] {
+        state.undo_pdf_save(job).expect("undo collision save");
+    }
+    assert!(!vault.join("Inbox/report (2).pdf").exists());
+    assert!(!vault.join("Inbox/caf\u{e9} (2).pdf").exists());
+    assert!(!vault.join("Inbox/Caf\u{e9} (3).pdf").exists());
+    assert_eq!(read_file(&vault.join("Inbox/REPORT.PDF")), existing_upper);
+    assert_eq!(read_file(&vault.join("Inbox/CAF\u{c9}.pdf")), existing_cafe);
+
+    let reserved_requests = [
+        "CON",
+        "nul.pdf",
+        "COM1.txt",
+        "LPT9.pdf",
+        "COM\u{b9}.pdf",
+        "CONOUT$",
+    ];
+    let reserved_files: Vec<_> = reserved_requests
+        .iter()
+        .map(|name| file(name, "Reserved", vec![page(&source_id, 0, 0)]))
+        .collect();
+    let reserved_names = state
+        .save_pdfs(&reserved_files, "job-reserved-names")
+        .expect("save Windows reserved names");
+    assert_eq!(
+        reserved_names,
+        vec![
+            "_CON.pdf",
+            "_nul.pdf",
+            "_COM1.txt.pdf",
+            "_LPT9.pdf",
+            "_COM\u{b9}.pdf",
+            "_CONOUT$.pdf"
+        ]
+    );
+    for name in &reserved_names {
+        assert!(vault.join("Reserved").join(name).is_file(), "{name} saved");
+    }
+    assert_eq!(
+        state
+            .undo_pdf_save("job-reserved-names")
+            .expect("undo reserved names"),
+        reserved_names
+    );
+    assert!(!vault.join("Reserved").exists());
+    assert!(journal_names(&vault).is_empty());
     assert!(
         leftovers(&vault).is_empty(),
         "leftovers: {:?}",
@@ -1086,6 +1697,245 @@ fn pending_font_warning_files_are_removed_on_folder_switch_and_exit() {
 }
 
 #[test]
+fn confirmed_font_warning_save_refuses_when_source_is_missing() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-font-missing");
+    let (state, vault, _shared_id) = warned_font_setup(&temp, "job-font-missing");
+    fs::remove_file(vault.join("Inbox/shared.pdf")).expect("remove source");
+    assert_eq!(
+        code_of(state.place_pdf_save("job-font-missing")),
+        "fileMoved"
+    );
+    assert!(!vault.join("Pending").exists());
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    let papers = state.list_pdfs().expect("list PDFs");
+    assert!(!papers.iter().any(|paper| paper.name == "warned.pdf"));
+}
+
+#[test]
+fn cancelling_a_font_warning_place_after_publish_rolls_back() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-font-place-cancel");
+    let (state, vault, _shared_id) = warned_font_setup(&temp, "job-font-place-cancel");
+    let state = Arc::new(state);
+    let gate =
+        ligpit_lib::commands::testing::pause_next_pdf_save_after_publish("job-font-place-cancel");
+    let worker_state = Arc::clone(&state);
+    let worker = std::thread::spawn(move || worker_state.place_pdf_save("job-font-place-cancel"));
+    if !gate.wait_started(WAIT_TIMEOUT) {
+        gate.release();
+        let _ = worker.join();
+        panic!("place did not pause after publish");
+    }
+    state.cancel_pdf_job("job-font-place-cancel");
+    gate.release();
+    let result = worker.join().expect("place thread finishes");
+    assert_eq!(code_of(result), "cancelled");
+    assert!(!vault.join("Pending").exists());
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    let papers = state.list_pdfs().expect("list PDFs");
+    assert!(!papers.iter().any(|paper| paper.name == "warned.pdf"));
+}
+
+#[test]
+fn font_warning_place_refuses_a_duplicate_concurrent_call() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-font-place-duplicate");
+    let (state, vault, _shared_id) = warned_font_setup(&temp, "job-font-place-duplicate");
+    let state = Arc::new(state);
+    let gate = ligpit_lib::commands::testing::pause_next_pdf_save_before_source_check(
+        "job-font-place-duplicate",
+    );
+    let worker_state = Arc::clone(&state);
+    let worker =
+        std::thread::spawn(move || worker_state.place_pdf_save("job-font-place-duplicate"));
+    if !gate.wait_started(WAIT_TIMEOUT) {
+        gate.release();
+        let _ = worker.join();
+        panic!("place did not reach the source check");
+    }
+    assert_eq!(
+        code_of(state.place_pdf_save("job-font-place-duplicate")),
+        "saveFailed",
+        "a second place must not run while the first is active"
+    );
+    gate.release();
+    let names = worker
+        .join()
+        .expect("place thread finishes")
+        .expect("first place saves");
+    assert_eq!(names, vec!["warned.pdf"]);
+    assert!(vault.join("Pending/Deep/warned.pdf").is_file());
+    assert_eq!(
+        code_of(state.place_pdf_save("job-font-place-duplicate")),
+        "saveFailed",
+        "a finished job cannot be placed twice"
+    );
+    let papers = state.list_pdfs().expect("list PDFs");
+    assert_eq!(
+        papers
+            .iter()
+            .filter(|paper| paper.name == "warned.pdf")
+            .count(),
+        1
+    );
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+}
+
+#[test]
+fn a_new_font_warning_save_for_the_same_job_removes_the_old_one() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-font-replace-pending");
+    let (state, vault, shared_id) = warned_font_setup(&temp, "job-font-replace");
+    assert_eq!(leftovers(&vault).len(), 1);
+    let files = vec![file("fresh", "New/Deep", vec![page(&shared_id, 0, 0)])];
+    assert_eq!(
+        code_of(state.save_pdfs(&files, "job-font-replace")),
+        "needsFontWarning"
+    );
+    assert_eq!(
+        leftovers(&vault).len(),
+        1,
+        "only the new pending file stays"
+    );
+    assert_eq!(
+        journal_names(&vault).len(),
+        1,
+        "only the new pending journal stays"
+    );
+    assert_eq!(
+        state
+            .place_pdf_save("job-font-replace")
+            .expect("place the new pending save"),
+        vec!["fresh.pdf"]
+    );
+    assert!(vault.join("New/Deep/fresh.pdf").is_file());
+    assert!(!vault.join("Pending").exists());
+    let papers = state.list_pdfs().expect("list PDFs");
+    assert!(papers.iter().any(|paper| paper.name == "fresh.pdf"));
+    assert!(!papers.iter().any(|paper| paper.name == "warned.pdf"));
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+}
+
+#[test]
+fn concurrent_saves_pick_separate_names_and_undo_independently() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-concurrent");
+    let (state, vault, trash) = quiet_state_with_trash(&temp);
+    write_pdfs(
+        &vault,
+        &[(
+            "Inbox/source.pdf",
+            build_text_pages(&["CONCURRENT-ONE", "CONCURRENT-TWO"]),
+        )],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+    let state = Arc::new(state);
+    let barrier = Arc::new(std::sync::Barrier::new(3));
+
+    let mut workers = Vec::new();
+    for (job, page_index) in [("job-concurrent-a", 0usize), ("job-concurrent-b", 1usize)] {
+        let state = Arc::clone(&state);
+        let barrier = Arc::clone(&barrier);
+        let source_id = source_id.clone();
+        workers.push(std::thread::spawn(move || {
+            barrier.wait();
+            let files = vec![file(
+                "shared.pdf",
+                "Concurrent",
+                vec![page(&source_id, page_index, 0)],
+            )];
+            let names = state
+                .save_pdfs(&files, job)
+                .expect("concurrent save succeeds");
+            (job, page_index, names)
+        }));
+    }
+    barrier.wait();
+    let mut saved = Vec::new();
+    for worker in workers {
+        saved.push(worker.join().expect("save thread finishes"));
+    }
+    saved.sort_by_key(|(_, _, names)| names[0].clone());
+    assert_eq!(saved.len(), 2);
+    let mut names: Vec<String> = saved
+        .iter()
+        .flat_map(|(_, _, names)| names.iter().cloned())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["shared (2).pdf", "shared.pdf"]);
+    for (_, page_index, names) in &saved {
+        let text = page_texts(&read_file(&vault.join("Concurrent").join(&names[0]))).join("\n");
+        assert!(
+            text.contains(if *page_index == 0 {
+                "CONCURRENT-ONE"
+            } else {
+                "CONCURRENT-TWO"
+            }),
+            "saved file matches its source page: {text}"
+        );
+    }
+    let papers = state.list_pdfs().expect("list PDFs");
+    assert_eq!(
+        papers
+            .iter()
+            .filter(|paper| paper.name == "shared.pdf" || paper.name == "shared (2).pdf")
+            .count(),
+        2
+    );
+
+    let first_job = saved[0].0;
+    let second_job = saved[1].0;
+    let first_name = saved[0].2[0].clone();
+    let second_name = saved[1].2[0].clone();
+    assert_eq!(
+        state.undo_pdf_save(first_job).expect("undo first save"),
+        vec![first_name.clone()]
+    );
+    assert!(!vault.join("Concurrent").join(&first_name).exists());
+    assert!(vault.join("Concurrent").join(&second_name).is_file());
+    assert_eq!(
+        state.undo_pdf_save(second_job).expect("undo second save"),
+        vec![second_name.clone()]
+    );
+    assert!(!vault.join("Concurrent").exists());
+    let mut trashed = trash.names();
+    trashed.sort();
+    names.sort();
+    assert_eq!(trashed, names);
+    let papers = state.list_pdfs().expect("list PDFs after undo");
+    assert!(!papers.iter().any(|paper| paper.name == "shared.pdf"));
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+}
+
+#[test]
 fn save_pdfs_reports_cumulative_progress_without_duplicates() {
     let _serial = serial();
     let temp = temp_dir("ligpit-pdf-save-progress");
@@ -1254,6 +2104,7 @@ fn save_pdfs_writes_every_file_or_none() {
     assert!(copy_text.contains("MANY-ONE"), "copy text: {copy_text}");
     assert_eq!(read_file(&vault.join("Inbox/source.pdf")), source);
     assert!(journal_names(&vault).is_empty());
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
     assert!(
         leftovers(&vault).is_empty(),
         "leftovers: {:?}",
@@ -1624,15 +2475,43 @@ fn incomplete_rollback_keeps_journal_and_spares_changed_files() {
         "an incomplete rollback keeps the journal for the next start"
     );
 
-    let journal_path = vault.join(".ligpit").join(&journal_names(&vault)[0]);
+    let journal_name = journal_names(&vault)[0].clone();
+    let journal_path = vault.join(".ligpit").join(&journal_name);
     let mut record: serde_json::Value =
         serde_json::from_slice(&read_file(&journal_path)).expect("journal reads");
-    record["pid"] = serde_json::json!(exited_pid());
+    let dead_pid = exited_pid();
+    record["pid"] = serde_json::json!(dead_pid);
+    let temps = record["temps"].as_array().cloned().unwrap_or_default();
+    let mut renamed_temps = Vec::with_capacity(temps.len());
+    for temp in &temps {
+        let rel = temp.as_str().expect("temp path string");
+        let nonce = rel
+            .rsplit_once(".ligpit-tmp-")
+            .and_then(|(_, rest)| rest.split_once('-'))
+            .map(|(_, nonce)| nonce)
+            .expect("temp name parts");
+        let new_rel = format!(".ligpit/.ligpit-tmp-{dead_pid}-{nonce}");
+        fs::rename(vault.join(rel), vault.join(&new_rel)).expect("rename temp for dead process");
+        renamed_temps.push(serde_json::json!(new_rel));
+    }
+    record["temps"] = serde_json::json!(renamed_temps);
     fs::write(
         &journal_path,
         serde_json::to_vec(&record).expect("journal writes"),
     )
     .expect("rewrite journal");
+    let nonce = journal_name
+        .strip_prefix("save-")
+        .and_then(|rest| rest.split_once('-'))
+        .map(|(_, nonce)| nonce.strip_suffix(".json").unwrap_or(nonce))
+        .expect("journal name parts");
+    fs::rename(
+        &journal_path,
+        vault
+            .join(".ligpit")
+            .join(format!("save-{dead_pid}-{nonce}.json")),
+    )
+    .expect("rename journal for dead process");
 
     drop(state);
     let fresh = AppState::new(&app_data, Arc::new(QuietEngine));
@@ -1645,6 +2524,24 @@ fn incomplete_rollback_keeps_journal_and_spares_changed_files() {
     assert_eq!(
         read_file(&vault.join("Rolled/Deep/notes.txt")),
         b"person's notes"
+    );
+    assert!(
+        journal_names(&vault).is_empty(),
+        "recovery finishes once a created folder only holds a person's files"
+    );
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    drop(fresh);
+    fs::remove_file(vault.join("Rolled/Deep/one.pdf")).expect("remove person file");
+    fs::remove_file(vault.join("Rolled/Deep/notes.txt")).expect("remove person notes");
+    let fresh = AppState::new(&app_data, Arc::new(QuietEngine));
+    assert!(fresh.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(
+        vault.join("Rolled/Deep").is_dir(),
+        "a folder that held a person's files stays after the journal is finished"
     );
     assert!(
         journal_names(&vault).is_empty(),
@@ -1690,6 +2587,175 @@ fn pdf_save_crash_child_entry() {
     loop {
         std::thread::sleep(Duration::from_secs(60));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn pdf_save_journal_crash_child_entry() {
+    let Ok(vault_text) = std::env::var("LIGPIT_PDF_SAVE_JOURNAL_CRASH_VAULT") else {
+        return;
+    };
+    let app_data =
+        PathBuf::from(std::env::var("LIGPIT_PDF_SAVE_JOURNAL_CRASH_APP_DATA").expect("app data"));
+    let vault = PathBuf::from(vault_text);
+    let crash_at: usize = std::env::var("LIGPIT_PDF_SAVE_JOURNAL_CRASH_AT")
+        .expect("crash write count")
+        .parse()
+        .expect("crash write count");
+    let reserve = std::env::var("LIGPIT_PDF_SAVE_JOURNAL_CRASH_RESERVE").as_deref() == Ok("1");
+    let _cleanup = FaultCleanup;
+    if reserve {
+        ligpit_lib::fsops::testing::set_publish_strategy(
+            ligpit_lib::fsops::testing::PublishStrategy::ForceReserveFallback,
+        );
+    }
+    let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+    assert_eq!(
+        state.vault_status().vault.as_deref(),
+        Some(vault.to_string_lossy().as_ref())
+    );
+    let source_id = id_named(&state, "crash-source.pdf");
+    open_id(&state, &source_id);
+    let files = vec![
+        file(
+            "first.pdf",
+            "CrashMatrix/Deep",
+            vec![page(&source_id, 0, 0)],
+        ),
+        file(
+            "second.pdf",
+            "CrashMatrix/Deep",
+            vec![page(&source_id, 1, 0)],
+        ),
+    ];
+    ligpit_lib::commands::testing::crash_after_pdf_save_journal_write(crash_at);
+    let result = state.save_pdfs(&files, "job-journal-crash");
+    panic!("journal crash at write {crash_at} did not stop the process: {result:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn save_pdfs_crash_after_every_journal_write_recovers_cleanly() {
+    let _serial = serial();
+    use std::process::Command;
+    let temp = temp_dir("ligpit-pdf-save-journal-crash");
+    let app_data = temp.path().join("app-data");
+    let vault = temp.path().join("Vault");
+    let source = build_text_pages(&["CRASH-WRITE-ONE", "CRASH-WRITE-TWO"]);
+    write_pdfs(&vault, &[("Inbox/crash-source.pdf", source.clone())]);
+    {
+        let state = AppState::new(&app_data, Arc::new(QuietEngine));
+        state.vault_choose(&vault).expect("choose vault");
+        rebuild_and_wait(&state);
+    }
+
+    let cases = (1..=7)
+        .map(|crash_at| (false, crash_at))
+        .chain((1..=9).map(|crash_at| (true, crash_at)));
+    for (reserve, crash_at) in cases {
+        let exe = std::env::current_exe().expect("test executable");
+        let output = Command::new(exe)
+            .args([
+                "--exact",
+                "pdf_save_journal_crash_child_entry",
+                "--nocapture",
+            ])
+            .env("LIGPIT_PDF_SAVE_JOURNAL_CRASH_APP_DATA", &app_data)
+            .env("LIGPIT_PDF_SAVE_JOURNAL_CRASH_VAULT", &vault)
+            .env("LIGPIT_PDF_SAVE_JOURNAL_CRASH_AT", crash_at.to_string())
+            .env(
+                "LIGPIT_PDF_SAVE_JOURNAL_CRASH_RESERVE",
+                if reserve { "1" } else { "0" },
+            )
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("journal crash child starts");
+        let label = format!("reserve={reserve} crash_at={crash_at}");
+        assert_eq!(
+            output.status.code(),
+            Some(86),
+            "{label}: child stops on journal write; stdout: {} stderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            journal_names(&vault).len(),
+            1,
+            "{label}: journal was saved before the crash"
+        );
+
+        let fresh = AppState::new(&app_data, Arc::new(QuietEngine));
+        assert!(fresh.wait_until_ocr_idle(WAIT_TIMEOUT), "{label}: OCR idle");
+        assert!(
+            !vault.join("CrashMatrix").exists(),
+            "{label}: created folder removed after restart"
+        );
+        assert!(
+            journal_names(&vault).is_empty(),
+            "{label}: journal removed after recovery"
+        );
+        assert!(
+            leftovers(&vault).is_empty(),
+            "{label}: leftovers {:?}",
+            leftovers(&vault)
+        );
+        assert_eq!(
+            read_file(&vault.join("Inbox/crash-source.pdf")),
+            source,
+            "{label}: source unchanged"
+        );
+        let papers = fresh.list_pdfs().expect("list PDFs after recovery");
+        assert!(
+            !papers
+                .iter()
+                .any(|paper| paper.name == "first.pdf" || paper.name == "second.pdf"),
+            "{label}: no new file indexed"
+        );
+        assert_eq!(
+            papers
+                .iter()
+                .filter(|paper| paper.name == "crash-source.pdf")
+                .count(),
+            1,
+            "{label}: source indexed once"
+        );
+        drop(fresh);
+    }
+
+    let state = AppState::new(&app_data, Arc::new(QuietEngine));
+    let source_id = id_named(&state, "crash-source.pdf");
+    open_id(&state, &source_id);
+    let files = vec![
+        file(
+            "first.pdf",
+            "CrashMatrix/Deep",
+            vec![page(&source_id, 0, 0)],
+        ),
+        file(
+            "second.pdf",
+            "CrashMatrix/Deep",
+            vec![page(&source_id, 1, 0)],
+        ),
+    ];
+    assert_eq!(
+        state
+            .save_pdfs(&files, "job-after-journal-crashes")
+            .expect("save after all crashes"),
+        vec!["first.pdf", "second.pdf"]
+    );
+    assert_eq!(
+        state
+            .undo_pdf_save("job-after-journal-crashes")
+            .expect("undo after crashes"),
+        vec!["first.pdf", "second.pdf"]
+    );
+    assert!(!vault.join("CrashMatrix").exists());
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
 }
 
 #[cfg(unix)]
@@ -1770,4 +2836,816 @@ fn save_pdfs_crash_after_first_publish_leaves_nothing_after_restart() {
             .count(),
         1
     );
+}
+
+fn journal_paths(vault: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = fs::read_dir(vault.join(".ligpit"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with("save-") && name.ends_with(".json"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    paths.sort();
+    paths
+}
+
+fn write_save_journal(vault: &Path, name: &str, record: &serde_json::Value) {
+    let dir = vault.join(".ligpit");
+    fs::create_dir_all(&dir).expect("journal folder");
+    fs::write(
+        dir.join(name),
+        serde_json::to_vec(record).expect("journal json"),
+    )
+    .expect("journal write");
+}
+
+fn prepare_empty_vault(temp: &tempfile::TempDir) -> (PathBuf, PathBuf) {
+    let app_data = temp.path().join("app-data");
+    let vault = temp.path().join("Vault");
+    let state = AppState::new(&app_data, Arc::new(QuietEngine));
+    state.vault_choose(&vault).expect("choose vault");
+    drop(state);
+    (app_data, vault)
+}
+
+fn reopen_recovered(app_data: &Path) -> AppState {
+    let fresh = AppState::new(app_data, Arc::new(QuietEngine));
+    assert!(fresh.wait_until_ocr_idle(WAIT_TIMEOUT), "OCR queue idle");
+    fresh
+}
+
+fn current_host() -> String {
+    ligpit_lib::fsops::testing::current_host_name().to_string()
+}
+
+#[test]
+fn recover_pdf_save_keeps_a_foreign_file_that_is_only_a_prefix_of_a_temp() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-recover-prefix");
+    let (app_data, vault) = prepare_empty_vault(&temp);
+    let pid = exited_pid();
+    let temp_rel = format!(".ligpit/.ligpit-tmp-{pid}-0123456789abcdef");
+    let full = b"INVENTED-FULL-TEMP-BYTES-0123456789".to_vec();
+    let foreign = full[..12].to_vec();
+    write_file(&vault.join(&temp_rel), &full);
+    write_file(&vault.join("Saved/foreign.pdf"), &foreign);
+    let sha = ligpit_lib::fsops::sha256_file(&vault.join(&temp_rel)).expect("temp sha");
+    let record = serde_json::json!({
+        "version": 1,
+        "host": current_host(),
+        "pid": pid,
+        "job_id": "forged-prefix",
+        "temps": [temp_rel],
+        "folders": [],
+        "files": [{
+            "path": "Saved/foreign.pdf",
+            "sha256": sha,
+            "identity": null,
+            "temp": temp_rel,
+        }],
+    });
+    write_save_journal(
+        &vault,
+        &format!("save-{pid}-0123456789abcdef.json"),
+        &record,
+    );
+
+    let fresh = reopen_recovered(&app_data);
+    assert!(
+        vault.join("Saved/foreign.pdf").is_file(),
+        "recovery must preserve a foreign file that only shares a prefix with a temp"
+    );
+    assert_eq!(read_file(&vault.join("Saved/foreign.pdf")), foreign);
+    assert!(!vault.join(&temp_rel).exists(), "listed temp is removed");
+    assert!(journal_names(&vault).is_empty(), "journal is finished");
+    drop(fresh);
+}
+
+#[test]
+fn recover_pdf_save_skips_a_journal_named_for_another_process() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-recover-name-pid");
+    let (app_data, vault) = prepare_empty_vault(&temp);
+    let pid = exited_pid();
+    let wrong_pid = if pid == u32::MAX { 1 } else { pid + 1 };
+    let nonce = "1123456789abcdef";
+    let temp_rel = format!(".ligpit/.ligpit-tmp-{pid}-{nonce}");
+    let bytes = b"INVENTED-JOURNAL-NAME-BYTES".to_vec();
+    write_file(&vault.join(&temp_rel), &bytes);
+    write_file(&vault.join("Saved/keep.pdf"), &bytes);
+    let sha = ligpit_lib::fsops::sha256_file(&vault.join(&temp_rel)).expect("temp sha");
+    let record = serde_json::json!({
+        "version": 1,
+        "host": current_host(),
+        "pid": pid,
+        "job_id": "forged-name-pid",
+        "temps": [temp_rel],
+        "folders": [],
+        "files": [{
+            "path": "Saved/keep.pdf",
+            "sha256": sha,
+            "identity": null,
+            "temp": temp_rel,
+        }],
+    });
+    let journal_name = format!("save-{wrong_pid}-{nonce}.json");
+    write_save_journal(&vault, &journal_name, &record);
+
+    let fresh = reopen_recovered(&app_data);
+    assert_eq!(read_file(&vault.join("Saved/keep.pdf")), bytes);
+    assert_eq!(read_file(&vault.join(&temp_rel)), bytes);
+    assert_eq!(
+        journal_names(&vault),
+        vec![journal_name],
+        "a journal whose file name does not match its pid is left alone"
+    );
+    drop(fresh);
+}
+
+#[test]
+fn recover_pdf_save_keeps_a_temp_that_belongs_to_another_process() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-recover-temp-pid");
+    let (app_data, vault) = prepare_empty_vault(&temp);
+    let pid = exited_pid();
+    let other_pid = if pid.is_multiple_of(2) {
+        pid - 1
+    } else {
+        pid + 1
+    };
+    let temp_rel = format!(".ligpit/.ligpit-tmp-{other_pid}-0123456789abcdef");
+    let bytes = b"INVENTED-OTHER-PROCESS-TEMP".to_vec();
+    write_file(&vault.join(&temp_rel), &bytes);
+    let record = serde_json::json!({
+        "version": 1,
+        "host": current_host(),
+        "pid": pid,
+        "job_id": "forged-temp-pid",
+        "temps": [temp_rel],
+        "folders": [],
+        "files": [],
+    });
+    write_save_journal(
+        &vault,
+        &format!("save-{pid}-0123456789abcdef.json"),
+        &record,
+    );
+
+    let fresh = reopen_recovered(&app_data);
+    assert_eq!(
+        read_file(&vault.join(&temp_rel)),
+        bytes,
+        "a temp named for another process is not ours to remove"
+    );
+    assert!(journal_names(&vault).is_empty(), "journal is finished");
+    drop(fresh);
+}
+
+#[test]
+fn recover_pdf_save_removes_only_partial_files_with_its_own_pid_and_hex() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-recover-partials");
+    let (app_data, vault) = prepare_empty_vault(&temp);
+    let pid = exited_pid();
+    let nonce = "0123456789abcdef";
+    let foreign_names = [
+        format!(".notes.ligpit-partial-{pid}-nothex"),
+        format!(".other.ligpit-partial-{pid}-abc"),
+        format!(".upper.ligpit-partial-{pid}-ABCD"),
+    ];
+    for name in &foreign_names {
+        write_file(&vault.join("Saved").join(name), name.as_bytes());
+    }
+    let owned = format!(".ours.ligpit-partial-{pid}-a1b2");
+    write_file(&vault.join("Saved").join(&owned), b"ours");
+    let temp_rel = format!(".ligpit/.ligpit-tmp-{pid}-{nonce}");
+    let record = serde_json::json!({
+        "version": 1,
+        "host": current_host(),
+        "pid": pid,
+        "job_id": "forged-partials",
+        "temps": [],
+        "folders": [],
+        "files": [{
+            "path": "Saved/missing.pdf",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "identity": null,
+            "temp": temp_rel,
+        }],
+    });
+    write_save_journal(&vault, &format!("save-{pid}-{nonce}.json"), &record);
+
+    let fresh = reopen_recovered(&app_data);
+    for name in &foreign_names {
+        assert_eq!(
+            read_file(&vault.join("Saved").join(name)),
+            name.as_bytes(),
+            "foreign file {name} must survive recovery"
+        );
+    }
+    assert!(
+        !vault.join("Saved").join(&owned).exists(),
+        "the save's own partial is removed"
+    );
+    assert!(journal_names(&vault).is_empty(), "journal is finished");
+    drop(fresh);
+}
+
+#[test]
+fn recover_pdf_save_finishes_when_a_created_folder_holds_a_persons_file() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-recover-folder-person");
+    let (app_data, vault) = prepare_empty_vault(&temp);
+    let pid = exited_pid();
+    let nonce = "0123456789abcdef";
+    write_file(&vault.join("Created/keep.txt"), b"person's file");
+    let record = serde_json::json!({
+        "version": 1,
+        "host": current_host(),
+        "pid": pid,
+        "job_id": "forged-folder",
+        "temps": [],
+        "folders": ["Created"],
+        "files": [],
+    });
+    let journal_name = format!("save-{pid}-{nonce}.json");
+    write_save_journal(&vault, &journal_name, &record);
+
+    let fresh = reopen_recovered(&app_data);
+    assert_eq!(read_file(&vault.join("Created/keep.txt")), b"person's file");
+    assert!(vault.join("Created").is_dir());
+    assert!(
+        journal_names(&vault).is_empty(),
+        "a non-empty created folder finishes recovery"
+    );
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    drop(fresh);
+}
+
+#[test]
+fn recover_pdf_save_keeps_the_journal_when_a_created_folder_cannot_be_removed() {
+    let _serial = serial();
+    for (label, kind) in [
+        ("permission", io::ErrorKind::PermissionDenied),
+        ("in-use", io::ErrorKind::ResourceBusy),
+    ] {
+        let temp = temp_dir(&format!("ligpit-pdf-save-recover-folder-{label}"));
+        let (app_data, vault) = prepare_empty_vault(&temp);
+        let pid = exited_pid();
+        let nonce = "0123456789abcdef";
+        fs::create_dir(vault.join("Created")).expect("created folder");
+        let record = serde_json::json!({
+            "version": 1,
+            "host": current_host(),
+            "pid": pid,
+            "job_id": "forged-folder-error",
+            "temps": [],
+            "folders": ["Created"],
+            "files": [],
+        });
+        let journal_name = format!("save-{pid}-{nonce}.json");
+        write_save_journal(&vault, &journal_name, &record);
+        {
+            let _hook = PdfSaveRemoveDirHookCleanup::new(move |path| {
+                if path.file_name().and_then(|name| name.to_str()) == Some("Created") {
+                    Some(io::Error::new(kind, "injected folder removal failure"))
+                } else {
+                    None
+                }
+            });
+            let fresh = reopen_recovered(&app_data);
+            assert!(
+                vault.join("Created").is_dir(),
+                "{label}: created folder remains for a retry"
+            );
+            assert_eq!(
+                journal_names(&vault),
+                vec![journal_name],
+                "{label}: folder removal failure keeps the journal"
+            );
+            drop(fresh);
+        }
+
+        let fresh = reopen_recovered(&app_data);
+        assert!(
+            !vault.join("Created").exists(),
+            "{label}: recovery removes the created folder after the failure clears"
+        );
+        assert!(
+            journal_names(&vault).is_empty(),
+            "{label}: recovery finishes and removes the journal"
+        );
+        drop(fresh);
+    }
+}
+
+#[test]
+fn recover_pdf_save_ignores_untrusted_journals_and_bad_entries() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-recover-untrusted");
+    let (app_data, vault) = prepare_empty_vault(&temp);
+    let pid = exited_pid();
+    let live_pid = std::process::id();
+    let expected_host = current_host();
+    let make_record = |pid: u32,
+                       host: &str,
+                       version: u32,
+                       target: &str,
+                       bytes: &[u8],
+                       temp_rel: &str|
+     -> serde_json::Value {
+        let sha = {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(bytes);
+            digest
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        serde_json::json!({
+            "version": version,
+            "host": host,
+            "pid": pid,
+            "job_id": "forged-untrusted",
+            "temps": [temp_rel],
+            "folders": [],
+            "files": [{
+                "path": target,
+                "sha256": sha,
+                "identity": null,
+                "temp": temp_rel,
+            }],
+        })
+    };
+    let mut kept_journals: Vec<String> = Vec::new();
+    let mut add_invalid = |nonce: &str, record: &serde_json::Value, expected_kept: bool| {
+        let name = format!("save-{pid}-{nonce}.json");
+        write_save_journal(&vault, &name, record);
+        if expected_kept {
+            kept_journals.push(name);
+        }
+    };
+
+    let bytes = b"INVENTED-UNTRUSTED-BYTES".to_vec();
+    let temp_rel = format!(".ligpit/.ligpit-tmp-{pid}-1000000000000001");
+    write_file(&vault.join("Saved/version.pdf"), &bytes);
+    add_invalid(
+        "1000000000000001",
+        &make_record(
+            pid,
+            &expected_host,
+            2,
+            "Saved/version.pdf",
+            &bytes,
+            &temp_rel,
+        ),
+        true,
+    );
+    write_file(&vault.join("Saved/host.pdf"), &bytes);
+    add_invalid(
+        "2000000000000002",
+        &make_record(
+            pid,
+            "some-other-host",
+            1,
+            "Saved/host.pdf",
+            &bytes,
+            &temp_rel,
+        ),
+        true,
+    );
+    write_file(&vault.join("Saved/live.pdf"), &bytes);
+    let live_name = format!("save-{live_pid}-3000000000000003.json");
+    write_save_journal(
+        &vault,
+        &live_name,
+        &make_record(
+            live_pid,
+            &expected_host,
+            1,
+            "Saved/live.pdf",
+            &bytes,
+            &temp_rel,
+        ),
+    );
+    kept_journals.push(live_name);
+    write_file(&vault.join("Saved/zero.pdf"), &bytes);
+    let zero_name = "save-0-4000000000000004.json".to_string();
+    write_save_journal(
+        &vault,
+        &zero_name,
+        &make_record(0, &expected_host, 1, "Saved/zero.pdf", &bytes, &temp_rel),
+    );
+    kept_journals.push(zero_name);
+    let malformed_name = format!("save-{pid}-5000000000000005.json");
+    write_file(&vault.join(".ligpit").join(&malformed_name), b"{not json");
+    kept_journals.push(malformed_name);
+    let oversized_name = format!("save-{pid}-6000000000000006.json");
+    write_file(
+        &vault.join(".ligpit").join(&oversized_name),
+        &vec![b' '; 300 * 1024],
+    );
+    kept_journals.push(oversized_name);
+
+    #[cfg(unix)]
+    {
+        let symlink_name = format!("save-{pid}-7000000000000007.json");
+        write_file(&vault.join("Saved/symlink.pdf"), &bytes);
+        let real = temp.path().join("real-journal.json");
+        write_file(
+            &real,
+            &serde_json::to_vec(&make_record(
+                pid,
+                &expected_host,
+                1,
+                "Saved/symlink.pdf",
+                &bytes,
+                &temp_rel,
+            ))
+            .expect("real journal json"),
+        );
+        std::os::unix::fs::symlink(&real, vault.join(".ligpit").join(&symlink_name))
+            .expect("symlink journal");
+        kept_journals.push(symlink_name);
+    }
+
+    let outside = temp.path().join("outside.pdf");
+    write_file(&outside, &bytes);
+    write_file(&vault.join("Saved/bad-sha.pdf"), &bytes);
+    let bad_entries_name = format!("save-{pid}-8000000000000008.json");
+    let bad_entries = serde_json::json!({
+        "version": 1,
+        "host": expected_host,
+        "pid": pid,
+        "job_id": "forged-bad-entries",
+        "temps": [],
+        "folders": [],
+        "files": [
+            {
+                "path": "../outside.pdf",
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "identity": null,
+                "temp": temp_rel,
+            },
+            {
+                "path": "Saved/bad-sha.pdf",
+                "sha256": "not-a-sha",
+                "identity": null,
+                "temp": temp_rel,
+            },
+        ],
+    });
+    write_save_journal(&vault, &bad_entries_name, &bad_entries);
+
+    let fresh = reopen_recovered(&app_data);
+    for target in [
+        "Saved/version.pdf",
+        "Saved/host.pdf",
+        "Saved/live.pdf",
+        "Saved/zero.pdf",
+        "Saved/bad-sha.pdf",
+    ] {
+        assert_eq!(read_file(&vault.join(target)), bytes, "{target} survives");
+    }
+    assert_eq!(read_file(&outside), bytes);
+    #[cfg(unix)]
+    assert_eq!(read_file(&vault.join("Saved/symlink.pdf")), bytes);
+    let mut journals = journal_names(&vault);
+    kept_journals.sort();
+    assert_eq!(journals, kept_journals, "untrusted journals are left alone");
+    assert!(
+        !journals.iter().any(|name| name == &bad_entries_name),
+        "a finished journal with only invalid entries is removed"
+    );
+    journals.clear();
+    drop(fresh);
+}
+
+#[test]
+fn save_pdfs_rollback_keeps_an_outside_folder_created_after_planning() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-outside-folder-race");
+    let (state, vault) = quiet_state(&temp);
+    let source = build_text_pages(&["RACE-FOLDER"]);
+    write_pdfs(&vault, &[("Inbox/source.pdf", source)]);
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let writes = Arc::new(AtomicUsize::new(0));
+    let hook_writes = Arc::clone(&writes);
+    let hook_vault = vault.clone();
+    let _replace_hook = {
+        struct HookGuard;
+        impl Drop for HookGuard {
+            fn drop(&mut self) {
+                ligpit_lib::metadata::testing::clear_replace_hook();
+            }
+        }
+        ligpit_lib::metadata::testing::set_replace_hook(move |path| {
+            let is_journal = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("save-") && name.ends_with(".json"));
+            if !is_journal {
+                return None;
+            }
+            let count = hook_writes.fetch_add(1, Ordering::SeqCst) + 1;
+            if count == 2 {
+                fs::create_dir_all(hook_vault.join("Outside")).expect("outside folder");
+            }
+            if count == 4 {
+                return Some(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "injected journal permission failure",
+                ));
+            }
+            None
+        });
+        HookGuard
+    };
+
+    let request = vec![file("out.pdf", "Outside", vec![page(&source_id, 0, 0)])];
+    assert_eq!(
+        code_of(state.save_pdfs(&request, "job-outside-folder")),
+        "saveFailed"
+    );
+    assert!(
+        vault.join("Outside").is_dir(),
+        "a folder created by someone else after planning must survive rollback"
+    );
+    assert!(!vault.join("Outside/out.pdf").exists());
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    let papers = state.list_pdfs().expect("list PDFs");
+    assert!(!papers.iter().any(|paper| paper.name == "out.pdf"));
+}
+
+#[test]
+fn save_pdfs_rollback_finishes_when_a_created_folder_holds_a_persons_file() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-rollback-folder-person");
+    let (state, vault) = quiet_state(&temp);
+    let state = Arc::new(state);
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["BEFORE"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let gate = ligpit_lib::commands::testing::pause_next_pdf_save_before_source_check(
+        "job-rollback-folder-person",
+    );
+    let files = vec![file(
+        "saved.pdf",
+        "Rolled/WithPerson",
+        vec![page(&source_id, 0, 0)],
+    )];
+    let worker_state = Arc::clone(&state);
+    let worker =
+        std::thread::spawn(move || worker_state.save_pdfs(&files, "job-rollback-folder-person"));
+    assert!(
+        gate.wait_started(WAIT_TIMEOUT),
+        "save did not reach source check"
+    );
+    write_file(&vault.join("Rolled/WithPerson/keep.txt"), b"person's file");
+    write_file(
+        &vault.join("Inbox/source.pdf"),
+        &build_text_pages(&["AFTER"]),
+    );
+    gate.release();
+    let result = worker.join().expect("save thread finishes");
+    assert_eq!(code_of(result), "fileMoved");
+    assert!(!vault.join("Rolled/WithPerson/saved.pdf").exists());
+    assert_eq!(
+        read_file(&vault.join("Rolled/WithPerson/keep.txt")),
+        b"person's file"
+    );
+    assert!(vault.join("Rolled/WithPerson").is_dir());
+    assert!(
+        journal_names(&vault).is_empty(),
+        "a created folder left with a person's file finishes the rollback"
+    );
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+}
+
+#[test]
+fn save_pdfs_rollback_keeps_the_journal_when_a_created_folder_cannot_be_removed() {
+    let _serial = serial();
+    for (label, kind) in [
+        ("permission", io::ErrorKind::PermissionDenied),
+        ("in-use", io::ErrorKind::ResourceBusy),
+    ] {
+        let temp = temp_dir(&format!("ligpit-pdf-save-rollback-folder-{label}"));
+        let (state, vault) = quiet_state(&temp);
+        let state = Arc::new(state);
+        write_pdfs(
+            &vault,
+            &[("Inbox/source.pdf", build_text_pages(&["BEFORE"]))],
+        );
+        rebuild_and_wait(&state);
+        let source_id = id_named(&state, "source.pdf");
+        open_id(&state, &source_id);
+
+        let gate = ligpit_lib::commands::testing::pause_next_pdf_save_before_source_check(
+            "job-rollback-folder-error",
+        );
+        let files = vec![file("saved.pdf", "Blocked", vec![page(&source_id, 0, 0)])];
+        let worker_state = Arc::clone(&state);
+        let worker =
+            std::thread::spawn(move || worker_state.save_pdfs(&files, "job-rollback-folder-error"));
+        assert!(
+            gate.wait_started(WAIT_TIMEOUT),
+            "{label}: save did not reach source check"
+        );
+        let _hook = PdfSaveRemoveDirHookCleanup::new(move |path| {
+            if path.file_name().and_then(|name| name.to_str()) == Some("Blocked") {
+                Some(io::Error::new(kind, "injected folder removal failure"))
+            } else {
+                None
+            }
+        });
+        write_file(
+            &vault.join("Inbox/source.pdf"),
+            &build_text_pages(&["AFTER"]),
+        );
+        gate.release();
+        let result = worker.join().expect("save thread finishes");
+        assert_eq!(code_of(result), "fileMoved");
+        assert!(!vault.join("Blocked/saved.pdf").exists());
+        assert_eq!(
+            journal_names(&vault).len(),
+            1,
+            "{label}: folder removal failure keeps the journal"
+        );
+        assert!(
+            !leftovers(&vault).is_empty(),
+            "{label}: kept temp for a later cleanup"
+        );
+    }
+}
+
+#[test]
+fn rebuild_index_waits_for_a_paused_pdf_save() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-rebuild-wait");
+    let app_data = temp.path().join("app-data");
+    let vault = temp.path().join("Vault");
+    let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+    state.vault_choose(&vault).expect("choose vault");
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["REBUILD-WAIT"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let gate =
+        ligpit_lib::commands::testing::pause_next_pdf_save_before_source_check("job-rebuild-wait");
+    let files = vec![file("saved.pdf", "Race", vec![page(&source_id, 0, 0)])];
+    let save_state = Arc::clone(&state);
+    let saver = std::thread::spawn(move || save_state.save_pdfs(&files, "job-rebuild-wait"));
+    if !gate.wait_started(WAIT_TIMEOUT) {
+        gate.release();
+        let _ = saver.join();
+        panic!("save did not pause while holding the storage lock");
+    }
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let rebuild_state = Arc::clone(&state);
+    let rebuilder = std::thread::spawn(move || {
+        let result = rebuild_state.rebuild_index().map(|_| ()).map_err(|_| ());
+        let _ = done_tx.send(result);
+    });
+    let early = done_rx.recv_timeout(Duration::from_millis(750));
+    gate.release();
+    let save_result = saver.join().expect("save finishes");
+    rebuilder.join().expect("rebuild finishes");
+    let rebuild_result = match early {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            done_rx.recv().expect("rebuild result after save releases")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("rebuild thread ended without a result")
+        }
+    };
+    assert!(
+        matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
+        "rebuild must wait while a save holds the storage lock"
+    );
+    assert_eq!(save_result.expect("save succeeds"), vec!["saved.pdf"]);
+    assert!(rebuild_result.is_ok(), "rebuild succeeds");
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    let papers = state.list_pdfs().expect("list PDFs");
+    assert_eq!(
+        papers
+            .iter()
+            .filter(|paper| paper.name == "saved.pdf")
+            .count(),
+        1,
+        "the saved file is indexed once"
+    );
+    assert_eq!(
+        papers
+            .iter()
+            .filter(|paper| paper.name == "source.pdf")
+            .count(),
+        1
+    );
+    assert!(vault.join("Race/saved.pdf").is_file());
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+}
+
+#[test]
+fn reserve_fallback_records_the_destination_identity_before_writing() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-reserve-journal");
+    let (state, vault) = quiet_state(&temp);
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["RESERVE-JOURNAL"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let _cleanup = FaultCleanup;
+    ligpit_lib::fsops::testing::set_publish_strategy(
+        ligpit_lib::fsops::testing::PublishStrategy::ForceReserveFallback,
+    );
+    let seen = Arc::new(Mutex::new((false, false, false, 0u64)));
+    let seen_hook = Arc::clone(&seen);
+    let hook_vault = vault.clone();
+    ligpit_lib::fsops::testing::set_fault(move |point| {
+        if point == ligpit_lib::fsops::testing::FaultPoint::AfterReserveCreate {
+            let journal_path = journal_paths(&hook_vault)
+                .into_iter()
+                .next()
+                .expect("save journal exists while reserving");
+            let record: serde_json::Value =
+                serde_json::from_slice(&read_file(&journal_path)).expect("journal json");
+            let entry = &record["files"][0];
+            let placeholder = hook_vault.join("Saved/reserved.pdf");
+            let len = fs::symlink_metadata(&placeholder)
+                .map(|meta| meta.len())
+                .unwrap_or(0);
+            *seen_hook.lock().unwrap_or_else(|p| p.into_inner()) = (
+                !entry["identity"].is_null(),
+                entry["reserved"].as_bool().unwrap_or(false),
+                placeholder.is_file(),
+                len,
+            );
+        }
+        None
+    });
+
+    let request = vec![file("reserved.pdf", "Saved", vec![page(&source_id, 0, 0)])];
+    assert_eq!(
+        state
+            .save_pdfs(&request, "job-reserve-journal")
+            .expect("reserve fallback saves"),
+        vec!["reserved.pdf"]
+    );
+    let (identity_seen, reserved_seen, placeholder_seen, placeholder_len) =
+        *seen.lock().unwrap_or_else(|p| p.into_inner());
+    assert!(
+        identity_seen,
+        "the journal records the reserved file's identity before writing bytes"
+    );
+    assert!(reserved_seen, "the journal marks the file as reserved");
+    assert!(placeholder_seen);
+    assert_eq!(placeholder_len, 0, "the placeholder has no bytes yet");
+    assert_eq!(
+        state.undo_pdf_save("job-reserve-journal").expect("undo"),
+        vec!["reserved.pdf"]
+    );
+    assert!(!vault.join("Saved").exists());
 }

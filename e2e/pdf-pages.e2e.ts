@@ -142,7 +142,7 @@ test('Save shows pages copied, then the saved file, and Undo takes it back', asy
   expect(await auditPage(page)).toEqual([]);
 
   await page.locator('.pdf-done').getByRole('button', { name: 'Undo' }).click();
-  await expect(page.getByText('Undone. The new file is no longer in your folder.')).toBeVisible();
+  await expect(page.getByText('Undone. 1 new file is no longer in your folder.')).toBeVisible();
   await expect(page.locator('.pdf-done')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Save as a new file' })).toBeVisible();
   expect(await devCalls(page, 'undo_pdf_save')).toEqual([{ jobId }]);
@@ -259,6 +259,6 @@ test('an Undo that cannot take the file back says so and keeps it saved', async 
 
   await devFail(page, 'undo_pdf_save', null);
   await page.locator('.pdf-done').getByRole('button', { name: 'Undo' }).click();
-  await expect(page.getByText('Undone. The new file is no longer in your folder.')).toBeVisible();
+  await expect(page.getByText('Undone. 1 new file is no longer in your folder.')).toBeVisible();
   await expect(page.locator('.pdf-done')).toHaveCount(0);
 });

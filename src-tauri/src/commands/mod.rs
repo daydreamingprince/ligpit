@@ -903,6 +903,7 @@ pub struct AppState {
     init_cv: Condvar,
     pub(crate) gates: Arc<Gates>,
     storage_gate: Arc<Mutex<()>>,
+    storage_revision: AtomicU64,
     import_gate: Arc<Mutex<()>>,
     filed_at_clock: AtomicI64,
     maintenance: Arc<Mutex<()>>,
@@ -912,6 +913,25 @@ pub struct AppState {
     away_timer: Mutex<Option<ReminderTimer>>,
     pub(crate) snap: Mutex<Option<crate::snap::commands::SnapRuntime>>,
     pub(crate) snap_epoch: AtomicU64,
+}
+
+pub(crate) struct StorageLockGuard<'a> {
+    guard: Option<MutexGuard<'a, ()>>,
+    revision: &'a AtomicU64,
+}
+
+impl Drop for StorageLockGuard<'_> {
+    fn drop(&mut self) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        drop(self.guard.take());
+    }
+}
+
+fn map_rebuild_error(error: crate::vault::VaultError) -> CommandError {
+    match error {
+        crate::vault::VaultError::Db(crate::db::DbError::Closed) => CommandError::vault_changed(),
+        _ => CommandError::new("indexFailed", "The index couldn't be rebuilt."),
+    }
 }
 
 struct SilentNotifier;
@@ -1204,6 +1224,7 @@ impl AppState {
             init_cv: Condvar::new(),
             gates: Arc::new(Gates::new()),
             storage_gate: Arc::new(Mutex::new(())),
+            storage_revision: AtomicU64::new(0),
             import_gate: Arc::new(Mutex::new(())),
             filed_at_clock: AtomicI64::new(0),
             maintenance: Arc::new(Mutex::new(())),
@@ -1910,13 +1931,27 @@ impl AppState {
         self.wait_initialized();
         let _maintenance = self.lock_lifecycle();
         let session = self.session()?;
-        let report =
-            vault_mod::rebuild_index(&session.root, &session.db).map_err(|error| match error {
-                crate::vault::VaultError::Db(crate::db::DbError::Closed) => {
-                    CommandError::vault_changed()
-                }
-                _ => CommandError::new("indexFailed", "The index couldn't be rebuilt."),
-            })?;
+        let mut discarded_scans = 0usize;
+        let report = loop {
+            let scan_under_lock = discarded_scans >= 2;
+            let held_storage = scan_under_lock.then(|| self.lock_storage());
+            let revision = self.storage_revision.load(Ordering::SeqCst);
+            let bundle = vault_mod::scan_for_rebuild(&session.root, &session.db)
+                .map_err(map_rebuild_error)?;
+            let storage = match held_storage {
+                Some(storage) => storage,
+                None => self.lock_storage(),
+            };
+            if !scan_under_lock && self.storage_revision.load(Ordering::SeqCst) != revision {
+                drop(storage);
+                discarded_scans += 1;
+                continue;
+            }
+            let report =
+                vault_mod::apply_rebuild(&session.db, bundle).map_err(map_rebuild_error)?;
+            drop(storage);
+            break report;
+        };
         session.request_scan_retry(report.retry_targets().to_vec());
         let _ = crate::search::refresh_qr_search(&session.root, &session.db);
         session
@@ -1972,10 +2007,15 @@ impl AppState {
         }
     }
 
-    pub(crate) fn lock_storage(&self) -> MutexGuard<'_, ()> {
-        self.storage_gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    pub(crate) fn lock_storage(&self) -> StorageLockGuard<'_> {
+        StorageLockGuard {
+            guard: Some(
+                self.storage_gate
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            ),
+            revision: &self.storage_revision,
+        }
     }
 
     pub(crate) fn mark_session_created_year_dir(&self, session: &VaultSession, rel_path: &str) {
@@ -2767,11 +2807,56 @@ pub fn placeholder() -> &'static str {
 #[cfg(debug_assertions)]
 pub mod testing {
     use std::cell::Cell;
+    use std::io;
+    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
     static SCAN_RETRY_THREADS: AtomicUsize = AtomicUsize::new(0);
+    static PDF_SAVE_JOURNAL_WRITES: AtomicUsize = AtomicUsize::new(0);
+    static CRASH_AFTER_PDF_SAVE_JOURNAL_WRITE: AtomicUsize = AtomicUsize::new(0);
+    type RemoveDirHook = Arc<dyn Fn(&Path) -> Option<io::Error> + Send + Sync>;
+    static PDF_SAVE_REMOVE_DIR_HOOK: Mutex<Option<RemoveDirHook>> = Mutex::new(None);
+
+    pub fn set_pdf_save_remove_dir_hook<F>(hook: F)
+    where
+        F: Fn(&Path) -> Option<io::Error> + Send + Sync + 'static,
+    {
+        *PDF_SAVE_REMOVE_DIR_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(hook));
+    }
+
+    pub fn clear_pdf_save_remove_dir_hook() {
+        *PDF_SAVE_REMOVE_DIR_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    pub(crate) fn pdf_save_remove_dir_error(path: &Path) -> Option<io::Error> {
+        let hook = PDF_SAVE_REMOVE_DIR_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        hook.as_ref().and_then(|hook| hook(path))
+    }
+
+    /// Makes the current process exit without cleanup after this many
+    /// successful PDF save journal writes, so a parent test can recover the
+    /// Vault as after a crash.
+    pub fn crash_after_pdf_save_journal_write(count: usize) {
+        PDF_SAVE_JOURNAL_WRITES.store(0, Ordering::SeqCst);
+        CRASH_AFTER_PDF_SAVE_JOURNAL_WRITE.store(count, Ordering::SeqCst);
+    }
+
+    pub(crate) fn note_pdf_save_journal_write() {
+        let writes = PDF_SAVE_JOURNAL_WRITES.fetch_add(1, Ordering::SeqCst) + 1;
+        let crash_at = CRASH_AFTER_PDF_SAVE_JOURNAL_WRITE.load(Ordering::SeqCst);
+        if crash_at != 0 && writes == crash_at {
+            std::process::exit(86);
+        }
+    }
 
     pub fn reset_scan_retry_threads() {
         SCAN_RETRY_THREADS.store(0, Ordering::SeqCst);
