@@ -4066,6 +4066,9 @@ pub fn rebuild_index(root: impl AsRef<Path>, db: &Db) -> Result<RebuildReport, V
                 )?;
             }
         }
+        // The rows above were read afresh. An old stamp would claim that a
+        // record that could not be read just now is already known.
+        tx.execute("DELETE FROM record_stamps", [])?;
         db::write_record_stamps(&tx, &record_stamps)?;
         db::write_ocr_code_marks(&tx, &code_marks)?;
         db::write_qr_record_stamps(&tx, &qr_stamps)?;

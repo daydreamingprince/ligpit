@@ -728,6 +728,60 @@ fn lasting_qr_read_failure_marks_scan_incomplete_and_keeps_record() {
 }
 
 #[test]
+fn a_rebuild_forgets_that_an_unread_record_was_read_before() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    for (name, words_unread) in [("no-words", false), ("both-unread", true)] {
+        let fx = fixture(
+            &format!("ligpit-rebuild-stamp-{name}"),
+            "Receipts/2026/invented.pdf",
+        );
+        metadata::write_metadata(
+            &fx.vault,
+            &metadata_for(&fx, "Acme Hardware", "Receipt", "2026-04-01", "Return by"),
+        )
+        .expect("metadata");
+        let metadata_file = metadata::metadata_path(&fx.vault, &fx.sha);
+        let ocr_file = metadata::ocr_path(&fx.vault, &fx.sha);
+        if words_unread {
+            metadata::write_ocr_record(&fx.vault, &fx.sha, &ocr_record("HARDWARE SAVED WORDS"))
+                .expect("ocr");
+        }
+        let db = Db::open(&fx.app_data).expect("index");
+        assert!(
+            vault::rebuild_index(&fx.vault, &db)
+                .expect("first")
+                .complete
+        );
+
+        let blocked = [metadata_file, ocr_file];
+        meta_testing::set_read_hook(move |candidate| {
+            blocked
+                .iter()
+                .any(|path| path == candidate)
+                .then(|| io::Error::new(io::ErrorKind::PermissionDenied, "invented lock"))
+        });
+        let hook = ReadHookGuard;
+        let report = vault::rebuild_index(&fx.vault, &db).expect("rebuild while locked");
+        assert!(!report.complete, "{name}");
+        assert_eq!(db.files().expect("rows")[0].store_text, None, "{name}");
+        drop(hook);
+
+        assert!(
+            vault::reconcile_index(&fx.vault, &db)
+                .expect("next look")
+                .complete,
+            "{name}"
+        );
+        let rows = db.files().expect("rows");
+        assert_eq!(
+            rows[0].store_text.as_deref(),
+            Some("Acme Hardware"),
+            "{name}: the details must come back once they can be read"
+        );
+    }
+}
+
+#[test]
 fn incomplete_rebuild_is_tried_again_without_person_action() {
     let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fx = fixture("ligpit-unread-auto-rebuild", "Receipts/2026/invented.pdf");
