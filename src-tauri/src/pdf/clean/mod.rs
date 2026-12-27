@@ -89,16 +89,323 @@ macro_rules! need {
     };
 }
 
-// Load strictly first and refuse when a lenient reader would have to repair the file.
-fn open_source(source: &[u8]) -> Res<Document> {
-    let opts = |strict| LoadOptions {
+fn load_options(strict: bool, password: Option<&str>) -> LoadOptions {
+    LoadOptions {
         strict,
+        password: password.map(str::to_owned),
         ..LoadOptions::default()
+    }
+}
+
+fn source_still_locked(doc: &Document) -> bool {
+    doc.is_encrypted() || doc.trailer.get(b"Encrypt").is_ok()
+}
+
+fn show_name(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::new();
+    for &byte in bytes.iter().take(64) {
+        if byte.is_ascii_graphic() {
+            out.push(byte as char);
+        } else {
+            out.push('\\');
+            out.push('x');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    if bytes.len() > 64 {
+        out.push_str("...");
+    }
+    out
+}
+
+fn unsupported_security_handler(handler: &[u8]) -> CleanRefusal {
+    refusal(
+        C::EncryptedSource,
+        format!(
+            "the source PDF uses an unsupported security handler ({}); only Standard password security is supported",
+            show_name(handler)
+        ),
+    )
+}
+
+fn validate_encryption_dict(dict: &Dictionary) -> Res<()> {
+    let filter = match dict.get(b"Filter") {
+        Ok(value) => value.as_name().map_err(|_| {
+            refusal(
+                C::EncryptedSource,
+                "the source PDF encryption dictionary has an invalid security handler",
+            )
+        })?,
+        Err(_) => {
+            return fail(
+                C::EncryptedSource,
+                "the source PDF encryption dictionary has no security handler",
+            );
+        }
     };
-    match Document::load_mem_with_options(source, opts(true)) {
+    if filter != b"Standard" {
+        return Err(unsupported_security_handler(filter));
+    }
+    let version = match dict.get(b"V") {
+        Ok(value) => value.as_i64().map_err(|_| {
+            refusal(
+                C::EncryptedSource,
+                "the source PDF encryption dictionary has an invalid version",
+            )
+        })?,
+        Err(_) => {
+            return fail(
+                C::EncryptedSource,
+                "the source PDF encryption dictionary has no encryption version",
+            );
+        }
+    };
+    if !matches!(version, 1 | 2 | 4 | 5) {
+        return fail(
+            C::EncryptedSource,
+            format!("the source PDF uses encryption version {version}, which is not supported"),
+        );
+    }
+    let revision = match dict.get(b"R") {
+        Ok(value) => value.as_i64().map_err(|_| {
+            refusal(
+                C::EncryptedSource,
+                "the source PDF encryption dictionary has an invalid revision",
+            )
+        })?,
+        Err(_) => {
+            return fail(
+                C::EncryptedSource,
+                "the source PDF encryption dictionary has no encryption revision",
+            );
+        }
+    };
+    if !matches!(revision, 2..=6) {
+        return fail(
+            C::EncryptedSource,
+            format!("the source PDF uses encryption revision {revision}, which is not supported"),
+        );
+    }
+    let mut declared = BTreeSet::new();
+    if let Ok(value) = dict.get(b"CF") {
+        let filters = value.as_dict().map_err(|_| {
+            refusal(
+                C::EncryptedSource,
+                "the source PDF crypt filter table is invalid",
+            )
+        })?;
+        for (name, entry) in filters.iter() {
+            let entry = entry.as_dict().map_err(|_| {
+                refusal(
+                    C::EncryptedSource,
+                    format!("the source PDF crypt filter {} is invalid", show_name(name)),
+                )
+            })?;
+            if let Ok(kind) = entry.get(b"Type") {
+                let kind = kind.as_name().map_err(|_| {
+                    refusal(
+                        C::EncryptedSource,
+                        format!(
+                            "the source PDF crypt filter {} has an invalid type",
+                            show_name(name)
+                        ),
+                    )
+                })?;
+                if kind != b"CryptFilter" {
+                    return fail(
+                        C::EncryptedSource,
+                        format!(
+                            "the source PDF crypt filter {} has an unsupported type",
+                            show_name(name)
+                        ),
+                    );
+                }
+            }
+            if let Ok(method) = entry.get(b"CFM") {
+                let method = method.as_name().map_err(|_| {
+                    refusal(
+                        C::EncryptedSource,
+                        format!(
+                            "the source PDF crypt filter {} has an invalid method",
+                            show_name(name)
+                        ),
+                    )
+                })?;
+                if !matches!(method, b"V2" | b"AESV2" | b"AESV3" | b"Identity") {
+                    return fail(
+                        C::EncryptedSource,
+                        format!(
+                            "the source PDF uses an unsupported crypt filter method {} for {}; only V2, AESV2, AESV3 and Identity are supported",
+                            show_name(method),
+                            show_name(name)
+                        ),
+                    );
+                }
+            }
+            declared.insert(name.clone());
+        }
+    }
+    if version == 4 || version == 5 {
+        for key in [b"StmF".as_slice(), b"StrF".as_slice()] {
+            if let Ok(value) = dict.get(key) {
+                let name = value.as_name().map_err(|_| {
+                    refusal(
+                        C::EncryptedSource,
+                        "the source PDF has an invalid crypt filter selection",
+                    )
+                })?;
+                if !name.is_empty() && name != b"Identity" && !declared.contains(name) {
+                    return fail(
+                        C::EncryptedSource,
+                        format!(
+                            "the source PDF names a crypt filter {} that is not supported",
+                            show_name(name)
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_decrypted_document(doc: &Document) -> Res<()> {
+    let Some(state) = doc.encryption_state.as_ref() else {
+        return Ok(());
+    };
+    for (kind, name) in [
+        ("stream", state.default_stream_filter()),
+        ("string", state.default_string_filter()),
+    ] {
+        if name.is_empty() || name == b"Identity" {
+            continue;
+        }
+        if !state.crypt_filters().contains_key(name) {
+            return fail(
+                C::EncryptedSource,
+                format!(
+                    "the source PDF names a default {kind} crypt filter {} that is not supported",
+                    show_name(name)
+                ),
+            );
+        }
+    }
+    for object in doc.objects.values() {
+        let Object::Stream(stream) = object else {
+            continue;
+        };
+        let uses_crypt = stream
+            .filters()
+            .map(|filters| filters.into_iter().any(|filter| filter == b"Crypt"))
+            .unwrap_or(false);
+        if !uses_crypt {
+            continue;
+        }
+        let Some(params) = stream
+            .dict
+            .get(b"DecodeParms")
+            .ok()
+            .and_then(|value| value.as_dict().ok())
+        else {
+            continue;
+        };
+        let Some(name) = params
+            .get(b"Name")
+            .ok()
+            .and_then(|value| value.as_name().ok())
+        else {
+            continue;
+        };
+        if name.is_empty() || name == b"Identity" {
+            continue;
+        }
+        if !state.crypt_filters().contains_key(name) {
+            return fail(
+                C::EncryptedSource,
+                format!(
+                    "the source PDF names a crypt filter {} for a stream that is not supported",
+                    show_name(name)
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn validate_locked_document(doc: &Document) -> Res<()> {
+    let dict = doc.get_encrypted().map_err(|_| {
+        refusal(
+            C::EncryptedSource,
+            "the source PDF has an unreadable encryption dictionary",
+        )
+    })?;
+    validate_encryption_dict(dict)
+}
+
+fn locked_refusal(doc: &Document, supplied_password: bool) -> CleanRefusal {
+    match validate_locked_document(doc) {
+        Err(problem) => problem,
+        Ok(()) if supplied_password => refusal(
+            C::EncryptedSource,
+            "the password did not open the source PDF",
+        ),
+        Ok(()) => refusal(C::EncryptedSource, "the source PDF needs a password"),
+    }
+}
+
+fn inspect_locked_refusal(source: &[u8]) -> Option<CleanRefusal> {
+    let doc = Document::load_mem_with_options(source, load_options(false, None)).ok()?;
+    if !source_still_locked(&doc) {
+        return None;
+    }
+    validate_locked_document(&doc).err()
+}
+
+fn encryption_error_refusal(error: &lopdf::Error, source: &PdfSource<'_>) -> Option<CleanRefusal> {
+    match error {
+        lopdf::Error::UnsupportedSecurityHandler(handler) => {
+            Some(unsupported_security_handler(handler))
+        }
+        lopdf::Error::InvalidPassword => {
+            if let Some(problem) = inspect_locked_refusal(source.bytes) {
+                return Some(problem);
+            }
+            Some(if source.password.is_some() {
+                refusal(
+                    C::EncryptedSource,
+                    "the password did not open the source PDF",
+                )
+            } else {
+                refusal(C::EncryptedSource, "the source PDF needs a password")
+            })
+        }
+        lopdf::Error::Decryption(inner) => {
+            if let Some(problem) = inspect_locked_refusal(source.bytes) {
+                return Some(problem);
+            }
+            Some(refusal(
+                C::EncryptedSource,
+                format!("the source PDF encryption could not be opened: {inner}"),
+            ))
+        }
+        _ => None,
+    }
+}
+
+// Load strictly first and refuse when a lenient reader would have to repair the file.
+fn open_source(source: &PdfSource<'_>) -> Res<Document> {
+    match Document::load_mem_with_options(source.bytes, load_options(true, source.password)) {
         Ok(doc) => {
-            if doc.is_encrypted() || doc.was_encrypted() || doc.trailer.get(b"Encrypt").is_ok() {
-                return fail(C::EncryptedSource, "the source PDF is encrypted");
+            if source_still_locked(&doc) {
+                return Err(locked_refusal(&doc, source.password.is_some()));
+            }
+            if doc.was_encrypted() {
+                if let Some(problem) = inspect_locked_refusal(source.bytes) {
+                    return Err(problem);
+                }
+                validate_decrypted_document(&doc)?;
             }
             if doc.xref_recovery.is_some() {
                 return fail(
@@ -108,28 +415,35 @@ fn open_source(source: &[u8]) -> Res<Document> {
             }
             Ok(doc)
         }
-        Err(strict_error) => match Document::load_mem_with_options(source, opts(false)) {
-            Ok(doc)
-                if doc.is_encrypted()
-                    || doc.was_encrypted()
-                    || doc.trailer.get(b"Encrypt").is_ok() =>
-            {
-                fail(C::EncryptedSource, "the source PDF is encrypted")
+        Err(strict_error) => {
+            if let Some(problem) = encryption_error_refusal(&strict_error, source) {
+                return Err(problem);
             }
-            Ok(_) => fail(
-                C::DamagedSource,
-                "strict loading failed and a lenient reader changed the file",
-            ),
-            Err(
-                lopdf::Error::InvalidPassword
-                | lopdf::Error::UnsupportedSecurityHandler(_)
-                | lopdf::Error::Decryption(_),
-            ) => fail(C::EncryptedSource, "the source PDF is encrypted"),
-            Err(_) => fail(
-                C::UnreadableSource,
-                format!("the source PDF could not be read: {strict_error}"),
-            ),
-        },
+            if let Some(problem) = inspect_locked_refusal(source.bytes) {
+                return Err(problem);
+            }
+            match Document::load_mem_with_options(
+                source.bytes,
+                load_options(false, source.password),
+            ) {
+                Ok(doc) if source_still_locked(&doc) => {
+                    Err(locked_refusal(&doc, source.password.is_some()))
+                }
+                Ok(_) => fail(
+                    C::DamagedSource,
+                    "strict loading failed and a lenient reader changed the file",
+                ),
+                Err(lenient_error) => {
+                    if let Some(problem) = encryption_error_refusal(&lenient_error, source) {
+                        return Err(problem);
+                    }
+                    fail(
+                        C::UnreadableSource,
+                        format!("the source PDF could not be read: {strict_error}"),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -263,7 +577,7 @@ pub fn clean_pdf_join_with_progress(
     }
     let mut docs = Vec::with_capacity(sources.len());
     for source in sources {
-        docs.push(open_source(source.bytes)?);
+        docs.push(open_source(source)?);
     }
     let mut page_maps = Vec::with_capacity(docs.len());
     for doc in &docs {
@@ -333,47 +647,8 @@ pub fn clean_pdf_join_to_file(
 
 /// Reports what a fresh copy of `source` would lose.
 pub fn pdf_losses(source: &PdfSource<'_>) -> Result<Vec<PdfLoss>, CleanRefusal> {
-    let doc = open_for_losses(source)?;
+    let doc = open_source(source)?;
     Ok(losses::detect(&doc))
-}
-
-fn open_for_losses(source: &PdfSource<'_>) -> Res<Document> {
-    let opts = |strict| LoadOptions {
-        strict,
-        ..LoadOptions::default()
-    };
-    match Document::load_mem_with_options(source.bytes, opts(true)) {
-        Ok(doc) => {
-            if doc.xref_recovery.is_some() {
-                return fail(
-                    C::DamagedSource,
-                    "the source cross-reference data needed repair",
-                );
-            }
-            if doc.is_encrypted() || doc.trailer.get(b"Encrypt").is_ok() {
-                return fail(C::EncryptedSource, "the source PDF is locked");
-            }
-            Ok(doc)
-        }
-        Err(strict_error) => match Document::load_mem_with_options(source.bytes, opts(false)) {
-            Ok(doc) if doc.is_encrypted() || doc.trailer.get(b"Encrypt").is_ok() => {
-                fail(C::EncryptedSource, "the source PDF is locked")
-            }
-            Ok(_) => fail(
-                C::DamagedSource,
-                "strict loading failed and a lenient reader changed the file",
-            ),
-            Err(
-                lopdf::Error::InvalidPassword
-                | lopdf::Error::UnsupportedSecurityHandler(_)
-                | lopdf::Error::Decryption(_),
-            ) => fail(C::EncryptedSource, "the source PDF is locked"),
-            Err(_) => fail(
-                C::UnreadableSource,
-                format!("the source PDF could not be read: {strict_error}"),
-            ),
-        },
-    }
 }
 
 /// Removes every page not listed in `pages_to_keep` (zero-based, in the order

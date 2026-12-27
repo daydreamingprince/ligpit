@@ -1,7 +1,8 @@
 //! Part B: independent checking of the finished bytes.
 
 use super::{
-    fail, refusal, rotated_rotate, JoinPage, PageTurn, PdfSource, Res, C, MAX_DECOMP, MAX_DEPTH,
+    fail, open_source, refusal, rotated_rotate, JoinPage, PageTurn, PdfSource, Res, C, MAX_DECOMP,
+    MAX_DEPTH,
 };
 use lopdf::content::{Content, Operation};
 use lopdf::xref::XrefType;
@@ -330,23 +331,11 @@ pub(super) fn check_finished(
     output: &[u8],
     choices: &[JoinPage],
 ) -> Res<BCheckFindings> {
-    let opts = || LoadOptions {
-        strict: true,
-        ..LoadOptions::default()
-    };
-    let encrypted = |doc: &Document| {
-        doc.is_encrypted() || doc.was_encrypted() || doc.trailer.get(b"Encrypt").is_ok()
-    };
     let mut loaded = Vec::with_capacity(sources.len());
     for source in sources {
-        let source_doc = Document::load_mem_with_options(source.bytes, opts()).map_err(|_| {
-            refusal(
-                C::DamagedSource,
-                "source no longer loads strictly during checking",
-            )
-        })?;
-        if encrypted(&source_doc) {
-            return fail(C::EncryptedSource, "the source is encrypted");
+        let source_doc = open_source(source)?;
+        if source_doc.is_encrypted() || source_doc.trailer.get(b"Encrypt").is_ok() {
+            return fail(C::EncryptedSource, "the source is still encrypted");
         }
         if source_doc.xref_recovery.is_some() {
             return fail(C::DamagedSource, "the source needed cross-reference repair");
@@ -358,9 +347,17 @@ pub(super) fn check_finished(
         }
         loaded.push((source_doc, ids, infos));
     }
-    let out = Document::load_mem_with_options(output, opts())
-        .map_err(|_| refusal(C::OutputUnreadable, "finished PDF does not load strictly"))?;
-    let fresh = !encrypted(&out)
+    let out = Document::load_mem_with_options(
+        output,
+        LoadOptions {
+            strict: true,
+            ..LoadOptions::default()
+        },
+    )
+    .map_err(|_| refusal(C::OutputUnreadable, "finished PDF does not load strictly"))?;
+    let fresh = !out.is_encrypted()
+        && !out.was_encrypted()
+        && out.trailer.get(b"Encrypt").is_err()
         && out.xref_recovery.is_none()
         && out.revision_count() == 1
         && out.xref_section_count == 1
