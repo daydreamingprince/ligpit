@@ -368,6 +368,7 @@ test('page counts come for visible rows only, in small groups, and stop when the
   await screen.findByRole('button', { name: /paper-0/ });
   const row = screen.getByRole('button', { name: /paper-0/ });
   expect(row.querySelector('.pdf-note')?.textContent).toBe('');
+  await waitFor(() => expect(observers.length).toBeGreaterThan(0));
   const all = observers.at(-1)!.targets;
   act(() => observers.at(-1)!.callback(all.map((target) => ({ target, isIntersecting: true } as IntersectionObserverEntry)), null as unknown as IntersectionObserver));
   await waitFor(() => expect(paperStates).toHaveBeenCalledTimes(1));
