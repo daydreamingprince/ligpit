@@ -53,6 +53,7 @@ pub(crate) struct Upload {
     pub(crate) kind: ImageKind,
     pub(crate) data: Vec<u8>,
     pub(crate) next_index: u32,
+    pub(crate) order: u64,
 }
 
 impl Upload {

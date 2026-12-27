@@ -64,6 +64,13 @@ impl SnapRuntime {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .is_active()
     }
+
+    fn paired(&self) -> bool {
+        self.session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_paired()
+    }
 }
 
 fn no_network_error() -> CommandError {
@@ -73,7 +80,7 @@ fn no_network_error() -> CommandError {
     )
 }
 
-pub(crate) fn clear_snap_temp(temp_dir: &Path) {
+pub fn clear_snap_temp(temp_dir: &Path) {
     let Ok(meta) = std::fs::symlink_metadata(temp_dir) else {
         return;
     };
@@ -124,6 +131,7 @@ impl AppState {
             return SnapState {
                 uploads: runtime.uploads(),
                 active: true,
+                paired: runtime.paired(),
             };
         }
         if let Some(runtime) = slot.take() {
@@ -132,6 +140,7 @@ impl AppState {
         SnapState {
             uploads: 0,
             active: false,
+            paired: false,
         }
     }
 
@@ -203,7 +212,6 @@ impl AppState {
         crate::fsops::ensure_dir(&temp_dir)
             .map_err(|_| CommandError::new("snapFailed", "Phone Snap couldn't start."))?;
         let _ = crate::fsops::set_private_dir_permissions(&temp_dir);
-        clear_snap_temp(&temp_dir);
 
         let mut options = SessionOptions::new(inbox_dir, temp_dir);
         options.importer = Some(importer);
@@ -240,6 +248,13 @@ impl AppState {
             server: running,
             session,
         };
+        let current = self.session()?;
+        if !Arc::ptr_eq(&vault, &current) {
+            return Err(CommandError::new(
+                "snapFailed",
+                "Phone Snap couldn't start.",
+            ));
+        }
         let old = self
             .snap
             .lock()

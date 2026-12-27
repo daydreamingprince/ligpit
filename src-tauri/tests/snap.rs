@@ -1922,6 +1922,10 @@ fn snap_commands_start_report_stop_follow_vault_and_close() {
         let status = state.snap_status();
         assert!(status.active);
         assert_eq!(status.uploads, 0);
+        assert_eq!(
+            serde_json::to_value(status).unwrap()["paired"],
+            serde_json::json!(false)
+        );
 
         let addr = SocketAddr::from((Ipv4Addr::new(127, 0, 0, 1), view.port));
         let data = jpeg_fake(30, 20, 300);
@@ -1930,6 +1934,10 @@ fn snap_commands_start_report_stop_follow_vault_and_close() {
             .await
             .unwrap();
         assert!(done1.contains("\"name\":\"receipt.jpg\""));
+        assert_eq!(
+            serde_json::to_value(state.snap_status()).unwrap()["paired"],
+            serde_json::json!(true)
+        );
         let id2 = fixed_id(0x32);
         let (_, done2) = http_handshake_upload(addr, &secret, &id2, "receipt.jpg", &data)
             .await
@@ -2278,17 +2286,18 @@ fn unfinished_uploads_are_limited_and_bad_ones_are_removed() {
     capped
         .open_piece(&two, 0, &seal_meta(&two, "two.jpg", "image/jpeg", 100, 1))
         .unwrap();
-    assert_eq!(
-        capped
-            .open_piece(
-                &three,
-                0,
-                &seal_meta(&three, "three.jpg", "image/jpeg", 50, 1)
-            )
-            .unwrap_err(),
-        SnapError::SessionFull
-    );
+    capped
+        .open_piece(
+            &three,
+            0,
+            &seal_meta(&three, "three.jpg", "image/jpeg", 50, 1),
+        )
+        .unwrap();
     assert_eq!(capped.upload_count(), 2);
+    assert_eq!(
+        capped.finish_upload(&one).unwrap_err(),
+        SnapError::UnknownUpload
+    );
 
     let mut bytes = make(200);
     let a = fixed_id(0x71);
@@ -2322,7 +2331,7 @@ fn unfinished_uploads_are_limited_and_bad_ones_are_removed() {
 }
 
 #[test]
-fn snap_start_clears_leftover_temp_but_keeps_symlink_targets() {
+fn snap_start_keeps_temp_and_clear_removes_leftovers_safely() {
     let rt = runtime();
     rt.block_on(async {
         let dir = tempfile::tempdir().unwrap();
@@ -2349,13 +2358,57 @@ fn snap_start_clears_leftover_temp_but_keeps_symlink_targets() {
             .snap_start_core(&finder, importer, Some(Ipv4Addr::new(127, 0, 0, 1)))
             .await
             .unwrap();
-        assert!(!leftover.exists(), "crash leftovers are removed on start");
+        assert!(
+            leftover.exists(),
+            "starting again must not delete a photo being imported"
+        );
+        ligpit_lib::snap::commands::clear_snap_temp(&snap_tmp);
+        assert!(!leftover.exists(), "leftovers are cleared at app start");
         assert!(!snap_tmp.join("link").exists(), "symlink itself is removed");
         assert!(
             outside.join("keep.txt").exists(),
             "symlink target is untouched"
         );
         state.snap_stop();
+    });
+}
+
+#[test]
+fn vault_switch_during_start_does_not_keep_the_session() {
+    struct SwitchingFinder {
+        state: Arc<AppState>,
+        next: std::path::PathBuf,
+    }
+    impl AddressFinder for SwitchingFinder {
+        fn lan_ipv4(&self) -> Vec<Ipv4Addr> {
+            self.state.vault_use_existing(&self.next).unwrap();
+            vec![Ipv4Addr::new(127, 0, 0, 1)]
+        }
+    }
+    let rt = runtime();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("Vault");
+        let other = dir.path().join("Other");
+        let app_data = dir.path().join("app-data");
+        std::fs::create_dir_all(&app_data).unwrap();
+        ligpit_lib::vault::create_vault(&vault).unwrap();
+        ligpit_lib::vault::create_vault(&other).unwrap();
+        let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+        state.vault_use_existing(&vault).unwrap();
+        let importer = Arc::new(StateImporter {
+            state: Arc::downgrade(&state),
+            seen: Mutex::new(Vec::new()),
+        });
+        let finder = SwitchingFinder {
+            state: state.clone(),
+            next: other,
+        };
+        let result = state
+            .snap_start_core(&finder, importer, Some(Ipv4Addr::new(127, 0, 0, 1)))
+            .await;
+        assert!(result.is_err(), "a stopped start must not become active");
+        assert!(!state.snap_status().active);
     });
 }
 
