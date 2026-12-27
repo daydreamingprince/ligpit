@@ -1836,6 +1836,29 @@ without prompting, so the answer is `granted`; a system that refuses shows
 `denied` and no notice is shown while it stays denied. The answer is kept for
 this run only.
 
+## Phone Snap
+
+Called only when `PHONE_SNAP` in `src/features/snap/switch.ts` is on. The wire
+protocol between phone and computer is in `phone-snap-protocol.md`.
+
+### `snap_start()`
+
+Starts a session on one private address and returns `{ url, qrSvg, lanAddress,
+addresses, port, expiresAt }`. Errors: `noNetwork`, `qrFailed`, `snapFailed`.
+Starting again ends the session before it.
+
+### `snap_report()`
+
+`{ active, paired, receiving, refused, names }`. `receiving` is 0 to 1 while a
+photo is coming in, else null. `refused` is `tooLarge`, `notPicture` or null.
+`names` are the Inbox names of the photos this session added. `active` is false
+once the session has expired or ended.
+
+### `snap_stop()`
+
+Closes the listener and forgets the session. Also run on a vault switch and on
+quit.
+
 ## Notices and the timer
 
 Each computer keeps notice marks in `reminders-notices.json` in its own app

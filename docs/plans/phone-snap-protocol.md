@@ -168,8 +168,12 @@ removed at once. The reply is `{"sealed":"<hex>"}` sealed with
   and dropped after 5 seconds without a complete header. A body is dropped
   10 seconds after its headers start. A declared body above one piece (600 KiB
   JSON) is refused with 413 before reading.
-- `/`, `/app.js` and `/app.css` currently answer plain placeholders. The real
-  page is a later job.
+- `/`, `/app.js` and `/app.css` answer the page in `src/features/snap/phone/`,
+  built into the app.
+- Only one unfinished upload is kept: metadata for a new upload forgets any
+  other that has not finished.
+- A phone that loads the page again sends the same `C` (kept in that tab's
+  `sessionStorage`; it is not secret), so it is not refused as a second phone.
 
 ## Error statuses
 

@@ -211,7 +211,11 @@ impl Session {
 
     pub fn report(&mut self) -> SnapReport {
         let active = self.is_active();
-        let fresh = self.clock.now().saturating_duration_since(self.last_activity) < STALLED;
+        let fresh = self
+            .clock
+            .now()
+            .saturating_duration_since(self.last_activity)
+            < STALLED;
         SnapReport {
             active,
             paired: self.paired_phone.is_some(),

@@ -3,8 +3,7 @@
 
 use super::handlers::{handle_done, handle_hello_challenge, handle_hello_proof, handle_piece};
 use super::http::{
-    phone_html,
-    read_body, read_head, write_response, MAX_DONE_BODY_BYTES, MAX_HELLO_BODY_BYTES,
+    phone_html, read_body, read_head, write_response, MAX_DONE_BODY_BYTES, MAX_HELLO_BODY_BYTES,
     MAX_PIECE_BODY_BYTES, PHONE_CSS, PHONE_JS,
 };
 pub use super::http::{ServerConfig, CSP};
@@ -244,11 +243,7 @@ async fn serve_connection(
     }
 
     let (status, content_type, payload) = match route {
-        ("GET", "/") => (
-            200,
-            "text/html; charset=utf-8",
-            phone_html().into_bytes(),
-        ),
+        ("GET", "/") => (200, "text/html; charset=utf-8", phone_html().into_bytes()),
         ("GET", "/app.js") => (
             200,
             "text/javascript; charset=utf-8",
