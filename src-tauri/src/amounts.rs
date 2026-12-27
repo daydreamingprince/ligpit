@@ -6109,7 +6109,21 @@ fn has_refund_heading(text: &str) -> bool {
             .map(normalize_label_token)
             .filter(|word| !word.is_empty())
             .collect();
-        if words.len() == 1 && words[0] == "refund" {
+        let heading: Vec<&str> = words.iter().map(String::as_str).collect();
+        if matches!(
+            heading[..],
+            ["refund"]
+                | ["storno"]
+                | ["remboursement"]
+                | ["devolucion"]
+                | ["rimborso"]
+                | ["reso", "merce"]
+                | ["reembolso"]
+                | ["estorno"]
+                | ["返品"]
+                | ["返金"]
+                | ["환불"]
+        ) {
             return true;
         }
     }
@@ -8957,5 +8971,29 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
 /// papers stay empty and marked for now. Ties and ambiguity are marked rather
 /// than guessed, and no amount is invented when none is present.
 pub fn read_total(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -> AmountReading {
-    read_total_inner(text, kind, context)
+    let mut reading = read_total_inner(text, kind, context);
+    if reading.total_minor.is_some() && has_failed_payment_stamp(cap_text(text, MAX_TEXT_BYTES)) {
+        reading.amount_needs_check = true;
+    }
+    reading
+}
+
+/// A line that says by itself that the sale was voided or did not go through.
+fn has_failed_payment_stamp(text: &str) -> bool {
+    text.lines().take(MAX_LINES).any(|line| {
+        let words: Vec<String> = line
+            .split_whitespace()
+            .map(normalize_label_token)
+            .filter(|word| !word.is_empty())
+            .collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        matches!(
+            words[..],
+            ["void" | "voided" | "declined" | "cancelled" | "canceled"]
+                | [
+                    "transaction" | "payment" | "card" | "sale",
+                    "void" | "voided" | "declined" | "cancelled" | "canceled" | "failed"
+                ]
+        )
+    })
 }

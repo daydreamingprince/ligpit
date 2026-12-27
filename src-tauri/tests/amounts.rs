@@ -4127,3 +4127,41 @@ fn weights_and_litres_are_not_money() {
     let litres = read_receipt("Total Litres 40.00\nTotal Amount 2,400.00");
     assert_eq!(litres.total_minor, Some(240000));
 }
+
+#[test]
+fn refund_headings_in_other_languages_are_not_payments() {
+    for heading in [
+        "STORNO",
+        "REMBOURSEMENT",
+        "DEVOLUCIÓN",
+        "RESO MERCE",
+        "REEMBOLSO",
+        "返品",
+    ] {
+        let reading = read_receipt(&format!("Shop\n{heading}\nTOTAL EUR 12.00"));
+        assert_eq!(reading.total_minor, None, "{heading}");
+        assert_eq!(
+            reading.money_direction,
+            Some(MoneyDirection::In),
+            "{heading}"
+        );
+        assert!(reading.amount_needs_check, "{heading}");
+    }
+}
+
+#[test]
+fn a_void_or_declined_slip_is_marked_to_check() {
+    for stamp in [
+        "*** VOID ***",
+        "VOIDED",
+        "TRANSACTION CANCELLED",
+        "CARD DECLINED",
+        "DECLINED",
+        "Payment Failed",
+    ] {
+        let reading = read_receipt(&format!("Shop\nTOTAL PHP 45.00\n{stamp}"));
+        assert!(reading.amount_needs_check, "{stamp}");
+    }
+    let small_print = read_receipt("Shop\nTOTAL PHP 45.00\nVOID WHERE PROHIBITED");
+    assert!(!small_print.amount_needs_check);
+}
