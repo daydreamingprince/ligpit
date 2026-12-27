@@ -1,0 +1,631 @@
+//! Scanning each source page independently to learn what it uses.
+
+use super::*;
+use lopdf::content::Operation;
+use lopdf::{Document, Object, ObjectId};
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+
+pub(super) struct BUsage {
+    pub(super) streams: BTreeSet<Vec<u8>>,
+    pub(super) strings: BTreeSet<Vec<u8>>,
+    pub(super) font_keys: BTreeSet<Vec<u8>>,
+    pub(super) seen_support: BTreeSet<ObjectId>,
+}
+
+pub(super) struct BExpectedAnnot {
+    pub(super) subtype: Vec<u8>,
+    pub(super) rect: Object,
+    pub(super) content: Vec<u8>,
+}
+
+pub(super) struct BSourcePage {
+    pub(super) media: Object,
+    pub(super) crop: Option<Object>,
+    pub(super) rotate: Option<Object>,
+    pub(super) parts: Vec<Vec<u8>>,
+    pub(super) usage: BUsage,
+    pub(super) expected_annots: Vec<BExpectedAnnot>,
+}
+
+struct SrcScan<'a> {
+    doc: &'a Document,
+    usage: BUsage,
+    active: BTreeSet<ObjectId>,
+}
+
+impl<'a> SrcScan<'a> {
+    fn new(doc: &'a Document) -> Self {
+        Self {
+            doc,
+            usage: BUsage::default(),
+            active: BTreeSet::new(),
+        }
+    }
+
+    // Follow every support object so strings and streams used by removed pages are known.
+    fn support(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "resource graph is too deep or cyclic"
+        );
+        match object {
+            Object::Reference(id) => {
+                if !self.usage.seen_support.insert(*id) {
+                    return Ok(());
+                }
+                let target = b_obj(self.doc, object)?;
+                self.support_body(target, depth + 1)
+            }
+            other => self.support_body(other, depth + 1),
+        }
+    }
+
+    fn support_body(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        match object {
+            Object::Dictionary(dict) => {
+                for (_, value) in dict.iter() {
+                    self.support(value, depth + 1)?;
+                }
+            }
+            Object::Array(items) => {
+                for item in items {
+                    self.support(item, depth + 1)?;
+                }
+            }
+            Object::Stream(stream) => {
+                self.usage.streams.insert(b_fingerprint(stream));
+                for (_, value) in stream.dict.iter() {
+                    self.support(value, depth + 1)?;
+                }
+            }
+            Object::String(bytes, _) => {
+                self.usage.strings.insert(bytes.clone());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn extgstate(
+        &mut self,
+        object: &'a Object,
+        caller: Option<&'a Dictionary>,
+        depth: usize,
+    ) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "graphics state graph is too deep"
+        );
+        let dict = b_dict(b_obj(self.doc, object)?)?;
+        for (key, value) in dict.iter() {
+            match key.as_slice() {
+                b"SMask" => match b_obj(self.doc, value)? {
+                    Object::Dictionary(mask) => {
+                        for (mask_key, mask_value) in mask.iter() {
+                            if mask_key.as_slice() == b"G" {
+                                self.xobject(mask_value, caller, depth + 1)?;
+                            } else {
+                                self.support(mask_value, depth + 1)?;
+                            }
+                        }
+                    }
+                    _ => self.support(value, depth + 1)?,
+                },
+                b"Font" => match b_obj(self.doc, value)? {
+                    Object::Array(items) => {
+                        if let Some(first) = items.first() {
+                            self.font(first, depth + 1)?;
+                        }
+                        for rest in items.iter().skip(1) {
+                            self.support(rest, depth + 1)?;
+                        }
+                    }
+                    _ => self.support(value, depth + 1)?,
+                },
+                _ => self.support(value, depth + 1)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn pattern(
+        &mut self,
+        object: &'a Object,
+        caller: Option<&'a Dictionary>,
+        depth: usize,
+    ) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "pattern graph is too deep or cyclic"
+        );
+        let id = match object {
+            Object::Reference(id) => Some(*id),
+            _ => None,
+        };
+        let doc = self.doc;
+        match b_obj(doc, object)? {
+            Object::Stream(stream) => {
+                if let Some(id) = id {
+                    need!(
+                        TooDeepOrCyclic,
+                        self.active.insert(id),
+                        "pattern graph forms a loop"
+                    );
+                }
+                let result = (|| {
+                    self.usage.streams.insert(b_fingerprint(stream));
+                    let bytes = b_decode(stream)?;
+                    let ops = b_parse(&bytes)?;
+                    for (key, value) in stream.dict.iter() {
+                        if key.as_slice() != b"Resources" {
+                            self.support(value, depth + 1)?;
+                        }
+                    }
+                    let own = match stream.dict.get(b"Resources") {
+                        Ok(value) => Some(b_dict(b_obj(doc, value)?)?),
+                        Err(_) => None,
+                    };
+                    self.content(&ops, own.or(caller), depth + 1)
+                })();
+                if let Some(id) = id {
+                    self.active.remove(&id);
+                }
+                result
+            }
+            Object::Dictionary(dict) => {
+                for (key, value) in dict.iter() {
+                    match key.as_slice() {
+                        b"Shading" => self.support(value, depth + 1)?,
+                        b"ExtGState" => self.extgstate(value, caller, depth + 1)?,
+                        _ => self.support(value, depth + 1)?,
+                    }
+                }
+                Ok(())
+            }
+            _ => fail(
+                C::UnsupportedStructure,
+                "pattern is not a stream or dictionary",
+            ),
+        }
+    }
+
+    fn xobject(
+        &mut self,
+        object: &'a Object,
+        caller: Option<&'a Dictionary>,
+        depth: usize,
+    ) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "form graph is too deep or cyclic"
+        );
+        let id = match object {
+            Object::Reference(id) => Some(*id),
+            _ => None,
+        };
+        let doc = self.doc;
+        let stream = b_stream(b_obj(doc, object)?)?;
+        let subtype = b_nm(&stream.dict, b"Subtype").map(|name| name.to_vec());
+        if subtype.as_deref() == Some(b"Form".as_slice()) {
+            if let Some(id) = id {
+                need!(
+                    TooDeepOrCyclic,
+                    self.active.insert(id),
+                    "form graph forms a loop"
+                );
+            }
+            let result = (|| {
+                self.usage.streams.insert(b_fingerprint(stream));
+                let bytes = b_decode(stream)?;
+                let ops = b_parse(&bytes)?;
+                for (key, value) in stream.dict.iter() {
+                    if key.as_slice() != b"Resources" {
+                        self.support(value, depth + 1)?;
+                    }
+                }
+                let own = match stream.dict.get(b"Resources") {
+                    Ok(value) => Some(b_dict(b_obj(doc, value)?)?),
+                    Err(_) => None,
+                };
+                self.content(&ops, own.or(caller), depth + 1)
+            })();
+            if let Some(id) = id {
+                self.active.remove(&id);
+            }
+            result
+        } else if subtype.as_deref() == Some(b"Image".as_slice()) {
+            self.support(object, depth + 1)
+        } else {
+            fail(C::UnsupportedStructure, "XObject is neither Form nor Image")
+        }
+    }
+
+    fn font(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "font graph is too deep"
+        );
+        let doc = self.doc;
+        let id = match object {
+            Object::Reference(id) => Some(*id),
+            _ => None,
+        };
+        let dict = match b_obj(doc, object)? {
+            Object::Dictionary(dict) => dict,
+            _ => {
+                self.support(object, depth + 1)?;
+                return Ok(());
+            }
+        };
+        let type3 = b_nm(dict, b"Subtype") == Some(b"Type3".as_slice());
+        let base = b_nm(dict, b"BaseFont").map(|name| name.to_vec());
+        let subset = base.as_deref().map(b_subset_font_name).unwrap_or(false);
+        let mut prints = Vec::new();
+        if let Ok(descriptor_obj) = dict.get(b"FontDescriptor") {
+            if let Object::Dictionary(descriptor) = b_obj(doc, descriptor_obj)? {
+                for key in [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"] {
+                    if let Ok(file_obj) = descriptor.get(key) {
+                        if let Object::Stream(stream) = b_obj(doc, file_obj)? {
+                            prints.push(b_fingerprint(stream));
+                        }
+                    }
+                }
+            }
+        }
+        let embedded = type3 || subset || !prints.is_empty();
+        if embedded {
+            if let Some(id) = id {
+                self.usage.font_keys.insert(b_font_id_key(id));
+            }
+            if subset {
+                if let Some(name) = base.as_deref() {
+                    self.usage.font_keys.insert(b_key(b'n', name));
+                }
+            }
+            for print in &prints {
+                self.usage.font_keys.insert(b_key(b's', print));
+            }
+        }
+        if type3 {
+            let font_res = match dict.get(b"Resources") {
+                Ok(value) => Some(b_dict(b_obj(doc, value)?)?),
+                Err(_) => None,
+            };
+            let char_obj = b_req(
+                dict,
+                b"CharProcs",
+                C::UnsupportedStructure,
+                "Type3 font lacks CharProcs",
+            )?;
+            let char_procs = b_dict(b_obj(doc, char_obj)?)?;
+            for (_, glyph_obj) in char_procs.iter() {
+                let glyph = b_stream(b_obj(doc, glyph_obj)?)?;
+                let print = b_fingerprint(glyph);
+                self.usage.streams.insert(print.clone());
+                self.usage.font_keys.insert(b_key(b's', &print));
+                let bytes = b_decode(glyph)?;
+                let ops = b_parse(&bytes)?;
+                self.content(&ops, font_res, depth + 1)?;
+            }
+            for (key, value) in dict.iter() {
+                if !matches!(
+                    key.as_slice(),
+                    b"CharProcs" | b"Resources" | b"Type" | b"Subtype"
+                ) {
+                    self.support(value, depth + 1)?;
+                }
+            }
+        } else {
+            self.support(object, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn content(&mut self, ops: &[Operation], res: Option<&'a Dictionary>, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "content graph is too deep or cyclic"
+        );
+        b_collect_text_strings(ops, &mut self.usage.strings);
+        let doc = self.doc;
+        for op in ops {
+            match op.operator.as_str() {
+                "Do" => {
+                    let name = b_operand_name(op)?;
+                    let value = b_resource(doc, res, b"XObject", name)?;
+                    self.xobject(value, res, depth + 1)?;
+                }
+                "Tf" => {
+                    let name = b_operand_name(op)?;
+                    let value = b_resource(doc, res, b"Font", name)?;
+                    self.font(value, depth + 1)?;
+                }
+                "gs" => {
+                    let name = b_operand_name(op)?;
+                    let value = b_resource(doc, res, b"ExtGState", name)?;
+                    self.extgstate(value, res, depth + 1)?;
+                }
+                "sh" => {
+                    let name = b_operand_name(op)?;
+                    let value = b_resource(doc, res, b"Shading", name)?;
+                    self.support(value, depth + 1)?;
+                }
+                "cs" | "CS" => {
+                    let name = b_operand_name(op)?;
+                    if !b_standard_cs(name) {
+                        let value = b_resource(doc, res, b"ColorSpace", name)?;
+                        self.support(value, depth + 1)?;
+                    }
+                }
+                "scn" | "SCN" => {
+                    for operand in &op.operands {
+                        if let Object::Name(name) = operand {
+                            let value = b_resource(doc, res, b"Pattern", name)?;
+                            self.pattern(value, res, depth + 1)?;
+                        }
+                    }
+                }
+                "BDC" | "DP" => {
+                    if op.operands.len() >= 2 {
+                        if let Some(Object::Name(name)) = op.operands.last() {
+                            let value = b_resource(doc, res, b"Properties", name)?;
+                            self.support(value, depth + 1)?;
+                        }
+                    }
+                }
+                "BI" => {
+                    if let Some(Object::Stream(image)) = op.operands.first() {
+                        if let Some(name) = b_inline_cs(image) {
+                            if !b_standard_cs(name)
+                                && !matches!(name, b"G" | b"RGB" | b"CMYK" | b"I")
+                            {
+                                let value = b_resource(doc, res, b"ColorSpace", name)?;
+                                self.support(value, depth + 1)?;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn ap(
+        &mut self,
+        object: &'a Object,
+        res: Option<&'a Dictionary>,
+        depth: usize,
+        seen: &mut BTreeSet<ObjectId>,
+    ) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "appearance graph is too deep"
+        );
+        let doc = self.doc;
+        match b_obj(doc, object)? {
+            Object::Stream(stream)
+                if b_nm(&stream.dict, b"Subtype") == Some(b"Form".as_slice()) =>
+            {
+                self.xobject(object, res, depth + 1)
+            }
+            Object::Stream(stream) => {
+                self.usage.streams.insert(b_fingerprint(stream));
+                for (key, value) in stream.dict.iter() {
+                    if !matches!(key.as_slice(), b"P" | b"Kids" | b"IRT") {
+                        self.annot(value, res, depth + 1, seen)?;
+                    }
+                }
+                Ok(())
+            }
+            Object::Dictionary(states) => {
+                for (_, value) in states.iter() {
+                    self.ap(value, res, depth + 1, seen)?;
+                }
+                Ok(())
+            }
+            _ => self.annot(object, res, depth + 1, seen),
+        }
+    }
+
+    fn annot(
+        &mut self,
+        object: &'a Object,
+        res: Option<&'a Dictionary>,
+        depth: usize,
+        seen: &mut BTreeSet<ObjectId>,
+    ) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "annotation graph is too deep"
+        );
+        let doc = self.doc;
+        match object {
+            Object::Reference(id) => {
+                if !seen.insert(*id) {
+                    return Ok(());
+                }
+                let target = b_obj(doc, object)?;
+                self.annot(target, res, depth + 1, seen)
+            }
+            Object::Dictionary(dict) => {
+                for (key, value) in dict.iter() {
+                    if matches!(key.as_slice(), b"P" | b"Kids" | b"IRT") {
+                        continue;
+                    }
+                    if key.as_slice() == b"AP" {
+                        match b_obj(doc, value)? {
+                            Object::Dictionary(ap) => {
+                                for (_, state) in ap.iter() {
+                                    self.ap(state, res, depth + 1, seen)?;
+                                }
+                            }
+                            _ => self.annot(value, res, depth + 1, seen)?,
+                        }
+                    } else {
+                        self.annot(value, res, depth + 1, seen)?;
+                    }
+                }
+                Ok(())
+            }
+            Object::Array(items) => {
+                for item in items {
+                    self.annot(item, res, depth + 1, seen)?;
+                }
+                Ok(())
+            }
+            Object::Stream(stream) => {
+                self.usage.streams.insert(b_fingerprint(stream));
+                for (key, value) in stream.dict.iter() {
+                    if !matches!(key.as_slice(), b"P" | b"Kids" | b"IRT") {
+                        self.annot(value, res, depth + 1, seen)?;
+                    }
+                }
+                Ok(())
+            }
+            Object::String(bytes, _) => {
+                self.usage.strings.insert(bytes.clone());
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+pub(super) fn b_expected_annots(doc: &Document, page: &Dictionary) -> Res<Vec<BExpectedAnnot>> {
+    let annots = match page.get(b"Annots") {
+        Ok(value) => match b_obj(doc, value)? {
+            Object::Array(items) => items,
+            Object::Null => return Ok(Vec::new()),
+            _ => return fail(C::UnsupportedStructure, "Annots is not an array"),
+        },
+        Err(_) => return Ok(Vec::new()),
+    };
+    let mut out = Vec::new();
+    for item in annots {
+        let annot = b_dict(b_obj(doc, item)?)?;
+        let Some(subtype) = b_nm(annot, b"Subtype").map(|name| name.to_vec()) else {
+            return fail(C::UnsupportedStructure, "annotation lacks Subtype");
+        };
+        if subtype == b"Link" || subtype == b"Popup" {
+            continue;
+        }
+        let Ok(ap_obj) = annot.get(b"AP") else {
+            continue;
+        };
+        let ap = b_dict(b_obj(doc, ap_obj)?)?;
+        let Ok(n_obj) = ap.get(b"N") else { continue };
+        let chosen = match b_obj(doc, n_obj)? {
+            Object::Stream(_) => n_obj,
+            Object::Dictionary(states) => {
+                let Some(name) = b_nm(annot, b"AS") else {
+                    continue;
+                };
+                let Ok(value) = states.get(name) else {
+                    continue;
+                };
+                value
+            }
+            _ => continue,
+        };
+        let chosen_stream = b_stream(b_obj(doc, chosen)?)?;
+        let rect_obj = b_req(
+            annot,
+            b"Rect",
+            C::UnsupportedStructure,
+            "annotation lacks Rect",
+        )?;
+        let rect = b_obj(doc, rect_obj)?.clone();
+        need!(
+            UnsupportedStructure,
+            matches!(rect, Object::Array(_)),
+            "annotation Rect is not an array"
+        );
+        out.push(BExpectedAnnot {
+            subtype,
+            rect,
+            content: b_decode(chosen_stream)?,
+        });
+    }
+    Ok(out)
+}
+
+pub(super) fn b_scan_source_page(doc: &Document, page_id: ObjectId) -> Res<BSourcePage> {
+    let page = doc
+        .get_dictionary(page_id)
+        .map_err(|_| refusal(C::MissingResource, "missing source page object"))?;
+    let media = match b_inherited(doc, page_id, b"MediaBox")? {
+        Some(value) => value.clone(),
+        None => return fail(C::UnsupportedStructure, "page has no MediaBox"),
+    };
+    need!(
+        UnsupportedStructure,
+        matches!(media, Object::Array(_)),
+        "MediaBox is not an array"
+    );
+    let crop = b_inherited(doc, page_id, b"CropBox")?.cloned();
+    need!(
+        UnsupportedStructure,
+        crop.as_ref().is_none_or(|v| matches!(v, Object::Array(_))),
+        "CropBox is not an array"
+    );
+    let rotate = b_inherited(doc, page_id, b"Rotate")?.cloned();
+    need!(
+        UnsupportedStructure,
+        rotate.as_ref().is_none_or(|v| v.as_i64().is_ok()),
+        "Rotate is not an integer"
+    );
+    let res = match b_inherited(doc, page_id, b"Resources")? {
+        Some(value) => Some(b_dict(b_obj(doc, value)?)?),
+        None => None,
+    };
+    let mut scan = SrcScan::new(doc);
+    let mut parts = Vec::new();
+    if let Ok(contents) = page.get(b"Contents") {
+        match b_obj(doc, contents)? {
+            Object::Stream(stream) => {
+                scan.usage.streams.insert(b_fingerprint(stream));
+                parts.push(b_decode(stream)?);
+            }
+            Object::Array(items) => {
+                for item in items {
+                    let stream = b_stream(b_obj(doc, item)?)?;
+                    scan.usage.streams.insert(b_fingerprint(stream));
+                    parts.push(b_decode(stream)?);
+                }
+            }
+            Object::Null => {}
+            _ => return fail(C::UnsupportedStructure, "Contents is not a stream or array"),
+        }
+    }
+    let joined = b_join(&parts);
+    let ops = b_parse(&joined)?;
+    scan.content(&ops, res, 0)?;
+    if let Ok(annots) = page.get(b"Annots") {
+        if let Object::Array(items) = b_obj(doc, annots)? {
+            let mut seen = BTreeSet::new();
+            for item in items {
+                scan.annot(item, res, 0, &mut seen)?;
+            }
+        }
+    }
+    let expected_annots = b_expected_annots(doc, page)?;
+    Ok(BSourcePage {
+        media,
+        crop,
+        rotate,
+        parts,
+        usage: scan.usage,
+        expected_annots,
+    })
+}
