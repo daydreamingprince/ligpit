@@ -1,6 +1,6 @@
 //! Vault selection, startup status and app settings commands.
 
-use super::{AppState, CommandError};
+use super::{AppState, CommandError, VaultSession};
 use crate::db::{self, Db};
 use crate::fsops::{self, EntryKind};
 use crate::paths;
@@ -116,6 +116,37 @@ pub(crate) fn cleanup_stale_switch_indexes(app_data_dir: &Path) {
             if meta.is_file() {
                 let _ = fs::remove_file(entry.path());
             }
+        }
+    }
+}
+
+/// The second tries put aside while another folder is opened. A switch that
+/// fails early leaves the old session in place, so they start again there.
+struct ParkedRetry {
+    session: Option<Arc<VaultSession>>,
+    targets: Vec<vault_mod::RetryTarget>,
+}
+
+impl ParkedRetry {
+    fn stop(session: Option<Arc<VaultSession>>) -> Self {
+        let targets = session
+            .as_ref()
+            .map(|session| session.stop_scan_retry())
+            .unwrap_or_default();
+        Self { session, targets }
+    }
+
+    /// The old session is about to close: its tries move on with the caller.
+    fn take(&mut self) -> Vec<vault_mod::RetryTarget> {
+        self.session = None;
+        std::mem::take(&mut self.targets)
+    }
+}
+
+impl Drop for ParkedRetry {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.take() {
+            session.request_scan_retry(std::mem::take(&mut self.targets));
         }
     }
 }
@@ -289,6 +320,7 @@ impl AppState {
         backup_index: &Path,
         restore_backup: bool,
         previous_settings: &settings::Settings,
+        waiting: Vec<vault_mod::RetryTarget>,
     ) {
         if restore_backup {
             remove_index_files(live_index);
@@ -302,6 +334,9 @@ impl AppState {
                     if let Ok((session, status)) =
                         self.attach_session(previous_root.clone(), Arc::new(db))
                     {
+                        // The index is taken as it was, so nothing is scanned
+                        // again: what was waiting has to be asked for.
+                        session.request_scan_retry(waiting);
                         let session_created_year_dirs =
                             vault_mod::read_created_year_dirs(&session.root);
                         let mut inner = self
@@ -378,9 +413,7 @@ impl AppState {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             inner.session.clone()
         };
-        if let Some(previous) = previous_session.as_ref() {
-            previous.stop_scan_retry();
-        }
+        let mut parked = ParkedRetry::stop(previous_session);
         let root = path.to_path_buf();
         let layout =
             vault_mod::create_vault(&root).map_err(|_| CommandError::vault_unavailable())?;
@@ -453,6 +486,8 @@ impl AppState {
         }
         vault_mod::ensure_ligpit_folder_hidden(&layout.root, &self.app_data_dir);
 
+        let waiting = parked.take();
+        drop(parked);
         let old_session = {
             let mut inner = self
                 .inner
@@ -476,7 +511,13 @@ impl AppState {
             && (forced_move_failure || move_index_files(&live_index, &backup_path).is_err())
         {
             remove_index_files(&stage_path);
-            self.reopen_previous_session(&live_index, &backup_path, false, &previous_settings);
+            self.reopen_previous_session(
+                &live_index,
+                &backup_path,
+                false,
+                &previous_settings,
+                waiting,
+            );
             return Err(CommandError::new(
                 "indexFailed",
                 "The index couldn't be replaced.",
@@ -495,6 +536,7 @@ impl AppState {
                 &backup_path,
                 old_index_saved,
                 &previous_settings,
+                waiting,
             );
             return Err(CommandError::new(
                 "indexFailed",
@@ -508,7 +550,13 @@ impl AppState {
                 if old_index_saved {
                     let _ = move_index_files(&backup_path, &live_index);
                 }
-                self.reopen_previous_session(&live_index, &backup_path, false, &previous_settings);
+                self.reopen_previous_session(
+                    &live_index,
+                    &backup_path,
+                    false,
+                    &previous_settings,
+                    waiting,
+                );
                 return Err(CommandError::new(
                     "indexFailed",
                     "The index couldn't be opened.",
@@ -527,7 +575,13 @@ impl AppState {
                 if old_index_saved {
                     let _ = move_index_files(&backup_path, &live_index);
                 }
-                self.reopen_previous_session(&live_index, &backup_path, false, &previous_settings);
+                self.reopen_previous_session(
+                    &live_index,
+                    &backup_path,
+                    false,
+                    &previous_settings,
+                    waiting,
+                );
                 return Err(error);
             }
         };

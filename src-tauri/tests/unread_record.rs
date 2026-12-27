@@ -2538,3 +2538,61 @@ fn one_ready_record_recovers_while_another_stays_locked() {
     );
     drop(state);
 }
+
+/// Schedules a second try that cannot succeed yet, fails a folder switch, then
+/// lets the file be read: the paper must still come back without a restart.
+fn a_waiting_retry_outlives_a_failed_switch(prefix: &str, fail: impl FnOnce(&Fixture, &AppState)) {
+    let fx = fixture(prefix, "Receipts/2026/paper.pdf");
+    metadata::write_metadata(
+        &fx.vault,
+        &metadata_for(&fx, "Acme Hardware", "Receipt", "2026-04-01", "Return by"),
+    )
+    .expect("metadata");
+    let metadata_file = metadata::metadata_path(&fx.vault, &fx.sha);
+    let state = AppState::new(&fx.app_data, Arc::new(FixedEngine));
+    state.vault_use_existing(&fx.vault).expect("vault opens");
+    let hook = fail_until_cleared(&metadata_file);
+    let report = state.rebuild_index().expect("rebuild schedules retry");
+    assert!(!report.complete);
+    fail(&fx, &state);
+    drop(hook);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let rows = state.list_shelf("Receipts").expect("shelf");
+        if rows
+            .first()
+            .is_some_and(|row| row.store.as_deref() == Some("Acme Hardware"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the second try was forgotten after the failed switch"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn a_folder_that_cannot_be_made_keeps_the_waiting_retry() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    a_waiting_retry_outlives_a_failed_switch("ligpit-switch-early", |fx, state| {
+        let not_a_folder = fx._temp.path().join("a-file");
+        std::fs::write(&not_a_folder, b"plain file").expect("file");
+        state
+            .vault_choose(&not_a_folder)
+            .expect_err("a file is no folder");
+    });
+}
+
+#[test]
+fn an_index_that_cannot_be_replaced_keeps_the_waiting_retry() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    a_waiting_retry_outlives_a_failed_switch("ligpit-switch-late", |fx, state| {
+        ligpit_lib::commands::testing::fail_next_live_index_move();
+        let error = state
+            .vault_choose(fx._temp.path().join("OtherVault"))
+            .expect_err("the switch fails");
+        assert_eq!(error.code, "indexFailed");
+    });
+}
