@@ -894,6 +894,24 @@ fn fit_reading_for_save(
     saved
 }
 
+/// True when saving this reading only notes that it was checked: no code was
+/// found and nothing that was saved before changes.
+fn only_adds_check_mark(
+    old: Option<&metadata::OcrRecordFull>,
+    new: &metadata::OcrRecord,
+    rotation: Option<i32>,
+    check: &CodeCheckOutcome,
+) -> bool {
+    let no_code = matches!(check, CodeCheckOutcome::Checked(codes) if codes.is_empty());
+    no_code
+        && old.is_some_and(|(old, old_rotation, _)| {
+            *old_rotation == rotation
+                && old.text == new.text
+                && old.state == new.state
+                && old.engine == new.engine
+        })
+}
+
 fn finish_reading(
     inner: &Inner,
     job: &Job,
@@ -996,22 +1014,30 @@ fn finish_reading(
         );
         return true;
     }
-    let old_reading = metadata::read_ocr_record(&inner.vault, sha256)
+    let old_saved = metadata::read_ocr_record_full(&inner.vault, sha256)
         .ok()
         .flatten();
-    let old_time = old_reading
+    let old_time = old_saved
         .as_ref()
-        .filter(|old| old.text == reading.text && old.state == reading.state_name)
+        .filter(|(old, _, _)| old.text == reading.text && old.state == reading.state_name)
         .and_then(|_| std::fs::metadata(metadata::ocr_path(&inner.vault, sha256)).ok())
         .and_then(|meta| meta.modified().ok());
-    let write_result = metadata::write_ocr_record_checked_with_qr(
+    let record = metadata::OcrRecord {
+        engine: reading.engine.clone(),
+        state: reading.state_name.to_string(),
+        text: reading.text.clone(),
+    };
+    let save = if job.keep_state
+        && only_adds_check_mark(old_saved.as_ref(), &record, reading.rotation, &check)
+    {
+        metadata::write_ocr_record_check_mark
+    } else {
+        metadata::write_ocr_record_checked_with_qr
+    };
+    let write_result = save(
         &inner.vault,
         sha256,
-        &metadata::OcrRecord {
-            engine: reading.engine.clone(),
-            state: reading.state_name.to_string(),
-            text: reading.text.clone(),
-        },
+        &record,
         reading.rotation,
         code_check,
         has_code,
@@ -3287,5 +3313,39 @@ mod qr_mark_thread_tests {
         assert_eq!(shown.contains_sign_in_code, None);
         drop(guard);
         crate::qr::clear_sign_in_pending(&vault, &sha);
+    }
+}
+
+#[cfg(test)]
+mod check_mark_tests {
+    use super::*;
+
+    fn record(text: &str) -> metadata::OcrRecord {
+        metadata::OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn only_an_unchanged_reading_with_no_code_is_a_check_mark() {
+        let old = (record("Invented line"), Some(90), None);
+        let none = CodeCheckOutcome::Checked(Vec::new());
+        let new = record("Invented line");
+        assert!(only_adds_check_mark(Some(&old), &new, Some(90), &none));
+        assert!(!only_adds_check_mark(None, &new, Some(90), &none));
+        assert!(!only_adds_check_mark(
+            Some(&old),
+            &record("Invented"),
+            Some(90),
+            &none
+        ));
+        assert!(!only_adds_check_mark(Some(&old), &new, None, &none));
+        let unsure = CodeCheckOutcome::CouldNotCheck {
+            codes: Vec::new(),
+            seen: true,
+        };
+        assert!(!only_adds_check_mark(Some(&old), &new, Some(90), &unsure));
     }
 }
