@@ -2302,3 +2302,33 @@ fn snap_start_clears_leftover_temp_but_keeps_symlink_targets() {
         state.snap_stop();
     });
 }
+
+#[test]
+fn dropped_server_closes_open_connections_promptly() {
+    let rt = runtime();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Inbox");
+        let temp = dir.path().join("tmp");
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        let session = session_arc(&inbox, &temp, FakeClock::new());
+        let server = bind(
+            session.clone(),
+            Ipv4Addr::new(127, 0, 0, 1),
+            ServerConfig::default(),
+        )
+        .await
+        .unwrap();
+        let addr = server.address;
+        let mut silent = TcpStream::connect(addr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(server);
+        let mut buf = [0u8; 16];
+        let read = tokio::time::timeout(Duration::from_millis(900), silent.read(&mut buf)).await;
+        assert!(
+            matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+            "drop must stop connection tasks promptly, got {read:?}"
+        );
+    });
+}
