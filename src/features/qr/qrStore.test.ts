@@ -38,3 +38,18 @@ it('does not bring back an old name from a list read before the name was saved',
   await old;
   expect(store.getState().records[0]!.person_label).toBe('Lola Sample');
 });
+
+it('does not answer an older reading before the newer list is there', async () => {
+  const answers = held();
+  const store = createQrStore();
+  const first = store.read();
+  const second = store.load();
+  let done = false;
+  void first.then(() => (done = true));
+  answers[0]!(all.slice(1));
+  await new Promise((later) => setTimeout(later, 0));
+  expect(done).toBe(false);
+  answers[1]!(all);
+  await Promise.all([first, second]);
+  expect(store.getState().records).toHaveLength(all.length);
+});

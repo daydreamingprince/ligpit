@@ -279,7 +279,7 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
     taking.current = true;
     try {
       await undoFiling(last.id);
-      await store.load();
+      await store.read();
       const restored = store.getState().records.find((record) => record.sha256 === last.sha256) ?? null;
       if (restored) select(restored);
       told('Taken back.');
