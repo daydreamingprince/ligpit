@@ -471,17 +471,6 @@ fn notify_scan_retry_completed(runner: &ScanRetryRunner, targets: &[vault_mod::R
                     crate::money_backfill::notify_reading_finished(&runner.root, &row.sha256);
                 }
             }
-            vault_mod::RetryTarget::Directory(rel_path) => {
-                let prefix = metadata::normalize_rel_path(rel_path);
-                let records_folder = prefix == ".ligpit/metadata" || prefix == ".ligpit/ocr";
-                for row in &rows {
-                    let path = metadata::normalize_rel_path(&row.vault_rel_path);
-                    if records_folder || path == prefix || path.starts_with(&format!("{prefix}/")) {
-                        push_row(row);
-                        crate::money_backfill::notify_reading_finished(&runner.root, &row.sha256);
-                    }
-                }
-            }
         }
     }
     if files.is_empty() {

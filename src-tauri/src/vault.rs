@@ -210,9 +210,9 @@ pub struct ScannedFile {
     pub ocr_text: Option<String>,
 }
 
-/// A saved record, file or folder that could not be read right now. Only
-/// these transient read failures are tried again on their own; permanent
-/// reasons for an incomplete scan are not retried forever.
+/// A saved record or file that could not be read right now. Only these
+/// transient read failures are tried again on their own; permanent reasons
+/// for an incomplete scan are not retried forever.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum RetryTarget {
     Metadata(String),
@@ -220,7 +220,6 @@ pub(crate) enum RetryTarget {
     Qr(String),
     Money(String),
     File(String),
-    Directory(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1645,9 +1644,6 @@ fn walk_tree(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             check_scan_cancelled()?;
             state.complete = false;
-            state
-                .retry_targets
-                .push(RetryTarget::Directory(rel_prefix.to_string()));
             push_issue(
                 &mut state.issues,
                 IssueKind::Vanished,
@@ -1659,9 +1655,6 @@ fn walk_tree(
         Err(error) => {
             check_scan_cancelled()?;
             state.complete = false;
-            state
-                .retry_targets
-                .push(RetryTarget::Directory(rel_prefix.to_string()));
             push_issue(
                 &mut state.issues,
                 IssueKind::DirectoryUnreadable,
@@ -1783,9 +1776,6 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             check_scan_cancelled()?;
             state.complete = false;
-            state
-                .retry_targets
-                .push(RetryTarget::Directory(shelf_name.to_string()));
             push_issue(
                 &mut state.issues,
                 IssueKind::Vanished,
@@ -1797,9 +1787,6 @@ fn walk_shelf(root: &Path, shelf: ShelfKind, state: &mut WalkState) -> Result<()
         Err(error) => {
             check_scan_cancelled()?;
             state.complete = false;
-            state
-                .retry_targets
-                .push(RetryTarget::Directory(shelf_name.to_string()));
             push_issue(
                 &mut state.issues,
                 IssueKind::DirectoryUnreadable,
@@ -2014,7 +2001,6 @@ fn load_metadata_records(
         Ok(None) => return Ok(records),
         Err(_) => {
             *complete = false;
-            retry_targets.push(RetryTarget::Directory(".ligpit/metadata".to_string()));
             return Ok(records);
         }
     }
@@ -2024,7 +2010,6 @@ fn load_metadata_records(
         Err(error) => {
             check_scan_cancelled()?;
             *complete = false;
-            retry_targets.push(RetryTarget::Directory(".ligpit/metadata".to_string()));
             let issue = VaultIssue {
                 kind: IssueKind::DirectoryUnreadable,
                 rel_path: Some(".ligpit/metadata".to_string()),
@@ -2205,7 +2190,6 @@ fn load_ocr_records(
         Ok(None) => return Ok(records),
         Err(_) => {
             *complete = false;
-            retry_targets.push(RetryTarget::Directory(".ligpit/ocr".to_string()));
             return Ok(records);
         }
     }
@@ -2215,7 +2199,6 @@ fn load_ocr_records(
         Err(error) => {
             check_scan_cancelled()?;
             *complete = false;
-            retry_targets.push(RetryTarget::Directory(".ligpit/ocr".to_string()));
             push_issue(
                 issues,
                 IssueKind::DirectoryUnreadable,
@@ -4803,15 +4786,6 @@ pub(crate) fn any_retry_target_ready(root: &Path, targets: &[RetryTarget]) -> bo
                     Err(_) => false,
                 }
             }
-            RetryTarget::Directory(rel_path) => {
-                let path = root.join(rel_path);
-                match fs::symlink_metadata(&path) {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-                    Err(_) => false,
-                    Ok(meta) if !meta.is_dir() => true,
-                    Ok(_) => sorted_entries(&path).is_ok(),
-                }
-            }
         };
         if ready {
             return true;
@@ -4858,7 +4832,7 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[test]
-    fn unreadable_folders_are_retried_until_they_can_be_listed_again() {
+    fn unreadable_folders_make_scan_incomplete_without_retry_targets() {
         for (name, rel) in [
             ("inbox-sub", "Inbox/sub"),
             ("shelf", "Receipts"),
@@ -4882,45 +4856,11 @@ mod tests {
                 "{rel} unreadable must make the scan incomplete"
             );
             assert!(
-                scan.retry_targets
-                    .contains(&RetryTarget::Directory(rel.to_string())),
-                "{rel} must be retried on its own, got {:?}",
+                scan.retry_targets.is_empty(),
+                "{rel} unreadable must not schedule a folder retry, got {:?}",
                 scan.retry_targets
             );
         }
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    fn folder_retry_waits_while_unreadable_and_unblocks_when_readable_or_gone() {
-        testing::clear();
-        let temp = tempfile::tempdir().expect("temp");
-        let vault = temp.path().join("Vault");
-        create_vault(&vault).expect("vault");
-        let folder = vault.join("Inbox").join("sub");
-        std::fs::create_dir_all(&folder).expect("folder");
-        let targets = vec![RetryTarget::Directory("Inbox/sub".to_string())];
-        testing::fail_read_dir_for(&folder, io::ErrorKind::PermissionDenied);
-        assert!(
-            !any_retry_target_ready(&vault, &targets),
-            "a folder that still cannot be listed is not ready"
-        );
-        testing::clear();
-        assert!(
-            any_retry_target_ready(&vault, &targets),
-            "a readable folder is ready for a rescan"
-        );
-        testing::fail_read_dir_for(&folder, io::ErrorKind::NotFound);
-        assert!(
-            !any_retry_target_ready(&vault, &targets),
-            "a folder that still exists but cannot be listed is not ready"
-        );
-        std::fs::remove_dir_all(&folder).expect("remove folder");
-        assert!(
-            any_retry_target_ready(&vault, &targets),
-            "a folder that is really gone is ready for a rescan to clear it"
-        );
-        testing::clear();
     }
 
     #[test]
