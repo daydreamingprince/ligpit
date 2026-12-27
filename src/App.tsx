@@ -499,6 +499,12 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
     setPdfStart(null);
     pdfOpener.current = null;
   }, [state.vaultPath]);
+  // PDF pages belongs to the folder; a folder that goes missing leaves that screen.
+  useEffect(() => {
+    if (desk) return;
+    setPdfStart(null);
+    pdfOpener.current = null;
+  }, [desk]);
 
   const choose = useCallback(async () => {
     const paths = await pickFiles().catch(() => null);

@@ -123,6 +123,35 @@ test('Escape cancels a shared-font warning', async () => {
   expect(screen.getByRole('button', { name: 'Save as a new file' })).toBeTruthy();
 });
 
+test('closing the screen while a shared-font warning waits cancels the kept job once', async () => {
+  const savePdfs = vi.fn<SavePdfs>(async () => Promise.reject({ code: 'needsFontWarning' }));
+  const cancelPdfSave = vi.fn(async () => {});
+  const placePdfSave = vi.fn(async () => ['bill_copy.pdf']);
+  const view = render(<PdfDesk core={core(savePdfs, { cancelPdfSave, placePdfSave })} start={['a']} />);
+  fireEvent.click(await save());
+  await screen.findByRole('alert');
+  const jobId = savePdfs.mock.calls[0]![1]!.id;
+  expect(cancelPdfSave).not.toHaveBeenCalled();
+  view.unmount();
+  expect(cancelPdfSave).toHaveBeenCalledWith(jobId);
+  await act(async () => { await new Promise((done) => setTimeout(done, 10)); });
+  expect(cancelPdfSave).toHaveBeenCalledTimes(1);
+  expect(placePdfSave).not.toHaveBeenCalled();
+});
+
+test('leaving after cancelling a shared-font warning does not cancel its job again', async () => {
+  const savePdfs = vi.fn<SavePdfs>(async () => Promise.reject({ code: 'needsFontWarning' }));
+  const cancelPdfSave = vi.fn(async () => {});
+  const view = render(<PdfDesk core={core(savePdfs, { cancelPdfSave, placePdfSave: vi.fn(async () => ['bill_copy.pdf']) })} start={['a']} />);
+  fireEvent.click(await save());
+  const card = await screen.findByRole('alert');
+  fireEvent.click(within(card).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(cancelPdfSave).toHaveBeenCalledTimes(1));
+  view.unmount();
+  await act(async () => { await new Promise((done) => setTimeout(done, 10)); });
+  expect(cancelPdfSave).toHaveBeenCalledTimes(1);
+});
+
 test('Undo takes a saved file back and returns to the form with a notice', async () => {
   let jobId = '';
   const savePdfs = vi.fn<SavePdfs>(async (_files, job) => {

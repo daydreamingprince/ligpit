@@ -268,6 +268,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
   const [notice, setNotice] = useState<string | null>(null);
   const [trouble, setTrouble] = useState<RefusalCode | null>(null);
   const job = useRef<AbortController | null>(null);
+  const waiting = useRef<string | null>(null);
   const slip = useRef<HTMLElement>(null);
   const busy = saving !== null || warning !== null || undoing;
   const [drag, setDrag] = useState<{ place: number | null; x: number; y: number } | null>(null);
@@ -332,8 +333,17 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
     setUndoTrouble(null);
     setNotice(null);
   }, [sheets]);
-  // Leaving the screen stops a save that is still running.
-  useEffect(() => () => job.current?.abort(), []);
+  const stopWaiting = () => {
+    const jobId = waiting.current;
+    if (!jobId) return;
+    waiting.current = null;
+    void core.cancelPdfSave?.(jobId).catch(() => undefined);
+  };
+  // Leaving the screen stops a save that is still running or waiting at a font warning.
+  useEffect(() => () => {
+    job.current?.abort();
+    stopWaiting();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // Save and Cancel replace each other, so the focus follows.
   const was = useRef(false);
   useEffect(() => {
@@ -515,8 +525,10 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
       if (mine.signal.aborted) setTrouble('cancelled');
       else {
         const code = refusalCode(error, 'saveFailed');
-        if (code === 'needsFontWarning') setWarning({ jobId: id, total: sheets.length });
-        else setTrouble(code);
+        if (code === 'needsFontWarning') {
+          waiting.current = id;
+          setWarning({ jobId: id, total: sheets.length });
+        } else setTrouble(code);
       }
     }
     job.current = null;
@@ -527,6 +539,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
     const place = core.placePdfSave;
     if (!place || !warning || job.current) return;
     const pending = warning;
+    waiting.current = null;
     const mine = (job.current = new AbortController());
     const stop = () => { void core.cancelPdfSave?.(pending.jobId).catch(() => undefined); };
     mine.signal.addEventListener('abort', stop, { once: true });
@@ -549,6 +562,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
   const cancelWarning = async () => {
     if (!warning) return;
     const { jobId } = warning;
+    waiting.current = null;
     try { await core.cancelPdfSave?.(jobId); } catch { /* The warning still closes. */ }
     setWarning(null);
     setTrouble('cancelled');
@@ -579,7 +593,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
       <header className="top"><span className="word">Ligpit</span></header>
       <PlaceHead
         title="PDF pages"
-        onBack={onExit}
+        onBack={() => { stopWaiting(); onExit(); }}
         actions={<>
           <button type="button" className="tb" disabled={busy} onClick={onBack}>Choose other papers</button>
           <button type="button" className="tb" disabled={busy || !layout.past.length} onClick={() => send({ type: 'undo' })}>Undo <kbd>{shortcut('Z')}</kbd></button>
