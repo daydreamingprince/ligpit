@@ -4173,3 +4173,15 @@ fn an_international_phone_number_is_not_an_amount() {
         assert_eq!(reading.total_minor, None, "{number}");
     }
 }
+
+#[test]
+fn absurdly_long_figures_never_overflow_the_sums() {
+    let lines = "Discount 90000000000000000.00\nDeposit 90000000000000000.00\n".repeat(200);
+    for text in [
+        format!("TOTAL 5.00\n{lines}"),
+        format!("TOTAL 500.00\n{lines}BALANCE 5.00"),
+    ] {
+        read_total(&text, DocumentKind::Bill, &ReadContext::default());
+        read_receipt(&text);
+    }
+}

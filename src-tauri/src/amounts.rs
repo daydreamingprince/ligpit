@@ -22,6 +22,7 @@ pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 const MAX_LINES: usize = 512;
 const MAX_TOKENS_PER_LINE: usize = 256;
 const MAX_AMOUNT_INPUT_BYTES: usize = 256;
+const MAX_AMOUNT_DIGITS: usize = 13;
 
 /// Active ISO 4217 currency codes and their minor-unit exponents, checked
 /// against the ISO 4217 list on 2026-12-22.
@@ -3346,6 +3347,11 @@ fn extract_amount_token(token: &str) -> Option<RawAmount> {
         }
     }
     if !numeric.chars().any(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    // No paper carries money this long, and keeping such figures out means
+    // that adding up every line of a paper can never overflow.
+    if numeric.chars().filter(char::is_ascii_digit).count() > MAX_AMOUNT_DIGITS {
         return None;
     }
     let had_sep = numeric.contains(['.', ',', ' ']);
