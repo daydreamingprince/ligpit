@@ -14,6 +14,11 @@ pub trait AddressFinder: Send + Sync {
 /// or a crate such as if-addrs; see the report.
 pub struct SystemAddressFinder;
 
+fn is_home_address(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    is_private_bind_address(ip) && !(octets[0] == 100 && (64..=127).contains(&octets[1]))
+}
+
 impl AddressFinder for SystemAddressFinder {
     fn lan_ipv4(&self) -> Vec<Ipv4Addr> {
         let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
@@ -24,7 +29,7 @@ impl AddressFinder for SystemAddressFinder {
             return Vec::new();
         }
         match socket.local_addr() {
-            Ok(SocketAddr::V4(address)) if is_private_bind_address(*address.ip()) => {
+            Ok(SocketAddr::V4(address)) if is_home_address(*address.ip()) => {
                 vec![*address.ip()]
             }
             _ => Vec::new(),
@@ -32,11 +37,11 @@ impl AddressFinder for SystemAddressFinder {
     }
 }
 
-/// Picks the address to bind from what a finder reports: the first private
-/// address, never 0.0.0.0 or a public address.
+/// Picks the address to bind from what a finder reports: the first home
+/// network address, never 0.0.0.0, a public address, or carrier/VPN 100.64/10.
 pub fn choose_address(finder: &dyn AddressFinder) -> Option<Ipv4Addr> {
     finder
         .lan_ipv4()
         .into_iter()
-        .find(|ip| is_private_bind_address(*ip))
+        .find(|ip| is_home_address(*ip))
 }
