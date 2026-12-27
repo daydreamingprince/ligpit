@@ -35,6 +35,7 @@ pub struct Session {
     ended: Option<EndReason>,
     failed_proofs: BTreeMap<IpAddr, u32>,
     uploads: BTreeMap<[u8; 16], Upload>,
+    next_upload_order: u64,
     pending: BTreeMap<[u8; 16], u64>,
     finished: BTreeMap<[u8; 16], UploadedSnap>,
     seen_uploads: HashSet<[u8; 16]>,
@@ -92,6 +93,7 @@ impl Session {
             ended: None,
             failed_proofs: BTreeMap::new(),
             uploads: BTreeMap::new(),
+            next_upload_order: 0,
             pending: BTreeMap::new(),
             finished: BTreeMap::new(),
             seen_uploads: HashSet::new(),
@@ -286,7 +288,16 @@ impl Session {
                 return Err(SnapError::TooManyPhotos);
             }
             if self.uploads.len() >= MAX_OPEN_UPLOADS {
-                return Err(SnapError::SessionFull);
+                if let Some(oldest) = self
+                    .uploads
+                    .iter()
+                    .min_by_key(|(_, upload)| upload.order)
+                    .map(|(id, _)| *id)
+                {
+                    if let Some(mut old) = self.uploads.remove(&oldest) {
+                        old.drop_data();
+                    }
+                }
             }
             let plain = protocol::open_upload_piece(
                 &secret,
@@ -317,6 +328,8 @@ impl Session {
             let kind = ImageKind::from_mime(&meta.mime).ok_or(SnapError::UnsupportedType)?;
             let capacity = meta.size as usize;
             self.seen_uploads.insert(*upload_id);
+            let order = self.next_upload_order;
+            self.next_upload_order += 1;
             self.uploads.insert(
                 *upload_id,
                 Upload {
@@ -324,6 +337,7 @@ impl Session {
                     kind,
                     data: Vec::with_capacity(capacity),
                     next_index: 1,
+                    order,
                 },
             );
             self.touch();

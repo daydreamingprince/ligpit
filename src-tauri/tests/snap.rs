@@ -2229,17 +2229,18 @@ fn unfinished_uploads_are_limited_and_bad_ones_are_removed() {
     capped
         .open_piece(&two, 0, &seal_meta(&two, "two.jpg", "image/jpeg", 100, 1))
         .unwrap();
-    assert_eq!(
-        capped
-            .open_piece(
-                &three,
-                0,
-                &seal_meta(&three, "three.jpg", "image/jpeg", 50, 1)
-            )
-            .unwrap_err(),
-        SnapError::SessionFull
-    );
+    capped
+        .open_piece(
+            &three,
+            0,
+            &seal_meta(&three, "three.jpg", "image/jpeg", 50, 1),
+        )
+        .unwrap();
     assert_eq!(capped.upload_count(), 2);
+    assert_eq!(
+        capped.finish_upload(&one).unwrap_err(),
+        SnapError::UnknownUpload
+    );
 
     let mut bytes = make(200);
     let a = fixed_id(0x71);
