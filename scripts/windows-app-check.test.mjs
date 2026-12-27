@@ -16,6 +16,10 @@ import {
   helperRequest,
   notRead,
 } from './windows-helper-call.mjs';
+import {
+  HIDDEN_ARG, SHOWN_ARG, UPDATE_BUDGET_MS, UPDATE_INSTALLER_ARGS,
+  mainWindow, missingArgs, newLigpitProcess, runasLine,
+} from './windows-update-run.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 
@@ -153,4 +157,60 @@ test('the Windows check refuses to wipe a PC that is not a CI runner', () => {
   );
   assert.equal(result.status, 2);
   assert.match(result.stderr, /--wipe-this-pc/);
+});
+
+test('the update run gives the installer the switches the updater gives it, in its order', () => {
+  const config = JSON.parse(readFileSync(join(ROOT, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+  assert.equal(config.plugins.updater.windows.installMode, 'passive', 'the switches below are for a passive update');
+  const rust = readFileSync(join(ROOT, 'src-tauri', 'src', 'login_start.rs'), 'utf8');
+  assert.ok(rust.includes(`HIDDEN_START_ARG: &str = "${HIDDEN_ARG}"`));
+  assert.ok(rust.includes(`SHOWN_START_ARG: &str = "${SHOWN_ARG}"`));
+  // tauri-plugin-updater 2.14.1, updater_parameters: install mode, /UPDATE,
+  // restart, /ARGS, the old arguments, then the app's installer arguments.
+  assert.deepEqual(UPDATE_INSTALLER_ARGS, ['/P', '/UPDATE', '/R', '/ARGS', '--ligpit-hidden', '--ligpit-shown']);
+});
+
+test('the update run picks the new app process, not an old one or a helper', () => {
+  const rows = [
+    { pid: 4, name: 'Ligpit.exe', command: 'C:\\x\\ligpit.exe' },
+    { pid: 5, name: 'ligpit.exe', command: 'C:\\x\\ligpit.exe --ligpit-pdf-helper' },
+    { pid: 6, name: 'msedgewebview2.exe', command: '--webview-exe-name=ligpit.exe' },
+    { pid: 7, name: 'ligpit.exe', command: '"C:\\x\\ligpit.exe" --ligpit-hidden --ligpit-shown' },
+  ];
+  assert.equal(newLigpitProcess(rows, new Set([4])).pid, 7);
+  assert.equal(newLigpitProcess(rows, new Set([4, 7])), null);
+});
+
+test('the update run wants each start argument as a whole word', () => {
+  assert.deepEqual(missingArgs('"C:\\a b\\ligpit.exe" --ligpit-hidden --ligpit-shown', [HIDDEN_ARG, SHOWN_ARG]), []);
+  assert.deepEqual(missingArgs('ligpit.exe --ligpit-hidden', [HIDDEN_ARG, SHOWN_ARG]), [SHOWN_ARG]);
+  assert.deepEqual(missingArgs('ligpit.exe --ligpit-shown-not', [SHOWN_ARG]), [SHOWN_ARG]);
+  assert.deepEqual(missingArgs(undefined, [SHOWN_ARG]), [SHOWN_ARG]);
+});
+
+test('only a visible window called Ligpit counts as the main window', () => {
+  const windows = [
+    { title: '', className: 'tray', visible: true },
+    { title: 'Ligpit', className: 'Tauri Window', visible: false },
+  ];
+  assert.equal(mainWindow(windows).visible, false);
+  assert.equal(mainWindow([windows[0]]), null);
+  assert.equal(mainWindow([...windows, { title: 'Ligpit', className: 'Tauri Window', visible: true }]).visible, true);
+});
+
+test('the runas line for the installer is one program with its switches', () => {
+  assert.equal(
+    runasLine('D:\\t\\setup.exe', ['/P', '/R']),
+    'D:\\t\\setup.exe /P /R',
+  );
+  assert.throws(() => runasLine('D:\\my folder\\setup.exe', []), /space/);
+});
+
+test('the update run has its own limit under two minutes and the CI step allows for it', () => {
+  assert.ok(UPDATE_BUDGET_MS <= 120_000);
+  const workflow = readFileSync(join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  const step = workflow.slice(workflow.indexOf('- name: Drive the installed Windows app'));
+  assert.match(step, /^[^\n]*\n\s+timeout-minutes: 6\n/);
+  const check = readFileSync(join(ROOT, 'scripts', 'windows-app-check.mjs'), 'utf8');
+  assert.match(check, /await runUpdateRestartCheck\(\)/);
 });

@@ -237,7 +237,7 @@ jobs:
           $noLibraryExe = Join-Path $noLibraryDir $relative
           Invoke-PdfCheck -Exe $noLibraryExe -ExpectFailure -ExpectedError 'was not found inside the app bundle'
       - name: Drive the installed Windows app in its real WebView2 window
-        timeout-minutes: 4
+        timeout-minutes: 6
         shell: pwsh
         run: |
           $installed = Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'Ligpit-install') -Filter '*.exe' -Recurse -File | Where-Object { $_.Name -notlike 'uninstall*' } | Select-Object -First 1
