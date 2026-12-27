@@ -188,3 +188,7 @@ html.still .end h2{position:absolute;left:50.4%;top:74.3%;translate:-50% -50%;ma
  .check-say button.alt{position:relative}
  .check-say button.alt::after{content:"";position:absolute;inset:-6px 0}
 }
+/* a short upright phone: the lamp's card keeps the sentence and the currency, and fits */
+@media (max-aspect-ratio:19/20) and (max-height:700px){
+ html:is(.film,.still) .check-say .sub,html:is(.film,.still) .check-say .saved{display:none}
+}
