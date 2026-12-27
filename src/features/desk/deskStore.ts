@@ -1014,6 +1014,10 @@ export class DeskStore {
 
   /** Takes back the latest filing. The paper returns at once; its file follows. */
   undo = () => {
+    // Whatever replaces the removal or the filing clears this, so when it is set it is the newest.
+    const other = this.other;
+    this.other = null;
+    if (other && this.state.phase === 'desk' && other()) return;
     const back = this.back;
     if (back && this.state.phase === 'desk') {
       this.back = null;
@@ -1022,9 +1026,6 @@ export class DeskStore {
       void this.inTurn(back);
       return;
     }
-    const other = this.other;
-    this.other = null;
-    if (other && this.state.phase === 'desk' && other()) return;
     const change = this.change;
     if (change && this.state.phase === 'desk') {
       this.change = null;
