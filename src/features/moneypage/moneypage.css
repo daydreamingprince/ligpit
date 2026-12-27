@@ -41,6 +41,7 @@
 .mp-side .ask ul button > span:first-child { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
 .mp-side .ask ul button > span:last-child { flex: 0 1 auto; max-width: 60%; overflow-wrap: anywhere; text-align: right; }
 .mp-side .ask ul small { display: block; font-size: 0.6875rem; }
+.mp-side .ask ul button > span:only-child { max-width: none; text-align: left; }
 .mp-side .ask h3 { overflow-wrap: anywhere; }
 .mp-side .behind ul { max-height: none; }
 
