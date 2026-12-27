@@ -1120,7 +1120,9 @@ fn finish_reading(
     };
     {
         let mut state = lock_state(inner);
-        state.force_paths.remove(&job.path);
+        if !job.keep_state || reading.fresh {
+            state.force_paths.remove(&job.path);
+        }
     }
     if job.keep_state {
         return false;
@@ -2357,7 +2359,7 @@ fn worker_loop(inner: Arc<Inner>) {
                 let again = Job {
                     path: job.path.clone(),
                     rel_path: job.rel_path.clone(),
-                    keep_state: job.keep_state,
+                    keep_state: job.keep_state && !asked,
                 };
                 put_in_line(&mut state.queue, again);
             }
@@ -2756,10 +2758,11 @@ impl OcrQueue {
             state.scheduled_paths.remove(&resolved);
         }
         if state.scheduled_paths.contains(&resolved) {
-            if state
-                .known
-                .get(&resolved)
-                .is_some_and(|entry| entry.state == OcrFileState::Running)
+            if state.active_paths.contains(&resolved)
+                || state
+                    .known
+                    .get(&resolved)
+                    .is_some_and(|entry| entry.state == OcrFileState::Running)
             {
                 state.rerun_after.insert(resolved);
             }
@@ -2800,6 +2803,27 @@ impl OcrQueue {
             self.inner.vault.join(path)
         };
         lock_state(&self.inner).scheduled_paths.contains(&resolved)
+    }
+
+    /// True when this path has a full reading queued or running now, not only
+    /// its background old-code check.
+    pub(crate) fn is_reading_for(&self, path: &Path) -> bool {
+        let resolved = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.inner.vault.join(path)
+        };
+        let state = lock_state(&self.inner);
+        if !state.scheduled_paths.contains(&resolved) {
+            return false;
+        }
+        state
+            .queue
+            .iter()
+            .any(|job| job.path == resolved && !job.keep_state)
+            || state.known.get(&resolved).is_some_and(|entry| {
+                matches!(entry.state, OcrFileState::Queued | OcrFileState::Running)
+            })
     }
 
     /// Returns a snapshot of per-file and overall progress.

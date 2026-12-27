@@ -3844,7 +3844,7 @@ impl AppState {
                 "Ligpit can't read this type of file.",
             ));
         }
-        if session.queue.is_active_for(&path) {
+        if session.queue.is_active_for(&path) && session.queue.is_reading_for(&path) {
             return Ok(file_view(&session, &row));
         }
         if row
