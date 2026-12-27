@@ -1,5 +1,5 @@
 // The phone's sender against a pretend computer that follows the protocol.
-import './phone/seal.js';
+import '../../../src-tauri/src/snap/page/seal.js';
 
 const { seal, open, hkdf, hmac, join } = (globalThis as any).ligpitSeal;
 const unhex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -80,14 +80,15 @@ const JPEG = [0xff, 0xd8, 0xff];
 async function load() {
   vi.resetModules();
   // @ts-expect-error a plain script for the phone, with no types
-  await import('./phone/send.js');
+  await import('../../../src-tauri/src/snap/page/send.js');
   return window as unknown as { ligpitHello: () => Promise<void>; ligpitSend: (file: File, onProgress: (n: number) => void) => Promise<void> };
 }
 
 beforeEach(() => {
   vi.stubGlobal('XMLHttpRequest', PretendRequest);
   window.location.hash = hex(secret);
-  sessionStorage.clear();
+  localStorage.clear();
+  window.location.hash = hex(secret);
   Object.assign(computer, { refuse: null, lie: false, c: new Uint8Array(), meta: null, got: [] });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -103,9 +104,11 @@ describe('the phone’s sender', () => {
     expect(parts).toEqual([...parts].sort((a, b) => a - b));
   });
 
-  it('keeps one identity when the page is loaded again', async () => {
+  it('takes the code out of the address, and is the same phone when it scans again', async () => {
     await (await load()).ligpitHello();
+    expect(window.location.hash).toBe('');
     const first = hex(computer.c);
+    window.location.hash = hex(secret);
     await (await load()).ligpitHello();
     expect(hex(computer.c)).toBe(first);
   });
@@ -133,7 +136,7 @@ describe('the phone’s sender', () => {
   it('asks nothing of the computer when the address carries no code', async () => {
     window.location.hash = '';
     const phone = await load();
-    await expect(phone.ligpitHello()).rejects.toMatchObject({ reason: 'expired' });
+    await expect(phone.ligpitHello()).rejects.toMatchObject({ reason: 'rescan' });
   });
 
   it('refuses a file that is no picture and that the phone cannot draw', async () => {

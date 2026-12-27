@@ -42,6 +42,7 @@ h1::after { content: ''; display: inline-block; width: 8px; height: 8px; margin-
 [data-state='notPicture'] .art-frame,
 [data-state='closed'] .art-broken,
 [data-state='taken'] .art-broken,
+[data-state='rescan'] .art-broken,
 [data-state='full'] .art-clock,
 [data-state='tooLarge'] .art-big,
 [data-state='expired'] .art-clock { display: block; }

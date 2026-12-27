@@ -48,23 +48,26 @@
   }
 
   const secretText = location.hash.slice(1);
+  // Out of the address at once, so the phone's history and tab sync do not keep the key.
+  if (secretText) history.replaceState(null, '', location.pathname);
   let pairing = null;
 
   async function pair() {
-    if (!/^[0-9a-f]{64}$/i.test(secretText)) throw no('expired');
+    // A page loaded again has no key left.
+    if (!/^[0-9a-f]{64}$/i.test(secretText)) throw no('rescan');
     const secret = unhex(secretText);
     const s = unhex((await ask('GET', '/api/hello')).s);
-    // Kept for this tab only, so that a page the phone reloads is still the same phone.
-    // It is not the secret: it travels in the open.
+    // Kept with the computer's number for this code, so that scanning again is still the same
+    // phone. Neither is the secret: both travel in the open.
     let kept = null;
     try {
-      kept = sessionStorage.getItem('ligpit-c');
+      kept = JSON.parse(localStorage.getItem('ligpit-phone'));
     } catch {
       // Storage is switched off.
     }
-    const c = kept && kept.length === 64 ? unhex(kept) : random(32);
+    const c = kept && kept.s === hex(s) ? unhex(kept.c) : random(32);
     try {
-      sessionStorage.setItem('ligpit-c', hex(c));
+      localStorage.setItem('ligpit-phone', JSON.stringify({ s: hex(s), c: hex(c) }));
     } catch {
       // Storage is switched off.
     }

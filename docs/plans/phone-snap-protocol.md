@@ -170,10 +170,10 @@ removed at once. The reply is `{"sealed":"<hex>"}` sealed with
   JSON) is refused with 413 before reading.
 - `/`, `/app.js` and `/app.css` answer the page in `src/features/snap/phone/`,
   built into the app.
-- Only one unfinished upload is kept: metadata for a new upload forgets any
-  other that has not finished.
-- A phone that loads the page again sends the same `C` (kept in that tab's
-  `sessionStorage`; it is not secret), so it is not refused as a second phone.
+- The page takes the secret out of the address as soon as it has read it. It
+  keeps `C` with `S` in `localStorage` (neither is secret), so scanning the same
+  code again is not refused as a second phone. A reloaded page has no secret and
+  asks to scan again.
 
 ## Error statuses
 

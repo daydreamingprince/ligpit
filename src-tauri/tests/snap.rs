@@ -1972,7 +1972,7 @@ fn snap_commands_start_report_stop_follow_vault_and_close() {
 }
 
 #[test]
-fn the_window_is_told_how_the_send_stands_and_one_unfinished_photo_is_kept() {
+fn the_window_is_told_how_the_send_stands_and_follows_the_latest_one() {
     let dir = tempfile::tempdir().unwrap();
     let inbox = dir.path().join("Inbox");
     let temp = dir.path().join("snap-tmp");
@@ -1984,12 +1984,11 @@ fn the_window_is_told_how_the_send_stands_and_one_unfinished_photo_is_kept() {
     pair(&mut session, &fixed(0x33));
     assert!(session.report().paired);
 
-    // A send given up half way is forgotten when the next one begins.
+    // A send given up half way is left behind when the next one begins.
     let data = jpeg_fake(32, 24, 400);
     start_upload(&mut session, &fixed_id(1), "one.jpg", "image/jpeg", &data).unwrap();
     assert_eq!(session.report().receiving, Some(0.0));
     start_upload(&mut session, &fixed_id(2), "two.jpg", "image/jpeg", &data).unwrap();
-    assert_eq!(session.upload_count(), 1);
     clock.advance(Duration::from_secs(9));
     assert_eq!(session.report().receiving, None, "a stalled send");
     send_data_pieces(&mut session, &fixed_id(2), &data).unwrap();

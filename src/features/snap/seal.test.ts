@@ -1,4 +1,4 @@
-import './phone/seal.js';
+import '../../../src-tauri/src/snap/page/seal.js';
 
 const { seal, open, hkdf, hmac, sha256, join } = (globalThis as any).ligpitSeal;
 const unhex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], (b) => parseInt(b, 16));

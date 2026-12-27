@@ -2,10 +2,11 @@ import type { SnapView } from './types';
 
 export const TITLE = 'Snap with phone';
 export const STEPS = [
-  'Put your phone on the same Wi-Fi as this computer.',
+  'Put your phone on the same home Wi-Fi as this computer.',
   'Point its camera at the code and open the link.',
   'Take a photo. It lands on your desk.',
 ];
+export const FIREWALL_LINE = 'If your computer asks about incoming connections, allow Ligpit.';
 export const PRIVATE_LINE = 'The photo goes straight to this computer and nowhere else.';
 
 const otherWay = (mac: boolean) => (mac ? 'AirDrop or a USB cable' : 'Nearby Share or a USB cable');

@@ -11,12 +11,13 @@ pub const MAX_PIECE_BODY_BYTES: usize = 600 * 1024;
 pub const MAX_HELLO_BODY_BYTES: usize = 4 * 1024;
 pub const MAX_DONE_BODY_BYTES: usize = 1024;
 
-// The page the phone opens, built into the app from src/features/snap/phone.
+// The page the phone opens. Its look is in src/features/snap/phone; the two scripts that talk to
+// this computer are in page/, apart from the app's own front end, which makes no requests.
 const PHONE_HTML: &str = include_str!("../../../src/features/snap/phone/index.html");
 pub const PHONE_CSS: &str = include_str!("../../../src/features/snap/phone/phone.css");
 pub const PHONE_JS: &str = concat!(
-    include_str!("../../../src/features/snap/phone/seal.js"),
-    include_str!("../../../src/features/snap/phone/send.js"),
+    include_str!("page/seal.js"),
+    include_str!("page/send.js"),
     include_str!("../../../src/features/snap/phone/phone.js"),
 );
 

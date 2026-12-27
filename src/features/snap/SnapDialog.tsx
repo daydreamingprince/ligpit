@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { WoodGrain } from '../desk/WoodGrain';
 import type { Arrived, SnapView } from './types';
-import { PRIVATE_LINE, STEPS, TITLE, count, status } from './words';
+import { FIREWALL_LINE, PRIVATE_LINE, STEPS, TITLE, count, status } from './words';
 import './snap.css';
 
 interface Props {
@@ -105,7 +105,14 @@ export function SnapDialog({ view, mac, onClose, onNewCode, onRetry, picture }: 
                 ))}
               </ol>
             )}
-            {offline ? <Broken /> : <p className="snap-private">{PRIVATE_LINE}</p>}
+            {offline ? (
+              <Broken />
+            ) : (
+              <>
+                <p className="snap-private">{PRIVATE_LINE}</p>
+                <p className="snap-private">{FIREWALL_LINE}</p>
+              </>
+            )}
           </div>
           {arrived.length > 0 && (
             <ul className="snap-arrived" aria-label={`${count(arrived.length)} arrived`}>

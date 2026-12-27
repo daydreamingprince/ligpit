@@ -53,6 +53,8 @@ pub struct Session {
     names: Vec<String>,
     /// The last thing the phone sent that was not added, for the window.
     refused: Option<&'static str>,
+    /// The upload begun last, the one the window follows.
+    current: Option<[u8; 16]>,
     importer: Arc<dyn PhotoImporter>,
 }
 
@@ -132,6 +134,7 @@ impl Session {
             completed_bytes: 0,
             names: Vec::new(),
             refused: None,
+            current: None,
             importer,
         })
     }
@@ -220,9 +223,8 @@ impl Session {
             active,
             paired: self.paired_phone.is_some(),
             receiving: self
-                .uploads
-                .values()
-                .next()
+                .current
+                .and_then(|id| self.uploads.get(&id))
                 .filter(|_| fresh)
                 .map(|upload| upload.data.len() as f32 / upload.meta.size as f32),
             refused: self.refused,
@@ -349,12 +351,8 @@ impl Session {
             }
             let kind = ImageKind::from_mime(&meta.mime).ok_or(SnapError::UnsupportedType)?;
             let capacity = meta.size as usize;
-            // One photo at a time: a send that was given up is forgotten, so a phone
-            // cannot fill the memory with photos it never finishes.
-            for (_, mut left) in std::mem::take(&mut self.uploads) {
-                left.drop_data();
-            }
             self.refused = None;
+            self.current = Some(*upload_id);
             self.seen_uploads.insert(*upload_id);
             self.uploads.insert(
                 *upload_id,
@@ -442,9 +440,7 @@ impl Session {
         });
         if let Err(error) = checked {
             self.refused = refusal(error);
-            if let Some(mut left) = self.uploads.remove(upload_id) {
-                left.drop_data();
-            }
+            self.current = None;
             return Err(error);
         }
 
