@@ -4097,3 +4097,23 @@ fn transport_fare_and_restbetrag_deposit_are_not_marked_or_overridden() {
     assert_eq!(french.currency.as_deref(), Some("EUR"));
     assert!(!french.amount_needs_check);
 }
+
+fn read_receipt(text: &str) -> AmountReading {
+    read_total(text, DocumentKind::Receipt, &ReadContext::default())
+}
+
+#[test]
+fn a_balance_beside_a_different_amount_is_never_taken_as_the_total() {
+    for text in [
+        "Amount PHP 5,000.00\nFee PHP 15.00\nBalance PHP 20,000.00",
+        "Amount 5,000.00\nBalance 20,000.00",
+        "Amount PHP 150.00\nRemaining Balance PHP 900.00",
+        "WITHDRAWAL PHP 2,000.00\nBALANCE PHP 8,000.00",
+    ] {
+        let reading = read_receipt(text);
+        assert_eq!(reading.total_minor, None, "{text}");
+        assert!(reading.amount_needs_check, "{text}");
+    }
+    let alone = read_receipt("Balance PHP 900.00");
+    assert_eq!(alone.total_minor, Some(90000));
+}

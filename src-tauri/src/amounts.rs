@@ -7963,6 +7963,38 @@ fn subtotal_components_match_total(
     sum == total_value
 }
 
+/// Whether a lone "Balance" figure sits beside money that was actually moved,
+/// as on a transfer or cash machine slip. Then the balance is what is left.
+fn balance_beside_other_money(
+    infos: &[LineInfo],
+    labeled: &[LabeledCandidate],
+    best: &[&LabeledCandidate],
+    code: &str,
+    exponent: u8,
+    style: SepStyle,
+) -> bool {
+    let value = |raw: &RawAmount| {
+        parse_with_style(&raw.numeric, code, exponent, style)
+            .ok()
+            .map(|amount| amount.minor_units)
+    };
+    let Some(balance) = best.iter().find_map(|candidate| value(&candidate.raw)) else {
+        return false;
+    };
+    let labeled_amount = labeled.iter().any(|candidate| {
+        candidate.kind == LabelKind::Amount
+            && value(&candidate.raw).is_some_and(|other| other != balance)
+    });
+    labeled_amount
+        || infos.iter().any(|info| {
+            words_have_any(
+                &line_words(info),
+                &["withdrawal", "withdraw", "withdrawn", "transfer", "sent"],
+            ) && parsed_line_value(info, code, exponent, style)
+                .is_some_and(|other| other != balance)
+        })
+}
+
 fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -> AmountReading {
     let raw_text = cap_text(text, MAX_TEXT_BYTES);
     let repaired = join_split_label_lines(raw_text);
@@ -8240,6 +8272,18 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                 amount_needs_check: true,
                 currency_is_guess,
                 reason: "negative_amount",
+            };
+        }
+        if max_priority == LabelKind::Balance.priority()
+            && balance_beside_other_money(&infos, &labeled, &best, parse_code, exponent, style)
+        {
+            return AmountReading {
+                total_minor: None,
+                currency,
+                money_direction: Some(direction),
+                amount_needs_check: true,
+                currency_is_guess,
+                reason: "ambiguous_candidates",
             };
         }
         let mut parsed: Vec<(ParsedAmount, LabelKind)> = Vec::new();
