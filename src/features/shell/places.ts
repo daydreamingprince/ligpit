@@ -1,11 +1,10 @@
 // The places that take the desk's place, with the one key each has.
+import { MONEY_PAGE } from '../moneypage/on';
+
 export type Place = 'coming' | 'money' | 'codes';
 
-/**
- * The only switch for a place that is shown in the app. Money belongs to 0.4;
- * QR codes are on with their real commands.
- */
-export const ENABLED_PLACES: readonly Place[] = ['coming', 'codes'];
+/** The places shown in the app. Money is switched by `moneypage/on.ts`. */
+export const ENABLED_PLACES: readonly Place[] = MONEY_PAGE ? ['coming', 'money', 'codes'] : ['coming', 'codes'];
 
 export const ALL_PLACES = [
   { id: 'coming', label: 'Coming Up', key: 'U', icon: 'calendar' },

@@ -23,6 +23,8 @@ import { TopBar } from './features/shell/TopBar';
 import { isMac } from './features/shell/platform';
 import { ShelfView } from './features/look/ShelfView';
 import { MoneyPage } from './features/money/MoneyPage';
+import { MoneyBook } from './features/moneypage/MoneyBook';
+import { MONEY_PAGE } from './features/moneypage/on';
 import { QrView } from './features/qr/QrView';
 import { PLACE_KEYS, isPlaceEnabled, placesFor, type Place } from './features/shell/places';
 import { Preview } from './features/look/Preview';
@@ -678,7 +680,10 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
             }}
           />
         )}
-        {desk && place === 'money' && (
+        {desk && place === 'money' && MONEY_PAGE && (
+          <MoneyBook onLook={look} onBack={leave} onAnnounce={store.announce} covered={searching || !!preview} revision={state.filed.length + state.touched.n} />
+        )}
+        {desk && place === 'money' && !MONEY_PAGE && (
           <MoneyPage onLook={look} onBack={leave} onAnnounce={store.announce} covered={searching || !!preview} revision={state.filed.length + state.touched.n} />
         )}
         {desk && place === 'coming' && <ComingUp store={reminders} onBack={leave} onLook={look} />}
