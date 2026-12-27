@@ -8,16 +8,16 @@
 
 use super::files::{ensure_real_folders, normalize_requested_filename};
 use super::pdftools::{
-    lock_opened, open_row, read_unchanged_pdf, recheck_unchanged_pdf, FileStamp, PdfLoss,
-    SecretBytes,
+    lock_opened, open_row, read_unchanged_pdf_cancellable, recheck_unchanged_pdf_cancellable,
+    FileStamp, PdfLoss, SecretBytes,
 };
 use super::{AppState, CommandError, PdfSaveProgressPayload, PdfSaveProgressSink, VaultSession};
 use crate::db::FileRow;
 use crate::fsops::{self, EntryKind, FsError};
 use crate::metadata;
 use crate::pdf::clean::{
-    clean_pdf_join_to_file, CleanRefusal, CleanRefusalCode, JobControl, JoinPage, PageTurn,
-    PdfLoss as CleanLoss, PdfSource,
+    clean_pdf_join_to_file_cancellable, CleanCheckpoint, CleanRefusal, CleanRefusalCode,
+    JobControl, JoinPage, PageTurn, PdfLoss as CleanLoss, PdfSource,
 };
 use crate::trash::TrashError;
 use serde::{Deserialize, Serialize};
@@ -275,6 +275,25 @@ impl PdfSaveJobs {
     }
 }
 
+#[cfg(debug_assertions)]
+use super::testing::PdfSaveStage as SaveStage;
+#[cfg(not(debug_assertions))]
+#[derive(Clone, Copy)]
+enum SaveStage {
+    Checking,
+    Writing,
+    Placing,
+    Rechecking,
+    Finishing,
+}
+
+fn save_stage_reached(job_id: &str, stage: SaveStage) {
+    #[cfg(debug_assertions)]
+    super::testing::pdf_save_stage_reached(job_id, stage);
+    #[cfg(not(debug_assertions))]
+    let _ = (job_id, stage);
+}
+
 fn save_failed() -> CommandError {
     CommandError::new("saveFailed", "It could not be saved. No new file was made.")
 }
@@ -445,11 +464,15 @@ fn fs_error_io_source(error: &FsError) -> Option<&std::io::Error> {
         | FsError::PathTooLong { .. }
         | FsError::DestinationLink { .. }
         | FsError::DestinationNotDir { .. }
-        | FsError::NameTaken { .. } => None,
+        | FsError::NameTaken { .. }
+        | FsError::Cancelled { .. } => None,
     }
 }
 
 fn map_fs_error(error: &FsError) -> CommandError {
+    if matches!(error, FsError::Cancelled { .. }) {
+        return cancelled();
+    }
     match fs_error_io_source(error) {
         Some(source) if is_storage_full(source) => disk_full(),
         _ => save_failed(),
@@ -480,7 +503,19 @@ impl LoadedSource {
     }
 }
 
+#[cfg(test)]
 fn load_checked_source(session: &VaultSession, id_num: i64) -> Result<LoadedSource, CommandError> {
+    load_checked_source_cancellable(session, id_num, None)
+}
+
+fn load_checked_source_cancellable(
+    session: &VaultSession,
+    id_num: i64,
+    cancel: Option<&AtomicBool>,
+) -> Result<LoadedSource, CommandError> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        return Err(cancelled());
+    }
     let row = open_row(session, id_num).map_err(|error| {
         if error.code == "fileMoved" {
             file_moved()
@@ -502,13 +537,14 @@ fn load_checked_source(session: &VaultSession, id_num: i64) -> Result<LoadedSour
     {
         return Err(file_moved());
     }
-    let (bytes, stamp) = read_unchanged_pdf(session, &row).map_err(|error| {
-        if error.code == "fileMoved" {
-            file_moved()
-        } else {
-            error
-        }
-    })?;
+    let (bytes, stamp) =
+        read_unchanged_pdf_cancellable(session, &row, cancel).map_err(|error| {
+            if error.code == "fileMoved" {
+                file_moved()
+            } else {
+                error
+            }
+        })?;
     if stamp != entry.stamp {
         return Err(file_moved());
     }
@@ -524,8 +560,15 @@ fn load_checked_source(session: &VaultSession, id_num: i64) -> Result<LoadedSour
     })
 }
 
-fn recheck_sources(session: &VaultSession, sources: &[LoadedSource]) -> Result<(), CommandError> {
+fn recheck_sources(
+    session: &VaultSession,
+    sources: &[LoadedSource],
+    cancel: &AtomicBool,
+) -> Result<(), CommandError> {
     for source in sources {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
         let row = open_row(session, source.id_num).map_err(|error| {
             if error.code == "fileMoved" {
                 file_moved()
@@ -540,13 +583,14 @@ fn recheck_sources(session: &VaultSession, sources: &[LoadedSource]) -> Result<(
         {
             return Err(file_moved());
         }
-        recheck_unchanged_pdf(session, &source.row, &source.stamp).map_err(|error| {
-            if error.code == "fileMoved" {
-                file_moved()
-            } else {
-                error
-            }
-        })?;
+        recheck_unchanged_pdf_cancellable(session, &source.row, &source.stamp, Some(cancel))
+            .map_err(|error| {
+                if error.code == "fileMoved" {
+                    file_moved()
+                } else {
+                    error
+                }
+            })?;
     }
     Ok(())
 }
@@ -1014,7 +1058,8 @@ fn place_files(
             }
             let candidate = fsops::next_available_name(&dir, &item.name)
                 .map_err(|error| map_fs_error(&error))?;
-            let sha256 = fsops::sha256_file(temp).map_err(|error| map_fs_error(&error))?;
+            let sha256 = fsops::sha256_file_cancellable(temp, Some(cancel))
+                .map_err(|error| map_fs_error(&error))?;
             let planned_rel = if item.folder.is_empty() {
                 candidate.clone()
             } else {
@@ -1039,7 +1084,13 @@ fn place_files(
                     }
                     journal.write_io()
                 };
-                fsops::copy_into_dir_exact(temp, &dir, &candidate, Some(&mut observer))
+                fsops::copy_into_dir_exact_cancellable(
+                    temp,
+                    &dir,
+                    &candidate,
+                    Some(&mut observer),
+                    Some(cancel),
+                )
             };
             match copy_result {
                 Ok(result) => {
@@ -1145,6 +1196,10 @@ impl AppState {
             return Err(cancelled());
         }
         self.ensure_session_current(session)?;
+        save_stage_reached(job_id, SaveStage::Placing);
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
         let mut created_folders = Vec::new();
         let mut published = Vec::new();
         match place_files(
@@ -1164,10 +1219,20 @@ impl AppState {
                     save.rollback(&published, &created_folders);
                     return Err(cancelled());
                 }
-                if let Err(error) = recheck_sources(session, &save.sources) {
+                save_stage_reached(job_id, SaveStage::Rechecking);
+                if cancel.load(Ordering::SeqCst) {
+                    save.rollback(&published, &created_folders);
+                    return Err(cancelled());
+                }
+                if let Err(error) = recheck_sources(session, &save.sources, cancel) {
                     save.rollback(&published, &created_folders);
                     return Err(error);
                 }
+                if cancel.load(Ordering::SeqCst) {
+                    save.rollback(&published, &created_folders);
+                    return Err(cancelled());
+                }
+                save_stage_reached(job_id, SaveStage::Finishing);
                 if cancel.load(Ordering::SeqCst) {
                     save.rollback(&published, &created_folders);
                     return Err(cancelled());
@@ -1265,7 +1330,8 @@ impl AppState {
                 let index = if let Some(&existing) = source_index.get(&page.paper) {
                     existing
                 } else {
-                    let loaded = load_checked_source(&session, id_num)?;
+                    let loaded =
+                        load_checked_source_cancellable(&session, id_num, Some(cancel.as_ref()))?;
                     let at = sources.len();
                     sources.push(loaded);
                     source_index.insert(page.paper.clone(), at);
@@ -1327,7 +1393,7 @@ impl AppState {
         for (index, item) in save.prepared.iter().enumerate() {
             let temp = &save.temps[index];
             let base = completed_pages;
-            let result = clean_pdf_join_to_file(
+            let result = clean_pdf_join_to_file_cancellable(
                 &pdf_sources,
                 &item.join_pages,
                 &temp.path,
@@ -1341,6 +1407,14 @@ impl AppState {
                     } else {
                         JobControl::Continue
                     }
+                },
+                Some(cancel.as_ref()),
+                &mut |checkpoint| {
+                    let stage = match checkpoint {
+                        CleanCheckpoint::Checking => SaveStage::Checking,
+                        CleanCheckpoint::Writing => SaveStage::Writing,
+                    };
+                    save_stage_reached(job_id, stage);
                 },
             );
             match result {
@@ -2139,6 +2213,32 @@ mod tests {
             opened_secret.as_slice().as_ptr(),
             "the save should share the opened paper's wiped secret, not hold a plain copy"
         );
+    }
+
+    #[test]
+    fn clean_file_write_stops_at_writing_checkpoint_before_opening_destination() {
+        let temp = tempfile::tempdir().expect("temp folder");
+        let destination = temp.path().join("missing/out.pdf");
+        let bytes = include_bytes!("../../tests/fixtures/pdf_clean/synthetic_plain_text.pdf");
+        let sources = [PdfSource::new(bytes)];
+        let pages = [JoinPage::new(0, 0)];
+        let cancel = AtomicBool::new(false);
+        let result = crate::pdf::clean::clean_pdf_join_to_file_cancellable(
+            &sources,
+            &pages,
+            &destination,
+            &mut |_, _| JobControl::Continue,
+            Some(&cancel),
+            &mut |stage| {
+                if stage == crate::pdf::clean::CleanCheckpoint::Writing {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            },
+        );
+        let error = result.expect_err("write should stop before opening the destination");
+        assert_eq!(error.code, CleanRefusalCode::Cancelled);
+        assert!(!destination.exists());
+        assert!(!destination.parent().expect("parent").exists());
     }
 
     #[test]

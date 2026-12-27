@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard};
 use tauri::State;
 
@@ -170,6 +171,14 @@ fn pdf_too_large() -> CommandError {
     CommandError::new("pdfTooLarge", "This PDF is too large to open.")
 }
 
+fn cancelled() -> CommandError {
+    CommandError::new("cancelled", "Cancelled. No new file was saved.")
+}
+
+fn cancel_requested(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
+
 fn file_moved() -> CommandError {
     CommandError::new(
         "fileMoved",
@@ -236,27 +245,65 @@ fn sha256_hex(bytes: &[u8]) -> String {
     sha256_digest_hex(hasher.finalize().as_slice())
 }
 
+fn sha256_hex_cancellable(bytes: &[u8], cancel: Option<&AtomicBool>) -> Option<String> {
+    let mut hasher = Sha256::new();
+    for chunk in bytes.chunks(64 * 1024) {
+        if cancel_requested(cancel) {
+            return None;
+        }
+        hasher.update(chunk);
+    }
+    if cancel_requested(cancel) {
+        return None;
+    }
+    Some(sha256_digest_hex(hasher.finalize().as_slice()))
+}
+
 enum CappedRead {
     Bytes(Vec<u8>),
     TooLarge,
     Failed,
+    Cancelled,
 }
 
 fn read_capped(path: &Path, expected_len: u64) -> CappedRead {
-    let Ok(file) = fs::File::open(path) else {
+    read_capped_cancellable(path, expected_len, None)
+}
+
+fn read_capped_cancellable(
+    path: &Path,
+    expected_len: u64,
+    cancel: Option<&AtomicBool>,
+) -> CappedRead {
+    let Ok(mut file) = fs::File::open(path) else {
         return CappedRead::Failed;
     };
-    let capacity = expected_len.min(crate::ocr::MAX_INPUT_BYTES) as usize;
+    let max = crate::ocr::MAX_INPUT_BYTES;
+    let capacity = expected_len.min(max) as usize;
     let mut bytes = Vec::with_capacity(capacity);
-    if file
-        .take(crate::ocr::MAX_INPUT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
-        return CappedRead::Failed;
+    let mut buffer = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        if cancel_requested(cancel) {
+            return CappedRead::Cancelled;
+        }
+        let remaining = (max + 1 - total) as usize;
+        let want = remaining.min(buffer.len());
+        let read = match file.read(&mut buffer[..want]) {
+            Ok(read) => read,
+            Err(_) => return CappedRead::Failed,
+        };
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read as u64);
+        if total > max {
+            return CappedRead::TooLarge;
+        }
+        bytes.extend_from_slice(&buffer[..read]);
     }
-    if bytes.len() as u64 > crate::ocr::MAX_INPUT_BYTES {
-        return CappedRead::TooLarge;
+    if cancel_requested(cancel) {
+        return CappedRead::Cancelled;
     }
     CappedRead::Bytes(bytes)
 }
@@ -315,7 +362,7 @@ fn probe_pdf(session: &VaultSession, row: &FileRow) -> (Option<usize>, bool) {
     }
     let bytes = match read_capped(&path, meta.len()) {
         CappedRead::Bytes(bytes) => bytes,
-        CappedRead::TooLarge | CappedRead::Failed => return (None, false),
+        CappedRead::TooLarge | CappedRead::Failed | CappedRead::Cancelled => return (None, false),
     };
     match pdf::open_in_folder(&bytes, &session.root) {
         Ok(PdfOpen::Ok(info)) => (Some(info.pages), false),
@@ -347,6 +394,17 @@ pub(crate) fn read_unchanged_pdf(
     session: &VaultSession,
     row: &FileRow,
 ) -> Result<(Vec<u8>, FileStamp), CommandError> {
+    read_unchanged_pdf_cancellable(session, row, None)
+}
+
+pub(crate) fn read_unchanged_pdf_cancellable(
+    session: &VaultSession,
+    row: &FileRow,
+    cancel: Option<&AtomicBool>,
+) -> Result<(Vec<u8>, FileStamp), CommandError> {
+    if cancel_requested(cancel) {
+        return Err(cancelled());
+    }
     let path = super::files::existing_vault_file(session, &row.vault_rel_path)
         .map_err(|_| file_moved())?;
     let meta = fs::symlink_metadata(&path).map_err(|_| file_moved())?;
@@ -357,13 +415,18 @@ pub(crate) fn read_unchanged_pdf(
         return Err(pdf_too_large());
     }
     let stamp = file_stamp(&path, &meta);
-    let bytes = match read_capped(&path, meta.len()) {
+    let bytes = match read_capped_cancellable(&path, meta.len(), cancel) {
         CappedRead::Bytes(bytes) => bytes,
         CappedRead::TooLarge => return Err(pdf_too_large()),
         CappedRead::Failed => return Err(file_moved()),
+        CappedRead::Cancelled => return Err(cancelled()),
+    };
+    let actual = match sha256_hex_cancellable(&bytes, cancel) {
+        Some(actual) => actual,
+        None => return Err(cancelled()),
     };
     crate::fsops::note_hash_file();
-    if i64::try_from(bytes.len()).ok() != Some(row.bytes) || sha256_hex(&bytes) != row.sha256 {
+    if i64::try_from(bytes.len()).ok() != Some(row.bytes) || actual != row.sha256 {
         return Err(file_moved());
     }
     Ok((bytes, stamp))
@@ -371,11 +434,15 @@ pub(crate) fn read_unchanged_pdf(
 
 /// Checks that a source PDF still has the same stamp and content without
 /// keeping its bytes in memory.
-pub(crate) fn recheck_unchanged_pdf(
+pub(crate) fn recheck_unchanged_pdf_cancellable(
     session: &VaultSession,
     row: &FileRow,
     expected_stamp: &FileStamp,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(), CommandError> {
+    if cancel_requested(cancel) {
+        return Err(cancelled());
+    }
     let path = super::files::existing_vault_file(session, &row.vault_rel_path)
         .map_err(|_| file_moved())?;
     let meta = fs::symlink_metadata(&path).map_err(|_| file_moved())?;
@@ -391,6 +458,9 @@ pub(crate) fn recheck_unchanged_pdf(
     let mut buffer = [0u8; 64 * 1024];
     let mut total: u64 = 0;
     loop {
+        if cancel_requested(cancel) {
+            return Err(cancelled());
+        }
         let read = file.read(&mut buffer).map_err(|_| file_moved())?;
         if read == 0 {
             break;
@@ -400,6 +470,9 @@ pub(crate) fn recheck_unchanged_pdf(
             return Err(pdf_too_large());
         }
         hasher.update(&buffer[..read]);
+    }
+    if cancel_requested(cancel) {
+        return Err(cancelled());
     }
     crate::fsops::note_hash_file();
     if i64::try_from(total).ok() != Some(row.bytes)
@@ -630,7 +703,9 @@ impl AppState {
             }
             let bytes = match read_capped(&path, meta.len()) {
                 CappedRead::Bytes(bytes) => bytes,
-                CappedRead::TooLarge | CappedRead::Failed => return Err(file_moved()),
+                CappedRead::TooLarge | CappedRead::Failed | CappedRead::Cancelled => {
+                    return Err(file_moved())
+                }
             };
             crate::fsops::note_hash_file();
             let _ = sha256_hex(&bytes);
@@ -658,7 +733,9 @@ impl AppState {
                 }
                 let bytes = match read_capped(&path, meta.len()) {
                     CappedRead::Bytes(bytes) => bytes,
-                    CappedRead::TooLarge | CappedRead::Failed => return Err(file_moved()),
+                    CappedRead::TooLarge | CappedRead::Failed | CappedRead::Cancelled => {
+                        return Err(file_moved())
+                    }
                 };
                 if i64::try_from(bytes.len()).ok() != Some(entry.bytes) {
                     return Err(file_moved());

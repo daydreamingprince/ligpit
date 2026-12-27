@@ -4,8 +4,9 @@ use super::*;
 use lopdf::content::Operation;
 use lopdf::Object;
 
-impl Cleaner<'_, '_> {
+impl Cleaner<'_, '_, '_> {
     fn validate_inline_property(&self, dict: &Dictionary) -> Res<()> {
+        self.check_cancel()?;
         for (key, value) in dict.iter() {
             match key.as_slice() {
                 b"MCID" => need!(
@@ -30,6 +31,7 @@ impl Cleaner<'_, '_> {
     }
 
     fn validate_inline_image(&self, image: &Stream) -> Res<()> {
+        self.check_cancel()?;
         let has_width = image.dict.get(b"W").is_ok() || image.dict.get(b"Width").is_ok();
         let has_height = image.dict.get(b"H").is_ok() || image.dict.get(b"Height").is_ok();
         let mut image_mask = false;
@@ -145,6 +147,7 @@ impl Cleaner<'_, '_> {
         res: Option<&Dictionary>,
         property: &Object,
     ) -> Res<()> {
+        self.check_cancel()?;
         let has_config = self
             .src
             .catalog()
@@ -186,6 +189,7 @@ impl Cleaner<'_, '_> {
     where
         F: FnOnce(&mut Self, &Object, Option<&Dictionary>) -> Res<Object>,
     {
+        self.check_cancel()?;
         if dst.contains_key(name) {
             return Ok(());
         }
@@ -202,7 +206,9 @@ impl Cleaner<'_, '_> {
         res: Option<&Dictionary>,
         built: &mut BuiltResources,
     ) -> Res<()> {
+        self.check_cancel()?;
         for op in operations {
+            self.check_cancel()?;
             match op.operator.as_str() {
                 "Do" => {
                     let name = Self::operand_name(op)?;

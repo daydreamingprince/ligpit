@@ -5,6 +5,7 @@ use super::*;
 use lopdf::content::Operation;
 use lopdf::{Dictionary, Object, ObjectId, Stream};
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 
 #[derive(Clone, Copy)]
 enum FontStreamKind {
@@ -15,16 +16,22 @@ enum FontStreamKind {
     CidSet,
 }
 
-pub(super) struct BOutputChecker<'a, 'b> {
+pub(super) struct BOutputChecker<'a, 'b, 'c> {
     pub(super) out: &'a Document,
     pub(super) visited: BTreeSet<ObjectId>,
     pub(super) active: BTreeSet<ObjectId>,
     pub(super) removed_streams: &'b BTreeSet<&'b [u8]>,
     pub(super) removed_strings: &'b BTreeSet<&'b [u8]>,
+    pub(super) cancel: Option<&'c AtomicBool>,
 }
 
-impl<'a, 'b> BOutputChecker<'a, 'b> {
+impl<'a, 'b, 'c> BOutputChecker<'a, 'b, 'c> {
+    fn check_cancel(&self) -> Res<()> {
+        super::super::check_cancel(self.cancel)
+    }
+
     fn resolve(&self, object: &'a Object) -> Res<&'a Object> {
+        self.check_cancel()?;
         match object {
             Object::Reference(id) => b_out_get(self.out, *id),
             other => Ok(other),
@@ -32,6 +39,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn begin(&mut self, object: &'a Object) -> Res<bool> {
+        self.check_cancel()?;
         if let Object::Reference(id) = object {
             let id = *id;
             need!(
@@ -47,6 +55,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn claim_ref(&mut self, object: &'a Object) -> Res<()> {
+        self.check_cancel()?;
         if let Object::Reference(id) = object {
             let id = *id;
             need!(
@@ -60,6 +69,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     pub(super) fn claim_new_ref(&mut self, object: &'a Object) -> Res<Option<ObjectId>> {
+        self.check_cancel()?;
         if let Object::Reference(id) = object {
             let id = *id;
             need!(
@@ -79,11 +89,13 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn resource_dict(&mut self, object: &'a Object) -> Res<&'a Dictionary> {
+        self.check_cancel()?;
         self.claim_ref(object)?;
         b_dict(b_out_obj(self.out, object)?)
     }
 
     fn check_stream_fp(&mut self, stream: &Stream) -> Res<()> {
+        self.check_cancel()?;
         let fingerprint = b_fingerprint(stream);
         need!(
             RemovedStreamContent,
@@ -94,6 +106,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn check_output_string(&mut self, bytes: &[u8]) -> Res<()> {
+        self.check_cancel()?;
         need!(
             RemovedTextString,
             !self.removed_strings.contains(bytes),
@@ -103,6 +116,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn check_text_strings(&mut self, ops: &[Operation]) -> Res<()> {
+        self.check_cancel()?;
         let mut strings = BTreeSet::new();
         b_collect_text_strings(ops, &mut strings);
         for string in &strings {
@@ -119,6 +133,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
         pages_id: ObjectId,
         turn: PageTurn,
     ) -> Res<()> {
+        self.check_cancel()?;
         let out = self.out;
         let page = b_dict(b_out_get(out, page_id)?)?;
         b_allowed(
@@ -246,6 +261,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_page_content_stream(&mut self, object: &'a Object) -> Res<Vec<u8>> {
+        self.check_cancel()?;
         need!(
             UnexpectedStructure,
             self.claim_new_ref(object)?.is_some(),
@@ -258,6 +274,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_annotation(&mut self, object: &'a Object, expected: &BExpectedAnnot) -> Res<()> {
+        self.check_cancel()?;
         need!(
             UnexpectedStructure,
             self.claim_new_ref(object)?.is_some(),
@@ -357,6 +374,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
         resources: Option<&'a Dictionary>,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         self.check_text_strings(ops)?;
         let used = b_collect_used(ops)?;
         match resources {
@@ -378,6 +396,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
         used: &BUsedNames,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -440,6 +459,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_font(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -479,6 +499,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_simple_font(&mut self, dict: &'a Dictionary, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         b_allowed(
             dict,
             &[
@@ -517,6 +538,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_simple_encoding(&self, object: &'a Object) -> Res<()> {
+        self.check_cancel()?;
         match object {
             Object::Name(name) => {
                 need!(
@@ -562,6 +584,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_font_descriptor(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -691,6 +714,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_font_filter(&self, object: &'a Object) -> Res<()> {
+        self.check_cancel()?;
         match object {
             Object::Name(name) => {
                 need!(
@@ -729,6 +753,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_font_decode_parms_dict(&self, dict: &'a Dictionary) -> Res<()> {
+        self.check_cancel()?;
         for (key, value) in dict.iter() {
             need!(
                 UnexpectedEntry,
@@ -745,6 +770,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_font_decode_parms(&self, object: &'a Object) -> Res<()> {
+        self.check_cancel()?;
         match object {
             Object::Null => Ok(()),
             Object::Dictionary(dict) => self.validate_font_decode_parms_dict(dict),
@@ -778,6 +804,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
         kind: FontStreamKind,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -841,6 +868,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_cid_system_info(&mut self, object: &'a Object) -> Res<()> {
+        self.check_cancel()?;
         let Object::Dictionary(dict) = object else {
             return fail(C::UnexpectedStructure, "CIDSystemInfo is not a dictionary");
         };
@@ -863,6 +891,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_type0_font(&mut self, dict: &'a Dictionary, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         b_allowed(
             dict,
             &[
@@ -935,6 +964,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_cidfont(&mut self, dict: &'a Dictionary, subtype: &[u8], depth: usize) -> Res<()> {
+        self.check_cancel()?;
         let mut allowed = vec![
             "Type",
             "Subtype",
@@ -1034,6 +1064,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_type3_font(&mut self, dict: &'a Dictionary, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         b_allowed(
             dict,
             &[
@@ -1138,6 +1169,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_xobject(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1157,6 +1189,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_image_object(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1170,6 +1203,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_image_filter(&mut self, object: &'a Object) -> Res<()> {
+        self.check_cancel()?;
         self.mark_ref(object)?;
         match self.resolve(object)? {
             Object::Name(_) => Ok(()),
@@ -1197,6 +1231,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_decode_parms_dict(&mut self, dict: &'a Dictionary) -> Res<()> {
+        self.check_cancel()?;
         for (key, value) in dict.iter() {
             need!(
                 UnexpectedEntry,
@@ -1214,6 +1249,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_decode_parms(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1247,6 +1283,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_image_alternates(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1285,6 +1322,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_form_object(&mut self, object: &'a Object, depth: usize) -> Res<Vec<u8>> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1297,6 +1335,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_form_stream(&mut self, stream: &'a Stream, depth: usize) -> Res<Vec<u8>> {
+        self.check_cancel()?;
         b_allowed(
             &stream.dict,
             &[
@@ -1366,6 +1405,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_image_body(&mut self, stream: &'a Stream, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         b_allowed(
             &stream.dict,
             &[
@@ -1511,6 +1551,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_pattern(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1647,6 +1688,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn mark_ref(&mut self, object: &'a Object) -> Res<()> {
+        self.check_cancel()?;
         if let Object::Reference(id) = object {
             need!(
                 OutputUnreadable,
@@ -1659,6 +1701,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_shading(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1792,6 +1835,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_function(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -1867,6 +1911,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn function_type(&self, dict: &Dictionary) -> Res<i64> {
+        self.check_cancel()?;
         match dict.get(b"FunctionType") {
             Ok(value) => plain_int(value)
                 .filter(|kind| (0..=4).contains(kind))
@@ -1881,6 +1926,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
         function_type: i64,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         let domain = b_req(dict, b"Domain", C::UnexpectedEntry, "function lacks Domain")?;
         need!(
             UnexpectedStructure,
@@ -2019,6 +2065,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_colorspace(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -2163,6 +2210,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_indexed_lookup_stream(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         if self.begin(object)? {
             return Ok(());
         }
@@ -2182,6 +2230,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
         params: &'a Dictionary,
         depth: usize,
     ) -> Res<()> {
+        self.check_cancel()?;
         let allowed: &[&str] = match family {
             b"CalGray" => &["WhitePoint", "BlackPoint", "Gamma"],
             b"CalRGB" => &["WhitePoint", "BlackPoint", "Gamma", "Matrix"],
@@ -2243,6 +2292,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_device_n_attrs(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -2326,6 +2376,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_icc_stream(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -2379,6 +2430,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_extgstate(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -2549,6 +2601,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_property(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -2579,6 +2632,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_support(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -2612,6 +2666,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_support_body(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         match object {
             Object::Dictionary(dict) => {
                 for (_, value) in dict.iter() {
@@ -2632,6 +2687,7 @@ impl<'a, 'b> BOutputChecker<'a, 'b> {
     }
 
     fn validate_support_stream(&mut self, stream: &'a Stream, depth: usize) -> Res<()> {
+        self.check_cancel()?;
         if let Some(name) = b_nm(&stream.dict, b"Type") {
             need!(
                 UnexpectedEntry,

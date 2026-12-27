@@ -625,3 +625,107 @@ fn measure_180_scanned_pages_under_limit() {
         },
     );
 }
+
+#[test]
+#[ignore = "measurement harness; run with --ignored --nocapture"]
+fn measure_cancel_180_scanned_pages() {
+    use ligpit_lib::commands::testing::{
+        clear_pdf_save_stages, pause_next_pdf_save_at, PdfSaveStage,
+    };
+
+    let pages = 180usize;
+    let label = "scans-180";
+    let temp = temp_dir("ligpit-pdf-large-cancel");
+    let app_data = temp.path().join("app-data");
+    let vault = temp.path().join("Vault");
+    let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+    state.vault_choose(&vault).expect("choose vault");
+    let main_name = format!("2026-12-28_Invented_{label}_paper.pdf");
+    let main_path = vault.join(format!("Inbox/{main_name}"));
+    write_fixture_in_child(
+        &main_path,
+        label,
+        180,
+        Shape::Images {
+            width: 480,
+            height: 480,
+        },
+    );
+    let file_bytes = fs::metadata(&main_path).expect("fixture size").len();
+    state.rebuild_index().expect("rebuild index");
+    assert!(
+        state.wait_until_ocr_idle(WAIT_TIMEOUT),
+        "OCR queue idle after index"
+    );
+    let main_id = id_named(&state, &main_name);
+    pdf::worker::testing::clear_cached_document();
+    let opened = measure(|| state.open_pdf(&main_id, None));
+    print_step(
+        label,
+        "cancel_setup_open",
+        &opened,
+        |value| format!("pages={}", value.pages.len()),
+        |error| format!("message={:?}", error.message),
+    );
+    assert!(opened.result.is_ok(), "fixture must open");
+    drop(opened);
+    println!("scenario={label} op=cancel_setup file_bytes={file_bytes}");
+
+    for stage in [
+        PdfSaveStage::Checking,
+        PdfSaveStage::Writing,
+        PdfSaveStage::Placing,
+        PdfSaveStage::Rechecking,
+        PdfSaveStage::Finishing,
+    ] {
+        let job = format!("measure-cancel-{stage:?}");
+        let gate = pause_next_pdf_save_at(&job, stage);
+        let files = vec![new_file(
+            "invented-cancel.pdf",
+            (0..pages).map(|index| page(&main_id, index)).collect(),
+        )];
+        let worker_state = Arc::clone(&state);
+        let worker_job = job.clone();
+        let worker = std::thread::spawn(move || worker_state.save_pdfs(&files, &worker_job));
+        assert!(
+            gate.wait_started(WAIT_TIMEOUT),
+            "save never reached {stage:?}"
+        );
+        let started = Instant::now();
+        state.cancel_pdf_job(&job);
+        gate.release();
+        let result = worker.join().expect("save worker finishes");
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let code = match &result {
+            Ok(_) => "ok".to_string(),
+            Err(error) => error.code.clone(),
+        };
+        let folder_gone = !vault.join(SAVE_FOLDER).exists();
+        let journals: Vec<String> = fs::read_dir(vault.join(".ligpit"))
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| entry.ok())
+                    .map(|entry| entry.file_name().to_string_lossy().to_string())
+                    .filter(|name| name.starts_with("save-") && name.ends_with(".json"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let indexed = state
+            .list_pdfs()
+            .expect("list PDFs")
+            .iter()
+            .any(|paper| paper.name == "invented-cancel.pdf");
+        println!(
+            "scenario={label} op=cancel_at_{stage:?} ok={} code={code} ms={ms:.1} cleanup_folder_gone={folder_gone} journals={} indexed={indexed}",
+            result.is_err(),
+            journals.len(),
+        );
+        assert!(result.is_err(), "{stage:?}: cancel must return an error");
+        assert_eq!(code, "cancelled", "{stage:?}");
+        assert!(folder_gone, "{stage:?}: saved file must be cleaned up");
+        assert!(journals.is_empty(), "{stage:?}: journal must be removed");
+        assert!(!indexed, "{stage:?}: cancelled file must not be indexed");
+        clear_pdf_save_stages(&job);
+    }
+    let _ = state.close_pdfs(&[main_id]);
+}

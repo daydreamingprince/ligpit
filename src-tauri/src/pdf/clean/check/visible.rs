@@ -9,6 +9,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher;
+use std::sync::atomic::AtomicBool;
 
 /// Left, bottom, right, top.
 type Rect = [f64; 4];
@@ -179,14 +180,16 @@ impl View {
     }
 }
 
-fn object_digest(doc: &Document, object: &Object) -> Res<Vec<u8>> {
+fn object_digest(doc: &Document, object: &Object, cancel: Option<&AtomicBool>) -> Res<Vec<u8>> {
     fn walk(
         doc: &Document,
         object: &Object,
         depth: usize,
         active: &mut BTreeSet<ObjectId>,
         hasher: &mut DefaultHasher,
+        cancel: Option<&AtomicBool>,
     ) -> Res<()> {
+        super::super::check_cancel(cancel)?;
         need!(
             TooDeepOrCyclic,
             depth <= MAX_DEPTH,
@@ -224,7 +227,7 @@ fn object_digest(doc: &Document, object: &Object) -> Res<Vec<u8>> {
                 hasher.write_u8(6);
                 hasher.write_usize(items.len());
                 for item in items {
-                    walk(doc, item, depth + 1, active, hasher)?;
+                    walk(doc, item, depth + 1, active, hasher, cancel)?;
                 }
             }
             Object::Dictionary(dict) => {
@@ -233,9 +236,10 @@ fn object_digest(doc: &Document, object: &Object) -> Res<Vec<u8>> {
                 let mut entries: Vec<_> = dict.iter().collect();
                 entries.sort_by(|a, b| a.0.cmp(b.0));
                 for (key, value) in entries {
+                    super::super::check_cancel(cancel)?;
                     hasher.write_usize(key.len());
                     hasher.write(key);
-                    walk(doc, value, depth + 1, active, hasher)?;
+                    walk(doc, value, depth + 1, active, hasher, cancel)?;
                 }
             }
             Object::Stream(stream) => {
@@ -246,8 +250,11 @@ fn object_digest(doc: &Document, object: &Object) -> Res<Vec<u8>> {
                     depth + 1,
                     active,
                     hasher,
+                    cancel,
                 )?;
+                super::super::check_cancel(cancel)?;
                 let print = b_fingerprint(stream);
+                super::super::check_cancel(cancel)?;
                 hasher.write_usize(print.len());
                 hasher.write(&print);
             }
@@ -259,15 +266,17 @@ fn object_digest(doc: &Document, object: &Object) -> Res<Vec<u8>> {
                 let target = doc
                     .get_object(*id)
                     .map_err(|_| super::refusal(C::MissingResource, "missing resource object"))?;
-                walk(doc, target, depth + 1, active, hasher)?;
+                walk(doc, target, depth + 1, active, hasher, cancel)?;
                 active.remove(id);
             }
         }
         Ok(())
     }
+    super::super::check_cancel(cancel)?;
     let mut hasher = DefaultHasher::new();
     let mut active = BTreeSet::new();
-    walk(doc, object, 0, &mut active, &mut hasher)?;
+    walk(doc, object, 0, &mut active, &mut hasher, cancel)?;
+    super::super::check_cancel(cancel)?;
     Ok(hasher.finish().to_be_bytes().to_vec())
 }
 
@@ -279,10 +288,15 @@ struct State {
 
 struct Walker<'a> {
     doc: &'a Document,
+    cancel: Option<&'a AtomicBool>,
     draws: usize,
 }
 
 impl<'a> Walker<'a> {
+    fn check_cancel(&self) -> Res<()> {
+        super::super::check_cancel(self.cancel)
+    }
+
     fn record_resource(
         &self,
         view: &mut View,
@@ -290,8 +304,9 @@ impl<'a> Walker<'a> {
         cat: &[u8],
         name: &[u8],
     ) -> Res<()> {
+        self.check_cancel()?;
         let value = b_resource(self.doc, res, cat, name)?;
-        let digest = object_digest(self.doc, value)?;
+        let digest = object_digest(self.doc, value, self.cancel)?;
         let mut key = cat.to_vec();
         key.push(0);
         key.extend_from_slice(name);
@@ -308,11 +323,13 @@ impl<'a> Walker<'a> {
         depth: usize,
         record_env: bool,
     ) -> Res<()> {
+        self.check_cancel()?;
         let doc = self.doc;
         let mut saved = Vec::new();
         let mut path: Vec<Option<Rect>> = Vec::new();
         let mut clipping = false;
         for op in ops {
+            self.check_cancel()?;
             match op.operator.as_str() {
                 "q" => saved.push(state),
                 "Q" => state = saved.pop().unwrap_or(state),
@@ -447,6 +464,7 @@ impl<'a> Walker<'a> {
         depth: usize,
         record_env: bool,
     ) -> Res<()> {
+        self.check_cancel()?;
         self.draws += 1;
         need!(
             TooDeepOrCyclic,
@@ -480,7 +498,7 @@ impl<'a> Walker<'a> {
         };
         let bytes = b_decode(stream)?;
         let ops = b_parse(&bytes)?;
-        if record_env && has_words(&bytes)? {
+        if record_env && has_words(&bytes, self.cancel)? {
             view.word_streams.insert(bytes);
         }
         self.content(
@@ -501,6 +519,7 @@ impl<'a> Walker<'a> {
         area: Rect,
         view: &mut View,
     ) -> Res<()> {
+        self.check_cancel()?;
         let doc = self.doc;
         let Ok(value) = page.get(b"Annots") else {
             return Ok(());
@@ -509,6 +528,7 @@ impl<'a> Walker<'a> {
             return Ok(());
         };
         for item in items {
+            self.check_cancel()?;
             let annot = b_dict(b_obj(doc, item)?)?;
             if matches!(super::b_nm(annot, b"Subtype"), Some(b"Link" | b"Popup")) {
                 continue;
@@ -566,6 +586,7 @@ impl<'a> Walker<'a> {
     }
 
     fn page(&mut self, id: ObjectId) -> Res<View> {
+        self.check_cancel()?;
         let doc = self.doc;
         let page = b_dict(super::b_obj_by_id(doc, id)?)?;
         let media = b_inherited(doc, id, b"MediaBox")?.and_then(|v| rect(doc, v));
@@ -583,9 +604,10 @@ impl<'a> Walker<'a> {
                 _ => std::slice::from_ref(contents),
             };
             for item in items {
+                self.check_cancel()?;
                 if let Object::Stream(stream) = b_obj(doc, item)? {
                     let decoded = b_decode(stream)?;
-                    if has_words(&decoded)? {
+                    if has_words(&decoded, self.cancel)? {
                         view.word_streams.insert(decoded.clone());
                     }
                     view.parts.push(decoded);
@@ -607,10 +629,13 @@ impl<'a> Walker<'a> {
     }
 }
 
-fn has_words(part: &[u8]) -> Res<bool> {
-    Ok(b_parse(part)?
+fn has_words(part: &[u8], cancel: Option<&AtomicBool>) -> Res<bool> {
+    super::super::check_cancel(cancel)?;
+    let words = b_parse(part)?
         .iter()
-        .any(|op| matches!(op.operator.as_str(), "Tj" | "TJ" | "'" | "\"" | "BI")))
+        .any(|op| matches!(op.operator.as_str(), "Tj" | "TJ" | "'" | "\"" | "BI"));
+    super::super::check_cancel(cancel)?;
+    Ok(words)
 }
 
 pub(super) fn check_shared_view(
@@ -618,14 +643,21 @@ pub(super) fn check_shared_view(
     ids: &[ObjectId],
     infos: &[BSourcePage],
     selected: &BTreeSet<usize>,
+    cancel: Option<&AtomicBool>,
 ) -> Res<()> {
+    super::super::check_cancel(cancel)?;
     let has_removed = ids
         .iter()
         .enumerate()
         .any(|(index, _)| !selected.contains(&index));
     if !has_removed {
-        let mut walker = Walker { doc, draws: 0 };
+        let mut walker = Walker {
+            doc,
+            cancel,
+            draws: 0,
+        };
         for &id in ids {
+            super::super::check_cancel(cancel)?;
             let _ = walker.page(id)?;
         }
         return Ok(());
@@ -636,10 +668,15 @@ pub(super) fn check_shared_view(
         .filter(|(index, _)| !selected.contains(index))
         .flat_map(|(_, info)| info.usage.streams.iter().map(Vec::as_slice))
         .collect();
-    let mut walker = Walker { doc, draws: 0 };
+    let mut walker = Walker {
+        doc,
+        cancel,
+        draws: 0,
+    };
     let mut kept = Vec::new();
     let mut removed = Vec::new();
     for (index, &id) in ids.iter().enumerate() {
+        super::super::check_cancel(cancel)?;
         let mut view = walker.page(id)?;
         if selected.contains(&index) {
             view.draws
@@ -651,6 +688,7 @@ pub(super) fn check_shared_view(
     }
     let mut pictures: BTreeSet<Vec<u8>> = BTreeSet::new();
     for object in doc.objects.values() {
+        super::super::check_cancel(cancel)?;
         let Object::Stream(stream) = object else {
             continue;
         };
@@ -661,13 +699,16 @@ pub(super) fn check_shared_view(
             || stream.dict.get(b"PatternType").is_ok()
         {
             let print = b_fingerprint(stream);
+            super::super::check_cancel(cancel)?;
             if gone_streams.contains(print.as_slice()) {
                 pictures.insert(print);
             }
         }
     }
     for (gone, gone_info) in &removed {
+        super::super::check_cancel(cancel)?;
         for print in gone_info.usage.streams.intersection(&pictures) {
+            super::super::check_cancel(cancel)?;
             if !kept.iter().any(|(_, k)| k.usage.streams.contains(print)) {
                 continue;
             }
@@ -691,7 +732,8 @@ pub(super) fn check_shared_view(
             );
         }
         for part in &gone.parts {
-            if has_words(part)? && kept.iter().any(|(k, _)| k.parts.contains(part)) {
+            super::super::check_cancel(cancel)?;
+            if has_words(part, cancel)? && kept.iter().any(|(k, _)| k.parts.contains(part)) {
                 need!(
                     SharedHiddenContent,
                     kept.iter().any(|(k, _)| k.covers(gone)),
@@ -700,6 +742,7 @@ pub(super) fn check_shared_view(
             }
         }
         for words in &gone.word_streams {
+            super::super::check_cancel(cancel)?;
             if kept.iter().any(|(k, _)| k.word_streams.contains(words)) {
                 need!(
                     SharedHiddenContent,
