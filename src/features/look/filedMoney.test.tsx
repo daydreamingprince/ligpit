@@ -270,3 +270,27 @@ it('announces when a typed amount on a filed paper cannot be read', async () => 
   const words = await screen.findByText(/can’t read that amount/);
   expect(words.closest('[role="alert"]')).not.toBeNull();
 });
+
+it('takes the reminder back with Cmd+Z when it was the last change, not the amount before it', async () => {
+  const paper = fake(1, 'receipt', { date: '2026-04-17', store: 'Corner Shop' });
+  paper.suggestion.money = read();
+  const core = await openFiled(paper, 'Receipts');
+  await screen.findByRole('textbox', { name: /^Amount/ });
+  await act(async () => textbox(/^Amount/).focus());
+  textbox(/^Amount/).textContent = '1,300.50';
+  await press('Enter');
+  await screen.findByText('Amount saved.');
+  fireEvent.click(screen.getByRole('button', { name: 'Add a reminder' }));
+  const when = await waitFor(() => {
+    const word = document.querySelector<HTMLElement>('.reminder [role="textbox"]');
+    expect(word).not.toBeNull();
+    return word!;
+  });
+  await act(async () => when.focus());
+  when.textContent = '3 Jan 2027';
+  await press('Enter');
+  await screen.findByText('Reminder set for 3 Jan 2027.');
+  await press('z', { metaKey: true });
+  await waitFor(() => expect(core.called('remove_reminder')).toHaveLength(1));
+  expect(core.called('money_undo')).toHaveLength(0);
+});

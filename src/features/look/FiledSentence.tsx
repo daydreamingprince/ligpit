@@ -441,7 +441,7 @@ export function FiledSentence({ file, store, onLook, onLeave, onDone }: Props) {
   // The drawer and the reminders are read again, and Cmd/Ctrl+Z takes this change back first.
   const reminded = () => {
     store.offerUndo(() => {
-      const button = document.querySelector<HTMLButtonElement>('.reminder-said button');
+      const button = document.querySelector<HTMLButtonElement>('.reminder .reminder-said button');
       button?.click();
       return !!button;
     });
