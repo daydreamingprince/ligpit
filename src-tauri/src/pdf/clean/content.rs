@@ -35,6 +35,12 @@ impl Cleaner<'_, '_> {
         let mut image_mask = false;
         let mut has_bpc = false;
         for (key, value) in image.dict.iter() {
+            // lopdf stores a decoded inline image as a Stream and sets this
+            // synthetic length entry itself; the source inline dictionary
+            // cannot supply or retain it.
+            if key.as_slice() == b"Length" {
+                continue;
+            }
             match key.as_slice() {
                 b"W" | b"Width" | b"H" | b"Height" => need!(
                     UnsupportedStructure,
