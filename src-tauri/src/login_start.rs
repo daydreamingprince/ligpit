@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The argument the system starts us with at login, so the window stays out of sight.
 pub const HIDDEN_START_ARG: &str = "--ligpit-hidden";
+/// Added by the Windows update restart, which repeats the old arguments: the
+/// window shows even though the hidden one is still there.
+pub const SHOWN_START_ARG: &str = "--ligpit-shown";
 /// Event sent to the window when it is hidden or shown again.
 pub const WINDOW_VISIBILITY_EVENT: &str = "window-visibility";
 /// The one refusal the switch can show to a person.
@@ -124,14 +127,16 @@ impl StartMode {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        if args
-            .into_iter()
-            .any(|arg| arg.as_ref() == OsStr::new(HIDDEN_START_ARG))
-        {
-            Self::Hidden
-        } else {
-            Self::Window
+        let mut mode = Self::Window;
+        for arg in args {
+            if arg.as_ref() == OsStr::new(SHOWN_START_ARG) {
+                return Self::Window;
+            }
+            if arg.as_ref() == OsStr::new(HIDDEN_START_ARG) {
+                mode = Self::Hidden;
+            }
         }
+        mode
     }
 
     pub fn shows_window(self) -> bool {
