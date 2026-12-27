@@ -155,6 +155,26 @@ test('an Undo that cannot take the file back says why and keeps it saved', async
   }
 });
 
+test('a partial Undo says some files moved and lets Undo finish the rest', async () => {
+  expect(REFUSALS.undoPartial).toBe('Some new files were moved to the Trash, but not all. Try Undo again for the rest.');
+  let calls = 0;
+  const undoPdfSave = vi.fn(async () => {
+    calls += 1;
+    if (calls === 1) throw { code: 'undoPartial' };
+    return ['bill_copy.pdf'];
+  });
+  render(<PdfDesk core={core(async () => ['bill_copy.pdf'], { undoPdfSave })} start={['a']} />);
+  fireEvent.click(await save());
+  await screen.findByText('Saved the new file in Bills/2026');
+  const done = document.querySelector<HTMLElement>('.pdf-done')!;
+  fireEvent.click(within(done).getByRole('button', { name: 'Undo' }));
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(REFUSALS.undoPartial));
+  expect(screen.getByText('Saved the new file in Bills/2026')).toBeTruthy();
+  fireEvent.click(within(done).getByRole('button', { name: 'Undo' }));
+  expect(await screen.findByText('Undone. The new file is no longer in your folder.')).toBeTruthy();
+  expect(undoPdfSave).toHaveBeenCalledTimes(2);
+});
+
 test('only what the file really has is listed as lost', async () => {
   render(<PdfDesk core={core(saved, { losses: ['bookmarks', 'notes'] })} start={['a']} />);
   await save();

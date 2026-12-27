@@ -44,6 +44,7 @@ impl OcrEngine for QuietEngine {
 struct FakeTrash {
     root: PathBuf,
     available: AtomicBool,
+    fail_once: Mutex<Option<(String, TrashError)>>,
 }
 
 impl FakeTrash {
@@ -52,11 +53,19 @@ impl FakeTrash {
         Arc::new(Self {
             root,
             available: AtomicBool::new(true),
+            fail_once: Mutex::new(None),
         })
     }
 
     fn set_available(&self, available: bool) {
         self.available.store(available, Ordering::SeqCst);
+    }
+
+    fn fail_next(&self, name: &str, error: TrashError) {
+        *self
+            .fail_once
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((name.to_string(), error));
     }
 
     fn names(&self) -> Vec<String> {
@@ -77,6 +86,16 @@ impl Trash for FakeTrash {
             .file_name()
             .and_then(|value| value.to_str())
             .ok_or(TrashError::Unavailable)?;
+        {
+            let mut fail = self
+                .fail_once
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if fail.as_ref().is_some_and(|(target, _)| target == name) {
+                let (_, error) = fail.take().expect("matching failure");
+                return Err(error);
+            }
+        }
         let mut number = 1usize;
         loop {
             let candidate = if number == 1 {
@@ -1407,6 +1426,79 @@ fn undo_pdf_save_refuses_without_trash_and_keeps_the_job_undoable() {
     );
     assert!(!vault.join("Out").exists());
     assert_eq!(trash.names(), vec!["out.pdf"]);
+}
+
+#[test]
+fn undo_pdf_save_finishes_remaining_files_after_a_trash_failure() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-undo-partial");
+    let (state, vault, trash) = quiet_state_with_trash(&temp);
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["PARTIAL"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let files = vec![
+        file("one.pdf", "Done/Deep", vec![page(&source_id, 0, 0)]),
+        file("two.pdf", "Stay", vec![page(&source_id, 0, 0)]),
+        file("three.pdf", "Stay", vec![page(&source_id, 0, 0)]),
+    ];
+    let names = state.save_pdfs(&files, "job-partial").expect("save PDFs");
+    assert_eq!(names, vec!["one.pdf", "two.pdf", "three.pdf"]);
+    let one_bytes = read_file(&vault.join("Done/Deep/one.pdf"));
+    let two_bytes = read_file(&vault.join("Stay/two.pdf"));
+    let three_bytes = read_file(&vault.join("Stay/three.pdf"));
+
+    trash.fail_next("two.pdf", TrashError::Failed);
+    let error = state
+        .undo_pdf_save("job-partial")
+        .expect_err("partial undo is not finished");
+    assert_eq!(error.code, "undoPartial");
+    assert!(
+        !error.message.contains("unchanged"),
+        "message: {}",
+        error.message
+    );
+    assert!(
+        error.message.contains("Trash") && error.message.contains("Try Undo again"),
+        "message: {}",
+        error.message
+    );
+
+    assert!(!vault.join("Done/Deep/one.pdf").exists());
+    assert_eq!(read_file(&trash.root.join("one.pdf")), one_bytes);
+    assert_eq!(read_file(&vault.join("Stay/two.pdf")), two_bytes);
+    assert_eq!(read_file(&vault.join("Stay/three.pdf")), three_bytes);
+    assert!(!vault.join("Done/Deep").exists());
+    assert!(!vault.join("Done").exists());
+    assert!(vault.join("Stay").is_dir());
+    let papers = state.list_pdfs().expect("list PDFs after partial undo");
+    assert!(!papers.iter().any(|paper| paper.name == "one.pdf"));
+    assert!(papers.iter().any(|paper| paper.name == "two.pdf"));
+    assert!(papers.iter().any(|paper| paper.name == "three.pdf"));
+
+    let undone = state.undo_pdf_save("job-partial").expect("finish the undo");
+    assert_eq!(undone, vec!["two.pdf", "three.pdf"]);
+    assert_eq!(read_file(&trash.root.join("two.pdf")), two_bytes);
+    assert_eq!(read_file(&trash.root.join("three.pdf")), three_bytes);
+    assert!(!vault.join("Stay").exists());
+    let papers = state.list_pdfs().expect("list PDFs after undo");
+    assert!(!papers
+        .iter()
+        .any(|paper| paper.name == "two.pdf" || paper.name == "three.pdf"));
+    assert_eq!(
+        code_of(state.undo_pdf_save("job-partial")),
+        "undoUnavailable"
+    );
+    assert_eq!(trash.names(), vec!["one.pdf", "three.pdf", "two.pdf"]);
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
 }
 
 #[test]

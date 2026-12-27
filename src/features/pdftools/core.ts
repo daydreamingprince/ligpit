@@ -100,6 +100,7 @@ export const REFUSALS = {
   saveFailed: 'It could not be saved. No new file was made.',
   // undo_pdf_save
   undoUnavailable: "Couldn't undo. The file has since moved or changed, so it stays where it is.",
+  undoPartial: 'Some new files were moved to the Trash, but not all. Try Undo again for the rest.',
 } as const;
 export type RefusalCode = keyof typeof REFUSALS;
 

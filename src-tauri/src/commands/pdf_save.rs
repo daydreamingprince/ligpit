@@ -319,6 +319,13 @@ fn cancelled() -> CommandError {
     CommandError::new("cancelled", "Cancelled. No new file was saved.")
 }
 
+fn undo_partial_error() -> CommandError {
+    CommandError::new(
+        "undoPartial",
+        "Some new files were moved to the Trash, but not all. Try Undo again for the rest.",
+    )
+}
+
 fn needs_font_warning() -> CommandError {
     CommandError::new("needsFontWarning", "Some letter shapes stay in the file.")
 }
@@ -1387,7 +1394,15 @@ impl AppState {
             targets.push(path);
         }
 
-        for path in &targets {
+        let mut remaining_files = record.files.clone();
+        let mut undone_names = Vec::with_capacity(remaining_files.len());
+        let mut trashed_any = false;
+        let mut index_update_decided = false;
+        let mut allow_index_update = false;
+        let mut failure = None;
+
+        for (index, file) in record.files.iter().enumerate() {
+            let path = &targets[index];
             let was_reading = session.queue.is_active_for(path);
             if was_reading {
                 session.queue.cancel_path(path);
@@ -1400,17 +1415,41 @@ impl AppState {
                     if was_reading {
                         session.queue.enqueue(vec![path.clone()]);
                     }
-                    return Err(match error {
+                    let refusal = match error {
                         TrashError::InUse => super::remove::in_use_error(),
                         TrashError::Unavailable => super::remove::no_trash_error(),
                         TrashError::Failed => super::remove::remove_unchanged_error(),
+                    };
+                    failure = Some(if trashed_any {
+                        undo_partial_error()
+                    } else {
+                        refusal
                     });
+                    break;
                 }
             }
-        }
 
-        if !super::take_fail_next_index_update() {
-            for file in &record.files {
+            trashed_any = true;
+            undone_names.push(file.name.clone());
+            remaining_files.remove(0);
+            if remaining_files.is_empty() {
+                self.forget_pdf_save_undo(job_id);
+            } else {
+                self.store_pdf_save_undo(
+                    job_id.to_string(),
+                    PdfSaveUndoRecord {
+                        vault_root: record.vault_root.clone(),
+                        files: remaining_files.clone(),
+                        created_folders: record.created_folders.clone(),
+                    },
+                );
+            }
+
+            if !index_update_decided {
+                allow_index_update = !super::take_fail_next_index_update();
+                index_update_decided = true;
+            }
+            if allow_index_update {
                 let matches_row =
                     session
                         .db
@@ -1425,17 +1464,9 @@ impl AppState {
                     let _ = session.db.remove_file_row(file.id);
                 }
             }
-        }
-        for file in &record.files {
             self.clear_filing_undo(file.id);
             self.clear_older_undo_for_action(file.id);
-        }
 
-        let mut seen_shas = HashSet::new();
-        for file in &record.files {
-            if !seen_shas.insert(file.sha256.as_str()) {
-                continue;
-            }
             if !super::remove::another_copy_may_need_records(
                 &session,
                 &file.rel_path,
@@ -1446,25 +1477,28 @@ impl AppState {
             }
         }
 
-        let mut folders: Vec<&String> = record.created_folders.iter().collect();
-        folders.sort_by(|left, right| {
-            let left_depth = left.split('/').count();
-            let right_depth = right.split('/').count();
-            right_depth.cmp(&left_depth).then_with(|| right.cmp(left))
-        });
-        for rel in folders {
-            if let Some(dir) = vault_real_dir(&session.root, rel) {
-                if fs::remove_dir(&dir).is_ok() {
-                    if let Some(parent) = dir.parent() {
-                        sync_directory(parent);
+        if trashed_any {
+            let mut folders: Vec<&String> = record.created_folders.iter().collect();
+            folders.sort_by(|left, right| {
+                let left_depth = left.split('/').count();
+                let right_depth = right.split('/').count();
+                right_depth.cmp(&left_depth).then_with(|| right.cmp(left))
+            });
+            for rel in folders {
+                if let Some(dir) = vault_real_dir(&session.root, rel) {
+                    if fs::remove_dir(&dir).is_ok() {
+                        if let Some(parent) = dir.parent() {
+                            sync_directory(parent);
+                        }
                     }
                 }
             }
         }
 
-        let names = record.files.iter().map(|file| file.name.clone()).collect();
-        self.forget_pdf_save_undo(job_id);
-        Ok(names)
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        Ok(undone_names)
     }
 }
 

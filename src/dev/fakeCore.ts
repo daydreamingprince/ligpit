@@ -96,6 +96,7 @@ export const FAILURE_MESSAGES: Record<string, string> = {
   fileMissing: "This file isn't here any more.",
   vaultChanged: 'The Vault changed. Try again.',
   undoUnavailable: "Couldn't undo. The file has since moved or changed, so it stays where it is.",
+  undoPartial: 'Some new files were moved to the Trash, but not all. Try Undo again for the rest.',
   internal: 'Something went wrong. Try again.',
   shelfRequired: 'Choose a drawer first, keys 1 to 6.',
   invalidShelf: 'Choose one of the six drawers.',
