@@ -889,6 +889,7 @@ fn pause_before_source_check(job_id: &str) {
     let _ = job_id;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn place_files(
     session: &VaultSession,
     prepared: &[PreparedFile],
@@ -976,9 +977,7 @@ fn place_files(
                         entry.sha256 = result.sha256;
                         entry.identity = identity;
                     }
-                    if let Err(error) = journal.write() {
-                        return Err(error);
-                    }
+                    journal.write()?;
                     pause_after_publish(job_id);
                     let name = result
                         .path
@@ -991,9 +990,7 @@ fn place_files(
                 }
                 Err(FsError::NameTaken { .. }) => {
                     journal.record.files.pop();
-                    if let Err(error) = journal.write() {
-                        return Err(error);
-                    }
+                    journal.write()?;
                 }
                 Err(error) => {
                     if let Some(path) = error.published_path() {

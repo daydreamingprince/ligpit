@@ -1529,7 +1529,7 @@ fn closing_while_a_page_is_drawn_returns_at_once_and_ends_the_draw() {
         std::thread::sleep(Duration::from_millis(120));
         let closed_at = Instant::now();
         state_ref
-            .close_pdfs(&[other_ref.clone()])
+            .close_pdfs(std::slice::from_ref(other_ref))
             .expect("close other PDF");
         let close_elapsed = closed_at.elapsed();
         let result = drawing.join().expect("draw thread");
@@ -1549,7 +1549,9 @@ fn closing_while_a_page_is_drawn_returns_at_once_and_ends_the_draw() {
         draw_started.elapsed()
     );
     let closed_at = Instant::now();
-    state.close_pdfs(&[slow.clone()]).expect("close slow PDF");
+    state
+        .close_pdfs(std::slice::from_ref(&slow))
+        .expect("close slow PDF");
     assert!(
         closed_at.elapsed() < Duration::from_millis(500),
         "closing the drawing paper should return at once"

@@ -1156,6 +1156,7 @@ impl AppState {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn with_parts_and_runtime(
         app_data_dir: PathBuf,
         engine: Arc<dyn OcrEngine + Send + Sync>,
