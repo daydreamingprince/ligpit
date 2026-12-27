@@ -70,10 +70,10 @@ impl Upload {
 }
 
 pub(crate) fn validate_meta(meta: &UploadMeta, limits: &Limits) -> Result<(), SnapError> {
-    if meta.size == 0 || meta.size > limits.max_photo_bytes {
+    if meta.size > limits.max_photo_bytes {
         return Err(SnapError::TooLarge);
     }
-    if meta.pieces == 0 || meta.pieces != protocol::pieces_for_size(meta.size) {
+    if meta.size == 0 || meta.pieces == 0 || meta.pieces != protocol::pieces_for_size(meta.size) {
         return Err(SnapError::BadMetadata);
     }
     if ImageKind::from_mime(&meta.mime).is_none() {

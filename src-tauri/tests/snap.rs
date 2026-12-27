@@ -833,6 +833,39 @@ fn same_name_gets_a_numbered_copy_and_bad_names_are_refused() {
 }
 
 #[test]
+fn empty_photo_metadata_is_bad_metadata_not_too_large() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("Inbox");
+    let temp = dir.path().join("tmp");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let mut session = test_session(&inbox, &temp, FakeClock::new());
+    pair(&mut session, &fixed(0x33));
+    for (i, pieces) in [0u32, 1u32].into_iter().enumerate() {
+        let id = fixed_id(0xe0 + i as u8);
+        let meta = protocol::UploadMeta {
+            name: "empty.jpg".into(),
+            mime: "image/jpeg".into(),
+            size: 0,
+            pieces,
+        };
+        let plain = serde_json::to_vec(&meta).unwrap();
+        let sealed = seal_data(&id, 0, 0, &plain);
+        assert_eq!(
+            session.open_piece(&id, 0, &sealed).unwrap_err(),
+            SnapError::BadMetadata,
+            "pieces {pieces}"
+        );
+        assert_eq!(
+            session.report().refused,
+            None,
+            "empty metadata shows no size refusal"
+        );
+    }
+    assert_eq!(session.upload_count(), 0);
+}
+
+#[test]
 fn stop_in_the_middle_of_a_photo_refuses_the_rest_and_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let inbox = dir.path().join("Inbox");
