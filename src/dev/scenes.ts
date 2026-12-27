@@ -192,6 +192,33 @@ export const SCENES: Record<string, Scene> = {
   'reading-again': { title: 'Reading again', scenario: desk('warranty'), after: async (core) => (await import('../features/look/drawerScenes')).again(core) },
 };
 
+// Long words and large figures, in German and Filipino, to see that nothing is cut or collides.
+const german = {
+  item: 'Gebäudehaftpflichtversicherungsbescheinigung',
+  store: 'Donaudampfschifffahrts-Haushaltswarengenossenschaft Unterweißenbach',
+};
+const filipino = {
+  item: 'pinakamakapangyarihang panlinis ng kasangkapan sa kusina',
+  store: 'Pangkalahatang Kooperatiba ng Mamimili ng Barangay Kapitbahayan',
+};
+const huge = { ...read, totalMinor: '922337203685477580' };
+for (const [id, words] of [['german', german], ['filipino', filipino]] as const) {
+  const paper = fake(1, 'warranty', words);
+  SCENES[`long-${id}`] = { title: `Long ${id} words`, scenario: { shelves: SHELVES, inbox: [paper, fake(2, 'receipt', words), fake(3, 'bill', words)] } };
+  SCENES[`drawer-${id}`] = { ...SCENES['drawer-long']!, title: `Open drawer, long ${id} words`, scenario: { shelves: SHELVES, inbox: [paper] } };
+}
+SCENES['amount-huge'] = amount('A very large amount and a long shop name', 'receipt', huge);
+SCENES['amount-huge'].scenario.inbox![0]!.suggestion.store = german.store;
+SCENES['filed-amount-huge'] = filedAmountScene('A filed receipt with a very large amount', huge);
+
+// What the core noticed while opening the folder: the slip, and behind it the sheet.
+const noticed = (['corruptMetadata', 'newerMetadata', 'ambiguousMetadata', 'migrationFailed'] as const).map((kind, i) => ({
+  kind,
+  relPath: i < 2 ? `.ligpit/metadata/made-up-${i}.json` : `Bills/2026/2026-11-2${i}_Northlight_power-bill.pdf`,
+  detail: '',
+}));
+SCENES['folder-notices'] = { title: 'Notes about the folder', scenario: { ...desk('warranty'), status: { recovery: noticed } } };
+
 // QR codes (version 0.2).
 const sealedPoster = structuredClone(SAMPLE_POSTER);
 sealedPoster.codes = [sealedPoster.codes[0]!, SAMPLE_QR.login.codes[0]!];

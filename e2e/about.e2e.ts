@@ -15,7 +15,7 @@ test('About and What’s new show their words, links, focus loops and return foc
   const about = page.getByRole('dialog', { name: 'Ligpit' });
   await expect(about).toBeVisible();
   await expect(about.getByRole('heading', { name: 'Ligpit' })).toBeVisible();
-  await expect(about).toContainText('Version 0.1.0');
+  await expect(about).toContainText('Version 0.2.0');
   await expect(about).toContainText('Free and open source, GPL-3.0-or-later');
   const letter = about.locator('.about-letter');
   await expect(letter).toContainText('Salamat for using Ligpit.');
@@ -45,7 +45,7 @@ test('About and What’s new show their words, links, focus loops and return foc
   const news = page.getByRole('dialog', { name: 'What’s new' });
   await expect(news).toBeVisible();
   await expect(news.getByRole('heading', { name: 'What’s new' })).toBeVisible();
-  await expect(news).toContainText('You have version 0.1.0');
+  await expect(news).toContainText('You have version 0.2.0');
   const back = news.getByRole('button', { name: /About/ });
   await expect(back).toBeFocused();
   const newest = news.getByRole('button', { name: /Version 0\.3\.0/ });
@@ -79,7 +79,7 @@ test('What’s new lists the bundled changelog', async ({ page }) => {
   await page.getByRole('button', { name: 'What’s new' }).click();
   const news = page.getByRole('dialog', { name: 'What’s new' });
   await expect(news.getByRole('heading', { name: 'What’s new' })).toBeVisible();
-  await expect(news).toContainText('You have version 0.1.0');
-  await expect(news.getByRole('heading', { level: 2, name: /^Version 0\.1\.0/ })).toBeVisible();
+  await expect(news).toContainText('You have version 0.2.0');
+  await expect(news.getByRole('heading', { level: 2, name: /^Version 0\.2\.0/ })).toBeVisible();
   await expect(news).toContainText('Salamat for trying it.');
 });

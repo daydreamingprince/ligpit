@@ -140,6 +140,8 @@ fn rel_path_validation_matches_unix_and_windows_rules() {
         ("Inbox/COM\u{b9}.pdf", true, false),
         ("Inbox/NUL.txt", true, false),
         ("Inbox/CONIN$.pdf", true, false),
+        ("Inbox/COM0.pdf", true, false),
+        ("Inbox/LPT0", true, false),
         ("C:/doc.pdf", true, false),
         ("C:\\doc.pdf", true, false),
         ("C:", true, false),

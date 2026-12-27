@@ -6,7 +6,11 @@ Version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
 Kumusta! This is what is new since 0.1.0. Ligpit is still an early preview, so please keep your own copy of anything you cannot lose.
+
+If you have 0.1.0, download 0.2.0 yourself this one time, because 0.1.0 cannot update itself. Your folder and your papers stay where they are. Windows is still a preview: no person has tried it by hand yet. Before you open it, read [how to install it](https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md). Your computer will warn you, because I have not paid for a signing certificate.
 
 ### What you can do
 
@@ -34,10 +38,21 @@ Kumusta! This is what is new since 0.1.0. Ligpit is still an early preview, so p
 - On Windows, remove a paper you don't want. It goes to the Recycle Bin, and Undo puts it back.
 - The version now sits beside the Ligpit name.
 
+**Works better**
+
+- Words grow with your text size.
+- Some buttons and links are easier to read.
+- On Windows, the `.ligpit` folder is now hidden. Your papers and folders stay in view.
+
 **Repairs**
 
 - Ligpit reads dates, amounts and shop names more carefully.
 - Undo now follows papers that were moved or copied.
+- After you remove a paper, Undo can no longer take a different paper out of the list.
+- With very large text, the words on a small page no longer break in the middle.
+- If your settings or a paper's saved details are damaged, Ligpit keeps what was there instead of writing over it.
+- A saved detail that cannot be read for a moment is tried again, so it does not look lost.
+- Work you started in one folder can no longer change it after you have chosen another.
 
 ### Your papers stay yours
 
@@ -53,6 +68,7 @@ Kumusta! This is what is new since 0.1.0. Ligpit is still an early preview, so p
 - I have not tried the Windows version by hand yet. Automated checks build and test it.
 - Ligpit is unsigned, so your computer warns you the first time you open it, and may warn you again after an update.
 - Updating from one published version to the next has not been tried by hand yet.
+- Notices come only while Ligpit is running.
 - On a Mac, the first photo can take a few minutes, and reading sometimes pauses. You can file by hand while you wait.
 - Locked PDFs are not read. You can still name them and file them.
 - There is no button to change your folder yet. The Help page says how.
@@ -95,4 +111,5 @@ Kumusta! This is the first version of Ligpit. It is an early preview, so please 
 Ligpit is free, and it will stay free. Salamat for trying it.
 
 [Unreleased]: https://github.com/daydreamingprince/ligpit/commits/main
+[0.2.0]: https://github.com/daydreamingprince/ligpit/releases/tag/v0.2.0
 [0.1.0]: https://github.com/daydreamingprince/ligpit/releases/tag/v0.1.0

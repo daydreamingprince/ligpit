@@ -22,6 +22,7 @@ pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 const MAX_LINES: usize = 512;
 const MAX_TOKENS_PER_LINE: usize = 256;
 const MAX_AMOUNT_INPUT_BYTES: usize = 256;
+const MAX_AMOUNT_DIGITS: usize = 13;
 
 /// Active ISO 4217 currency codes and their minor-unit exponents, checked
 /// against the ISO 4217 list on 2026-12-22.
@@ -2590,6 +2591,14 @@ const EXCLUSION_PHRASES: &[&[&str]] = &[
     &["total", "items"],
     &["total", "quantity"],
     &["total", "qty"],
+    &["total", "weight"],
+    &["total", "kg"],
+    &["total", "kgs"],
+    &["total", "kwh"],
+    &["total", "liters"],
+    &["total", "litres"],
+    &["total", "ltr"],
+    &["total", "ltrs"],
     &["amount", "after", "due", "date"],
     &["after", "due", "date"],
     &["amount", "after", "due"],
@@ -3338,6 +3347,11 @@ fn extract_amount_token(token: &str) -> Option<RawAmount> {
         }
     }
     if !numeric.chars().any(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    // No paper carries money this long, and keeping such figures out means
+    // that adding up every line of a paper can never overflow.
+    if numeric.chars().filter(char::is_ascii_digit).count() > MAX_AMOUNT_DIGITS {
         return None;
     }
     let had_sep = numeric.contains(['.', ',', ' ']);
@@ -5073,6 +5087,19 @@ fn find_spans_with_ignored(
             {
                 continue;
             }
+            // "Total kg 5" counts goods, but with money on the line it is a total.
+            if matches!(
+                phrase,
+                [
+                    "total",
+                    "weight" | "kg" | "kgs" | "kwh" | "liters" | "litres" | "ltr" | "ltrs"
+                ]
+            ) && tokens.iter().any(|token| {
+                token_is_currency_only(token)
+                    || extract_amount_token(token).is_some_and(|raw| raw.has_currency)
+            }) {
+                continue;
+            }
             if *phrase == ["brutto"] && start > 0 && is_total_word(&filtered[start - 1].1) {
                 continue;
             }
@@ -5567,7 +5594,8 @@ fn line_looks_like_phone(info: &LineInfo) -> bool {
             continue;
         }
         any_text = true;
-        if trimmed.starts_with('0') {
+        // A leading "+" is a country code, as telling as a leading zero.
+        if trimmed.starts_with('0') || trimmed.starts_with('+') {
             any_leading_zero = true;
         }
         for ch in trimmed.chars() {
@@ -5712,7 +5740,8 @@ fn collect_candidates(infos: &[LineInfo]) -> (Vec<LabeledCandidate>, Vec<RawAmou
                     unlabeled.push((line_index, amount.raw.clone()));
                 }
             }
-        } else if info.spans.is_empty() && !info.amounts.is_empty() {
+        } else if info.spans.is_empty() && !info.amounts.is_empty() && !line_looks_like_phone(info)
+        {
             for amount in &info.amounts {
                 unlabeled.push((line_index, amount.raw.clone()));
             }
@@ -6101,7 +6130,21 @@ fn has_refund_heading(text: &str) -> bool {
             .map(normalize_label_token)
             .filter(|word| !word.is_empty())
             .collect();
-        if words.len() == 1 && words[0] == "refund" {
+        let heading: Vec<&str> = words.iter().map(String::as_str).collect();
+        if matches!(
+            heading[..],
+            ["refund"]
+                | ["storno"]
+                | ["remboursement"]
+                | ["devolucion"]
+                | ["rimborso"]
+                | ["reso", "merce"]
+                | ["reembolso"]
+                | ["estorno"]
+                | ["返品"]
+                | ["返金"]
+                | ["환불"]
+        ) {
             return true;
         }
     }
@@ -7963,6 +8006,44 @@ fn subtotal_components_match_total(
     sum == total_value
 }
 
+/// Whether a lone "Balance" figure sits beside money that was actually moved,
+/// as on a transfer or cash machine slip. Then the balance is what is left.
+fn balance_beside_other_money(
+    infos: &[LineInfo],
+    labeled: &[LabeledCandidate],
+    best: &[&LabeledCandidate],
+    code: &str,
+    exponent: u8,
+    style: SepStyle,
+) -> bool {
+    let value = |raw: &RawAmount| {
+        parse_with_style(&raw.numeric, code, exponent, style)
+            .ok()
+            .map(|amount| amount.minor_units)
+    };
+    let Some(balance) = best.iter().find_map(|candidate| value(&candidate.raw)) else {
+        return false;
+    };
+    let labeled_amount = labeled.iter().any(|candidate| {
+        candidate.kind == LabelKind::Amount
+            && value(&candidate.raw).is_some_and(|other| other != balance)
+    });
+    labeled_amount
+        || infos.iter().any(|info| {
+            words_have_any(
+                &line_words(info),
+                &["withdrawal", "withdraw", "withdrawn", "transfer", "sent"],
+            ) && info.amounts.iter().any(|token| {
+                // A bare "7" or "24" in a footer is not money that was moved.
+                let raw = &token.raw;
+                (raw.has_currency
+                    || raw.had_sep
+                    || raw.numeric.chars().filter(char::is_ascii_digit).count() >= 3)
+                    && value(raw).is_some_and(|other| other != balance)
+            })
+        })
+}
+
 fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -> AmountReading {
     let raw_text = cap_text(text, MAX_TEXT_BYTES);
     let repaired = join_split_label_lines(raw_text);
@@ -8240,6 +8321,18 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
                 amount_needs_check: true,
                 currency_is_guess,
                 reason: "negative_amount",
+            };
+        }
+        if max_priority == LabelKind::Balance.priority()
+            && balance_beside_other_money(&infos, &labeled, &best, parse_code, exponent, style)
+        {
+            return AmountReading {
+                total_minor: None,
+                currency,
+                money_direction: Some(direction),
+                amount_needs_check: true,
+                currency_is_guess,
+                reason: "ambiguous_candidates",
             };
         }
         let mut parsed: Vec<(ParsedAmount, LabelKind)> = Vec::new();
@@ -8905,5 +8998,29 @@ fn read_total_inner(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -
 /// papers stay empty and marked for now. Ties and ambiguity are marked rather
 /// than guessed, and no amount is invented when none is present.
 pub fn read_total(text: &str, kind: DocumentKind, context: &ReadContext<'_>) -> AmountReading {
-    read_total_inner(text, kind, context)
+    let mut reading = read_total_inner(text, kind, context);
+    if reading.total_minor.is_some() && has_failed_payment_stamp(cap_text(text, MAX_TEXT_BYTES)) {
+        reading.amount_needs_check = true;
+    }
+    reading
+}
+
+/// A line that says by itself that the sale was voided or did not go through.
+fn has_failed_payment_stamp(text: &str) -> bool {
+    text.lines().take(MAX_LINES).any(|line| {
+        let words: Vec<String> = line
+            .split_whitespace()
+            .map(normalize_label_token)
+            .filter(|word| !word.is_empty())
+            .collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        matches!(
+            words[..],
+            ["void" | "voided" | "declined" | "cancelled" | "canceled"]
+                | [
+                    "transaction" | "payment" | "card" | "sale",
+                    "void" | "voided" | "declined" | "cancelled" | "canceled" | "failed"
+                ]
+        )
+    })
 }

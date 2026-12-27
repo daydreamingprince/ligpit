@@ -323,6 +323,44 @@ public static class LigpitForegroundNative {
       })
     }
 
+    'windows-of' {
+      Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class LigpitWindowList {
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc callback, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder text, int maxCount);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr hWnd, StringBuilder text, int maxCount);
+  public static List<string[]> Of(uint wanted) {
+    List<string[]> found = new List<string[]>();
+    EnumWindows(delegate (IntPtr hWnd, IntPtr lParam) {
+      uint pid = 0;
+      GetWindowThreadProcessId(hWnd, out pid);
+      if (pid == wanted) {
+        StringBuilder title = new StringBuilder(512);
+        StringBuilder name = new StringBuilder(256);
+        GetWindowTextW(hWnd, title, title.Capacity);
+        GetClassNameW(hWnd, name, name.Capacity);
+        found.Add(new string[] { title.ToString(), name.ToString(), IsWindowVisible(hWnd) ? "1" : "0" });
+      }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+"@
+      $rows = @()
+      foreach ($window in [LigpitWindowList]::Of([uint32]$Arg1)) {
+        $rows += [ordered]@{ title = $window[0]; className = $window[1]; visible = ($window[2] -eq '1') }
+      }
+      Write-Json ([ordered]@{ windows = @($rows) })
+    }
+
     'processes' {
       $prefix = $Arg1
       $rows = @()

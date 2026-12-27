@@ -40,3 +40,17 @@ fn restart_arguments_drop_only_the_hidden_flag_and_keep_other_arguments_in_order
     assert_eq!(StartMode::from_args(&args), StartMode::Window);
     assert_eq!(StartMode::from_args([HIDDEN_START_ARG]), StartMode::Hidden);
 }
+
+/// On Windows the updater plugin relaunches Ligpit with every argument the old
+/// process had, so the hidden flag comes back. Ligpit appends its own marker
+/// after those, and the marker wins.
+#[test]
+fn a_windows_update_restart_that_keeps_the_hidden_flag_still_shows_the_window() {
+    let relaunched = ["ligpit.exe", HIDDEN_START_ARG, "--ligpit-shown"];
+    assert_eq!(StartMode::from_args(&relaunched[1..]), StartMode::Window);
+    let updates = include_str!("../src/updates.rs");
+    assert!(
+        updates.contains(".installer_args([crate::login_start::SHOWN_START_ARG])"),
+        "the updater must hand the marker to the Windows installer"
+    );
+}

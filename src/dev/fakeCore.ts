@@ -795,13 +795,17 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     if (usual && reading.currency === null) return readingWithCurrency(reading, usual, true);
     return { ...reading };
   };
-  const viewFromReading = (reading: AmountReading): AmountReading => ({
-    totalMinor: reading.totalMinor,
-    currency: reading.currency,
-    moneyDirection: reading.moneyDirection,
-    amountNeedsCheck: reading.amountNeedsCheck,
-    currencyIsGuess: reading.currencyIsGuess,
-  });
+  const viewFromReading = (reading: AmountReading): AmountReading => {
+    // As the core: a guessed currency is shown in hundredths, as its record will hold it.
+    const record = reading.currencyIsGuess ? recordFromReading(reading, 'receipt') : null;
+    return {
+      totalMinor: record ? record.totalMinor : reading.totalMinor,
+      currency: reading.currency,
+      moneyDirection: reading.moneyDirection,
+      amountNeedsCheck: record ? record.amountNeedsCheck : reading.amountNeedsCheck,
+      currencyIsGuess: reading.currencyIsGuess,
+    };
+  };
   const viewFromRecord = (record: FakeMoneyRecord, reading: AmountReading | null): AmountReading => {
     const guess = record.currency === null && record.source !== 'typed' && reading?.currencyIsGuess
       ? reading.currency

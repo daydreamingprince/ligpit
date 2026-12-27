@@ -54,6 +54,8 @@ interface Filing extends Filed {
   moved?: boolean;
   copy: { cancel: () => void } | null;
   undone: boolean;
+  /** The engine has said how this filing went, so nothing is still on its way. */
+  answered?: boolean;
 }
 
 interface AddJob {
@@ -138,6 +140,8 @@ export class DeskStore {
   private counter = 0;
   private gone = new Set<number>();
   private asking = new Set<number>();
+  /** Pictures on their way to QR Codes: not asked for twice, and not filed meanwhile. */
+  private keeping = new Set<number>();
   private askQueue: number[] = [];
   private batchIds = new Set<number>();
   private retryIds = new Set<number>();
@@ -864,7 +868,7 @@ export class DeskStore {
   file(flight?: Flight) {
     const paper = this.current();
     // A paper still being read, or not yet described, is never filed.
-    if (!paper || !paper.ready) return;
+    if (!paper || !paper.ready || this.keeping.has(paper.id)) return;
     if (paper.unread.date !== null || paper.unread.remind !== null) {
       this.announce('Change the date, or press Escape to put the old one back.');
       return;
@@ -929,6 +933,7 @@ export class DeskStore {
     const generation = this.generation;
     return fileFile(file.id, edits).then(
       (result): Where => {
+        filing.answered = true;
         if (generation !== this.generation) return 'drawer';
         filing.title = titleFromFilename(result.file.filename);
         filing.at = result.file.path;
@@ -947,11 +952,13 @@ export class DeskStore {
         return 'drawer';
       },
       (error: unknown): Where => {
+        filing.answered = true;
         if (generation !== this.generation) return 'desk';
         const code = errorCode(error);
         const message = (error as { message?: string }).message;
         if (movedButNotChecked(code, message)) {
           // The file has moved; only a later check is behind. Do not put it back in Inbox.
+          this.set({ filed: [...this.state.filed] });
           this.refreshWaiting();
           this.warn(refusal(code, 'moved', message), shelf);
           void this.settle(shelf, 1);
@@ -1007,6 +1014,10 @@ export class DeskStore {
 
   /** Takes back the latest filing. The paper returns at once; its file follows. */
   undo = () => {
+    // Whatever replaces the removal or the filing clears this, so when it is set it is the newest.
+    const other = this.other;
+    this.other = null;
+    if (other && this.state.phase === 'desk' && other()) return;
     const back = this.back;
     if (back && this.state.phase === 'desk') {
       this.back = null;
@@ -1015,9 +1026,6 @@ export class DeskStore {
       void this.inTurn(back);
       return;
     }
-    const other = this.other;
-    this.other = null;
-    if (other && this.state.phase === 'desk' && other()) return;
     const change = this.change;
     if (change && this.state.phase === 'desk') {
       this.change = null;
@@ -1118,8 +1126,9 @@ export class DeskStore {
 
   /** Puts a waiting picture with a readable code into QR Codes, with Undo. */
   async keepAsQr(id: number): Promise<boolean> {
-    if (this.state.phase !== 'desk') return false;
+    if (this.state.phase !== 'desk' || this.keeping.has(id)) return false;
     const generation = this.generation;
+    this.keeping.add(id);
     try {
       await qrKeep(id);
       if (generation !== this.generation) return false;
@@ -1190,6 +1199,8 @@ export class DeskStore {
       this.warn(qrErrorMessage(error, 'Ligpit couldn’t put this picture in QR codes. Nothing was changed.'), undefined, 12_000);
       if (code === 'fileMissing' || code === 'notFound') void this.reload();
       return false;
+    } finally {
+      this.keeping.delete(id);
     }
   }
 

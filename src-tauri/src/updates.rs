@@ -535,7 +535,10 @@ fn update_builder<R: Runtime>(
         .pubkey(opts.pubkey.to_string())
         .endpoints(vec![endpoint])
         .map_err(|_| UpdateError::Unavailable)?
-        .no_proxy();
+        .no_proxy()
+        // Only the Windows installer reads this. It goes after the arguments
+        // the new Ligpit is started with.
+        .installer_args([crate::login_start::SHOWN_START_ARG]);
     if let Some(path) = opts.executable_path {
         builder = builder.executable_path(path);
     }

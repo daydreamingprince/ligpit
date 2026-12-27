@@ -1380,7 +1380,8 @@ fn shared_sign_asks_once_then_remembers_the_shops_currency_for_dollars_and_yen()
         .suggest_file_with_edits(other_yen_id, &shop_only_edits("OTHER SHOP"))
         .expect("other yen suggestion");
     let money = other_yen.money.expect("other yen money");
-    assert_eq!(money.total_minor.as_deref(), Some("500"));
+    // A guess is in hundredths, as it is saved.
+    assert_eq!(money.total_minor.as_deref(), Some("50000"));
     assert_eq!(money.currency.as_deref(), Some("JPY"));
     assert!(money.currency_is_guess, "another yen shop still asks");
 
@@ -5666,4 +5667,83 @@ fn vault_switch_during_a_paused_filing_reports_vault_changed_and_keeps_the_old_i
         money::read(&fx.root, &sha).expect("read money").is_none(),
         "the late filing must not save a money record in the old vault"
     );
+}
+
+#[test]
+fn a_guessed_amount_is_in_hundredths_with_and_without_a_saved_record() {
+    let _serial = test_lock();
+    // Usual currency, its own total, the same total in hundredths, the total as
+    // saved once chosen, and whether hundredths had to drop a digit.
+    for (seed, code, typed, text, hundredths, chosen, lossy) in [
+        (61, "JPY", "980", "1,500", "150000", "1500", false),
+        (63, "KWD", "2000", "1.500", "150", "1500", false),
+        (65, "KWD", "2000", "1.235", "123", "1230", true),
+    ] {
+        let engine = TestEngine::fixed("FIRST SHOP\nTOTAL 9\nThank you");
+        let fx = fixture_with(Arc::clone(&engine), "ligpit-money-guess-places");
+        let (first, _, _) = import_ready(&fx, "first.png", seed);
+        file_paper(
+            &fx.state,
+            first,
+            money_edits("Receipts", typed, Some(code), Some("out")),
+        );
+
+        engine.set_text(&format!(
+            "CORNER SHOP\nOFFICIAL RECEIPT\nTOTAL {text}\nThank you"
+        ));
+        let (id, _, sha) = import_ready(&fx, "guess.png", seed + 1);
+        let shown = || {
+            let found = fx.state.suggest_file(id).expect("suggest");
+            found
+                .money
+                .unwrap_or_else(|| panic!("no money for {code} {text}: {}", found.doc_kind))
+        };
+        let waiting = shown();
+        assert!(waiting.currency_is_guess, "{code} {text}");
+        assert_eq!(waiting.currency.as_deref(), Some(code), "{code} {text}");
+        assert_eq!(
+            waiting.total_minor.as_deref(),
+            Some(hundredths),
+            "{code} {text}"
+        );
+        assert_eq!(waiting.amount_needs_check, lossy, "{code} {text}");
+
+        file_paper(&fx.state, id, shelf_only("Receipts"));
+        let saved = money::read(&fx.root, &sha).expect("read").expect("record");
+        assert_eq!(
+            fx.state.money_get(id).expect("get").money,
+            Some(waiting.clone())
+        );
+
+        // A filed paper with no record says the same as one with it.
+        money::remove(&fx.root, &sha).expect("remove record");
+        assert_eq!(
+            fx.state.money_get(id).expect("get").money,
+            Some(waiting.clone())
+        );
+
+        // A record made from that view keeps the same total.
+        fx.state
+            .money_set(id, None, None, Some("out"))
+            .expect("direction");
+        let made = money::read(&fx.root, &sha).expect("read").expect("made");
+        assert_eq!(
+            made.total_minor.as_deref(),
+            Some(hundredths),
+            "{code} {text}"
+        );
+        assert_eq!(made.places, 2);
+        assert_eq!(made.currency, None);
+        fx.state.money_set_currency(id, Some(code)).expect("choose");
+        let after = money::read(&fx.root, &sha).expect("read").expect("chosen");
+        assert_eq!(after.total_minor.as_deref(), Some(chosen), "{code} {text}");
+
+        // Waiting again after Undo, with a record beside it or without.
+        money::remove(&fx.root, &sha).expect("drop the typed record");
+        money::write(&fx.root, &saved).expect("as filed");
+        fx.state.undo_filing(id).expect("undo");
+        money::write(&fx.root, &saved).expect("record beside a waiting paper");
+        let with_record = shown();
+        assert_eq!(with_record, waiting, "{code} {text}");
+    }
 }

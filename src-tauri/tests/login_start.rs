@@ -614,3 +614,19 @@ fn installer_and_docs_remove_the_entry_and_explain_turning_it_off() {
         .expect("capability");
     assert!(!capability.contains("autostart"));
 }
+
+#[test]
+fn only_a_released_left_click_on_the_tray_icon_opens_the_window() {
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+    let click = |button, button_state| TrayIconEvent::Click {
+        id: "ligpit-tray".into(),
+        position: Default::default(),
+        rect: Default::default(),
+        button,
+        button_state,
+    };
+    let opens = ligpit_lib::login_start::tray_event_opens_window;
+    assert!(opens(&click(MouseButton::Left, MouseButtonState::Up)));
+    assert!(!opens(&click(MouseButton::Left, MouseButtonState::Down)));
+    assert!(!opens(&click(MouseButton::Right, MouseButtonState::Up)));
+}

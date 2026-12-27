@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { clearMocks } from '@tauri-apps/api/mocks';
 import { installFakeCore } from '../../dev/fakeCore';
 import { moneyDemo } from '../../dev/moneyDemo';
+import * as ipc from '../../lib/ipc';
+import type { MoneyData } from '../../lib/ipc';
 import { MoneyPage } from './MoneyPage';
 
 afterEach(() => {
@@ -194,4 +196,28 @@ it('keeps focus on a button that is still there through month, year and directio
   moneyIn.focus();
   press('i');
   await waitFor(() => expect(moneyIn).toHaveFocus());
+});
+
+it('does not say a paper counts when the answer could not be saved', async () => {
+  const { core } = await open();
+  core.fail('money_set_currency', 'moneyFailed');
+  fireEvent.click(screen.getByRole('button', { name: 'Philippine Peso' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('That answer couldn’t be saved. Try again.');
+  await act(async () => {});
+  expect(screen.queryByText(/counted in PHP/)).toBeNull();
+  expect(document.querySelector('.slip.on')).toBeNull();
+});
+
+it('keeps the newest amounts when an older reading of them arrives late', async () => {
+  const { data: before } = moneyDemo([['2026-12-05', 'Corner Hardware Uno', 'Home', '125000']]);
+  installFakeCore();
+  const answers: ((data: MoneyData) => void)[] = [];
+  const spy = vi.spyOn(ipc, 'moneyList').mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+  const page = render(<MoneyPage onLook={() => {}} onBack={() => {}} revision={1} />);
+  page.rerender(<MoneyPage onLook={() => {}} onBack={() => {}} revision={2} />);
+  const { data: after } = moneyDemo([['2026-12-05', 'Corner Hardware Uno', 'Home', '999900']]);
+  await act(async () => answers.at(-1)!(after));
+  await act(async () => answers.slice(0, -1).forEach((resolve) => resolve(before)));
+  expect(screen.getByRole('button', { name: /^Total in Philippine Peso, ₱9,999\.00/ })).toBeTruthy();
+  spy.mockRestore();
 });

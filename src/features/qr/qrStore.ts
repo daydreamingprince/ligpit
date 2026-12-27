@@ -31,6 +31,11 @@ export function createQrStore() {
   const pictures = new Map<string, PictureEntry>();
   const reading = new Map<string, Promise<QrOpened | 'failed'>>();
 
+  // Only the newest list is shown: an older one can arrive after it.
+  let turn = 0;
+  let listing = 0;
+  let newest: Promise<void> = Promise.resolve();
+
   const keyOf = (sha256: string, maxPx: number) => `${sha256}@${maxPx}`;
 
   return {
@@ -39,19 +44,34 @@ export function createQrStore() {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    async load() {
+    load(): Promise<void> {
       if (!loaded) set({ status: 'loading', error: null });
-      try {
-        const records = await qrList();
-        loaded = true;
-        set({ status: 'ready', records, error: null });
-      } catch (error) {
-        loaded = false;
-        set({
-          status: 'failed',
-          error: qrErrorMessage(error, 'Ligpit couldn’t read your codes. Your files are unchanged.'),
-        });
-      }
+      const mine = ++turn;
+      listing += 1;
+      const reading = qrList()
+        .then(
+          (records) => {
+            if (mine !== turn) return;
+            loaded = true;
+            set({ status: 'ready', records, error: null });
+          },
+          (error: unknown) => {
+            if (mine !== turn) return;
+            loaded = false;
+            set({
+              status: 'failed',
+              error: qrErrorMessage(error, 'Ligpit couldn’t read your codes. Your files are unchanged.'),
+            });
+          },
+        )
+        .finally(() => (listing -= 1));
+      newest = reading.then(() => {});
+      return newest;
+    },
+    /** Reads the list and answers once the newest one is shown, for a caller that looks in it next. */
+    async read() {
+      void this.load();
+      for (let seen: Promise<void> | null = null; seen !== newest; ) await (seen = newest);
     },
     open(sha256: string): Promise<QrOpened | 'failed'> {
       let job = reading.get(sha256);
@@ -155,6 +175,8 @@ export function createQrStore() {
     async save(sha256: string, kind: QrKind, person: string, app: string) {
       const saved = await qrSetLabels(sha256, kind, person.trim() || null, app.trim() || null);
       set({ records: state.records.map((record) => (record.sha256 === sha256 ? saved : record)) });
+      // A list asked for before the save would bring the old name back: ask again.
+      if (listing) void this.load();
       return saved;
     },
     async notCode(id: number, sha256: string) {
@@ -169,6 +191,7 @@ export function createQrStore() {
         opened,
         openErrors,
       });
+      if (listing) void this.load();
       return file;
     },
   };

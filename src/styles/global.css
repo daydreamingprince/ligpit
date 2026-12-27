@@ -107,7 +107,7 @@ kbd { font: var(--weight-medium) 0.6875rem/1 var(--font-mono); border: 1px solid
 .pile-list li[aria-selected='true'] { background: var(--color-paper); box-shadow: var(--shadow-low); }
 .pile-list li[aria-selected='true']::before { content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--color-accent); }
 .thumb { display: flex; justify-content: center; align-items: center; flex: none; }
-.pile-list b { font-weight: var(--weight-regular); font-size: var(--text-xs); line-height: 1.3; overflow-wrap: break-word; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.pile-list b { font-weight: var(--weight-regular); font-size: var(--text-xs); line-height: 1.3; overflow-wrap: anywhere; max-width: 100%; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
 .pile-list [aria-selected='true'] b { font-weight: var(--weight-semibold); }
 .pile-list small { display: block; font-size: var(--text-xs); color: var(--color-expiry); line-height: 1.3; }
 .pile-list.big li { content-visibility: visible; flex-direction: column; align-items: center; gap: 5px; padding: 8px 10px 6px; text-align: center; }
@@ -160,6 +160,9 @@ button.sheet { cursor: zoom-in; }
 @keyframes beat { to { opacity: 0.25; } }
 .sheet .page { box-shadow: var(--shadow-sheet); }
 .sheet .page-caption { font-size: var(--text-lg); line-height: var(--leading-body); }
+/* On a small page with very large text the words shrink to the paper rather than break mid-word. */
+.sheet .page { container-type: inline-size; }
+.sheet .page-caption { font-size: min(var(--text-lg), 17cqw); }
 @keyframes settle { from { opacity: 0; transform: translateY(-14px); } }
 
 .say:focus, .say:focus-visible { outline: none; }

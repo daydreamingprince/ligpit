@@ -65,4 +65,19 @@ describe('Put it in QR codes on the desk', () => {
     expect(screen.getByRole('button', { name: 'Put it in QR codes' })).toBeTruthy();
     expect(core.called('undo_filing')).toEqual([]);
   });
+
+  it('asks once when the link is pressed twice before the answer, and does not file it meanwhile', async () => {
+    const core = await open({ inbox: [fake(1, 'receipt', { hasQrCode: true })] });
+    const release = core.hold('qr_keep');
+    const button = await screen.findByRole('button', { name: 'Put it in QR codes' });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    fireEvent.click(screen.getByRole('button', { name: /File it/ }));
+    await act(async () => release());
+    expect((await screen.findAllByText('Moved to QR codes.')).length).toBeGreaterThan(0);
+    await act(async () => {});
+    expect(core.called('qr_keep')).toHaveLength(1);
+    expect(core.called('file_file')).toEqual([]);
+    expect(screen.getByRole('button', { name: /Undo/ })).toBeTruthy();
+  });
 });

@@ -116,7 +116,7 @@ export type MoneyDirection = 'out' | 'in' | 'notPayment';
 export interface AmountReading {
   /**
    * Whole smallest units (the core's i64) as text, so very large totals keep every digit.
-   * With no currency, the number is in hundredths.
+   * With no currency, or a guessed one, the number is in hundredths.
    */
   totalMinor: string | null;
   currency: string | null;

@@ -2019,7 +2019,7 @@ pub(crate) fn ensure_file_id_highwater(
     Ok(())
 }
 
-fn allocate_file_id(tx: &rusqlite::Transaction<'_>) -> Result<i64, rusqlite::Error> {
+pub(crate) fn allocate_file_id(tx: &rusqlite::Transaction<'_>) -> Result<i64, rusqlite::Error> {
     ensure_file_id_highwater(tx)?;
     let stored: i64 = tx.query_row(
         "SELECT last_id FROM file_id_highwater WHERE id = 1",

@@ -4097,3 +4097,109 @@ fn transport_fare_and_restbetrag_deposit_are_not_marked_or_overridden() {
     assert_eq!(french.currency.as_deref(), Some("EUR"));
     assert!(!french.amount_needs_check);
 }
+
+fn read_receipt(text: &str) -> AmountReading {
+    read_total(text, DocumentKind::Receipt, &ReadContext::default())
+}
+
+#[test]
+fn a_balance_beside_a_different_amount_is_never_taken_as_the_total() {
+    for text in [
+        "Amount PHP 5,000.00\nFee PHP 15.00\nBalance PHP 20,000.00",
+        "Amount 5,000.00\nBalance 20,000.00",
+        "Amount PHP 150.00\nRemaining Balance PHP 900.00",
+        "WITHDRAWAL PHP 2,000.00\nBALANCE PHP 8,000.00",
+    ] {
+        let reading = read_receipt(text);
+        assert_eq!(reading.total_minor, None, "{text}");
+        assert!(reading.amount_needs_check, "{text}");
+    }
+    let alone = read_receipt("Balance PHP 900.00");
+    assert_eq!(alone.total_minor, Some(90000));
+}
+
+#[test]
+fn weights_and_litres_are_not_money() {
+    let fuel = read_receipt("Fuel Stop\nTOTAL LITERS 32.50\nAMOUNT PHP 1,950.00");
+    assert_eq!(fuel.total_minor, Some(195000));
+    let parcel = read_receipt("TOTAL WEIGHT 2.50 kg\nTOTAL 300.00");
+    assert_eq!(parcel.total_minor, Some(30000));
+    let litres = read_receipt("Total Litres 40.00\nTotal Amount 2,400.00");
+    assert_eq!(litres.total_minor, Some(240000));
+}
+
+#[test]
+fn refund_headings_in_other_languages_are_not_payments() {
+    for heading in [
+        "STORNO",
+        "REMBOURSEMENT",
+        "DEVOLUCIÓN",
+        "RESO MERCE",
+        "REEMBOLSO",
+        "返品",
+    ] {
+        let reading = read_receipt(&format!("Shop\n{heading}\nTOTAL EUR 12.00"));
+        assert_eq!(reading.total_minor, None, "{heading}");
+        assert_eq!(
+            reading.money_direction,
+            Some(MoneyDirection::In),
+            "{heading}"
+        );
+        assert!(reading.amount_needs_check, "{heading}");
+    }
+}
+
+#[test]
+fn a_void_or_declined_slip_is_marked_to_check() {
+    for stamp in [
+        "*** VOID ***",
+        "VOIDED",
+        "TRANSACTION CANCELLED",
+        "CARD DECLINED",
+        "DECLINED",
+        "Payment Failed",
+    ] {
+        let reading = read_receipt(&format!("Shop\nTOTAL PHP 45.00\n{stamp}"));
+        assert!(reading.amount_needs_check, "{stamp}");
+    }
+    let small_print = read_receipt("Shop\nTOTAL PHP 45.00\nVOID WHERE PROHIBITED");
+    assert!(!small_print.amount_needs_check);
+}
+
+#[test]
+fn an_international_phone_number_is_not_an_amount() {
+    for number in ["+63 917 555 1234", "+44 20 7946 0958", "+1 202 555 0147"] {
+        let reading = read_receipt(&format!("Shop\nTOTAL\n{number}"));
+        assert_eq!(reading.total_minor, None, "{number}");
+    }
+}
+
+#[test]
+fn absurdly_long_figures_never_overflow_the_sums() {
+    let lines = "Discount 90000000000000000.00\nDeposit 90000000000000000.00\n".repeat(200);
+    for text in [
+        format!("TOTAL 5.00\n{lines}"),
+        format!("TOTAL 500.00\n{lines}BALANCE 5.00"),
+    ] {
+        read_total(&text, DocumentKind::Bill, &ReadContext::default());
+        read_receipt(&text);
+    }
+}
+
+#[test]
+fn a_day_count_in_a_footer_about_transfers_does_not_hide_the_balance() {
+    for text in [
+        "Payment by bank transfer within 7 days\nBalance PHP 450.00",
+        "Balance PHP 450.00\nBank transfer accepted 24 7",
+    ] {
+        assert_eq!(read_receipt(text).total_minor, Some(45000), "{text}");
+    }
+}
+
+#[test]
+fn a_total_in_money_is_still_read_when_its_line_also_names_a_unit() {
+    let laundry = read_receipt("Laundry\nTOTAL KG 5 PHP 250.00");
+    assert_eq!(laundry.total_minor, Some(25000));
+    let power = read_receipt("TOTAL KWH CHARGES PHP 2,500.00");
+    assert_eq!(power.total_minor, Some(250000));
+}

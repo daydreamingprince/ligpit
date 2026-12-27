@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The argument the system starts us with at login, so the window stays out of sight.
 pub const HIDDEN_START_ARG: &str = "--ligpit-hidden";
+/// Added by the Windows update restart, which repeats the old arguments: the
+/// window shows even though the hidden one is still there.
+pub const SHOWN_START_ARG: &str = "--ligpit-shown";
 /// Event sent to the window when it is hidden or shown again.
 pub const WINDOW_VISIBILITY_EVENT: &str = "window-visibility";
 /// The one refusal the switch can show to a person.
@@ -124,14 +127,16 @@ impl StartMode {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        if args
-            .into_iter()
-            .any(|arg| arg.as_ref() == OsStr::new(HIDDEN_START_ARG))
-        {
-            Self::Hidden
-        } else {
-            Self::Window
+        let mut mode = Self::Window;
+        for arg in args {
+            if arg.as_ref() == OsStr::new(SHOWN_START_ARG) {
+                return Self::Window;
+            }
+            if arg.as_ref() == OsStr::new(HIDDEN_START_ARG) {
+                mode = Self::Hidden;
+            }
         }
+        mode
     }
 
     pub fn shows_window(self) -> bool {
@@ -748,6 +753,20 @@ impl LoginItemSystem for WindowsLoginItem {
     }
 }
 
+/// A left click on the notification-area icon opens Ligpit, as people expect on
+/// Windows. The menu stays on the right button.
+pub fn tray_event_opens_window(event: &tauri::tray::TrayIconEvent) -> bool {
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+    matches!(
+        event,
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        }
+    )
+}
+
 /// Keeps the Windows notification-area icon in step with the switch.
 /// On other systems the Dock and menu handle the app, so this does nothing.
 #[cfg(target_os = "windows")]
@@ -780,6 +799,11 @@ pub fn sync_windows_tray(app: &tauri::AppHandle, enabled: bool) {
         .icon(icon)
         .menu(&menu)
         .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if tray_event_opens_window(&event) {
+                crate::single_instance::show_main_window(tray.app_handle());
+            }
+        })
         .on_menu_event(|app, event| match event.id().0.as_str() {
             "ligpit-open" => crate::single_instance::show_main_window(app),
             "ligpit-quit" => {

@@ -7,6 +7,7 @@ import { installFakeCore } from '../../dev/fakeCore';
 import { clearDrop, offerDrop } from './drop';
 import { addressParts, alike, find, fullName, markWords, plainDetails, sentence, visible } from './model';
 import { QrView } from './QrView';
+import * as ipc from '../../lib/ipc';
 
 // jsdom has no canvas; the pictures are looked at in the browser visits.
 beforeEach(() => void vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null));
@@ -852,5 +853,55 @@ describe('the keyboard on new QR layers and answers', () => {
     await screen.findByText("This file's details couldn't be saved.");
     await waitFor(() => expect(live()).toContain("This file's details couldn't be saved."));
     await waitFor(() => expect(notCode).toHaveFocus());
+  });
+});
+
+describe('taking changes back', () => {
+  const change = () => screen.findByRole('button', { name: 'Change the name or kind' });
+  const rename = async (name: string) => {
+    fireEvent.click(await change());
+    const input = await screen.findByRole('textbox', { name: 'Name' });
+    fireEvent.change(input, { target: { value: name } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  };
+
+  it('can undo a name saved while the picture was still being read', async () => {
+    const core = installFakeCore({ qr: sampleCodes() });
+    const release = core.hold('qr_open');
+    render(<QrView onClose={() => {}} onAddFiles={() => {}} />);
+    await rename('Lola Sample');
+    await act(async () => release());
+    await screen.findByText('Name and kind saved.');
+    fireEvent.click(screen.getByRole('button', { name: /^Undo/ }));
+    await waitFor(() => expect(core.called('undo_filing')).toHaveLength(1));
+  });
+
+  it('takes back one change when Undo is pressed twice quickly', async () => {
+    const { core } = open();
+    await rename('Lola Sample');
+    await screen.findByText('Name and kind saved.');
+    await rename('Lolo Sample');
+    const undo = await screen.findByRole('button', { name: /^Undo/ });
+    await act(async () => {});
+    const release = core.hold('undo_filing');
+    fireEvent.click(undo);
+    fireEvent.click(undo);
+    await act(async () => release());
+    await screen.findByText('Taken back.');
+    expect(core.called('undo_filing')).toHaveLength(1);
+  });
+
+  it('keeps what is being typed when a new code arrives that sorts first', async () => {
+    const all = records();
+    const list = vi.spyOn(ipc, 'qrList').mockResolvedValue(all);
+    const { core } = open();
+    fireEvent.click(await change());
+    const input = await screen.findByRole('textbox', { name: 'Name' });
+    fireEvent.change(input, { target: { value: 'Half a na' } });
+    list.mockResolvedValue([{ ...all[0]!, sha256: 'newest', person_label: 'Ana Sample' }, ...all]);
+    await act(async () => core.progress({}));
+    await act(async () => {});
+    expect((screen.queryByRole('textbox', { name: 'Name' }) as HTMLInputElement | null)?.value).toBe('Half a na');
+    list.mockRestore();
   });
 });

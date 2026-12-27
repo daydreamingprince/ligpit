@@ -30,6 +30,10 @@ import {
 import {
   desktopEnv, helperArgv, helperEnv, notRead,
 } from './windows-helper-call.mjs';
+import {
+  HIDDEN_ARG, SHOWN_ARG, UPDATE_BUDGET_MS, UPDATE_INSTALLER_ARGS,
+  mainWindow, missingArgs, newLigpitProcess, runasLine,
+} from './windows-update-run.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HELPER = join(REPO_ROOT, 'scripts', 'windows-app-helper.ps1');
@@ -1981,6 +1985,121 @@ async function closingWhileReadingScenario(ctx, known) {
   }, 55_000);
 }
 
+// The updater starts our installer with the old app's arguments after /ARGS and
+// adds --ligpit-shown. This runs the built installer the same way and looks at
+// what Windows then shows: the arguments of the new process and its window.
+const NSIS_DIR = join(REPO_ROOT, 'src-tauri', 'target', 'release', 'bundle', 'nsis');
+
+function windowsOf(pid) {
+  return asArray(psJson('windows-of', String(pid)).windows);
+}
+
+function endProcessTree(pid) {
+  const result = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
+  log(`[update] taskkill pid=${pid} exit=${result.status} ${(result.stdout || result.stderr || '').trim()}`);
+}
+
+async function runUpdateRestartCheck() {
+  const started = Date.now();
+  const left = () => {
+    const ms = UPDATE_BUDGET_MS - (Date.now() - started);
+    if (ms <= 0) throw new Error(`the update restart check ran past its ${UPDATE_BUDGET_MS / 1000} s`);
+    return ms;
+  };
+  const say = (text) => log(`[update +${((Date.now() - started) / 1000).toFixed(1)} s] ${text}`);
+  const seen = { processes: [], windows: [] };
+  let installerPid = null;
+  let appPid = null;
+  try {
+    const setups = existsSync(NSIS_DIR) ? readdirSync(NSIS_DIR).filter((name) => name.endsWith('-setup.exe')) : [];
+    assert.equal(setups.length, 1, `expected one built *-setup.exe in ${NSIS_DIR}, found ${JSON.stringify(setups)}`);
+    // The updater runs the download from a temporary folder, not from the build folder.
+    const setup = join(WORK_ROOT, 'Ligpit-update-installer.exe');
+    writeFileSync(setup, readFileSync(join(NSIS_DIR, setups[0])));
+    say(`installer ${setups[0]} copied to ${setup}; switches: ${UPDATE_INSTALLER_ARGS.join(' ')}`);
+    await waitForNoOwnedProcesses('before the update restart check');
+
+    const before = new Set(processSnapshot().map((item) => item.pid));
+    const ways = [
+      ['as the updater does', () => spawn(setup, UPDATE_INSTALLER_ARGS, { stdio: 'ignore' })],
+      // The installer restarts the app as the desktop user. A runner that is an
+      // administrator with no desktop shell to borrow that from needs this.
+      ['without administrator rights (runas)', () => spawn('runas.exe', ['/trustlevel:0x20000', runasLine(setup, UPDATE_INSTALLER_ARGS)], { stdio: 'ignore', windowsHide: true })],
+    ];
+    let found = null;
+    for (const [way, start] of ways) {
+      const installer = start();
+      installerPid = installer.pid ?? null;
+      let startError = null;
+      installer.on('error', (error) => { startError = error; });
+      say(`started the installer ${way}, pid=${installerPid}`);
+      const exited = await waitForChildExit(installer, Math.min(left(), 35_000));
+      say(`${way}: ${exited ? `the started program exited with code ${installer.exitCode}` : 'the installer is still running'}${startError ? `; ${startError.message}` : ''}`);
+      try {
+        // runas returns at once, so this wait also covers its installation.
+        found = await waitFor('a new Ligpit process', Math.min(left(), 30_000), () => {
+          seen.processes = processSnapshot();
+          return newLigpitProcess(seen.processes, before);
+        }, 500);
+      } catch (error) {
+        say(`${way}: ${error.message}`);
+        if (!exited && installerPid) endProcessTree(installerPid);
+        continue;
+      }
+      break;
+    }
+    assert.ok(found, 'the installer did not start a new Ligpit after the update (/R /ARGS)');
+    appPid = found.pid;
+    LAUNCHED_PIDS.add(appPid);
+    say(`new Ligpit pid=${appPid} path=${found.path} command=${found.command}`);
+    assert.ok(samePath(found.path || '', EXE), `the updated app should be the installed ${EXE}, got ${found.path}`);
+    const missing = missingArgs(found.command, [HIDDEN_ARG, SHOWN_ARG]);
+    assert.deepEqual(missing, [], `the installer did not hand on ${missing.join(' and ')}; the new Ligpit was started as: ${found.command}`);
+    const visibleStarted = Date.now();
+    await waitFor('the window of the restarted Ligpit to be visible', Math.min(left(), 20_000), () => {
+      seen.windows = windowsOf(appPid);
+      return mainWindow(seen.windows)?.visible === true;
+    }, 500);
+    const visibleMs = Date.now() - visibleStarted;
+    say(`PASS both arguments arrived and the window is visible after ${visibleMs} ms: ${JSON.stringify(seen.windows)}`);
+    endProcessTree(appPid);
+    await waitForNoOwnedProcesses('update restart');
+
+    const child = spawn(EXE, [HIDDEN_ARG], { stdio: 'ignore' });
+    appPid = child.pid;
+    LAUNCHED_PIDS.add(appPid);
+    say(`started the installed app with only ${HIDDEN_ARG}, pid=${appPid}`);
+    await waitFor('the hidden Ligpit to create its window and page', Math.min(left(), 15_000), () => {
+      seen.windows = windowsOf(appPid);
+      seen.processes = processSnapshot();
+      return mainWindow(seen.windows) !== null
+        && appFamily(seen.processes, appPid).some((item) => (item.name || '').toLowerCase() === 'msedgewebview2.exe');
+    }, 500);
+    // The window is shown when the page has loaded, so watch for longer than
+    // the visible start above took.
+    const watchMs = Math.min(left(), Math.max(8000, visibleMs * 2));
+    say(`window exists; watching it for ${watchMs} ms`);
+    const watchUntil = Date.now() + watchMs;
+    do {
+      seen.windows = windowsOf(appPid);
+      assert.ok(child.exitCode === null, `the hidden Ligpit exited with code ${child.exitCode}`);
+      assert.equal(mainWindow(seen.windows)?.visible, false, `a start with only ${HIDDEN_ARG} must keep its window hidden; windows: ${JSON.stringify(seen.windows)}`);
+      await sleep(1000);
+    } while (Date.now() < watchUntil);
+    say(`PASS the window stayed hidden: ${JSON.stringify(seen.windows)}`);
+  } catch (error) {
+    say(`FAIL ${error?.stack ?? error}`);
+    const ours = seen.processes.filter((item) => /ligpit|installer|setup/i.test(`${item.name} ${item.command}`));
+    say(`processes last seen: ${JSON.stringify(ours)}`);
+    say(`windows last seen: ${JSON.stringify(seen.windows)}`);
+    writeArtifact('FAIL-update-restart.json', JSON.stringify(seen, null, 2));
+    FAILURES.push({ name: 'update restart', error });
+  } finally {
+    if (appPid) endProcessTree(appPid);
+    if (installerPid) spawnSync('taskkill', ['/PID', String(installerPid), '/T', '/F'], { windowsHide: true });
+  }
+}
+
 async function main() {
   log(`Windows installed-app check starting for ${EXE}`);
   log(`artifacts: ${ARTIFACTS}`);
@@ -2019,6 +2138,9 @@ try {
   fatal = error;
   log(`FATAL: ${error?.stack ?? error}`);
 }
+
+// After main, so the WebView2 policy and the Documents folder are back as they were.
+await runUpdateRestartCheck();
 
 try {
   await waitForNoOwnedProcesses('final');

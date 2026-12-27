@@ -906,8 +906,9 @@ impl AppState {
             if let Ok(Some(mut kept)) = crate::money::read(&session.root, &record.row.sha256) {
                 if !metadata::same_rel_path(&kept.last_known_rel_path, &restored_rel_path) {
                     kept.last_known_rel_path = restored_rel_path.clone();
-                    crate::money::restore(&session.root, &kept)
-                        .map_err(|_| restore_failed_error())?;
+                    // The paper is already back, so a failed path update is
+                    // not a failed Undo. The next start repairs the path.
+                    let _ = crate::money::restore(&session.root, &kept);
                 }
             }
             if let Some(key) = restore_shop_key.as_deref() {
@@ -925,8 +926,7 @@ impl AppState {
             if let Ok(Some(mut kept)) = crate::qr::read_record(&session.root, &record.row.sha256) {
                 if !metadata::same_rel_path(&kept.last_known_rel_path, &restored_rel_path) {
                     kept.last_known_rel_path = restored_rel_path.clone();
-                    crate::qr::write_record(&session.root, &kept)
-                        .map_err(|_| restore_failed_error())?;
+                    let _ = crate::qr::write_record(&session.root, &kept);
                 }
             }
         }

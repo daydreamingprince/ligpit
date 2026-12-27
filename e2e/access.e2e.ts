@@ -731,7 +731,7 @@ for (const theme of THEMES) {
     await page.keyboard.press('Enter');
     await expect(page.getByRole('button', { name: 'Check now' })).toHaveAttribute('aria-disabled', 'true');
     await expect(page.getByText('Looking…')).toBeVisible();
-    await expect(page.getByText('You have the newest version, 0.1.0')).toBeVisible({ timeout: 3000 });
+    await expect(page.getByText(/^You have the newest version, \d+\.\d+\.\d+/)).toBeVisible({ timeout: 3000 });
     await expect(page.getByRole('button', { name: 'Check now' })).toBeFocused();
 
     await openApp(page, { shelves: SHELF_COUNTS, inbox: [{ id: 1, key: 'warranty' }] });

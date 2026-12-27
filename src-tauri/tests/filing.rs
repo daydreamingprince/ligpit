@@ -38,6 +38,8 @@ fn sanitize_component_handles_windows_reserved_names() {
     assert_eq!(paths::sanitize_component("CONOUT$.txt"), "_CONOUT$.txt");
     assert_eq!(paths::sanitize_component("conin$"), "_conin$");
     assert_eq!(paths::sanitize_component("CONINX"), "CONINX");
+    assert_eq!(paths::sanitize_component("COM0"), "_COM0");
+    assert_eq!(paths::sanitize_component("lpt0.pdf"), "_lpt0.pdf");
 }
 
 #[test]

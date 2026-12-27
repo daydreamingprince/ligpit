@@ -56,7 +56,7 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
   const focusWish = useRef<{ selectors?: string[]; question?: boolean } | null>(null);
   const answering = useRef(new Set<string>());
   /** How to take back each answer given here, the latest last. */
-  const answers = useRef<{ about: string; back: () => void | Promise<void> }[]>([]);
+  const answers = useRef<{ about: string; back: () => void | Promise<unknown> }[]>([]);
   /** An answer taken back on the receipt is no longer there for the keyboard to take back. */
   const forget = (about: string) => (answers.current = answers.current.filter((a) => a.about !== about));
   const hush = useCallback(() => setSaid(null), []);
@@ -91,7 +91,7 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
     focusSelectors(['.rc-line', '.rc-answer .rc-link', '.money-asks .ask', '.year-strips button', '.money-problem button', '.rc-slip']);
     if (!page.current?.contains(document.activeElement)) page.current?.focus();
   }, [focusN, focusSelectors]);
-  const told = (message: string, about?: string, back?: () => void | Promise<void>) => {
+  const told = (message: string, about?: string, back?: () => void | Promise<unknown>) => {
     if (about && back) answers.current.push({ about, back });
     setSaid((old) => ({ id: (old?.id ?? 0) + 1, message, ms: 8000, undo: !!back }));
     onAnnounce?.(message);
@@ -101,7 +101,8 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
     if (!last) return;
     const result = last.back();
     told('Taken back.');
-    void Promise.resolve(result).then(() => {
+    void Promise.resolve(result).then((saved) => {
+      if (saved === false) setSaid(null);
       wishFocus({ selectors: ['.money-asks .ask', '.rc-answer .rc-link', '.rc-line'] });
     });
   };
@@ -201,7 +202,15 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
       setAnswered((list) => list.filter((a) => a.id !== paper.id));
       return setCurrency(paper.id, null);
     });
-    void task.then(afterAnswer).finally(() => answering.current.delete(key));
+    void task.then((saved) => {
+      // Nothing was saved: it is not counted, and there is nothing to take back.
+      if (!saved) {
+        forget(`paper ${paper.id}`);
+        setAnswered((list) => list.filter((a) => a.id !== paper.id));
+        setSaid(null);
+      }
+      afterAnswer();
+    }).finally(() => answering.current.delete(key));
   };
   const seg = <T extends string>(label: string, value: T, options: [T, string, string][], set: (v: T) => void) => (
     <div className="seg" role="group" aria-label={label}>
@@ -249,7 +258,13 @@ export function MoneyPage({ onLook, onBack, onAnnounce, covered, revision }: Pro
                     answering.current.add(key);
                     const task = decide(d, decision);
                     told(decision === 'same' ? 'Counted once.' : 'Kept as separate payments.', `papers ${d.ids.join()}`, () => decide(d, null));
-                    void task.then(afterAnswer).finally(() => answering.current.delete(key));
+                    void task.then((saved) => {
+                      if (!saved) {
+                        forget(`papers ${d.ids.join()}`);
+                        setSaid(null);
+                      }
+                      afterAnswer();
+                    }).finally(() => answering.current.delete(key));
                   }} />
               </div>
               <div className="money-receipt" key={month + way}>

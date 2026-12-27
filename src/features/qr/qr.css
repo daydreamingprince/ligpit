@@ -191,3 +191,9 @@
 :root[style*='font-size: 200%'] .qr-card-tail { font-size: clamp(2.25rem, 16vh, 4rem); }
 :root[style*='font-size: 200%'] .qr-full-name { font-size: clamp(1.6rem, 10vh, 2.75rem); }
 :root[style*='font-size: 200%'] .qr-full-name[data-long='true'] { font-size: clamp(1.25rem, 6.8vh, 2rem); }
+/* With very large text a row has no room for both the name and the little picture, which broke
+   the name mid-word; and the search box takes a line of its own so its words are not cut. */
+@container (max-width: 48rem) {
+  .qr-row .qr-pic { display: none; }
+  .qr-base .qr-findbox { order: 1; flex-basis: 100%; max-width: none; }
+}

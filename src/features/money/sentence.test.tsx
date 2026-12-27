@@ -123,8 +123,9 @@ it.each([{ currency: null }, { currency: 'USD', currencyIsGuess: true }])('asks 
   expect(sent(paper)).toMatchObject({ totalMinor: '1240', currency: 'JPY' });
 });
 
-it.each([['JPY', '1500', '¥1,500.'], ['KWD', '12500', 'KWD 12.500.']])('keeps the places of a guessed %s when the person agrees', (code, minor, shown) => {
-  const paper = receipt({ currency: code, totalMinor: minor, currencyIsGuess: true });
+// A guessed currency arrives in hundredths; agreeing to it moves the point.
+it.each([['JPY', '150000', '1500', '¥1,500.'], ['KWD', '1250', '12500', 'KWD 12.500.']])('keeps the places of a guessed %s when the person agrees', (code, read, minor, shown) => {
+  const paper = receipt({ currency: code, totalMinor: read, currencyIsGuess: true });
   render(<Harness paper={paper} />);
   fireEvent.click(screen.getByRole('button', { name: 'Which currency? Choose' }));
   fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${code}`) }));

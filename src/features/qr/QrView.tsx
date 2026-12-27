@@ -264,16 +264,22 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
   const [said, setSaid] = useState<Message | null>(null);
   const hush = useCallback(() => setSaid(null), []);
   const told = (message: string, undo = false) => setSaid((old) => ({ id: (old?.id ?? 0) + 1, message, ms: 8000, undo }));
-  const changed = (before: QrRecord) => {
-    if (opened && opened !== 'failed') answers.current.push({ kind: 'labels', id: opened.id, sha256: before.sha256 });
-    told('Name and kind saved.', true);
+  const changed = async (before: QrRecord) => {
+    // Undo needs the picture's number, which may still be on its way.
+    const picture = await store.open(before.sha256);
+    if (picture !== 'failed') answers.current.push({ kind: 'labels', id: picture.id, sha256: before.sha256 });
+    told('Name and kind saved.', picture !== 'failed');
   };
+  const taking = useRef(false);
   const takeBack = async () => {
+    // A second press while the first is on its way must not take back a second change.
+    if (taking.current) return;
     const last = answers.current.pop();
     if (!last) return;
+    taking.current = true;
     try {
       await undoFiling(last.id);
-      await store.load();
+      await store.read();
       const restored = store.getState().records.find((record) => record.sha256 === last.sha256) ?? null;
       if (restored) select(restored);
       told('Taken back.');
@@ -281,6 +287,8 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
     } catch (error) {
       answers.current.push(last);
       told(qrErrorMessage(error, last.kind === 'not-code' ? 'Ligpit couldn’t put this picture back. Nothing was changed.' : 'Ligpit couldn’t take that back. Nothing was changed.'), true);
+    } finally {
+      taking.current = false;
     }
   };
 
@@ -718,6 +726,8 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
                       onEdit={(button) => {
                         editOrigin.current = captureFocus(button) ?? captureFocus(document.activeElement);
                         editFromChange.current = true;
+                        // The code being named stays in front, whatever the list reads next.
+                        setChosen(chosen.sha256);
                         setEditing(chosen.sha256);
                         focusAfterDraw(['.qr-edit input']);
                       }}

@@ -2248,3 +2248,24 @@ fn removal_and_undo_with_a_missing_shelf_folder_take_and_restore_records() {
     assert_removal_records(&env, &sha, &money_before, &qr_before, false);
     undo_removal_brings_records_back(&env, &state, id, &rel, &sha, &money_before, &qr_before);
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn undo_still_restores_the_paper_when_the_amount_path_cannot_be_saved() {
+    let (env, state) = fixture(
+        mock_engine("Invented Lamp Shop"),
+        "ligpit-restore-amount-path",
+    );
+    let (id, _, sha) = import_ready(&state, env.temp.path(), "lamp.png", 57);
+    let filed = money_file_paper(&state, id, "1250", "USD", "Invented Lamp Shop");
+    assert!(state.wait_until_money_idle(WAIT_TIMEOUT));
+    state.remove_file(id).expect("remove");
+    let original = env.vault_file(&filed.file.path);
+    write_file(&original, &synthetic_png(58));
+    money::testing::fail_next_write_for(&env.root, &sha);
+
+    let restored = state.restore_removed(id).expect("the paper comes back");
+
+    assert_eq!(restored.restored_name, "changed");
+    assert_eq!(state.get_file(id).expect("listed again").sha256, sha);
+}

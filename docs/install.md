@@ -3,7 +3,7 @@
 Ligpit is a free desktop app that puts your receipts, bills, IDs and PDFs into
 ordinary folders you choose, and it has no account. Your papers are never sent anywhere. Ligpit goes online only to look
 for a new version, and only if you allow it. Version
-0.1.0 is an early preview.
+0.2.0 is an early preview.
 
 Ligpit does not have a paid signing certificate yet. That means macOS and
 Windows show a warning the first time you open it. This page tells you what
@@ -14,10 +14,15 @@ Only download Ligpit from this project's Releases page:
 <https://github.com/daydreamingprince/ligpit/releases>. Do not use a copy from
 another site.
 
+**If you already have the first version,** download this one by hand, once. The
+first version cannot update itself. Quit Ligpit, then follow the steps below.
+On a Mac, choose **Replace** when you drag Ligpit onto **Applications**. Your
+papers folder stays where it is.
+
 ## Before you start
 
 - **Mac:** an Apple Silicon Mac (M1 or later) running macOS 13 or later. The
-  0.1.0 download does not run on Intel Macs. To see which you have, open the
+  0.2.0 download does not run on Intel Macs. To see which you have, open the
   Apple menu, then **About This Mac**: an Apple Silicon Mac shows **Chip**.
 - **Windows:** 64-bit Windows 10 or 11. **Windows is a preview and has not been
   tried by hand.** Automated checks build and test it on Windows, but nobody
@@ -43,15 +48,15 @@ another site.
 Download the installer for your computer and `SHA256SUMS.txt` from the same
 GitHub Release. The release has one file for each system:
 
-- Mac: `Ligpit_0.1.0_aarch64.dmg`
-- Windows: `Ligpit_0.1.0_x64-setup.exe`
+- Mac: `Ligpit_0.2.0_aarch64.dmg`
+- Windows: `Ligpit_0.2.0_x64-setup.exe`
 
 Check the checksum before opening the file. Steps are in
 [Check the download](#check-the-download-sha256sumstxt) below.
 
 ## Install on a Mac
 
-1. Double-click `Ligpit_0.1.0_aarch64.dmg`. A window opens showing **Ligpit**
+1. Double-click `Ligpit_0.2.0_aarch64.dmg`. A window opens showing **Ligpit**
    and a link to the **Applications** folder.
 2. Drag **Ligpit** onto the **Applications** link, then eject the Ligpit disk
    image.
@@ -99,7 +104,7 @@ on for everything else.
 **Windows has not been tried by hand yet.** The steps below follow Microsoft's
 documentation, but the exact dialogs may look different on your PC.
 
-1. Double-click `Ligpit_0.1.0_x64-setup.exe`.
+1. Double-click `Ligpit_0.2.0_x64-setup.exe`.
 2. Windows may show a blue box saying **“Windows protected your PC”**. Click
    **More info**, then click **Run anyway**.
 3. Follow the installer. It installs Ligpit for your user account only, not
@@ -143,22 +148,22 @@ command for the Mac file:
 
 ```sh
 cd ~/Downloads
-shasum -a 256 Ligpit_0.1.0_aarch64.dmg
+shasum -a 256 Ligpit_0.2.0_aarch64.dmg
 ```
 
 Compare the 64 characters it prints with the line in `SHA256SUMS.txt` that
-ends in `Ligpit_0.1.0_aarch64.dmg`. They should be exactly the same.
+ends in `Ligpit_0.2.0_aarch64.dmg`. They should be exactly the same.
 
 **On Windows:** open **PowerShell**, go to your Downloads folder, and run the
 command for the Windows file:
 
 ```powershell
 cd $HOME\Downloads
-Get-FileHash .\Ligpit_0.1.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Ligpit_0.2.0_x64-setup.exe -Algorithm SHA256
 ```
 
 Compare the **Hash** value it prints with the line in `SHA256SUMS.txt` that
-ends in `Ligpit_0.1.0_x64-setup.exe`. Upper and lower case letters do not
+ends in `Ligpit_0.2.0_x64-setup.exe`. Upper and lower case letters do not
 matter.
 
 If the fingerprint does not match, do not open the file. Delete it, download
@@ -172,6 +177,12 @@ Ligpit does not have an account, cloud service, telemetry or ads. It reads
 papers on your own computer. Reading, filing, search, QR codes and reminders
 never use the internet. Checking for a new version is the only time Ligpit
 itself uses the internet, and only when you allow it.
+
+A check asks GitHub for one fixed file. The request says it comes from Ligpit.
+It does not say which version or which computer you have, carries no ID and no
+cookie, and nothing about your papers. GitHub sees your internet address, as
+with any website. If you press **Update**, Ligpit downloads the new version from
+GitHub the same way.
 
 When you choose a folder, your filed papers live there as ordinary files that
 you can open with or without Ligpit. Ligpit also keeps a hidden `.ligpit`
