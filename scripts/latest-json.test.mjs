@@ -127,11 +127,15 @@ test('CLI writes and verifies latest.json and the signing CLI names its version'
   }
 });
 
-test('the checked-in updater public key is the agreed placeholder until the owner sets it', () => {
-  assert.equal(configuredPublicKey(repoRoot), PLACEHOLDER);
+test('the checked-in updater public key is the placeholder, refused, or a readable key', () => {
+  // The owner's key has to be able to land without turning a required check red.
   const result = checkUpdateKey(repoRoot);
-  assert.equal(result.ok, false);
-  assert.match(result.reason, /LIGPIT_UPDATE_PUBLIC_KEY_NOT_SET/);
+  if (configuredPublicKey(repoRoot) === PLACEHOLDER) {
+    assert.equal(result.ok, false);
+    assert.match(result.reason, /LIGPIT_UPDATE_PUBLIC_KEY_NOT_SET/);
+  } else {
+    assert.deepEqual(result, { ok: true, reason: '' });
+  }
 });
 
 test('the real signing CLI can make a signature whose trusted comment names the version', () => {
@@ -183,7 +187,10 @@ test('release workflow keeps signing secrets only in the signing steps and verif
   const releaseConf = JSON.parse(readFileSync(join(repoRoot, 'src-tauri', 'tauri.release.conf.json'), 'utf8'));
   assert.equal(releaseConf.bundle.createUpdaterArtifacts, true);
   const mainConf = JSON.parse(readFileSync(join(repoRoot, 'src-tauri', 'tauri.conf.json'), 'utf8'));
-  assert.equal(mainConf.plugins.updater.pubkey, PLACEHOLDER);
+  // The placeholder before the owner's key is in, a readable public key after.
+  if (mainConf.plugins.updater.pubkey !== PLACEHOLDER) {
+    assert.deepEqual(checkUpdateKey(repoRoot), { ok: true, reason: '' });
+  }
   assert.deepEqual(mainConf.plugins.updater.endpoints, ['https://github.com/daydreamingprince/ligpit/releases/latest/download/latest.json']);
   assert.equal(mainConf.plugins.updater.requireSignedVersion, true);
   assert.equal(mainConf.plugins.updater.windows.installMode, 'passive');
@@ -443,4 +450,29 @@ test('releasing guide says not to mark a real release pre-release because releas
   assert.match(guide, /`\/releases\/latest` skips \*\*drafts\*\* and \*\*pre-releases\*\*/);
   assert.match(guide, /leave \*\*Set as a pre-release\*\* unchecked and publish it/);
   assert.match(guide, /0\.1\.0 app has no updater/);
+});
+
+const releaseWorkflow = () => readFileSync(join(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8').replace(/\r\n/g, '\n');
+
+test('every release upload takes its files from one folder, so the download is flat', () => {
+  // upload-artifact keeps folders below the deepest one the paths share, and
+  // the release checks read the downloaded folder without looking below it.
+  const uploads = releaseWorkflow().split(/^ {6}- /m).filter((step) => step.includes('actions/upload-artifact@'));
+  assert.equal(uploads.length, 4);
+  for (const step of uploads) {
+    const block = step.match(/^ {10}path: \|\n((?: {12}.*\n)+)/m);
+    const single = step.match(/^ {10}path: (?!\|)(.+)$/m);
+    const paths = block ? block[1].trim().split('\n').map((line) => line.trim()) : [single[1].trim()];
+    const folders = new Set(paths.map((path) => path.slice(0, path.lastIndexOf('/'))));
+    assert.equal(folders.size, 1, `${[...folders].join(' and ')} in ${step.split('\n')[0]}`);
+  }
+});
+
+test('no release job carries the name of a check the release waits for', async () => {
+  // Otherwise a failed release or trial run on the tagged commit counts as the
+  // newest macos or windows check and stops every later run of that commit.
+  const { REQUIRED_CHECKS } = await import('./release-checks.mjs');
+  const names = [...releaseWorkflow().matchAll(/^ {4}name: (.+)$/gm)].map((match) => match[1].trim());
+  assert.ok(names.length >= 5);
+  for (const name of names) assert.ok(!REQUIRED_CHECKS.includes(name), name);
 });

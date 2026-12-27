@@ -82,9 +82,12 @@ export function setVersion(root, newVersion) {
     packageLock.packages[''].version = newVersion;
     files.set('package-lock.json', jsonText(packageLock));
 
-    const tauriConfig = readJson(base, 'src-tauri/tauri.conf.json', files);
-    tauriConfig.version = newVersion;
-    files.set('src-tauri/tauri.conf.json', jsonText(tauriConfig));
+    // Only the version changes here: writing the JSON again would reflow the file.
+    const tauriConfig = readFileSync(join(base, 'src-tauri/tauri.conf.json'), 'utf8');
+    files.set(
+      'src-tauri/tauri.conf.json',
+      tauriConfig.replace(`"version": "${from}"`, () => `"version": "${newVersion}"`),
+    );
 
     const cargoToml = readFileSync(join(base, 'src-tauri/Cargo.toml'), 'utf8');
     files.set('src-tauri/Cargo.toml', replaceCargoPackageVersion(cargoToml, newVersion));
