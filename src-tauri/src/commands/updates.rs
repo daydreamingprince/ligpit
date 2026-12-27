@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// In-memory state for one app run: the release a check found (never supplied
 /// by the page) and the cancel switch for a download in progress.
@@ -371,13 +371,19 @@ fn run_install(
     prepared: &updates::PreparedInstall,
     opts: &CheckOptions<'_>,
 ) -> Result<(), CommandError> {
-    run_install_with(app, state, prepared, |prepared| {
-        if super::take_fail_next_update_install() {
-            Err(UpdateError::InstallFailed)
-        } else {
-            updates::install_prepared(app, opts, prepared)
-        }
-    })
+    run_install_with(
+        app,
+        state,
+        prepared,
+        |prepared| {
+            if super::take_fail_next_update_install() {
+                Err(UpdateError::InstallFailed)
+            } else {
+                updates::install_prepared(app, opts, prepared)
+            }
+        },
+        || show_again_after_failed_install(app),
+    )
 }
 
 fn run_install_with<R: tauri::Runtime>(
@@ -385,8 +391,28 @@ fn run_install_with<R: tauri::Runtime>(
     state: &Arc<AppState>,
     prepared: &updates::PreparedInstall,
     install: impl FnOnce(&updates::PreparedInstall) -> Result<(), UpdateError>,
+    come_back: impl FnOnce(),
 ) -> Result<(), CommandError> {
-    run_install_with_relaunch(app, state, prepared, install, relaunch_now)
+    let result = run_install_with_relaunch(app, state, prepared, install, relaunch_now);
+    if result.is_err() {
+        come_back();
+    }
+    result
+}
+
+/// On Windows the updater hides every window and removes the notification-area
+/// icon before it starts the installer. If the installer then does not start,
+/// both have to be put back or Ligpit runs where nobody can see it.
+fn show_again_after_failed_install(app: &AppHandle) {
+    let was_shown = app
+        .try_state::<crate::login_start::WindowVisibility>()
+        .is_none_or(|visibility| visibility.is_shown());
+    if was_shown {
+        crate::single_instance::show_main_window(app);
+    }
+    if let Some(login) = app.try_state::<Arc<crate::login_start::LoginStart>>() {
+        crate::login_start::sync_windows_tray(app, login.is_enabled().unwrap_or(false));
+    }
 }
 
 fn relaunch_now() -> bool {
@@ -823,6 +849,36 @@ mod tests {
         );
         assert!(installed.get());
         assert!(relaunched.get());
+    }
+
+    #[test]
+    fn a_failed_install_brings_the_hidden_window_back() {
+        let temp = tempfile::tempdir().expect("temp");
+        let app_data = temp.path().join("app-data");
+        let state = Arc::new(AppState::new(
+            &app_data,
+            Arc::new(crate::ocr::UnavailableEngine),
+        ));
+        let prepared = updates::PreparedInstall {
+            release: updates::CachedUpdate {
+                version: "0.2.0".to_string(),
+                date: "2026-12-25".to_string(),
+                notes: "Notes.".to_string(),
+                raw_json: serde_json::json!({}),
+            },
+            bytes: b"signed package bytes".to_vec(),
+        };
+        let app = mock_handle();
+        let came_back = std::cell::Cell::new(false);
+        run_install_with(
+            &app,
+            &state,
+            &prepared,
+            |_| Err(UpdateError::InstallFailed),
+            || came_back.set(true),
+        )
+        .expect_err("install fails");
+        assert!(came_back.get(), "the window must be shown again");
     }
 
     #[test]
