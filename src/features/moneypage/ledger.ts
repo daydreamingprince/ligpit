@@ -19,6 +19,10 @@ export function why(p: BookPaper): Why | null {
 /** Papers missing from every total because their record could not be used. They have no date, so any month may miss them. */
 export const unreadPapers = (book: Book) => book.problems.filter((p) => p.id !== null);
 
+export const placesIn = (p: BookPaper) => p.places ?? placesOf(p.currency);
+/** Saved with other places than the currency has, such as 12.50 in yen. */
+export const oddPlaces = (p: BookPaper) => placesIn(p) !== placesOf(p.currency);
+
 export const shopOf = (p: BookPaper) => p.store?.trim() || p.item?.trim() || 'No shop name';
 
 export interface Total {
@@ -158,11 +162,12 @@ const REASONS: Record<Why, string> = { noDirection: 'money out or in not known',
 export function csvRows(of: MonthBook, unread: BookProblem[] = []): string[][] {
   const rows = [['Date', 'Shop', 'What', 'Drawer', 'Amount', 'Currency', 'Counted', 'Why not']];
   const add = (p: BookPaper, counted: boolean, reason: string) => {
-    const amount = p.totalMinor === null ? '' : toDecimal(BigInt(p.totalMinor), placesOf(p.currency));
+    const amount = p.totalMinor === null ? '' : toDecimal(BigInt(p.totalMinor), placesIn(p));
     rows.push([p.date ?? '', shopOf(p), p.item ?? '', p.drawer ?? '', amount, p.currency ?? '', counted ? 'yes' : 'no', reason]);
   };
+  const twice = new Set(of.doubles.flatMap((d) => d.ids));
   for (const p of of.lines) {
-    add(p, true, '');
+    add(p, true, twice.has(p.id) ? 'may be the same payment as another line' : '');
     for (const same of of.folded.get(p.id) ?? []) add(same, false, 'same payment as the line above');
   }
   for (const p of of.waiting) add(p, false, REASONS[why(p)!]);

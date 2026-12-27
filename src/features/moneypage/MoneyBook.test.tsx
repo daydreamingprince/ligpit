@@ -89,3 +89,40 @@ it('offers no PDF and no printing while the app has neither', async () => {
   expect(tauriCore.print).toBeUndefined();
   expect(tauriCore.savePdf).toBeUndefined();
 });
+
+describe('an amount saved with other decimal places than its currency has', () => {
+  // The record keeps 12.50 when the currency becomes yen, which has no cents, and marks it to be checked.
+  const odd = () => paper({ totalMinor: '1250', places: 2, currency: 'JPY', amountNeedsCheck: true });
+
+  it('is shown as saved, never a hundred times larger', async () => {
+    const core = await open({ papers: [odd()] });
+    expect(document.body.textContent).not.toContain('1,250');
+    expect(screen.getByRole('article', { name: /Spending/ }).textContent).toContain('JPY 12.50');
+    await click(/Settle them one by one/);
+    expect(screen.getByRole('textbox', { name: 'Amount' })).toHaveProperty('value', '12.50');
+    await click('That’s right');
+    expect(core.set).not.toHaveBeenCalled();
+    await click('Save CSV');
+    expect(vi.mocked(core.saveCsv).mock.calls[0]![1][1]![4]).toBe('12.50');
+  });
+
+  it('keeps a true whole amount when confirmed', async () => {
+    const core = await open({ papers: [{ ...odd(), totalMinor: '1200' }] });
+    await click(/Settle them one by one/);
+    await click('That’s right');
+    expect(core.set).toHaveBeenCalledWith(1, { totalMinor: '12', currency: 'JPY' });
+  });
+});
+
+it('marks in the CSV the payments that may be counted twice', async () => {
+  const core = await open({
+    papers: [paper(), paper({ id: 2 })],
+    doubles: [{ ids: [1, 2], countId: 2, reason: 'Same shop.', decision: null }],
+  });
+  await click('Year');
+  await click('Save CSV');
+  expect(vi.mocked(core.saveCsv).mock.calls[0]![1].slice(1).map((row) => row.slice(6))).toEqual([
+    ['yes', 'may be the same payment as another line'],
+    ['yes', 'may be the same payment as another line'],
+  ]);
+});

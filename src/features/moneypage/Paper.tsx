@@ -3,13 +3,11 @@ import { useEffect, useState } from 'react';
 import { getFile, type FileView } from '../../lib/ipc';
 import { formatDate } from '../desk/format';
 import { PageCanvas } from '../desk/PageCanvas';
-import { formatMoney, formatNumber } from '../money/money';
 import type { BookPaper } from './core';
 import { shopOf } from './ledger';
-import { COVERED, plural } from './sheet';
+import { COVERED, plural, written } from './sheet';
 
-export const amountOf = (p: BookPaper, covered: boolean) =>
-  p.totalMinor === null ? 'no amount' : covered ? COVERED : p.currency ? formatMoney(BigInt(p.totalMinor), p.currency) : formatNumber(BigInt(p.totalMinor), null);
+export const amountOf = (p: BookPaper, covered: boolean) => (p.totalMinor === null ? 'no amount' : covered ? COVERED : written(p));
 
 export const dayOf = (p: BookPaper) => (p.date ? formatDate(p.date) : 'No date');
 

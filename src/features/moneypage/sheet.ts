@@ -1,8 +1,8 @@
 // The receipt as rows of words. The screen draws these, and the core draws the same ones into a PDF,
 // so what is saved is what was read.
-import { currencyName, formatMoney, formatNumber } from '../money/money';
+import { currencyName, formatMoney, formatNumber, toDecimal } from '../money/money';
 import type { Book, BookPaper } from './core';
-import { addMonths, compare, groups, monthBook, monthName, monthWord, MONTHS, monthsUsed, onSide, openDoubtful, shopOf, totalsOf, unreadPapers, why, type By, type Why, type Way } from './ledger';
+import { addMonths, compare, groups, monthBook, monthName, monthWord, MONTHS, monthsUsed, oddPlaces, placesIn, onSide, openDoubtful, shopOf, totalsOf, unreadPapers, why, type By, type Why, type Way } from './ledger';
 
 export const COVERED = '•••';
 
@@ -36,9 +36,15 @@ export const UNREAD = {
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
+/** A paper's own amount. With odd places it is written as saved, so it is never scaled by a guess. */
+export const written = (p: BookPaper) => {
+  const minor = BigInt(p.totalMinor!);
+  if (oddPlaces(p)) return `${p.currency ?? ''} ${toDecimal(minor, placesIn(p))}`.trim();
+  return p.currency ? formatMoney(minor, p.currency) : formatNumber(minor, null);
+};
+
 const amounts = (covered: boolean) => ({
   money: (minor: bigint, currency: string) => (covered ? COVERED : formatMoney(minor, currency)),
-  number: (minor: bigint, currency: string | null) => (covered ? COVERED : formatNumber(minor, currency)),
 });
 
 export const notCounted = (n: number) => `${plural(n, 'paper is', 'papers are')} not counted`;
@@ -67,7 +73,7 @@ const dayMonth = (date: string | null) => (date ? `${Number(date.slice(8))} ${mo
 
 export function monthSheet(book: Book, month: string, way: Way, layout: Layout, covered: boolean): SheetRow[] {
   const of = monthBook(book, month, way);
-  const { money, number } = amounts(covered);
+  const { money } = amounts(covered);
   const rows: SheetRow[] = [
     { kind: 'head', text: `${way === 'in' ? 'Money in' : 'Spending'} · ${monthName(month)}` },
     { kind: 'head', text: 'From papers you filed. Nothing else.', dim: true },
@@ -76,7 +82,7 @@ export function monthSheet(book: Book, month: string, way: Way, layout: Layout, 
   ];
   const doubtful = openDoubtful(book);
   const paperRow = (p: BookPaper, extra = ''): SheetRow => {
-    const amount = p.totalMinor === null ? '?' : p.currency ? money(BigInt(p.totalMinor), p.currency) : number(BigInt(p.totalMinor), null);
+    const amount = p.totalMinor === null ? '?' : covered ? COVERED : written(p);
     const refund = p.totalMinor?.startsWith('-') ? 'Refund' : '';
     const under = [extra, refund, p.drawer ?? 'No drawer', p.type && p.type !== p.drawer ? p.type : ''].filter(Boolean).join(' · ');
     return {

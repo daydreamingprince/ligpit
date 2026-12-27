@@ -1,9 +1,9 @@
 // One uncounted paper at a time: look at it, say what it shows, go to the next. Nothing is filled in by guessing.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { MoneySetChanges } from '../../lib/ipc';
-import { COMMON, currencyName, formatNumber, parseTyped, placesOf, toMinor } from '../money/money';
+import { COMMON, currencyName, formatNumber, parseTyped, placesOf, toDecimal, toMinor } from '../money/money';
 import type { BookPaper } from './core';
-import { shopOf, why } from './ledger';
+import { oddPlaces, placesIn, shopOf, why } from './ledger';
 import { amountOf, dayOf, Picture } from './Paper';
 import { WHY } from './sheet';
 
@@ -33,7 +33,7 @@ export function Settle({ paper, at, of, used, covered, onAnswer, onSkip, onLook,
   const reason = why(paper)!;
   const read = () => {
     if (paper.totalMinor === null) return '';
-    return formatNumber(BigInt(paper.totalMinor), paper.currency);
+    return oddPlaces(paper) ? toDecimal(BigInt(paper.totalMinor), placesIn(paper)) : formatNumber(BigInt(paper.totalMinor), paper.currency);
   };
   const [amount, setAmount] = useState(read);
   const [code, setCode] = useState(paper.currency ?? '');

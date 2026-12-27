@@ -25,6 +25,8 @@ export interface BookPaper extends Omit<MoneyPaper, 'totalMinor' | 'moneyDirecti
   moneyDirection: MoneyDirection | null;
   /** Whole smallest units as text, or null when the paper has no amount. */
   totalMinor: string | null;
+  /** Decimal places of `totalMinor` as saved. Only a paper still to be checked can differ from its currency. */
+  places?: number;
   drawer: Shelf | null;
 }
 

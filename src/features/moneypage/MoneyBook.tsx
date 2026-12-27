@@ -197,7 +197,7 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
     const parts = months.map((m) => monthBook(book, m, way));
     // Undated papers wait in every month; in a year's file they are listed once.
     const waitingOnce = [...new Map(parts.flatMap((p) => p.waiting).map((p) => [p.id, p])).values()];
-    const all = { ...parts[0]!, lines: parts.flatMap((p) => p.lines), waiting: waitingOnce };
+    const all = { ...parts[0]!, lines: parts.flatMap((p) => p.lines), waiting: waitingOnce, doubles: parts.flatMap((p) => p.doubles) };
     void save(() => core.saveCsv(`${fileName}.csv`, csvRows(all, unreadPapers(book))), 'The CSV couldn’t be saved. Try again.');
   };
   const savePdf = () => void save(() => core.savePdf!(`${fileName}.pdf`, rows), 'The PDF couldn’t be saved. Try again.');
