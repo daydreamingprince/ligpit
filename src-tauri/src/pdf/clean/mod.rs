@@ -699,10 +699,6 @@ pub(super) fn is_web_uri(bytes: &[u8]) -> bool {
     !rest.is_empty()
 }
 
-fn int(d: &Dictionary, key: &[u8]) -> Option<i64> {
-    d.get(key).ok().and_then(|v| v.as_i64().ok())
-}
-
 fn is_plain_number(object: &Object) -> bool {
     matches!(object, Object::Integer(_) | Object::Real(_))
 }
@@ -722,6 +718,21 @@ pub(super) fn valid_user_unit(object: &Object) -> bool {
         Object::Integer(value) => *value > 0,
         Object::Real(value) => value.is_finite() && *value > 0.0,
         _ => false,
+    }
+}
+
+pub(super) fn non_zero_number(object: &Object) -> bool {
+    match object {
+        Object::Integer(value) => *value != 0,
+        Object::Real(value) => value.is_finite() && *value != 0.0,
+        _ => false,
+    }
+}
+
+pub(super) fn plain_int(object: &Object) -> Option<i64> {
+    match object {
+        Object::Integer(value) => Some(*value),
+        _ => None,
     }
 }
 

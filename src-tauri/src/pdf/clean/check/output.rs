@@ -564,12 +564,31 @@ impl<'a> BOutputChecker<'a> {
             b_nm(&stream.dict, b"Subtype") == Some(b"Form".as_slice()),
             "form Subtype is missing or wrong"
         );
+        if let Ok(value) = stream.dict.get(b"FormType") {
+            need!(
+                UnexpectedStructure,
+                matches!(value, Object::Integer(1)),
+                "form FormType is not 1"
+            );
+        }
         let bbox = b_req(&stream.dict, b"BBox", C::UnexpectedEntry, "form lacks BBox")?;
         need!(
             UnexpectedEntry,
-            matches!(bbox, Object::Array(_)),
-            "form BBox is not an array"
+            valid_number_array(bbox, Some(4)),
+            "form BBox is not four numbers"
         );
+        if let Ok(value) = stream.dict.get(b"Matrix") {
+            need!(
+                UnexpectedStructure,
+                valid_number_array(value, Some(6)),
+                "form Matrix is not six numbers"
+            );
+        }
+        if let Ok(value) = stream.dict.get(b"Group") {
+            let group = b_dict(self.resolve(value)?)?;
+            b_allowed(group, &["Type", "S", "CS", "I", "K"])?;
+            clean_group_dict(group)?;
+        }
         self.check_stream_fp(stream)?;
         let bytes = b_decode(stream)?;
         for (key, value) in stream.dict.iter() {
@@ -666,6 +685,49 @@ impl<'a> BOutputChecker<'a> {
                     b_int(&stream.dict, b"PatternType") == Some(1),
                     "tiling pattern has the wrong PatternType"
                 );
+                for (key, allowed) in [
+                    (b"PaintType".as_slice(), &[1, 2][..]),
+                    (b"TilingType".as_slice(), &[1, 2, 3][..]),
+                ] {
+                    if let Ok(value) = stream.dict.get(key) {
+                        need!(
+                            UnexpectedStructure,
+                            plain_int(value).is_some_and(|number| allowed.contains(&number)),
+                            "tiling pattern integer field is out of range"
+                        );
+                    }
+                }
+                let bbox = b_req(
+                    &stream.dict,
+                    b"BBox",
+                    C::UnexpectedEntry,
+                    "tiling pattern lacks BBox",
+                )?;
+                need!(
+                    UnexpectedStructure,
+                    valid_number_array(bbox, Some(4)),
+                    "tiling pattern BBox is not four numbers"
+                );
+                for key in [b"XStep".as_slice(), b"YStep"] {
+                    let value = b_req(
+                        &stream.dict,
+                        key,
+                        C::UnexpectedEntry,
+                        "tiling pattern lacks step",
+                    )?;
+                    need!(
+                        UnexpectedStructure,
+                        non_zero_number(value),
+                        "tiling pattern step is not a nonzero number"
+                    );
+                }
+                if let Ok(value) = stream.dict.get(b"Matrix") {
+                    need!(
+                        UnexpectedStructure,
+                        valid_number_array(value, Some(6)),
+                        "tiling pattern Matrix is not six numbers"
+                    );
+                }
                 self.check_stream_fp(stream)?;
                 let bytes = b_decode(stream)?;
                 for (key, value) in stream.dict.iter() {
@@ -706,6 +768,11 @@ impl<'a> BOutputChecker<'a> {
                     self.validate_extgstate(value, depth + 1)?;
                 }
                 if let Ok(value) = dict.get(b"Matrix") {
+                    need!(
+                        UnexpectedStructure,
+                        valid_number_array(value, Some(6)),
+                        "shading pattern Matrix is not six numbers"
+                    );
                     self.validate_support(value, depth + 1)?;
                 }
                 Ok(())

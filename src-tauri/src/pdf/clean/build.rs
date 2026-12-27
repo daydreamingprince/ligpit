@@ -273,6 +273,45 @@ impl Cleaner<'_, '_> {
             nm(&stream.dict, b"Subtype") == Some(b"Form".as_slice()),
             "XObject is not a Form"
         );
+        if let Ok(kind) = stream.dict.get(b"Type") {
+            need!(
+                UnsupportedStructure,
+                kind.as_name().ok() == Some(b"XObject".as_slice()),
+                "Form Type is not XObject"
+            );
+        }
+        if let Ok(value) = stream.dict.get(b"FormType") {
+            need!(
+                UnsupportedStructure,
+                plain_int(value) == Some(1),
+                "FormType is not 1"
+            );
+        }
+        let bbox = req(
+            &stream.dict,
+            b"BBox",
+            C::UnsupportedStructure,
+            "Form XObject lacks BBox",
+        )?;
+        need!(
+            UnsupportedStructure,
+            valid_number_array(bbox, Some(4)),
+            "Form BBox is not four numbers"
+        );
+        if let Ok(value) = stream.dict.get(b"Matrix") {
+            need!(
+                UnsupportedStructure,
+                valid_number_array(value, Some(6)),
+                "Form Matrix is not six numbers"
+            );
+        }
+        let group = match stream.dict.get(b"Group") {
+            Ok(value) => match self.deref_id(value)?.1 {
+                Object::Dictionary(dict) => Some(clean_group_dict(&dict)?),
+                _ => return fail(C::UnsupportedStructure, "Form Group is not a dictionary"),
+            },
+            Err(_) => None,
+        };
         self.enter_content(id)?;
         let result = (|| {
             let bytes = self.decode(&stream)?;
@@ -287,16 +326,16 @@ impl Cleaner<'_, '_> {
             let mut fresh = Dictionary::new();
             fresh.set("Type", Object::Name(b"XObject".to_vec()));
             fresh.set("Subtype", Object::Name(b"Form".to_vec()));
-            self.copy_keys(
-                &mut fresh,
-                &stream.dict,
-                &["FormType", "BBox", "Matrix", "Group"],
-            )?;
-            need!(
-                UnsupportedStructure,
-                fresh.get(b"BBox").is_ok(),
-                "Form XObject lacks BBox"
-            );
+            if let Ok(value) = stream.dict.get(b"FormType") {
+                fresh.set("FormType", Object::Integer(plain_int(value).unwrap_or(1)));
+            }
+            fresh.set("BBox", bbox.clone());
+            if let Ok(value) = stream.dict.get(b"Matrix") {
+                fresh.set("Matrix", value.clone());
+            }
+            if let Some(group) = group {
+                fresh.set("Group", Object::Dictionary(group));
+            }
             if let Some(resources) = built.into_dictionary() {
                 fresh.set("Resources", Object::Dictionary(resources));
             }
@@ -351,11 +390,64 @@ impl Cleaner<'_, '_> {
         let (id, resolved) = self.deref_id(value)?;
         match resolved {
             Object::Stream(stream) => {
+                if let Ok(value) = stream.dict.get(b"Type") {
+                    need!(
+                        UnsupportedStructure,
+                        value.as_name().ok() == Some(b"Pattern".as_slice()),
+                        "pattern Type is not Pattern"
+                    );
+                }
+                if let Ok(value) = stream.dict.get(b"PatternType") {
+                    need!(
+                        UnsupportedStructure,
+                        plain_int(value) == Some(1),
+                        "pattern stream is not a tiling pattern"
+                    );
+                }
+                for (key, allowed) in [
+                    (b"PaintType".as_slice(), &[1, 2][..]),
+                    (b"TilingType".as_slice(), &[1, 2, 3][..]),
+                ] {
+                    if let Ok(value) = stream.dict.get(key) {
+                        need!(
+                            UnsupportedStructure,
+                            plain_int(value)
+                                .is_some_and(|number| allowed.contains(&number)),
+                            "pattern integer field is out of range"
+                        );
+                    }
+                }
+                let bbox = req(
+                    &stream.dict,
+                    b"BBox",
+                    C::UnsupportedStructure,
+                    "tiling pattern lacks BBox",
+                )?;
                 need!(
                     UnsupportedStructure,
-                    int(&stream.dict, b"PatternType").unwrap_or(1) == 1,
-                    "pattern stream is not a tiling pattern"
+                    valid_number_array(bbox, Some(4)),
+                    "pattern BBox is not four numbers"
                 );
+                for key in [b"XStep".as_slice(), b"YStep"] {
+                    let value = req(
+                        &stream.dict,
+                        key,
+                        C::UnsupportedStructure,
+                        "tiling pattern lacks step",
+                    )?;
+                    need!(
+                        UnsupportedStructure,
+                        non_zero_number(value),
+                        "pattern step is not a nonzero number"
+                    );
+                }
+                if let Ok(value) = stream.dict.get(b"Matrix") {
+                    need!(
+                        UnsupportedStructure,
+                        valid_number_array(value, Some(6)),
+                        "pattern Matrix is not six numbers"
+                    );
+                }
                 self.enter_content(id)?;
                 let result = (|| {
                     let bytes = self.decode(&stream)?;
@@ -368,18 +460,18 @@ impl Cleaner<'_, '_> {
                     let mut built = BuiltResources::default();
                     self.scan_content(&operations, resources, &mut built)?;
                     let mut fresh = dictionary! { "Type" => "Pattern", "PatternType" => 1 };
-                    self.copy_keys(
-                        &mut fresh,
-                        &stream.dict,
-                        &[
-                            "PaintType",
-                            "TilingType",
-                            "BBox",
-                            "XStep",
-                            "YStep",
-                            "Matrix",
-                        ],
-                    )?;
+                    for key in [
+                        b"PaintType".as_slice(),
+                        b"TilingType",
+                        b"BBox",
+                        b"XStep",
+                        b"YStep",
+                        b"Matrix",
+                    ] {
+                        if let Ok(value) = stream.dict.get(key) {
+                            fresh.set(key.to_vec(), value.clone());
+                        }
+                    }
                     if let Some(resources) = built.into_dictionary() {
                         fresh.set("Resources", Object::Dictionary(resources));
                     }
@@ -389,11 +481,27 @@ impl Cleaner<'_, '_> {
                 result.map(Object::Reference)
             }
             Object::Dictionary(pattern) => {
-                need!(
-                    UnsupportedStructure,
-                    int(&pattern, b"PatternType").unwrap_or(2) == 2,
-                    "pattern dictionary has an unsupported type"
-                );
+                if let Ok(value) = pattern.get(b"Type") {
+                    need!(
+                        UnsupportedStructure,
+                        value.as_name().ok() == Some(b"Pattern".as_slice()),
+                        "pattern Type is not Pattern"
+                    );
+                }
+                if let Ok(value) = pattern.get(b"PatternType") {
+                    need!(
+                        UnsupportedStructure,
+                        plain_int(value) == Some(2),
+                        "pattern dictionary has an unsupported type"
+                    );
+                }
+                if let Ok(value) = pattern.get(b"Matrix") {
+                    need!(
+                        UnsupportedStructure,
+                        valid_number_array(value, Some(6)),
+                        "pattern Matrix is not six numbers"
+                    );
+                }
                 let mut fresh = dictionary! { "Type" => "Pattern", "PatternType" => 2 };
                 let shading = req(
                     &pattern,
@@ -403,7 +511,9 @@ impl Cleaner<'_, '_> {
                 )?;
                 let shading = self.import_shading(shading)?;
                 fresh.set("Shading", shading);
-                self.copy_keys(&mut fresh, &pattern, &["Matrix"])?;
+                if let Ok(value) = pattern.get(b"Matrix") {
+                    fresh.set("Matrix", value.clone());
+                }
                 if let Ok(value) = pattern.get(b"ExtGState") {
                     fresh.set("ExtGState", self.import_extgstate(value, caller)?);
                 }

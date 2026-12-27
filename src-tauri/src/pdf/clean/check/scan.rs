@@ -159,6 +159,63 @@ impl<'a> SrcScan<'a> {
         let doc = self.doc;
         match b_obj(doc, object)? {
             Object::Stream(stream) => {
+                if let Ok(value) = stream.dict.get(b"Type") {
+                    need!(
+                        UnsupportedStructure,
+                        value.as_name().ok() == Some(b"Pattern".as_slice()),
+                        "pattern Type is not Pattern"
+                    );
+                }
+                if let Ok(value) = stream.dict.get(b"PatternType") {
+                    need!(
+                        UnsupportedStructure,
+                        plain_int(value) == Some(1),
+                        "pattern stream is not a tiling pattern"
+                    );
+                }
+                for (key, allowed) in [
+                    (b"PaintType".as_slice(), &[1, 2][..]),
+                    (b"TilingType".as_slice(), &[1, 2, 3][..]),
+                ] {
+                    if let Ok(value) = stream.dict.get(key) {
+                        need!(
+                            UnsupportedStructure,
+                            plain_int(value).is_some_and(|number| allowed.contains(&number)),
+                            "pattern integer field is out of range"
+                        );
+                    }
+                }
+                let bbox = b_req(
+                    &stream.dict,
+                    b"BBox",
+                    C::UnsupportedStructure,
+                    "tiling pattern lacks BBox",
+                )?;
+                need!(
+                    UnsupportedStructure,
+                    valid_number_array(bbox, Some(4)),
+                    "pattern BBox is not four numbers"
+                );
+                for key in [b"XStep".as_slice(), b"YStep"] {
+                    let value = b_req(
+                        &stream.dict,
+                        key,
+                        C::UnsupportedStructure,
+                        "tiling pattern lacks step",
+                    )?;
+                    need!(
+                        UnsupportedStructure,
+                        non_zero_number(value),
+                        "pattern step is not a nonzero number"
+                    );
+                }
+                if let Ok(value) = stream.dict.get(b"Matrix") {
+                    need!(
+                        UnsupportedStructure,
+                        valid_number_array(value, Some(6)),
+                        "pattern Matrix is not six numbers"
+                    );
+                }
                 if let Some(id) = id {
                     need!(
                         TooDeepOrCyclic,
@@ -187,6 +244,27 @@ impl<'a> SrcScan<'a> {
                 result
             }
             Object::Dictionary(dict) => {
+                if let Ok(value) = dict.get(b"Type") {
+                    need!(
+                        UnsupportedStructure,
+                        value.as_name().ok() == Some(b"Pattern".as_slice()),
+                        "pattern Type is not Pattern"
+                    );
+                }
+                if let Ok(value) = dict.get(b"PatternType") {
+                    need!(
+                        UnsupportedStructure,
+                        plain_int(value) == Some(2),
+                        "pattern dictionary has an unsupported type"
+                    );
+                }
+                if let Ok(value) = dict.get(b"Matrix") {
+                    need!(
+                        UnsupportedStructure,
+                        valid_number_array(value, Some(6)),
+                        "pattern Matrix is not six numbers"
+                    );
+                }
                 for (key, value) in dict.iter() {
                     match key.as_slice() {
                         b"Shading" => self.support(value, depth + 1)?,
@@ -222,6 +300,46 @@ impl<'a> SrcScan<'a> {
         let stream = b_stream(b_obj(doc, object)?)?;
         let subtype = b_nm(&stream.dict, b"Subtype").map(|name| name.to_vec());
         if subtype.as_deref() == Some(b"Form".as_slice()) {
+            if let Ok(kind) = stream.dict.get(b"Type") {
+                need!(
+                    UnsupportedStructure,
+                    kind.as_name().ok() == Some(b"XObject".as_slice()),
+                    "Form Type is not XObject"
+                );
+            }
+            if let Ok(value) = stream.dict.get(b"FormType") {
+                need!(
+                    UnsupportedStructure,
+                    plain_int(value) == Some(1),
+                    "FormType is not 1"
+                );
+            }
+            let bbox = b_req(
+                &stream.dict,
+                b"BBox",
+                C::UnsupportedStructure,
+                "Form XObject lacks BBox",
+            )?;
+            need!(
+                UnsupportedStructure,
+                valid_number_array(bbox, Some(4)),
+                "Form BBox is not four numbers"
+            );
+            if let Ok(value) = stream.dict.get(b"Matrix") {
+                need!(
+                    UnsupportedStructure,
+                    valid_number_array(value, Some(6)),
+                    "Form Matrix is not six numbers"
+                );
+            }
+            if let Ok(value) = stream.dict.get(b"Group") {
+                match b_obj(doc, value)? {
+                    Object::Dictionary(dict) => {
+                        clean_group_dict(dict)?;
+                    }
+                    _ => return fail(C::UnsupportedStructure, "Form Group is not a dictionary"),
+                }
+            }
             if let Some(id) = id {
                 need!(
                     TooDeepOrCyclic,

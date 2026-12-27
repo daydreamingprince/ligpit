@@ -587,3 +587,312 @@ fn break_annotation_extras_and_removed_notes_are_dropped() {
         .expect("annots");
     assert_eq!(annots.len(), 2, "square and kept web link stay");
 }
+
+fn form_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Dictionary)) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let kept_content = doc.add_object(stream_text(
+        "q 1 0 0 1 40 600 cm /Fm Do Q BT /F1 12 Tf 40 700 Td (KEEP-FORM-PAGE) Tj ET",
+    ));
+    let form_id = form_xobject(&mut doc, "0 0 1 rg 0 0 20 20 re f", None, [0.0, 0.0, 20.0, 20.0]);
+    let mut form_stream = match doc.objects.remove(&form_id).expect("form") {
+        Object::Stream(stream) => stream,
+        _ => panic!("form is not a stream"),
+    };
+    customize(&mut doc, &mut form_stream.dict);
+    doc.objects.insert(form_id, Object::Stream(form_stream));
+    let resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+        "XObject" => dictionary! { "Fm" => form_id },
+    });
+    let removed_content =
+        doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (REMOVED-FORM-PAGE) Tj ET"));
+    let removed_resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
+    let kept_page = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(kept_content),
+        None,
+    ));
+    let removed_page = doc.add_object(page_object(
+        pages_id,
+        Some(removed_resources.into()),
+        Object::Reference(removed_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => Object::Array(vec![
+                Object::Reference(kept_page),
+                Object::Reference(removed_page),
+            ]),
+            "Count" => 2,
+        }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+fn pattern_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Dictionary)) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let kept_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (KEEP-PATTERN-PAGE) Tj ET q /Pattern cs /Pat scn 40 40 80 80 re f Q",
+    ));
+    let mut pattern_dict = dictionary! {
+        "Type" => "Pattern",
+        "PatternType" => 1,
+        "PaintType" => 1,
+        "TilingType" => 1,
+        "BBox" => vec![0.into(), 0.into(), 20.into(), 20.into()],
+        "XStep" => 20,
+        "YStep" => 20,
+    };
+    customize(&mut doc, &mut pattern_dict);
+    let pattern_id = doc.add_object(lopdf::Stream::new(
+        pattern_dict,
+        b"0 0 1 rg 0 0 20 20 re f".to_vec(),
+    ));
+    let resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+        "Pattern" => dictionary! { "Pat" => pattern_id },
+    });
+    let removed_content =
+        doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (REMOVED-PATTERN-PAGE) Tj ET"));
+    let removed_resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
+    let kept_page = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(kept_content),
+        None,
+    ));
+    let removed_page = doc.add_object(page_object(
+        pages_id,
+        Some(removed_resources.into()),
+        Object::Reference(removed_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => Object::Array(vec![
+                Object::Reference(kept_page),
+                Object::Reference(removed_page),
+            ]),
+            "Count" => 2,
+        }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+fn find_form_dict<'a>(doc: &'a Document) -> &'a lopdf::Dictionary {
+    for object in doc.objects.values() {
+        if let Object::Stream(stream) = object {
+            if stream.dict.get(b"Subtype").ok().and_then(|v| v.as_name().ok()) == Some(b"Form") {
+                return &stream.dict;
+            }
+        }
+    }
+    panic!("form missing");
+}
+
+#[test]
+fn break_form_and_pattern_extras_are_sanitized() {
+    let source = form_break_fixture(|doc, form| {
+        let metadata = doc.add_object(lopdf::Stream::new(
+            dictionary! { "Type" => "Metadata", "Subtype" => "XML" },
+            b"<x>FORM-METADATA-MARK</x>".to_vec(),
+        ));
+        form.set("FormType", 1);
+        form.set("Matrix", vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()]);
+        form.set("Metadata", Object::Reference(metadata));
+        form.set("Extra", Object::string_literal("FORM-EXTRA-MARK"));
+        form.set(
+            "Group",
+            Object::Dictionary(dictionary! {
+                "Type" => "Group",
+                "S" => "Transparency",
+                "CS" => "DeviceGray",
+                "I" => true,
+                "K" => false,
+                "Extra" => Object::string_literal("FORM-GROUP-EXTRA-MARK"),
+            }),
+        );
+    });
+    let output = clean_pdf(&source, &[0]).expect("form extras clean");
+    strict_load(&output);
+    assert_kept_pages_render_same(&source, &[0], &output, "form extras");
+    for marker in [
+        "REMOVED-FORM-PAGE",
+        "FORM-METADATA-MARK",
+        "FORM-EXTRA-MARK",
+        "FORM-GROUP-EXTRA-MARK",
+    ] {
+        assert!(places(&output, marker).is_empty(), "form marker {marker} survived");
+    }
+    let doc = strict_load(&output);
+    let form = find_form_dict(&doc);
+    let group = form
+        .get(b"Group")
+        .ok()
+        .and_then(|value| value.as_dict().ok())
+        .expect("form group survives");
+    let keys: Vec<&[u8]> = group.iter().map(|(key, _)| key.as_slice()).collect();
+    assert!(!keys.contains(&b"Extra".as_slice()));
+    assert!(keys.contains(&b"S".as_slice()));
+    assert!(keys.contains(&b"CS".as_slice()));
+    assert_eq!(form.get(b"Matrix").ok().and_then(|v| v.as_array().ok()).map(|a| a.len()), Some(6));
+
+    let pattern_source = pattern_break_fixture(|_doc, pattern| {
+        pattern.set("Matrix", vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()]);
+        pattern.set("Metadata", Object::string_literal("PATTERN-METADATA-MARK"));
+        pattern.set("Extra", Object::string_literal("PATTERN-EXTRA-MARK"));
+        pattern.set(
+            "Group",
+            Object::Dictionary(dictionary! {
+                "S" => "Transparency",
+                "Extra" => Object::string_literal("PATTERN-GROUP-EXTRA-MARK"),
+            }),
+        );
+    });
+    let output = clean_pdf(&pattern_source, &[0]).expect("pattern extras clean");
+    strict_load(&output);
+    assert_kept_pages_render_same(&pattern_source, &[0], &output, "pattern extras");
+    for marker in [
+        "REMOVED-PATTERN-PAGE",
+        "PATTERN-METADATA-MARK",
+        "PATTERN-EXTRA-MARK",
+    ] {
+        assert!(places(&output, marker).is_empty(), "pattern marker {marker} survived");
+    }
+}
+
+#[test]
+fn break_malformed_form_and_pattern_fields_are_refused() {
+    let form_cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "form BBox short",
+            form_break_fixture(|_doc, form| {
+                form.set("BBox", vec![0.into(), 0.into(), 20.into()]);
+            }),
+        ),
+        (
+            "form BBox string entry",
+            form_break_fixture(|_doc, form| {
+                form.set(
+                    "BBox",
+                    vec![
+                        0.into(),
+                        0.into(),
+                        20.into(),
+                        Object::string_literal("FORM-BBOX-STRING-MARK"),
+                    ],
+                );
+            }),
+        ),
+        (
+            "form Matrix string entry",
+            form_break_fixture(|_doc, form| {
+                form.set(
+                    "Matrix",
+                    vec![
+                        1.into(),
+                        0.into(),
+                        0.into(),
+                        1.into(),
+                        Object::string_literal("FORM-MATRIX-STRING-MARK"),
+                        0.into(),
+                    ],
+                );
+            }),
+        ),
+        (
+            "form FormType wrong",
+            form_break_fixture(|_doc, form| {
+                form.set("FormType", 2);
+            }),
+        ),
+        (
+            "form Group bad S",
+            form_break_fixture(|_doc, form| {
+                form.set(
+                    "Group",
+                    Object::Dictionary(dictionary! {
+                        "S" => "Isolated",
+                        "Extra" => Object::string_literal("FORM-GROUP-BAD-S-MARK"),
+                    }),
+                );
+            }),
+        ),
+    ];
+    for (label, source) in form_cases {
+        let error = clean_pdf(&source, &[0]).expect_err(label);
+        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+    }
+
+    let pattern_cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "pattern BBox string",
+            pattern_break_fixture(|_doc, pattern| {
+                pattern.set(
+                    "BBox",
+                    vec![
+                        0.into(),
+                        0.into(),
+                        20.into(),
+                        Object::string_literal("PATTERN-BBOX-MARK"),
+                    ],
+                );
+            }),
+        ),
+        (
+            "pattern XStep string",
+            pattern_break_fixture(|_doc, pattern| {
+                pattern.set("XStep", Object::string_literal("PATTERN-XSTEP-MARK"));
+            }),
+        ),
+        (
+            "pattern YStep zero",
+            pattern_break_fixture(|_doc, pattern| {
+                pattern.set("YStep", 0);
+            }),
+        ),
+        (
+            "pattern PaintType string",
+            pattern_break_fixture(|_doc, pattern| {
+                pattern.set("PaintType", Object::string_literal("PATTERN-PAINTTYPE-MARK"));
+            }),
+        ),
+        (
+            "pattern TilingType wrong",
+            pattern_break_fixture(|_doc, pattern| {
+                pattern.set("TilingType", 9);
+            }),
+        ),
+        (
+            "pattern PatternType wrong",
+            pattern_break_fixture(|_doc, pattern| {
+                pattern.set("PatternType", 2);
+            }),
+        ),
+        (
+            "pattern Matrix short",
+            pattern_break_fixture(|_doc, pattern| {
+                pattern.set("Matrix", vec![1.into(), 0.into(), 0.into()]);
+            }),
+        ),
+    ];
+    for (label, source) in pattern_cases {
+        let error = clean_pdf(&source, &[0]).expect_err(label);
+        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+    }
+}
+
