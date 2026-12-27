@@ -53,14 +53,15 @@ function drawReceipt(c, g, lit) {
   place(g, source, 0, 0, c.width, c.height);
   /* what was read is underlined on the paper itself */
   g.setTransform(k, 0, 0, k, 0, 0);
-  const read = { store: /QUAY HARDWARE/i, item: /wall paint|brush set/i, date: /\d\d\/\d\d\/2026/ };
+  const read = { store: /QUAY HARDWARE/i, item: /wall paint|brush set/i, date: /\d\d\/\d\d\/2026/, amount: /\$73\.03/ };
   for (const [word, re] of Object.entries(read)) {
     for (const t of textsOf(source)) {
       const r = ruleOf(g, t), m = re.exec(r.text);
       if (!m) continue;
-      /* only the date itself is underlined, not the time beside it */
+      /* only the date or the total itself is underlined, not what stands beside it */
       const before = g.measureText(r.text.slice(0, m.index)).width;
-      const x = word === 'date' ? r.x + before : r.x, w = word === 'date' ? g.measureText(m[0]).width : r.w;
+      const part = word === 'date' || word === 'amount';
+      const x = part ? r.x + before : r.x, w = part ? g.measureText(m[0]).width : r.w;
       if (lit === word) { g.globalCompositeOperation = 'multiply'; g.fillStyle = '#F6D57E'; g.fillRect(x - 3, r.y - r.size, w + 6, r.size * 1.35); g.globalCompositeOperation = 'source-over'; }
       g.strokeStyle = '#B24C32';
       g.lineWidth = lit === word ? 3.4 : 2.2;
@@ -188,6 +189,109 @@ function folders(drawer, dark, shelf = 0) {
   });
 }
 
+/* ---------- the amount lifted off the receipt ---------- */
+function drawAmount(c, g, said) {
+  g.fillStyle = '#FBF3DC'; g.fillRect(0, 0, 600, 250);
+  g.strokeStyle = '#B24C32'; g.lineWidth = 8; g.strokeRect(14, 14, 572, 222);
+  g.textAlign = 'center'; g.fillStyle = '#1F1C18';
+  g.font = '500 112px "IBM Plex Mono"'; g.fillText(said ? said.shown : '73.03', 300, 140);
+  g.fillStyle = '#8A321E'; g.font = '600 44px "IBM Plex Sans"';
+  g.fillText(said ? said.code : 'which currency?', 300, 208);
+}
+
+/* ---------- pictures of QR codes, and the tray that sorts them ---------- */
+/* squares that look like a code and say nothing: no reader can read them */
+function noiseCode(g, x, y, side, seed) {
+  const n = 21, k = side / n;
+  let s = seed * 2654435761 % 4294967296;
+  const next = () => (s = (s * 1664525 + 1013904223) % 4294967296) / 4294967296;
+  g.fillStyle = '#1F1C18';
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const corner = (i < 8 && j < 8) || (i > 12 && j < 8) || (i < 8 && j > 12);
+    if (!corner && next() < .47) g.fillRect(x + i * k, y + j * k, k + .5, k + .5);
+  }
+  for (const [i, j] of [[0, 0], [14, 0], [0, 14]]) {
+    g.fillRect(x + i * k, y + j * k, 7 * k, 7 * k);
+    g.fillStyle = '#FDFBF7'; g.fillRect(x + (i + 1) * k, y + (j + 1) * k, 5 * k, 5 * k);
+    g.fillStyle = '#1F1C18'; g.fillRect(x + (i + 2) * k, y + (j + 2) * k, 3 * k, 3 * k);
+  }
+}
+function codePicture(band, title, line, seed) {
+  const [c, g] = canvas(360, 470);
+  g.fillStyle = '#FDFBF7'; g.fillRect(0, 0, 360, 470);
+  g.fillStyle = band; g.fillRect(0, 0, 360, 74);
+  g.textAlign = 'center'; g.fillStyle = '#FDFBF7'; g.font = '600 32px "IBM Plex Sans"'; g.fillText(title, 180, 48);
+  noiseCode(g, 40, 102, 280, seed);
+  g.fillStyle = '#1F1C18'; g.font = '600 30px "IBM Plex Sans"'; g.fillText(line, 180, 436);
+  return c;
+}
+const KINDS = [['Wi-Fi', '#2F5D73'], ['Link', '#3B6B54'], ['Ticket or pass', '#6B4A6E']];
+const SLOT = .34, CARD_W = .25, CARD_H = .25 * 470 / 360;
+function codeTray(scene, ink, dark) {
+  const group = new THREE.Group();
+  scene.add(group);
+  const wood = surface({ color: dark ? '#5C3D22' : '#7A4C2A', kind: 2, gloss: .5, wear: .7 });
+  const floor = surface({ color: dark ? '#8E7752' : '#C9AD7A', kind: 2 });
+  const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); group.add(m); return m; };
+  const shade = cast(SLOT * 3 + .03, .47, .07, .45);
+  shade.rotation.x = -Math.PI / 2;
+  add(shade.geometry, shade.material, -.02, .002, .02);
+  add(box(SLOT * 3 + .03, .012, .42, .004), floor, 0, .008, 0);
+  add(box(SLOT * 3 + .05, .07, .022, .006), wood, 0, .035, -.215);
+  for (let i = 0; i <= 3; i++) add(box(.022, .07, .45, .006), wood, (i - 1.5) * SLOT, .035, 0);
+  add(box(SLOT * 3 + .05, .05, .09, .008), wood, 0, .025, .255);
+  KINDS.forEach(([name], i) => {
+    const [c, g] = canvas(512, 120);
+    g.fillStyle = dark ? '#E9E2D2' : '#FDFBF7'; g.fillRect(0, 0, 512, 120);
+    g.fillStyle = '#1F1C18'; g.font = '600 62px "IBM Plex Sans"'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(name, 256, 64);
+    add(new THREE.PlaneGeometry(.29, .068), surface({ map: canvasTexture(c), kind: 3 }), (i - 1) * SLOT, .0512, .255).rotation.x = -Math.PI / 2;
+  });
+  const sheet = (source) => { const s = leadSheet(source, ink); s.pose.w = CARD_W; s.pose.h = CARD_H; scene.add(s.mesh); return s; };
+  /* what is already sorted, then the one that comes */
+  const kept = [
+    [0, codePicture('#2F5D73', 'Ferry lounge', 'Guest Wi-Fi', 11), .019],
+    [1, codePicture('#3B6B54', 'Juniper Street', 'Opening hours', 23), .019],
+    [2, codePicture('#6B4A6E', 'Harbour ferry', 'Sample ticket', 37), .019]
+  ].map(([slot, source, y]) => ({ ...sheet(source), slot, y }));
+  const coming = sheet(codePicture('#A4472F', 'Fennel & Rye', 'Guest Wi-Fi', 5));
+  const under = cast(CARD_W, CARD_H, .045, .4);
+  under.rotation.x = -Math.PI / 2;
+  scene.add(under);
+  const flat = new THREE.Quaternion(), E = new THREE.Euler();
+  const lie = (q, spin) => q.setFromEuler(E.set(-Math.PI / 2, spin, 0, 'YXZ'));
+  const from = V(), to = V(), a = V(), b = V();
+  return {
+    sheets: [...kept, coming],
+    /* at: where the tray stands; go: how far the new picture is on its way; k: how much of it all is there */
+    place(at, go, k) {
+      group.position.copy(at);
+      group.scale.setScalar(k || 1e-5);
+      group.visible = k > .001;
+      const put = (v, x, y, z) => v.set(x, y, z).multiplyScalar(k).add(at);
+      kept.forEach((s, i) => {
+        put(s.pose.pos, (s.slot - 1) * SLOT, s.y, -.01);
+        lie(s.pose.q, [.05, -.04, .03][i]);
+        s.pose.scale = k; s.pose.curl = .015; s.pose.light = .5;
+        s.write();
+      });
+      const e = go * go * (3 - 2 * go), p = coming.pose;
+      put(from, .12, .016, .5);
+      put(to, -SLOT, .034, 0);
+      a.copy(from).y += .42 * k; b.copy(to).y += .42 * k;
+      const u = 1 - e;
+      p.pos.set(0, 0, 0).addScaledVector(from, u * u * u).addScaledVector(a, 3 * u * u * e).addScaledVector(b, 3 * u * e * e).addScaledVector(to, e * e * e);
+      lie(p.q, -.16 * (1 - e) - .06 * e);
+      p.scale = k * lerp(1.1, 1, e); p.curl = .015 + .12 * Math.sin(e * Math.PI); p.light = .55;
+      coming.write();
+      under.visible = k > .001;
+      under.position.set(p.pos.x - .02, at.y + (Math.abs(e - .5) > .3 && e > .5 ? .0225 : .003), p.pos.z + .02);
+      under.scale.setScalar(k * (1 + .25 * Math.sin(e * Math.PI)) || 1e-5);
+      under.material.uniforms.uStrength.value = .4 * (1 - .6 * Math.sin(e * Math.PI));
+    }
+  };
+}
+
 /* ---------- the calendar on the wall ---------- */
 const DUE = [['DEC', '29', 'Water bill', 'Meridian Water'], ['JAN', '17', 'Resident pass', 'runs out'], ['', '', 'Nothing', 'else due']];
 /* a soft shadow lying flat on whatever is behind: a rounded rectangle, fading out from its edge */
@@ -297,6 +401,15 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
   const made = [folders(drawer0, dark)];
   let years = made[0];
   const calendar = calendarOnWall(scene, dark);
+  const tray = codeTray(scene, ink, dark);
+  const [ac, ag] = canvas(600, 250);
+  drawAmount(ac, ag, null);
+  const amount = leadSheet(ac, ink);
+  amount.pose.w = .34; amount.pose.h = .34 * 250 / 600;
+  scene.add(amount.mesh);
+  /* how far the two new things are on their way; like a folder, they move by the clock once the eye is there */
+  let lifted = 0, sorted = 0;
+  const trayAt = V(.3, 0, .72), tagFrom = V(), tagTo = V();
 
   /* ---------- what the page's own controls say ---------- */
   let dirty = true, year = '2026', done = 0, lit = '';
@@ -333,9 +446,13 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
   hear('ligpit:found', d => {
     wanted = d && { svg: d.svg, needle: d.needle, drawer: Math.max(0, SHELVES.indexOf(d.where.split('/')[0].trim())), key: `${d.where}|${d.needle}|${d.svg.textContent}` };
   });
+  hear('ligpit:amount', d => {
+    drawAmount(ac, ag, d);
+    amount.texture.needsUpdate = true;
+  });
   const check = $('#check');
   const relight = () => {
-    const now = ['item', 'store', 'date'].find(w => check.classList.contains(`on-${w}`)) || '';
+    const now = ['item', 'store', 'date', 'amount'].find(w => check.classList.contains(`on-${w}`)) || '';
     if (now === lit) return;
     lit = now;
     drawReceipt(rc, rg, lit);
@@ -346,7 +463,7 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
 
   /* ---------- where the camera goes ---------- */
   let W = 1, H = 1, knots = [], marks = {}, tall = false, calendarLeaves = false;
-  const sections = () => ['#check', '#folders', '#search', '#calendar', '#night'].map(q => $(q));
+  const sections = () => ['#check', '#folders', '#search', '#calendar', '#codes', '#night'].map(q => $(q));
 
   /* how much of the desk's front edge is in view at the last stop: all of it where it is small beside
      the window; where it is not, the last stop comes before it and it rises over the picture after */
@@ -419,6 +536,7 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
     drawer: { at: V(chosenDrawer.home.x, chosenDrawer.home.y + .17, chosenDrawer.home.z + .62), from: V(.16, .72, .72), w: 1.15, h: 1.12, hour: 1.6, aim: V(.3, 0, .4) },
     search: { at: V(tall ? 0 : .36, 1.16, -.7), from: V(.04, .17, 1), w: tall ? 1.3 : 1.5, h: 1.72, hour: 2, aim: V(-.2, .5, -.6) },
     calendar: { at: V(CAL_AT.x + .09, CAL_AT.y + .02, -1.72), from: V(.09, .06, 1), w: 1.38, h: 1.42, hour: 2.6, aim: V(CAL_AT.x + (tall ? .8 : .45), CAL_AT.y - (tall ? .7 : .4), -1.72) },
+    codes: { at: V(trayAt.x, .02, trayAt.z + (tall ? .08 : .2)), from: V(0, .86, .52), w: 1.12, h: 1.0, hour: 3, aim: V(trayAt.x, 0, trayAt.z) },
     night: { at: V(0, tall ? .9 : 1, -.8), from: V(-.06, .24, 1), w: tall ? 2.75 : 5.5, h: tall ? 1.7 : 2.6, hour: 4, aim: V(.5, 0, 0) },
     end: { at: V(0, tall ? .5 : .42, tall ? .35 : 0), from: V(-.03, .6, 1), w: tall ? 2.75 : 5.6, h: tall ? 2.5 : 2.2, hour: 4, aim: V(0, 0, tall ? 1.3 : lastZ) }
   });
@@ -426,15 +544,16 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
   function layout(width, height) {
     W = width; H = height; tall = W / H < .95;
     lampPlace.x = tall ? -.2 : .5; // clear of the stamp on its pad
+    trayAt.x = tall ? -.05 : .3;
     const top = e => e.getBoundingClientRect().top + scrollY;
-    const [lampS, drawerS, searchS, calS, nightS] = sections();
+    const [lampS, drawerS, searchS, calS, codesS, nightS] = sections();
     const subjects = SUBJECTS();
     const range = openRange();
     marks = { open: range };
     const o = openingPose();
     knots = [{ y: range, v: [...o.pos, ...o.at, 0, 0, 0, o.aim.x, o.aim.y, o.aim.z] }];
     const endS = $('.end'), bottom = document.documentElement.scrollHeight - H;
-    for (const [name, section] of [['lamp', lampS], ['drawer', drawerS], ['search', searchS], ['calendar', calS], ['night', nightS], ['end', endS]]) {
+    for (const [name, section] of [['lamp', lampS], ['drawer', drawerS], ['search', searchS], ['calendar', calS], ['codes', codesS], ['night', nightS], ['end', endS]]) {
       const s = subjects[name];
       const last = bottom - ($('.foot')?.offsetHeight || 0) + footShown();
       const a = name === 'end' ? last - H * .06 : top(section);
@@ -537,7 +656,7 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
     const p = found.pose;
     if (!shown) { p.scale = 0; return; }
     const up = smooth(.28, .96, passage(y, 'drawer', 'search'));
-    const on = passage(y, 'search', 'calendar'), away = passage(y, 'calendar', 'night');
+    const on = passage(y, 'search', 'calendar');
     const d = set.drawers[shown.drawer];
     const aspect = shown.aspect;
     p.h = Math.min(1.08, .94 / aspect); p.w = p.h * aspect;
@@ -611,7 +730,7 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
     open[0] = leave;
     open[chosen] = Math.max(open[chosen], file * 1.12);
     if (shown) {
-      const up = passage(y, 'drawer', 'search'), on = passage(y, 'search', 'calendar'), away = passage(y, 'calendar', 'night');
+      const up = passage(y, 'drawer', 'search'), on = passage(y, 'search', 'calendar'), away = passage(y, 'codes', 'night');
       open[shown.drawer] = Math.max(open[shown.drawer], smooth(0, .25, up) * smooth(0, .25, rise) * (1 - smooth(.15, .5, on)), smooth(.15, .45, away) * (1 - smooth(.85, 1, away)));
     }
   }
@@ -632,6 +751,33 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
       f.group.visible = chosenDrawer.group.position.z > chosenDrawer.home.z + .05;
     }
     return busy;
+  }
+
+  /* the total, lifted off the receipt to where only the bars were */
+  function moveAmount(dt, y) {
+    const here = y > lerp(marks.open, marks.lamp[0], .9) && y < lerp(marks.lamp[1], marks.drawer[0], .15);
+    const was = lifted;
+    lifted = dt ? clamp(lifted + (here ? dt / .9 : -dt / .3), 0, 1) : +here;
+    const e = lifted * lifted * (3 - 2 * lifted), p = amount.pose, page = receipt.pose;
+    const long = page.h * page.scale;
+    tagFrom.set(page.pos.x + .17 * page.scale, page.pos.y + .006, page.pos.z + long * .09);
+    tagTo.set(page.pos.x + .15, page.pos.y + .1, page.pos.z + long * .3);
+    p.pos.lerpVectors(tagFrom, tagTo, e);
+    turn(p.q, -Math.PI / 2, -.07 + .12 * e, 0);
+    /* it goes before the receipt leaves */
+    p.scale = smooth(0, .25, e) * lerp(.45, 1, e) * page.scale * (1 - smooth(0, .08, passage(y, 'lamp', 'drawer')));
+    p.curl = .02; p.light = .42;
+    amount.write();
+    return lifted !== was;
+  }
+  /* the tray of codes is on the desk from when the eye is up on the wall until night clears it */
+  function moveCodes(dt, y) {
+    const here = y > lerp(marks.calendar[1], marks.codes[0], .8) && y < lerp(marks.codes[1], marks.night[0], .1);
+    const was = sorted;
+    sorted = dt ? clamp(sorted + (here ? dt / 1.5 : -dt / .5), 0, 1) : +here;
+    const there = y > lerp(marks.search[1], marks.calendar[0], .9);
+    tray.place(trayAt, sorted, there ? 1 - smooth(.05, .45, passage(y, 'codes', 'night')) : 0);
+    return sorted !== was;
   }
 
   /* ---------- one frame ----------
@@ -658,13 +804,15 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
     if (rise !== was || change) busy = true;
     if (calendar.update(dt, done)) busy = true;
     /* where the night's view would cut the calendar, it leaves whole, upward, as the eye moves on */
-    calendar.group.position.y = CAL_AT.y + (calendarLeaves ? 1.5 * smooth(0, .6, passage(y, 'calendar', 'night')) : 0);
+    calendar.group.position.y = CAL_AT.y + (calendarLeaves ? 1.5 * smooth(0, .6, passage(y, 'calendar', 'codes')) : 0);
     calendar.group.visible = y > marks.lamp[0] - H * .2; // hung while the eye is on the desk, so it never shows behind the headline
     drawers(y);
     if (moveFolders(dt, y)) busy = true;
     moveReceipt(y);
     moveFound(y);
     receipt.write();
+    if (moveAmount(dt, y)) busy = true;
+    if (moveCodes(dt, y)) busy = true;
     movePinned(y);
     found.write();
     return busy;
@@ -758,5 +906,5 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
     set('--slip-shade', mix(1, 3).toFixed(3));
   }
 
-  return { layout, update, aimCamera, place, light, open, meshes: [receipt, found, last], get marks() { return marks; }, poke() { dirty = true; } };
+  return { layout, update, aimCamera, place, light, open, meshes: [receipt, found, last, amount, ...tray.sheets], get marks() { return marks; }, poke() { dirty = true; } };
 }

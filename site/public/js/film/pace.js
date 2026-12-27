@@ -8,7 +8,7 @@
 /* ---------- the numbers to tune ---------- */
 export const PACE = {
   /* seconds from one stop to the next by click or key, longer where there is more to see */
-  seconds: { stamp: 2.3, filed: 2.8, lamp: 2.6, drawer: 2.5, search: 2.75, calendar: 2.3, night: 2.45, read: 2.2, end: 2.5, foot: 2.2 },
+  seconds: { stamp: 2.3, filed: 2.8, lamp: 2.6, drawer: 2.5, search: 2.75, calendar: 2.3, codes: 2.6, night: 2.45, read: 2.2, end: 2.5, foot: 2.2 },
   far: 3.5,        // seconds for Home, End and other long jumps
   follow: 40,      // how closely the film follows the page: it is behind by about one part in this of a second
   tempo: .65,      // the speed of the papers, drawers and stamp, as a share of their own clock
@@ -44,7 +44,7 @@ export function makePace({ view, openRange, moved, arrived }) {
     max = Math.max(1, root.scrollHeight - innerHeight);
     const o = openRange(), t = PACE.seconds, mid = m => (m[0] + m[1]) / 2;
     const list = [['top', 0, t.stamp], ['stamp', o * .18, t.stamp], ['filed', o, t.filed],
-      ['lamp', mid(marks.lamp), t.lamp], ['drawer', mid(marks.drawer), t.drawer], ['search', mid(marks.search), t.search], ['calendar', mid(marks.calendar), t.calendar]];
+      ['lamp', mid(marks.lamp), t.lamp], ['drawer', mid(marks.drawer), t.drawer], ['search', mid(marks.search), t.search], ['calendar', mid(marks.calendar), t.calendar], ['codes', mid(marks.codes), t.codes]];
     free = [];
     const add = (name, y, secs) => { if (y > list[list.length - 1][1] + 24 && y <= max + 1) list.push([name, Math.min(y, max), secs]); };
     /* a block of words: rest where it is whole. One taller than the window scrolls as any page does */
@@ -59,7 +59,7 @@ export function makePace({ view, openRange, moved, arrived }) {
       }
       /* already whole at the stop before: no stop of its own */
       const last = list[list.length - 1][1];
-      if (last > marks.calendar[1] && top >= last && top + h <= last + H - m) return;
+      if (last > marks.codes[1] && top >= last && top + h <= last + H - m) return;
       if (atFoot) {
         const s = el.parentElement.getBoundingClientRect();
         add(name, s.bottom + scrollY - H, secs);
