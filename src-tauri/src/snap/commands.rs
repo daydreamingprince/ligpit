@@ -74,7 +74,7 @@ fn no_network_error() -> CommandError {
     )
 }
 
-pub(crate) fn clear_snap_temp(temp_dir: &Path) {
+pub fn clear_snap_temp(temp_dir: &Path) {
     let Ok(meta) = std::fs::symlink_metadata(temp_dir) else {
         return;
     };
@@ -181,7 +181,6 @@ impl AppState {
         crate::fsops::ensure_dir(&temp_dir)
             .map_err(|_| CommandError::new("snapFailed", "Phone Snap couldn't start."))?;
         let _ = crate::fsops::set_private_dir_permissions(&temp_dir);
-        clear_snap_temp(&temp_dir);
 
         let mut options = SessionOptions::new(inbox_dir, temp_dir);
         options.importer = Some(importer);

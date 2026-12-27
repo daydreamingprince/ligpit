@@ -2274,7 +2274,7 @@ fn unfinished_uploads_are_limited_and_bad_ones_are_removed() {
 }
 
 #[test]
-fn snap_start_clears_leftover_temp_but_keeps_symlink_targets() {
+fn snap_start_keeps_temp_and_clear_removes_leftovers_safely() {
     let rt = runtime();
     rt.block_on(async {
         let dir = tempfile::tempdir().unwrap();
@@ -2301,7 +2301,12 @@ fn snap_start_clears_leftover_temp_but_keeps_symlink_targets() {
             .snap_start_core(&finder, importer, Some(Ipv4Addr::new(127, 0, 0, 1)))
             .await
             .unwrap();
-        assert!(!leftover.exists(), "crash leftovers are removed on start");
+        assert!(
+            leftover.exists(),
+            "starting again must not delete a photo being imported"
+        );
+        ligpit_lib::snap::commands::clear_snap_temp(&snap_tmp);
+        assert!(!leftover.exists(), "leftovers are cleared at app start");
         assert!(!snap_tmp.join("link").exists(), "symlink itself is removed");
         assert!(
             outside.join("keep.txt").exists(),
