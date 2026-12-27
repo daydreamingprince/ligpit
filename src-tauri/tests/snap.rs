@@ -2237,6 +2237,38 @@ fn unfinished_uploads_are_limited_and_bad_ones_are_removed() {
     capped
         .open_piece(&two, 0, &seal_meta(&two, "two.jpg", "image/jpeg", 100, 1))
         .unwrap();
+    let wrong = fixed_id(0x64);
+    let plain = serde_json::to_vec(&protocol::UploadMeta {
+        name: "wrong.jpg".to_string(),
+        mime: "image/jpeg".to_string(),
+        size: 50,
+        pieces: 1,
+    })
+    .unwrap();
+    let bad = protocol::seal_upload_piece(
+        &fixed(0x77),
+        &fixed(0x22),
+        &fixed(0x33),
+        &wrong,
+        0,
+        0,
+        &plain,
+    )
+    .unwrap();
+    assert!(capped.open_piece(&wrong, 0, &bad).is_err());
+    assert_eq!(
+        capped.upload_count(),
+        2,
+        "a bad piece must not drop an open photo"
+    );
+    assert_eq!(
+        capped.finish_upload(&one).unwrap_err(),
+        SnapError::Incomplete
+    );
+    assert_eq!(
+        capped.finish_upload(&two).unwrap_err(),
+        SnapError::Incomplete
+    );
     capped
         .open_piece(
             &three,
