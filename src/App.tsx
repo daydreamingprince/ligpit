@@ -268,8 +268,11 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
     store.openMenu(false);
     // A filing slip offers Undo, which would reach a desk that is out of sight.
     if (store.getState().slip?.undo) store.hideSlip();
+    // A place in front leaves nothing of Phone Snap listening behind.
+    snapOpener.current = null;
+    setSnap(false);
     setPlace(next);
-  }, [place, leave, store, dev]);
+  }, [place, leave, store]);
   const pdfCore = useMemo(realCore, []);
   const [pdfStart, setPdfStart] = useState<string[] | null>(null);
   const pdfOpener = useRef<HTMLElement | null>(null);
@@ -289,6 +292,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
     setPreview(null);
     setSearching(false);
     setOpened(null);
+    placeOpener.current = null;
     setPlace(null);
     setQrInitial(null);
     store.openMenu(false);
@@ -672,6 +676,9 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
           snapOpener.current = opener;
           setPreview(null);
           setSearching(false);
+          // Phone Snap opens over the desk, not over another place still listening behind it.
+          placeOpener.current = null;
+          setPlace(null);
           store.openMenu(false);
           setSnap(true);
         } : undefined}
