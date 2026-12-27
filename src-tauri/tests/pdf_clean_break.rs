@@ -299,7 +299,7 @@ fn break_page_boxes_are_strict_and_user_unit_and_group_survive_sanitized() {
     let page_id = doc.get_pages()[&1];
     let page = doc.get_dictionary(page_id).expect("page");
     let user_unit = page.get(b"UserUnit").ok().and_then(|v| match v {
-        Object::Real(value) => Some(*value as f64),
+        Object::Real(value) => Some(*value),
         Object::Integer(value) => Some(*value as f64),
         _ => None,
     });
@@ -708,7 +708,7 @@ fn break_annotation_extras_and_removed_notes_are_dropped() {
     assert_kept_pages_render_same(&source, &[0], &output, "annotation extras");
     assert!(places(&output, "REMOVED-ANNOT-PAGE").is_empty());
     assert!(places(&output, "DROPPED-JS-URI-MARK").is_empty());
-    assert!(places(&output, "KEPT-URI-MARK").len() > 0);
+    assert!(!places(&output, "KEPT-URI-MARK").is_empty());
     for marker in [
         "ANNOT-POPUP-MARK",
         "ANNOT-REPLY-MARK",
@@ -852,7 +852,7 @@ fn pattern_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Dicti
     save(&mut doc)
 }
 
-fn find_form_dict<'a>(doc: &'a Document) -> &'a lopdf::Dictionary {
+fn find_form_dict(doc: &Document) -> &lopdf::Dictionary {
     for object in doc.objects.values() {
         if let Object::Stream(stream) = object {
             if stream

@@ -918,12 +918,10 @@ fn scan_raw_tokens(bytes: &[u8], marker: &Marker, found: &mut Vec<&'static str>)
                         other => out.push(other),
                     }
                 }
-                if depth == 0 {
-                    if marker.any(&out) {
-                        add(found, "raw-string");
-                        if escaped {
-                            add(found, "octal-escaped");
-                        }
+                if depth == 0 && marker.any(&out) {
+                    add(found, "raw-string");
+                    if escaped {
+                        add(found, "octal-escaped");
                     }
                 }
                 pos = cursor.max(pos + 1);
