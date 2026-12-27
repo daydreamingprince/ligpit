@@ -329,6 +329,17 @@ test('set-version changes every version place and leaves CHANGELOG.md alone', as
   }
 });
 
+test('set-version changes only the version line of the Tauri config', async () => {
+  const { setVersion } = await import('./set-version.mjs');
+  withFixture({ changelog: '# Changelog\n\n## [Unreleased]\n\n### Added\n\n- One.\n' }, (root) => {
+    const config = join(root, 'src-tauri', 'tauri.conf.json');
+    const before = '{\n  "version": "1.2.3",\n  "capabilities": ["default"],\n  "size": { "width": 660 }\n}\n';
+    writeFileSync(config, before);
+    setVersion(root, '0.2.0');
+    assert.equal(readFileSync(config, 'utf8'), before.replace('1.2.3', '0.2.0'));
+  });
+});
+
 test('the set-version command works on a copy through its CLI', () => {
   withFixture({ changelog: '# Changelog\n\n## [Unreleased]\n\n### Added\n\n- One.\n' }, (root) => {
     const script = join(repoRoot, 'scripts', 'set-version.mjs');
