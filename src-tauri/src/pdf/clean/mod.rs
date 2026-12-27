@@ -32,7 +32,8 @@ ContentParse => "contentParse", MissingResource => "missingResource",
 UnsupportedOperator => "unsupportedOperator", UnsupportedStructure => "unsupportedStructure",
 SharedEmbeddedFont => "sharedEmbeddedFont", TooDeepOrCyclic => "tooDeepOrCyclic",
 UnexpectedObject => "unexpectedObject", UnexpectedStructure => "unexpectedStructure",
-UnexpectedEntry => "unexpectedEntry", UnusedResource => "unusedResource",
+UnexpectedEntry => "unexpectedEntry", SharedHiddenContent => "sharedHiddenContent",
+UnusedResource => "unusedResource",
 RemovedStreamContent => "removedStreamContent", RemovedTextString => "removedTextString",
 OutputUnreadable => "outputUnreadable", Verification => "verification",}
 

@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 mod output;
 mod scan;
+mod visible;
 
 use output::BOutputChecker;
 use scan::{b_scan_source_page, BSourcePage};
@@ -113,6 +114,11 @@ pub(super) fn b_out_obj<'a>(doc: &'a Document, object: &'a Object) -> Res<&'a Ob
 pub(super) fn b_out_get(doc: &Document, id: ObjectId) -> Res<&Object> {
     doc.get_object(id)
         .map_err(|_| refusal(C::OutputUnreadable, "missing finished object"))
+}
+
+pub(super) fn b_obj_by_id(doc: &Document, id: ObjectId) -> Res<&Object> {
+    doc.get_object(id)
+        .map_err(|_| refusal(C::MissingResource, "missing source object"))
 }
 
 pub(super) fn b_dict(object: &Object) -> Res<&Dictionary> {
@@ -362,6 +368,7 @@ pub(super) fn check_finished(source: &[u8], output: &[u8], keep: &[usize]) -> Re
         );
         selected.insert(index);
     }
+    visible::check_shared_view(&source_doc, &source_ids, &infos, &selected)?;
     let mut kept_streams = BTreeSet::new();
     let mut kept_strings = BTreeSet::new();
     let mut kept_fonts = BTreeSet::new();
