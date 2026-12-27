@@ -78,7 +78,7 @@ pub struct OpenPdf {
     pub losses: Vec<PdfLoss>,
 }
 
-struct SecretBytes(Vec<u8>);
+pub(crate) struct SecretBytes(Vec<u8>);
 
 impl SecretBytes {
     fn from_str(password: Option<&str>) -> Result<Self, CommandError> {
@@ -101,7 +101,7 @@ impl SecretBytes {
         Ok(secret)
     }
 
-    fn as_slice(&self) -> &[u8] {
+    pub(crate) fn as_slice(&self) -> &[u8] {
         &self.0
     }
 }
@@ -149,11 +149,12 @@ pub(crate) struct OpenedPdf {
 }
 
 impl OpenedPdf {
-    pub(crate) fn password(&self) -> Option<&str> {
+    pub(crate) fn shared_secret(&self) -> Option<Arc<SecretBytes>> {
         if self.secret.as_slice().is_empty() {
-            return None;
+            None
+        } else {
+            Some(Arc::clone(&self.secret))
         }
-        std::str::from_utf8(self.secret.as_slice()).ok()
     }
 }
 

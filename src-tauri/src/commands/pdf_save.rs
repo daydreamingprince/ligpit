@@ -7,7 +7,7 @@
 //! checked reader.
 
 use super::files::{ensure_real_folders, normalize_requested_filename};
-use super::pdftools::{lock_opened, open_row, read_unchanged_pdf, FileStamp, PdfLoss};
+use super::pdftools::{lock_opened, open_row, read_unchanged_pdf, FileStamp, PdfLoss, SecretBytes};
 use super::{AppState, CommandError, PdfSaveProgressPayload, PdfSaveProgressSink, VaultSession};
 use crate::db::FileRow;
 use crate::fsops::{self, EntryKind, FsError};
@@ -464,9 +464,15 @@ struct LoadedSource {
     row: FileRow,
     stamp: FileStamp,
     bytes: Vec<u8>,
-    password: Option<String>,
+    password: Option<Arc<SecretBytes>>,
     pages: usize,
     damaged: Vec<bool>,
+}
+
+impl LoadedSource {
+    fn password_slice(&self) -> Option<&[u8]> {
+        self.password.as_deref().map(SecretBytes::as_slice)
+    }
 }
 
 fn load_checked_source(session: &VaultSession, id_num: i64) -> Result<LoadedSource, CommandError> {
@@ -501,7 +507,7 @@ fn load_checked_source(session: &VaultSession, id_num: i64) -> Result<LoadedSour
     if stamp != entry.stamp {
         return Err(file_moved());
     }
-    let password = entry.password().map(str::to_string);
+    let password = entry.shared_secret();
     Ok(LoadedSource {
         id_num,
         row,
@@ -1257,7 +1263,9 @@ impl AppState {
             .iter()
             .map(|source| PdfSource {
                 bytes: &source.bytes,
-                password: source.password.as_deref(),
+                password: source
+                    .password_slice()
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok()),
             })
             .collect();
         let total_pages: usize = save.prepared.iter().map(|item| item.join_pages.len()).sum();
@@ -1977,6 +1985,61 @@ mod tests {
                 code.as_str(),
             );
         }
+    }
+
+    struct QuietEngine;
+
+    impl crate::ocr::OcrEngine for QuietEngine {
+        fn ocr_image(
+            &self,
+            _image: &image::DynamicImage,
+        ) -> crate::ocr::Result<crate::ocr::OcrOutput> {
+            Ok(crate::ocr::OcrOutput {
+                text: String::new(),
+                lines: Vec::new(),
+                engine: "mock".to_string(),
+                duration_ms: 0,
+            })
+        }
+    }
+
+    #[test]
+    fn loaded_source_shares_the_open_papers_secret_bytes() {
+        let temp = tempfile::tempdir().expect("temp folder");
+        let state = AppState::new(temp.path().join("app-data"), Arc::new(QuietEngine));
+        let vault = temp.path().join("Vault");
+        state.vault_choose(&vault).expect("choose vault");
+        fs::create_dir_all(vault.join("Inbox")).expect("inbox folder");
+        fs::write(
+            vault.join("Inbox/locked.pdf"),
+            include_bytes!("../../tests/fixtures/locked.pdf"),
+        )
+        .expect("locked PDF");
+        state.rebuild_index().expect("rebuild index");
+        assert!(state.wait_until_ocr_idle(std::time::Duration::from_secs(30)));
+        let session = state.session().expect("session");
+        let row = session
+            .db
+            .files()
+            .expect("files")
+            .into_iter()
+            .find(|row| row.vault_rel_path == "Inbox/locked.pdf")
+            .expect("locked row");
+        state
+            .open_pdf(&row.id.to_string(), Some("ligpit-open"))
+            .expect("open locked PDF");
+        let entry = {
+            let opened = lock_opened(&session);
+            opened.get(&row.id).cloned().expect("opened paper stays")
+        };
+        let loaded = load_checked_source(&session, row.id).expect("load source");
+        let loaded_password = loaded.password_slice().expect("password kept");
+        let opened_secret = entry.shared_secret().expect("opened password");
+        assert_eq!(
+            loaded_password.as_ptr(),
+            opened_secret.as_slice().as_ptr(),
+            "the save should share the opened paper's wiped secret, not hold a plain copy"
+        );
     }
 
     #[test]
