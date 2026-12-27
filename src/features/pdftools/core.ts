@@ -2,7 +2,8 @@
 // answers from drawings; the real core asks the app's own commands.
 //
 // Commands:
-//   list_pdfs()                          -> PdfPaper[]
+//   list_pdfs()                          -> PdfPaper[] (index only, counts unknown)
+//   get_pdf_paper_states(ids)            -> PdfPaperState[] (shown rows, small groups)
 //   open_pdf(id, password?)              -> OpenPdf
 //   get_pdf_page_image(id, page, maxPx)  -> PNG bytes
 //   save_pdfs(files: NewFile[], jobId)   -> names written; sends progress (jobId, done, total)
@@ -24,6 +25,12 @@ export interface PdfPaper {
   /** Folder inside the vault, as shown to the person. */
   folder: string;
   /** Unknown until a locked paper is opened. */
+  pages: number | null;
+  locked: boolean;
+}
+
+export interface PdfPaperState {
+  id: string;
   pages: number | null;
   locked: boolean;
 }
@@ -94,6 +101,8 @@ export type SavePdfs = (files: NewFile[], job?: SaveJob) => Promise<string[]>;
 
 export interface PdfCore {
   listPdfs(): Promise<PdfPaper[]>;
+  /** Looks at the files for the rows on screen now, in small groups. */
+  paperStates?(ids: string[]): Promise<PdfPaperState[]>;
   openPdf(id: string, password?: string): Promise<OpenPdf>;
   /** A PNG of the page, no larger than maxPx on its long side. */
   pageImage(page: PdfPage, maxPx: number): Promise<ArrayBuffer>;

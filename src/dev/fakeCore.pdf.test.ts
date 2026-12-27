@@ -1,14 +1,14 @@
 // The pretend core's PDF commands, as the real core's commands behave.
 import { clearMocks } from '@tauri-apps/api/mocks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { closePdfs, getPdfPageImage, listPdfs, openPdf } from '../lib/ipc';
+import { closePdfs, getPdfPageImage, getPdfPaperStates, listPdfs, openPdf } from '../lib/ipc';
 import { FAILURE_MESSAGES, installFakeCore } from './fakeCore';
 import { fake, type FakePaper } from './papers';
 
 afterEach(clearMocks);
 
 describe('fake core PDF commands', () => {
-  it('lists PDF rows with their folders, page counts and locked state', async () => {
+  it('lists PDF rows from the index, then page counts and locked state for shown rows', async () => {
     installFakeCore({
       inbox: [fake(1, 'warranty'), fake(2, 'receipt'), fake(3, 'locked')],
       shelves: [[0, null], [1, '2026-11-02_Juniper-Home_kettle-warranty.pdf'], [0, null], [0, null], [0, null], [0, null]],
@@ -16,11 +16,18 @@ describe('fake core PDF commands', () => {
     });
     const papers = await listPdfs();
     expect(papers.map((p) => p.id)).toEqual(['1', '3', '20000']);
-    expect(papers[0]).toEqual({ id: '1', name: 'IMG_4801.pdf', folder: 'Inbox', pages: 3, locked: false });
-    expect(papers[1]).toMatchObject({ id: '3', folder: 'Inbox', pages: null, locked: true });
+    expect(papers[0]).toEqual({ id: '1', name: 'IMG_4801.pdf', folder: 'Inbox', pages: null, locked: false });
+    expect(papers[1]).toMatchObject({ id: '3', folder: 'Inbox', pages: null, locked: false });
     expect(papers[1]!.name).toMatch(/\.pdf$/);
-    expect(papers[2]).toMatchObject({ id: '20000', folder: 'Warranties/2026', pages: 3, locked: false });
+    expect(papers[2]).toMatchObject({ id: '20000', folder: 'Warranties/2026', pages: null, locked: false });
     expect(papers[2]!.name).toMatch(/\.pdf$/);
+
+    const states = await getPdfPaperStates(['1', '3', '20000']);
+    expect(states).toEqual([
+      { id: '1', pages: 3, locked: false },
+      { id: '3', pages: null, locked: true },
+      { id: '20000', pages: 3, locked: false },
+    ]);
   });
 
   it('opens, renders, locks and closes PDFs by string id, never keeping a password', async () => {

@@ -146,7 +146,11 @@ fn measure(pages: usize) {
         .iter()
         .find(|paper| paper.name == name)
         .expect("measured paper is listed");
-    assert_eq!(paper.pages, Some(pages));
+    assert_eq!(paper.pages, None, "first list comes from the index alone");
+    let states = state
+        .paper_states(std::slice::from_ref(&paper.id))
+        .expect("probe shown row");
+    assert_eq!(states[0].pages, Some(pages));
 
     // Measure opening without the helper the list probe left behind.
     pdf::worker::testing::clear_cached_document();
@@ -216,4 +220,41 @@ fn measure_opening_and_first_pictures_for_200_and_2000_pages() {
     for pages in [200, 2000] {
         measure(pages);
     }
+}
+
+#[test]
+#[ignore = "measurement harness; run with --ignored --nocapture"]
+fn measure_time_to_first_list_for_5000_invented_pdfs() {
+    const COUNT: usize = 5000;
+    let temp = temp_dir("ligpit-pdf-measure-5000-list");
+    let (state, vault) = quiet_state(&temp);
+    let bytes = many_page_pdf(2);
+    for index in 0..COUNT {
+        let folder = format!("Inbox/Folder-{}", index % 50);
+        let rel = format!("{folder}/2026-12-28_Invented-paper-{index:05}.pdf");
+        write_file(&vault.join(&rel), &bytes);
+    }
+    // The index rows are written before background reading starts, just as
+    // when the screen opens while readings are still queued.
+    state.rebuild_index().expect("rebuild index");
+
+    let listed_at = Instant::now();
+    let listed = state.list_pdfs().expect("list PDFs");
+    let list_time = listed_at.elapsed();
+    assert_eq!(listed.len(), COUNT);
+    assert!(listed
+        .iter()
+        .all(|paper| paper.pages.is_none() && !paper.locked));
+    let shown = &listed[..8];
+    let ids: Vec<String> = shown.iter().map(|paper| paper.id.clone()).collect();
+    let probe_at = Instant::now();
+    let states = state.paper_states(&ids).expect("probe shown rows");
+    let probe_time = probe_at.elapsed();
+    assert!(states.iter().all(|state| state.pages == Some(2)));
+    println!(
+        "pdf_count={COUNT} list_ms={:.2} first_shown_rows={} probe_ms={:.2}",
+        ms(list_time),
+        shown.len(),
+        ms(probe_time)
+    );
 }

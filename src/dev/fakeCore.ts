@@ -1033,13 +1033,22 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       return { vaultPath: status.vault, mute, textSize };
     },
     list_inbox: () => inbox,
-    list_pdfs: () => pdfRows().map(({ id, view }) => {
+    list_pdfs: () => pdfRows().map(({ id, view }) => ({
+      id: String(id),
+      name: pdfName(view),
+      folder: pdfFolder(view.path),
+      pages: null,
+      locked: false,
+    })),
+    get_pdf_paper_states: (a) => (a.ids as string[]).map((raw) => {
+      const id = parsePdfId(raw);
+      if (id === null) return { id: raw, pages: null, locked: false };
+      const view = resolveView(id);
+      if (!view || view.ext.toLowerCase() !== 'pdf') return { id: raw, pages: null, locked: false };
       const locked = view.ocrState === 'needsPassword';
       const gone = !!paperFor(id)?.gone;
       return {
-        id: String(id),
-        name: pdfName(view),
-        folder: pdfFolder(view.path),
+        id: raw,
         pages: gone || locked ? null : scenario.pageCount ?? 1,
         locked,
       };
@@ -1987,7 +1996,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   const needsSession = new Set([
     'list_inbox', 'get_file', 'suggest_file', 'describe_files', 'file_file', 'move_file', 'rename_file',
     'rotate_file', 'read_again', 'show_in_folder', 'undo_filing', 'undo_import', 'removal_check', 'remove_file',
-    'restore_removed', 'get_preview_text', 'get_page_image', 'get_page_count', 'list_pdfs', 'open_pdf', 'get_pdf_page_image', 'shelf_summary',
+    'restore_removed', 'get_preview_text', 'get_page_image', 'get_page_count', 'list_pdfs', 'get_pdf_paper_states', 'open_pdf', 'get_pdf_page_image', 'shelf_summary',
     'list_shelf', 'recent_filings', 'search', 'money_get', 'money_set', 'money_undo',
     'qr_list', 'qr_open', 'qr_image', 'qr_open_link', 'qr_set_labels', 'qr_keep', 'qr_not_code',
   ]);

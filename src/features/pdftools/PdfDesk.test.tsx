@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { LOSSES, REFUSALS, refusalCode, type Loss, type PdfCore, type SavePdfs } from './core';
 import { PdfDesk } from './PdfDesk';
@@ -133,6 +133,38 @@ test('the choosing screen does not ask for page pictures before a paper is open'
   await screen.findByRole('button', { name: /bill/ });
   expect(document.querySelector('.pdf-papers canvas')).toBeNull();
   expect(pageImage).not.toHaveBeenCalled();
+});
+
+
+test('page counts come for visible rows only, in small groups, and stop when the screen closes', async () => {
+  const observers: { callback: IntersectionObserverCallback; targets: Element[] }[] = [];
+  vi.stubGlobal('IntersectionObserver', class {
+    targets: Element[] = [];
+    constructor(private callback: IntersectionObserverCallback) { observers.push({ callback, targets: this.targets }); }
+    observe(el: Element) { this.targets.push(el); }
+    disconnect() {}
+  });
+  const listPdfs = async () => Array.from({ length: 30 }, (_, i) => ({ id: String(i), name: `paper-${i}.pdf`, folder: 'Inbox', pages: null, locked: false }));
+  let release!: (value: { id: string; pages: number | null; locked: boolean }[]) => void;
+  const paperStates = vi.fn((ids: string[]) => new Promise<{ id: string; pages: number | null; locked: boolean }[]>((done) => { release = done; }));
+  const view = render(<PdfDesk core={{ ...core(saved), listPdfs, paperStates }} />);
+  await screen.findByRole('button', { name: /paper-0/ });
+  const row = screen.getByRole('button', { name: /paper-0/ });
+  expect(row.querySelector('.pdf-note')?.textContent).toBe('');
+  const all = observers.at(-1)!.targets;
+  act(() => observers.at(-1)!.callback(all.map((target) => ({ target, isIntersecting: true } as IntersectionObserverEntry)), null as unknown as IntersectionObserver));
+  await waitFor(() => expect(paperStates).toHaveBeenCalledTimes(1));
+  const first = paperStates.mock.calls[0]![0];
+  expect(first.length).toBeLessThanOrEqual(8);
+  expect(first[0]).toBe('0');
+  await act(async () => release(first.map((id, i) => ({ id, pages: i === 0 ? 3 : null, locked: i === 1 }))));
+  await waitFor(() => expect(paperStates.mock.calls.length).toBeGreaterThan(1));
+  expect(paperStates.mock.calls[1]![0]).not.toContain(first[0]);
+  expect(await screen.findByText('3 pages')).toBeTruthy();
+  view.unmount();
+  const called = paperStates.mock.calls.length;
+  await act(async () => release([]));
+  expect(paperStates.mock.calls.length).toBe(called);
 });
 
 test('unknown codes are read as the fallback', () => {

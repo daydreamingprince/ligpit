@@ -41,7 +41,7 @@ pub use files::{
     ReminderView, ShelfSummary, SuggestionView, UndoResult,
 };
 pub use money::MoneyPaperView;
-pub use pdftools::{OpenPdf, PdfLoss, PdfPage, PdfPaper};
+pub use pdftools::{OpenPdf, PdfLoss, PdfPage, PdfPaper, PdfPaperState};
 pub use qr::{QrBox, QrFound, QrLinkFlags, QrLinkPreview, QrOpened};
 pub use reminders::ReminderRow;
 pub use remove::{RemovalCheck, RemoveResult};

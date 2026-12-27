@@ -1,7 +1,7 @@
 // PDF pages on the desk. The one idea: what lies on the desk is the new file, page by page,
 // and each run of pages between cuts is one file.
 import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import { LOSSES, REFUSALS, refusalCode, type Loss, type OpenPdf, type PdfCore, type PdfPaper, type RefusalCode } from './core';
+import { LOSSES, REFUSALS, refusalCode, type Loss, type OpenPdf, type PdfCore, type PdfPaper, type PdfPaperState, type RefusalCode } from './core';
 import { EMPTY, files, removed, step, type Sheet } from './layout';
 import { Filed } from './Filed';
 import { PageImage } from './PageImage';
@@ -20,6 +20,7 @@ const stemOf = (name: string) => name.replace(/\.pdf$/i, '');
 
 export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore; start?: string[]; onExit?: () => void }) {
   const [papers, setPapers] = useState<PdfPaper[]>([]);
+  const [states, setStates] = useState<Record<string, PdfPaperState>>({});
   const [picked, setPicked] = useState<string[]>(start);
   const [opened, setOpened] = useState<Record<string, OpenPdf>>({});
   const [refused, setRefused] = useState<Record<string, RefusalCode>>({});
@@ -27,6 +28,7 @@ export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore
   const [laid, setLaid] = useState(false);
   const [opening, setOpening] = useState(false);
   const win = useRef<HTMLDivElement>(null);
+  const paperList = useRef<HTMLUListElement>(null);
   const openedIds = useRef(new Set<string>());
 
   // Forgets opened papers in the core too: passwords are wiped and their memory freed.
@@ -73,6 +75,47 @@ export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore
     if (!laid && focusIsLost()) win.current?.focus({ preventScroll: true });
   }, [laid]);
 
+  // Counts and lock state are read after the rows appear, only for rows on screen,
+  // a small group at a time. Leaving the screen or scrolling on stops the queue.
+  useEffect(() => {
+    if (laid || !core.paperStates || !papers.length) return;
+    const load = core.paperStates;
+    const visible = new Set<string>();
+    const loaded = new Set<string>();
+    let stopped = false;
+    let busy = false;
+    const pump = async () => {
+      if (stopped || busy) return;
+      const batch = papers.map((p) => p.id).filter((id) => visible.has(id) && !loaded.has(id)).slice(0, 8);
+      if (!batch.length) return;
+      busy = true;
+      try {
+        const answers = await load(batch);
+        if (stopped) return;
+        const next: Record<string, PdfPaperState> = {};
+        for (const id of batch) loaded.add(id);
+        for (const answer of answers) if (batch.includes(answer.id)) next[answer.id] = answer;
+        if (Object.keys(next).length) setStates((now) => ({ ...now, ...next }));
+      } catch {
+        for (const id of batch) loaded.add(id);
+      } finally {
+        busy = false;
+        if (!stopped) void pump();
+      }
+    };
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const id = (entry.target as HTMLElement).dataset.paper;
+        if (!id) continue;
+        if (entry.isIntersecting) visible.add(id);
+        else visible.delete(id);
+      }
+      void pump();
+    });
+    paperList.current?.querySelectorAll<HTMLElement>('[data-paper]').forEach((row) => observer.observe(row));
+    return () => { stopped = true; observer.disconnect(); };
+  }, [core, laid, papers]);
+
   const chosen = picked.map((id) => papers.find((p) => p.id === id)).filter((p): p is PdfPaper => !!p);
 
   const layOut = async () => {
@@ -93,6 +136,7 @@ export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore
     setRefused({});
     send({ type: 'open', pages: [] });
     setLaid(false);
+    setStates({});
     setPapers(await core.listPdfs());
   };
 
@@ -109,7 +153,8 @@ export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore
   };
 
   if (!laid) {
-    const waiting = chosen.some((p) => p.locked && !opened[p.id]);
+    const lockedOf = (p: PdfPaper) => states[p.id]?.locked ?? p.locked;
+    const waiting = chosen.some((p) => lockedOf(p) && !opened[p.id]);
     return (
       <div ref={win} className="win pdf" tabIndex={-1} onKeyDown={(e) => { if (e.key === 'Escape') leave(); }}>
         <header className="top"><span className="word">Ligpit</span></header>
@@ -117,26 +162,29 @@ export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore
         <main className="pdf-choose">
           <h2>Which papers?</h2>
           <p className="pdf-note">Choose one to split or tidy, or several to join. They are joined in the order you choose them. Your originals are never changed.</p>
-          <ul className="pdf-papers">
+          <ul className="pdf-papers" ref={paperList}>
             {papers.map((paper) => {
               const at = picked.indexOf(paper.id);
               const why = refused[paper.id];
-              const count = opened[paper.id]?.pages.length ?? paper.pages;
+              const state = states[paper.id];
+              const locked = lockedOf(paper);
+              const count = opened[paper.id]?.pages.length ?? state?.pages ?? (core.paperStates ? null : paper.pages);
+              const unknown = core.paperStates && !state && paper.pages === null;
               return (
                 <li key={paper.id} className={at < 0 ? '' : 'picked'}>
-                  <button type="button" className="pdf-paper" aria-pressed={at >= 0} onClick={() => { setRefused({}); setPicked(at < 0 ? [...picked, paper.id] : picked.filter((id) => id !== paper.id)); }}>
+                  <button type="button" className="pdf-paper" data-paper={paper.id} aria-pressed={at >= 0} onClick={() => { setRefused({}); setPicked(at < 0 ? [...picked, paper.id] : picked.filter((id) => id !== paper.id)); }}>
                     <span className="pdf-thumb">
-                      {paper.locked && !opened[paper.id] ? <span className="pdf-locked">Locked</span>
+                      {locked && !opened[paper.id] ? <span className="pdf-locked">Locked</span>
                         : why === 'pdfUnreadable' ? <span className="pdf-locked">Damaged</span>
                           : opened[paper.id] ? <PageImage core={core} page={{ paper: paper.id, index: 0, damaged: false }} />
                             : <span className="pdf-plain" aria-hidden="true" />}
                     </span>
                     <span className="pdf-paper-name">{breakable(stemOf(paper.name))}</span>
-                    <span className="pdf-note">{why === 'pdfUnreadable' ? 'Cannot be opened' : count ? pagesText(count) : 'Needs a password'}</span>
+                    <span className="pdf-note">{why === 'pdfUnreadable' ? 'Cannot be opened' : unknown ? '' : count ? pagesText(count) : locked ? 'Needs a password' : ''}</span>
                     {at >= 0 && <span className="pdf-order">{at + 1}</span>}
                   </button>
                   {why && <p className="pdf-refusal" role="alert">{REFUSALS[why]}</p>}
-                  {paper.locked && at >= 0 && !opened[paper.id] && <Unlock onOpen={async (password) => {
+                  {locked && at >= 0 && !opened[paper.id] && <Unlock onOpen={async (password) => {
                     const answer = await core.openPdf(paper.id, password);
                     openedIds.current.add(paper.id);
                     setOpened((o) => ({ ...o, [paper.id]: answer }));

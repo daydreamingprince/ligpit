@@ -36,6 +36,15 @@ pub struct PdfPaper {
     pub locked: bool,
 }
 
+/// Page count and lock state for one PDF row, read after the row is shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfPaperState {
+    pub id: String,
+    pub pages: Option<usize>,
+    pub locked: bool,
+}
+
 /// One page of an opened PDF. Pages PDFium could not load are marked one by
 /// one instead of refusing the whole paper.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +227,9 @@ fn probe_pdf(session: &VaultSession, row: &FileRow) -> (Option<usize>, bool) {
         Ok(meta) if meta.is_file() => meta,
         _ => return (None, false),
     };
+    if crate::fsops::is_cloud_placeholder_metadata(&path, &meta) {
+        return (None, false);
+    }
     if meta.len() > crate::ocr::MAX_INPUT_BYTES {
         return (None, false);
     }
@@ -335,16 +347,40 @@ impl AppState {
             if !metadata::is_valid_rel_path(&row.vault_rel_path) {
                 continue;
             }
-            let (pages, locked) = probe_pdf(&session, &row);
             papers.push(PdfPaper {
                 id: row.id.to_string(),
                 name: paths::display_safe(super::files::basename(&row.vault_rel_path)),
                 folder: folder_of(&row.vault_rel_path),
+                pages: None,
+                locked: false,
+            });
+        }
+        Ok(papers)
+    }
+
+    /// Looks at the files for the rows the screen shows now, one small group at a time.
+    pub fn paper_states(&self, ids: &[String]) -> Result<Vec<PdfPaperState>, CommandError> {
+        let session = self.session()?;
+        let mut states = Vec::with_capacity(ids.len());
+        for raw in ids {
+            let mut pages = None;
+            let mut locked = false;
+            if let Ok(id) = raw.parse::<i64>() {
+                if let Ok(Some(row)) = session.db.file_by_id(id) {
+                    if row.ext.eq_ignore_ascii_case("pdf")
+                        && metadata::is_valid_rel_path(&row.vault_rel_path)
+                    {
+                        (pages, locked) = probe_pdf(&session, &row);
+                    }
+                }
+            }
+            states.push(PdfPaperState {
+                id: raw.clone(),
                 pages,
                 locked,
             });
         }
-        Ok(papers)
+        Ok(states)
     }
 
     pub fn open_pdf(&self, id: &str, password: Option<&str>) -> Result<OpenPdf, CommandError> {
@@ -497,6 +533,17 @@ fn shared(state: &State<'_, Arc<AppState>>) -> Arc<AppState> {
 pub async fn list_pdfs(state: State<'_, Arc<AppState>>) -> Result<Vec<PdfPaper>, CommandError> {
     let state = shared(&state);
     tauri::async_runtime::spawn_blocking(move || state.list_pdfs())
+        .await
+        .map_err(|_| CommandError::internal())?
+}
+
+#[tauri::command]
+pub async fn get_pdf_paper_states(
+    state: State<'_, Arc<AppState>>,
+    ids: Vec<String>,
+) -> Result<Vec<PdfPaperState>, CommandError> {
+    let state = shared(&state);
+    tauri::async_runtime::spawn_blocking(move || state.paper_states(&ids))
         .await
         .map_err(|_| CommandError::internal())?
 }

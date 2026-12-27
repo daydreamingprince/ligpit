@@ -530,27 +530,44 @@ fn list_pdfs_lists_pdf_papers_with_names_folders_and_states() {
 
     let letter = by_name("2026-10-01_Larkspur-Walk_tenancy-letter.pdf");
     assert_eq!(letter.folder, "Important/2026");
-    assert_eq!(letter.pages, Some(3));
-    assert!(!letter.locked);
     assert!(letter.id.parse::<i64>().is_ok());
+    for paper in &listed {
+        assert_eq!(paper.pages, None, "list is from the index: {paper:?}");
+        assert!(!paper.locked, "list does not inspect files: {paper:?}");
+    }
+    let ids: Vec<String> = listed.iter().map(|paper| paper.id.clone()).collect();
+    let states = state.paper_states(&ids).expect("states for listed rows");
+    let state_of = |name: &str| {
+        let id = &by_name(name).id;
+        states
+            .iter()
+            .find(|state| &state.id == id)
+            .unwrap_or_else(|| panic!("missing state for {name}"))
+    };
 
-    let warranty = by_name("2026-11-02_Juniper-Home_kettle-warranty.pdf");
-    assert_eq!(warranty.folder, "Inbox");
-    assert_eq!(warranty.pages, Some(1));
-    assert!(!warranty.locked);
+    let letter_state = state_of("2026-10-01_Larkspur-Walk_tenancy-letter.pdf");
+    assert_eq!(letter_state.pages, Some(3));
+    assert!(!letter_state.locked);
 
-    let locked = by_name("2026-12-01_Harbour-Credit_statement.pdf");
-    assert_eq!(locked.folder, "Bills/2026");
-    assert_eq!(locked.pages, None);
-    assert!(locked.locked);
+    let warranty_state = state_of("2026-11-02_Juniper-Home_kettle-warranty.pdf");
+    assert_eq!(warranty_state.pages, Some(1));
+    assert!(!warranty_state.locked);
 
-    let broken = by_name("broken.pdf");
-    assert_eq!(broken.pages, None);
-    assert!(!broken.locked);
+    let locked_state = state_of("2026-12-01_Harbour-Credit_statement.pdf");
+    assert_eq!(
+        by_name("2026-12-01_Harbour-Credit_statement.pdf").folder,
+        "Bills/2026"
+    );
+    assert_eq!(locked_state.pages, None);
+    assert!(locked_state.locked);
 
-    let huge = by_name("2026-01-02_Northlight_meter-log.pdf");
-    assert_eq!(huge.pages, Some(5001));
-    assert!(!huge.locked);
+    let broken_state = state_of("broken.pdf");
+    assert_eq!(broken_state.pages, None);
+    assert!(!broken_state.locked);
+
+    let huge_state = state_of("2026-01-02_Northlight_meter-log.pdf");
+    assert_eq!(huge_state.pages, Some(5001));
+    assert!(!huge_state.locked);
 
     // The same paper keeps one id while it is listed again.
     let again = state.list_pdfs().expect("list PDFs again");
@@ -924,4 +941,73 @@ fn changed_or_linked_files_are_refused_as_moved() {
         );
         assert_eq!(code_of(state.open_pdf(&linked, None)), "fileMoved");
     }
+}
+
+#[test]
+fn list_pdfs_uses_index_only_and_probes_rows_on_demand() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-pages-lazy-list");
+    let (state, vault) = quiet_state(&temp);
+    let cloud_rel = "Bills/2026/cloud-only.pdf";
+    write_pdfs(
+        &vault,
+        &[
+            ("Inbox/plain.pdf", many_page_pdf(3)),
+            (
+                "Bills/2026/locked.pdf",
+                include_bytes!("fixtures/locked.pdf").to_vec(),
+            ),
+            (cloud_rel, many_page_pdf(4)),
+        ],
+    );
+    rebuild_and_wait(&state);
+    let listed = state.list_pdfs().expect("list PDFs from the index");
+    assert_eq!(listed.len(), 3);
+    for paper in &listed {
+        assert_eq!(
+            paper.pages, None,
+            "list_pdfs must not open files: {paper:?}"
+        );
+        assert!(!paper.locked, "list_pdfs must not open files: {paper:?}");
+    }
+    let id_of = |name: &str| {
+        listed
+            .iter()
+            .find(|paper| paper.name == name)
+            .unwrap_or_else(|| panic!("missing {name}"))
+            .id
+            .clone()
+    };
+    let plain = id_of("plain.pdf");
+    let locked = id_of("locked.pdf");
+    let cloud = id_of("cloud-only.pdf");
+
+    // An online-only file is not opened for the list.
+    let cloud_path = vault.join(cloud_rel);
+    ligpit_lib::fsops::testing::mark_cloud_placeholder_for(&cloud_path);
+    let states = state
+        .paper_states(&[plain.clone(), locked.clone(), cloud.clone()])
+        .expect("probe visible rows");
+    assert_eq!(states.len(), 3);
+    assert_eq!(states[0].pages, Some(3));
+    assert!(!states[0].locked);
+    assert_eq!(states[1].pages, None);
+    assert!(states[1].locked);
+    assert_eq!(states[2].pages, None);
+    assert!(!states[2].locked);
+    ligpit_lib::fsops::testing::clear_cloud_placeholder_for(&cloud_path);
+
+    // Probing only the cloud row never starts the PDF helper.
+    ligpit_lib::fsops::testing::mark_cloud_placeholder_for(&cloud_path);
+    pdf::testing::clear_cached_document();
+    pdf::testing::reset_sessions_started();
+    let skipped = state.paper_states(&[cloud]).expect("probe cloud row");
+    assert_eq!(skipped[0].pages, None);
+    assert!(!skipped[0].locked);
+    assert_eq!(
+        pdf::testing::sessions_started(),
+        0,
+        "a cloud placeholder must not start the PDF helper"
+    );
+    ligpit_lib::fsops::testing::clear_cloud_placeholder_for(&cloud_path);
 }

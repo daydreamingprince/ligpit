@@ -220,6 +220,7 @@ pub fn run() {
             commands::files::get_page_image,
             commands::files::get_page_count,
             commands::pdftools::list_pdfs,
+            commands::pdftools::get_pdf_paper_states,
             commands::pdftools::open_pdf,
             commands::pdftools::get_pdf_page_image,
             commands::pdftools::close_pdfs,
