@@ -234,8 +234,9 @@ function codeTray(scene, ink, dark) {
   const floor = surface({ color: dark ? '#8E7752' : '#C9AD7A', kind: 2 });
   const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); group.add(m); return m; };
   const shade = cast(SLOT * 3 + .03, .47, .07, .45);
-  shade.rotation.x = -Math.PI / 2;
-  add(shade.geometry, shade.material, -.02, .002, .02);
+  shade.rotation.x = -Math.PI / 2; // flat on the desk
+  shade.position.set(-.02, .002, .02);
+  group.add(shade);
   add(box(SLOT * 3 + .03, .012, .42, .004), floor, 0, .008, 0);
   add(box(SLOT * 3 + .05, .07, .022, .006), wood, 0, .035, -.215);
   for (let i = 0; i <= 3; i++) add(box(.022, .07, .45, .006), wood, (i - 1.5) * SLOT, .035, 0);
@@ -906,5 +907,5 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
     set('--slip-shade', mix(1, 3).toFixed(3));
   }
 
-  return { layout, update, aimCamera, place, light, open, meshes: [receipt, found, last, amount, ...tray.sheets], get marks() { return marks; }, poke() { dirty = true; } };
+  return { layout, update, aimCamera, place, light, open, meshes: [receipt, found, last, amount], get marks() { return marks; }, poke() { dirty = true; } };
 }
