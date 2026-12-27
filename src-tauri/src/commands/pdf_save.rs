@@ -722,6 +722,14 @@ fn sync_directory(path: &Path) {
     let _ = path;
 }
 
+fn remove_created_folder(path: &Path) -> std::io::Result<()> {
+    #[cfg(debug_assertions)]
+    if let Some(error) = super::testing::pdf_save_remove_dir_error(path) {
+        return Err(error);
+    }
+    fs::remove_dir(path)
+}
+
 fn unique_folders(prepared: &[PreparedFile]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut folders = Vec::new();
@@ -833,13 +841,15 @@ fn rollback_placement(
         }
     }
     for folder in created_folders.iter().rev() {
-        match fs::remove_dir(folder) {
+        match remove_created_folder(folder) {
             Ok(()) => {
                 if let Some(parent) = folder.parent() {
                     sync_directory(parent);
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
             Err(_) => complete = false,
         }
     }
@@ -1864,13 +1874,15 @@ fn recover_save_journal(root: &Path, record: &SaveJournalRecord) -> bool {
         let Some(path) = vault_real_dir(root, rel) else {
             continue;
         };
-        match fs::remove_dir(&path) {
+        match remove_created_folder(&path) {
             Ok(()) => {
                 if let Some(parent) = path.parent() {
                     sync_directory(parent);
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    || error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
             Err(_) => ok = false,
         }
     }

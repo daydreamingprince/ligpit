@@ -2763,6 +2763,8 @@ pub fn placeholder() -> &'static str {
 #[cfg(debug_assertions)]
 pub mod testing {
     use std::cell::Cell;
+    use std::io;
+    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
@@ -2770,6 +2772,31 @@ pub mod testing {
     static SCAN_RETRY_THREADS: AtomicUsize = AtomicUsize::new(0);
     static PDF_SAVE_JOURNAL_WRITES: AtomicUsize = AtomicUsize::new(0);
     static CRASH_AFTER_PDF_SAVE_JOURNAL_WRITE: AtomicUsize = AtomicUsize::new(0);
+    type RemoveDirHook = Arc<dyn Fn(&Path) -> Option<io::Error> + Send + Sync>;
+    static PDF_SAVE_REMOVE_DIR_HOOK: Mutex<Option<RemoveDirHook>> = Mutex::new(None);
+
+    pub fn set_pdf_save_remove_dir_hook<F>(hook: F)
+    where
+        F: Fn(&Path) -> Option<io::Error> + Send + Sync + 'static,
+    {
+        *PDF_SAVE_REMOVE_DIR_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(hook));
+    }
+
+    pub fn clear_pdf_save_remove_dir_hook() {
+        *PDF_SAVE_REMOVE_DIR_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    pub(crate) fn pdf_save_remove_dir_error(path: &Path) -> Option<io::Error> {
+        let hook = PDF_SAVE_REMOVE_DIR_HOOK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        hook.as_ref().and_then(|hook| hook(path))
+    }
 
     /// Makes the current process exit without cleanup after this many
     /// successful PDF save journal writes, so a parent test can recover the

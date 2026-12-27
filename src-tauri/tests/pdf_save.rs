@@ -142,6 +142,24 @@ impl Drop for ReplaceHookCleanup {
     }
 }
 
+struct PdfSaveRemoveDirHookCleanup;
+
+impl PdfSaveRemoveDirHookCleanup {
+    fn new<F>(hook: F) -> Self
+    where
+        F: Fn(&Path) -> Option<io::Error> + Send + Sync + 'static,
+    {
+        ligpit_lib::commands::testing::set_pdf_save_remove_dir_hook(hook);
+        Self
+    }
+}
+
+impl Drop for PdfSaveRemoveDirHookCleanup {
+    fn drop(&mut self) {
+        ligpit_lib::commands::testing::clear_pdf_save_remove_dir_hook();
+    }
+}
+
 fn write_pdfs(vault: &Path, files: &[(&str, Vec<u8>)]) {
     for (rel, bytes) in files {
         write_file(&vault.join(rel), bytes);
@@ -2507,10 +2525,9 @@ fn incomplete_rollback_keeps_journal_and_spares_changed_files() {
         read_file(&vault.join("Rolled/Deep/notes.txt")),
         b"person's notes"
     );
-    assert_eq!(
-        journal_names(&vault).len(),
-        1,
-        "recovery keeps the journal while the created folder still holds a person's files"
+    assert!(
+        journal_names(&vault).is_empty(),
+        "recovery finishes once a created folder only holds a person's files"
     );
     assert!(
         leftovers(&vault).is_empty(),
@@ -2523,8 +2540,8 @@ fn incomplete_rollback_keeps_journal_and_spares_changed_files() {
     let fresh = AppState::new(&app_data, Arc::new(QuietEngine));
     assert!(fresh.wait_until_ocr_idle(WAIT_TIMEOUT));
     assert!(
-        !vault.join("Rolled/Deep").exists(),
-        "recovery removes the empty created folder on the next start"
+        vault.join("Rolled/Deep").is_dir(),
+        "a folder that held a person's files stays after the journal is finished"
     );
     assert!(
         journal_names(&vault).is_empty(),
@@ -3042,9 +3059,9 @@ fn recover_pdf_save_removes_only_partial_files_with_its_own_pid_and_hex() {
 }
 
 #[test]
-fn recover_pdf_save_keeps_the_journal_while_a_created_folder_remains() {
+fn recover_pdf_save_finishes_when_a_created_folder_holds_a_persons_file() {
     let _serial = serial();
-    let temp = temp_dir("ligpit-pdf-save-recover-folder-error");
+    let temp = temp_dir("ligpit-pdf-save-recover-folder-person");
     let (app_data, vault) = prepare_empty_vault(&temp);
     let pid = exited_pid();
     let nonce = "0123456789abcdef";
@@ -3063,12 +3080,74 @@ fn recover_pdf_save_keeps_the_journal_while_a_created_folder_remains() {
 
     let fresh = reopen_recovered(&app_data);
     assert_eq!(read_file(&vault.join("Created/keep.txt")), b"person's file");
-    assert_eq!(
-        journal_names(&vault),
-        vec![journal_name],
-        "an unremoved created folder keeps the journal for a later try"
+    assert!(vault.join("Created").is_dir());
+    assert!(
+        journal_names(&vault).is_empty(),
+        "a non-empty created folder finishes recovery"
+    );
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
     );
     drop(fresh);
+}
+
+#[test]
+fn recover_pdf_save_keeps_the_journal_when_a_created_folder_cannot_be_removed() {
+    let _serial = serial();
+    for (label, kind) in [
+        ("permission", io::ErrorKind::PermissionDenied),
+        ("in-use", io::ErrorKind::ResourceBusy),
+    ] {
+        let temp = temp_dir(&format!("ligpit-pdf-save-recover-folder-{label}"));
+        let (app_data, vault) = prepare_empty_vault(&temp);
+        let pid = exited_pid();
+        let nonce = "0123456789abcdef";
+        fs::create_dir(vault.join("Created")).expect("created folder");
+        let record = serde_json::json!({
+            "version": 1,
+            "host": current_host(),
+            "pid": pid,
+            "job_id": "forged-folder-error",
+            "temps": [],
+            "folders": ["Created"],
+            "files": [],
+        });
+        let journal_name = format!("save-{pid}-{nonce}.json");
+        write_save_journal(&vault, &journal_name, &record);
+        {
+            let _hook = PdfSaveRemoveDirHookCleanup::new(move |path| {
+                if path.file_name().and_then(|name| name.to_str()) == Some("Created") {
+                    Some(io::Error::new(kind, "injected folder removal failure"))
+                } else {
+                    None
+                }
+            });
+            let fresh = reopen_recovered(&app_data);
+            assert!(
+                vault.join("Created").is_dir(),
+                "{label}: created folder remains for a retry"
+            );
+            assert_eq!(
+                journal_names(&vault),
+                vec![journal_name],
+                "{label}: folder removal failure keeps the journal"
+            );
+            drop(fresh);
+        }
+
+        let fresh = reopen_recovered(&app_data);
+        assert!(
+            !vault.join("Created").exists(),
+            "{label}: recovery removes the created folder after the failure clears"
+        );
+        assert!(
+            journal_names(&vault).is_empty(),
+            "{label}: recovery finishes and removes the journal"
+        );
+        drop(fresh);
+    }
 }
 
 #[test]
@@ -3315,6 +3394,116 @@ fn save_pdfs_rollback_keeps_an_outside_folder_created_after_planning() {
     );
     let papers = state.list_pdfs().expect("list PDFs");
     assert!(!papers.iter().any(|paper| paper.name == "out.pdf"));
+}
+
+#[test]
+fn save_pdfs_rollback_finishes_when_a_created_folder_holds_a_persons_file() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-rollback-folder-person");
+    let (state, vault) = quiet_state(&temp);
+    let state = Arc::new(state);
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["BEFORE"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let gate = ligpit_lib::commands::testing::pause_next_pdf_save_before_source_check(
+        "job-rollback-folder-person",
+    );
+    let files = vec![file(
+        "saved.pdf",
+        "Rolled/WithPerson",
+        vec![page(&source_id, 0, 0)],
+    )];
+    let worker_state = Arc::clone(&state);
+    let worker =
+        std::thread::spawn(move || worker_state.save_pdfs(&files, "job-rollback-folder-person"));
+    assert!(
+        gate.wait_started(WAIT_TIMEOUT),
+        "save did not reach source check"
+    );
+    write_file(&vault.join("Rolled/WithPerson/keep.txt"), b"person's file");
+    write_file(
+        &vault.join("Inbox/source.pdf"),
+        &build_text_pages(&["AFTER"]),
+    );
+    gate.release();
+    let result = worker.join().expect("save thread finishes");
+    assert_eq!(code_of(result), "fileMoved");
+    assert!(!vault.join("Rolled/WithPerson/saved.pdf").exists());
+    assert_eq!(
+        read_file(&vault.join("Rolled/WithPerson/keep.txt")),
+        b"person's file"
+    );
+    assert!(vault.join("Rolled/WithPerson").is_dir());
+    assert!(
+        journal_names(&vault).is_empty(),
+        "a created folder left with a person's file finishes the rollback"
+    );
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+}
+
+#[test]
+fn save_pdfs_rollback_keeps_the_journal_when_a_created_folder_cannot_be_removed() {
+    let _serial = serial();
+    for (label, kind) in [
+        ("permission", io::ErrorKind::PermissionDenied),
+        ("in-use", io::ErrorKind::ResourceBusy),
+    ] {
+        let temp = temp_dir(&format!("ligpit-pdf-save-rollback-folder-{label}"));
+        let (state, vault) = quiet_state(&temp);
+        let state = Arc::new(state);
+        write_pdfs(
+            &vault,
+            &[("Inbox/source.pdf", build_text_pages(&["BEFORE"]))],
+        );
+        rebuild_and_wait(&state);
+        let source_id = id_named(&state, "source.pdf");
+        open_id(&state, &source_id);
+
+        let gate = ligpit_lib::commands::testing::pause_next_pdf_save_before_source_check(
+            "job-rollback-folder-error",
+        );
+        let files = vec![file("saved.pdf", "Blocked", vec![page(&source_id, 0, 0)])];
+        let worker_state = Arc::clone(&state);
+        let worker =
+            std::thread::spawn(move || worker_state.save_pdfs(&files, "job-rollback-folder-error"));
+        assert!(
+            gate.wait_started(WAIT_TIMEOUT),
+            "{label}: save did not reach source check"
+        );
+        let _hook = PdfSaveRemoveDirHookCleanup::new(move |path| {
+            if path.file_name().and_then(|name| name.to_str()) == Some("Blocked") {
+                Some(io::Error::new(kind, "injected folder removal failure"))
+            } else {
+                None
+            }
+        });
+        write_file(
+            &vault.join("Inbox/source.pdf"),
+            &build_text_pages(&["AFTER"]),
+        );
+        gate.release();
+        let result = worker.join().expect("save thread finishes");
+        assert_eq!(code_of(result), "fileMoved");
+        assert!(!vault.join("Blocked/saved.pdf").exists());
+        assert_eq!(
+            journal_names(&vault).len(),
+            1,
+            "{label}: folder removal failure keeps the journal"
+        );
+        assert!(
+            !leftovers(&vault).is_empty(),
+            "{label}: kept temp for a later cleanup"
+        );
+    }
 }
 
 #[test]
