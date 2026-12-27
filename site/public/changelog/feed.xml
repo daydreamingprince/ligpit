@@ -50,6 +50,8 @@
 &lt;ul&gt;
 &lt;li&gt;Ligpit reads dates, amounts and shop names more carefully.&lt;/li&gt;
 &lt;li&gt;Undo now follows papers that were moved or copied.&lt;/li&gt;
+&lt;li&gt;After you remove a paper, Undo can no longer take a different paper out of the list.&lt;/li&gt;
+&lt;li&gt;With very large text, the words on a small page no longer break in the middle.&lt;/li&gt;
 &lt;li&gt;If your settings or a paper's saved details are damaged, Ligpit keeps what was there instead of writing over it.&lt;/li&gt;
 &lt;li&gt;A saved detail that cannot be read for a moment is tried again, so it does not look lost.&lt;/li&gt;
 &lt;li&gt;Work you started in one folder can no longer change it after you have chosen another.&lt;/li&gt;
