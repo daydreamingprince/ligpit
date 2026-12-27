@@ -870,6 +870,7 @@ pub struct AppState {
     pub(crate) reminder_clock: Arc<dyn TimerClock>,
     pub(crate) reminder_settings_lock: Mutex<()>,
     away_timer: Mutex<Option<ReminderTimer>>,
+    pub(crate) snap: Mutex<Option<crate::snap::commands::SnapRuntime>>,
 }
 
 struct SilentNotifier;
@@ -1099,6 +1100,7 @@ impl AppState {
             reminder_clock,
             reminder_settings_lock: Mutex::new(()),
             away_timer: Mutex::new(None),
+            snap: Mutex::new(None),
         }
     }
 
@@ -1704,6 +1706,7 @@ impl AppState {
 
     pub(crate) fn close_for_exit(&self) {
         self.stop_away_timer();
+        self.snap_stop();
         if let Some(session) = self.session_opt() {
             session.close();
         }

@@ -1,6 +1,7 @@
 //! Phone Snap: the small local server that receives a photo from a phone.
 
 pub mod addresses;
+pub mod commands;
 pub mod crypto;
 pub mod handlers;
 pub mod http;
