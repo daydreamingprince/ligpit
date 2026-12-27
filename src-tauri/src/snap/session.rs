@@ -1,7 +1,7 @@
 //! One Phone Snap session: a one-time secret, pairing, sealed pieces and import.
 
 use super::crypto::{self, Secret};
-use super::finish::FinishedUpload;
+use super::finish::{validate_meta, FinishedUpload, Upload};
 use super::image::{inspect_image, ImageKind};
 use super::protocol::{self, UploadMeta, PIECE_PLAIN_MAX};
 use super::types::{
@@ -21,18 +21,7 @@ enum EndReason {
     Expired,
 }
 
-struct Upload {
-    meta: UploadMeta,
-    kind: ImageKind,
-    data: Vec<u8>,
-    next_index: u32,
-}
-
-impl Upload {
-    fn drop_data(&mut self) {
-        crypto::wipe(&mut self.data);
-    }
-}
+const MAX_OPEN_UPLOADS: usize = 2;
 
 pub struct Session {
     secret: Option<Secret>,
@@ -288,8 +277,13 @@ impl Session {
             if self.uploads.contains_key(upload_id) || self.seen_uploads.contains(upload_id) {
                 return Err(SnapError::DuplicateUpload);
             }
-            if self.completed_photos + self.pending.len() >= self.limits.max_photos {
+            if self.completed_photos + self.uploads.len() + self.pending.len()
+                >= self.limits.max_photos
+            {
                 return Err(SnapError::TooManyPhotos);
+            }
+            if self.uploads.len() >= MAX_OPEN_UPLOADS {
+                return Err(SnapError::SessionFull);
             }
             let plain = protocol::open_upload_piece(
                 &secret,
@@ -303,10 +297,15 @@ impl Session {
             let meta: UploadMeta =
                 serde_json::from_slice(&plain).map_err(|_| SnapError::BadMetadata)?;
             validate_meta(&meta, &self.limits)?;
-            let pending_bytes: u64 = self.pending.values().sum();
+            let open_bytes = self
+                .uploads
+                .values()
+                .map(|upload| upload.meta.size)
+                .sum::<u64>()
+                + self.pending.values().sum::<u64>();
             if self
                 .completed_bytes
-                .saturating_add(pending_bytes)
+                .saturating_add(open_bytes)
                 .saturating_add(meta.size)
                 > self.limits.max_session_bytes
             {
@@ -406,7 +405,18 @@ impl Session {
             if self.completed_photos + self.pending.len() >= self.limits.max_photos {
                 return Err(SnapError::TooManyPhotos);
             }
-            if self.completed_bytes + upload.meta.size > self.limits.max_session_bytes {
+            let other_open = self
+                .uploads
+                .values()
+                .map(|upload| upload.meta.size)
+                .sum::<u64>()
+                + self.pending.values().sum::<u64>();
+            if self
+                .completed_bytes
+                .saturating_add(other_open)
+                .saturating_add(upload.meta.size)
+                > self.limits.max_session_bytes
+            {
                 return Err(SnapError::SessionFull);
             }
             let info = inspect_image(&upload.data)?;
@@ -467,30 +477,6 @@ impl Session {
             reply,
         })
     }
-}
-
-fn validate_meta(meta: &UploadMeta, limits: &Limits) -> Result<(), SnapError> {
-    if meta.size == 0 || meta.size > limits.max_photo_bytes {
-        return Err(SnapError::TooLarge);
-    }
-    if meta.pieces == 0 || meta.pieces != protocol::pieces_for_size(meta.size) {
-        return Err(SnapError::BadMetadata);
-    }
-    if ImageKind::from_mime(&meta.mime).is_none() {
-        return Err(SnapError::UnsupportedType);
-    }
-    let name = &meta.name;
-    if name.is_empty()
-        || name.chars().count() > 200
-        || name == "."
-        || name == ".."
-        || name
-            .chars()
-            .any(|ch| ch == '/' || ch == '\\' || ch == '\0' || ch.is_control())
-    {
-        return Err(SnapError::BadMetadata);
-    }
-    Ok(())
 }
 
 impl Drop for Session {
