@@ -247,6 +247,9 @@ pub struct UpdateSnapshot {
     pub last_attempt_day: Option<String>,
     pub first_opened_day: Option<String>,
     pub installed: Option<InstalledUpdate>,
+    /// An update that was being installed while this copy is still older: it
+    /// did not finish. Told until `ack_installed`.
+    pub unfinished: Option<InstalledUpdate>,
     pub cached: Option<CachedView>,
     pub next_open: bool,
     pub current_version: String,
@@ -1372,6 +1375,11 @@ pub fn current_replaceable() -> bool {
     }
 }
 
+/// An install mark that says nothing any more: neither this copy nor a newer one.
+fn is_stale_mark(installed: &InstalledUpdate, current_version: &str) -> bool {
+    installed.version != current_version && !is_newer_version(&installed.version, current_version)
+}
+
 pub fn snapshot<R: Runtime>(
     app: &AppHandle<R>,
     app_data: &Path,
@@ -1404,6 +1412,7 @@ pub fn snapshot<R: Runtime>(
                 last_attempt_day: None,
                 first_opened_day: None,
                 installed: None,
+                unfinished: None,
                 cached: None,
                 next_open: false,
                 current_version,
@@ -1425,7 +1434,7 @@ pub fn snapshot<R: Runtime>(
         || settings
             .updates_installed
             .as_ref()
-            .is_some_and(|installed| installed.version != current_version);
+            .is_some_and(|installed| is_stale_mark(installed, &current_version));
     if needs_settings_write {
         if let Ok((saved, _)) = settings::update_settings(app_data, |saved| {
             let mut changed = false;
@@ -1451,7 +1460,7 @@ pub fn snapshot<R: Runtime>(
             if saved
                 .updates_installed
                 .as_ref()
-                .is_some_and(|installed| installed.version != current_version)
+                .is_some_and(|installed| is_stale_mark(installed, &current_version))
             {
                 saved.updates_installed = None;
                 changed = true;
@@ -1476,6 +1485,10 @@ pub fn snapshot<R: Runtime>(
         last_checked: settings.updates_last_checked,
         last_attempt_day: settings.updates_last_attempt_day,
         first_opened_day: settings.updates_first_opened_day,
+        unfinished: settings
+            .updates_installed
+            .clone()
+            .filter(|installed| is_newer_version(&installed.version, &current_version)),
         installed: settings
             .updates_installed
             .filter(|installed| installed.version == current_version),

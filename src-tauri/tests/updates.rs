@@ -1750,3 +1750,30 @@ fn choosing_next_open_without_a_kept_update_is_refused_and_saves_nothing() {
     );
     updates::set_next_open(&app_data, false).expect("clearing a next-open choice works");
 }
+
+#[test]
+fn an_update_that_did_not_finish_is_told_until_it_was_seen() {
+    let temp = temp_dir("updates-unfinished");
+    let app_data = temp.path().join("app-data");
+    let app = app_with_updater("dummy", "https://example.invalid/latest.json");
+    updates::mark_installed(&app_data, "9.9.9", "2026-12-25").expect("mark");
+    let look = || updates::snapshot(app.handle(), &app_data, Some("dummy"), "2026-12-26", None);
+    let first = look();
+    assert_eq!(first.installed, None);
+    assert_eq!(
+        first.unfinished.map(|update| update.version),
+        Some("9.9.9".to_string())
+    );
+    // A start nobody saw (hidden at login) does not use the news up.
+    assert!(look().unfinished.is_some());
+    updates::ack_installed(&app_data).expect("seen");
+    assert_eq!(look().unfinished, None);
+
+    // A mark older than this copy is only stale.
+    updates::mark_installed(&app_data, "0.0.1", "2026-12-25").expect("mark");
+    assert_eq!(look().unfinished, None);
+    assert!(settings::read_settings(&app_data)
+        .expect("settings")
+        .updates_installed
+        .is_none());
+}
