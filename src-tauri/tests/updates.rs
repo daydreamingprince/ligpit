@@ -1777,3 +1777,59 @@ fn an_update_that_did_not_finish_is_told_until_it_was_seen() {
         .updates_installed
         .is_none());
 }
+
+#[test]
+fn an_old_copy_opened_beside_a_windows_installer_says_nothing_and_keeps_the_mark() {
+    let temp = temp_dir("updates-installing");
+    let app_data = temp.path().join("app-data");
+    let app = app_with_updater("dummy", "https://example.invalid/latest.json");
+    updates::mark_installed(&app_data, "9.9.9", "2026-12-25").expect("mark");
+    updates::note_installer_started(&app_data).expect("started");
+    let snap = updates::snapshot(app.handle(), &app_data, Some("dummy"), "2026-12-26", None);
+    // Elsewhere the install is Ligpit's own work, so a new start means it ended.
+    assert_eq!(snap.unfinished.is_none(), cfg!(windows));
+    assert_eq!(snap.installed, None);
+    assert!(settings::read_settings(&app_data)
+        .expect("settings")
+        .updates_installed
+        .is_some());
+}
+
+#[test]
+fn a_kept_download_that_cannot_be_loaded_is_not_tried_again_at_the_next_open() {
+    let temp = temp_dir("updates-unloadable");
+    let app_data = temp.path().join("app-data");
+    let endpoint = "https://example.invalid/latest.json";
+    let app = app_with_updater("dummy", endpoint);
+    let policy = UpdatePolicy::default();
+    let opts = CheckOptions {
+        pubkey: "dummy",
+        endpoint,
+        allow_local: true,
+        policy: &policy,
+        executable_path: None,
+    };
+    let raw: Value = serde_json::from_str(&manifest(
+        "9.9.9",
+        "https://github.com/daydreamingprince/ligpit/releases/download/v9/latest.pkg",
+        "sig",
+        "Notes.",
+    ))
+    .expect("manifest");
+    let release = updates::FoundRelease {
+        version: "9.9.9".to_string(),
+        date: "2026-12-25".to_string(),
+        notes: "Notes.".to_string(),
+        raw_json: raw,
+    };
+    updates::save_cached(&app_data, &release, b"damaged package", &policy).expect("save");
+    updates::set_next_open(&app_data, true).expect("next open");
+    assert!(matches!(
+        updates::prepare_next_open(app.handle(), &opts, &app_data, &policy),
+        NextOpenPrepared::Discarded
+    ));
+    assert!(matches!(
+        updates::prepare_next_open(app.handle(), &opts, &app_data, &policy),
+        NextOpenPrepared::NotSet
+    ));
+}

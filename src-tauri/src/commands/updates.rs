@@ -457,6 +457,7 @@ fn run_install_with_relaunch<R: tauri::Runtime>(
         .unwrap_or(false);
     updates::mark_installed(&state.app_data_dir, &prepared.release.version, &today)
         .map_err(command_error)?;
+    let _ = updates::note_installer_started(&state.app_data_dir);
     // Everything is saved before the Windows installer starts, and before the
     // bundle is swapped on macOS; close the Vault the same way Quit does.
     state.close_for_exit();

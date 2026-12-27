@@ -1226,10 +1226,37 @@ pub fn mark_installed(app_data: &Path, version: &str, date: &str) -> Result<(), 
             version: version.to_string(),
             date: date.to_string(),
         });
+        settings.updates_install_started = None;
         settings.updates_next_open = false;
     })
     .map(|_| ())
     .map_err(settings_error)
+}
+
+/// Longest an installer is taken to be still at work once it was started.
+const INSTALLER_AT_WORK_SECS: u64 = 180;
+
+fn unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Saves when the installer was started, so that an old copy opened meanwhile
+/// does not call the update unfinished.
+pub fn note_installer_started(app_data: &Path) -> Result<(), UpdateError> {
+    settings::update_settings(app_data, |settings| {
+        settings.updates_install_started = Some(unix_seconds());
+    })
+    .map(|_| ())
+    .map_err(settings_error)
+}
+
+/// Only on Windows does the installer go on after Ligpit has closed, where an
+/// old copy can be opened beside it. On macOS the install is Ligpit's own work.
+fn installer_may_run(started: Option<i64>, now: i64, windows: bool) -> bool {
+    windows && started.is_some_and(|started| now.abs_diff(started) < INSTALLER_AT_WORK_SECS)
 }
 
 /// Removes the marker and puts the next-open choice back after an installer
@@ -1237,6 +1264,7 @@ pub fn mark_installed(app_data: &Path, version: &str, date: &str) -> Result<(), 
 pub fn unmark_installed(app_data: &Path, restore_next_open: bool) -> Result<(), UpdateError> {
     settings::update_settings(app_data, |settings| {
         settings.updates_installed = None;
+        settings.updates_install_started = None;
         if restore_next_open {
             settings.updates_next_open = true;
         }
@@ -1254,6 +1282,7 @@ pub fn ack_installed(app_data: &Path) -> Result<(), UpdateError> {
     }
     settings::update_settings(app_data, |settings| {
         settings.updates_installed = None;
+        settings.updates_install_started = None;
     })
     .map(|_| ())
     .map_err(settings_error)
@@ -1479,16 +1508,20 @@ pub fn snapshot<R: Runtime>(
         settings.updates_next_open = false;
     }
     let next_open = settings.updates_next_open && cached.is_some();
+    let installer_at_work = installer_may_run(
+        settings.updates_install_started,
+        unix_seconds(),
+        cfg!(windows),
+    );
     UpdateSnapshot {
         checking: settings.updates_checking && available,
         asked: settings.updates_asked,
         last_checked: settings.updates_last_checked,
         last_attempt_day: settings.updates_last_attempt_day,
         first_opened_day: settings.updates_first_opened_day,
-        unfinished: settings
-            .updates_installed
-            .clone()
-            .filter(|installed| is_newer_version(&installed.version, &current_version)),
+        unfinished: settings.updates_installed.clone().filter(|installed| {
+            !installer_at_work && is_newer_version(&installed.version, &current_version)
+        }),
         installed: settings
             .updates_installed
             .filter(|installed| installed.version == current_version),
@@ -1705,5 +1738,22 @@ mod q83_policy_tests {
                 "should refuse {address}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod installer_tests {
+    use super::installer_may_run;
+
+    #[test]
+    fn an_installer_just_started_may_still_be_running_on_windows() {
+        let now = 1_000_000;
+        assert!(installer_may_run(Some(now), now, true));
+        assert!(installer_may_run(Some(now - 179), now, true));
+        // Long over, a clock set far back, or no start saved: it is not.
+        assert!(!installer_may_run(Some(now - 180), now, true));
+        assert!(!installer_may_run(Some(now + 3600), now, true));
+        assert!(!installer_may_run(None, now, true));
+        assert!(!installer_may_run(Some(now), now, false));
     }
 }

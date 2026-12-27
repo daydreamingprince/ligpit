@@ -50,6 +50,9 @@ pub struct Settings {
     /// Written just before an install; shown once after the new version opens.
     #[serde(default)]
     pub updates_installed: Option<InstalledUpdate>,
+    /// When the installer for that update was started, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updates_install_started: Option<i64>,
     /// Vault folders for which Ligpit has already handled the hidden
     /// `.ligpit` folder on Windows. Left empty and omitted on other systems.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
