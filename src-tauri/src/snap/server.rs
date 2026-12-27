@@ -138,7 +138,7 @@ pub async fn bind(
                 continue;
             };
             let peer_ip = peer.ip();
-            let max_per_peer = config.max_connections.max(1).min(4);
+            let max_per_peer = config.max_connections.clamp(1, 4);
             let allowed = {
                 let mut counts = peer_counts.lock().unwrap_or_else(|p| p.into_inner());
                 let count = counts.entry(peer_ip).or_insert(0);
