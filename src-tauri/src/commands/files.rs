@@ -24,6 +24,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::State;
@@ -1739,6 +1740,7 @@ impl AppState {
             .import_gate
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _apply_guard = self.lock_apply();
         #[cfg(debug_assertions)]
         let after_pause = {
             let path_strings = paths
@@ -1758,6 +1760,7 @@ impl AppState {
             fs::canonicalize(&session.root).map_err(|_| CommandError::vault_missing())?;
         let total = paths.len();
         let mut results = Vec::with_capacity(total);
+        let mut changed_storage = false;
         let mut progress = ImportProgress::new(&self.import_sink, total);
 
         for (processed, raw) in paths.into_iter().enumerate() {
@@ -1946,6 +1949,7 @@ impl AppState {
                 ));
                 continue;
             };
+            changed_storage = true;
             let sha = published.sha256.clone();
             let bytes = published.bytes;
 
@@ -2126,6 +2130,9 @@ impl AppState {
                     });
                 }
             }
+        }
+        if changed_storage {
+            self.storage_revision.fetch_add(1, Ordering::SeqCst);
         }
         progress.finish(total);
         Ok(results)

@@ -906,6 +906,7 @@ pub struct AppState {
     pub(crate) gates: Arc<Gates>,
     storage_gate: Arc<Mutex<()>>,
     storage_revision: AtomicU64,
+    apply_gate: Arc<Mutex<()>>,
     import_gate: Arc<Mutex<()>>,
     filed_at_clock: AtomicI64,
     maintenance: Arc<Mutex<()>>,
@@ -1227,6 +1228,7 @@ impl AppState {
             gates: Arc::new(Gates::new()),
             storage_gate: Arc::new(Mutex::new(())),
             storage_revision: AtomicU64::new(0),
+            apply_gate: Arc::new(Mutex::new(())),
             import_gate: Arc::new(Mutex::new(())),
             filed_at_clock: AtomicI64::new(0),
             maintenance: Arc::new(Mutex::new(())),
@@ -1936,21 +1938,31 @@ impl AppState {
         let mut discarded_scans = 0usize;
         let report = loop {
             let scan_under_lock = discarded_scans >= 2;
-            let held_storage = scan_under_lock.then(|| self.lock_storage());
+            let held = scan_under_lock.then(|| {
+                let storage = self.lock_storage();
+                let apply = self.lock_apply();
+                (storage, apply)
+            });
             let revision = self.storage_revision.load(Ordering::SeqCst);
             let bundle = vault_mod::scan_for_rebuild(&session.root, &session.db)
                 .map_err(map_rebuild_error)?;
-            let storage = match held_storage {
-                Some(storage) => storage,
-                None => self.lock_storage(),
+            let (storage, apply) = match held {
+                Some(held) => held,
+                None => {
+                    let storage = self.lock_storage();
+                    let apply = self.lock_apply();
+                    (storage, apply)
+                }
             };
             if !scan_under_lock && self.storage_revision.load(Ordering::SeqCst) != revision {
+                drop(apply);
                 drop(storage);
                 discarded_scans += 1;
                 continue;
             }
             let report =
                 vault_mod::apply_rebuild(&session.db, bundle).map_err(map_rebuild_error)?;
+            drop(apply);
             drop(storage);
             break report;
         };
@@ -2018,6 +2030,12 @@ impl AppState {
             ),
             revision: &self.storage_revision,
         }
+    }
+
+    pub(crate) fn lock_apply(&self) -> MutexGuard<'_, ()> {
+        self.apply_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub(crate) fn mark_session_created_year_dir(&self, session: &VaultSession, rel_path: &str) {
