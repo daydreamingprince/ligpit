@@ -1904,6 +1904,7 @@ impl AppState {
     pub fn rebuild_index(&self) -> Result<crate::vault::RebuildReport, CommandError> {
         self.wait_initialized();
         let _maintenance = self.lock_lifecycle();
+        let _storage = self.lock_storage();
         let session = self.session()?;
         let report =
             vault_mod::rebuild_index(&session.root, &session.db).map_err(|error| match error {
@@ -2767,6 +2768,24 @@ pub mod testing {
     use std::time::{Duration, Instant};
 
     static SCAN_RETRY_THREADS: AtomicUsize = AtomicUsize::new(0);
+    static PDF_SAVE_JOURNAL_WRITES: AtomicUsize = AtomicUsize::new(0);
+    static CRASH_AFTER_PDF_SAVE_JOURNAL_WRITE: AtomicUsize = AtomicUsize::new(0);
+
+    /// Makes the current process exit without cleanup after this many
+    /// successful PDF save journal writes, so a parent test can recover the
+    /// Vault as after a crash.
+    pub fn crash_after_pdf_save_journal_write(count: usize) {
+        PDF_SAVE_JOURNAL_WRITES.store(0, Ordering::SeqCst);
+        CRASH_AFTER_PDF_SAVE_JOURNAL_WRITE.store(count, Ordering::SeqCst);
+    }
+
+    pub(crate) fn note_pdf_save_journal_write() {
+        let writes = PDF_SAVE_JOURNAL_WRITES.fetch_add(1, Ordering::SeqCst) + 1;
+        let crash_at = CRASH_AFTER_PDF_SAVE_JOURNAL_WRITE.load(Ordering::SeqCst);
+        if crash_at != 0 && writes == crash_at {
+            std::process::exit(86);
+        }
+    }
 
     pub fn reset_scan_retry_threads() {
         SCAN_RETRY_THREADS.store(0, Ordering::SeqCst);
