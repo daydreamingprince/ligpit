@@ -267,6 +267,10 @@ impl<'a> BodyReader<'a> {
         Some(slice)
     }
 
+    fn u16(&mut self) -> Option<u16> {
+        Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
+    }
+
     fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
     }
@@ -278,6 +282,10 @@ impl<'a> BodyReader<'a> {
     fn finished(&self) -> bool {
         self.cursor == self.bytes.len()
     }
+}
+
+fn push_u16(out: &mut Vec<u8>, value: u16) {
+    out.extend_from_slice(&value.to_le_bytes());
 }
 
 fn push_u32(out: &mut Vec<u8>, value: u32) {
@@ -366,9 +374,10 @@ fn handle_request(cached: &mut Option<Vec<u8>>, request: &mut Request) -> Vec<u8
                 if info.damaged.len() != info.pages {
                     return vec![CODE_INVALID];
                 }
-                let mut body = Vec::with_capacity(1 + 4 + info.damaged.len());
+                let mut body = Vec::with_capacity(1 + 4 + 2 + info.damaged.len());
                 body.push(CODE_OK);
                 push_u32(&mut body, pages);
+                push_u16(&mut body, info.losses.to_bits());
                 body.extend(info.damaged.iter().map(|damaged| u8::from(*damaged)));
                 body
             }
@@ -1403,42 +1412,40 @@ impl PdfSession {
                     .map_err(|_| PdfError::HelperLost);
                 let _ = sender.send(result);
             });
-            let outcome =
-                if self.preview
-                    && matches!(
-                        kind,
-                        KIND_OPEN | KIND_READ_OPEN | KIND_RENDER | KIND_RENDER_FIT
-                    )
-                {
-                    let request_epoch = self.epoch.load(Ordering::SeqCst);
-                    let deadline = self.clock.now().saturating_add(timeout);
-                    loop {
-                        if self.epoch.load(Ordering::SeqCst) != request_epoch
-                            && PREVIEW_WAITING.load(Ordering::SeqCst) > 0
-                        {
-                            break Err(PdfError::TimedOut);
-                        }
-                        let now = self.clock.now();
-                        if now >= deadline {
-                            break Err(PdfError::TimedOut);
-                        }
-                        let wait = deadline.saturating_sub(now).min(Duration::from_millis(25));
-                        match receiver.recv_timeout(wait) {
-                            Ok(Ok(body)) => break Ok(body),
-                            Ok(Err(error)) => break Err(error),
-                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                                break Err(PdfError::HelperLost)
-                            }
+            let outcome = if self.preview
+                && matches!(
+                    kind,
+                    KIND_OPEN | KIND_READ_OPEN | KIND_RENDER | KIND_RENDER_FIT
+                ) {
+                let request_epoch = self.epoch.load(Ordering::SeqCst);
+                let deadline = self.clock.now().saturating_add(timeout);
+                loop {
+                    if self.epoch.load(Ordering::SeqCst) != request_epoch
+                        && PREVIEW_WAITING.load(Ordering::SeqCst) > 0
+                    {
+                        break Err(PdfError::TimedOut);
+                    }
+                    let now = self.clock.now();
+                    if now >= deadline {
+                        break Err(PdfError::TimedOut);
+                    }
+                    let wait = deadline.saturating_sub(now).min(Duration::from_millis(25));
+                    match receiver.recv_timeout(wait) {
+                        Ok(Ok(body)) => break Ok(body),
+                        Ok(Err(error)) => break Err(error),
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            break Err(PdfError::HelperLost)
                         }
                     }
-                } else {
-                    match clock::wait_for(&receiver, self.clock.as_ref(), timeout) {
-                        Ok(outcome) => outcome,
-                        Err(WaitError::Timeout) => Err(PdfError::TimedOut),
-                        Err(WaitError::Disconnected) => Err(PdfError::HelperLost),
-                    }
-                };
+                }
+            } else {
+                match clock::wait_for(&receiver, self.clock.as_ref(), timeout) {
+                    Ok(outcome) => outcome,
+                    Err(WaitError::Timeout) => Err(PdfError::TimedOut),
+                    Err(WaitError::Disconnected) => Err(PdfError::HelperLost),
+                }
+            };
             if outcome.is_err() {
                 let _ = child.kill();
             }
@@ -1516,12 +1523,18 @@ impl PdfSession {
         if pages > MAX_EXTRACTED_PAGES {
             return Err(PdfError::DocumentTooLarge);
         }
+        let losses = super::PdfLosses::from_bits(reader.u16().ok_or(PdfError::Invalid)?)
+            .ok_or(PdfError::Invalid)?;
         let flags = reader.take(pages).ok_or(PdfError::Invalid)?;
         if !reader.finished() || flags.iter().any(|flag| *flag > 1) {
             return Err(PdfError::Invalid);
         }
         let damaged = flags.iter().map(|flag| *flag == 1).collect();
-        Ok(PdfReadInfo { pages, damaged })
+        Ok(PdfReadInfo {
+            pages,
+            damaged,
+            losses,
+        })
     }
 
     pub(crate) fn extract_text(&mut self) -> Result<PdfText, PdfError> {

@@ -73,7 +73,9 @@ struct SecretBytes(Vec<u8>);
 
 impl SecretBytes {
     fn from_str(password: Option<&str>) -> Result<Self, CommandError> {
-        let bytes = password.map(|text| text.as_bytes().to_vec()).unwrap_or_default();
+        let bytes = password
+            .map(|text| text.as_bytes().to_vec())
+            .unwrap_or_default();
         Self::from_bytes(bytes)
     }
 
@@ -125,7 +127,10 @@ fn pdf_too_large() -> CommandError {
 }
 
 fn file_moved() -> CommandError {
-    CommandError::new("fileMoved", "This PDF has moved or changed since it was listed.")
+    CommandError::new(
+        "fileMoved",
+        "This PDF has moved or changed since it was listed.",
+    )
 }
 
 fn page_out_of_range() -> CommandError {
@@ -191,11 +196,7 @@ fn lock_opened(session: &VaultSession) -> MutexGuard<'_, HashMap<i64, OpenedPdf>
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn within_open_limits(
-    opened: &HashMap<i64, OpenedPdf>,
-    id: i64,
-    new_bytes: u64,
-) -> bool {
+fn within_open_limits(opened: &HashMap<i64, OpenedPdf>, id: i64, new_bytes: u64) -> bool {
     let mut count = 0usize;
     let mut total = 0u64;
     for (key, entry) in opened {
@@ -251,8 +252,8 @@ fn row_file_matches(meta: &fs::Metadata, row: &FileRow) -> bool {
 }
 
 fn read_unchanged_pdf(session: &VaultSession, row: &FileRow) -> Result<Vec<u8>, CommandError> {
-    let path =
-        super::files::existing_vault_file(session, &row.vault_rel_path).map_err(|_| file_moved())?;
+    let path = super::files::existing_vault_file(session, &row.vault_rel_path)
+        .map_err(|_| file_moved())?;
     let meta = fs::symlink_metadata(&path).map_err(|_| file_moved())?;
     if !row_file_matches(&meta, row) {
         return Err(file_moved());
@@ -269,6 +270,26 @@ fn read_unchanged_pdf(session: &VaultSession, row: &FileRow) -> Result<Vec<u8>, 
         return Err(file_moved());
     }
     Ok(bytes)
+}
+
+fn losses_from_pdf(losses: pdf::PdfLosses) -> Vec<PdfLoss> {
+    let mut found = Vec::new();
+    for (present, loss) in [
+        (losses.signature, PdfLoss::Signature),
+        (losses.filled_fields, PdfLoss::FilledFields),
+        (losses.form_fields, PdfLoss::FormFields),
+        (losses.attachments, PdfLoss::Attachments),
+        (losses.notes, PdfLoss::Notes),
+        (losses.bookmarks, PdfLoss::Bookmarks),
+        (losses.jump_links, PdfLoss::JumpLinks),
+        (losses.tags, PdfLoss::Tags),
+        (losses.password, PdfLoss::Password),
+    ] {
+        if present {
+            found.push(loss);
+        }
+    }
+    found
 }
 
 fn map_open_error(error: PdfError) -> CommandError {
@@ -331,11 +352,7 @@ impl AppState {
         self.open_pdf_with_secret(id, secret)
     }
 
-    fn open_pdf_with_secret(
-        &self,
-        id: &str,
-        secret: SecretBytes,
-    ) -> Result<OpenPdf, CommandError> {
+    fn open_pdf_with_secret(&self, id: &str, secret: SecretBytes) -> Result<OpenPdf, CommandError> {
         let session = self.session()?;
         let id_num = id.parse::<i64>().map_err(|_| file_moved())?;
         let row = open_row(&session, id_num)?;
@@ -349,9 +366,8 @@ impl AppState {
                 return Err(pdf_too_large());
             }
         }
-        let info =
-            pdf::read_open_in_folder_with_password(&bytes, secret.as_slice(), &session.root)
-                .map_err(map_open_error)?;
+        let info = pdf::read_open_in_folder_with_password(&bytes, secret.as_slice(), &session.root)
+            .map_err(map_open_error)?;
         if info.damaged.len() != info.pages {
             return Err(pdf_unreadable());
         }
@@ -382,7 +398,7 @@ impl AppState {
         }
         Ok(OpenPdf {
             pages,
-            losses: Vec::new(),
+            losses: losses_from_pdf(info.losses),
         })
     }
 
@@ -414,8 +430,8 @@ impl AppState {
         {
             return Err(file_moved());
         }
-        let path =
-            super::files::existing_vault_file(&session, &row.vault_rel_path).map_err(|_| file_moved())?;
+        let path = super::files::existing_vault_file(&session, &row.vault_rel_path)
+            .map_err(|_| file_moved())?;
         let meta = fs::symlink_metadata(&path).map_err(|_| file_moved())?;
         if !row_file_matches(&meta, &row) {
             return Err(file_moved());
@@ -478,9 +494,7 @@ fn shared(state: &State<'_, Arc<AppState>>) -> Arc<AppState> {
 }
 
 #[tauri::command]
-pub async fn list_pdfs(
-    state: State<'_, Arc<AppState>>,
-) -> Result<Vec<PdfPaper>, CommandError> {
+pub async fn list_pdfs(state: State<'_, Arc<AppState>>) -> Result<Vec<PdfPaper>, CommandError> {
     let state = shared(&state);
     tauri::async_runtime::spawn_blocking(move || state.list_pdfs())
         .await
@@ -510,11 +524,10 @@ pub async fn get_pdf_page_image(
     max_px: u32,
 ) -> Result<tauri::ipc::Response, CommandError> {
     let state = shared(&state);
-    let image = tauri::async_runtime::spawn_blocking(move || {
-        state.get_pdf_page_image(&id, page, max_px)
-    })
-    .await
-    .map_err(|_| CommandError::internal())??;
+    let image =
+        tauri::async_runtime::spawn_blocking(move || state.get_pdf_page_image(&id, page, max_px))
+            .await
+            .map_err(|_| CommandError::internal())??;
     Ok(tauri::ipc::Response::new(image.bytes))
 }
 

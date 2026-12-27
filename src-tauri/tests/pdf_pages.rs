@@ -5,12 +5,12 @@ mod common;
 
 use common::{temp_dir, write_file, WAIT_TIMEOUT};
 use image::DynamicImage;
-use ligpit_lib::commands::pdftools::MAX_OPEN_PDFS;
+use ligpit_lib::commands::pdftools::{PdfLoss, MAX_OPEN_PDFS};
 use ligpit_lib::commands::{AppState, CommandError, PageImage};
 use ligpit_lib::db::{Db, FileRow};
 use ligpit_lib::ocr::{OcrEngine, OcrOutput};
 use ligpit_lib::pdf;
-use lopdf::{dictionary, Document, Object, Stream};
+use lopdf::{dictionary, Document, Object, Stream, StringFormat};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -149,6 +149,267 @@ fn damaged_page_pdf() -> Vec<u8> {
     save_pdf(&mut doc)
 }
 
+fn num_array(values: &[i64]) -> Object {
+    Object::Array(values.iter().map(|value| Object::Integer(*value)).collect())
+}
+
+fn one_page_shell() -> (
+    Document,
+    lopdf::ObjectId,
+    lopdf::ObjectId,
+    lopdf::ObjectId,
+    lopdf::ObjectId,
+) {
+    let mut doc = Document::with_version("1.7");
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let content_id = doc.add_object(Stream::new(
+        dictionary! {},
+        b"BT /F1 18 Tf 72 720 Td (Invented PDF loss test) Tj ET".to_vec(),
+    ));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "MediaBox" => vec![
+            Object::Integer(0),
+            Object::Integer(0),
+            Object::Integer(612),
+            Object::Integer(792),
+        ],
+        "Resources" => dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+        },
+        "Contents" => content_id,
+        "Annots" => Vec::<Object>::new(),
+    });
+    let pages_id = doc.add_object(dictionary! {
+        "Type" => "Pages",
+        "Kids" => vec![Object::Reference(page_id)],
+        "Count" => 1,
+    });
+    set_parent(&mut doc, page_id, pages_id);
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    (doc, page_id, pages_id, catalog_id, font_id)
+}
+
+fn set_annots(doc: &mut Document, page_id: lopdf::ObjectId, annots: &[lopdf::ObjectId]) {
+    doc.get_object_mut(page_id)
+        .expect("page object")
+        .as_dict_mut()
+        .expect("page dict")
+        .set(
+            "Annots",
+            annots
+                .iter()
+                .map(|id| Object::Reference(*id))
+                .collect::<Vec<_>>(),
+        );
+}
+
+fn all_losses_pdf() -> Vec<u8> {
+    let (mut doc, page_id, _pages_id, catalog_id, font_id) = one_page_shell();
+    let signature_id = doc.add_object(dictionary! {
+        "Type" => "Sig",
+        "Filter" => "Adobe.PPKLite",
+        "SubFilter" => "adbe.pkcs7.detached",
+        "ByteRange" => num_array(&[0, 0, 0, 0]),
+        "Contents" => Object::String(vec![0; 32], StringFormat::Hexadecimal),
+        "Name" => Object::string_literal("Invented Signer"),
+        "Reason" => Object::string_literal("Invented test signature"),
+    });
+    let text_field = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Tx",
+        "T" => Object::string_literal("Applicant"),
+        "V" => Object::string_literal("Ada Larkspur"),
+        "Rect" => num_array(&[40, 700, 240, 724]),
+        "P" => page_id,
+        "F" => 4,
+    });
+    let signature_field = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Sig",
+        "T" => Object::string_literal("Signer"),
+        "V" => signature_id,
+        "Rect" => num_array(&[40, 650, 200, 690]),
+        "P" => page_id,
+        "F" => 4,
+    });
+    let note = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Text",
+        "Contents" => Object::string_literal("Invented note"),
+        "Rect" => num_array(&[300, 600, 320, 620]),
+        "P" => page_id,
+    });
+    let jump = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Link",
+        "Rect" => num_array(&[40, 620, 140, 635]),
+        "Border" => num_array(&[0, 0, 0]),
+        "P" => page_id,
+        "A" => dictionary! {
+            "S" => "GoTo",
+            "D" => vec![Object::Reference(page_id), "Fit".into()],
+        },
+    });
+    let attachment_stream = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "EmbeddedFile",
+            "Subtype" => "text",
+        },
+        b"Invented attachment contents".to_vec(),
+    ));
+    let filespec = doc.add_object(dictionary! {
+        "Type" => "Filespec",
+        "F" => Object::string_literal("invented.txt"),
+        "UF" => Object::string_literal("invented.txt"),
+        "Desc" => Object::string_literal("Invented attachment"),
+        "EF" => dictionary! { "F" => attachment_stream },
+    });
+    let names = doc.add_object(dictionary! {
+        "EmbeddedFiles" => dictionary! {
+            "Names" => vec![
+                Object::string_literal("invented.txt"),
+                Object::Reference(filespec),
+            ],
+        },
+    });
+    let outlines = doc.add_object(dictionary! { "Type" => "Outlines" });
+    let outline_item = doc.add_object(dictionary! {
+        "Title" => Object::string_literal("Start"),
+        "Parent" => outlines,
+        "Dest" => vec![Object::Reference(page_id), "Fit".into()],
+    });
+    doc.get_object_mut(outlines)
+        .expect("outlines")
+        .as_dict_mut()
+        .expect("outlines dict")
+        .set("First", outline_item);
+    doc.get_object_mut(outlines)
+        .expect("outlines")
+        .as_dict_mut()
+        .expect("outlines dict")
+        .set("Last", outline_item);
+    doc.get_object_mut(outlines)
+        .expect("outlines")
+        .as_dict_mut()
+        .expect("outlines dict")
+        .set("Count", 1);
+    let struct_root = doc.add_object(dictionary! { "Type" => "StructTreeRoot" });
+    let struct_elem = doc.add_object(dictionary! {
+        "Type" => "StructElem",
+        "S" => "Document",
+        "P" => struct_root,
+        "K" => Vec::<Object>::new(),
+    });
+    doc.get_object_mut(struct_root)
+        .expect("struct root")
+        .as_dict_mut()
+        .expect("struct root dict")
+        .set("K", vec![Object::Reference(struct_elem)]);
+    let acro_form = doc.add_object(dictionary! {
+        "Fields" => vec![
+            Object::Reference(text_field),
+            Object::Reference(signature_field),
+        ],
+        "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
+        "DR" => dictionary! { "Font" => dictionary! { "Helv" => font_id } },
+        "NeedAppearances" => true,
+    });
+    {
+        let catalog = doc
+            .get_object_mut(catalog_id)
+            .expect("catalog")
+            .as_dict_mut()
+            .expect("catalog dict");
+        catalog.set("AcroForm", acro_form);
+        catalog.set("Outlines", outlines);
+        catalog.set("Names", names);
+        catalog.set("MarkInfo", dictionary! { "Marked" => true });
+        catalog.set("StructTreeRoot", struct_root);
+    }
+    set_annots(
+        &mut doc,
+        page_id,
+        &[text_field, signature_field, note, jump],
+    );
+    save_pdf(&mut doc)
+}
+
+fn blank_form_pdf() -> Vec<u8> {
+    let (mut doc, page_id, _pages_id, catalog_id, font_id) = one_page_shell();
+    let text_field = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Tx",
+        "T" => Object::string_literal("Applicant"),
+        "Rect" => num_array(&[40, 700, 240, 724]),
+        "P" => page_id,
+        "F" => 4,
+    });
+    let signature_field = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Sig",
+        "T" => Object::string_literal("Signer"),
+        "Rect" => num_array(&[40, 650, 200, 690]),
+        "P" => page_id,
+        "F" => 4,
+    });
+    let acro_form = doc.add_object(dictionary! {
+        "Fields" => vec![
+            Object::Reference(text_field),
+            Object::Reference(signature_field),
+        ],
+        "DA" => Object::string_literal("/Helv 12 Tf 0 g"),
+        "DR" => dictionary! { "Font" => dictionary! { "Helv" => font_id } },
+        "NeedAppearances" => true,
+    });
+    doc.get_object_mut(catalog_id)
+        .expect("catalog")
+        .as_dict_mut()
+        .expect("catalog dict")
+        .set("AcroForm", acro_form);
+    set_annots(&mut doc, page_id, &[text_field, signature_field]);
+    save_pdf(&mut doc)
+}
+
+fn link_pdf(annotation: lopdf::Dictionary) -> Vec<u8> {
+    let (mut doc, page_id, _pages_id, _catalog_id, _font_id) = one_page_shell();
+    let mut annotation = annotation;
+    annotation.set("Type", "Annot");
+    annotation.set("Subtype", "Link");
+    annotation.set("Rect", num_array(&[40, 620, 140, 635]));
+    annotation.set("P", page_id);
+    let link = doc.add_object(annotation);
+    set_annots(&mut doc, page_id, &[link]);
+    save_pdf(&mut doc)
+}
+
+fn write_one_and_open(
+    label: &str,
+    name: &str,
+    bytes: Vec<u8>,
+    password: Option<&str>,
+) -> Vec<PdfLoss> {
+    let temp = temp_dir(label);
+    let (state, vault) = quiet_state(&temp);
+    write_pdfs(&vault, &[(name, bytes)]);
+    rebuild_and_wait(&state);
+    let id = id_named(&state, name.rsplit('/').next().unwrap_or(name));
+    state.open_pdf(&id, password).expect("open PDF").losses
+}
+
 fn quiet_state(temp: &tempfile::TempDir) -> (AppState, PathBuf) {
     let app_data = temp.path().join("app-data");
     let vault_root = temp.path().join("Vault");
@@ -249,7 +510,10 @@ fn list_pdfs_lists_pdf_papers_with_names_folders_and_states() {
                 include_bytes!("fixtures/locked.pdf").to_vec(),
             ),
             ("Warranties/2026/broken.pdf", b"not a pdf at all".to_vec()),
-            ("Bills/2026/2026-01-02_Northlight_meter-log.pdf", many_page_pdf(5001)),
+            (
+                "Bills/2026/2026-01-02_Northlight_meter-log.pdf",
+                many_page_pdf(5001),
+            ),
             ("Receipts/2026/notes.txt", b"not a PDF".to_vec()),
         ],
     );
@@ -323,9 +587,7 @@ fn open_pdf_returns_pages_and_page_images_work() {
     }
     assert!(opened.losses.is_empty());
 
-    let first = state
-        .get_pdf_page_image(&id, 0, 200)
-        .expect("page picture");
+    let first = state.get_pdf_page_image(&id, 0, 200).expect("page picture");
     assert_png(&first);
     assert!(first.width <= 200 && first.height <= 200);
 
@@ -335,10 +597,7 @@ fn open_pdf_returns_pages_and_page_images_work() {
     assert_png(&last);
     assert!(last.width <= 120 && last.height <= 120);
 
-    assert_eq!(
-        code_of(state.get_pdf_page_image(&id, 0, 0)),
-        "invalidSize"
-    );
+    assert_eq!(code_of(state.get_pdf_page_image(&id, 0, 0)), "invalidSize");
     assert_eq!(
         code_of(state.get_pdf_page_image(&id, 3, 120)),
         "pageOutOfRange"
@@ -367,10 +626,7 @@ fn open_pdf_returns_pages_and_page_images_work() {
 
     let closed = vec![id.clone()];
     state.close_pdfs(&closed).expect("close PDF");
-    assert_eq!(
-        code_of(state.get_pdf_page_image(&id, 0, 120)),
-        "notFound"
-    );
+    assert_eq!(code_of(state.get_pdf_page_image(&id, 0, 120)), "notFound");
     state.close_pdfs(&closed).expect("closing again is quiet");
 }
 
@@ -412,6 +668,7 @@ fn locked_pdf_opens_only_with_its_password_and_close_forgets_it() {
     assert_eq!(opened.pages[0].paper, id);
     assert_eq!(opened.pages[0].index, 0);
     assert!(!opened.pages[0].damaged);
+    assert_eq!(opened.losses, vec![PdfLoss::Password]);
 
     let picture = state
         .get_pdf_page_image(&id, 0, 80)
@@ -426,10 +683,7 @@ fn locked_pdf_opens_only_with_its_password_and_close_forgets_it() {
         0,
         "closing PDFs ends the cached reader"
     );
-    assert_eq!(
-        code_of(state.get_pdf_page_image(&id, 0, 80)),
-        "notFound"
-    );
+    assert_eq!(code_of(state.get_pdf_page_image(&id, 0, 80)), "notFound");
     assert_eq!(
         code_of(state.open_pdf(&id, Some("not the password"))),
         "wrongPassword"
@@ -440,6 +694,86 @@ fn locked_pdf_opens_only_with_its_password_and_close_forgets_it() {
         .open_pdf(&id, Some("ligpit-open"))
         .expect("correct password opens again");
     assert_eq!(reopened.pages.len(), 1);
+    assert_eq!(reopened.losses, vec![PdfLoss::Password]);
+}
+
+#[test]
+fn losses_are_reported_for_a_pdf_that_really_has_them() {
+    let _serial = serial();
+    let losses = write_one_and_open(
+        "ligpit-pdf-pages-all-losses",
+        "Important/2026/all-losses.pdf",
+        all_losses_pdf(),
+        None,
+    );
+    assert_eq!(
+        losses,
+        vec![
+            PdfLoss::Signature,
+            PdfLoss::FilledFields,
+            PdfLoss::FormFields,
+            PdfLoss::Attachments,
+            PdfLoss::Notes,
+            PdfLoss::Bookmarks,
+            PdfLoss::JumpLinks,
+            PdfLoss::Tags,
+        ]
+    );
+}
+
+#[test]
+fn a_blank_form_reports_only_form_fields() {
+    let _serial = serial();
+    let losses = write_one_and_open(
+        "ligpit-pdf-pages-blank-form",
+        "Important/2026/blank-form.pdf",
+        blank_form_pdf(),
+        None,
+    );
+    assert_eq!(losses, vec![PdfLoss::FormFields]);
+}
+
+#[test]
+fn web_links_are_not_reported_as_lost() {
+    let _serial = serial();
+    let losses = write_one_and_open(
+        "ligpit-pdf-pages-web-link",
+        "Important/2026/web-link.pdf",
+        link_pdf(dictionary! {
+            "A" => dictionary! {
+                "S" => "URI",
+                "URI" => Object::string_literal("https://example.invalid/invented"),
+            },
+        }),
+        None,
+    );
+    assert!(losses.is_empty(), "web links are kept, got {losses:?}");
+}
+
+#[test]
+fn jump_links_with_a_direct_destination_are_reported() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-pages-direct-jump");
+    let (state, vault) = quiet_state(&temp);
+    let (mut doc, page_id, _pages_id, _catalog_id, _font_id) = one_page_shell();
+    let link = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Link",
+        "Rect" => num_array(&[40, 620, 140, 635]),
+        "P" => page_id,
+        "Dest" => vec![Object::Reference(page_id), "Fit".into()],
+    });
+    set_annots(&mut doc, page_id, &[link]);
+    write_pdfs(
+        &vault,
+        &[("Important/2026/direct-jump.pdf", save_pdf(&mut doc))],
+    );
+    rebuild_and_wait(&state);
+    let id = id_named(&state, "direct-jump.pdf");
+    assert_eq!(
+        state.open_pdf(&id, None).expect("open PDF").losses,
+        vec![PdfLoss::JumpLinks]
+    );
 }
 
 #[test]
@@ -449,7 +783,10 @@ fn damaged_pages_are_marked_one_by_one() {
     let (state, vault) = quiet_state(&temp);
     write_pdfs(
         &vault,
-        &[("Medical/2026/2026-08-20_Port-Ellery_clinic-scan.pdf", damaged_page_pdf())],
+        &[(
+            "Medical/2026/2026-08-20_Port-Ellery_clinic-scan.pdf",
+            damaged_page_pdf(),
+        )],
     );
     rebuild_and_wait(&state);
     let id = id_named(&state, "2026-08-20_Port-Ellery_clinic-scan.pdf");
@@ -527,7 +864,13 @@ fn changed_or_linked_files_are_refused_as_moved() {
     let (state, vault) = quiet_state(&temp);
     let rel = "Important/2026/letter.pdf";
     let path = vault.join(rel);
-    write_pdfs(&vault, &[(rel, many_page_pdf(2)), ("Inbox/stable.pdf", many_page_pdf(1))]);
+    write_pdfs(
+        &vault,
+        &[
+            (rel, many_page_pdf(2)),
+            ("Inbox/stable.pdf", many_page_pdf(1)),
+        ],
+    );
     rebuild_and_wait(&state);
     let id = id_named(&state, "letter.pdf");
     state.open_pdf(&id, None).expect("open letter");
@@ -536,10 +879,7 @@ fn changed_or_linked_files_are_refused_as_moved() {
     let mut changed = fs::read(&path).expect("read");
     changed.extend_from_slice(b"\n%changed\n");
     fs::write(&path, &changed).expect("write changed");
-    assert_eq!(
-        code_of(state.get_pdf_page_image(&id, 0, 80)),
-        "fileMoved"
-    );
+    assert_eq!(code_of(state.get_pdf_page_image(&id, 0, 80)), "fileMoved");
     assert_eq!(code_of(state.open_pdf(&id, None)), "fileMoved");
 
     // Same size and changed time, but different bytes: the content hash catches it.
