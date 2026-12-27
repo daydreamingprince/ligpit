@@ -2,8 +2,12 @@
 
 mod common;
 
+#[cfg(debug_assertions)]
+use common::pdf_clean_fixtures_more::build_text_pages;
 use common::{read_file, temp_dir, write_file, WAIT_TIMEOUT};
 use image::{DynamicImage, Rgb, RgbImage};
+#[cfg(debug_assertions)]
+use ligpit_lib::commands::pdftools::{NewPdfFile, NewPdfPage};
 use ligpit_lib::commands::{AppState, FileEdits, FileResult, VaultState};
 use ligpit_lib::fsops;
 #[cfg(debug_assertions)]
@@ -2592,6 +2596,349 @@ fn rebuild_index_finishes_when_storage_changes_after_every_scan() {
         .expect("read money")
         .expect("money record");
     assert_eq!(record.total_minor.as_deref(), Some("33333"));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn photo_import_during_a_rebuild_scan_does_not_wait_and_stays_indexed() {
+    let _serial = test_lock();
+    let fx = fixture_with(
+        TestEngine::fixed(RECEIPT_TEXT),
+        "ligpit-rebuild-import-wait",
+    );
+    let pause = ligpit_lib::vault::testing::pause_next_rebuild_after_scan();
+    let (rebuild_tx, rebuild_rx) = mpsc::channel();
+    let rebuild_state = Arc::clone(&fx.state);
+    let rebuilder = std::thread::spawn(move || {
+        let result = rebuild_state.rebuild_index().map(|_| ()).map_err(|_| ());
+        let _ = rebuild_tx.send(result);
+    });
+    if !pause.wait_reached(WAIT_TIMEOUT) {
+        pause.release();
+        let _ = rebuilder.join();
+        panic!("rebuild did not reach the pause after its scan");
+    }
+
+    let photo_source = fx.temp.path().join("phone-photo.png");
+    write_file(&photo_source, &synthetic_png(204));
+    let (import_tx, import_rx) = mpsc::channel();
+    let import_state = Arc::clone(&fx.state);
+    let importer = std::thread::spawn(move || {
+        let result = import_state.import_paths(vec![photo_source.to_string_lossy().into_owned()]);
+        let _ = import_tx.send(result);
+    });
+    let early = import_rx.recv_timeout(Duration::from_millis(750));
+    let import_arrived_before_release = early.is_ok();
+    pause.release();
+    let imported = match early {
+        Ok(result) => result,
+        Err(_) => import_rx
+            .recv_timeout(WAIT_TIMEOUT)
+            .expect("import result after rebuild releases"),
+    };
+    importer.join().expect("importer finishes");
+    rebuilder.join().expect("rebuilder finishes");
+    let rebuild_result = rebuild_rx
+        .recv_timeout(WAIT_TIMEOUT)
+        .expect("rebuild result");
+
+    assert!(
+        import_arrived_before_release,
+        "importing a photo during a rebuild scan must not wait for the rebuild"
+    );
+    assert!(rebuild_result.is_ok(), "rebuild succeeds");
+    let imported = imported.expect("import succeeds");
+    assert_eq!(imported.len(), 1);
+    assert_eq!(
+        imported[0].status,
+        ligpit_lib::intake::ImportStatus::Imported
+    );
+    let rel = imported[0].path.clone().expect("imported path");
+    let sha = imported[0].sha256.clone().expect("imported sha");
+    assert_eq!(rel, "Inbox/phone-photo.png");
+    assert!(fx.root.join(&rel).is_file());
+    assert!(
+        fx.state.wait_until_ocr_idle(WAIT_TIMEOUT),
+        "OCR should finish"
+    );
+    let inbox = fx.state.list_inbox().expect("inbox");
+    let rows: Vec<_> = inbox.iter().filter(|row| row.sha256 == sha).collect();
+    assert_eq!(rows.len(), 1, "the rebuild keeps the imported photo once");
+    assert_eq!(rows[0].path, rel);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn money_totals_and_saved_amounts_stay_correct_after_changes_during_a_rebuild_scan() {
+    let _serial = test_lock();
+    let fx = fixture_with(
+        TestEngine::fixed(RECEIPT_TEXT),
+        "ligpit-rebuild-money-totals",
+    );
+    let (a_id, _rel, a_sha) = import_ready(&fx, "first.png", 210);
+    file_paper(
+        &fx.state,
+        a_id,
+        FileEdits {
+            filename: Some("first.png".to_string()),
+            ..money_edits("Receipts", "1000", Some("PHP"), Some("out"))
+        },
+    );
+    let (b_id, _rel, b_sha) = import_ready(&fx, "second.png", 211);
+    file_paper(
+        &fx.state,
+        b_id,
+        FileEdits {
+            filename: Some("second.png".to_string()),
+            ..money_edits("Receipts", "2000", Some("PHP"), Some("out"))
+        },
+    );
+    let (_c_id, c_rel, c_sha) = import_ready(&fx, "third.png", 212);
+    assert_eq!(c_rel, "Inbox/third.png");
+    write_file(
+        &vault_path(&fx.root, "Inbox/source.pdf"),
+        &build_text_pages(&["TOTAL PHP 1,250.00"]),
+    );
+    fx.state.rebuild_index().expect("initial rebuild");
+    assert!(
+        fx.state.wait_until_ocr_idle(WAIT_TIMEOUT),
+        "OCR should finish"
+    );
+    assert!(
+        fx.state.wait_until_money_idle(WAIT_TIMEOUT),
+        "money work should finish"
+    );
+
+    let paper_a = fx
+        .state
+        .list_shelf("Receipts")
+        .expect("shelf")
+        .into_iter()
+        .find(|row| row.sha256 == a_sha)
+        .expect("first filed paper")
+        .id;
+    let paper_c = fx
+        .state
+        .list_inbox()
+        .expect("inbox")
+        .into_iter()
+        .find(|row| row.sha256 == c_sha)
+        .expect("third paper in inbox")
+        .id;
+    let source_id = fx
+        .state
+        .list_pdfs()
+        .expect("PDFs")
+        .into_iter()
+        .find(|paper| paper.name == "source.pdf")
+        .expect("source PDF")
+        .id;
+    let opened = fx
+        .state
+        .open_pdf(&source_id, None)
+        .expect("open source PDF");
+    assert_eq!(opened.pages.len(), 1);
+    assert!(!opened.pages[0].damaged);
+
+    let pause = ligpit_lib::vault::testing::pause_next_rebuild_after_scan();
+    let (rebuild_tx, rebuild_rx) = mpsc::channel();
+    let rebuild_state = Arc::clone(&fx.state);
+    let rebuilder = std::thread::spawn(move || {
+        let result = rebuild_state.rebuild_index().map(|_| ()).map_err(|_| ());
+        let _ = rebuild_tx.send(result);
+    });
+    if !pause.wait_reached(WAIT_TIMEOUT) {
+        pause.release();
+        let _ = rebuilder.join();
+        panic!("rebuild did not reach the pause after its scan");
+    }
+
+    let saved = fx
+        .state
+        .money_set(paper_a, Some("5000"), None, None)
+        .expect("amount save during rebuild scan");
+    assert_eq!(
+        saved.money.and_then(|money| money.total_minor).as_deref(),
+        Some("5000")
+    );
+
+    let filed = file_paper(
+        &fx.state,
+        paper_c,
+        FileEdits {
+            filename: Some("third.png".to_string()),
+            ..money_edits("Receipts", "3000", Some("PHP"), Some("out"))
+        },
+    );
+    assert_eq!(filed.file.path, "Receipts/2026/third.png");
+
+    let photo_source = fx.temp.path().join("phone-photo.png");
+    write_file(&photo_source, &synthetic_png(213));
+    let imported = fx
+        .state
+        .import_paths(vec![photo_source.to_string_lossy().into_owned()])
+        .expect("photo import during rebuild scan");
+    assert_eq!(imported.len(), 1);
+    assert_eq!(
+        imported[0].status,
+        ligpit_lib::intake::ImportStatus::Imported
+    );
+    let photo_rel = imported[0].path.clone().expect("photo path");
+    let photo_sha = imported[0].sha256.clone().expect("photo sha");
+    assert_eq!(photo_rel, "Inbox/phone-photo.png");
+
+    let saved_pdfs = fx
+        .state
+        .save_pdfs(
+            &[NewPdfFile {
+                name: "saved.pdf".to_string(),
+                folder: "Saved/2026".to_string(),
+                pages: vec![NewPdfPage {
+                    paper: source_id,
+                    index: 0,
+                    turn: 0,
+                }],
+            }],
+            "job-rebuild-scan",
+        )
+        .expect("PDF save during rebuild scan");
+    assert_eq!(saved_pdfs, vec!["saved.pdf"]);
+
+    pause.release();
+    let rebuild_result = rebuild_rx
+        .recv_timeout(WAIT_TIMEOUT)
+        .expect("rebuild result");
+    rebuilder.join().expect("rebuilder finishes");
+    assert!(rebuild_result.is_ok(), "rebuild succeeds");
+    assert!(
+        fx.state.wait_until_ocr_idle(WAIT_TIMEOUT),
+        "OCR should finish after rebuild"
+    );
+    assert!(
+        fx.state.wait_until_money_idle(WAIT_TIMEOUT),
+        "money work should finish after rebuild"
+    );
+
+    let shelf = fx.state.list_shelf("Receipts").expect("Receipts shelf");
+    assert_eq!(shelf.len(), 3, "filed papers stay indexed once each");
+    let mut shelf_shas: Vec<&str> = shelf.iter().map(|row| row.sha256.as_str()).collect();
+    shelf_shas.sort_unstable();
+    let mut expected_shas = vec![a_sha.as_str(), b_sha.as_str(), c_sha.as_str()];
+    expected_shas.sort_unstable();
+    assert_eq!(shelf_shas, expected_shas);
+
+    let inbox = fx.state.list_inbox().expect("inbox");
+    let photos: Vec<_> = inbox.iter().filter(|row| row.sha256 == photo_sha).collect();
+    assert_eq!(photos.len(), 1, "the imported photo is indexed once");
+    assert_eq!(photos[0].path, photo_rel);
+    assert!(fx.root.join(&photo_rel).is_file());
+    assert_eq!(
+        inbox
+            .iter()
+            .filter(|row| row.path == "Inbox/source.pdf")
+            .count(),
+        1,
+        "the source PDF stays indexed once"
+    );
+
+    let pdfs = fx.state.list_pdfs().expect("PDFs");
+    let saved_rows: Vec<_> = pdfs
+        .iter()
+        .filter(|paper| paper.name == "saved.pdf")
+        .collect();
+    assert_eq!(saved_rows.len(), 1, "the saved PDF is indexed once");
+    assert_eq!(saved_rows[0].folder, "Saved/2026");
+    assert_eq!(
+        pdfs.iter()
+            .filter(|paper| paper.name == "source.pdf")
+            .count(),
+        1
+    );
+
+    let record_a = money::read(&fx.root, &a_sha)
+        .expect("read first record")
+        .expect("first record");
+    assert_eq!(record_a.total_minor.as_deref(), Some("5000"));
+    assert_eq!(record_a.currency.as_deref(), Some("PHP"));
+    let record_b = money::read(&fx.root, &b_sha)
+        .expect("read second record")
+        .expect("second record");
+    assert_eq!(record_b.total_minor.as_deref(), Some("2000"));
+    assert_eq!(record_b.currency.as_deref(), Some("PHP"));
+    let record_c = money::read(&fx.root, &c_sha)
+        .expect("read third record")
+        .expect("third record");
+    assert_eq!(record_c.total_minor.as_deref(), Some("3000"));
+    assert_eq!(record_c.currency.as_deref(), Some("PHP"));
+
+    for row in &shelf {
+        let view = fx.state.money_get(row.id).expect("money view");
+        let total = view
+            .money
+            .and_then(|money| money.total_minor)
+            .expect("saved total");
+        let expected = if row.sha256 == a_sha {
+            "5000"
+        } else if row.sha256 == b_sha {
+            "2000"
+        } else {
+            "3000"
+        };
+        assert_eq!(total, expected, "money view for {}", row.path);
+    }
+
+    let book = fx.state.money_book().expect("money book");
+    assert!(book.problems.is_empty(), "problems: {:?}", book.problems);
+    assert_eq!(
+        book.papers.len(),
+        3,
+        "only the three filed receipts are money"
+    );
+    let mut amounts: Vec<(String, String, String)> = book
+        .papers
+        .iter()
+        .map(|paper| {
+            (
+                paper.total_minor.clone().expect("amount"),
+                paper.currency.clone().expect("currency"),
+                paper.drawer.clone().expect("drawer"),
+            )
+        })
+        .collect();
+    amounts.sort();
+    assert_eq!(
+        amounts,
+        vec![
+            (
+                "2000".to_string(),
+                "PHP".to_string(),
+                "Receipts".to_string()
+            ),
+            (
+                "3000".to_string(),
+                "PHP".to_string(),
+                "Receipts".to_string()
+            ),
+            (
+                "5000".to_string(),
+                "PHP".to_string(),
+                "Receipts".to_string()
+            ),
+        ]
+    );
+    let total_minor: i64 = book
+        .papers
+        .iter()
+        .map(|paper| {
+            paper
+                .total_minor
+                .as_deref()
+                .expect("amount")
+                .parse::<i64>()
+                .expect("whole minor units")
+        })
+        .sum();
+    assert_eq!(total_minor, 10_000, "Money's PHP total");
 }
 
 #[cfg(debug_assertions)]
