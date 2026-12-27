@@ -125,7 +125,8 @@ nonce for index 0, piece aad for index 0:
 character. `type` is one of `image/jpeg`, `image/png`, `image/heic`,
 `image/webp`. `size` is 1 byte through 20 MiB. `pieces` is 1 through 80.
 The server refuses metadata over the photo limit or session limits before any
-photo data is accepted.
+photo data is accepted. A session remembers at most 64 upload ids; a new id
+after that is refused with status 429 `{"error":"too_many_photos"}`.
 
 `POST /api/piece` with
 `{"upload":"<hex upload_id>","index":<u32>,"data":"<hex sealed piece>"}`.
@@ -192,7 +193,7 @@ removed at once. The reply is `{"sealed":"<hex>"}` sealed with
 | 410 | Session stopped or expired, or this peer sent too many wrong proofs |
 | 413 | Photo or piece too large, or too many pixels |
 | 415 | File type not accepted |
-| 429 | Ten photos or 50 MiB session limit reached |
+| 429 | Ten photos, 50 MiB session limit or 64 upload ids reached |
 | 404 | Any other path or method |
 
 Errors are plain `{"error":"<code>"}` and never contain a secret, a proof,

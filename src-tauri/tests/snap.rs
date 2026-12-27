@@ -604,6 +604,46 @@ fn twenty_megabyte_and_session_limits_hold() {
 }
 
 #[test]
+fn a_session_keeps_a_bounded_set_of_upload_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("Inbox");
+    let temp = dir.path().join("tmp");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let mut session = test_session(&inbox, &temp, FakeClock::new());
+    pair(&mut session, &fixed(0x33));
+    for i in 0..64u8 {
+        let id = fixed_id(i + 1);
+        session
+            .open_piece(&id, 0, &seal_meta(&id, "many.jpg", "image/jpeg", 10, 1))
+            .unwrap();
+    }
+    assert_eq!(session.upload_count(), 2);
+    assert_eq!(
+        session
+            .open_piece(
+                &fixed_id(65),
+                0,
+                &seal_meta(&fixed_id(65), "one-more.jpg", "image/jpeg", 10, 1)
+            )
+            .unwrap_err(),
+        SnapError::TooManyPhotos,
+        "a session stops remembering new upload ids after its cap"
+    );
+    assert_eq!(
+        session
+            .open_piece(
+                &fixed_id(1),
+                0,
+                &seal_meta(&fixed_id(1), "again.jpg", "image/jpeg", 10, 1)
+            )
+            .unwrap_err(),
+        SnapError::DuplicateUpload,
+        "an old id is still refused after its upload was replaced"
+    );
+}
+
+#[test]
 fn changed_repeated_reordered_and_cut_uploads_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let inbox = dir.path().join("Inbox");

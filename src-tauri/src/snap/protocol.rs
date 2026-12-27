@@ -10,6 +10,7 @@ pub const PIECE_PLAIN_MAX: usize = 256 * 1024;
 pub const MAX_PHOTO_BYTES: u64 = 20 * 1024 * 1024;
 pub const MAX_PHOTOS: usize = 10;
 pub const MAX_SESSION_BYTES: u64 = 50 * 1024 * 1024;
+pub const MAX_UPLOAD_IDS: usize = 64;
 pub const MAX_FAILED_PROOFS: u32 = 5;
 pub const SESSION_TTL: Duration = Duration::from_secs(10 * 60);
 

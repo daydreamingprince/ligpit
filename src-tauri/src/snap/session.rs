@@ -372,6 +372,9 @@ impl Session {
             if self.uploads.contains_key(upload_id) || self.seen_uploads.contains(upload_id) {
                 return Err(SnapError::DuplicateUpload);
             }
+            if self.seen_uploads.len() >= protocol::MAX_UPLOAD_IDS {
+                return Err(SnapError::TooManyPhotos);
+            }
             let plain = protocol::open_upload_piece(
                 &secret,
                 &server_random,
