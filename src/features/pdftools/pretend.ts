@@ -84,6 +84,7 @@ export function pretendCore({ refuse, slowMs = 0 }: PretendOptions = {}): PdfCor
       return { pages, losses: paper.losses ?? [] };
     },
     pageImage: draw,
+    async closePdfs() {},
     async savePdfs(files, job) {
       const total = files.reduce((n, f) => n + f.pages.length, 0);
       for (let step = 1; slowMs && step <= 20; step += 1) {

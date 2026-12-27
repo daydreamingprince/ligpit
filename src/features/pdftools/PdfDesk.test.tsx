@@ -1,13 +1,14 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { LOSSES, REFUSALS, refusalCode, type Loss, type PdfCore } from './core';
+import { LOSSES, REFUSALS, refusalCode, type Loss, type PdfCore, type SavePdfs } from './core';
 import { PdfDesk } from './PdfDesk';
 
 // Pages are not drawn here: the image never arrives.
-const core = (savePdfs: PdfCore['savePdfs'], { folder = 'Bills/2026', losses = [] as Loss[], pages = 2 } = {}): PdfCore => ({
+const core = (savePdfs: SavePdfs, { folder = 'Bills/2026', losses = [] as Loss[], pages = 2 } = {}): PdfCore => ({
   listPdfs: async () => [{ id: 'a', name: 'bill.pdf', folder, pages, locked: false }],
   openPdf: async () => ({ pages: Array.from({ length: pages }, (_, index) => ({ paper: 'a', index, damaged: false })), losses }),
   pageImage: () => new Promise<ArrayBuffer>(() => {}),
+  closePdfs: async () => {},
   savePdfs,
 });
 const saved = async () => ['bill_copy.pdf'];
@@ -19,7 +20,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const save = () => screen.findByRole('button', { name: 'Save as a new file' });
 
 test('a save can be cancelled, and only one runs at a time', async () => {
-  const savePdfs = vi.fn<PdfCore['savePdfs']>((_, job) => new Promise((_done, stop) => job!.signal.addEventListener('abort', () => stop({ code: 'cancelled' }))));
+  const savePdfs = vi.fn<SavePdfs>((_, job) => new Promise((_done, stop) => job!.signal.addEventListener('abort', () => stop({ code: 'cancelled' }))));
   render(<PdfDesk core={core(savePdfs)} start={['a']} />);
   const button = await save();
   fireEvent.click(button);
@@ -93,6 +94,36 @@ test('2,000 pages draw only the first screenful, and End reaches the last', asyn
   const first = document.querySelector<HTMLElement>('[data-at="0"]')!;
   fireEvent.keyDown(first, { key: 'End' });
   expect(await screen.findByText('Page 2,000', { selector: 'strong' })).toBeTruthy();
+});
+
+test('a core that cannot save offers no save button', async () => {
+  const { savePdfs: _save, ...read } = core(saved);
+  render(<PdfDesk core={read} start={['a']} />);
+  await screen.findByRole('button', { name: /Turn left/ });
+  expect(screen.queryByRole('button', { name: /Save/ })).toBeNull();
+});
+
+test('opened papers are closed when the papers are chosen again and when the screen closes', async () => {
+  const closePdfs = vi.fn(async () => {});
+  const savePdfs = vi.fn<SavePdfs>(async () => Promise.reject({ code: 'fileMoved' }));
+  const view = render(<PdfDesk core={{ ...core(savePdfs), closePdfs }} start={['a']} />);
+  fireEvent.click(await save());
+  fireEvent.click(await screen.findByRole('button', { name: 'Choose the papers again' }));
+  expect(await screen.findByRole('heading', { name: 'Which papers?' })).toBeTruthy();
+  expect(closePdfs).toHaveBeenCalledWith(['a']);
+
+  closePdfs.mockClear();
+  fireEvent.click(await screen.findByRole('button', { name: /bill/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Lay out the pages' }));
+  await screen.findByRole('button', { name: /Turn left/ });
+  fireEvent.click(screen.getByRole('button', { name: 'Choose other papers' }));
+  expect(closePdfs).toHaveBeenCalledWith(['a']);
+
+  closePdfs.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: 'Lay out the pages' }));
+  await screen.findByRole('button', { name: /Turn left/ });
+  view.unmount();
+  expect(closePdfs).toHaveBeenCalledWith(['a']);
 });
 
 test('unknown codes are read as the fallback', () => {

@@ -1,5 +1,5 @@
-// What the screens ask of the core, and every way it can say no. Only the pretend core
-// implements it today.
+// What the screens ask of the core, and every way it can say no. The pretend core
+// answers from drawings; the real core asks the app's own commands.
 //
 // Commands:
 //   list_pdfs()                          -> PdfPaper[]
@@ -90,12 +90,17 @@ export function refusalCode(error: unknown, otherwise: RefusalCode): RefusalCode
   return typeof code === 'string' && Object.hasOwn(REFUSALS, code) ? (code as RefusalCode) : otherwise;
 }
 
+export type SavePdfs = (files: NewFile[], job?: SaveJob) => Promise<string[]>;
+
 export interface PdfCore {
   listPdfs(): Promise<PdfPaper[]>;
   openPdf(id: string, password?: string): Promise<OpenPdf>;
   /** A PNG of the page, no larger than maxPx on its long side. */
   pageImage(page: PdfPage, maxPx: number): Promise<ArrayBuffer>;
+  /** Forgets passwords and frees memory for these papers. */
+  closePdfs(ids: string[]): Promise<void>;
   /** Writes new files only, all or none. A taken name gets a number. Returns the names written.
-   *  A stopped save leaves nothing behind and rejects with `cancelled`. */
-  savePdfs(files: NewFile[], job?: SaveJob): Promise<string[]>;
+   *  A stopped save leaves nothing behind and rejects with `cancelled`.
+   *  Not built in the real core yet, so saving is not offered. */
+  savePdfs?: SavePdfs;
 }

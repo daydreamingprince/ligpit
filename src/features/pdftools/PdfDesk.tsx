@@ -27,6 +27,13 @@ export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore
   const [laid, setLaid] = useState(false);
   const [opening, setOpening] = useState(false);
   const win = useRef<HTMLDivElement>(null);
+  const openedIds = useRef(new Set<string>());
+
+  // Forgets opened papers in the core too: passwords are wiped and their memory freed.
+  const closeOpened = (ids = [...openedIds.current]) => {
+    openedIds.current.clear();
+    if (ids.length) void core.closePdfs(ids).catch(() => {});
+  };
 
   // Opens what is not open yet. A paper that cannot be opened leaves the choice and says why.
   const open = async (ids: string[]) => {
@@ -34,14 +41,18 @@ export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore
     const good: Record<string, OpenPdf> = {};
     const bad: Record<string, RefusalCode> = {};
     answers.forEach((answer, i) => {
-      if (answer.status === 'fulfilled') good[ids[i]!] = answer.value;
-      else bad[ids[i]!] = refusalCode(answer.reason, 'pdfUnreadable');
+      if (answer.status === 'fulfilled') {
+        good[ids[i]!] = answer.value;
+        openedIds.current.add(ids[i]!);
+      } else bad[ids[i]!] = refusalCode(answer.reason, 'pdfUnreadable');
     });
     setOpened((o) => ({ ...o, ...good }));
     setRefused(bad);
     if (Object.keys(bad).length) setPicked((now) => now.filter((id) => !(id in bad)));
     return Object.keys(bad).length ? null : ids.flatMap((id) => good[id]!.pages);
   };
+
+  useEffect(() => () => closeOpened(), [core]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     void core.listPdfs().then(async (list) => {
@@ -76,6 +87,7 @@ export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore
 
   // A source changed under us: forget what was read and choose again.
   const again = async () => {
+    closeOpened();
     setOpened({});
     setPicked([]);
     setRefused({});
@@ -84,12 +96,24 @@ export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore
     setPapers(await core.listPdfs());
   };
 
+  const leave = () => {
+    closeOpened();
+    setOpened({});
+    onExit();
+  };
+
+  const backToChoose = () => {
+    closeOpened();
+    setOpened({});
+    setLaid(false);
+  };
+
   if (!laid) {
     const waiting = chosen.some((p) => p.locked && !opened[p.id]);
     return (
-      <div ref={win} className="win pdf" tabIndex={-1} onKeyDown={(e) => { if (e.key === 'Escape') onExit(); }}>
+      <div ref={win} className="win pdf" tabIndex={-1} onKeyDown={(e) => { if (e.key === 'Escape') leave(); }}>
         <header className="top"><span className="word">Ligpit</span></header>
-        <PlaceHead title="PDF pages" onBack={onExit} />
+        <PlaceHead title="PDF pages" onBack={leave} />
         <main className="pdf-choose">
           <h2>Which papers?</h2>
           <p className="pdf-note">Choose one to split or tidy, or several to join. They are joined in the order you choose them. Your originals are never changed.</p>
@@ -111,6 +135,7 @@ export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore
                   {why && <p className="pdf-refusal" role="alert">{REFUSALS[why]}</p>}
                   {paper.locked && at >= 0 && !opened[paper.id] && <Unlock onOpen={async (password) => {
                     const answer = await core.openPdf(paper.id, password);
+                    openedIds.current.add(paper.id);
                     setOpened((o) => ({ ...o, [paper.id]: answer }));
                   }} />}
                 </li>
@@ -126,7 +151,7 @@ export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore
     );
   }
 
-  return <Table core={core} papers={papers} opened={opened} layout={layout} send={send} onBack={() => setLaid(false)} onExit={onExit} onAgain={() => void again()} />;
+  return <Table core={core} papers={papers} opened={opened} layout={layout} send={send} onBack={backToChoose} onExit={leave} onAgain={() => void again()} />;
 }
 
 // While it is being typed in, the field holds the bare name, so the caret behaves.
@@ -211,6 +236,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
   const damaged = sheets.findIndex((s) => s.damaged);
   const losses = (Object.keys(LOSSES) as Loss[]).filter((loss) => used.some((id) => opened[id]?.losses.includes(loss)));
   const refusedContent = trouble === 'removedContentRemains';
+  const canSave = typeof core.savePdfs === 'function';
   const one = sheets.length === 1 && !gone.length;
   const win = useRef<HTMLDivElement>(null);
   const runStarts = useMemo(() => files(sheets).reduce<number[]>((all, _run, i, list) => [...all, i ? all[i - 1]! + list[i - 1]!.length : 0], []), [sheets]);
@@ -405,12 +431,13 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
   };
 
   const save = async () => {
-    if (job.current) return;
+    const savePdfs = core.savePdfs;
+    if (!savePdfs || job.current) return;
     const mine = (job.current = new AbortController());
     setTrouble(null);
     setSaving({ done: 0, total: sheets.length });
     try {
-      setSaved(await core.savePdfs(
+      setSaved(await savePdfs(
         runs.map((run, i) => ({ name: nameOf(run, i), folder, pages: run.map(({ paper, index, turn }) => ({ paper, index, turn })) })),
         { signal: mine.signal, progress: (done, total) => setSaving({ done, total }) },
       ));
@@ -493,7 +520,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
             </>}
           </div>
           <div className="pdf-under">
-            <p className="pdf-keys">{one ? 'This PDF has one page. You can turn it and save a copy.' : <>Arrows choose a page, Shift chooses more. {shortcut('Z').includes('⌘') ? 'Option' : 'Alt'} with an arrow, Home or End moves it, or drag.</>}</p>
+            <p className="pdf-keys">{one ? (canSave ? 'This PDF has one page. You can turn it and save a copy.' : 'This PDF has one page. You can turn it.') : <>Arrows choose a page, Shift chooses more. {shortcut('Z').includes('⌘') ? 'Option' : 'Alt'} with an arrow, Home or End moves it, or drag.</>}</p>
             {!one && <button ref={pile} type="button" className={`pdf-pile${top ? '' : ' empty'}`} disabled={busy || !top} onClick={() => top && send({ type: 'restore', key: top.key })}>
               <span className="pdf-stack" aria-hidden="true">{top && <PageImage key={top.key} core={core} page={top} />}</span>
               <span>{top ? <><strong>Put back</strong><br />{gone.length} removed</> : 'Removed pages'}</span>
@@ -537,10 +564,10 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
                 ))}
               </div>
               <p><span className="pdf-note">Saved in</span><br /><span className="mono">{folder}</span></p>
-              <p className="pdf-promise">{used.length > 1 ? 'Your originals are not changed.' : 'Your original is not changed.'} A name already in use gets a number.</p>
-              {apart && !saved && <p className="pdf-note">Before saving, Ligpit checks that the pages you left out are not inside the new {runs.length > 1 ? 'files' : 'file'}.</p>}
+              <p className="pdf-promise">{used.length > 1 ? 'Your originals are not changed.' : 'Your original is not changed.'}{canSave ? ' A name already in use gets a number.' : ''}</p>
+              {canSave && apart && !saved && <p className="pdf-note">Before saving, Ligpit checks that the pages you left out are not inside the new {runs.length > 1 ? 'files' : 'file'}.</p>}
               {damaged >= 0 && (
-                <p className="pdf-warn">Page {damaged + 1} is damaged and cannot be copied. Remove it to save.{' '}
+                <p className="pdf-warn">Page {damaged + 1} is damaged{canSave ? ' and cannot be copied. Remove it to save.' : '.'}{' '}
                   <button type="button" onClick={() => go(damaged)}>Show it</button>
                 </p>
               )}
@@ -550,7 +577,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
                   <p>Saved {saved.length === 1 ? 'the new file' : `${saved.length} new files`} {onDesk ? 'on your desk' : `in ${folder}`}</p>
                   {saved.map((name) => <p key={name} className="mono">{breakable(name)}</p>)}
                 </div>
-              ) : (
+              ) : canSave ? (
                 <div className="pdf-act">
                   {trouble && <p className="pdf-warn" role="alert">{REFUSALS[trouble]}</p>}
                   {saving ? (
@@ -568,7 +595,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
                     </button>
                   )}
                 </div>
-              )}
+              ) : null}
             </>
           )}
         </aside>
