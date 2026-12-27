@@ -8,7 +8,7 @@ use crate::common::pdf_clean_fixtures_ui::CleanFixture;
 use lopdf::{dictionary, Document, Object};
 
 fn pad4(bytes: &mut Vec<u8>) {
-    while bytes.len() % 4 != 0 {
+    while !bytes.len().is_multiple_of(4) {
         bytes.push(0);
     }
 }
@@ -51,9 +51,7 @@ fn simple_glyph(points: &[(i16, i16)], instructions: &[u8]) -> Vec<u8> {
     push_u16(&mut out, (points.len() - 1) as u16);
     push_u16(&mut out, instructions.len() as u16);
     out.extend_from_slice(instructions);
-    for _ in points {
-        out.push(0x01);
-    }
+    out.extend(std::iter::repeat_n(0x01, points.len()));
     let mut previous = 0i16;
     for &x in &xs {
         push_i16(&mut out, x - previous);
@@ -194,7 +192,7 @@ fn name_table(marker: &str) -> Vec<u8> {
     out
 }
 
-fn build_sfnt(tables: &mut Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
+fn build_sfnt(tables: &mut [([u8; 4], Vec<u8>)]) -> Vec<u8> {
     tables.sort_by(|left, right| left.0.cmp(&right.0));
     let num_tables = tables.len() as u16;
     let mut entry_selector = 0u16;
@@ -609,7 +607,7 @@ pub fn build_shared_nonembedded_font_fixture() -> CleanFixture {
             pages_id,
             Some(
                 dictionary! {
-                    "Font" => dictionary! { "F1" => helvetica, "FS" => shared.clone() },
+                    "Font" => dictionary! { "F1" => helvetica, "FS" => shared },
                 }
                 .into(),
             ),

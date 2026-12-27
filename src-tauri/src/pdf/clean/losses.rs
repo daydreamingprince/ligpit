@@ -419,7 +419,7 @@ fn inspect_catalog(doc: &Document, catalog: &Dictionary, found: &mut Found) {
         .ok()
         .and_then(|value| dict_of(doc, value))
     {
-        if let Some(embedded) = names.get(b"EmbeddedFiles").ok() {
+        if let Ok(embedded) = names.get(b"EmbeddedFiles") {
             if name_tree_has_entries(doc, embedded, 0) {
                 found.attachments = true;
             }

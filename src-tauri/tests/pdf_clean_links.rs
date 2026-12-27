@@ -266,7 +266,7 @@ fn object_keys(dict: &lopdf::Dictionary) -> Vec<String> {
     keys
 }
 
-fn page_annots<'a>(doc: &'a Document, page_index: usize) -> Vec<&'a lopdf::Dictionary> {
+fn page_annots(doc: &Document, page_index: usize) -> Vec<&lopdf::Dictionary> {
     let pages = doc.get_pages();
     let id = pages[&(page_index as u32 + 1)];
     let page = doc.get_dictionary(id).expect("page dictionary");
