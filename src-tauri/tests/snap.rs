@@ -644,6 +644,163 @@ fn a_session_keeps_a_bounded_set_of_upload_ids() {
 }
 
 #[test]
+fn ids_that_never_proved_the_key_do_not_count_towards_the_upload_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("Inbox");
+    let temp = dir.path().join("tmp");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let mut session = test_session(&inbox, &temp, FakeClock::new());
+    pair(&mut session, &fixed(0x33));
+
+    let numbered_id = |n: u32| {
+        let mut id = [0u8; 16];
+        id[..4].copy_from_slice(&n.to_be_bytes());
+        id
+    };
+    let meta_plain = serde_json::to_vec(&protocol::UploadMeta {
+        name: "invented.jpg".into(),
+        mime: "image/jpeg".into(),
+        size: 10,
+        pieces: 1,
+    })
+    .unwrap();
+
+    // More than sixty-four ids that never prove the one-time secret, with
+    // wrong keys, a wrong phone, a changed tag, invalid metadata and a data
+    // piece for an upload that was never opened.
+    for n in 1..=80u32 {
+        let id = numbered_id(n);
+        let wrong_key = protocol::seal_upload_piece(
+            &fixed(0x77),
+            &fixed(0x22),
+            &fixed(0x33),
+            &id,
+            0,
+            0,
+            &meta_plain,
+        )
+        .unwrap();
+        assert_eq!(
+            session.open_piece(&id, 0, &wrong_key).unwrap_err(),
+            SnapError::BadPiece
+        );
+    }
+    let wrong_phone = numbered_id(81);
+    let sealed = protocol::seal_upload_piece(
+        &fixed(0x11),
+        &fixed(0x22),
+        &fixed(0x44),
+        &wrong_phone,
+        0,
+        0,
+        &meta_plain,
+    )
+    .unwrap();
+    assert_eq!(
+        session.open_piece(&wrong_phone, 0, &sealed).unwrap_err(),
+        SnapError::BadPiece
+    );
+    let tampered = numbered_id(82);
+    let mut sealed = seal_meta(&tampered, "invented.jpg", "image/jpeg", 10, 1);
+    let last = sealed.len() - 1;
+    sealed[last] ^= 0x20;
+    assert_eq!(
+        session.open_piece(&tampered, 0, &sealed).unwrap_err(),
+        SnapError::BadPiece
+    );
+    let empty_meta = numbered_id(83);
+    let plain = serde_json::to_vec(&protocol::UploadMeta {
+        name: "empty.jpg".into(),
+        mime: "image/jpeg".into(),
+        size: 0,
+        pieces: 0,
+    })
+    .unwrap();
+    let sealed = protocol::seal_upload_piece(
+        &fixed(0x11),
+        &fixed(0x22),
+        &fixed(0x33),
+        &empty_meta,
+        0,
+        0,
+        &plain,
+    )
+    .unwrap();
+    assert_eq!(
+        session.open_piece(&empty_meta, 0, &sealed).unwrap_err(),
+        SnapError::BadMetadata
+    );
+    let wrong_type = numbered_id(84);
+    let plain = serde_json::to_vec(&protocol::UploadMeta {
+        name: "invented.pdf".into(),
+        mime: "application/pdf".into(),
+        size: 10,
+        pieces: 1,
+    })
+    .unwrap();
+    let sealed = protocol::seal_upload_piece(
+        &fixed(0x11),
+        &fixed(0x22),
+        &fixed(0x33),
+        &wrong_type,
+        0,
+        0,
+        &plain,
+    )
+    .unwrap();
+    assert_eq!(
+        session.open_piece(&wrong_type, 0, &sealed).unwrap_err(),
+        SnapError::UnsupportedType
+    );
+    let unopened = numbered_id(85);
+    let data = protocol::seal_upload_piece(
+        &fixed(0x11),
+        &fixed(0x22),
+        &fixed(0x33),
+        &unopened,
+        1,
+        1,
+        &[0u8; 10],
+    )
+    .unwrap();
+    assert_eq!(
+        session.open_piece(&unopened, 1, &data).unwrap_err(),
+        SnapError::UnknownUpload
+    );
+    assert_eq!(session.upload_count(), 0);
+
+    // A rejected key holder's id can later be proved and used like any new
+    // id, and all sixty-four remembered slots are still available.
+    session
+        .open_piece(
+            &numbered_id(1),
+            0,
+            &seal_meta(&numbered_id(1), "used.jpg", "image/jpeg", 10, 1),
+        )
+        .unwrap();
+    for n in 0..63u32 {
+        let id = numbered_id(1000 + n);
+        session
+            .open_piece(&id, 0, &seal_meta(&id, "many.jpg", "image/jpeg", 10, 1))
+            .unwrap();
+    }
+    assert_eq!(session.upload_count(), 2);
+    let too_many = numbered_id(2000);
+    assert_eq!(
+        session
+            .open_piece(
+                &too_many,
+                0,
+                &seal_meta(&too_many, "one-more.jpg", "image/jpeg", 10, 1)
+            )
+            .unwrap_err(),
+        SnapError::TooManyPhotos,
+        "wrong-key and bad metadata ids must not spend any of the 64 slots"
+    );
+}
+
+#[test]
 fn changed_repeated_reordered_and_cut_uploads_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let inbox = dir.path().join("Inbox");
@@ -3378,6 +3535,176 @@ fn a_panicking_import_removes_its_temporary_photo() {
         0,
         "a panicking import must not leave its temporary photo behind"
     );
+}
+
+fn process_rss_kb() -> Option<u64> {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+}
+
+#[test]
+#[ignore = "max size half-finished uploads and slow connections; run with --ignored --nocapture"]
+fn memory_with_half_finished_uploads_and_strangers_stays_bounded() {
+    let rt = runtime();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Inbox");
+        let temp = dir.path().join("tmp");
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        let session = session_arc(&inbox, &temp, FakeClock::new());
+        // On this machine loopback only has 127.0.0.1, and one peer may hold
+        // at most four connections, so four is the whole allowance.
+        let config = ServerConfig {
+            max_connections: 4,
+            ..ServerConfig::default()
+        };
+        let server = bind(session.clone(), Ipv4Addr::new(127, 0, 0, 1), config)
+            .await
+            .unwrap();
+        let addr = server.address;
+        let host = addr.to_string();
+        let before = process_rss_kb();
+        let (completed_bytes, pieces) = {
+            let mut guard = session.lock().unwrap();
+            pair(&mut guard, &fixed(0x33));
+            let mut completed_bytes = 0u64;
+            for n in 1..=8u8 {
+                let id = fixed_id(n);
+                let data = jpeg_fake(32, 24, 1_300_000);
+                let photo = upload_whole(
+                    &mut guard,
+                    &id,
+                    &format!("done-{n}.jpg"),
+                    "image/jpeg",
+                    &data,
+                )
+                .unwrap();
+                completed_bytes += photo.bytes;
+            }
+            assert_eq!(guard.completed_photos(), 8);
+            assert_eq!(guard.completed_bytes(), completed_bytes);
+            for n in 9..=62u8 {
+                let id = fixed_id(n);
+                guard
+                    .open_piece(
+                        &id,
+                        0,
+                        &seal_meta(&id, &format!("tiny-{n}.jpg"), "image/jpeg", 10, 1),
+                    )
+                    .unwrap();
+            }
+            let pieces = protocol::pieces_for_size(protocol::MAX_PHOTO_BYTES);
+            assert_eq!(pieces, 80);
+            for (n, name) in [(63u8, "half-a.jpg"), (64u8, "half-b.jpg")] {
+                let id = fixed_id(n);
+                let meta = protocol::UploadMeta {
+                    name: name.to_string(),
+                    mime: "image/jpeg".to_string(),
+                    size: protocol::MAX_PHOTO_BYTES,
+                    pieces,
+                };
+                let plain = serde_json::to_vec(&meta).unwrap();
+                let sealed = seal_data(&id, 0, 0, &plain);
+                guard.open_piece(&id, 0, &sealed).unwrap();
+            }
+            assert_eq!(guard.upload_count(), 2);
+            let too_many = fixed_id(65);
+            assert_eq!(
+                guard
+                    .open_piece(
+                        &too_many,
+                        0,
+                        &seal_meta(&too_many, "one-more.jpg", "image/jpeg", 10, 1)
+                    )
+                    .unwrap_err(),
+                SnapError::TooManyPhotos,
+                "sixty-four remembered upload ids fill the id cap"
+            );
+            assert_eq!(guard.completed_photos() + guard.upload_count(), 10);
+            assert!(
+                completed_bytes + 2 * protocol::MAX_PHOTO_BYTES
+                    <= protocol::MAX_SESSION_BYTES
+            );
+            assert!(
+                protocol::MAX_SESSION_BYTES
+                    - (completed_bytes + 2 * protocol::MAX_PHOTO_BYTES)
+                    < 100_000,
+                "the open photos take the session close to its byte cap"
+            );
+            let plain = vec![0x5a_u8; protocol::PIECE_PLAIN_MAX];
+            for n in [63u8, 64u8] {
+                let id = fixed_id(n);
+                for index in 0..(pieces - 1) {
+                    let sealed = seal_data(&id, index + 1, pieces, &plain);
+                    guard.open_piece(&id, index + 1, &sealed).unwrap();
+                }
+            }
+            (completed_bytes, pieces)
+        };
+        let upload_peak = process_rss_kb();
+
+        let mut strangers = Vec::new();
+        let body_length = 600 * 1024;
+        let partial_body = 580 * 1024;
+        for index in 0..4 {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            if index < 2 {
+                stream
+                    .write_all(
+                        format!(
+                            "POST /api/piece HTTP/1.1\r\nHost: {host}\r\nContent-Length: {body_length}\r\nX: "
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            } else {
+                let mut request = format!(
+                    "POST /api/piece HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {body_length}\r\n\r\n"
+                )
+                .into_bytes();
+                request.extend(std::iter::repeat_n(b'x', partial_body));
+                stream.write_all(&request).await.unwrap();
+            }
+            strangers.push(stream);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let combined_peak = process_rss_kb();
+
+        session.lock().unwrap().stop();
+        drop(strangers);
+        server.shutdown().await;
+        drop(session);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let after_stop = process_rss_kb();
+
+        if let (Some(before), Some(upload_peak), Some(combined_peak), Some(after_stop)) =
+            (before, upload_peak, combined_peak, after_stop)
+        {
+            let upload_growth = upload_peak.saturating_sub(before);
+            let peak_growth = combined_peak.saturating_sub(before);
+            let stopped_growth = after_stop.saturating_sub(before);
+            eprintln!(
+                "snap memory: rss_before_kb={before} rss_after_upload_kb={upload_peak} rss_peak_kb={combined_peak} rss_after_stop_kb={after_stop} upload_growth_kb={upload_growth} peak_growth_kb={peak_growth} after_stop_growth_kb={stopped_growth} completed_photos=8 completed_bytes={completed_bytes} open_uploads=2 half_pieces={}/{} max_upload_ids=64 slow_connections=4 max_connections=4",
+                pieces - 1,
+                pieces
+            );
+            assert!(
+                peak_growth <= 64 * 1024,
+                "max uploads and slow connections grew memory by {peak_growth} KB over the 64 MB guard"
+            );
+            assert!(
+                stopped_growth <= 16 * 1024,
+                "memory stayed {stopped_growth} KB over the start after stopping, over the 16 MB guard"
+            );
+        } else {
+            eprintln!("snap memory: process rss unavailable on this platform");
+        }
+    });
 }
 
 #[test]
