@@ -23,7 +23,7 @@ Ligpit is a free desktop app for macOS and Windows that files your receipts, bil
 
 **Download version 0.2.0:** [Mac](https://github.com/daydreamingprince/ligpit/releases/download/v0.2.0/Ligpit_0.2.0_aarch64.dmg) · [Windows](https://github.com/daydreamingprince/ligpit/releases/download/v0.2.0/Ligpit_0.2.0_x64-setup.exe) · [SHA256SUMS.txt](https://github.com/daydreamingprince/ligpit/releases/download/v0.2.0/SHA256SUMS.txt)
 
-Read [how to install it](docs/install.md) first. It is an early preview, and the builds are unsigned, so your computer warns you the first time you open it. The Mac version needs an Apple Silicon Mac with macOS 13 or later. I have not tried the Windows version by hand yet.
+If you have the first version, download this one by hand once, because the first version cannot update itself. Read [how to install it](docs/install.md) first. It is an early preview, and the builds are unsigned, so your computer warns you the first time you open it. The Mac version needs an Apple Silicon Mac with macOS 13 or later. I have not tried the Windows version by hand yet.
 
 ## See it
 
@@ -49,7 +49,7 @@ Read [how to install it](docs/install.md) first. It is an early preview, and the
 | Design | Approved. You can [try the preview](#see-the-design). |
 | App | Importing, reading, amounts, reminders, QR codes, filing, undo, search and in-app updates work. [See what's new](CHANGELOG.md). |
 | macOS and Windows | Automated checks build and test the app on both. It has not been tried by hand on Windows. |
-| Release | 0.2.0, an early preview. The next version is in progress. |
+| Release | 0.2.0, an early preview. |
 
 ## What works
 

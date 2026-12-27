@@ -132,16 +132,16 @@ test('the Help page has short sections for each 0.2 feature in its existing form
   assert.match(keys, /<dt><kbd>U<\/kbd><\/dt>/);
 });
 
-test('the Unreleased changelog entry describes 0.2 in the 0.1.0 shape and keeps the known problems honest', () => {
+test('the 0.2.0 changelog entry describes 0.2 in the 0.1.0 shape and keeps the known problems honest', () => {
   const raw = read('CHANGELOG.md');
   const parsed = parseChangelog(raw);
-  const entry = parsed.versions.find((v) => v.version === 'Unreleased');
-  assert.ok(entry, 'Unreleased entry exists');
+  const entry = parsed.versions.find((v) => v.version === '0.2.0');
+  assert.ok(entry, '0.2.0 entry exists');
   assert.deepEqual(entry.sections.map((s) => s.title), ['What you can do', 'Your papers stay yours', 'Known problems']);
   const what = entry.sections[0];
   assert.ok(what.groups.length >= 4, 'features are grouped');
   assert.ok(what.groups.every((g) => g.items.length > 0));
-  const text = squash(raw.slice(raw.indexOf('## [Unreleased]'), raw.indexOf('## [0.1.0]')));
+  const text = squash(raw.slice(raw.indexOf('## [0.2.0]'), raw.indexOf('## [0.1.0]')));
   for (const needed of [
     /reads the total/i, /currency/i, /receipt, bill or warranty/i, /Coming Up/i, /notices/i, /QR code/i,
     /Start when I log in/i, /off until you/i, /only when you say so/i,
@@ -155,12 +155,11 @@ test('the Unreleased changelog entry describes 0.2 in the 0.1.0 shape and keeps 
   assert.doesNotMatch(entryText, /!/, 'no exclamation marks outside Kumusta!');
 });
 
-test('the generated website changelog shows Unreleased as in progress, not released', () => {
+test('the generated website changelog shows 0.2.0 as released and no empty Unreleased part', () => {
   const page = read('site/public/changelog/index.html');
-  assert.match(page, /id="unreleased"/);
-  assert.match(page, /<h2>Unreleased/);
-  assert.match(page, /In progress/);
-  assert.match(page, /not released yet/);
-  assert.doesNotMatch(page, /stamp released[^<]*<small>version Unreleased/);
+  assert.match(page, /id="v0-2-0"/);
+  assert.match(page, /<h2>Version 0\.2\.0/);
+  assert.match(page, /stamp released[^<]*<small>version 0\.2\.0/);
+  assert.doesNotMatch(page, /id="unreleased"|not released yet/);
   assert.match(page, /Ligpit never goes online/, 'the 0.1.0 entry stays as historical record');
 });

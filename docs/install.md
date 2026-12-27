@@ -14,6 +14,11 @@ Only download Ligpit from this project's Releases page:
 <https://github.com/daydreamingprince/ligpit/releases>. Do not use a copy from
 another site.
 
+**If you already have the first version,** download this one by hand, once. The
+first version cannot update itself. Quit Ligpit, then follow the steps below.
+On a Mac, choose **Replace** when you drag Ligpit onto **Applications**. Your
+papers folder stays where it is.
+
 ## Before you start
 
 - **Mac:** an Apple Silicon Mac (M1 or later) running macOS 13 or later. The
@@ -172,6 +177,12 @@ Ligpit does not have an account, cloud service, telemetry or ads. It reads
 papers on your own computer. Reading, filing, search, QR codes and reminders
 never use the internet. Checking for a new version is the only time Ligpit
 itself uses the internet, and only when you allow it.
+
+A check asks GitHub for one fixed file. The request says it comes from Ligpit.
+It does not say which version or which computer you have, carries no ID and no
+cookie, and nothing about your papers. GitHub sees your internet address, as
+with any website. If you press **Update**, Ligpit downloads the new version from
+GitHub the same way.
 
 When you choose a folder, your filed papers live there as ordinary files that
 you can open with or without Ligpit. Ligpit also keeps a hidden `.ligpit`

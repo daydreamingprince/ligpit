@@ -5,14 +5,15 @@
 <id>https://ligpit.princegrivialde.dev/changelog/</id>
 <link href="https://ligpit.princegrivialde.dev/changelog/"/>
 <link rel="self" type="application/atom+xml" href="https://ligpit.princegrivialde.dev/changelog/feed.xml"/>
-<updated>2026-12-26T01:22:30Z</updated>
+<updated>2026-12-27T00:00:00Z</updated>
 <author><name>Ligpit</name></author>
 <entry>
-<title>In progress, not released yet</title>
-<id>https://ligpit.princegrivialde.dev/changelog/#unreleased</id>
-<link href="https://ligpit.princegrivialde.dev/changelog/#unreleased"/>
-<updated>2026-12-26T01:22:30Z</updated>
+<title>Version 0.2.0</title>
+<id>https://ligpit.princegrivialde.dev/changelog/#v0-2-0</id>
+<link href="https://ligpit.princegrivialde.dev/changelog/#v0-2-0"/>
+<updated>2026-12-27T00:00:00Z</updated>
 <content type="html">&lt;p&gt;Kumusta! This is what is new since 0.1.0. Ligpit is still an early preview, so please keep your own copy of anything you cannot lose.&lt;/p&gt;
+&lt;p&gt;If you have 0.1.0, download 0.2.0 yourself this one time, because 0.1.0 cannot update itself. Your folder and your papers stay where they are. Windows is still a preview: no person has tried it by hand yet. Before you open it, read &lt;a href=&quot;https://github.com/daydreamingprince/ligpit/blob/main/docs/install.md&quot;&gt;how to install it&lt;/a&gt;. Your computer will warn you, because I have not paid for a signing certificate.&lt;/p&gt;
 &lt;section class=&quot;section&quot;&gt;
 &lt;h3&gt;What you can do&lt;/h3&gt;
 &lt;h4&gt;Amounts&lt;/h4&gt;
@@ -39,10 +40,19 @@
 &lt;li&gt;On Windows, remove a paper you don't want. It goes to the Recycle Bin, and Undo puts it back.&lt;/li&gt;
 &lt;li&gt;The version now sits beside the Ligpit name.&lt;/li&gt;
 &lt;/ul&gt;
+&lt;h4&gt;Works better&lt;/h4&gt;
+&lt;ul&gt;
+&lt;li&gt;Words grow with your text size.&lt;/li&gt;
+&lt;li&gt;Some buttons and links are easier to read.&lt;/li&gt;
+&lt;li&gt;On Windows, the &lt;code&gt;.ligpit&lt;/code&gt; folder is now hidden. Your papers and folders stay in view.&lt;/li&gt;
+&lt;/ul&gt;
 &lt;h4&gt;Repairs&lt;/h4&gt;
 &lt;ul&gt;
 &lt;li&gt;Ligpit reads dates, amounts and shop names more carefully.&lt;/li&gt;
 &lt;li&gt;Undo now follows papers that were moved or copied.&lt;/li&gt;
+&lt;li&gt;If your settings or a paper's saved details are damaged, Ligpit keeps what was there instead of writing over it.&lt;/li&gt;
+&lt;li&gt;A saved detail that cannot be read for a moment is tried again, so it does not look lost.&lt;/li&gt;
+&lt;li&gt;Work you started in one folder can no longer change it after you have chosen another.&lt;/li&gt;
 &lt;/ul&gt;
 &lt;/section&gt;
 &lt;section class=&quot;section&quot;&gt;
@@ -62,6 +72,7 @@
 &lt;li&gt;I have not tried the Windows version by hand yet. Automated checks build and test it.&lt;/li&gt;
 &lt;li&gt;Ligpit is unsigned, so your computer warns you the first time you open it, and may warn you again after an update.&lt;/li&gt;
 &lt;li&gt;Updating from one published version to the next has not been tried by hand yet.&lt;/li&gt;
+&lt;li&gt;Notices come only while Ligpit is running.&lt;/li&gt;
 &lt;li&gt;On a Mac, the first photo can take a few minutes, and reading sometimes pauses. You can file by hand while you wait.&lt;/li&gt;
 &lt;li&gt;Locked PDFs are not read. You can still name them and file them.&lt;/li&gt;
 &lt;li&gt;There is no button to change your folder yet. The Help page says how.&lt;/li&gt;

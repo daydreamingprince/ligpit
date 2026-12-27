@@ -40,7 +40,7 @@ If you have 0.1.0, download 0.2.0 yourself this one time, because 0.1.0 cannot u
 
 **Works better**
 
-- Words grow with your text size on every screen.
+- Words grow with your text size.
 - Some buttons and links are easier to read.
 - On Windows, the `.ligpit` folder is now hidden. Your papers and folders stay in view.
 
