@@ -10,6 +10,7 @@ use ligpit_lib::commands::{AppState, FileEdits, OcrProgressPayload, OcrState};
 use ligpit_lib::fsops::testing as fsops_testing;
 use ligpit_lib::metadata::{self, OcrRecord};
 use ligpit_lib::ocr::{OcrEngine, OcrOutput};
+use ligpit_lib::qr::{self, Marks, QrKind, QrRecord, QR_RECORD_VERSION};
 use ligpit_lib::vault;
 use lopdf::{dictionary, Document, Object, Stream};
 use qrcode::{types::Color, EcLevel, QrCode};
@@ -3673,4 +3674,130 @@ fn closing_midway_through_the_old_code_check_goes_on_where_it_was() {
         assert_eq!(row.ocr_state, "done");
     }
     drop(queue);
+}
+
+#[test]
+fn a_second_reading_of_a_copied_code_paper_keeps_its_code_mark() {
+    let _serial = serial();
+    for (index, first_name) in ["original.png", "copy.png"].into_iter().enumerate() {
+        let second_name = if first_name == "original.png" {
+            "copy.png"
+        } else {
+            "original.png"
+        };
+        let temp = temp_dir(&format!("ligpit-qr-copy-mark-{index}"));
+        let app_data = temp.path().join("app-data");
+        let vault_root = temp.path().join("Vault");
+        vault::create_vault(&vault_root).expect("vault");
+        let bytes = png_bytes(&square_qr_page(
+            "https://example.invalid/invented-copy-code-8842",
+            6,
+        ));
+        let first_path = vault_root.join("Inbox").join(first_name);
+        let second_path = vault_root.join("Inbox").join(second_name);
+        write_file(&first_path, &bytes);
+        let db = Arc::new(ligpit_lib::db::Db::open(&app_data).expect("db"));
+        vault::rebuild_index(&vault_root, &db).expect("index first");
+        let engine = TextEngine::new("Saved words beside the code 8842");
+        let queue =
+            ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+                .expect("queue");
+        assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+        let sha = ligpit_lib::fsops::sha256_file(&first_path).expect("hash");
+        let record_path = vault_root.join(".ligpit/ocr").join(format!("{sha}.txt"));
+        let raw = String::from_utf8(read_file(&record_path)).expect("record utf8");
+        assert!(
+            raw.contains("has-code: yes\n"),
+            "{first_name} read first: {raw}"
+        );
+        write_file(&second_path, &bytes);
+        vault::rebuild_index(&vault_root, &db).expect("index second");
+        queue.enqueue(vec![second_path.clone()]);
+        assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+        let raw = String::from_utf8(read_file(&record_path)).expect("record utf8");
+        assert!(
+            raw.contains("has-code: yes\n"),
+            "{first_name} then {second_name}: {raw}"
+        );
+        assert_eq!(
+            engine.calls.load(Ordering::SeqCst),
+            1,
+            "the copy reuses the saved words"
+        );
+        let saved = metadata::read_ocr_record(&vault_root, &sha)
+            .expect("record read")
+            .expect("record present");
+        assert!(
+            saved.text.contains("Saved words beside the code 8842"),
+            "{first_name} then {second_name}: {}",
+            saved.text
+        );
+    }
+}
+
+#[test]
+fn a_second_reading_of_a_cached_sign_in_code_keeps_its_filed_record_flag() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-cached-signin-flag");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    vault::create_vault(&vault_root).expect("vault");
+    let secret = "COPYOTPSECRET6731";
+    let payload = format!("otpauth://totp/Sample:copy?secret={secret}&issuer=Sample");
+    let bytes = png_bytes(&square_qr_page(&payload, 6));
+    let rel = "QR Codes/SignInCode/setup.png";
+    let filed_path = vault_root.join(rel);
+    write_file(&filed_path, &bytes);
+    let sha = ligpit_lib::fsops::sha256_file(&filed_path).expect("hash");
+    let filed = QrRecord {
+        version: QR_RECORD_VERSION,
+        sha256: sha.clone(),
+        last_known_rel_path: rel.to_string(),
+        kind: QrKind::SignInCode,
+        person_label: Some("Sample".to_string()),
+        app_label: None,
+        masked_details: Vec::new(),
+        marks: Marks::default(),
+        contains_sign_in_code: Some(true),
+    };
+    qr::write_record(&vault_root, &filed).expect("filed record");
+    metadata::write_ocr_record_checked_with_qr(
+        &vault_root,
+        &sha,
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "no_text".to_string(),
+            text: String::new(),
+        },
+        None,
+        Some(metadata::OCR_CODE_CHECK_VERSION),
+        Some(true),
+    )
+    .expect("checked saved reading");
+    let copy_path = vault_root.join("Inbox/copy.png");
+    write_file(&copy_path, &bytes);
+    let db = Arc::new(ligpit_lib::db::Db::open(&app_data).expect("db"));
+    vault::rebuild_index(&vault_root, &db).expect("index");
+    let engine = TextEngine::new("SHOULD NOT RUN 6731");
+    let queue =
+        ligpit_lib::ocr::OcrQueue::with_engine(&vault_root, Arc::clone(&db), engine.clone())
+            .expect("queue");
+    queue.enqueue(vec![copy_path]);
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        0,
+        "the checked saved reading is reused"
+    );
+    let after = qr::read_record(&vault_root, &sha)
+        .expect("record read")
+        .expect("record present");
+    assert_eq!(
+        after.contains_sign_in_code,
+        Some(true),
+        "the second reading cleared the filed sign-in record flag"
+    );
+    let record_path = vault_root.join(".ligpit/ocr").join(format!("{sha}.txt"));
+    let raw = String::from_utf8(read_file(&record_path)).expect("record utf8");
+    assert!(raw.contains("has-code: yes\n"), "second read: {raw}");
 }

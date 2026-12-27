@@ -1795,7 +1795,7 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         Err(error)
     } else if let Some(cached) = cached {
         code_check = if metadata::code_check_is_current(cached.code_check) {
-            CodeCheckOutcome::Checked(Vec::new())
+            CodeCheckOutcome::NotChecked
         } else {
             check_codes_in_bytes(&bytes, rotation)
         };
