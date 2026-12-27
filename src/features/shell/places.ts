@@ -8,7 +8,7 @@ export const ENABLED_PLACES: readonly Place[] = MONEY_PAGE ? ['coming', 'money',
 
 export const ALL_PLACES = [
   { id: 'coming', label: 'Coming Up', key: 'U', icon: 'calendar' },
-  { id: 'money', label: 'Money', key: 'R', icon: 'receipt' },
+  { id: 'money', label: 'Money', key: 'T', icon: 'receipt' },
   { id: 'codes', label: 'QR codes', key: 'Q', icon: 'qr' },
 ] as const;
 

@@ -21,7 +21,7 @@ test('the three places share one header, one way back and the same keys', async 
   // Leaving hands the keyboard back to the desk; wait for that before using a button.
   await expect(page.getByRole('group', { name: 'Drawers' })).toBeVisible();
   await expect(page.locator('.win')).toBeFocused();
-  for (const [name, key] of [['Coming Up', 'u'], ['Money', 'r'], ['QR codes', 'q']] as const) {
+  for (const [name, key] of [['Coming Up', 'u'], ['Money', 't'], ['QR codes', 'q']] as const) {
     const entry = page.getByRole('button', { name, exact: true });
     // By its button: the place is marked, and Escape comes back to the button.
     await entry.focus();
@@ -34,10 +34,8 @@ test('the three places share one header, one way back and the same keys', async 
     await expect(entry).toBeFocused();
     // Let the leave step finish before moving the keyboard, so the two cannot race.
     await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    // By its key: Escape comes back to the desk. On the desk with waiting papers R is
-    // the basket's key (main's newer look), so the hidden Money key is tried from QR codes.
+    // By its key: Escape comes back to the desk.
     await page.locator('.win').focus();
-    if (name === 'Money') await page.keyboard.press('q');
     await page.keyboard.press(key);
     await expect(entry).toHaveAttribute('aria-current', 'page');
     await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();

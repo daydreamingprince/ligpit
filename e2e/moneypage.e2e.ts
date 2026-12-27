@@ -30,11 +30,15 @@ const receipt = (page: Page) => page.locator('.mp-rc');
 const total = (page: Page, label: string) => receipt(page).locator('.mp-total', { hasText: label }).first().locator('span').last();
 const side = (page: Page) => page.getByRole('complementary', { name: 'What is not on the receipt' });
 
-async function openMoney(page: Page, setup: Setup = { book: BOOK }) {
+async function switchOn(page: Page) {
   await page.route(/\/src\/features\/moneypage\/on\.ts(\?.*)?$/, (route) =>
     route.fulfill({ contentType: 'text/javascript', body: 'export const MONEY_PAGE = true;' }));
   // The receipt feeds in over 420 ms; a click during it can land on the row below.
   await page.emulateMedia({ reducedMotion: 'reduce' });
+}
+
+async function openMoney(page: Page, setup: Setup = { book: BOOK }) {
+  await switchOn(page);
   await openApp(page, setup);
   await page.getByRole('button', { name: 'Money', exact: true }).click();
   await expect(receipt(page)).toBeVisible();
@@ -76,8 +80,29 @@ test('the keys card lists Money’s own keys in the page’s words', async ({ pa
     'In Money', 'Month or year', 'Spending or Money in', 'Cover amounts', 'Settle them one by one',
     'Month or year before', 'Month or year after', 'Move between lines', 'Back to desk', 'Print', 'Undo the last change',
   ]) await expect(card, words).toContainText(words);
+  const moneyKey = await card.evaluate((el) => {
+    const word = [...el.querySelectorAll('dt')].find((dt) => dt.textContent === 'Money');
+    return word?.nextElementSibling?.textContent ?? null;
+  });
+  expect(moneyKey).toMatch(/^T/);
+  expect(moneyKey).not.toContain('R');
   await page.keyboard.press('Escape');
   await expect(card).toHaveCount(0);
+});
+
+test('T opens Money from the desk with a paper in front, but not while typing in its word', async ({ page }) => {
+  await switchOn(page);
+  await openApp(page, { inbox: [{ id: 1, key: 'receipt' }] });
+  await expect(page.getByRole('button', { name: /File it/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Money', exact: true })).toHaveAttribute('aria-keyshortcuts', 'T');
+  const item = page.getByRole('textbox', { name: 'Item' });
+  await item.click();
+  await page.keyboard.type('t');
+  await expect(item).toBeFocused();
+  await expect(page.locator('.money')).toHaveCount(0);
+  await page.locator('.win').focus();
+  await page.keyboard.press('t');
+  await expect(page.locator('.money.mp')).toBeVisible();
 });
 
 test('a doubtful paper is settled, counted, and taken back', async ({ page }) => {

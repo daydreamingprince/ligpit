@@ -246,7 +246,7 @@ describe('arriving in a place', () => {
     expect(screen.queryByRole('button', { name: 'Money' })).toBeNull();
     const codes = screen.getByRole('button', { name: 'QR codes' });
     expect(codes).toBeVisible();
-    await press('r');
+    await press('t');
     expect(document.querySelector('.money')).toBeNull();
     expect(document.querySelectorAll('a[href*="money"]')).toHaveLength(0);
     await press('?');
