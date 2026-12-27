@@ -1903,6 +1903,11 @@ fn snap_commands_start_report_stop_follow_vault_and_close() {
             .starts_with(&format!("http://127.0.0.1:{}/#", view.port)));
         let (before_fragment, secret_hex) = view.url.split_once('#').unwrap();
         assert!(!before_fragment.contains(secret_hex));
+        let debug = format!("{view:?}");
+        assert!(
+            !debug.contains(secret_hex),
+            "SnapSession Debug hides the pairing secret"
+        );
         let secret = array32(&ligpit_lib::snap::crypto::hex_decode(secret_hex).unwrap());
         assert!(view.qr_svg.starts_with("<svg"));
         assert!(view.qr_svg.contains("<path"));

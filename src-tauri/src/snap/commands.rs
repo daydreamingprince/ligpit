@@ -8,12 +8,13 @@ use crate::snap::server::{self, RunningServer, ServerConfig};
 use crate::snap::session::Session;
 use crate::snap::{PhotoImporter, SessionOptions, SnapError, SnapState, UploadedSnap};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnapSession {
     pub url: String,
@@ -22,6 +23,19 @@ pub struct SnapSession {
     pub addresses: Vec<String>,
     pub port: u16,
     pub expires_at: u64,
+}
+
+impl fmt::Debug for SnapSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SnapSession")
+            .field("url", &"<redacted>")
+            .field("qr_svg", &"<redacted>")
+            .field("lan_address", &self.lan_address)
+            .field("addresses", &self.addresses)
+            .field("port", &self.port)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 pub(crate) struct SnapRuntime {
