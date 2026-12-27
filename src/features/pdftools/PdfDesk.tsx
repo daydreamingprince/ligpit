@@ -513,7 +513,7 @@ function Table({ core, papers, opened, layout, send, onBack, onExit, onAgain }: 
                   <button type="button" className="primary" onClick={() => { send({ type: 'whole' }); setTrouble(null); refocus.current = true; }}>Put the pages back together</button>
                 </>
               )}
-              <p>Or make the smaller file yourself: open the original in your usual PDF reader, print only the pages you want, and choose to save as PDF.</p>
+              <p>Or make the smaller file yourself: open {used.length > 1 ? 'each original' : 'the original'} in your usual PDF reader, print only the pages you want, and choose to save as PDF.</p>
               <button type="button" className="secondary" onClick={() => { setTrouble(null); refocus.current = true; }}>Back to the pages <kbd>Esc</kbd></button>
             </div>
           ) : (
