@@ -112,15 +112,37 @@ impl Drop for SecretBytes {
     }
 }
 
+/// What the file on disk looked like when it was opened. Checking these
+/// fields is cheap; the content hash is only checked on open or when this
+/// stamp changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    identity: Option<String>,
+    size: u64,
+    #[cfg(unix)]
+    modified_time: (i64, i64),
+    #[cfg(unix)]
+    changed_time: (i64, i64),
+    #[cfg(windows)]
+    created_time: u64,
+    #[cfg(windows)]
+    written_time: u64,
+    #[cfg(windows)]
+    attributes: u32,
+    #[cfg(not(any(unix, windows)))]
+    modified: Option<std::time::SystemTime>,
+}
+
 /// One paper opened for the pages screen. The bytes stay in the folder's PDF
 /// helper; only what is needed to check the file again is kept here.
+#[derive(Clone)]
 pub(crate) struct OpenedPdf {
     rel_path: String,
     sha256: String,
     bytes: i64,
-    mtime_ms: i64,
+    stamp: FileStamp,
     pages: usize,
-    secret: SecretBytes,
+    secret: Arc<SecretBytes>,
 }
 
 fn wrong_password() -> CommandError {
@@ -152,6 +174,38 @@ fn mtime_ms(meta: &fs::Metadata) -> i64 {
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0)
+}
+
+fn file_stamp(path: &Path, meta: &fs::Metadata) -> FileStamp {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        FileStamp {
+            identity: crate::fsops::identity_token(path),
+            size: meta.len(),
+            modified_time: (meta.mtime(), meta.mtime_nsec()),
+            changed_time: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        FileStamp {
+            identity: crate::fsops::identity_token(path),
+            size: meta.len(),
+            created_time: meta.creation_time(),
+            written_time: meta.last_write_time(),
+            attributes: meta.file_attributes(),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        FileStamp {
+            identity: crate::fsops::identity_token(path),
+            size: meta.len(),
+            modified: meta.modified().ok(),
+        }
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -203,6 +257,16 @@ fn lock_opened(session: &VaultSession) -> MutexGuard<'_, HashMap<i64, OpenedPdf>
         .opened_pdfs
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn open_entry_current(session: &VaultSession, id_num: i64, entry: &OpenedPdf) -> bool {
+    let opened = lock_opened(session);
+    opened.get(&id_num).is_some_and(|current| {
+        current.rel_path == entry.rel_path
+            && current.sha256 == entry.sha256
+            && current.bytes == entry.bytes
+            && current.stamp == entry.stamp
+    })
 }
 
 fn within_open_limits(opened: &HashMap<i64, OpenedPdf>, id: i64, new_bytes: u64) -> bool {
@@ -263,7 +327,10 @@ fn row_file_matches(meta: &fs::Metadata, row: &FileRow) -> bool {
         && mtime_ms(meta) == row.mtime_ms
 }
 
-fn read_unchanged_pdf(session: &VaultSession, row: &FileRow) -> Result<Vec<u8>, CommandError> {
+fn read_unchanged_pdf(
+    session: &VaultSession,
+    row: &FileRow,
+) -> Result<(Vec<u8>, FileStamp), CommandError> {
     let path = super::files::existing_vault_file(session, &row.vault_rel_path)
         .map_err(|_| file_moved())?;
     let meta = fs::symlink_metadata(&path).map_err(|_| file_moved())?;
@@ -273,15 +340,17 @@ fn read_unchanged_pdf(session: &VaultSession, row: &FileRow) -> Result<Vec<u8>, 
     if meta.len() > crate::ocr::MAX_INPUT_BYTES {
         return Err(pdf_too_large());
     }
+    let stamp = file_stamp(&path, &meta);
     let bytes = match read_capped(&path, meta.len()) {
         CappedRead::Bytes(bytes) => bytes,
         CappedRead::TooLarge => return Err(pdf_too_large()),
         CappedRead::Failed => return Err(file_moved()),
     };
+    crate::fsops::note_hash_file();
     if i64::try_from(bytes.len()).ok() != Some(row.bytes) || sha256_hex(&bytes) != row.sha256 {
         return Err(file_moved());
     }
-    Ok(bytes)
+    Ok((bytes, stamp))
 }
 
 fn losses_from_pdf(losses: pdf::PdfLosses) -> Vec<PdfLoss> {
@@ -395,15 +464,20 @@ impl AppState {
         if !row.ext.eq_ignore_ascii_case("pdf") {
             return Err(pdf_unreadable());
         }
-        let bytes = read_unchanged_pdf(&session, &row)?;
+        let (bytes, stamp) = read_unchanged_pdf(&session, &row)?;
         {
             let opened = lock_opened(&session);
             if !within_open_limits(&opened, id_num, bytes.len() as u64) {
                 return Err(pdf_too_large());
             }
         }
-        let info = pdf::read_open_in_folder_with_password(&bytes, secret.as_slice(), &session.root)
-            .map_err(map_open_error)?;
+        let info = pdf::read_open_in_folder_with_password(
+            &row.sha256,
+            &bytes,
+            secret.as_slice(),
+            &session.root,
+        )
+        .map_err(map_open_error)?;
         if info.damaged.len() != info.pages {
             return Err(pdf_unreadable());
         }
@@ -426,9 +500,9 @@ impl AppState {
                     rel_path: row.vault_rel_path,
                     sha256: row.sha256,
                     bytes: row.bytes,
-                    mtime_ms: row.mtime_ms,
+                    stamp,
                     pages: info.pages,
-                    secret,
+                    secret: Arc::new(secret),
                 },
             );
         }
@@ -453,8 +527,16 @@ impl AppState {
         let cap = max_px.min(pdf::MAX_RENDER_EDGE_PX);
         let session = self.session()?;
         let id_num = id.parse::<i64>().map_err(|_| CommandError::not_found())?;
-        let opened = lock_opened(&session);
-        let entry = opened.get(&id_num).ok_or_else(CommandError::not_found)?;
+        // Take a short snapshot and release the open-papers lock before any
+        // disk read, hashing or drawing so closing and other screens are not
+        // held up by a slow page.
+        let entry = {
+            let opened = lock_opened(&session);
+            opened
+                .get(&id_num)
+                .cloned()
+                .ok_or_else(CommandError::not_found)?
+        };
         if page >= entry.pages {
             return Err(page_out_of_range());
         }
@@ -462,36 +544,71 @@ impl AppState {
         if row.vault_rel_path != entry.rel_path
             || row.sha256 != entry.sha256
             || row.bytes != entry.bytes
-            || row.mtime_ms != entry.mtime_ms
         {
             return Err(file_moved());
         }
         let path = super::files::existing_vault_file(&session, &row.vault_rel_path)
             .map_err(|_| file_moved())?;
         let meta = fs::symlink_metadata(&path).map_err(|_| file_moved())?;
-        if !row_file_matches(&meta, &row) {
+        if !meta.is_file() || crate::fsops::is_cloud_placeholder_metadata(&path, &meta) {
             return Err(file_moved());
         }
-        if meta.len() > crate::ocr::MAX_INPUT_BYTES {
+        let stamp = file_stamp(&path, &meta);
+        if stamp != entry.stamp {
+            // Only a changed file is read and hashed again. Even unchanged
+            // content under a new stamp is refused because the file changed.
+            if meta.len() > crate::ocr::MAX_INPUT_BYTES {
+                return Err(file_moved());
+            }
+            let bytes = match read_capped(&path, meta.len()) {
+                CappedRead::Bytes(bytes) => bytes,
+                CappedRead::TooLarge | CappedRead::Failed => return Err(file_moved()),
+            };
+            crate::fsops::note_hash_file();
+            let _ = sha256_hex(&bytes);
             return Err(file_moved());
         }
-        let bytes = match read_capped(&path, meta.len()) {
-            CappedRead::Bytes(bytes) => bytes,
-            CappedRead::TooLarge | CappedRead::Failed => return Err(file_moved()),
-        };
-        if i64::try_from(bytes.len()).ok() != Some(entry.bytes)
-            || sha256_hex(&bytes) != entry.sha256
-        {
-            return Err(file_moved());
+        if !open_entry_current(&session, id_num, &entry) {
+            return Err(CommandError::not_found());
         }
-        let image = pdf::render_page_fitted_in_folder_with_password(
-            &bytes,
+        let secret = entry.secret.as_slice();
+        let image = match pdf::render_page_fitted_if_held_in_folder_with_password(
+            &entry.sha256,
             page,
             cap,
-            entry.secret.as_slice(),
+            secret,
             &session.root,
         )
-        .map_err(map_render_error)?;
+        .map_err(map_render_error)?
+        {
+            Some(image) => image,
+            None => {
+                // The helper holds another document now. Read the file again
+                // for it without hashing, since the stamp above is unchanged.
+                if meta.len() > crate::ocr::MAX_INPUT_BYTES {
+                    return Err(file_moved());
+                }
+                let bytes = match read_capped(&path, meta.len()) {
+                    CappedRead::Bytes(bytes) => bytes,
+                    CappedRead::TooLarge | CappedRead::Failed => return Err(file_moved()),
+                };
+                if i64::try_from(bytes.len()).ok() != Some(entry.bytes) {
+                    return Err(file_moved());
+                }
+                if !open_entry_current(&session, id_num, &entry) {
+                    return Err(CommandError::not_found());
+                }
+                pdf::render_page_fitted_cached_in_folder_with_password(
+                    &entry.sha256,
+                    &bytes,
+                    page,
+                    cap,
+                    secret,
+                    &session.root,
+                )
+                .map_err(map_render_error)?
+            }
+        };
         let image = super::files::capped_image(image, cap);
         let width = image.width();
         let height = image.height();

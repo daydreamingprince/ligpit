@@ -43,7 +43,7 @@ fn set_parent(doc: &mut Document, page_id: lopdf::ObjectId, pages_id: lopdf::Obj
         .set("Parent", pages_id);
 }
 
-fn many_page_pdf(pages: usize) -> Vec<u8> {
+fn many_page_doc(pages: usize) -> Document {
     let mut doc = Document::with_version("1.7");
     let font_id = doc.add_object(dictionary! {
         "Type" => "Font",
@@ -86,7 +86,26 @@ fn many_page_pdf(pages: usize) -> Vec<u8> {
         "Pages" => pages_id,
     });
     doc.trailer.set("Root", catalog_id);
+    doc
+}
+
+fn many_page_pdf(pages: usize) -> Vec<u8> {
+    let mut doc = many_page_doc(pages);
     save_pdf(&mut doc)
+}
+
+fn large_pdf(pages: usize, target_bytes: usize) -> Vec<u8> {
+    let mut doc = many_page_doc(pages);
+    let base_len = save_pdf(&mut doc.clone()).len();
+    let pad_len = target_bytes.saturating_sub(base_len + 1024);
+    doc.add_object(Stream::new(dictionary! {}, vec![b'x'; pad_len]));
+    let bytes = save_pdf(&mut doc);
+    assert!(
+        bytes.len() + 4096 >= target_bytes && bytes.len() <= target_bytes + 4096,
+        "invented large PDF is {} bytes, wanted about {target_bytes}",
+        bytes.len()
+    );
+    bytes
 }
 
 fn quiet_state(temp: &tempfile::TempDir) -> (AppState, PathBuf) {
@@ -220,6 +239,62 @@ fn measure_opening_and_first_pictures_for_200_and_2000_pages() {
     for pages in [200, 2000] {
         measure(pages);
     }
+}
+
+#[test]
+#[ignore = "measurement harness; run with --ignored --nocapture"]
+fn measure_48_pages_of_a_100_mb_invented_pdf() {
+    const PAGES: usize = 48;
+    const TARGET_BYTES: usize = 100 * 1024 * 1024;
+    let temp = temp_dir("ligpit-pdf-measure-100mb");
+    let (state, vault) = quiet_state(&temp);
+    let name = "2026-12-28_Invented_100mb-paper.pdf";
+    let rel = format!("Inbox/{name}");
+    let bytes = large_pdf(PAGES, TARGET_BYTES);
+    write_file(&vault.join(&rel), &bytes);
+    state.rebuild_index().expect("rebuild index");
+    let listed = state.list_pdfs().expect("list PDFs");
+    let paper = listed
+        .iter()
+        .find(|paper| paper.name == name)
+        .expect("measured paper is listed");
+    let states = state
+        .paper_states(std::slice::from_ref(&paper.id))
+        .expect("probe shown row");
+    assert_eq!(states[0].pages, Some(PAGES));
+
+    pdf::worker::testing::clear_cached_document();
+    let opened_at = Instant::now();
+    let opened = state.open_pdf(&paper.id, None).expect("open large PDF");
+    let open_time = opened_at.elapsed();
+    assert_eq!(opened.pages.len(), PAGES);
+
+    let mut picture_time = Duration::ZERO;
+    let mut slowest = Duration::ZERO;
+    let mut picture_bytes = 0usize;
+    for index in 0..PAGES {
+        let started = Instant::now();
+        let page = state
+            .get_pdf_page_image(&paper.id, index, PICTURE_EDGE_PX)
+            .expect("page picture");
+        let elapsed = started.elapsed();
+        picture_time += elapsed;
+        slowest = slowest.max(elapsed);
+        picture_bytes += page.bytes.len();
+        assert!(page.bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+    state
+        .close_pdfs(std::slice::from_ref(&paper.id))
+        .expect("close PDFs");
+    println!(
+        "pdf_pages={PAGES} file_bytes={} open_ms={:.2} pictures={PAGES} max_px={PICTURE_EDGE_PX} pictures_total_ms={:.2} pictures_mean_ms={:.2} pictures_slowest_ms={:.2} png_total_bytes={}",
+        bytes.len(),
+        ms(open_time),
+        ms(picture_time),
+        ms(picture_time) / PAGES as f64,
+        ms(slowest),
+        picture_bytes,
+    );
 }
 
 #[test]

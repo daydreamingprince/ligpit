@@ -1579,11 +1579,12 @@ pub(crate) fn open_in_folder(bytes: &[u8], folder: &Path) -> Result<PdfOpen, Pdf
 /// Opens a PDF for the pages screen with an optional password, reusing the
 /// folder's cached helper document when it is the same file.
 pub(crate) fn read_open_in_folder_with_password(
+    key: &str,
     bytes: &[u8],
     secret: &[u8],
     folder: &Path,
 ) -> Result<PdfReadInfo, PdfError> {
-    worker::read_open_cached_in_folder(bytes, secret, folder)
+    worker::read_open_cached_in_folder(key, bytes, secret, folder)
 }
 
 /// Extracts the embedded text layer in the timed reader process.
@@ -1635,15 +1636,31 @@ pub(crate) fn render_page_fitted_in_folder(
 }
 
 /// Renders a page of an optionally locked PDF with a helper and cache that
-/// belong to `folder`.
-pub(crate) fn render_page_fitted_in_folder_with_password(
+/// belong to `folder`, using the document the helper already holds when it is
+/// the same file. A missing held document returns `Ok(None)`.
+pub(crate) fn render_page_fitted_if_held_in_folder_with_password(
+    key: &str,
+    page: usize,
+    max_px: u32,
+    secret: &[u8],
+    folder: &Path,
+) -> Result<Option<DynamicImage>, PdfError> {
+    worker::render_page_fitted_if_held_in_folder_with_password(key, page, max_px, secret, folder)
+}
+
+/// Renders a page of an optionally locked PDF with a helper and cache that
+/// belong to `folder`, loading the file into a new helper when needed.
+pub(crate) fn render_page_fitted_cached_in_folder_with_password(
+    key: &str,
     bytes: &[u8],
     page: usize,
     max_px: u32,
     secret: &[u8],
     folder: &Path,
 ) -> Result<DynamicImage, PdfError> {
-    worker::render_page_fitted_cached_in_folder_with_password(bytes, page, max_px, secret, folder)
+    worker::render_page_fitted_cached_in_folder_with_password(
+        key, bytes, page, max_px, secret, folder,
+    )
 }
 
 /// Renders with an already loaded PDFium while serializing against the app's calls.

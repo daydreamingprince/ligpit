@@ -82,6 +82,8 @@ static CACHE_WATCHER_EXPIRIES: AtomicUsize = AtomicUsize::new(0);
 static CACHE_WATCHER_TIMEOUTS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(debug_assertions)]
 static CACHE_WATCHER_EMPTY: AtomicBool = AtomicBool::new(false);
+#[cfg(debug_assertions)]
+static PAYLOAD_BYTES_SENT: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 static SESSIONS_STARTED: AtomicUsize = AtomicUsize::new(0);
 static LAST_PID: AtomicU32 = AtomicU32::new(0);
@@ -237,6 +239,14 @@ pub mod testing {
     pub fn reset_last_session_pid() {
         LAST_PID.store(0, Ordering::SeqCst);
     }
+
+    pub fn payload_bytes_sent() -> usize {
+        super::PAYLOAD_BYTES_SENT.load(Ordering::SeqCst)
+    }
+
+    pub fn reset_payload_bytes_sent() {
+        super::PAYLOAD_BYTES_SENT.store(0, Ordering::SeqCst);
+    }
 }
 
 struct Request {
@@ -362,7 +372,11 @@ fn handle_request(cached: &mut Option<Vec<u8>>, request: &mut Request) -> Vec<u8
         };
     }
     if request.kind == KIND_READ_OPEN {
-        *cached = Some(std::mem::take(&mut request.payload));
+        // arg1 == 1 asks to reuse the document the helper already holds, so
+        // the file's bytes are not sent again for every open or page picture.
+        if request.arg1 == 0 {
+            *cached = Some(std::mem::take(&mut request.payload));
+        }
         let Some(bytes) = cached.as_deref() else {
             return vec![CODE_INVALID];
         };
@@ -526,6 +540,8 @@ fn write_request(
             "secret too large",
         ));
     }
+    #[cfg(debug_assertions)]
+    PAYLOAD_BYTES_SENT.fetch_add(payload.len(), Ordering::SeqCst);
     let mut header = [0u8; REQUEST_HEADER_LEN];
     header[..4].copy_from_slice(&REQUEST_MAGIC);
     header[4] = kind;
@@ -676,8 +692,36 @@ struct ChildPipes {
     stdout: ChildStdout,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum DocumentKey {
+    Bytes(Vec<u8>),
+    Hash(String),
+}
+
+enum KeyRef<'a> {
+    Bytes(&'a [u8]),
+    Hash(&'a str),
+}
+
+impl DocumentKey {
+    fn matches(&self, key: &KeyRef<'_>) -> bool {
+        match (self, key) {
+            (DocumentKey::Bytes(stored), KeyRef::Bytes(wanted)) => stored.as_slice() == *wanted,
+            (DocumentKey::Hash(stored), KeyRef::Hash(wanted)) => stored == wanted,
+            _ => false,
+        }
+    }
+
+    fn from_ref(key: &KeyRef<'_>) -> Self {
+        match key {
+            KeyRef::Bytes(bytes) => DocumentKey::Bytes(bytes.to_vec()),
+            KeyRef::Hash(hash) => DocumentKey::Hash((*hash).to_string()),
+        }
+    }
+}
+
 struct CachedDocument {
-    bytes: Vec<u8>,
+    key: DocumentKey,
     pages: usize,
     session: PdfSession,
     folder: Option<PathBuf>,
@@ -910,7 +954,7 @@ fn open_cached_in_folder_or_default(
         let old = {
             let mut cache = lock_cache();
             if let Some(entry) = cache.as_mut() {
-                if entry.folder == folder_key && entry.bytes.as_slice() == bytes {
+                if entry.folder == folder_key && entry.key.matches(&KeyRef::Bytes(bytes)) {
                     entry.last_used = current_clock().now();
                     let pages = entry.pages;
                     return Ok(PdfOpen::Ok(super::PdfDocumentInfo { pages }));
@@ -933,7 +977,7 @@ fn open_cached_in_folder_or_default(
                                 discarded.push(other);
                             }
                             *cache = Some(CachedDocument {
-                                bytes: bytes.to_vec(),
+                                key: DocumentKey::Bytes(bytes.to_vec()),
                                 pages: info.pages,
                                 session,
                                 folder: folder_key,
@@ -961,6 +1005,7 @@ fn open_cached_in_folder_or_default(
 }
 
 pub(crate) fn read_open_cached_in_folder(
+    key: &str,
     bytes: &[u8],
     secret: &[u8],
     folder: &Path,
@@ -975,14 +1020,13 @@ pub(crate) fn read_open_cached_in_folder(
     let outcome = (|| {
         let cached = {
             let mut cache = lock_cache();
-            if cache
-                .as_ref()
-                .is_some_and(|entry| entry.folder == folder_key && entry.bytes.as_slice() == bytes)
-            {
+            let same = cache.as_ref().is_some_and(|entry| {
+                entry.folder == folder_key && entry.key.matches(&KeyRef::Hash(key))
+            });
+            if same {
                 cache.take()
             } else {
-                let old = cache.take();
-                if let Some(old) = old {
+                if let Some(old) = cache.take() {
                     discarded.push(old);
                 }
                 None
@@ -1003,7 +1047,7 @@ pub(crate) fn read_open_cached_in_folder(
                     }
                 };
                 let entry = CachedDocument {
-                    bytes: bytes.to_vec(),
+                    key: DocumentKey::Hash(key.to_string()),
                     pages: info.pages,
                     session,
                     folder: folder_key.clone(),
@@ -1014,7 +1058,7 @@ pub(crate) fn read_open_cached_in_folder(
             }
         };
         entry.last_used = current_clock().now();
-        match entry.session.read_open(bytes, secret) {
+        match entry.session.read_open_cached(secret) {
             Ok(info) => {
                 entry.pages = info.pages;
                 store_cached_document(entry, epoch.as_ref(), request_epoch, &mut discarded);
@@ -1090,7 +1134,28 @@ pub(crate) fn render_page_fitted_cached_in_folder(
     render_cached(bytes, page, RenderRequest::Fit(max_px), Some(folder), &[])
 }
 
+pub(crate) fn render_page_fitted_if_held_in_folder_with_password(
+    key: &str,
+    page: usize,
+    max_px: u32,
+    secret: &[u8],
+    folder: &Path,
+) -> Result<Option<DynamicImage>, PdfError> {
+    if max_px == 0 {
+        return Err(PdfError::InvalidDpi);
+    }
+    render_cached_keyed(
+        KeyRef::Hash(key),
+        None,
+        page,
+        RenderRequest::Fit(max_px),
+        Some(folder),
+        secret,
+    )
+}
+
 pub(crate) fn render_page_fitted_cached_in_folder_with_password(
+    key: &str,
     bytes: &[u8],
     page: usize,
     max_px: u32,
@@ -1100,13 +1165,15 @@ pub(crate) fn render_page_fitted_cached_in_folder_with_password(
     if max_px == 0 {
         return Err(PdfError::InvalidDpi);
     }
-    render_cached(
-        bytes,
+    render_cached_keyed(
+        KeyRef::Hash(key),
+        Some(bytes),
         page,
         RenderRequest::Fit(max_px),
         Some(folder),
         secret,
-    )
+    )?
+    .ok_or(PdfError::Invalid)
 }
 
 #[derive(Clone, Copy)]
@@ -1122,71 +1189,127 @@ fn render_cached(
     folder: Option<&Path>,
     secret: &[u8],
 ) -> Result<DynamicImage, PdfError> {
+    render_cached_keyed(
+        KeyRef::Bytes(bytes),
+        Some(bytes),
+        page,
+        request,
+        folder,
+        secret,
+    )?
+    .ok_or(PdfError::Invalid)
+}
+
+enum KeyedRender {
+    Done(Result<DynamicImage, PdfError>),
+    NeedBytes,
+}
+
+fn render_cached_keyed(
+    key: KeyRef<'_>,
+    bytes_for_new: Option<&[u8]>,
+    page: usize,
+    request: RenderRequest,
+    folder: Option<&Path>,
+    secret: &[u8],
+) -> Result<Option<DynamicImage>, PdfError> {
     ensure_cache_watcher();
     let epoch = folder_epoch(folder);
     let request_epoch = epoch.load(Ordering::SeqCst);
-    match render_page_cached_once(bytes, page, request, request_epoch, folder, &epoch, secret) {
-        Err(PdfError::HelperLost) if epoch.load(Ordering::SeqCst) == request_epoch => {
-            render_page_cached_once(bytes, page, request, request_epoch, folder, &epoch, secret)
+    match render_keyed_once(
+        &key,
+        bytes_for_new,
+        page,
+        request,
+        request_epoch,
+        folder,
+        &epoch,
+        secret,
+    ) {
+        KeyedRender::NeedBytes => Ok(None),
+        KeyedRender::Done(Err(PdfError::HelperLost))
+            if epoch.load(Ordering::SeqCst) == request_epoch =>
+        {
+            if bytes_for_new.is_some() {
+                match render_keyed_once(
+                    &key,
+                    bytes_for_new,
+                    page,
+                    request,
+                    request_epoch,
+                    folder,
+                    &epoch,
+                    secret,
+                ) {
+                    KeyedRender::Done(result) => result.map(Some),
+                    KeyedRender::NeedBytes => Ok(None),
+                }
+            } else {
+                Ok(None)
+            }
         }
-        Err(PdfError::HelperLost) => Err(PdfError::TimedOut),
-        result => result,
+        KeyedRender::Done(Err(PdfError::HelperLost)) => Err(PdfError::TimedOut),
+        KeyedRender::Done(result) => result.map(Some),
     }
 }
 
-fn render_page_cached_once(
-    bytes: &[u8],
+#[allow(clippy::too_many_arguments)]
+fn render_keyed_once(
+    key: &KeyRef<'_>,
+    bytes_for_new: Option<&[u8]>,
     page: usize,
     request: RenderRequest,
     request_epoch: u64,
     folder: Option<&Path>,
     epoch: &Arc<AtomicU64>,
     secret: &[u8],
-) -> Result<DynamicImage, PdfError> {
+) -> KeyedRender {
     let preview = lock_preview();
     let folder_key = folder.map(Path::to_path_buf);
     let mut discarded: Vec<CachedDocument> = Vec::new();
     let mut stray = None;
-    let result = (|| {
-        let old;
-        let cached = {
+    let outcome = (|| {
+        let (cached, old) = {
             let mut cache = lock_cache();
-            let same_document = cache
+            let same = cache
                 .as_ref()
-                .is_some_and(|entry| entry.folder == folder_key && entry.bytes.as_slice() == bytes);
-            if same_document {
-                old = None;
-                cache.take()
+                .is_some_and(|entry| entry.folder == folder_key && entry.key.matches(key));
+            if same {
+                (cache.take(), None)
+            } else if bytes_for_new.is_some() {
+                (None, cache.take())
             } else {
-                old = cache.take();
-                None
+                return KeyedRender::NeedBytes;
             }
         };
+        // Finish the previous helper before starting another so two preview
+        // helpers are never alive for different documents.
         drop(old);
         let mut entry = match cached {
             Some(entry) => entry,
             None => {
+                let bytes = bytes_for_new.expect("bytes needed for a new helper document");
                 let mut session = match PdfSession::start_for_picture(folder) {
                     Ok(session) => session,
-                    Err(error) => return Err(error),
+                    Err(error) => return KeyedRender::Done(Err(error)),
                 };
                 let pages = match session.open_with_password(bytes, secret) {
                     Ok(PdfOpen::Ok(info)) => info.pages,
                     Ok(PdfOpen::NeedsPassword) => {
                         stray = Some(session);
-                        return Err(PdfError::NeedsPassword);
+                        return KeyedRender::Done(Err(PdfError::NeedsPassword));
                     }
                     Ok(PdfOpen::Invalid) => {
                         stray = Some(session);
-                        return Err(PdfError::Invalid);
+                        return KeyedRender::Done(Err(PdfError::Invalid));
                     }
                     Err(error) => {
                         stray = Some(session);
-                        return Err(error);
+                        return KeyedRender::Done(Err(error));
                     }
                 };
                 CachedDocument {
-                    bytes: bytes.to_vec(),
+                    key: DocumentKey::from_ref(key),
                     pages,
                     session,
                     folder: folder_key.clone(),
@@ -1201,12 +1324,16 @@ fn render_page_cached_once(
                 .session
                 .render_page_fitted_with_password(page, max_px, secret),
         };
+        let helper_lost = matches!(result, Err(PdfError::HelperLost));
         if matches!(
             result,
             Err(PdfError::TimedOut) | Err(PdfError::Invalid) | Err(PdfError::HelperLost)
         ) {
             discarded.push(entry);
-            return result;
+            if helper_lost && bytes_for_new.is_none() {
+                return KeyedRender::NeedBytes;
+            }
+            return KeyedRender::Done(result);
         }
         let mut cache = lock_cache();
         if epoch.load(Ordering::SeqCst) == request_epoch {
@@ -1217,13 +1344,14 @@ fn render_page_cached_once(
         } else {
             discarded.push(entry);
         }
-        result
+        drop(cache);
+        KeyedRender::Done(result)
     })();
     drop(discarded);
     drop(stray);
     drop(preview);
     signal_cache_watcher();
-    result
+    outcome
 }
 
 pub(crate) struct PdfSession {
@@ -1412,40 +1540,38 @@ impl PdfSession {
                     .map_err(|_| PdfError::HelperLost);
                 let _ = sender.send(result);
             });
-            let outcome = if self.preview
-                && matches!(
-                    kind,
-                    KIND_OPEN | KIND_READ_OPEN | KIND_RENDER | KIND_RENDER_FIT
-                ) {
-                let request_epoch = self.epoch.load(Ordering::SeqCst);
-                let deadline = self.clock.now().saturating_add(timeout);
-                loop {
-                    if self.epoch.load(Ordering::SeqCst) != request_epoch
-                        && PREVIEW_WAITING.load(Ordering::SeqCst) > 0
-                    {
-                        break Err(PdfError::TimedOut);
-                    }
-                    let now = self.clock.now();
-                    if now >= deadline {
-                        break Err(PdfError::TimedOut);
-                    }
-                    let wait = deadline.saturating_sub(now).min(Duration::from_millis(25));
-                    match receiver.recv_timeout(wait) {
-                        Ok(Ok(body)) => break Ok(body),
-                        Ok(Err(error)) => break Err(error),
-                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            break Err(PdfError::HelperLost)
+            let abort_on_epoch = matches!(kind, KIND_RENDER | KIND_RENDER_FIT | KIND_RENDER_RECT);
+            let outcome =
+                if self.preview && (abort_on_epoch || matches!(kind, KIND_OPEN | KIND_READ_OPEN)) {
+                    let request_epoch = self.epoch.load(Ordering::SeqCst);
+                    let deadline = self.clock.now().saturating_add(timeout);
+                    loop {
+                        if self.epoch.load(Ordering::SeqCst) != request_epoch
+                            && (abort_on_epoch || PREVIEW_WAITING.load(Ordering::SeqCst) > 0)
+                        {
+                            break Err(PdfError::TimedOut);
+                        }
+                        let now = self.clock.now();
+                        if now >= deadline {
+                            break Err(PdfError::TimedOut);
+                        }
+                        let wait = deadline.saturating_sub(now).min(Duration::from_millis(25));
+                        match receiver.recv_timeout(wait) {
+                            Ok(Ok(body)) => break Ok(body),
+                            Ok(Err(error)) => break Err(error),
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                break Err(PdfError::HelperLost)
+                            }
                         }
                     }
-                }
-            } else {
-                match clock::wait_for(&receiver, self.clock.as_ref(), timeout) {
-                    Ok(outcome) => outcome,
-                    Err(WaitError::Timeout) => Err(PdfError::TimedOut),
-                    Err(WaitError::Disconnected) => Err(PdfError::HelperLost),
-                }
-            };
+                } else {
+                    match clock::wait_for(&receiver, self.clock.as_ref(), timeout) {
+                        Ok(outcome) => outcome,
+                        Err(WaitError::Timeout) => Err(PdfError::TimedOut),
+                        Err(WaitError::Disconnected) => Err(PdfError::HelperLost),
+                    }
+                };
             if outcome.is_err() {
                 let _ = child.kill();
             }
@@ -1515,10 +1641,19 @@ impl PdfSession {
         secret: &[u8],
     ) -> Result<PdfReadInfo, PdfError> {
         let body = self.request_with_secret(KIND_READ_OPEN, 0, 0, bytes, secret)?;
+        self.parse_read_open_body(&body)
+    }
+
+    pub(crate) fn read_open_cached(&mut self, secret: &[u8]) -> Result<PdfReadInfo, PdfError> {
+        let body = self.request_with_secret(KIND_READ_OPEN, 1, 0, &[], secret)?;
+        self.parse_read_open_body(&body)
+    }
+
+    fn parse_read_open_body(&self, body: &[u8]) -> Result<PdfReadInfo, PdfError> {
         if body.first().copied() != Some(CODE_OK) {
-            return Err(self.response_error(&body));
+            return Err(self.response_error(body));
         }
-        let mut reader = BodyReader::new(&body, CODE_OK).ok_or(PdfError::Invalid)?;
+        let mut reader = BodyReader::new(body, CODE_OK).ok_or(PdfError::Invalid)?;
         let pages = reader.u32().ok_or(PdfError::Invalid)? as usize;
         if pages > MAX_EXTRACTED_PAGES {
             return Err(PdfError::DocumentTooLarge);

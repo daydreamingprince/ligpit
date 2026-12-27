@@ -15,7 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::MutexGuard;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 static PDF_PAGES_LOCK: Mutex<()> = Mutex::new(());
 
@@ -96,6 +96,52 @@ fn many_page_pdf(pages: usize) -> Vec<u8> {
     });
     doc.trailer.set("Root", catalog_id);
     save_pdf(&mut doc)
+}
+
+/// A tiny compressed PDF whose page draws many long lines. PDFium renders it
+/// very slowly even though the file is only a few kilobytes.
+fn slow_page_pdf(lines: usize) -> Vec<u8> {
+    let mut content = Vec::with_capacity(lines * 16);
+    content.extend_from_slice(b"0 0 0 RG 1 w\n");
+    for _ in 0..lines {
+        content.extend_from_slice(b"0 0 m 600 700 l S\n");
+    }
+    let mut stream = Stream::new(dictionary! {}, content);
+    stream.compress().expect("slow content stream compresses");
+    let mut doc = Document::with_version("1.7");
+    let content_id = doc.add_object(stream);
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "MediaBox" => vec![
+            Object::Integer(0),
+            Object::Integer(0),
+            Object::Integer(612),
+            Object::Integer(792),
+        ],
+        "Resources" => dictionary! {},
+        "Contents" => content_id,
+    });
+    let pages_id = doc.add_object(dictionary! {
+        "Type" => "Pages",
+        "Kids" => vec![Object::Reference(page_id)],
+        "Count" => 1,
+    });
+    set_parent(&mut doc, page_id, pages_id);
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    save_pdf(&mut doc)
+}
+
+struct PdfTestGuard;
+
+impl Drop for PdfTestGuard {
+    fn drop(&mut self) {
+        pdf::testing::reset_operation_timeout();
+        pdf::testing::clear_cached_document();
+    }
 }
 
 fn damaged_page_pdf() -> Vec<u8> {
@@ -1010,4 +1056,201 @@ fn list_pdfs_uses_index_only_and_probes_rows_on_demand() {
         "a cloud placeholder must not start the PDF helper"
     );
     ligpit_lib::fsops::testing::clear_cloud_placeholder_for(&cloud_path);
+}
+
+#[test]
+fn page_pictures_hash_only_when_opened_or_changed_and_reuse_the_held_document() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-pages-hash-once");
+    let (state, vault) = quiet_state(&temp);
+    let rel = "Important/2026/2026-12-01_Larkspur-Walk_letter.pdf";
+    let path = vault.join(rel);
+    let bytes = many_page_pdf(3);
+    write_pdfs(&vault, &[(rel, bytes.clone())]);
+    rebuild_and_wait(&state);
+    let id = id_named(&state, "2026-12-01_Larkspur-Walk_letter.pdf");
+
+    pdf::testing::clear_cached_document();
+    pdf::testing::reset_sessions_started();
+    ligpit_lib::fsops::testing::reset_hash_file_calls();
+    state.open_pdf(&id, None).expect("open PDF");
+    assert_eq!(
+        ligpit_lib::fsops::testing::hash_file_calls(),
+        1,
+        "opening hashes the file once"
+    );
+    let opened_sessions = pdf::testing::sessions_started();
+    assert_eq!(opened_sessions, 1);
+
+    ligpit_lib::fsops::testing::reset_hash_file_calls();
+    pdf::testing::reset_payload_bytes_sent();
+    for page in 0..3 {
+        assert_png(&state.get_pdf_page_image(&id, page, 80).expect("page"));
+    }
+    assert_eq!(
+        ligpit_lib::fsops::testing::hash_file_calls(),
+        0,
+        "unchanged pages must not be read and hashed again"
+    );
+    assert_eq!(
+        pdf::testing::payload_bytes_sent(),
+        0,
+        "pages must use the document the helper already holds"
+    );
+    assert_eq!(
+        pdf::testing::sessions_started(),
+        opened_sessions,
+        "pages must reuse the helper opened for the paper"
+    );
+
+    // Opening the same paper again asks the held helper without resending the file.
+    pdf::testing::reset_payload_bytes_sent();
+    ligpit_lib::fsops::testing::reset_hash_file_calls();
+    state.open_pdf(&id, None).expect("open again");
+    assert_eq!(
+        ligpit_lib::fsops::testing::hash_file_calls(),
+        1,
+        "opening hashes the file again"
+    );
+    assert_eq!(
+        pdf::testing::payload_bytes_sent(),
+        0,
+        "opening again must not resend bytes the helper already holds"
+    );
+    assert_eq!(pdf::testing::sessions_started(), opened_sessions);
+
+    // Same size and same modified time, different bytes: changed time reveals
+    // the edit and one hash confirms it.
+    let original_time = fs::metadata(&path)
+        .expect("metadata")
+        .modified()
+        .expect("modified time");
+    let mut tampered = bytes.clone();
+    tampered[10] ^= 0x40;
+    fs::write(&path, &tampered).expect("rewrite same size");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("open for time")
+        .set_modified(original_time)
+        .expect("restore modified time");
+    ligpit_lib::fsops::testing::reset_hash_file_calls();
+    pdf::testing::reset_payload_bytes_sent();
+    assert_eq!(code_of(state.get_pdf_page_image(&id, 0, 80)), "fileMoved");
+    assert_eq!(
+        ligpit_lib::fsops::testing::hash_file_calls(),
+        1,
+        "a changed file is hashed once to check its content"
+    );
+    assert_eq!(
+        pdf::testing::payload_bytes_sent(),
+        0,
+        "a changed file must be refused before drawing"
+    );
+}
+
+#[test]
+fn page_pictures_refuse_a_file_replaced_by_a_new_file() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-pages-new-identity");
+    let (state, vault) = quiet_state(&temp);
+    let rel = "Important/2026/2026-12-01_Larkspur-Walk_letter.pdf";
+    let path = vault.join(rel);
+    let bytes = many_page_pdf(2);
+    write_pdfs(&vault, &[(rel, bytes.clone())]);
+    rebuild_and_wait(&state);
+    let id = id_named(&state, "2026-12-01_Larkspur-Walk_letter.pdf");
+    state.open_pdf(&id, None).expect("open PDF");
+
+    // A new file with the same bytes and modified time still has a new identity.
+    let original_time = fs::metadata(&path)
+        .expect("metadata")
+        .modified()
+        .expect("modified time");
+    let replacement = vault.join("Inbox").join("replacement.tmp");
+    write_file(&replacement, &bytes);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&replacement)
+        .expect("open replacement")
+        .set_modified(original_time)
+        .expect("same modified time");
+    fs::rename(&replacement, &path).expect("replace file");
+
+    ligpit_lib::fsops::testing::reset_hash_file_calls();
+    assert_eq!(code_of(state.get_pdf_page_image(&id, 0, 80)), "fileMoved");
+    assert_eq!(
+        ligpit_lib::fsops::testing::hash_file_calls(),
+        1,
+        "a replaced file is hashed once before refusal"
+    );
+}
+
+#[test]
+fn closing_while_a_page_is_drawn_returns_at_once_and_ends_the_draw() {
+    let _serial = serial();
+    let _guard = PdfTestGuard;
+    let temp = temp_dir("ligpit-pdf-pages-close-during-draw");
+    let (state, vault) = quiet_state(&temp);
+    write_pdfs(
+        &vault,
+        &[
+            ("Inbox/slow.pdf", slow_page_pdf(12_000)),
+            ("Inbox/other.pdf", many_page_pdf(1)),
+        ],
+    );
+    rebuild_and_wait(&state);
+    let slow = id_named(&state, "slow.pdf");
+    let other = id_named(&state, "other.pdf");
+    pdf::testing::clear_cached_document();
+    pdf::testing::set_operation_timeout(Duration::from_millis(3000));
+    state.open_pdf(&slow, None).expect("open slow PDF");
+    state.open_pdf(&other, None).expect("open other PDF");
+
+    let sessions_before = pdf::testing::sessions_started();
+    let draw_started = Instant::now();
+    let state_ref = &state;
+    let other_ref = &other;
+    let (draw_result, close_elapsed) = std::thread::scope(|scope| {
+        let slow_id = slow.clone();
+        let drawing = scope.spawn(move || state_ref.get_pdf_page_image(&slow_id, 0, 250));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pdf::testing::sessions_started() <= sessions_before {
+            assert!(Instant::now() < deadline, "slow page helper should start");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        let closed_at = Instant::now();
+        state_ref
+            .close_pdfs(&[other_ref.clone()])
+            .expect("close other PDF");
+        let close_elapsed = closed_at.elapsed();
+        let result = drawing.join().expect("draw thread");
+        (result, close_elapsed)
+    });
+    assert!(
+        close_elapsed < Duration::from_millis(500),
+        "closing while another paper draws waited {close_elapsed:?}"
+    );
+    assert!(
+        draw_result.is_err(),
+        "a draw cut off by closing must not report a picture"
+    );
+    assert!(
+        draw_started.elapsed() < Duration::from_millis(2000),
+        "a draw cut off by closing should end well before the 3 s timeout: {:?}",
+        draw_started.elapsed()
+    );
+    let closed_at = Instant::now();
+    state.close_pdfs(&[slow.clone()]).expect("close slow PDF");
+    assert!(
+        closed_at.elapsed() < Duration::from_millis(500),
+        "closing the drawing paper should return at once"
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pdf::testing::active_sessions() != 0 {
+        assert!(Instant::now() < deadline, "helper should end after closing");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(code_of(state.get_pdf_page_image(&slow, 0, 80)), "notFound");
 }

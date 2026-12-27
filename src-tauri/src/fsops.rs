@@ -893,12 +893,12 @@ fn create_private_file(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(debug_assertions)]
-fn note_hash_file() {
+pub(crate) fn note_hash_file() {
     testing::record_hash_file();
 }
 
 #[cfg(not(debug_assertions))]
-fn note_hash_file() {}
+pub(crate) fn note_hash_file() {}
 
 pub fn sha256_file(path: &Path) -> Result<String, FsError> {
     note_hash_file();
