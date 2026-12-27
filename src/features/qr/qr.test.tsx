@@ -875,4 +875,19 @@ describe('taking changes back', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Undo/ }));
     await waitFor(() => expect(core.called('undo_filing')).toHaveLength(1));
   });
+
+  it('takes back one change when Undo is pressed twice quickly', async () => {
+    const { core } = open();
+    await rename('Lola Sample');
+    await screen.findByText('Name and kind saved.');
+    await rename('Lolo Sample');
+    const undo = await screen.findByRole('button', { name: /^Undo/ });
+    await act(async () => {});
+    const release = core.hold('undo_filing');
+    fireEvent.click(undo);
+    fireEvent.click(undo);
+    await act(async () => release());
+    await screen.findByText('Taken back.');
+    expect(core.called('undo_filing')).toHaveLength(1);
+  });
 });

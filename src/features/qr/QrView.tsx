@@ -270,9 +270,13 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
     if (picture !== 'failed') answers.current.push({ kind: 'labels', id: picture.id, sha256: before.sha256 });
     told('Name and kind saved.', picture !== 'failed');
   };
+  const taking = useRef(false);
   const takeBack = async () => {
+    // A second press while the first is on its way must not take back a second change.
+    if (taking.current) return;
     const last = answers.current.pop();
     if (!last) return;
+    taking.current = true;
     try {
       await undoFiling(last.id);
       await store.load();
@@ -283,6 +287,8 @@ export function QrView({ onClose, onAddFiles, initialSha }: Props) {
     } catch (error) {
       answers.current.push(last);
       told(qrErrorMessage(error, last.kind === 'not-code' ? 'Ligpit couldn’t put this picture back. Nothing was changed.' : 'Ligpit couldn’t take that back. Nothing was changed.'), true);
+    } finally {
+      taking.current = false;
     }
   };
 
