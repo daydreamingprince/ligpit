@@ -295,6 +295,8 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
     setQrInitial(null);
     store.openMenu(false);
     if (store.getState().slip?.undo) store.hideSlip();
+    snapOpener.current = null;
+    setSnap(false);
     setPdfStart(ids);
   }, [store]);
   useEffect(() => {
@@ -525,7 +527,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
 
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
-      if (pdfStart) return;
+      if (pdfStart || snap) return;
       if (event.key === 'Enter' && event.repeat) {
         event.preventDefault();
         return;
@@ -627,7 +629,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
     };
     window.addEventListener('keydown', keys);
     return () => window.removeEventListener('keydown', keys);
-  }, [store, search, choose, look, opened, backToDesk, openDrawer, place, go, leave, pdfStart]);
+  }, [store, search, choose, look, opened, backToDesk, openDrawer, place, go, leave, pdfStart, snap]);
 
   useEffect(() => {
     const front = () => void store.checkFolder(true);
