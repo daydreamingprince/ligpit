@@ -3867,3 +3867,70 @@ fn read_again_during_old_code_check_reads_new_words_once() {
         .expect("old search")
         .is_empty());
 }
+
+#[test]
+fn read_again_after_old_check_started_but_before_its_force_read_runs_once() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-qr-read-again-old-check-early");
+    let app_data = temp.path().join("app-data");
+    let vault_root = temp.path().join("Vault");
+    let engine = TextEngine::new("NEW WORDS AFTER EARLY PRESS 9937");
+    let state = AppState::new(&app_data, engine.clone());
+    state.vault_choose(&vault_root).expect("choose vault");
+    let rel = "Inbox/old-check.png";
+    let picture = RgbImage::from_pixel(320, 240, Rgb([245, 245, 240]));
+    let path = vault_root.join(rel);
+    write_file(&path, &png_bytes(&picture));
+    let sha = ligpit_lib::fsops::sha256_file(&path).expect("hash");
+    metadata::write_ocr_record(
+        &vault_root,
+        &sha,
+        &OcrRecord {
+            engine: Some("mock".to_string()),
+            state: "done".to_string(),
+            text: "OLD SAVED WORDS 7241".to_string(),
+        },
+    )
+    .expect("old record");
+    let pause = ligpit_lib::ocr::queue::testing::pause_before_force_read(&path);
+    ligpit_lib::ocr::testing::reset_activity();
+    state.rebuild_index().expect("rebuild");
+    assert!(
+        pause.wait_started(WAIT_TIMEOUT),
+        "the old code check did not start"
+    );
+    let id = state
+        .list_inbox()
+        .expect("inbox")
+        .into_iter()
+        .find(|row| row.path.ends_with("old-check.png"))
+        .expect("row")
+        .id;
+    state
+        .read_again(id)
+        .expect("read again after the old check became active");
+    pause.release();
+    assert!(state.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        1,
+        "one press runs the reader once"
+    );
+    let preview = state.get_preview_text(id).expect("preview");
+    assert_eq!(preview.text, "NEW WORDS AFTER EARLY PRESS 9937");
+    let saved = metadata::read_ocr_record(&vault_root, &sha)
+        .expect("record read")
+        .expect("record present");
+    assert_eq!(saved.text, "NEW WORDS AFTER EARLY PRESS 9937");
+    assert_eq!(
+        state
+            .search("NEW WORDS AFTER EARLY PRESS")
+            .expect("search")
+            .len(),
+        1
+    );
+    assert!(state
+        .search("OLD SAVED WORDS")
+        .expect("old search")
+        .is_empty());
+}

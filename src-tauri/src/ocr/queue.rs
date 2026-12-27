@@ -1831,9 +1831,18 @@ fn process_job(inner: &Inner, job: &Job, observed_hash: &Mutex<Option<String>>) 
         return false;
     }
 
+    #[cfg(debug_assertions)]
+    testing::wait_before_force_read(&job.path);
     let force = {
-        let state = lock_state(inner);
-        state.force_paths.contains(&job.path)
+        let mut state = lock_state(inner);
+        let force = state.force_paths.contains(&job.path);
+        if force {
+            // This reading will use fresh words, so it answers any Read again
+            // request made before this check. A request made after the check
+            // still leaves its rerun behind.
+            state.rerun_after.remove(&job.path);
+        }
+        force
     };
     let candidate_outcome = if force {
         take_candidate_ready(inner, &sha256);
@@ -3275,6 +3284,31 @@ pub mod testing {
     }
 
     static UNMARKED_MARK_PAUSE: Mutex<Option<(Arc<MarkPause>, String)>> = Mutex::new(None);
+
+    static FORCE_READ_PAUSE: Mutex<Option<(Arc<MarkPause>, PathBuf)>> = Mutex::new(None);
+
+    /// Test hook: pauses a reading after it became active and before it reads
+    /// whether Read again asked for fresh words.
+    pub fn pause_before_force_read(path: &Path) -> Arc<MarkPause> {
+        let pause = Arc::new(MarkPause::new());
+        *FORCE_READ_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some((Arc::clone(&pause), path.to_path_buf()));
+        pause
+    }
+
+    pub(crate) fn wait_before_force_read(path: &Path) {
+        let pause = {
+            let mut slot = FORCE_READ_PAUSE.lock().unwrap_or_else(|p| p.into_inner());
+            if slot.as_ref().is_some_and(|(_, wanted)| wanted == path) {
+                slot.take().map(|(pause, _)| pause)
+            } else {
+                None
+            }
+        };
+        if let Some(pause) = pause {
+            pause.enter();
+        }
+    }
 
     /// Test hook: pauses the background code-check scan after reading one OCR
     /// header and before it takes that record's changed time and size.
