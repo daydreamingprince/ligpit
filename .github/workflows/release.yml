@@ -63,7 +63,8 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: node scripts/release-notes.mjs --tag "$RELEASE_TAG" --out release-notes.md
   macos:
-    name: macos
+    # Not "macos": the check job would read this run as the macos check.
+    name: release macos
     needs: check
     runs-on: macos-latest
     timeout-minutes: 60
@@ -167,19 +168,25 @@ jobs:
             exit 1
           fi
           node scripts/verify-update-signature.mjs --config src-tauri/tauri.conf.json --file "$UPDATER"
+      # One folder, so the next job finds the three files side by side.
+      - name: Gather the macOS dmg and update files
+        run: |
+          set -euo pipefail
+          mkdir release-upload
+          cp src-tauri/target/release/bundle/dmg/*.dmg \
+            src-tauri/target/release/bundle/macos/*.app.tar.gz \
+            src-tauri/target/release/bundle/macos/*.app.tar.gz.sig \
+            release-upload/
       - name: Upload macOS dmg and update files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ligpit-macos-dmg
-          path: |
-            src-tauri/target/release/bundle/dmg/*.dmg
-            src-tauri/target/release/bundle/macos/*.app.tar.gz
-            src-tauri/target/release/bundle/macos/*.sig
+          path: release-upload/*
           if-no-files-found: error
           retention-days: 7
 
   windows:
-    name: windows
+    name: release windows
     needs: check
     runs-on: windows-latest
     timeout-minutes: 90
