@@ -537,6 +537,55 @@ fn save_pdfs_writes_every_file_or_none() {
     );
 }
 
+#[test]
+fn save_pdfs_rolls_back_when_source_changes_after_publish() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-post-check");
+    let app_data = temp.path().join("app-data");
+    let vault = temp.path().join("Vault");
+    let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+    state.vault_choose(&vault).expect("choose vault");
+    write_pdfs(
+        &vault,
+        &[("Inbox/source.pdf", build_text_pages(&["BEFORE"]))],
+    );
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let gate =
+        ligpit_lib::commands::testing::pause_next_pdf_save_before_source_check("job-post-check");
+    let files = vec![file(
+        "rolled.pdf",
+        "PostRollback",
+        vec![page(&source_id, 0, 0)],
+    )];
+    let worker_state = Arc::clone(&state);
+    let worker = std::thread::spawn(move || worker_state.save_pdfs(&files, "job-post-check"));
+    assert!(
+        gate.wait_started(WAIT_TIMEOUT),
+        "save did not reach source check"
+    );
+    assert!(vault.join("PostRollback/rolled.pdf").is_file());
+    assert_eq!(journal_names(&vault).len(), 1);
+    write_file(
+        &vault.join("Inbox/source.pdf"),
+        &build_text_pages(&["AFTER"]),
+    );
+    gate.release();
+    let result = worker.join().expect("save thread finishes");
+    assert_eq!(code_of(result), "fileMoved");
+    assert!(!vault.join("PostRollback").exists());
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    let papers = state.list_pdfs().expect("list PDFs");
+    assert!(!papers.iter().any(|paper| paper.name == "rolled.pdf"));
+}
+
 #[cfg(unix)]
 #[test]
 fn pdf_save_crash_child_entry() {

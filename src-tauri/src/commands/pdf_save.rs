@@ -7,8 +7,9 @@
 //! checked reader.
 
 use super::files::{ensure_real_folders, normalize_requested_filename};
-use super::pdftools::{lock_opened, open_row, read_unchanged_pdf};
+use super::pdftools::{lock_opened, open_row, read_unchanged_pdf, FileStamp};
 use super::{AppState, CommandError, VaultSession};
+use crate::db::FileRow;
 use crate::fsops::{self, EntryKind, FsError};
 use crate::metadata;
 use crate::pdf::clean::{
@@ -79,6 +80,9 @@ fn map_clean_refusal(error: CleanRefusal) -> CommandError {
 }
 
 struct LoadedSource {
+    id_num: i64,
+    row: FileRow,
+    stamp: FileStamp,
     bytes: Vec<u8>,
     password: Option<String>,
     pages: usize,
@@ -119,11 +123,44 @@ fn load_checked_source(session: &VaultSession, id_num: i64) -> Result<LoadedSour
     }
     let password = entry.password().map(str::to_string);
     Ok(LoadedSource {
+        id_num,
+        row,
+        stamp,
         bytes,
         password,
         pages: entry.pages,
         damaged: entry.damaged,
     })
+}
+
+fn recheck_sources(session: &VaultSession, sources: &[LoadedSource]) -> Result<(), CommandError> {
+    for source in sources {
+        let row = open_row(session, source.id_num).map_err(|error| {
+            if error.code == "fileMoved" {
+                file_moved()
+            } else {
+                error
+            }
+        })?;
+        if !row.ext.eq_ignore_ascii_case("pdf")
+            || row.vault_rel_path != source.row.vault_rel_path
+            || row.sha256 != source.row.sha256
+            || row.bytes != source.row.bytes
+        {
+            return Err(file_moved());
+        }
+        let (bytes, stamp) = read_unchanged_pdf(session, &source.row).map_err(|error| {
+            if error.code == "fileMoved" {
+                file_moved()
+            } else {
+                error
+            }
+        })?;
+        if stamp != source.stamp || bytes != source.bytes {
+            return Err(file_moved());
+        }
+    }
+    Ok(())
 }
 
 struct PreparedFile {
@@ -415,6 +452,17 @@ fn pause_after_publish(job_id: &str) {
     let _ = job_id;
 }
 
+fn pause_before_source_check(job_id: &str) {
+    #[cfg(debug_assertions)]
+    {
+        if let Some(gate) = super::testing::take_pdf_save_before_source_check_pause_for(job_id) {
+            gate.enter_and_wait();
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = job_id;
+}
+
 fn place_files(
     session: &VaultSession,
     prepared: &[PreparedFile],
@@ -631,6 +679,11 @@ impl AppState {
             &mut published,
         ) {
             Ok(names) => {
+                pause_before_source_check(job_id);
+                if let Err(error) = recheck_sources(&session, &sources) {
+                    let _ = rollback_placement(&journal, &published, &created_folders);
+                    return Err(error);
+                }
                 if !journal.remove() {
                     let _ = rollback_placement(&journal, &published, &created_folders);
                     return Err(save_failed());

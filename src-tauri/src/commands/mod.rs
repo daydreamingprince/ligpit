@@ -2732,6 +2732,8 @@ pub mod testing {
 
     static PAGE_IMAGE_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
     static PDF_SAVE_AFTER_PUBLISH_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
+    static PDF_SAVE_BEFORE_SOURCE_CHECK_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> =
+        Mutex::new(None);
     static IMPORT_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
     static IMPORT_AFTER_PAUSE: Mutex<Option<(Arc<PauseGate>, String, usize)>> = Mutex::new(None);
     static FILING_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
@@ -2754,6 +2756,28 @@ pub mod testing {
         let matches = slot
             .as_ref()
             .is_some_and(|(_, marker)| path.to_string_lossy().contains(marker.as_str()));
+        if matches {
+            slot.take().map(|(gate, _)| gate)
+        } else {
+            None
+        }
+    }
+
+    pub fn pause_next_pdf_save_before_source_check(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        *PDF_SAVE_BEFORE_SOURCE_CHECK_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub(crate) fn take_pdf_save_before_source_check_pause_for(
+        job_id: &str,
+    ) -> Option<Arc<PauseGate>> {
+        let mut slot = PDF_SAVE_BEFORE_SOURCE_CHECK_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let matches = slot.as_ref().is_some_and(|(_, marker)| marker == job_id);
         if matches {
             slot.take().map(|(gate, _)| gate)
         } else {
