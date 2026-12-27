@@ -80,6 +80,57 @@ describe('the Phone Snap window joined to the receiver', () => {
     expect(calls).toEqual(['start', 'stop']);
   });
 
+  it('reloads the desk once after the server has stopped when the window closes', async () => {
+    let release = () => {};
+    const calls: string[] = [];
+    const server: SnapServer = {
+      start: async () => {
+        calls.push('start');
+        return { qrSvg: SVG };
+      },
+      report: async () => quiet,
+      stop: () =>
+        new Promise<void>((done) => {
+          calls.push('stop');
+          release = done;
+        }),
+    };
+    const onClose = vi.fn();
+    const view = render(
+      <SnapPanel server={server} mac onClose={onClose} onArrived={() => calls.push('arrived')} />,
+    );
+    await tick(0);
+    view.unmount();
+    await tick(0);
+    expect(calls).toEqual(['start', 'stop']);
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    expect(calls).toEqual(['start', 'stop', 'arrived']);
+  });
+
+  it('still reloads the desk once when stopping fails', async () => {
+    const calls: string[] = [];
+    const server: SnapServer = {
+      start: async () => {
+        calls.push('start');
+        return { qrSvg: SVG };
+      },
+      report: async () => quiet,
+      stop: async () => {
+        calls.push('stop');
+        throw new Error('no server');
+      },
+    };
+    const { onArrived, view } = show(server);
+    await tick(0);
+    view.unmount();
+    await tick(0);
+    expect(calls).toEqual(['start', 'stop']);
+    expect(onArrived).toHaveBeenCalledTimes(1);
+  });
+
   it('stops a server that was still starting when the window closed', async () => {
     let ready = (_: { qrSvg: string }) => {};
     const { server, calls } = pretend(() => new Promise((done) => (ready = done)));

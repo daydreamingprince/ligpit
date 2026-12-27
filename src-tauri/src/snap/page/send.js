@@ -4,6 +4,7 @@
 (() => {
   const PIECE = 256 * 1024;
   const WAIT = 20000;
+  const DONE_WAIT = 120000;
   // A phone's canvas gives up somewhere past this many pixels.
   const CANVAS_PIXELS = 16000000;
   const { join, hmac, hkdf, seal, open, same } = globalThis.ligpitSeal;
@@ -26,11 +27,11 @@
     unsupported_type: 'notPicture', too_many_photos: 'full', session_full: 'full',
   };
 
-  function ask(method, path, body, onSent) {
+  function ask(method, path, body, onSent, wait) {
     return new Promise((done, fail) => {
       const request = new XMLHttpRequest();
       request.open(method, path);
-      request.timeout = WAIT;
+      request.timeout = wait || WAIT;
       if (onSent) request.upload.onprogress = (event) => event.lengthComputable && onSent(event.loaded / event.total);
       request.onload = () => {
         let reply = null;
@@ -51,6 +52,27 @@
   // Out of the address at once, so the phone's history and tab sync do not keep the key.
   if (secretText) history.replaceState(null, '', location.pathname);
   let pairing = null;
+  let keptCode = null;
+
+  function phoneCode(s) {
+    const valid = (value) =>
+      value && value.s === hex(s) && /^[0-9a-f]{64}$/i.test(String(value.c || ''));
+    let kept = null;
+    try {
+      kept = JSON.parse(localStorage.getItem('ligpit-phone'));
+    } catch {
+      // Storage is switched off.
+    }
+    if (!valid(kept)) kept = valid(keptCode) ? keptCode : null;
+    const c = kept ? unhex(kept.c) : random(32);
+    keptCode = { s: hex(s), c: hex(c) };
+    try {
+      localStorage.setItem('ligpit-phone', JSON.stringify(keptCode));
+    } catch {
+      // Storage is switched off.
+    }
+    return c;
+  }
 
   async function pair() {
     // A page loaded again has no key left.
@@ -59,18 +81,7 @@
     const s = unhex((await ask('GET', '/api/hello')).s);
     // Kept with the computer's number for this code, so that scanning again is still the same
     // phone. Neither is the secret: both travel in the open.
-    let kept = null;
-    try {
-      kept = JSON.parse(localStorage.getItem('ligpit-phone'));
-    } catch {
-      // Storage is switched off.
-    }
-    const c = kept && kept.s === hex(s) ? unhex(kept.c) : random(32);
-    try {
-      localStorage.setItem('ligpit-phone', JSON.stringify({ s: hex(s), c: hex(c) }));
-    } catch {
-      // Storage is switched off.
-    }
+    const c = phoneCode(s);
     const ikm = join(s, c);
     const proof = (who) => {
       const info = text(`ligpit-snap-v1 ${who} proof`);
@@ -170,7 +181,7 @@
       await put(index, part, (done) => onProgress((from + done * part.length) / size));
       onProgress((from + part.length) / size);
     }
-    read(await ask('POST', '/api/done', { upload: hex(id) }), 0xffffffff);
+    read(await ask('POST', '/api/done', { upload: hex(id) }, null, DONE_WAIT), 0xffffffff);
   }
 
   window.ligpitHello = () => hello().then(() => {});

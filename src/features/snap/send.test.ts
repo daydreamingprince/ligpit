@@ -13,24 +13,35 @@ const serverRandom = Uint8Array.from({ length: 32 }, (_, i) => 32 + i);
 const computer = {
   refuse: null as null | { path: string; status: number; error: string },
   lie: false,
+  loseHello: false,
   c: new Uint8Array(),
+  pairedC: null as null | Uint8Array,
   meta: null as null | { name: string; type: string; size: number; pieces: number },
   got: [] as number[],
 };
 
+const requests: { method: string; path: string; timeout: number }[] = [];
+
 function answer(path: string, method: string, body: any): [number, object] {
   if (computer.refuse?.path === path) return [computer.refuse.status, { error: computer.refuse.error }];
   if (path === '/api/hello' && method === 'GET') return [200, { s: hex(serverRandom) }];
-  const ikm = join(serverRandom, computer.c);
   if (path === '/api/hello') {
-    computer.c = unhex(body.c);
+    const c = unhex(body.c);
+    if (computer.pairedC && hex(computer.pairedC) !== hex(c)) return [409, { error: 'already_paired' }];
     const proof = (who: string) => {
       const info = text(`ligpit-snap-v1 ${who} proof`);
-      return hex(hmac(hkdf(secret, join(serverRandom, computer.c), info), info));
+      return hex(hmac(hkdf(secret, join(serverRandom, c), info), info));
     };
     if (body.proof !== proof('phone')) return [403, { error: 'wrong_proof' }];
+    computer.c = c;
+    computer.pairedC = c;
+    if (computer.loseHello) {
+      computer.loseHello = false;
+      return [500, { error: 'lost' }];
+    }
     return [200, { proof: computer.lie ? '00'.repeat(32) : proof('server') }];
   }
+  const ikm = join(serverRandom, computer.c);
   const id = unhex(body.upload);
   const all = join(ikm, id);
   const request = hkdf(secret, all, text('ligpit-snap-v1 upload request'));
@@ -60,6 +71,7 @@ class PretendRequest {
     this.path = path;
   }
   send(body: string | null) {
+    requests.push({ method: this.method, path: this.path, timeout: this.timeout });
     queueMicrotask(() => {
       const [status, reply] = answer(this.path, this.method, body && JSON.parse(body));
       this.status = status;
@@ -89,9 +101,15 @@ beforeEach(() => {
   window.location.hash = hex(secret);
   localStorage.clear();
   window.location.hash = hex(secret);
-  Object.assign(computer, { refuse: null, lie: false, c: new Uint8Array(), meta: null, got: [] });
+  Object.assign(computer, {
+    refuse: null, lie: false, loseHello: false, c: new Uint8Array(), pairedC: null, meta: null, got: [],
+  });
+  requests.length = 0;
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe('the phone’s sender', () => {
   it('pairs, sends a photo in pieces and reports what was really sent', async () => {
@@ -111,6 +129,34 @@ describe('the phone’s sender', () => {
     window.location.hash = hex(secret);
     await (await load()).ligpitHello();
     expect(hex(computer.c)).toBe(first);
+  });
+
+  it('gives the finished upload a much longer wait than the other calls', async () => {
+    const phone = await load();
+    await phone.ligpitSend(photo(JPEG, 10), () => {});
+    const done = requests.filter((request) => request.path === '/api/done');
+    expect(done).toHaveLength(1);
+    expect(done[0].timeout).toBeGreaterThanOrEqual(120_000);
+    for (const request of requests.filter((item) => item.path !== '/api/done')) {
+      expect(request.timeout).toBe(20_000);
+    }
+  });
+
+  it('keeps the same phone number when the hello reply is lost and storage is blocked', async () => {
+    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('storage blocked');
+    });
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('storage blocked');
+    });
+    computer.loseHello = true;
+    const phone = await load();
+    await expect(phone.ligpitHello()).rejects.toMatchObject({ reason: 'failed' });
+    const first = hex(computer.pairedC!);
+    await phone.ligpitHello();
+    expect(hex(computer.pairedC!)).toBe(first);
+    get.mockRestore();
+    set.mockRestore();
   });
 
   it.each([

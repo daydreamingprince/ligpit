@@ -101,8 +101,10 @@ is the declared total number of data pieces.
 
 A session ends and wipes its secret, keys and partial photos on `snap_stop`,
 when the vault switches or the app closes, or after ten minutes without a
-phone or with no activity. Five wrong proofs refuse only that peer address; the
-session stays open for the real phone.
+phone or with no activity. An import that has already started when the session
+stops is allowed to finish and its phone still gets the one sealed answer; no
+new photo is accepted after the stop. Five wrong proofs refuse only that peer
+address; the session stays open for the real phone.
 
 ## Upload
 

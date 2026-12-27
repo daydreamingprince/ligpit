@@ -44,10 +44,19 @@ pub(crate) struct SnapRuntime {
 
 impl SnapRuntime {
     fn stop(self) {
-        self.session
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .stop();
+        {
+            let mut guard = self
+                .session
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.stop();
+            let done = guard.pending_condvar();
+            while guard.has_pending_uploads() {
+                guard = done
+                    .wait(guard)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        }
         drop(self.server);
     }
 
@@ -123,18 +132,21 @@ fn qr_svg_for(url: &str) -> Result<String, CommandError> {
 
 impl AppState {
     pub fn snap_status(&self) -> SnapState {
-        let mut slot = self
-            .snap
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(runtime) = slot.as_ref().filter(|runtime| runtime.active()) {
-            return SnapState {
-                uploads: runtime.uploads(),
-                active: true,
-                paired: runtime.paired(),
-            };
-        }
-        if let Some(runtime) = slot.take() {
+        let ended = {
+            let mut slot = self
+                .snap
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(runtime) = slot.as_ref().filter(|runtime| runtime.active()) {
+                return SnapState {
+                    uploads: runtime.uploads(),
+                    active: true,
+                    paired: runtime.paired(),
+                };
+            }
+            slot.take()
+        };
+        if let Some(runtime) = ended {
             runtime.stop();
         }
         SnapState {
@@ -261,7 +273,7 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .replace(runtime);
         if let Some(old) = old {
-            old.stop();
+            let _ = tokio::task::spawn_blocking(move || old.stop()).await;
         }
         Ok(info)
     }

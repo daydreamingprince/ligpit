@@ -78,6 +78,26 @@ fn hide_main_window(app: &tauri::AppHandle) {
     let _ = app.emit(login_start::WINDOW_VISIBILITY_EVENT, false);
 }
 
+fn notice_window_visibility<R: tauri::Runtime>(
+    window: &tauri::Window<R>,
+    notice: login_start::WindowNotice,
+) {
+    let minimized = window.is_minimized().unwrap_or(false);
+    let visible = window.is_visible().unwrap_or(true);
+    let Some(shown) = login_start::window_shown_after(notice, minimized, visible) else {
+        return;
+    };
+    let app = window.app_handle();
+    let Some(visibility) = app.try_state::<login_start::WindowVisibility>() else {
+        return;
+    };
+    if visibility.is_shown() == shown {
+        return;
+    }
+    visibility.set_shown(shown);
+    let _ = app.emit(login_start::WINDOW_VISIBILITY_EVENT, shown);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let start_mode = login_start::StartMode::from_args(std::env::args_os().skip(1));
@@ -106,19 +126,31 @@ pub fn run() {
             if window.label() != "main" {
                 return;
             }
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let app = window.app_handle();
-                let Some(login) = app.try_state::<Arc<login_start::LoginStart>>() else {
-                    return;
-                };
-                if !login.should_hide_on_close() {
-                    return;
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let app = window.app_handle();
+                    let Some(login) = app.try_state::<Arc<login_start::LoginStart>>() else {
+                        return;
+                    };
+                    if !login.should_hide_on_close() {
+                        return;
+                    }
+                    api.prevent_close();
+                    hide_main_window(app);
+                    if let Some(state) = app.try_state::<Arc<commands::AppState>>() {
+                        state.first_hide_hint_once();
+                    }
                 }
-                api.prevent_close();
-                hide_main_window(app);
-                if let Some(state) = app.try_state::<Arc<commands::AppState>>() {
-                    state.first_hide_hint_once();
+                tauri::WindowEvent::Focused(focused) => {
+                    notice_window_visibility(
+                        window,
+                        login_start::WindowNotice::Focused(*focused),
+                    );
                 }
+                tauri::WindowEvent::Resized(_) => {
+                    notice_window_visibility(window, login_start::WindowNotice::Resized);
+                }
+                _ => {}
             }
         })
         .setup(move |app| {

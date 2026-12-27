@@ -67,6 +67,8 @@ export function SnapPanel({ onClose, onArrived, server = REAL, mac = isMac() }: 
   useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopped: Promise<void> | null = null;
+    const stop = () => (stopped ??= inTurn(server.stop).catch(() => {}));
     // What earlier codes brought in stays listed.
     let before: string[] = [];
     let here: string[] = [];
@@ -97,7 +99,7 @@ export function SnapPanel({ onClose, onArrived, server = REAL, mac = isMac() }: 
         refused: report.active ? (report.refused ?? undefined) : undefined,
       }));
       if (report.active) timer = setTimeout(() => void ask(), ASK_EVERY_MS);
-      else void inTurn(server.stop).catch(() => {});
+      else void stop();
     };
 
     inTurn(server.start).then(
@@ -115,7 +117,7 @@ export function SnapPanel({ onClose, onArrived, server = REAL, mac = isMac() }: 
     return () => {
       live = false;
       clearTimeout(timer);
-      void inTurn(server.stop).catch(() => {});
+      void stop().then(() => arrived.current());
     };
   }, [attempt, server]);
 

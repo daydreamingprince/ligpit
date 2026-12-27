@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerError {
@@ -54,6 +54,67 @@ pub struct RunningServer {
     shutdown: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
     join: Option<tokio::task::JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct DoneGate {
+    state: Mutex<DoneState>,
+    idle: Notify,
+}
+
+#[derive(Default)]
+struct DoneState {
+    closing: bool,
+    active_done: usize,
+}
+
+struct DoneGuard {
+    gate: Arc<DoneGate>,
+}
+
+impl DoneGate {
+    fn enter(self: &Arc<Self>) -> Option<DoneGuard> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.closing {
+            return None;
+        }
+        state.active_done += 1;
+        Some(DoneGuard {
+            gate: Arc::clone(self),
+        })
+    }
+
+    fn start_closing(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.closing = true;
+    }
+
+    async fn wait_idle(self: &Arc<Self>) {
+        loop {
+            let notified = self.idle.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let active = self
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .active_done;
+            if active == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+impl Drop for DoneGuard {
+    fn drop(&mut self) {
+        {
+            let mut state = self.gate.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.active_done = state.active_done.saturating_sub(1);
+        }
+        self.gate.idle.notify_waiters();
+    }
 }
 
 impl fmt::Debug for RunningServer {
@@ -111,6 +172,7 @@ pub async fn bind(
     let weak = Arc::downgrade(&session);
     let semaphore = Arc::new(Semaphore::new(config.max_connections.max(1)));
     let peer_counts: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+    let done_gate = Arc::new(DoneGate::default());
     let join = tokio::spawn(async move {
         let mut tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
         loop {
@@ -157,10 +219,19 @@ pub async fn bind(
             tasks.retain(|task| !task.is_finished());
             let ip_copy = ip;
             let counts_copy = Arc::clone(&peer_counts);
+            let gate_copy = Arc::clone(&done_gate);
             let task = tokio::spawn(async move {
                 let _permit = permit;
-                let _ = serve_connection(stream, session, ip_copy, address.port(), config, peer_ip)
-                    .await;
+                let _ = serve_connection(
+                    stream,
+                    session,
+                    ip_copy,
+                    address.port(),
+                    config,
+                    peer_ip,
+                    gate_copy,
+                )
+                .await;
                 let mut counts = counts_copy.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(count) = counts.get_mut(&peer_ip) {
                     *count = count.saturating_sub(1);
@@ -171,6 +242,9 @@ pub async fn bind(
             });
             tasks.push(task);
         }
+        drop(listener);
+        done_gate.start_closing();
+        done_gate.wait_idle().await;
         for task in tasks {
             task.abort();
         }
@@ -208,6 +282,7 @@ async fn serve_connection(
     port: u16,
     config: ServerConfig,
     peer: IpAddr,
+    done_gate: Arc<DoneGate>,
 ) -> Result<(), ()> {
     let (head, leftover) =
         match tokio::time::timeout(config.header_timeout, read_head(&mut stream)).await {
@@ -271,6 +346,7 @@ async fn serve_connection(
         }
     }
 
+    let mut done_guard = None;
     let (status, content_type, payload) = match route {
         ("GET", "/") => (200, "text/html; charset=utf-8", phone_html().into_bytes()),
         ("GET", "/app.js") => (
@@ -286,7 +362,17 @@ async fn serve_connection(
         ("GET", "/api/hello") => handle_hello_challenge(&session),
         ("POST", "/api/hello") => handle_hello_proof(&session, peer, &body),
         ("POST", "/api/piece") => handle_piece(&session, &body),
-        ("POST", "/api/done") => handle_done(&session, &body).await,
+        ("POST", "/api/done") => match done_gate.enter() {
+            Some(guard) => {
+                done_guard = Some(guard);
+                handle_done(&session, &body).await
+            }
+            None => (
+                410,
+                "application/json",
+                b"{\"error\":\"stopped\"}".to_vec(),
+            ),
+        },
         _ => (
             404,
             "application/json",
@@ -295,5 +381,6 @@ async fn serve_connection(
     };
     let _ = write_response(&mut stream, &config, status, content_type, &payload).await;
     let _ = stream.shutdown().await;
+    drop(done_guard);
     Ok(())
 }

@@ -197,8 +197,19 @@ pub fn seal_upload_reply(
     plaintext: &[u8],
 ) -> Result<Vec<u8>, SnapError> {
     let key = upload_reply_key(secret, server_random, phone_random, upload_id);
+    seal_upload_reply_with_key(&key, upload_id, index, plaintext)
+}
+
+/// Seals an upload reply with a key made earlier, so an import that
+/// finishes after the session stops still gets its one answer.
+pub fn seal_upload_reply_with_key(
+    key: &[u8; 32],
+    upload_id: &[u8; 16],
+    index: u32,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, SnapError> {
     let aad = reply_aad(upload_id, index);
-    seal(&key, &piece_nonce(index), &aad, plaintext)
+    seal(key, &piece_nonce(index), &aad, plaintext)
 }
 
 pub fn open_upload_reply(

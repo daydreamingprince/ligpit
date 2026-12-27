@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +22,17 @@ enum EndReason {
 }
 
 const MAX_OPEN_UPLOADS: usize = 2;
+
+struct PendingUpload {
+    size: u64,
+    reply_key: [u8; 32],
+}
+
+impl Drop for PendingUpload {
+    fn drop(&mut self) {
+        crypto::wipe(&mut self.reply_key);
+    }
+}
 
 pub struct Session {
     secret: Option<Secret>,
@@ -36,7 +47,8 @@ pub struct Session {
     failed_proofs: BTreeMap<IpAddr, u32>,
     uploads: BTreeMap<[u8; 16], Upload>,
     next_upload_order: u64,
-    pending: BTreeMap<[u8; 16], u64>,
+    pending: BTreeMap<[u8; 16], PendingUpload>,
+    pending_done: Arc<Condvar>,
     finished: BTreeMap<[u8; 16], UploadedSnap>,
     seen_uploads: HashSet<[u8; 16]>,
     completed_photos: usize,
@@ -123,6 +135,7 @@ impl Session {
             uploads: BTreeMap::new(),
             next_upload_order: 0,
             pending: BTreeMap::new(),
+            pending_done: Arc::new(Condvar::new()),
             finished: BTreeMap::new(),
             seen_uploads: HashSet::new(),
             completed_photos: 0,
@@ -171,7 +184,6 @@ impl Session {
         for (_, mut upload) in std::mem::take(&mut self.uploads) {
             upload.drop_data();
         }
-        self.pending.clear();
         self.finished.clear();
         self.failed_proofs.clear();
         self.seen_uploads.clear();
@@ -199,6 +211,14 @@ impl Session {
 
     pub fn upload_count(&self) -> usize {
         self.uploads.len()
+    }
+
+    pub fn has_pending_uploads(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub(crate) fn pending_condvar(&self) -> Arc<Condvar> {
+        Arc::clone(&self.pending_done)
     }
 
     pub fn completed_photos(&self) -> usize {
@@ -368,7 +388,7 @@ impl Session {
                 .values()
                 .map(|upload| upload.meta.size)
                 .sum::<u64>()
-                + self.pending.values().sum::<u64>();
+                + self.pending.values().map(|pending| pending.size).sum::<u64>();
             if self
                 .completed_bytes
                 .saturating_add(open_bytes)
@@ -458,6 +478,10 @@ impl Session {
     /// complete_finish so the slow import runs without the session lock.
     pub fn finished_upload(&mut self, upload_id: &[u8; 16]) -> Option<UploadedSnap> {
         self.check_active().ok()?;
+        self.finished_upload_any(upload_id)
+    }
+
+    pub(crate) fn finished_upload_any(&self, upload_id: &[u8; 16]) -> Option<UploadedSnap> {
         self.finished.get(upload_id).cloned()
     }
 
@@ -477,8 +501,9 @@ impl Session {
         upload_id: &[u8; 16],
     ) -> Result<FinishedUpload, SnapError> {
         self.check_active()?;
-        self.paired_phone.ok_or(SnapError::Unauthorized)?;
-        self.secret_bytes()?;
+        let phone_random = self.paired_phone.ok_or(SnapError::Unauthorized)?;
+        let secret = self.secret_bytes()?;
+        let server_random = self.server_random_bytes()?;
         let upload = self
             .uploads
             .get(upload_id)
@@ -501,7 +526,7 @@ impl Session {
                 .values()
                 .map(|upload| upload.meta.size)
                 .sum::<u64>()
-                + self.pending.values().sum::<u64>();
+                + self.pending.values().map(|pending| pending.size).sum::<u64>();
             if self
                 .completed_bytes
                 .saturating_add(other_open)
@@ -521,7 +546,19 @@ impl Session {
             self.refused = refusal(error);
             return Err(error);
         }
-        self.pending.insert(*upload_id, upload.meta.size);
+        let reply_key = protocol::upload_reply_key(
+            &secret,
+            &server_random,
+            &phone_random,
+            upload_id,
+        );
+        self.pending.insert(
+            *upload_id,
+            PendingUpload {
+                size: upload.meta.size,
+                reply_key,
+            },
+        );
         self.touch();
         Ok(FinishedUpload {
             upload_id: *upload_id,
@@ -540,16 +577,15 @@ impl Session {
         size: u64,
         imported: Result<UploadedSnap, SnapError>,
     ) -> Result<UploadedSnap, SnapError> {
-        let was_pending = self.pending.remove(upload_id).is_some();
-        self.check_active()?;
-        if !was_pending {
+        let Some(pending) = self.pending.remove(upload_id) else {
             return Err(SnapError::Stopped);
-        }
-        let phone_random = self.paired_phone.ok_or(SnapError::Unauthorized)?;
-        let secret = self.secret_bytes()?;
+        };
+        self.pending_done.notify_all();
         let photo = imported?;
         self.completed_photos += 1;
-        self.names.push(photo.filename.clone());
+        if !self.names.contains(&photo.filename) {
+            self.names.push(photo.filename.clone());
+        }
         self.completed_bytes += photo.bytes.max(size);
         self.touch();
         let done_text = format!(
@@ -557,9 +593,8 @@ impl Session {
             serde_json::to_string(&photo.filename).map_err(|_| SnapError::Crypto)?,
             photo.bytes
         );
-        let reply = self.seal_reply(
-            &secret,
-            &phone_random,
+        let reply = protocol::seal_upload_reply_with_key(
+            &pending.reply_key,
             upload_id,
             protocol::DONE_REPLY_INDEX,
             done_text.as_bytes(),

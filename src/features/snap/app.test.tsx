@@ -56,4 +56,21 @@ describe('Phone Snap’s switch', () => {
     await waitFor(() => expect(core.called('snap_stop')).toHaveLength(1));
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+
+  it('on, stops when the page is hidden and comes back when it is shown', async () => {
+    const core = await open();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      fireEvent(document, new Event('visibilitychange'));
+      await waitFor(() => expect(core.called('snap_stop')).toHaveLength(1));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await waitFor(() => expect(document.documentElement.dataset.windowHidden).toBe('true'));
+      hidden.mockReturnValue(false);
+      fireEvent(document, new Event('visibilitychange'));
+      await waitFor(() => expect(document.documentElement.dataset.windowHidden).toBeUndefined());
+      expect(core.called('snap_stop')).toHaveLength(1);
+    } finally {
+      hidden.mockRestore();
+    }
+  });
 });

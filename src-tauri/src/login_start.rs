@@ -222,6 +222,26 @@ pub fn mac_legacy_agent_enabled(plist: &Path) -> LoginItemResult<bool> {
     }))
 }
 
+/// What the window system just told us about the main window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowNotice {
+    Focused(bool),
+    Resized,
+}
+
+/// Whether Phone Snap should listen after a window event, if the answer changed.
+/// A minimised or hidden window is not shown; losing the keyboard while the
+/// window still shows leaves the answer alone.
+pub fn window_shown_after(notice: WindowNotice, minimized: bool, visible: bool) -> Option<bool> {
+    if minimized || !visible {
+        return Some(false);
+    }
+    match notice {
+        WindowNotice::Focused(false) => None,
+        WindowNotice::Focused(true) | WindowNotice::Resized => Some(true),
+    }
+}
+
 /// Live visibility of the main window, shared with the window and the tray.
 pub struct WindowVisibility {
     shown: AtomicBool,

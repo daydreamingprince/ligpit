@@ -406,8 +406,13 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
         else unlisten();
       })
       .catch(() => {});
+    const onVisibilityChange = () => {
+      if (live) show(!document.hidden);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       live = false;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       showSequence.current += 1;
       clearShowTimer();
       stop?.();

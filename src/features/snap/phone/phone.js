@@ -113,7 +113,7 @@
       show('sent');
     } catch (error) {
       const reason = error && error.reason;
-      show(Object.hasOwn(STATES, reason) ? reason : 'failed');
+      show(Object.prototype.hasOwnProperty.call(STATES, reason) ? reason : 'failed');
     }
     if (!document.querySelector('.drawer').hidden) $('first').focus({ preventScroll: true });
   }

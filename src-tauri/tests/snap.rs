@@ -5,7 +5,7 @@ use ligpit_lib::snap::protocol;
 use ligpit_lib::snap::{Clock, Limits, Session, SessionOptions, SnapError};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 struct FakeClock {
@@ -1755,13 +1755,59 @@ impl PhotoImporter for StateImporter {
     }
 }
 
-async fn http_handshake_upload(
+type ImportSignal = Arc<(Mutex<bool>, Condvar)>;
+
+struct GatedImporter {
+    inner: Arc<dyn PhotoImporter>,
+    started: ImportSignal,
+    release: ImportSignal,
+}
+
+impl PhotoImporter for GatedImporter {
+    fn import(&self, source: &Path) -> Result<UploadedSnap, SnapError> {
+        {
+            let (lock, cvar) = &*self.started;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        {
+            let (lock, cvar) = &*self.release;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = cvar.wait(released).unwrap();
+            }
+        }
+        self.inner.import(source)
+    }
+}
+
+struct ReleaseOnDrop(ImportSignal);
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.0;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+}
+
+fn http_done_request(addr: SocketAddr, upload_id: &[u8; 16]) -> Vec<u8> {
+    let host = addr.to_string();
+    let origin = format!("http://{host}");
+    let body = serde_json::to_vec(
+        &serde_json::json!({"upload": ligpit_lib::snap::crypto::hex_encode(upload_id)}),
+    )
+    .unwrap();
+    request_bytes("POST", "/api/done", &host, Some(&body), Some(&origin))
+}
+
+async fn http_upload_pieces(
     addr: SocketAddr,
     secret: &[u8; 32],
     upload_id: &[u8; 16],
     name: &str,
     data: &[u8],
-) -> Result<(String, String), (u16, String)> {
+) -> Result<[u8; 32], (u16, String)> {
     let host = addr.to_string();
     let origin = format!("http://{host}");
     let raw = send_raw(addr, &request_bytes("GET", "/api/hello", &host, None, None)).await;
@@ -1835,17 +1881,19 @@ async fn http_handshake_upload(
     if status != 200 {
         return Err((status, String::new()));
     }
-    let done_body = serde_json::to_vec(
-        &serde_json::json!({"upload": ligpit_lib::snap::crypto::hex_encode(upload_id)}),
-    )
-    .unwrap();
-    let (status, _, body) = parse_response(
-        &send_raw(
-            addr,
-            &request_bytes("POST", "/api/done", &host, Some(&done_body), Some(&origin)),
-        )
-        .await,
-    );
+    Ok(server_random)
+}
+
+async fn http_handshake_upload(
+    addr: SocketAddr,
+    secret: &[u8; 32],
+    upload_id: &[u8; 16],
+    name: &str,
+    data: &[u8],
+) -> Result<(String, String), (u16, String)> {
+    let server_random = http_upload_pieces(addr, secret, upload_id, name, data).await?;
+    let phone = fixed(0x33);
+    let (status, _, body) = parse_response(&send_raw(addr, &http_done_request(addr, upload_id)).await);
     if status != 200 {
         return Err((status, String::from_utf8_lossy(&body).into_owned()));
     }
@@ -1951,6 +1999,11 @@ fn snap_commands_start_report_stop_follow_vault_and_close() {
             assert_eq!(seen[1].duplicate_of.as_deref(), Some("Inbox/receipt.jpg"));
         }
         assert_eq!(state.snap_status().uploads, 2);
+        assert_eq!(
+            state.snap_report().names,
+            vec!["receipt.jpg".to_string()],
+            "a retry of the same photo does not list its name twice"
+        );
         assert_eq!(
             std::fs::read_dir(vault_root.join("Inbox")).unwrap().count(),
             1,
@@ -2207,6 +2260,216 @@ fn slow_import_releases_the_session_lock() {
         assert!(lock_free, "import must not hold the session lock");
         assert_eq!(parse_response(&response).0, 200);
         server.shutdown().await;
+    });
+}
+
+#[test]
+fn stop_lets_a_started_import_finish_and_answers_the_phone() {
+    let started: ImportSignal = Arc::new((Mutex::new(false), Condvar::new()));
+    let release: ImportSignal = Arc::new((Mutex::new(false), Condvar::new()));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let _unblock = ReleaseOnDrop(release.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Inbox");
+        let temp = dir.path().join("tmp");
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        let mut options = SessionOptions::new(inbox.clone(), temp.clone());
+        options.secret = Some(fixed(0x11));
+        options.server_random = Some(fixed(0x22));
+        options.clock = Some(FakeClock::new());
+        options.importer = Some(Arc::new(GatedImporter {
+            inner: Arc::new(ligpit_lib::snap::InboxImporter {
+                inbox_dir: inbox.clone(),
+            }),
+            started: started.clone(),
+            release: release.clone(),
+        }));
+        let session = Arc::new(Mutex::new(Session::with_options(options).unwrap()));
+        pair(&mut session.lock().unwrap(), &fixed(0x33));
+        let server = bind(
+            session.clone(),
+            Ipv4Addr::new(127, 0, 0, 1),
+            ServerConfig::default(),
+        )
+        .await
+        .unwrap();
+        let addr = server.address;
+        let data = jpeg_fake(24, 18, 180);
+        let id = fixed_id(0x5b);
+        let server_random = http_upload_pieces(addr, &fixed(0x11), &id, "finish.jpg", &data)
+            .await
+            .unwrap();
+        let raw = http_done_request(addr, &id);
+        let done = tokio::spawn(async move { send_raw(addr, &raw).await });
+        let start = Instant::now();
+        while !*started.0.lock().unwrap() {
+            assert!(start.elapsed() < Duration::from_secs(5), "import never started");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        {
+            let mut guard = session.lock().unwrap();
+            guard.stop();
+            assert!(!guard.is_active());
+            let other = fixed_id(0x5c);
+            let sealed = seal_meta(&other, "later.jpg", "image/jpeg", 3, 1);
+            assert_eq!(
+                guard.open_piece(&other, 0, &sealed).unwrap_err(),
+                SnapError::Stopped,
+                "no new photo is accepted once stop is asked"
+            );
+        }
+        {
+            let (lock, cvar) = &*release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        let response = tokio::time::timeout(Duration::from_secs(5), done)
+            .await
+            .expect("done finishes")
+            .unwrap();
+        let (status, _, body) = parse_response(&response);
+        assert_eq!(status, 200);
+        let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let sealed_reply =
+            ligpit_lib::snap::crypto::hex_decode(reply["sealed"].as_str().unwrap()).unwrap();
+        let opened = protocol::open_upload_reply(
+            &fixed(0x11),
+            &server_random,
+            &fixed(0x33),
+            &id,
+            protocol::DONE_REPLY_INDEX,
+            &sealed_reply,
+        )
+        .unwrap();
+        let text = String::from_utf8(opened).unwrap();
+        assert!(text.contains("\"ok\":true"));
+        assert!(text.contains("\"name\":\"finish.jpg\""));
+        assert_eq!(std::fs::read(inbox.join("finish.jpg")).unwrap(), data);
+        assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 0);
+        let mut guard = session.lock().unwrap();
+        assert!(!guard.is_active());
+        assert_eq!(guard.completed_photos(), 1);
+        assert_eq!(guard.completed_bytes(), data.len() as u64);
+        assert_eq!(guard.upload_count(), 0);
+        assert_eq!(guard.report().names, vec!["finish.jpg".to_string()]);
+        drop(guard);
+        let start = Instant::now();
+        while !server.is_stopped() && start.elapsed() < Duration::from_secs(2) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(server.is_stopped(), "the listener stops after the import");
+        server.shutdown().await;
+    });
+}
+
+#[test]
+fn snap_stop_waits_for_a_started_import_without_freezing_the_window() {
+    let started: ImportSignal = Arc::new((Mutex::new(false), Condvar::new()));
+    let release: ImportSignal = Arc::new((Mutex::new(false), Condvar::new()));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let _unblock = ReleaseOnDrop(release.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let vault_root = dir.path().join("Vault");
+        let app_data = dir.path().join("app-data");
+        std::fs::create_dir_all(&app_data).unwrap();
+        ligpit_lib::vault::create_vault(&vault_root).unwrap();
+        let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+        state.vault_use_existing(&vault_root).unwrap();
+        let importer: Arc<dyn PhotoImporter> = Arc::new(GatedImporter {
+            inner: Arc::new(StateImporter {
+                state: Arc::downgrade(&state),
+                seen: Mutex::new(Vec::new()),
+            }),
+            started: started.clone(),
+            release: release.clone(),
+        });
+        let finder = FakeFinder(vec![Ipv4Addr::new(127, 0, 0, 1)]);
+        let view = state
+            .snap_start_core(&finder, importer, Some(Ipv4Addr::new(127, 0, 0, 1)))
+            .await
+            .unwrap();
+        let (_, secret_hex) = view.url.split_once('#').unwrap();
+        let secret = array32(&ligpit_lib::snap::crypto::hex_decode(secret_hex).unwrap());
+        let addr = SocketAddr::from((Ipv4Addr::new(127, 0, 0, 1), view.port));
+        let data = jpeg_fake(30, 20, 300);
+        let id = fixed_id(0x5d);
+        let server_random = http_upload_pieces(addr, &secret, &id, "waited.jpg", &data)
+            .await
+            .unwrap();
+        let raw = http_done_request(addr, &id);
+        let done = tokio::spawn(async move { send_raw(addr, &raw).await });
+        let start = Instant::now();
+        while !*started.0.lock().unwrap() {
+            assert!(start.elapsed() < Duration::from_secs(5), "import never started");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let stop_state = state.clone();
+        let mut stop = tokio::task::spawn_blocking(move || stop_state.snap_stop());
+        let start = Instant::now();
+        while state.snap_status().active {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "stop takes the session out before waiting"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!stop.is_finished(), "stop still waits for the import");
+        let status = tokio::time::timeout(Duration::from_millis(200), async { state.snap_status() })
+            .await
+            .expect("status answers while stop waits");
+        assert!(!status.active);
+        {
+            let (lock, cvar) = &*release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        let response = tokio::time::timeout(Duration::from_secs(5), done)
+            .await
+            .expect("done answers")
+            .unwrap();
+        let (status, _, body) = parse_response(&response);
+        assert_eq!(status, 200);
+        let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let sealed_reply =
+            ligpit_lib::snap::crypto::hex_decode(reply["sealed"].as_str().unwrap()).unwrap();
+        let opened = protocol::open_upload_reply(
+            &secret,
+            &server_random,
+            &fixed(0x33),
+            &id,
+            protocol::DONE_REPLY_INDEX,
+            &sealed_reply,
+        )
+        .unwrap();
+        let text = String::from_utf8(opened).unwrap();
+        assert!(text.contains("\"ok\":true"));
+        assert!(text.contains("\"name\":\"waited.jpg\""));
+        tokio::time::timeout(Duration::from_secs(5), &mut stop)
+            .await
+            .expect("stop finishes after the import")
+            .unwrap();
+        assert_eq!(
+            std::fs::read(vault_root.join("Inbox").join("waited.jpg")).unwrap(),
+            data
+        );
+        assert!(!state.snap_status().active);
+        let start = Instant::now();
+        while TcpStream::connect(addr).await.is_ok() && start.elapsed() < Duration::from_secs(2) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(TcpStream::connect(addr).await.is_err());
     });
 }
 
@@ -2472,6 +2735,40 @@ fn dropped_server_closes_open_connections_promptly() {
             "drop must stop connection tasks promptly, got {read:?}"
         );
     });
+}
+
+#[test]
+fn duplicate_imports_are_listed_by_name_once() {
+    struct SameNameImporter;
+    impl PhotoImporter for SameNameImporter {
+        fn import(&self, source: &Path) -> Result<UploadedSnap, SnapError> {
+            Ok(UploadedSnap {
+                filename: "receipt.jpg".to_string(),
+                bytes: std::fs::metadata(source).map(|meta| meta.len()).unwrap_or(0),
+                reply: Vec::new(),
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("Inbox");
+    let temp = dir.path().join("tmp");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let mut options = SessionOptions::new(inbox, temp);
+    options.secret = Some(fixed(0x11));
+    options.server_random = Some(fixed(0x22));
+    options.clock = Some(FakeClock::new());
+    options.importer = Some(Arc::new(SameNameImporter));
+    let mut session = Session::with_options(options).unwrap();
+    pair(&mut session, &fixed(0x33));
+    let data = jpeg_fake(20, 20, 120);
+    let first = upload_whole(&mut session, &fixed_id(0x81), "first.jpg", "image/jpeg", &data).unwrap();
+    let second = upload_whole(&mut session, &fixed_id(0x82), "second.jpg", "image/jpeg", &data).unwrap();
+    assert_eq!(first.filename, "receipt.jpg");
+    assert_eq!(second.filename, "receipt.jpg");
+    assert_eq!(session.completed_photos(), 2);
+    assert_eq!(session.completed_bytes(), data.len() as u64 * 2);
+    assert_eq!(session.report().names, vec!["receipt.jpg".to_string()]);
 }
 
 #[test]
