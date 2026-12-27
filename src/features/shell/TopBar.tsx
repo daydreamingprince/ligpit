@@ -16,7 +16,7 @@ interface Props {
   onSearch: () => void;
   onAddFiles: () => void;
   /** Opens Phone Snap; there is no button without it. */
-  onSnap?: () => void;
+  onSnap?: (opener: HTMLElement) => void;
   onOpenLink?: (link: AboutLink) => void | Promise<void>;
   /** The real update source, when the app has one. */
   updates?: UpdateSource;
@@ -67,7 +67,7 @@ export function TopBar({ bare, mute, onMute, onSearch, onAddFiles, onSnap, onOpe
             </nav>
           )}
           {onSnap && (
-            <button type="button" className="tb" title="Snap with phone" aria-label="Snap with phone" onClick={onSnap}>
+            <button type="button" className="tb" title="Snap with phone" aria-label="Snap with phone" onClick={(event) => onSnap?.(event.currentTarget)}>
               <Icon name="phone" />
               <span className="tb-word">Snap with phone</span>
             </button>

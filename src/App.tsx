@@ -192,6 +192,17 @@ interface AppProps {
 export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
   const [news, setNews] = useState(false);
   const [snap, setSnap] = useState(false);
+  const snapOpener = useRef<HTMLElement | null>(null);
+  const closeSnap = useCallback(() => {
+    const opener = snapOpener.current;
+    snapOpener.current = null;
+    setSnap(false);
+    // The desk is reachable again once this window has gone.
+    setTimeout(() => {
+      if (opener && opener !== document.body && opener.isConnected) opener.focus();
+      else focusDesk();
+    });
+  }, []);
   const places = useMemo(() => placesFor(dev), [dev]);
   const [searching, setSearching] = useState(false);
   const [recent, setRecent] = useState<Recent[]>([]);
@@ -617,7 +628,8 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
         onMute={() => void store.toggleMute()}
         onSearch={search}
         onAddFiles={() => void choose()}
-        onSnap={PHONE_SNAP ? () => {
+        onSnap={PHONE_SNAP ? (opener) => {
+          snapOpener.current = opener;
           setPreview(null);
           setSearching(false);
           store.openMenu(false);
@@ -777,11 +789,7 @@ export default function App({ dev = false, devPlace, updates }: AppProps = {}) {
       <DropOverlay visible={dropping && desk} />
       {PHONE_SNAP && snap && desk && (
         <SnapPanel
-          onClose={() => {
-            setSnap(false);
-            // The desk is reachable again once this window has gone.
-            setTimeout(focusDesk);
-          }}
+          onClose={closeSnap}
           onArrived={() => void store.reload()}
         />
       )}

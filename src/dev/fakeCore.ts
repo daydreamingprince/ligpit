@@ -2,7 +2,7 @@
 import { emit } from '@tauri-apps/api/event';
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import {
-  SHELVES, type AmountReading, type DocKind, type FileEdits, type FileView, type ImportedFile, type MoneyDirection, type MoneyPaperView, type OcrProgress, type OcrState, type Shelf, type ShelfSummary, type SuggestionView, type VaultInspect, type VaultStatus,
+  SHELVES, type AmountReading, type DocKind, type FileEdits, type FileView, type ImportedFile, type MoneyDirection, type MoneyPaperView, type OcrProgress, type OcrState, type Shelf, type ShelfSummary, type SnapReport, type SuggestionView, type VaultInspect, type VaultStatus,
 } from '../lib/ipc';
 import { buildPaper } from '../features/desk/paperModel';
 import { isCurrency, placesOf } from '../features/money/money';
@@ -55,10 +55,22 @@ export interface Scenario {
   noTrash?: boolean;
 }
 
+export interface FakeSnap {
+  /** What the Phone Snap window would see now. */
+  state: () => SnapReport;
+  /** Changes what the receiver reports, as the phone acts. */
+  set: (partial: Partial<SnapReport>) => void;
+  /** Adds a photo to the Inbox and returns its filename. */
+  arrive: (name?: string) => string;
+  /** Ends the current code without dropping what it brought. */
+  expire: () => void;
+}
+
 export interface FakeCore {
   calls: { cmd: string; args: Record<string, unknown> }[];
   timings: { cmd: string; args: Record<string, unknown>; start: number; ms: number }[];
   filed: { id: number; edits: FileEdits }[];
+  snap: FakeSnap;
   called: (cmd: string) => Record<string, unknown>[];
   drag: (type: 'enter' | 'leave' | 'drop', paths?: string[]) => Promise<void>;
   progress: (progress: Partial<OcrProgress>) => Promise<void>;
@@ -900,10 +912,79 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       money: money.view,
     };
   };
+  // Phone Snap: one pretend receiver session at a time, with made-up codes and photos.
+  const snapEmpty = (): SnapReport => ({ active: false, paired: false, receiving: null, refused: null, names: [] });
+  let snapSession: SnapReport | null = null;
+  let snapRound = 0;
+  let snapPhotos = 0;
+  let nextSnapId = Math.max(50000, ...[...papers.keys()].map((id) => id + 1));
+  const snapSvg = (round: number) => {
+    const size = 33;
+    const finder = (x: number, y: number) => {
+      for (const [left, top] of [[0, 0], [size - 7, 0], [0, size - 7]]) {
+        const dx = x - left!;
+        const dy = y - top!;
+        if (dx >= -1 && dx <= 7 && dy >= -1 && dy <= 7) {
+          const ring = Math.max(Math.abs(dx - 3), Math.abs(dy - 3));
+          return ring <= 3 && ring !== 2;
+        }
+      }
+      return null;
+    };
+    let seed = (11 + (round - 1) * 7919) % 2147483647;
+    let d = '';
+    for (let y = 0; y < size; y += 1) {
+      for (let x = 0; x < size; x += 1) {
+        seed = (seed * 48271) % 2147483647;
+        if (finder(x, y) ?? seed % 100 < 46) d += `M${x} ${y}h1v1h-1z`;
+      }
+    }
+    return `<svg viewBox="0 0 ${size} ${size}"><path d="${d}" fill="#000"/></svg>`;
+  };
+  const snapReport = (): SnapReport => (snapSession ? { ...snapSession, names: [...snapSession.names] } : snapEmpty());
+  const snap: FakeSnap = {
+    state: snapReport,
+    set: (partial) => {
+      const base = snapSession ?? { ...snapEmpty(), active: true };
+      snapSession = {
+        ...base,
+        ...partial,
+        names: partial.names ? [...partial.names] : [...base.names],
+      };
+    },
+    arrive: (name) => {
+      snapPhotos += 1;
+      const id = nextSnapId++;
+      const ext = name && /\.png$/i.test(name) ? 'png' : name && /\.jpe?g$/i.test(name) ? 'jpg' : 'jpg';
+      const paper = fake(id, 'receipt', { date: '2026-12-27', store: 'Fennel & Rye', item: 'groceries', ext });
+      const filename = name ?? `IMG_${2040 + snapPhotos}.jpg`;
+      paper.view = { ...paper.view, filename, path: `Inbox/${filename}`, ext };
+      paper.suggestion = { ...paper.suggestion, filename };
+      papers.set(id, paper);
+      inbox = [...inbox, paper.view];
+      rememberText(paper.view);
+      snapSession = {
+        ...(snapSession ?? { ...snapEmpty(), active: true }),
+        paired: true,
+        receiving: null,
+        refused: null,
+        names: [...(snapSession?.names ?? []), filename],
+      };
+      return filename;
+    },
+    expire: () => {
+      snapSession = {
+        ...(snapSession ?? snapEmpty()),
+        active: false,
+        receiving: null,
+      };
+    },
+  };
   const core: FakeCore = {
     calls: [],
     timings: [],
     filed: [],
+    snap,
     called: (cmd) => core.calls.filter((c) => c.cmd === cmd).map((c) => c.args),
     drag: (type, paths = []) => emit(`tauri://drag-${type}`, { paths, position: { x: 100, y: 100 } }),
     progress: (p) => emit('ocr-progress', { files: [], total: 0, completed: 0, running: 0, queued: 0, waiting: 0, failed: 0, ...p }),
@@ -998,6 +1079,26 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       return { vaultPath: status.vault, mute, textSize };
     },
     list_inbox: () => inbox,
+    snap_start: () => {
+      snapRound += 1;
+      snapSession = { active: true, paired: false, receiving: null, refused: null, names: [] };
+      const lanAddress = '192.168.1.24';
+      const port = 52840;
+      const secret = String(snapRound % 100).padStart(2, '0').repeat(32).slice(0, 64);
+      return {
+        url: `http://${lanAddress}:${port}/#${secret}`,
+        qrSvg: snapSvg(snapRound),
+        lanAddress,
+        addresses: [lanAddress],
+        port,
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+      };
+    },
+    snap_report: () => snapReport(),
+    snap_stop: () => {
+      snapSession = null;
+      return null;
+    },
     shelf_summary: () => shelves.map((s) => ({ ...s })),
     suggest_file: (a) => {
       const described = describeOne(a.id as number, a.edits as FileEdits | undefined);
@@ -1900,6 +2001,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     'restore_removed', 'get_preview_text', 'get_page_image', 'get_page_count', 'shelf_summary',
     'list_shelf', 'recent_filings', 'search', 'money_get', 'money_set', 'money_undo',
     'qr_list', 'qr_open', 'qr_image', 'qr_open_link', 'qr_set_labels', 'qr_keep', 'qr_not_code',
+    'snap_start', 'snap_report', 'snap_stop',
   ]);
 
   // The Money page: filed papers with amounts, and the two answers it can give.

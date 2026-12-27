@@ -115,7 +115,7 @@ export function SnapDialog({ view, mac, onClose, onNewCode, onRetry, picture }: 
             )}
           </div>
           {arrived.length > 0 && (
-            <ul className="snap-arrived" aria-label={`${count(arrived.length)} arrived`}>
+            <ul className="snap-arrived" role="list" aria-label={`${count(arrived.length)} arrived`}>
               {arrived.map((paper) => (
                 <li key={paper.id}>
                   <span className="snap-print">{picture ? picture(paper) : <Lines />}</span>
@@ -128,7 +128,7 @@ export function SnapDialog({ view, mac, onClose, onNewCode, onRetry, picture }: 
         <div className="snap-state" data-trouble={trouble || undefined}>
           <p role="status">{said}</p>
           {step === 'receiving' && (
-            <progress aria-label="Photo coming in" max={1} value={view.progress} />
+            <progress role="progressbar" aria-label="Photo coming in" max={1} value={view.progress} />
           )}
         </div>
         <div className="snap-foot">
