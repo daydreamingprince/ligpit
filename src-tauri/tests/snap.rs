@@ -2317,6 +2317,45 @@ fn snap_start_keeps_temp_and_clear_removes_leftovers_safely() {
 }
 
 #[test]
+fn vault_switch_during_start_does_not_keep_the_session() {
+    struct SwitchingFinder {
+        state: Arc<AppState>,
+        next: std::path::PathBuf,
+    }
+    impl AddressFinder for SwitchingFinder {
+        fn lan_ipv4(&self) -> Vec<Ipv4Addr> {
+            self.state.vault_use_existing(&self.next).unwrap();
+            vec![Ipv4Addr::new(127, 0, 0, 1)]
+        }
+    }
+    let rt = runtime();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("Vault");
+        let other = dir.path().join("Other");
+        let app_data = dir.path().join("app-data");
+        std::fs::create_dir_all(&app_data).unwrap();
+        ligpit_lib::vault::create_vault(&vault).unwrap();
+        ligpit_lib::vault::create_vault(&other).unwrap();
+        let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+        state.vault_use_existing(&vault).unwrap();
+        let importer = Arc::new(StateImporter {
+            state: Arc::downgrade(&state),
+            seen: Mutex::new(Vec::new()),
+        });
+        let finder = SwitchingFinder {
+            state: state.clone(),
+            next: other,
+        };
+        let result = state
+            .snap_start_core(&finder, importer, Some(Ipv4Addr::new(127, 0, 0, 1)))
+            .await;
+        assert!(result.is_err(), "a stopped start must not become active");
+        assert!(!state.snap_status().active);
+    });
+}
+
+#[test]
 fn dropped_server_closes_open_connections_promptly() {
     let rt = runtime();
     rt.block_on(async {

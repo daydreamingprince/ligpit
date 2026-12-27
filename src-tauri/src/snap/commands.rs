@@ -217,6 +217,13 @@ impl AppState {
             server: running,
             session,
         };
+        let current = self.session()?;
+        if !Arc::ptr_eq(&vault, &current) {
+            return Err(CommandError::new(
+                "snapFailed",
+                "Phone Snap couldn't start.",
+            ));
+        }
         let old = self
             .snap
             .lock()
