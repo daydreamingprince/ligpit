@@ -1985,3 +1985,47 @@ fn snap_commands_start_report_stop_follow_vault_and_close() {
         assert!(TcpStream::connect(addr).await.is_err());
     });
 }
+
+#[test]
+fn snap_commands_accept_the_apps_managed_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let app_data = dir.path().join("app-data");
+    std::fs::create_dir_all(&app_data).unwrap();
+    let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            ligpit_lib::snap::commands::snap_status,
+            ligpit_lib::snap::commands::snap_stop
+        ])
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("mock app");
+    let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .expect("mock webview");
+    let invoke = |cmd: &str| {
+        tauri::test::get_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: cmd.into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: if cfg!(any(windows, target_os = "android")) {
+                    "http://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                }
+                .parse()
+                .unwrap(),
+                body: tauri::ipc::InvokeBody::default(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        )
+    };
+    let response = invoke("snap_status").expect("snap_status finds the app state");
+    let status: serde_json::Value = response.deserialize().unwrap();
+    assert_eq!(status["active"], serde_json::json!(false));
+    assert_eq!(status["uploads"], serde_json::json!(0));
+    invoke("snap_stop").expect("snap_stop finds the app state");
+}

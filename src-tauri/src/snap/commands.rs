@@ -198,7 +198,7 @@ struct AppImporter {
 impl PhotoImporter for AppImporter {
     fn import(&self, source: &Path) -> Result<UploadedSnap, SnapError> {
         use tauri::Manager;
-        let state = self.app.state::<AppState>();
+        let state = self.app.state::<Arc<AppState>>();
         let mut results = state
             .import_paths(vec![source.to_path_buf()])
             .map_err(|_| SnapError::ImportFailed)?;
@@ -232,7 +232,7 @@ impl PhotoImporter for AppImporter {
 #[tauri::command]
 pub async fn snap_start(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
+    state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<SnapSession, CommandError> {
     let importer = Arc::new(AppImporter { app });
     state
@@ -244,7 +244,7 @@ pub async fn snap_start(
 #[tauri::command]
 pub async fn snap_start_on(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
+    state: tauri::State<'_, Arc<AppState>>,
     address: String,
 ) -> Result<SnapSession, CommandError> {
     let ip: Ipv4Addr = address.trim().parse().map_err(|_| {
@@ -257,11 +257,11 @@ pub async fn snap_start_on(
 }
 
 #[tauri::command]
-pub fn snap_status(state: tauri::State<'_, AppState>) -> SnapState {
+pub fn snap_status(state: tauri::State<'_, Arc<AppState>>) -> SnapState {
     state.snap_status()
 }
 
 #[tauri::command]
-pub fn snap_stop(state: tauri::State<'_, AppState>) {
+pub fn snap_stop(state: tauri::State<'_, Arc<AppState>>) {
     state.snap_stop();
 }
