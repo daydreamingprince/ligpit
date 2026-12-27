@@ -3,6 +3,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from '../App';
+import { SnapScene } from '../features/snap/scenes';
 import { DESK_PX } from '../features/desk/Paper';
 import { startTextSize } from '../features/shell/textSize';
 import { source } from '../features/whatsnew/source';
@@ -48,6 +49,7 @@ if (scene) {
     root.render(
       <StrictMode>
         <App dev devPlace={scene.place} />
+        {scene.snap && <SnapScene start={scene.snap} />}
       </StrictMode>,
     );
     // Give the window a moment to start listening.

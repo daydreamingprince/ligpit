@@ -1,0 +1,60 @@
+/* Phone Snap: papers on a board cut from the same wood as the drawers. */
+.snap-scrim { position: absolute; z-index: 55; inset: var(--topbar-height) 0 0; background: var(--color-scrim); display: flex; justify-content: center; align-items: flex-start; padding: 20px 16px 16px; animation: fade var(--duration-fast); }
+.snap-board { position: relative; isolation: isolate; overflow: hidden; width: 42rem; max-width: 100%; max-height: 100%; display: flex; flex-direction: column; background: var(--color-wood); border-radius: var(--radius-lg); box-shadow: var(--shadow-float), inset 0 1.5px 0 var(--color-wood-shine), inset 0 -3px 0 rgb(0 0 0 / 0.2), 0 0 0 1px var(--color-cabinet); }
+.snap-scroll { min-height: 0; overflow-y: auto; display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: var(--space-4); padding: var(--space-5) var(--space-4) var(--space-4); scrollbar-width: thin; }
+
+.snap-code { position: relative; flex: none; padding: 14px; background: var(--color-sheet); border-radius: 3px; box-shadow: var(--shadow-sheet); rotate: -1.2deg; }
+.snap-tape { position: absolute; top: -9px; left: 50%; width: 76px; height: 20px; translate: -50% 0; rotate: 2deg; background: rgb(228 215 189 / 0.86); box-shadow: 0 1px 2px rgb(0 0 0 / 0.18); }
+.snap-qr { display: block; width: 200px; height: 200px; max-width: 100%; }
+.snap-making { border: 2px dashed #6e665b; }
+.snap-code[data-step='expired'] .snap-qr { opacity: 0.14; }
+.snap-mark { left: 50%; top: 50%; animation: snap-ink var(--duration-stamp) var(--ease-out); }
+.snap-code[data-step='connected'] .snap-mark,
+.snap-code[data-step='receiving'] .snap-mark { top: auto; bottom: -34px; left: 68%; font-size: 14px; }
+
+.snap-note { flex: 1 1 15rem; min-width: 0; align-self: stretch; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4) var(--space-5); background: var(--color-paper); border-radius: var(--radius-sm); box-shadow: var(--shadow-sheet); }
+.snap-note h2 { font-size: var(--text-xl); font-weight: var(--weight-semibold); line-height: var(--leading-tight); letter-spacing: -0.015em; }
+.snap-note ol { list-style: none; counter-reset: step; display: flex; flex-direction: column; gap: var(--space-2); }
+.snap-note li { counter-increment: step; display: grid; grid-template-columns: 1.6em 1fr; gap: var(--space-2); align-items: baseline; }
+.snap-note li::before { content: counter(step); font: var(--weight-medium) 0.8125rem/1.6em var(--font-mono); width: 1.6rem; height: 1.6rem; text-align: center; border: 1px solid var(--color-control-border); border-radius: 50%; }
+.snap-private { margin-top: auto; padding-top: var(--space-2); border-top: 1px dashed var(--color-hairline); font-size: var(--text-sm); color: var(--color-ink-secondary); }
+.snap-scroll[data-offline] .snap-note { flex: 1 1 100%; }
+.snap-broken { width: 220px; max-width: 100%; align-self: center; fill: none; stroke: var(--color-ink); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.snap-broken .way { stroke: var(--color-control-border); stroke-dasharray: 2 8; }
+.snap-broken .cut { stroke: var(--color-accent); stroke-width: 4; }
+
+.snap-state { flex: none; margin: 0 var(--space-4); display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-4); background: var(--color-paper); border-radius: var(--radius-sm); box-shadow: var(--shadow-low); font-weight: var(--weight-semibold); }
+.snap-state[data-trouble] { background: var(--color-expiry-surface); box-shadow: var(--shadow-low), inset 4px 0 0 var(--color-expiry); }
+.snap-state progress { appearance: none; -webkit-appearance: none; width: 100%; height: 6px; border: 0; border-radius: 3px; overflow: hidden; background: var(--color-desk); box-shadow: inset 0 0 0 1px var(--color-control-border); }
+.snap-state progress::-webkit-progress-bar { background: var(--color-desk); box-shadow: inset 0 0 0 1px var(--color-control-border); }
+.snap-state progress::-webkit-progress-value { background: var(--color-accent); }
+.snap-state progress::-moz-progress-bar { background: var(--color-accent); }
+
+.snap-arrived { flex: 1 1 100%; display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-4); padding-block: var(--space-1); }
+.snap-arrived li { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); width: 7.5rem; max-width: 100%; animation: snap-land var(--duration-drop) var(--ease-drop) backwards; }
+.snap-arrived li:nth-child(odd) .snap-print { rotate: -3deg; }
+.snap-arrived li:nth-child(even) .snap-print { rotate: 2.5deg; }
+.snap-print { display: flex; width: 64px; height: 84px; background: var(--color-sheet); border-radius: 2px; box-shadow: var(--shadow-sheet); overflow: hidden; }
+.snap-lines { display: flex; flex-direction: column; gap: 7px; width: 100%; padding: 11px 9px; }
+.snap-lines i { height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--color-sheet-ink) 22%, var(--color-sheet)); }
+.snap-lines i:first-child { height: 6px; width: 65%; background: color-mix(in srgb, var(--color-sheet-ink) 45%, var(--color-sheet)); }
+.snap-lines i:nth-child(even) { width: 78%; }
+.snap-name { max-width: 100%; padding: 1px 8px; border-radius: var(--radius-sm); background: var(--color-paper); font: var(--weight-regular) var(--text-xs)/1.5 var(--font-mono); overflow-wrap: anywhere; text-align: center; }
+
+.snap-foot { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-3); padding: var(--space-2) var(--space-4) var(--space-4); }
+.snap-foot .primary,
+.snap-foot .secondary { height: auto; min-height: var(--control-height); box-shadow: var(--shadow-sheet); }
+/* The accent ring would be lost against the wood. */
+.snap-foot button:focus-visible { outline: 3px solid var(--color-paper); outline-offset: 2px; box-shadow: 0 0 0 7px var(--color-ink); }
+
+@keyframes snap-land { from { opacity: 0; transform: translateY(-28px) scale(1.12); } }
+@keyframes snap-ink { from { opacity: 0; scale: 1.35; } }
+@media (forced-colors: active) {
+  .snap-board, .snap-note, .snap-state, .snap-code { border: 1px solid CanvasText; }
+}
+/* Very large text in a small window: the board takes the whole space and the words tighten. */
+@container (max-width: 48rem) {
+  .snap-scrim { padding: 8px 12px; }
+  .snap-scroll { padding-top: var(--space-3); }
+  .snap-note { padding: var(--space-3); gap: var(--space-2); }
+}
