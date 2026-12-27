@@ -2337,6 +2337,11 @@ fn worker_loop(inner: Arc<Inner>) {
                 && !state.cancelled
                 && !state.cancelled_paths.contains(&job.path);
             if rerun && state.scheduled_paths.insert(job.path.clone()) {
+                // A Read again request made while this job ran owns the next reading,
+                // even if finishing this job cleared the flag.
+                if asked {
+                    state.force_paths.insert(job.path.clone());
+                }
                 if let Some(entry) = state.known.get_mut(&job.path) {
                     let old_state = entry.state;
                     entry.state = OcrFileState::Queued;

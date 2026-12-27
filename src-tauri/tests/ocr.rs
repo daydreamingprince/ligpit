@@ -4626,3 +4626,38 @@ fn truncated_heic_is_never_reported_as_decodable() {
         other => panic!("truncated HEIC should be an error, got {other:?}"),
     }
 }
+
+#[test]
+fn reread_path_during_a_running_reading_runs_the_reader_once_more() {
+    let fixture = queue_fixture("ligpit-queue-reread-running");
+    let path = write_inbox(&fixture, "paper.png", &synthetic_png(241));
+    let gate = Gate::new();
+    let engine = mock_engine(
+        "mock",
+        "FRESH READING 2424",
+        EngineOptions {
+            gate: Some(Arc::clone(&gate)),
+            ..EngineOptions::default()
+        },
+    );
+    let queue = OcrQueue::with_engine(
+        &fixture.vault,
+        Arc::clone(&fixture.db),
+        trait_engine(&engine),
+    )
+    .expect("queue");
+    rebuild(&fixture);
+    queue.enqueue(vec![path.clone()]);
+    assert!(
+        gate.wait_for_waiters(1),
+        "the first reading should reach the engine"
+    );
+    queue.reread_path(&path);
+    gate.release();
+    assert!(queue.wait_until_idle(WAIT_TIMEOUT));
+    assert_eq!(
+        engine.calls.load(Ordering::SeqCst),
+        2,
+        "Read again asks for one fresh reading after the running one"
+    );
+}
