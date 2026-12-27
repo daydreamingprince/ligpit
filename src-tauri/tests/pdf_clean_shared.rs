@@ -218,3 +218,60 @@ fn shared_text_hidden_on_kept_page_but_shown_on_removed_page_is_refused() {
     let refusal = clean_pdf(&source, &[0]).expect_err("hidden shared text is refused");
     assert_eq!(refusal.code, CleanRefusalCode::SharedHiddenContent);
 }
+
+#[test]
+fn shared_content_whose_kept_font_hides_the_removed_words_is_refused() {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let removed_font = add_helvetica(&mut doc);
+    let mut differences = Vec::new();
+    for code in (65..=90).chain(std::iter::once(45)) {
+        differences.push(Object::Integer(code));
+        differences.push(Object::Name(b"space".to_vec()));
+    }
+    let kept_font = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => dictionary! {
+            "Type" => "Encoding",
+            "BaseEncoding" => "WinAnsiEncoding",
+            "Differences" => differences,
+        },
+    });
+    let shared_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 48 700 Td (SHARED-QUIET-MARK) Tj ET",
+    ));
+    let kept_resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => kept_font },
+    });
+    let removed_resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => removed_font },
+    });
+    let kept = doc.add_object(page_object(
+        pages_id,
+        Some(Object::Reference(kept_resources)),
+        Object::Reference(shared_content),
+        None,
+    ));
+    let removed = doc.add_object(page_object(
+        pages_id,
+        Some(Object::Reference(removed_resources)),
+        Object::Reference(shared_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(kept), Object::Reference(removed)],
+            "Count" => 2,
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    let source = save(&mut doc);
+    let refusal = clean_pdf(&source, &[0]).expect_err("the shared words are hidden on the kept page");
+    assert_eq!(refusal.code, CleanRefusalCode::SharedHiddenContent);
+}

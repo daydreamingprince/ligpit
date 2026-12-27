@@ -6,7 +6,9 @@ use super::{b_decode, b_dict, b_fingerprint, b_inherited, b_obj, b_parse, b_reso
 use super::{fail, BSourcePage, Res, C, MAX_DEPTH};
 use lopdf::content::Operation;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::Hasher;
 
 /// Left, bottom, right, top.
 type Rect = [f64; 4];
@@ -162,6 +164,8 @@ struct View {
     text: Vec<u8>,
     hidden_text: bool,
     parts: Vec<Vec<u8>>,
+    word_streams: BTreeSet<Vec<u8>>,
+    env: BTreeMap<Vec<u8>, Vec<u8>>,
     area: Rect,
 }
 
@@ -171,7 +175,94 @@ impl View {
         self.parts == other.parts
             && holds(self.area, other.area, 0.5)
             && (!self.hidden_text || other.hidden_text)
+            && self.env == other.env
     }
+}
+
+fn object_digest(doc: &Document, object: &Object) -> Res<Vec<u8>> {
+    fn walk(
+        doc: &Document,
+        object: &Object,
+        depth: usize,
+        active: &mut BTreeSet<ObjectId>,
+        hasher: &mut DefaultHasher,
+    ) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "resource graph is too deep"
+        );
+        match object {
+            Object::Null => hasher.write_u8(0),
+            Object::Boolean(value) => {
+                hasher.write_u8(1);
+                hasher.write_u8(u8::from(*value));
+            }
+            Object::Integer(value) => {
+                hasher.write_u8(2);
+                hasher.write_i64(*value);
+            }
+            Object::Real(value) => {
+                hasher.write_u8(3);
+                hasher.write_u64(value.to_bits());
+            }
+            Object::Name(name) => {
+                hasher.write_u8(4);
+                hasher.write_usize(name.len());
+                hasher.write(name);
+            }
+            Object::String(bytes, format) => {
+                hasher.write_u8(5);
+                hasher.write_u8(match format {
+                    lopdf::StringFormat::Literal => 0,
+                    lopdf::StringFormat::Hexadecimal => 1,
+                });
+                hasher.write_usize(bytes.len());
+                hasher.write(bytes);
+            }
+            Object::Array(items) => {
+                hasher.write_u8(6);
+                hasher.write_usize(items.len());
+                for item in items {
+                    walk(doc, item, depth + 1, active, hasher)?;
+                }
+            }
+            Object::Dictionary(dict) => {
+                hasher.write_u8(7);
+                hasher.write_usize(dict.len());
+                let mut entries: Vec<_> = dict.iter().collect();
+                entries.sort_by(|a, b| a.0.cmp(b.0));
+                for (key, value) in entries {
+                    hasher.write_usize(key.len());
+                    hasher.write(key);
+                    walk(doc, value, depth + 1, active, hasher)?;
+                }
+            }
+            Object::Stream(stream) => {
+                hasher.write_u8(8);
+                walk(doc, &Object::Dictionary(stream.dict.clone()), depth + 1, active, hasher)?;
+                let print = b_fingerprint(stream);
+                hasher.write_usize(print.len());
+                hasher.write(&print);
+            }
+            Object::Reference(id) => {
+                if !active.insert(*id) {
+                    hasher.write_u8(9);
+                    return Ok(());
+                }
+                let target = doc
+                    .get_object(*id)
+                    .map_err(|_| super::refusal(C::MissingResource, "missing resource object"))?;
+                walk(doc, target, depth + 1, active, hasher)?;
+                active.remove(id);
+            }
+        }
+        Ok(())
+    }
+    let mut hasher = DefaultHasher::new();
+    let mut active = BTreeSet::new();
+    walk(doc, object, 0, &mut active, &mut hasher)?;
+    Ok(hasher.finish().to_be_bytes().to_vec())
 }
 
 #[derive(Clone, Copy)]
@@ -186,6 +277,22 @@ struct Walker<'a> {
 }
 
 impl<'a> Walker<'a> {
+    fn record_resource(
+        &self,
+        view: &mut View,
+        res: Option<&'a Dictionary>,
+        cat: &[u8],
+        name: &[u8],
+    ) -> Res<()> {
+        let value = b_resource(self.doc, res, cat, name)?;
+        let digest = object_digest(self.doc, value)?;
+        let mut key = cat.to_vec();
+        key.push(0);
+        key.extend_from_slice(name);
+        view.env.insert(key, digest);
+        Ok(())
+    }
+
     fn content(
         &mut self,
         ops: &[Operation],
@@ -193,6 +300,7 @@ impl<'a> Walker<'a> {
         mut state: State,
         view: &mut View,
         depth: usize,
+        record_env: bool,
     ) -> Res<()> {
         let doc = self.doc;
         let mut saved = Vec::new();
@@ -225,9 +333,71 @@ impl<'a> Walker<'a> {
                 }
                 "gs" => {
                     let name = super::b_operand_name(op)?;
+                    if record_env {
+                        self.record_resource(view, res, b"ExtGState", name)?;
+                    }
                     let value = b_resource(doc, res, b"ExtGState", name)?;
                     if hides(doc, b_dict(b_obj(doc, value)?)?) {
                         state.clip = None;
+                    }
+                }
+                "Tf" => {
+                    if record_env {
+                        let name = super::b_operand_name(op)?;
+                        self.record_resource(view, res, b"Font", name)?;
+                    }
+                }
+                "sh" => {
+                    if record_env {
+                        let name = super::b_operand_name(op)?;
+                        self.record_resource(view, res, b"Shading", name)?;
+                    }
+                }
+                "cs" | "CS" => {
+                    if record_env {
+                        let name = super::b_operand_name(op)?;
+                        if !super::b_standard_cs(name) {
+                            self.record_resource(view, res, b"ColorSpace", name)?;
+                        }
+                    }
+                }
+                "scn" | "SCN" => {
+                    if record_env {
+                        for operand in &op.operands {
+                            if let Object::Name(name) = operand {
+                                self.record_resource(view, res, b"Pattern", name)?;
+                            }
+                        }
+                    }
+                }
+                "BDC" | "DP" => {
+                    if record_env {
+                        if let Some(Object::Name(name)) = op.operands.get(1) {
+                            if b_resource(doc, res, b"Properties", name).is_ok() {
+                                self.record_resource(view, res, b"Properties", name)?;
+                            }
+                        }
+                    }
+                }
+                "BI" => {
+                    if record_env {
+                        if let Some(Object::Stream(image)) = op.operands.first() {
+                            let space = image
+                                .dict
+                                .get(b"CS")
+                                .ok()
+                                .or_else(|| image.dict.get(b"ColorSpace").ok());
+                            if let Some(Object::Name(name)) = space {
+                                if !matches!(
+                                    name.as_slice(),
+                                    b"G" | b"RGB" | b"CMYK" | b"I"
+                                ) && !super::b_standard_cs(name)
+                                    && b_resource(doc, res, b"ColorSpace", name).is_ok()
+                                {
+                                    self.record_resource(view, res, b"ColorSpace", name)?;
+                                }
+                            }
+                        }
                     }
                 }
                 "Tj" | "TJ" | "'" | "\"" => {
@@ -250,9 +420,12 @@ impl<'a> Walker<'a> {
                 }
                 "Do" => {
                     let name = super::b_operand_name(op)?;
+                    if record_env {
+                        self.record_resource(view, res, b"XObject", name)?;
+                    }
                     let value = b_resource(doc, res, b"XObject", name)?;
                     if let Object::Stream(stream) = b_obj(doc, value)? {
-                        self.draw(stream, res, state, view, depth + 1)?;
+                        self.draw(stream, res, state, view, depth + 1, record_env)?;
                     }
                 }
                 _ => {}
@@ -268,6 +441,7 @@ impl<'a> Walker<'a> {
         state: State,
         view: &mut View,
         depth: usize,
+        record_env: bool,
     ) -> Res<()> {
         self.draws += 1;
         need!(
@@ -300,8 +474,19 @@ impl<'a> Walker<'a> {
             Ok(value) => Some(b_dict(b_obj(doc, value)?)?),
             Err(_) => None,
         };
-        let ops = b_parse(&b_decode(stream)?)?;
-        self.content(&ops, own.or(caller), State { ctm, clip }, view, depth)
+        let bytes = b_decode(stream)?;
+        let ops = b_parse(&bytes)?;
+        if record_env && has_words(&bytes)? {
+            view.word_streams.insert(bytes);
+        }
+        self.content(
+            &ops,
+            own.or(caller),
+            State { ctm, clip },
+            view,
+            depth,
+            record_env,
+        )
     }
 
     /// The visible form of a kept annotation, stretched into its rectangle.
@@ -365,7 +550,7 @@ impl<'a> Walker<'a> {
                 ctm,
                 clip: Some(area),
             };
-            self.draw(stream, res, state, view, 1)?;
+            self.draw(stream, res, state, view, 1, false)?;
         }
         Ok(())
     }
@@ -389,7 +574,11 @@ impl<'a> Walker<'a> {
             };
             for item in items {
                 if let Object::Stream(stream) = b_obj(doc, item)? {
-                    view.parts.push(b_decode(stream)?);
+                    let decoded = b_decode(stream)?;
+                    if has_words(&decoded)? {
+                        view.word_streams.insert(decoded.clone());
+                    }
+                    view.parts.push(decoded);
                 }
             }
         }
@@ -402,7 +591,7 @@ impl<'a> Walker<'a> {
             ctm: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             clip: Some(view.area),
         };
-        self.content(&ops, res, state, &mut view, 0)?;
+        self.content(&ops, res, state, &mut view, 0, true)?;
         self.annotations(page, res, view.area, &mut view)?;
         Ok(view)
     }
@@ -476,6 +665,17 @@ pub(super) fn check_shared_view(
                     SharedHiddenContent,
                     kept.iter().any(|(k, _)| k.covers(gone)),
                     "page text is shared with a removed page that shows it differently"
+                );
+            }
+        }
+        for words in &gone.word_streams {
+            if kept.iter().any(|(k, _)| k.word_streams.contains(words)) {
+                need!(
+                    SharedHiddenContent,
+                    kept
+                        .iter()
+                        .any(|(k, _)| k.word_streams.contains(words) && k.env == gone.env),
+                    "shared text is rendered with different resources on a removed page"
                 );
             }
         }
