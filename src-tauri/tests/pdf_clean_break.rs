@@ -2569,3 +2569,118 @@ fn break_hidden_optional_content_on_kept_page_is_refused() {
         Err(error) => assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure),
     }
 }
+
+fn inline_image_fixture(entries: &str) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
+    let mut inline = format!("q 24 0 0 24 500 720 cm\nBI {entries} ID ").into_bytes();
+    inline.extend_from_slice(&[10u8; 12]);
+    inline.extend_from_slice(b" EI Q");
+    let kept_content = doc.add_object(stream_text(
+        &format!("q\n{}\nQ", String::from_utf8_lossy(&inline)),
+    ));
+    let removed_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (REMOVED-INLINE-PAGE-MARK) Tj ET",
+    ));
+    let kept = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(kept_content),
+        None,
+    ));
+    let removed = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(removed_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(kept), Object::Reference(removed)],
+            "Count" => 2,
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+fn inline_property_fixture(extra_entry: &str) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
+    let kept_content = doc.add_object(stream_text(&format!(
+        "/Span << /MCID 0 {extra_entry} >> BDC\n\
+         BT /F1 12 Tf 40 700 Td (KEEP-INLINE-PROP-PAGE-MARK) Tj ET\n\
+         0 0 1 rg 40 620 80 40 re f EMC"
+    )));
+    let removed_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (REMOVED-INLINE-PROP-PAGE-MARK) Tj ET",
+    ));
+    let kept = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(kept_content),
+        None,
+    ));
+    let removed = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(removed_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(kept), Object::Reference(removed)],
+            "Count" => 2,
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+#[test]
+fn break_inline_image_extras_and_bad_fields_are_refused() {
+    for entry in [
+        "/W 2 /H 2 /BPC 8 /CS /RGB /Extra (INLINE-IMAGE-EXTRA-MARK)",
+        "/W (INLINE-IMAGE-WIDTH-MARK) /H 2 /BPC 8 /CS /RGB",
+        "/W 2 /H 2 /BPC 8 /CS /RGB /IM (INLINE-IMAGE-MASK-MARK)",
+        "/W 2 /H 2 /BPC 8 /CS /RGB /F /MADEUPFILTER",
+        "/W 2 /H 2 /BPC 8 /CS /RGB /W (INLINE-IMAGE-DUP-WIDTH-MARK)",
+        "/W 2 /H 2 /BPC 8 /CS /RGB /Extra (INLINE-IMAGE-DUP-EXTRA-MARK) /Extra 1",
+    ] {
+        let source = inline_image_fixture(entry);
+        let error = clean_pdf(&source, &[0]).expect_err(entry);
+        assert_eq!(
+            error.code,
+            CleanRefusalCode::UnsupportedStructure,
+            "{entry}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn break_inline_marked_content_extras_and_bad_fields_are_refused() {
+    for entry in [
+        "/Extra (INLINE-PROP-EXTRA-MARK)",
+        "/MCID (INLINE-PROP-MCID-MARK)",
+        "/ActualText << /Nested (INLINE-PROP-TEXT-MARK) >>",
+        "/Type /OCG",
+        "/MCID 0 /MCID (INLINE-PROP-DUP-MCID-MARK)",
+        "/Extra (INLINE-PROP-DUP-EXTRA-MARK) /Extra 1",
+    ] {
+        let source = inline_property_fixture(entry);
+        let error = clean_pdf(&source, &[0]).expect_err(entry);
+        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{entry}");
+    }
+}
