@@ -68,8 +68,8 @@
 
 /* A smaller window: the receipt, and one column beside it for everything else. */
 @media (max-width: 1099px) {
-  .mp-desk { grid-template-columns: minmax(360px, 420px) minmax(240px, 300px); grid-template-rows: minmax(0, 1fr) auto; grid-template-areas: 'printer side' 'printer tools'; gap: 0 24px; }
-  .mp-tools { overflow: visible; padding-top: 8px; gap: 12px; }
+  .mp-desk { grid-template-columns: minmax(360px, 420px) minmax(240px, 300px); grid-template-rows: minmax(55%, 1fr) minmax(0, auto); grid-template-areas: 'printer side' 'printer tools'; gap: 0 24px; }
+  .mp-tools { min-height: 0; padding-top: 8px; gap: 12px; }
   .mp-keys { display: none; }
   .mp-copy { flex-direction: row; flex-wrap: wrap; }
   .mp-copy .secondary { flex: 1 1 auto; }

@@ -193,6 +193,9 @@ for (const theme of ['light', 'dark'] as const) {
         await page.screenshot({ path: `${process.env.MONEY_SHOTS ?? test.info().outputDir}/${test.info().project.name}-${theme}-${textSize}-${where}.png` });
       };
       await check('month');
+      // The cards beside the receipt keep most of the height; the tools under them scroll.
+      const desk = (await page.locator('.mp-desk').boundingBox())!;
+      expect((await side(page).boundingBox())!.height).toBeGreaterThan(desk.height * 0.5);
       await page.getByRole('button', { name: /^Sari Mart Luntian,/ }).click();
       await check('paper');
       await page.keyboard.press('Escape');
