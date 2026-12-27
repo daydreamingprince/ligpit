@@ -93,7 +93,7 @@ export function monthSheet(book: Book, month: string, way: Way, layout: Layout, 
   if (of.totals.length) {
     rows.push({ kind: 'rule' });
     for (const t of of.totals) rows.push({ kind: 'total', label: `TOTAL ${t.currency}${t.doubtful ? ' *' : ''}`, amount: money(t.minor, t.currency) });
-    if (of.totals.some((t) => t.doubtful)) rows.push({ kind: 'note', text: '* A payment may be in this twice. Answer the question to fix it.' });
+    if (of.totals.some((t) => t.doubtful)) rows.push({ kind: 'note', text: '* A payment may be in this twice. It is counted each time until you answer.' });
     if (of.totals.length > 1) rows.push({ kind: 'note', text: 'Currencies are never added together.' });
   }
 

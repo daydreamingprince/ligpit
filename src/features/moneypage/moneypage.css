@@ -27,7 +27,7 @@
 .mp-rc .mp-line { flex-wrap: wrap; row-gap: 0; align-items: flex-start; gap: 10px; padding-block: 3px; content-visibility: auto; contain-intrinsic-size: auto 42px; }
 .mp-rc .mp-line > .mp-day { flex: none; width: 6ch; white-space: nowrap; }
 /* A very large amount takes its own row, so the shop keeps a readable width. */
-.mp-rc .mp-line > .mp-shop { flex: 1 1 13ch; }
+.mp-rc .mp-line > .mp-shop { flex: 1 1 18ch; }
 .mp-shop small { display: block; color: var(--dim); font-size: 0.71875rem; }
 .mp-rc .mp-line > .rc-amount { max-width: 100%; }
 .mp-rc .mp-line[aria-pressed='true'] small { color: inherit; }
@@ -83,6 +83,7 @@
   @page { margin: 12mm; }
   html, body, #root, .win, .mp, .mp-desk, .mp-printer, .mp-feed { display: block !important; position: static !important; height: auto !important; min-height: 0 !important; overflow: visible !important; container-type: normal !important; background: #fff !important; }
   .mp .placehead, .mp-slot, .mp-side, .mp-tools, .mp-jump, .mp .money-lip, .mp .slip { display: none !important; }
+  .mp .mp-feed { margin: 0 !important; padding: 0 !important; }
   .mp-lift { filter: none !important; animation: none !important; width: 100%; max-width: 110mm; margin: 0 auto; }
   .mp .mp-rc { -webkit-mask: none; mask: none; background: #fff; color: #000; padding: 0; --dim: #444; }
   .mp .mp-rc .mp-line { content-visibility: visible; background: none; break-inside: avoid; }
