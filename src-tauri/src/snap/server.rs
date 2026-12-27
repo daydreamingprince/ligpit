@@ -3,8 +3,9 @@
 
 use super::handlers::{handle_done, handle_hello_challenge, handle_hello_proof, handle_piece};
 use super::http::{
+    phone_html,
     read_body, read_head, write_response, MAX_DONE_BODY_BYTES, MAX_HELLO_BODY_BYTES,
-    MAX_PIECE_BODY_BYTES, PLACEHOLDER_CSS, PLACEHOLDER_HTML, PLACEHOLDER_JS,
+    MAX_PIECE_BODY_BYTES, PHONE_CSS, PHONE_JS,
 };
 pub use super::http::{ServerConfig, CSP};
 use super::session::Session;
@@ -246,17 +247,17 @@ async fn serve_connection(
         ("GET", "/") => (
             200,
             "text/html; charset=utf-8",
-            PLACEHOLDER_HTML.as_bytes().to_vec(),
+            phone_html().into_bytes(),
         ),
         ("GET", "/app.js") => (
             200,
             "text/javascript; charset=utf-8",
-            PLACEHOLDER_JS.as_bytes().to_vec(),
+            PHONE_JS.as_bytes().to_vec(),
         ),
         ("GET", "/app.css") => (
             200,
             "text/css; charset=utf-8",
-            PLACEHOLDER_CSS.as_bytes().to_vec(),
+            PHONE_CSS.as_bytes().to_vec(),
         ),
         ("GET", "/api/hello") => handle_hello_challenge(&session),
         ("POST", "/api/hello") => handle_hello_proof(&session, &body),

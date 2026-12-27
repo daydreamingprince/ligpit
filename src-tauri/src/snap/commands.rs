@@ -1,11 +1,10 @@
-//! Commands for starting, checking and stopping Phone Snap. They are not
-//! registered to any screen yet.
+//! Commands for starting, checking and stopping Phone Snap.
 
 use crate::commands::{AppState, CommandError};
 use crate::snap::addresses::{choose_address, AddressFinder, SystemAddressFinder};
 use crate::snap::protocol::SESSION_TTL;
 use crate::snap::server::{self, RunningServer, ServerConfig};
-use crate::snap::session::Session;
+use crate::snap::session::{Session, SnapReport};
 use crate::snap::{PhotoImporter, SessionOptions, SnapError, SnapState, UploadedSnap};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr};
@@ -95,6 +94,29 @@ impl AppState {
         SnapState {
             uploads: 0,
             active: false,
+        }
+    }
+
+    /// What the window shows. With no session it reads as ended.
+    pub fn snap_report(&self) -> SnapReport {
+        let session = self
+            .snap
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|runtime| runtime.session.clone());
+        match session {
+            Some(session) => session
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .report(),
+            None => SnapReport {
+                active: false,
+                paired: false,
+                receiving: None,
+                refused: None,
+                names: Vec::new(),
+            },
         }
     }
 
@@ -198,7 +220,7 @@ struct AppImporter {
 impl PhotoImporter for AppImporter {
     fn import(&self, source: &Path) -> Result<UploadedSnap, SnapError> {
         use tauri::Manager;
-        let state = self.app.state::<AppState>();
+        let state = self.app.state::<Arc<AppState>>();
         let mut results = state
             .import_paths(vec![source.to_path_buf()])
             .map_err(|_| SnapError::ImportFailed)?;
@@ -232,7 +254,7 @@ impl PhotoImporter for AppImporter {
 #[tauri::command]
 pub async fn snap_start(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
+    state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<SnapSession, CommandError> {
     let importer = Arc::new(AppImporter { app });
     state
@@ -244,7 +266,7 @@ pub async fn snap_start(
 #[tauri::command]
 pub async fn snap_start_on(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
+    state: tauri::State<'_, Arc<AppState>>,
     address: String,
 ) -> Result<SnapSession, CommandError> {
     let ip: Ipv4Addr = address.trim().parse().map_err(|_| {
@@ -257,11 +279,25 @@ pub async fn snap_start_on(
 }
 
 #[tauri::command]
-pub fn snap_status(state: tauri::State<'_, AppState>) -> SnapState {
+pub fn snap_status(state: tauri::State<'_, Arc<AppState>>) -> SnapState {
     state.snap_status()
 }
 
+// Both wait for a photo being added, so neither runs on the window's thread.
 #[tauri::command]
-pub fn snap_stop(state: tauri::State<'_, AppState>) {
-    state.snap_stop();
+pub async fn snap_report(
+    state: tauri::State<'_, Arc<AppState>>,
+) -> Result<SnapReport, CommandError> {
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || state.snap_report())
+        .await
+        .map_err(|_| CommandError::internal())
+}
+
+#[tauri::command]
+pub async fn snap_stop(state: tauri::State<'_, Arc<AppState>>) -> Result<(), CommandError> {
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || state.snap_stop())
+        .await
+        .map_err(|_| CommandError::internal())
 }

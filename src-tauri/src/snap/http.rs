@@ -11,9 +11,21 @@ pub const MAX_PIECE_BODY_BYTES: usize = 600 * 1024;
 pub const MAX_HELLO_BODY_BYTES: usize = 4 * 1024;
 pub const MAX_DONE_BODY_BYTES: usize = 1024;
 
-pub const PLACEHOLDER_HTML: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Add to Ligpit</title><link rel=\"stylesheet\" href=\"/app.css\"></head><body><main><h1>Add to Ligpit</h1><p>The phone page is not built yet.</p></main></body></html>\n";
-pub const PLACEHOLDER_JS: &str = "// Ligpit Phone Snap page script placeholder.\n";
-pub const PLACEHOLDER_CSS: &str = "/* Ligpit Phone Snap page style placeholder. */\n";
+// The page the phone opens, built into the app from src/features/snap/phone.
+const PHONE_HTML: &str = include_str!("../../../src/features/snap/phone/index.html");
+pub const PHONE_CSS: &str = include_str!("../../../src/features/snap/phone/phone.css");
+pub const PHONE_JS: &str = concat!(
+    include_str!("../../../src/features/snap/phone/seal.js"),
+    include_str!("../../../src/features/snap/phone/send.js"),
+    include_str!("../../../src/features/snap/phone/phone.js"),
+);
+
+/// The page with its two files under the names the server answers to.
+pub fn phone_html() -> String {
+    PHONE_HTML
+        .replace("href=\"phone.css\"", "href=\"/app.css\"")
+        .replace("src=\"phone.js\"", "src=\"/app.js\"")
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ServerConfig {

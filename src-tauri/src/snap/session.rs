@@ -49,7 +49,33 @@ pub struct Session {
     seen_uploads: HashSet<[u8; 16]>,
     completed_photos: usize,
     completed_bytes: u64,
+    /// Inbox names of the finished photos, for the window.
+    names: Vec<String>,
+    /// The last thing the phone sent that was not added, for the window.
+    refused: Option<&'static str>,
     importer: Arc<dyn PhotoImporter>,
+}
+
+/// A photo with no new piece for this long is no longer said to be coming in.
+const STALLED: Duration = Duration::from_secs(8);
+
+/// What the window on the computer shows. Holds no secret.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapReport {
+    pub active: bool,
+    pub paired: bool,
+    pub receiving: Option<f32>,
+    pub refused: Option<&'static str>,
+    pub names: Vec<String>,
+}
+
+fn refusal(error: SnapError) -> Option<&'static str> {
+    match error {
+        SnapError::TooLarge | SnapError::TooManyPixels => Some("tooLarge"),
+        SnapError::UnsupportedType => Some("notPicture"),
+        _ => None,
+    }
 }
 
 impl fmt::Debug for Session {
@@ -104,6 +130,8 @@ impl Session {
             seen_uploads: HashSet::new(),
             completed_photos: 0,
             completed_bytes: 0,
+            names: Vec::new(),
+            refused: None,
             importer,
         })
     }
@@ -179,6 +207,23 @@ impl Session {
 
     pub fn completed_bytes(&self) -> u64 {
         self.completed_bytes
+    }
+
+    pub fn report(&mut self) -> SnapReport {
+        let active = self.is_active();
+        let fresh = self.clock.now().saturating_duration_since(self.last_activity) < STALLED;
+        SnapReport {
+            active,
+            paired: self.paired_phone.is_some(),
+            receiving: self
+                .uploads
+                .values()
+                .next()
+                .filter(|_| fresh)
+                .map(|upload| upload.data.len() as f32 / upload.meta.size as f32),
+            refused: self.refused,
+            names: self.names.clone(),
+        }
     }
 
     pub fn server_random(&mut self) -> Result<[u8; 32], SnapError> {
@@ -258,6 +303,19 @@ impl Session {
         index: u32,
         sealed: &[u8],
     ) -> Result<Vec<u8>, SnapError> {
+        let result = self.take_piece(upload_id, index, sealed);
+        if let Some(refused) = result.as_ref().err().copied().and_then(refusal) {
+            self.refused = Some(refused);
+        }
+        result
+    }
+
+    fn take_piece(
+        &mut self,
+        upload_id: &[u8; 16],
+        index: u32,
+        sealed: &[u8],
+    ) -> Result<Vec<u8>, SnapError> {
         self.check_active()?;
         let phone_random = self.paired_phone.ok_or(SnapError::Unauthorized)?;
         let secret = self.secret_bytes()?;
@@ -287,6 +345,12 @@ impl Session {
             }
             let kind = ImageKind::from_mime(&meta.mime).ok_or(SnapError::UnsupportedType)?;
             let capacity = meta.size as usize;
+            // One photo at a time: a send that was given up is forgotten, so a phone
+            // cannot fill the memory with photos it never finishes.
+            for (_, mut left) in std::mem::take(&mut self.uploads) {
+                left.drop_data();
+            }
+            self.refused = None;
             self.seen_uploads.insert(*upload_id);
             self.uploads.insert(
                 *upload_id,
@@ -367,9 +431,17 @@ impl Session {
         if self.completed_bytes + upload.meta.size > self.limits.max_session_bytes {
             return Err(SnapError::SessionFull);
         }
-        let info = inspect_image(&upload.data)?;
-        if info.kind != upload.kind {
-            return Err(SnapError::UnsupportedType);
+        let checked = inspect_image(&upload.data).and_then(|info| {
+            (info.kind == upload.kind)
+                .then_some(())
+                .ok_or(SnapError::UnsupportedType)
+        });
+        if let Err(error) = checked {
+            self.refused = refusal(error);
+            if let Some(mut left) = self.uploads.remove(upload_id) {
+                left.drop_data();
+            }
+            return Err(error);
         }
 
         let upload = self
@@ -381,6 +453,7 @@ impl Session {
         upload.drop_data();
         let photo = result?;
         self.completed_photos += 1;
+        self.names.push(photo.filename.clone());
         self.completed_bytes += photo.bytes.max(upload.meta.size);
         self.touch();
         let done_text = format!(

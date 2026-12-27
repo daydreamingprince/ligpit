@@ -1004,8 +1004,8 @@ fn only_the_six_routes_answer_with_strict_headers() {
 
         for (path, content_type, marker) in [
             ("/", "text/html", "Add to Ligpit"),
-            ("/app.js", "text/javascript", "placeholder"),
-            ("/app.css", "text/css", "placeholder"),
+            ("/app.js", "text/javascript", "window.ligpitSend"),
+            ("/app.css", "text/css", "data-state"),
         ] {
             let raw = send_raw(addr, &request_bytes("GET", path, &host, None, None)).await;
             let (status, headers, body) = parse_response(&raw);
@@ -1015,7 +1015,9 @@ fn only_the_six_routes_answer_with_strict_headers() {
             let text = String::from_utf8(body).unwrap();
             assert!(text.contains(marker), "{path}");
             assert!(!text.contains("http://") && !text.contains("https://"));
-            assert!(!text.contains("<script"));
+            assert!(!text
+                .replace("<script src=\"/app.js\" defer></script>", "")
+                .contains("<script"));
             assert!(!text.contains("style="));
             assert!(!text.contains("getUserMedia"));
             assert!(!text.contains(&secret_hex));
@@ -1967,4 +1969,52 @@ fn snap_commands_start_report_stop_follow_vault_and_close() {
         }
         assert!(TcpStream::connect(addr).await.is_err());
     });
+}
+
+#[test]
+fn the_window_is_told_how_the_send_stands_and_one_unfinished_photo_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("Inbox");
+    let temp = dir.path().join("snap-tmp");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let clock = FakeClock::new();
+    let mut session = test_session(&inbox, &temp, clock.clone());
+    assert!(!session.report().paired);
+    pair(&mut session, &fixed(0x33));
+    assert!(session.report().paired);
+
+    // A send given up half way is forgotten when the next one begins.
+    let data = jpeg_fake(32, 24, 400);
+    start_upload(&mut session, &fixed_id(1), "one.jpg", "image/jpeg", &data).unwrap();
+    assert_eq!(session.report().receiving, Some(0.0));
+    start_upload(&mut session, &fixed_id(2), "two.jpg", "image/jpeg", &data).unwrap();
+    assert_eq!(session.upload_count(), 1);
+    clock.advance(Duration::from_secs(9));
+    assert_eq!(session.report().receiving, None, "a stalled send");
+    send_data_pieces(&mut session, &fixed_id(2), &data).unwrap();
+    session.finish_upload(&fixed_id(2)).unwrap();
+    assert_eq!(session.report().names, vec!["two.jpg".to_string()]);
+
+    // A file that is not the picture it says it is.
+    let words = b"invented words, not a picture".to_vec();
+    let refused = upload_whole(&mut session, &fixed_id(3), "x.jpg", "image/jpeg", &words);
+    assert_eq!(refused.unwrap_err(), SnapError::UnsupportedType);
+    assert_eq!(session.report().refused, Some("notPicture"));
+    assert_eq!(session.report().receiving, None);
+    start_upload(&mut session, &fixed_id(4), "three.jpg", "image/jpeg", &data).unwrap();
+    assert_eq!(session.report().refused, None);
+    assert_eq!(std::fs::read_dir(&inbox).unwrap().count(), 1);
+
+    session.stop();
+    assert!(!session.report().active);
+    assert_eq!(session.report().names.len(), 1);
+}
+
+#[test]
+fn the_page_the_phone_opens_asks_only_for_what_the_server_has() {
+    let page = ligpit_lib::snap::http::phone_html();
+    assert!(page.contains("href=\"/app.css\""));
+    assert!(page.contains("src=\"/app.js\""));
+    assert!(!page.contains("phone.js") && !page.contains("phone.css"));
 }
