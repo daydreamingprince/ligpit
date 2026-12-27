@@ -10,8 +10,10 @@ use ligpit_lib::commands::{AppState, CommandError};
 use ligpit_lib::ocr::{OcrEngine, OcrOutput};
 use lopdf::{dictionary, Document, Object, Stream};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -40,6 +42,14 @@ fn quiet_state(temp: &tempfile::TempDir) -> (AppState, PathBuf) {
     let state = AppState::new(&app_data, Arc::new(QuietEngine));
     state.vault_choose(&vault_root).expect("choose vault");
     (state, vault_root)
+}
+
+struct FaultCleanup;
+
+impl Drop for FaultCleanup {
+    fn drop(&mut self) {
+        ligpit_lib::fsops::testing::clear();
+    }
 }
 
 fn write_pdfs(vault: &Path, files: &[(&str, Vec<u8>)]) {
@@ -133,6 +143,20 @@ fn leftovers(vault: &Path) -> Vec<String> {
         }
     }
     found
+}
+
+fn journal_names(vault: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(vault.join(".ligpit"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("save-") && name.ends_with(".json"))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
 }
 
 fn damaged_page_pdf() -> Vec<u8> {
@@ -430,5 +454,200 @@ fn save_pdfs_refuses_moved_changed_and_damaged_sources() {
         leftovers(&vault).is_empty(),
         "leftovers: {:?}",
         leftovers(&vault)
+    );
+}
+
+#[test]
+fn save_pdfs_writes_every_file_or_none() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-save-many");
+    let (state, vault) = quiet_state(&temp);
+    let source = build_text_pages(&["MANY-ONE", "MANY-TWO"]);
+    write_pdfs(&vault, &[("Inbox/source.pdf", source.clone())]);
+    rebuild_and_wait(&state);
+    let source_id = id_named(&state, "source.pdf");
+    open_id(&state, &source_id);
+
+    let files = vec![
+        file("one", "Saved/Deep", vec![page(&source_id, 0, 0)]),
+        file("two", "Saved/Deep", vec![page(&source_id, 1, 0)]),
+        file("two", "Saved/Deep", vec![page(&source_id, 0, 0)]),
+    ];
+    let names = state
+        .save_pdfs(&files, "job-many")
+        .expect("save several PDFs");
+    assert_eq!(names, vec!["one.pdf", "two.pdf", "two (2).pdf"]);
+    for name in &names {
+        assert!(vault.join("Saved/Deep").join(name).is_file());
+    }
+    let first_text = page_texts(&read_file(&vault.join("Saved/Deep/one.pdf"))).join("\n");
+    let second_text = page_texts(&read_file(&vault.join("Saved/Deep/two.pdf"))).join("\n");
+    let copy_text = page_texts(&read_file(&vault.join("Saved/Deep/two (2).pdf"))).join("\n");
+    assert!(first_text.contains("MANY-ONE"), "first text: {first_text}");
+    assert!(
+        second_text.contains("MANY-TWO"),
+        "second text: {second_text}"
+    );
+    assert!(copy_text.contains("MANY-ONE"), "copy text: {copy_text}");
+    assert_eq!(read_file(&vault.join("Inbox/source.pdf")), source);
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+
+    write_file(&vault.join("Keep/unrelated.txt"), b"keep me");
+    let failing = vec![
+        file("rolled-one.pdf", "Keep", vec![page(&source_id, 0, 0)]),
+        file(
+            "rolled-two.pdf",
+            "Atomic/Deep",
+            vec![page(&source_id, 1, 0)],
+        ),
+    ];
+    {
+        let _cleanup = FaultCleanup;
+        let mut seen = 0;
+        ligpit_lib::fsops::testing::set_fault(move |point| {
+            if point == ligpit_lib::fsops::testing::FaultPoint::BeforePublish {
+                seen += 1;
+                if seen == 2 {
+                    return Some(io::Error::other("injected failure"));
+                }
+            }
+            None
+        });
+        assert_eq!(
+            code_of(state.save_pdfs(&failing, "job-many-fail")),
+            "saveFailed"
+        );
+    }
+    assert!(!vault.join("Keep/rolled-one.pdf").exists());
+    assert!(vault.join("Keep").is_dir());
+    assert_eq!(read_file(&vault.join("Keep/unrelated.txt")), b"keep me");
+    assert!(!vault.join("Atomic").exists());
+    assert!(!vault.join("rolled-two.pdf").exists());
+    assert_eq!(read_file(&vault.join("Inbox/source.pdf")), source);
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn pdf_save_crash_child_entry() {
+    let Ok(vault_text) = std::env::var("LIGPIT_PDF_SAVE_CRASH_VAULT") else {
+        return;
+    };
+    let app_data =
+        PathBuf::from(std::env::var("LIGPIT_PDF_SAVE_CRASH_APP_DATA").expect("app data"));
+    let vault = PathBuf::from(vault_text);
+    let state = Arc::new(AppState::new(&app_data, Arc::new(QuietEngine)));
+    assert_eq!(
+        state.vault_status().vault.as_deref(),
+        Some(vault.to_string_lossy().as_ref())
+    );
+    let source_id = id_named(&state, "crash-source.pdf");
+    open_id(&state, &source_id);
+    let gate = ligpit_lib::commands::testing::pause_next_pdf_save_after_publish("crash-job");
+    let files = vec![
+        file("first.pdf", "CrashSave/Sub", vec![page(&source_id, 0, 0)]),
+        file("second.pdf", "CrashSave/Sub", vec![page(&source_id, 1, 0)]),
+    ];
+    let worker_state = Arc::clone(&state);
+    let _worker = std::thread::spawn(move || worker_state.save_pdfs(&files, "crash-job"));
+    assert!(
+        gate.wait_started(WAIT_TIMEOUT),
+        "child save did not reach after first publish"
+    );
+    println!("GO");
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn save_pdfs_crash_after_first_publish_leaves_nothing_after_restart() {
+    let _serial = serial();
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let temp = temp_dir("ligpit-pdf-save-crash");
+    let app_data = temp.path().join("app-data");
+    let vault = temp.path().join("Vault");
+    let state = AppState::new(&app_data, Arc::new(QuietEngine));
+    state.vault_choose(&vault).expect("choose vault");
+    let source_bytes = build_text_pages(&["CRASH-ONE", "CRASH-TWO"]);
+    write_pdfs(&vault, &[("Inbox/crash-source.pdf", source_bytes.clone())]);
+    rebuild_and_wait(&state);
+
+    let exe = std::env::current_exe().expect("test executable");
+    let mut child = Command::new(exe)
+        .args(["--exact", "pdf_save_crash_child_entry", "--nocapture"])
+        .env("LIGPIT_PDF_SAVE_CRASH_APP_DATA", &app_data)
+        .env("LIGPIT_PDF_SAVE_CRASH_VAULT", &vault)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("child starts");
+    let stdout = child.stdout.take().expect("child stdout");
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let read = reader.read_line(&mut line).expect("child output");
+        if read == 0 {
+            let status = child.wait().expect("wait failed child");
+            panic!("child exited before GO: {status:?}");
+        }
+        if line.trim() == "GO" {
+            break;
+        }
+    }
+    assert!(
+        vault.join("CrashSave/Sub/first.pdf").is_file(),
+        "first file is published before the crash"
+    );
+    assert_eq!(
+        journal_names(&vault).len(),
+        1,
+        "save journal is present before the crash"
+    );
+    child.kill().expect("kill child");
+    let _ = child.wait();
+    drop(reader);
+    drop(state);
+
+    let fresh = AppState::new(&app_data, Arc::new(QuietEngine));
+    assert!(fresh.wait_until_ocr_idle(WAIT_TIMEOUT));
+    assert!(!vault.join("CrashSave/Sub/first.pdf").exists());
+    assert!(!vault.join("CrashSave/Sub/second.pdf").exists());
+    assert!(!vault.join("CrashSave/Sub").exists());
+    assert!(!vault.join("CrashSave").exists());
+    assert!(journal_names(&vault).is_empty());
+    assert!(
+        leftovers(&vault).is_empty(),
+        "leftovers: {:?}",
+        leftovers(&vault)
+    );
+    assert_eq!(
+        read_file(&vault.join("Inbox/crash-source.pdf")),
+        source_bytes
+    );
+    let papers = fresh.list_pdfs().expect("list PDFs after recovery");
+    assert!(!papers.iter().any(|paper| paper.name == "first.pdf"));
+    assert!(!papers.iter().any(|paper| paper.name == "second.pdf"));
+    assert_eq!(
+        papers
+            .iter()
+            .filter(|paper| paper.name == "crash-source.pdf")
+            .count(),
+        1
     );
 }

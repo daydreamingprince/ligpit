@@ -2830,6 +2830,17 @@ pub fn move_into_dir(
     copy_or_move(src, dest_dir, preferred_name, true, false)
 }
 
+/// Copies a file to exactly this name without adding a collision suffix. If the
+/// name is already taken the source is left untouched and `FsError::NameTaken`
+/// is returned.
+pub(crate) fn copy_into_dir_exact(
+    src: &Path,
+    dest_dir: &Path,
+    name: &str,
+) -> Result<PublishedFile, FsError> {
+    copy_or_move(src, dest_dir, name, false, true)
+}
+
 /// Moves a file to exactly this name without adding a collision suffix. If the
 /// name is already taken the source is left untouched and `FsError::NameTaken`
 /// is returned.

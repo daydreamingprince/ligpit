@@ -1352,6 +1352,7 @@ impl AppState {
         {
             let _storage = self.lock_storage();
             vault_mod::recover_move_journals(&layout.root);
+            pdf_save::recover_pdf_save_journals(&layout.root);
             crate::leftovers::cleanup_vault_work_files(&layout.root);
             let _ = vault_mod::prepare_created_year_dirs(&layout.root);
         }
@@ -1510,6 +1511,7 @@ impl AppState {
         {
             let _storage = self.lock_storage();
             vault_mod::recover_move_journals(&root);
+            pdf_save::recover_pdf_save_journals(&root);
             crate::leftovers::cleanup_vault_work_files(&root);
             let _ = vault_mod::prepare_created_year_dirs(&root);
         }
@@ -2729,6 +2731,7 @@ pub mod testing {
     }
 
     static PAGE_IMAGE_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
+    static PDF_SAVE_AFTER_PUBLISH_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
     static IMPORT_PAUSE: Mutex<Option<(Arc<PauseGate>, String)>> = Mutex::new(None);
     static IMPORT_AFTER_PAUSE: Mutex<Option<(Arc<PauseGate>, String, usize)>> = Mutex::new(None);
     static FILING_PAUSE: Mutex<Vec<(Arc<PauseGate>, String)>> = Mutex::new(Vec::new());
@@ -2751,6 +2754,26 @@ pub mod testing {
         let matches = slot
             .as_ref()
             .is_some_and(|(_, marker)| path.to_string_lossy().contains(marker.as_str()));
+        if matches {
+            slot.take().map(|(gate, _)| gate)
+        } else {
+            None
+        }
+    }
+
+    pub fn pause_next_pdf_save_after_publish(marker: &str) -> Arc<PauseGate> {
+        let gate = Arc::new(PauseGate::new());
+        *PDF_SAVE_AFTER_PUBLISH_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((Arc::clone(&gate), marker.to_string()));
+        gate
+    }
+
+    pub(crate) fn take_pdf_save_after_publish_pause_for(job_id: &str) -> Option<Arc<PauseGate>> {
+        let mut slot = PDF_SAVE_AFTER_PUBLISH_PAUSE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let matches = slot.as_ref().is_some_and(|(_, marker)| marker == job_id);
         if matches {
             slot.take().map(|(gate, _)| gate)
         } else {

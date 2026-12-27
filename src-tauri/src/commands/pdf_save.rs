@@ -1,23 +1,30 @@
 //! Saving new PDF files from chosen pages.
 //!
 //! Every new file is built and checked aside first, then placed without
-//! overwriting. Source files are only read through the checked reader.
+//! overwriting. A save writes all its files or none: a journal lists the
+//! files and folders it is about to make, so a failure or crash can remove
+//! only what the save itself wrote. Source files are only read through the
+//! checked reader.
 
 use super::files::{ensure_real_folders, normalize_requested_filename};
 use super::pdftools::{lock_opened, open_row, read_unchanged_pdf};
 use super::{AppState, CommandError, VaultSession};
-use crate::fsops::{self, EntryKind};
+use crate::fsops::{self, EntryKind, FsError};
 use crate::metadata;
 use crate::pdf::clean::{
     clean_pdf_join_to_file, CleanRefusal, CleanRefusalCode, JobControl, JoinPage, PageTurn,
     PdfSource,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tauri::State;
+
+const SAVE_JOURNAL_VERSION: u32 = 1;
+const MAX_SAVE_JOURNAL_BYTES: u64 = 256 * 1024;
 
 /// One chosen page in a new PDF file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +126,12 @@ fn load_checked_source(session: &VaultSession, id_num: i64) -> Result<LoadedSour
     })
 }
 
+struct PreparedFile {
+    name: String,
+    folder: String,
+    join_pages: Vec<JoinPage>,
+}
+
 struct TempOutput {
     path: PathBuf,
 }
@@ -129,17 +142,42 @@ impl Drop for TempOutput {
     }
 }
 
-fn temp_output_path(session: &VaultSession) -> Result<PathBuf, CommandError> {
-    let stash = session.root.join(".ligpit");
-    fsops::ensure_dir(&stash).map_err(|_| save_failed())?;
-    for _ in 0..32 {
-        let nonce: u64 = rand::random();
-        let path = stash.join(format!(".ligpit-tmp-{}-{nonce:016x}", std::process::id()));
-        if fs::symlink_metadata(&path).is_err() {
-            return Ok(path);
+fn relative_in_vault(root: &Path, path: &Path) -> Option<String> {
+    let relative = path.strip_prefix(root).ok()?;
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(part) => parts.push(part.to_str()?.to_string()),
+            _ => return None,
         }
     }
-    Err(save_failed())
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+fn allocate_temp_paths(session: &VaultSession, count: usize) -> Result<Vec<PathBuf>, CommandError> {
+    let stash = session.root.join(".ligpit");
+    fsops::ensure_dir(&stash).map_err(|_| save_failed())?;
+    let mut chosen = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut found = None;
+        for _ in 0..64 {
+            let nonce: u64 = rand::random();
+            let path = stash.join(format!(".ligpit-tmp-{}-{nonce:016x}", std::process::id()));
+            if chosen.iter().any(|existing| existing == &path) {
+                continue;
+            }
+            if fs::symlink_metadata(&path).is_err() {
+                found = Some(path);
+                break;
+            }
+        }
+        chosen.push(found.ok_or_else(save_failed)?);
+    }
+    Ok(chosen)
 }
 
 fn validate_folder(session: &VaultSession, folder: &str) -> Result<(), CommandError> {
@@ -158,102 +196,404 @@ fn validate_folder(session: &VaultSession, folder: &str) -> Result<(), CommandEr
     Ok(())
 }
 
-struct FolderPlan {
-    dir: PathBuf,
-    missing: Vec<PathBuf>,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SaveJournalFile {
+    path: String,
+    sha256: String,
+    identity: Option<String>,
+    temp: String,
 }
 
-impl FolderPlan {
-    fn remove_created(&self) {
-        for path in self.missing.iter().rev() {
-            let _ = fs::remove_dir(path);
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SaveJournalRecord {
+    version: u32,
+    host: String,
+    pid: u32,
+    job_id: String,
+    temps: Vec<String>,
+    folders: Vec<String>,
+    files: Vec<SaveJournalFile>,
+}
+
+struct SaveJournal {
+    path: PathBuf,
+    root: PathBuf,
+    record: SaveJournalRecord,
+}
+
+impl SaveJournal {
+    fn create(root: &Path, job_id: &str, temps: Vec<String>) -> Result<Self, CommandError> {
+        let stash = root.join(".ligpit");
+        fsops::ensure_dir(&stash).map_err(|_| save_failed())?;
+        let mut journal_path = None;
+        for _ in 0..32 {
+            let nonce: u64 = rand::random();
+            let path = stash.join(format!("save-{}-{nonce:016x}.json", std::process::id()));
+            if fs::symlink_metadata(&path).is_err() {
+                journal_path = Some(path);
+                break;
+            }
+        }
+        let journal = Self {
+            path: journal_path.ok_or_else(save_failed)?,
+            root: root.to_path_buf(),
+            record: SaveJournalRecord {
+                version: SAVE_JOURNAL_VERSION,
+                host: fsops::current_host_name().to_string(),
+                pid: std::process::id(),
+                job_id: job_id.to_string(),
+                temps,
+                folders: Vec::new(),
+                files: Vec::new(),
+            },
+        };
+        journal.write()?;
+        Ok(journal)
+    }
+
+    fn write(&self) -> Result<(), CommandError> {
+        let bytes = serde_json::to_vec(&self.record).map_err(|_| save_failed())?;
+        metadata::atomic_replace_file(&self.path, &bytes).map_err(|_| save_failed())
+    }
+
+    fn remove(&self) -> bool {
+        match fs::remove_file(&self.path) {
+            Ok(()) => {
+                sync_directory(&self.root.join(".ligpit"));
+                true
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => false,
         }
     }
 }
 
-fn create_folder(session: &VaultSession, folder: &str) -> Result<FolderPlan, CommandError> {
-    let mut dir = session.root.clone();
-    let mut missing = Vec::new();
-    let mut creating = false;
-    for part in folder.split('/').filter(|part| !part.is_empty()) {
-        dir.push(part);
-        if creating {
-            missing.push(dir.clone());
+fn sync_directory(path: &Path) {
+    #[cfg(unix)]
+    {
+        if let Ok(dir) = fs::File::open(path) {
+            let _ = dir.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+fn unique_folders(prepared: &[PreparedFile]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut folders = Vec::new();
+    for item in prepared {
+        if seen.insert(item.folder.clone()) {
+            folders.push(item.folder.clone());
+        }
+    }
+    folders
+}
+
+fn plan_missing_folders(root: &Path, folders: &[String]) -> Result<Vec<String>, CommandError> {
+    let mut planned: Vec<String> = Vec::new();
+    let mut planned_set: HashSet<String> = HashSet::new();
+    for folder in folders {
+        if folder.is_empty() {
             continue;
         }
-        match fsops::entry_kind_no_follow(&dir) {
-            Ok(Some(EntryKind::Dir)) => {}
-            Ok(None) => {
-                creating = true;
-                missing.push(dir.clone());
+        let mut rel = String::new();
+        let mut missing = false;
+        for part in folder.split('/') {
+            if !rel.is_empty() {
+                rel.push('/');
             }
-            Ok(Some(_)) | Err(_) => return Err(save_failed()),
+            rel.push_str(part);
+            if missing || planned_set.contains(&rel) {
+                missing = true;
+                if planned_set.insert(rel.clone()) {
+                    planned.push(rel.clone());
+                }
+                continue;
+            }
+            match fsops::entry_kind_no_follow(&root.join(&rel)) {
+                Ok(Some(EntryKind::Dir)) => {}
+                Ok(None) => {
+                    missing = true;
+                    if planned_set.insert(rel.clone()) {
+                        planned.push(rel.clone());
+                    }
+                }
+                Ok(Some(_)) | Err(_) => return Err(save_failed()),
+            }
         }
     }
-    if ensure_real_folders(&session.root, folder).is_err() {
-        for path in missing.iter().rev() {
-            let _ = fs::remove_dir(path);
+    planned.sort_by(|left, right| {
+        let left_depth = left.split('/').count();
+        let right_depth = right.split('/').count();
+        left_depth.cmp(&right_depth).then_with(|| left.cmp(right))
+    });
+    Ok(planned)
+}
+
+struct PublishedRecord {
+    path: PathBuf,
+    sha256: String,
+    identity: Option<String>,
+}
+
+enum OwnedRemoval {
+    Removed,
+    Missing,
+    NotOurs,
+    Failed,
+}
+
+fn remove_owned_file(path: &Path, sha256: &str, identity: Option<&str>) -> OwnedRemoval {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return OwnedRemoval::Missing,
+        Err(_) => return OwnedRemoval::Failed,
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return OwnedRemoval::NotOurs;
+    }
+    if let Some(expected) = identity {
+        if fsops::identity_token(path).as_deref() != Some(expected) {
+            return OwnedRemoval::NotOurs;
         }
+    }
+    match fsops::sha256_file(path) {
+        Ok(actual) if actual == sha256 => {}
+        Ok(_) => return OwnedRemoval::NotOurs,
+        Err(_) => return OwnedRemoval::Failed,
+    }
+    match fs::remove_file(path) {
+        Ok(()) => {
+            if let Some(parent) = path.parent() {
+                sync_directory(parent);
+            }
+            OwnedRemoval::Removed
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => OwnedRemoval::Missing,
+        Err(_) => OwnedRemoval::Failed,
+    }
+}
+
+fn rollback_placement(
+    journal: &SaveJournal,
+    published: &[PublishedRecord],
+    created_folders: &[PathBuf],
+) -> bool {
+    let mut complete = true;
+    for record in published.iter().rev() {
+        match remove_owned_file(&record.path, &record.sha256, record.identity.as_deref()) {
+            OwnedRemoval::Removed | OwnedRemoval::Missing => {}
+            OwnedRemoval::NotOurs | OwnedRemoval::Failed => complete = false,
+        }
+    }
+    for folder in created_folders.iter().rev() {
+        match fs::remove_dir(folder) {
+            Ok(()) => {
+                if let Some(parent) = folder.parent() {
+                    sync_directory(parent);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => complete = false,
+        }
+    }
+    if complete && !journal.remove() {
+        complete = false;
+    }
+    complete
+}
+
+fn pause_after_publish(job_id: &str) {
+    #[cfg(debug_assertions)]
+    {
+        if let Some(gate) = super::testing::take_pdf_save_after_publish_pause_for(job_id) {
+            gate.enter_and_wait();
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = job_id;
+}
+
+fn place_files(
+    session: &VaultSession,
+    prepared: &[PreparedFile],
+    temps: &[TempOutput],
+    temp_rels: &[String],
+    job_id: &str,
+    journal: &mut SaveJournal,
+    created_folders: &mut Vec<PathBuf>,
+    published: &mut Vec<PublishedRecord>,
+) -> Result<Vec<String>, CommandError> {
+    let root = &session.root;
+    if !matches!(fsops::entry_kind_no_follow(root), Ok(Some(EntryKind::Dir))) {
         return Err(save_failed());
     }
-    Ok(FolderPlan { dir, missing })
+    let folders = unique_folders(prepared);
+    let planned = plan_missing_folders(root, &folders)?;
+    journal.record.folders = planned.clone();
+    journal.write()?;
+    for rel in &planned {
+        created_folders.push(root.join(rel));
+    }
+    for folder in &folders {
+        if !folder.is_empty() && ensure_real_folders(root, folder).is_err() {
+            return Err(save_failed());
+        }
+    }
+
+    let mut names = Vec::with_capacity(prepared.len());
+    for (index, item) in prepared.iter().enumerate() {
+        let temp = &temps[index].path;
+        let temp_rel = &temp_rels[index];
+        let dir = if item.folder.is_empty() {
+            root.clone()
+        } else {
+            root.join(&item.folder)
+        };
+        let mut attempts = 0usize;
+        let mut done = false;
+        while attempts < 8 {
+            attempts += 1;
+            let candidate =
+                fsops::next_available_name(&dir, &item.name).map_err(|_| save_failed())?;
+            let sha256 = fsops::sha256_file(temp).map_err(|_| save_failed())?;
+            let planned_rel = if item.folder.is_empty() {
+                candidate.clone()
+            } else {
+                format!("{}/{}", item.folder, candidate)
+            };
+            journal.record.files.push(SaveJournalFile {
+                path: planned_rel,
+                sha256: sha256.clone(),
+                identity: None,
+                temp: temp_rel.clone(),
+            });
+            if journal.write().is_err() {
+                journal.record.files.pop();
+                return Err(save_failed());
+            }
+            match fsops::copy_into_dir_exact(temp, &dir, &candidate) {
+                Ok(result) => {
+                    let identity = fsops::identity_token(&result.path);
+                    let rel = relative_in_vault(root, &result.path).ok_or_else(save_failed)?;
+                    published.push(PublishedRecord {
+                        path: result.path.clone(),
+                        sha256: result.sha256.clone(),
+                        identity: identity.clone(),
+                    });
+                    if let Some(entry) = journal.record.files.last_mut() {
+                        entry.path = rel;
+                        entry.sha256 = result.sha256;
+                        entry.identity = identity;
+                    }
+                    if journal.write().is_err() {
+                        return Err(save_failed());
+                    }
+                    pause_after_publish(job_id);
+                    let name = result
+                        .path
+                        .file_name()
+                        .map(|value| value.to_string_lossy().into_owned())
+                        .ok_or_else(save_failed)?;
+                    names.push(name);
+                    done = true;
+                    break;
+                }
+                Err(FsError::NameTaken { .. }) => {
+                    journal.record.files.pop();
+                    if journal.write().is_err() {
+                        return Err(save_failed());
+                    }
+                }
+                Err(error) => {
+                    if let Some(path) = error.published_path() {
+                        let identity = fsops::identity_token(path);
+                        published.push(PublishedRecord {
+                            path: path.to_path_buf(),
+                            sha256: sha256.clone(),
+                            identity,
+                        });
+                    }
+                    return Err(save_failed());
+                }
+            }
+        }
+        if !done {
+            return Err(save_failed());
+        }
+    }
+    Ok(names)
 }
 
 impl AppState {
-    /// Saves one new PDF file from chosen pages and answers the name written.
+    /// Saves new PDF files from chosen pages and answers the names written.
     pub fn save_pdfs(
         &self,
         files: &[NewPdfFile],
-        _job_id: &str,
+        job_id: &str,
     ) -> Result<Vec<String>, CommandError> {
-        if files.len() != 1 {
+        if files.is_empty() {
             return Err(save_failed());
         }
-        let request = &files[0];
         let session = self.session()?;
-        let name = normalize_requested_filename(&request.name, "pdf");
-        if name.is_empty()
-            || !metadata::is_valid_rel_path(&name)
-            || !name.to_ascii_lowercase().ends_with(".pdf")
-        {
-            return Err(save_failed());
-        }
-        let folder = request.folder.clone();
-        validate_folder(&session, &folder)?;
-        if request.pages.is_empty() {
-            return Err(save_failed());
-        }
-
+        let root = session.root.clone();
+        let mut prepared: Vec<PreparedFile> = Vec::with_capacity(files.len());
         let mut sources: Vec<LoadedSource> = Vec::new();
         let mut source_index: HashMap<String, usize> = HashMap::new();
-        let mut join_pages: Vec<JoinPage> = Vec::with_capacity(request.pages.len());
-        for page in &request.pages {
-            let turn = PageTurn::from_degrees(page.turn).ok_or_else(save_failed)?;
-            let id_num = page.paper.parse::<i64>().map_err(|_| file_moved())?;
-            let index = if let Some(&existing) = source_index.get(&page.paper) {
-                existing
-            } else {
-                let loaded = load_checked_source(&session, id_num)?;
-                let at = sources.len();
-                sources.push(loaded);
-                source_index.insert(page.paper.clone(), at);
-                at
-            };
-            let source = &sources[index];
-            if page.index >= source.pages {
-                return Err(page_out_of_range());
+        for request in files {
+            let name = normalize_requested_filename(&request.name, "pdf");
+            if name.is_empty()
+                || !metadata::is_valid_rel_path(&name)
+                || !name.to_ascii_lowercase().ends_with(".pdf")
+            {
+                return Err(save_failed());
             }
-            if source.damaged.get(page.index).copied().unwrap_or(true) {
-                return Err(page_damaged());
+            let folder = request.folder.clone();
+            validate_folder(&session, &folder)?;
+            if request.pages.is_empty() {
+                return Err(save_failed());
             }
-            join_pages.push(JoinPage::turned(index, page.index, turn));
+            let mut join_pages: Vec<JoinPage> = Vec::with_capacity(request.pages.len());
+            for page in &request.pages {
+                let turn = PageTurn::from_degrees(page.turn).ok_or_else(save_failed)?;
+                let id_num = page.paper.parse::<i64>().map_err(|_| file_moved())?;
+                let index = if let Some(&existing) = source_index.get(&page.paper) {
+                    existing
+                } else {
+                    let loaded = load_checked_source(&session, id_num)?;
+                    let at = sources.len();
+                    sources.push(loaded);
+                    source_index.insert(page.paper.clone(), at);
+                    at
+                };
+                let source = &sources[index];
+                if page.index >= source.pages {
+                    return Err(page_out_of_range());
+                }
+                if source.damaged.get(page.index).copied().unwrap_or(true) {
+                    return Err(page_damaged());
+                }
+                join_pages.push(JoinPage::turned(index, page.index, turn));
+            }
+            prepared.push(PreparedFile {
+                name,
+                folder,
+                join_pages,
+            });
         }
 
         self.ensure_session_current(&session)?;
-        let temp_path = temp_output_path(&session)?;
-        let temp = TempOutput {
-            path: temp_path.clone(),
-        };
+        let temp_paths = allocate_temp_paths(&session, prepared.len())?;
+        let temps: Vec<TempOutput> = temp_paths
+            .into_iter()
+            .map(|path| TempOutput { path })
+            .collect();
+        let mut temp_rels = Vec::with_capacity(temps.len());
+        for temp in &temps {
+            temp_rels.push(relative_in_vault(&root, &temp.path).ok_or_else(save_failed)?);
+        }
+        let mut journal = SaveJournal::create(&root, job_id, temp_rels.clone())?;
         let pdf_sources: Vec<PdfSource<'_>> = sources
             .iter()
             .map(|source| PdfSource {
@@ -261,30 +601,47 @@ impl AppState {
                 password: source.password.as_deref(),
             })
             .collect();
-        let _output = clean_pdf_join_to_file(&pdf_sources, &join_pages, &temp.path, &mut |_, _| {
-            JobControl::Continue
-        })
-        .map_err(map_clean_refusal)?;
+        for (index, item) in prepared.iter().enumerate() {
+            let temp = &temps[index];
+            if let Err(error) =
+                clean_pdf_join_to_file(&pdf_sources, &item.join_pages, &temp.path, &mut |_, _| {
+                    JobControl::Continue
+                })
+            {
+                let _ = journal.remove();
+                return Err(map_clean_refusal(error));
+            }
+        }
 
         let _storage = self.lock_storage();
-        self.ensure_session_current(&session)?;
-        let plan = create_folder(&session, &folder)?;
-        let published = match fsops::move_into_dir(&temp.path, &plan.dir, &name) {
-            Ok(published) => published,
-            Err(error) => {
-                if let Some(path) = error.published_path() {
-                    let _ = fs::remove_file(path);
+        if let Err(error) = self.ensure_session_current(&session) {
+            let _ = journal.remove();
+            return Err(error);
+        }
+        let mut created_folders = Vec::new();
+        let mut published = Vec::new();
+        match place_files(
+            &session,
+            &prepared,
+            &temps,
+            &temp_rels,
+            job_id,
+            &mut journal,
+            &mut created_folders,
+            &mut published,
+        ) {
+            Ok(names) => {
+                if !journal.remove() {
+                    let _ = rollback_placement(&journal, &published, &created_folders);
+                    return Err(save_failed());
                 }
-                plan.remove_created();
-                return Err(save_failed());
+                Ok(names)
             }
-        };
-        let written = published
-            .path
-            .file_name()
-            .map(|value| value.to_string_lossy().into_owned())
-            .ok_or_else(save_failed)?;
-        Ok(vec![written])
+            Err(error) => {
+                let _ = rollback_placement(&journal, &published, &created_folders);
+                Err(error)
+            }
+        }
     }
 }
 
@@ -298,4 +655,298 @@ pub async fn save_pdfs(
     tauri::async_runtime::spawn_blocking(move || state.save_pdfs(&files, &job_id))
         .await
         .map_err(|_| CommandError::internal())?
+}
+
+enum VaultFile {
+    Missing,
+    Refused,
+    File(PathBuf),
+}
+
+fn vault_regular_file(root: &Path, rel: &str) -> VaultFile {
+    if rel.is_empty() || rel.contains('\\') || !metadata::is_valid_rel_path(rel) {
+        return VaultFile::Refused;
+    }
+    let parts: Vec<&str> = rel.split('/').collect();
+    let mut current = root.to_path_buf();
+    for (index, part) in parts.iter().enumerate() {
+        current.push(part);
+        let last = index + 1 == parts.len();
+        match fsops::entry_kind_no_follow(&current) {
+            Ok(Some(EntryKind::Dir)) if !last => {}
+            Ok(Some(EntryKind::File)) if last => {
+                let Ok(meta) = fs::symlink_metadata(&current) else {
+                    return VaultFile::Refused;
+                };
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return VaultFile::Refused;
+                }
+                return VaultFile::File(current);
+            }
+            Ok(None) => return VaultFile::Missing,
+            _ => return VaultFile::Refused,
+        }
+    }
+    VaultFile::Refused
+}
+
+fn vault_real_dir(root: &Path, rel: &str) -> Option<PathBuf> {
+    if rel.is_empty() {
+        return matches!(fsops::entry_kind_no_follow(root), Ok(Some(EntryKind::Dir)))
+            .then(|| root.to_path_buf());
+    }
+    if rel.contains('\\') || !metadata::is_valid_rel_path(rel) {
+        return None;
+    }
+    let mut current = root.to_path_buf();
+    for part in rel.split('/') {
+        current.push(part);
+        if !matches!(
+            fsops::entry_kind_no_follow(&current),
+            Ok(Some(EntryKind::Dir))
+        ) {
+            return None;
+        }
+    }
+    Some(current)
+}
+
+fn safe_temp_path(root: &Path, rel: &str) -> Option<PathBuf> {
+    let name = rel.strip_prefix(".ligpit/")?;
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || !name.starts_with(".ligpit-tmp-")
+    {
+        return None;
+    }
+    Some(root.join(".ligpit").join(name))
+}
+
+fn read_journal_capped(path: &Path, meta: &fs::Metadata) -> Option<Vec<u8>> {
+    if meta.len() > MAX_SAVE_JOURNAL_BYTES {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SAVE_JOURNAL_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_SAVE_JOURNAL_BYTES {
+        return None;
+    }
+    Some(bytes)
+}
+
+fn destination_is_prefix(destination: &Path, source: &Path) -> bool {
+    let (Ok(mut destination_file), Ok(mut source_file)) =
+        (fs::File::open(destination), fs::File::open(source))
+    else {
+        return false;
+    };
+    let (Ok(destination_meta), Ok(source_meta)) =
+        (destination_file.metadata(), source_file.metadata())
+    else {
+        return false;
+    };
+    if !destination_meta.is_file() || destination_meta.len() > source_meta.len() {
+        return false;
+    }
+    let mut remaining = destination_meta.len();
+    let mut destination_buffer = [0u8; 64 * 1024];
+    let mut source_buffer = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let wanted = remaining.min(destination_buffer.len() as u64) as usize;
+        if destination_file
+            .read_exact(&mut destination_buffer[..wanted])
+            .is_err()
+            || source_file
+                .read_exact(&mut source_buffer[..wanted])
+                .is_err()
+        {
+            return false;
+        }
+        if destination_buffer[..wanted] != source_buffer[..wanted] {
+            return false;
+        }
+        remaining -= wanted as u64;
+    }
+    true
+}
+
+fn recover_save_journal(root: &Path, record: &SaveJournalRecord) -> bool {
+    let mut ok = true;
+    let mut entry_folders: Vec<String> = Vec::new();
+    for entry in &record.files {
+        if !metadata::is_valid_rel_path(&entry.path) || !metadata::is_valid_sha256(&entry.sha256) {
+            continue;
+        }
+        match entry.path.rsplit_once('/') {
+            Some((folder, _)) => entry_folders.push(folder.to_string()),
+            None => entry_folders.push(String::new()),
+        }
+        let path = match vault_regular_file(root, &entry.path) {
+            VaultFile::Missing | VaultFile::Refused => continue,
+            VaultFile::File(path) => path,
+        };
+        let matches = match &entry.identity {
+            Some(identity) => {
+                fsops::identity_token(&path).as_deref() == Some(identity.as_str())
+                    && fsops::sha256_file(&path).is_ok_and(|sha| sha == entry.sha256)
+            }
+            None => {
+                let full = fsops::sha256_file(&path).is_ok_and(|sha| sha == entry.sha256);
+                if full {
+                    true
+                } else {
+                    match safe_temp_path(root, &entry.temp) {
+                        Some(temp)
+                            if fs::symlink_metadata(&temp).is_ok_and(|meta| {
+                                !meta.file_type().is_symlink() && meta.is_file()
+                            }) =>
+                        {
+                            destination_is_prefix(&path, &temp)
+                        }
+                        _ => false,
+                    }
+                }
+            }
+        };
+        if matches {
+            match fs::remove_file(&path) {
+                Ok(()) => {
+                    if let Some(parent) = path.parent() {
+                        sync_directory(parent);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => ok = false,
+            }
+        }
+    }
+
+    let marker = format!(".ligpit-partial-{}-", record.pid);
+    let mut seen_folders = HashSet::new();
+    for folder in entry_folders {
+        if !seen_folders.insert(folder.clone()) {
+            continue;
+        }
+        let Some(dir) = vault_real_dir(root, &folder) else {
+            continue;
+        };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for item in entries.flatten() {
+            let name = item.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !name.contains(&marker) {
+                continue;
+            }
+            let path = item.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                continue;
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => sync_directory(&dir),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => ok = false,
+            }
+        }
+    }
+
+    for rel in &record.temps {
+        let Some(path) = safe_temp_path(root, rel) else {
+            continue;
+        };
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    continue;
+                }
+                match fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => ok = false,
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => ok = false,
+        }
+    }
+    sync_directory(&root.join(".ligpit"));
+
+    let mut folders: Vec<&String> = record.folders.iter().collect();
+    folders.sort_by(|left, right| {
+        let left_depth = left.split('/').count();
+        let right_depth = right.split('/').count();
+        right_depth.cmp(&left_depth).then_with(|| right.cmp(left))
+    });
+    for rel in folders {
+        if rel.contains('\\') || !metadata::is_valid_rel_path(rel) {
+            continue;
+        }
+        let Some(path) = vault_real_dir(root, rel) else {
+            continue;
+        };
+        if fs::remove_dir(&path).is_ok() {
+            if let Some(parent) = path.parent() {
+                sync_directory(parent);
+            }
+        }
+    }
+    ok
+}
+
+/// Removes files and folders left by a save whose process died, using only
+/// what its journal says it wrote. Runs when a Vault opens, under the storage
+/// lock, before the index is reconciled.
+pub(crate) fn recover_pdf_save_journals(root: &Path) {
+    if !matches!(fsops::entry_kind_no_follow(root), Ok(Some(EntryKind::Dir))) {
+        return;
+    }
+    let dir = root.join(".ligpit");
+    if !matches!(fsops::entry_kind_no_follow(&dir), Ok(Some(EntryKind::Dir))) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !(name.starts_with("save-") && name.ends_with(".json")) {
+            continue;
+        }
+        let journal_path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&journal_path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let Some(bytes) = read_journal_capped(&journal_path, &meta) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_slice::<SaveJournalRecord>(&bytes) else {
+            continue;
+        };
+        if record.version != SAVE_JOURNAL_VERSION {
+            continue;
+        }
+        if record.host != fsops::current_host_name() || fsops::process_is_alive(record.pid) {
+            continue;
+        }
+        if recover_save_journal(root, &record) {
+            let _ = fs::remove_file(&journal_path);
+            sync_directory(&dir);
+        }
+    }
 }
