@@ -736,6 +736,21 @@ pub(super) fn plain_int(object: &Object) -> Option<i64> {
     }
 }
 
+pub(super) fn valid_even_number_array(object: &Object) -> bool {
+    let Object::Array(items) = object else {
+        return false;
+    };
+    !items.is_empty() && items.len() % 2 == 0 && items.iter().all(is_plain_number)
+}
+
+pub(super) fn positive_number(object: &Object) -> bool {
+    match object {
+        Object::Integer(value) => *value > 0,
+        Object::Real(value) => value.is_finite() && *value > 0.0,
+        _ => false,
+    }
+}
+
 pub(super) fn clean_group_dict(dict: &Dictionary) -> Res<Dictionary> {
     need!(
         UnsupportedStructure,

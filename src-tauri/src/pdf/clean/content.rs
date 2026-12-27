@@ -60,7 +60,9 @@ impl Cleaner<'_, '_> {
                     let name = Self::operand_name(op)?;
                     if !Self::is_standard_cs(name) {
                         let dst = &mut built.colorspaces;
-                        self.use_res(res, b"ColorSpace", name, dst, |s, v, _| s.plain(v))?;
+                        self.use_res(res, b"ColorSpace", name, dst, |s, v, _| {
+                            s.import_colorspace(v)
+                        })?;
                     }
                 }
                 "scn" | "SCN" => {
@@ -95,7 +97,9 @@ impl Cleaner<'_, '_> {
                                 && !matches!(name.as_slice(), b"G" | b"RGB" | b"CMYK" | b"I")
                             {
                                 let dst = &mut built.colorspaces;
-                                self.use_res(res, b"ColorSpace", name, dst, |s, v, _| s.plain(v))?;
+                                self.use_res(res, b"ColorSpace", name, dst, |s, v, _| {
+                                    s.import_colorspace(v)
+                                })?;
                             }
                         }
                     }

@@ -3,6 +3,15 @@
 use super::*;
 use lopdf::{dictionary, Dictionary, Object};
 
+fn function_type(dict: &Dictionary) -> Res<i64> {
+    match dict.get(b"FunctionType") {
+        Ok(value) => plain_int(value)
+            .filter(|kind| (0..=4).contains(kind))
+            .ok_or_else(|| refusal(C::UnsupportedStructure, "function type is invalid")),
+        Err(_) => fail(C::UnsupportedStructure, "function lacks FunctionType"),
+    }
+}
+
 impl Cleaner<'_, '_> {
     pub(super) fn import_page(
         &mut self,
@@ -527,9 +536,21 @@ impl Cleaner<'_, '_> {
     }
 
     pub(super) fn import_shading(&mut self, value: &Object) -> Res<Object> {
+        self.import_shading_at(value, 0)
+    }
+
+    fn import_shading_at(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "shading graph is too deep"
+        );
         let (dict, raw) = match self.deref_id(value)?.1 {
             Object::Dictionary(dict) => (dict, None),
-            Object::Stream(stream) => (stream.dict.clone(), Some(stream.content)),
+            Object::Stream(stream) => {
+                let content = self.decode(&stream)?;
+                (stream.dict.clone(), Some(content))
+            }
             _ => {
                 return fail(
                     C::UnsupportedStructure,
@@ -537,36 +558,689 @@ impl Cleaner<'_, '_> {
                 )
             }
         };
+        if let Ok(value) = dict.get(b"Type") {
+            need!(
+                UnsupportedStructure,
+                value.as_name().ok() == Some(b"Shading".as_slice()),
+                "shading Type is not Shading"
+            );
+        }
+        let shading_type = match dict.get(b"ShadingType") {
+            Ok(value) => plain_int(value)
+                .filter(|number| (1..=7).contains(number))
+                .ok_or_else(|| refusal(C::UnsupportedStructure, "shading ShadingType is invalid"))?,
+            Err(_) => return fail(C::UnsupportedStructure, "shading lacks ShadingType"),
+        };
         let mut fresh = Dictionary::new();
-        self.copy_keys(
-            &mut fresh,
+        if let Ok(value) = dict.get(b"Type") {
+            if value.as_name().ok() == Some(b"Shading".as_slice()) {
+                fresh.set("Type", Object::Name(b"Shading".to_vec()));
+            }
+        }
+        fresh.set("ShadingType", Object::Integer(shading_type));
+        let colorspace = req(
             &dict,
-            &[
-                "Type",
-                "ShadingType",
-                "ColorSpace",
-                "Background",
-                "BBox",
-                "AntiAlias",
-                "Coords",
-                "Domain",
-                "Function",
-                "Extend",
-            ],
+            b"ColorSpace",
+            C::UnsupportedStructure,
+            "shading lacks ColorSpace",
         )?;
-        need!(
-            UnsupportedStructure,
-            fresh.get(b"ShadingType").is_ok(),
-            "shading lacks ShadingType"
-        );
+        fresh.set("ColorSpace", self.import_colorspace_at(colorspace, depth + 1)?);
+        if let Ok(value) = dict.get(b"Background") {
+            need!(
+                UnsupportedStructure,
+                valid_number_array(value, None),
+                "shading Background is not a number array"
+            );
+            fresh.set("Background", value.clone());
+        }
+        if let Ok(value) = dict.get(b"BBox") {
+            need!(
+                UnsupportedStructure,
+                valid_number_array(value, Some(4)),
+                "shading BBox is not four numbers"
+            );
+            fresh.set("BBox", value.clone());
+        }
+        if let Ok(value) = dict.get(b"AntiAlias") {
+            need!(
+                UnsupportedStructure,
+                matches!(value, Object::Boolean(_)),
+                "shading AntiAlias is not boolean"
+            );
+            fresh.set("AntiAlias", value.clone());
+        }
+        if let Ok(value) = dict.get(b"Coords") {
+            let expected = match shading_type {
+                2 => Some(4),
+                3 => Some(6),
+                _ => None,
+            };
+            need!(
+                UnsupportedStructure,
+                valid_number_array(value, expected),
+                "shading Coords is not a number array of the right size"
+            );
+            fresh.set("Coords", value.clone());
+        }
+        if let Ok(value) = dict.get(b"Domain") {
+            need!(
+                UnsupportedStructure,
+                valid_even_number_array(value),
+                "shading Domain is not a paired number array"
+            );
+            fresh.set("Domain", value.clone());
+        }
+        match dict.get(b"Function") {
+            Ok(value) => {
+                fresh.set("Function", self.import_function_at(value, depth + 1)?);
+            }
+            Err(_) if (1..=3).contains(&shading_type) => {
+                return fail(C::UnsupportedStructure, "shading lacks Function");
+            }
+            Err(_) => {}
+        }
+        if let Ok(value) = dict.get(b"Extend") {
+            let Object::Array(items) = value else {
+                return fail(C::UnsupportedStructure, "shading Extend is not an array");
+            };
+            need!(
+                UnsupportedStructure,
+                items.len() == 2 && items.iter().all(|item| matches!(item, Object::Boolean(_))),
+                "shading Extend is not two booleans"
+            );
+            fresh.set("Extend", value.clone());
+        }
         if let Some(content) = raw {
-            self.copy_keys(&mut fresh, &dict, &["Filter", "DecodeParms"])?;
+            need!(
+                UnsupportedStructure,
+                (4..=7).contains(&shading_type),
+                "shading stream has a dictionary-only type"
+            );
             Ok(Object::Reference(
                 self.out_add(Stream::new(fresh, content))?,
             ))
         } else {
+            need!(
+                UnsupportedStructure,
+                !(4..=7).contains(&shading_type),
+                "shading stream type is not a stream"
+            );
             Ok(Object::Reference(self.out_add(Object::Dictionary(fresh))?))
         }
+    }
+
+    pub(super) fn import_colorspace(&mut self, value: &Object) -> Res<Object> {
+        self.import_colorspace_at(value, 0)
+    }
+
+    fn import_colorspace_at(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "colour space graph is too deep"
+        );
+        let (_, resolved) = self.deref_id(value)?;
+        match resolved {
+            Object::Name(name) => Ok(Object::Name(name)),
+            Object::Array(items) => {
+                let Some(first) = items.first().and_then(|item| item.as_name().ok()) else {
+                    return fail(
+                        C::UnsupportedStructure,
+                        "colour space array lacks a leading name",
+                    );
+                };
+                let family = first.to_vec();
+                match family.as_slice() {
+                    b"ICCBased" => {
+                        need!(
+                            UnsupportedStructure,
+                            items.len() == 2,
+                            "ICCBased colour space has the wrong size"
+                        );
+                        let stream = self.import_icc_stream(&items[1], depth + 1)?;
+                        Ok(Object::Array(vec![
+                            Object::Name(b"ICCBased".to_vec()),
+                            stream,
+                        ]))
+                    }
+                    b"Separation" => {
+                        need!(
+                            UnsupportedStructure,
+                            items.len() == 4,
+                            "Separation colour space has the wrong size"
+                        );
+                        let colorant = items[1]
+                            .as_name()
+                            .map_err(|_| refusal(C::UnsupportedStructure, "Separation colorant is not a name"))?
+                            .to_vec();
+                        let base = self.import_colorspace_at(&items[2], depth + 1)?;
+                        let tint = self.import_function_at(&items[3], depth + 1)?;
+                        Ok(Object::Array(vec![
+                            Object::Name(b"Separation".to_vec()),
+                            Object::Name(colorant),
+                            base,
+                            tint,
+                        ]))
+                    }
+                    b"DeviceN" => {
+                        need!(
+                            UnsupportedStructure,
+                            items.len() == 4 || items.len() == 5,
+                            "DeviceN colour space has the wrong size"
+                        );
+                        let Object::Array(names) = &items[1] else {
+                            return fail(
+                                C::UnsupportedStructure,
+                                "DeviceN colorant names are not an array",
+                            );
+                        };
+                        need!(
+                            UnsupportedStructure,
+                            !names.is_empty() && names.iter().all(|item| item.as_name().is_ok()),
+                            "DeviceN colorant names are invalid"
+                        );
+                        let mut clean_names = Vec::with_capacity(names.len());
+                        for name in names {
+                            clean_names.push(Object::Name(name.as_name().expect("checked").to_vec()));
+                        }
+                        let base = self.import_colorspace_at(&items[2], depth + 1)?;
+                        let tint = self.import_function_at(&items[3], depth + 1)?;
+                        let mut out = vec![
+                            Object::Name(b"DeviceN".to_vec()),
+                            Object::Array(clean_names),
+                            base,
+                            tint,
+                        ];
+                        if let Some(attrs) = items.get(4) {
+                            out.push(self.import_device_n_attrs(attrs, depth + 1)?);
+                        }
+                        Ok(Object::Array(out))
+                    }
+                    b"Indexed" => {
+                        need!(
+                            UnsupportedStructure,
+                            items.len() == 4,
+                            "Indexed colour space has the wrong size"
+                        );
+                        let base = self.import_colorspace_at(&items[1], depth + 1)?;
+                        let hival = plain_int(&items[2])
+                            .filter(|value| (0..=255).contains(value))
+                            .ok_or_else(|| refusal(C::UnsupportedStructure, "Indexed hival is invalid"))?;
+                        let lookup = match &items[3] {
+                            Object::String(bytes, format) => {
+                                Object::String(bytes.clone(), *format)
+                            }
+                            Object::Stream(stream) => {
+                                let bytes = self.decode(stream)?;
+                                let id = self.out_add(Stream::new(Dictionary::new(), bytes))?;
+                                Object::Reference(id)
+                            }
+                            _ => {
+                                return fail(
+                                    C::UnsupportedStructure,
+                                    "Indexed lookup is not a string or stream",
+                                )
+                            }
+                        };
+                        Ok(Object::Array(vec![
+                            Object::Name(b"Indexed".to_vec()),
+                            base,
+                            Object::Integer(hival),
+                            lookup,
+                        ]))
+                    }
+                    b"Pattern" => {
+                        need!(
+                            UnsupportedStructure,
+                            items.len() == 1 || items.len() == 2,
+                            "Pattern colour space has the wrong size"
+                        );
+                        let mut out = vec![Object::Name(b"Pattern".to_vec())];
+                        if let Some(base) = items.get(1) {
+                            out.push(self.import_colorspace_at(base, depth + 1)?);
+                        }
+                        Ok(Object::Array(out))
+                    }
+                    b"CalGray" | b"CalRGB" | b"Lab" => {
+                        need!(
+                            UnsupportedStructure,
+                            items.len() == 2,
+                            "calibrated colour space has the wrong size"
+                        );
+                        let (_, params) = self.deref_id(&items[1])?;
+                        let Object::Dictionary(params) = params else {
+                            return fail(
+                                C::UnsupportedStructure,
+                                "calibrated colour space parameters are not a dictionary",
+                            );
+                        };
+                        let clean = self.clean_calibrated(&family, &params)?;
+                        Ok(Object::Array(vec![
+                            Object::Name(family),
+                            Object::Dictionary(clean),
+                        ]))
+                    }
+                    b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK" => {
+                        need!(
+                            UnsupportedStructure,
+                            items.len() == 1,
+                            "device colour space array has extra entries"
+                        );
+                        Ok(Object::Array(vec![Object::Name(family)]))
+                    }
+                    _ => fail(C::UnsupportedStructure, "unknown colour space family"),
+                }
+            }
+            _ => fail(
+                C::UnsupportedStructure,
+                "colour space is not a name or array",
+            ),
+        }
+    }
+
+    fn clean_calibrated(&self, family: &[u8], params: &Dictionary) -> Res<Dictionary> {
+        let mut fresh = Dictionary::new();
+        let white = req(
+            params,
+            b"WhitePoint",
+            C::UnsupportedStructure,
+            "calibrated colour space lacks WhitePoint",
+        )?;
+        need!(
+            UnsupportedStructure,
+            valid_number_array(white, Some(3)),
+            "WhitePoint is not three numbers"
+        );
+        fresh.set("WhitePoint", white.clone());
+        if let Ok(value) = params.get(b"BlackPoint") {
+            need!(
+                UnsupportedStructure,
+                valid_number_array(value, Some(3)),
+                "BlackPoint is not three numbers"
+            );
+            fresh.set("BlackPoint", value.clone());
+        }
+        if family == b"CalGray" {
+            if let Ok(value) = params.get(b"Gamma") {
+                need!(
+                    UnsupportedStructure,
+                    positive_number(value),
+                    "CalGray Gamma is not a positive number"
+                );
+                fresh.set("Gamma", value.clone());
+            }
+        } else if family == b"CalRGB" {
+            if let Ok(value) = params.get(b"Gamma") {
+                need!(
+                    UnsupportedStructure,
+                    valid_number_array(value, Some(3)),
+                    "CalRGB Gamma is not three numbers"
+                );
+                fresh.set("Gamma", value.clone());
+            }
+            if let Ok(value) = params.get(b"Matrix") {
+                need!(
+                    UnsupportedStructure,
+                    valid_number_array(value, Some(9)),
+                    "CalRGB Matrix is not nine numbers"
+                );
+                fresh.set("Matrix", value.clone());
+            }
+        } else if let Ok(value) = params.get(b"Range") {
+            need!(
+                UnsupportedStructure,
+                valid_number_array(value, Some(4)),
+                "Lab Range is not four numbers"
+            );
+            fresh.set("Range", value.clone());
+        }
+        Ok(fresh)
+    }
+
+    fn import_device_n_attrs(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "DeviceN attributes are too deep"
+        );
+        let (_, resolved) = self.deref_id(value)?;
+        let Object::Dictionary(attrs) = resolved else {
+            return fail(
+                C::UnsupportedStructure,
+                "DeviceN attributes are not a dictionary",
+            );
+        };
+        let mut fresh = Dictionary::new();
+        if let Ok(value) = attrs.get(b"Subtype") {
+            let name = value
+                .as_name()
+                .map_err(|_| refusal(C::UnsupportedStructure, "DeviceN Subtype is not a name"))?;
+            fresh.set("Subtype", Object::Name(name.to_vec()));
+        }
+        if let Ok(value) = attrs.get(b"Colorants") {
+            let (_, resolved) = self.deref_id(value)?;
+            let Object::Dictionary(colorants) = resolved else {
+                return fail(
+                    C::UnsupportedStructure,
+                    "DeviceN Colorants is not a dictionary",
+                );
+            };
+            let mut clean = Dictionary::new();
+            for (name, space) in colorants.iter() {
+                clean.set(
+                    name.clone(),
+                    self.import_colorspace_at(space, depth + 1)?,
+                );
+            }
+            fresh.set("Colorants", Object::Dictionary(clean));
+        }
+        if let Ok(value) = attrs.get(b"Process") {
+            let (_, resolved) = self.deref_id(value)?;
+            let Object::Dictionary(process) = resolved else {
+                return fail(
+                    C::UnsupportedStructure,
+                    "DeviceN Process is not a dictionary",
+                );
+            };
+            let mut clean = Dictionary::new();
+            if let Ok(space) = process.get(b"ColorSpace") {
+                clean.set("ColorSpace", self.import_colorspace_at(space, depth + 1)?);
+            }
+            if let Ok(components) = process.get(b"Components") {
+                let Object::Array(items) = components else {
+                    return fail(
+                        C::UnsupportedStructure,
+                        "DeviceN Process Components is not an array",
+                    );
+                };
+                need!(
+                    UnsupportedStructure,
+                    items.iter().all(|item| item.as_name().is_ok()),
+                    "DeviceN Process Components is invalid"
+                );
+                clean.set(
+                    "Components",
+                    Object::Array(
+                        items
+                            .iter()
+                            .map(|item| Object::Name(item.as_name().expect("checked").to_vec()))
+                            .collect(),
+                    ),
+                );
+            }
+            fresh.set("Process", Object::Dictionary(clean));
+        }
+        if let Ok(value) = attrs.get(b"MixingHints") {
+            let (_, resolved) = self.deref_id(value)?;
+            let Object::Dictionary(hints) = resolved else {
+                return fail(
+                    C::UnsupportedStructure,
+                    "DeviceN MixingHints is not a dictionary",
+                );
+            };
+            let mut clean = Dictionary::new();
+            for key in [b"Background".as_slice(), b"Opacity", b"Knockout"] {
+                if let Ok(flag) = hints.get(key) {
+                    need!(
+                        UnsupportedStructure,
+                        matches!(flag, Object::Boolean(_)),
+                        "DeviceN mixing hint is not boolean"
+                    );
+                    clean.set(key.to_vec(), flag.clone());
+                }
+            }
+            fresh.set("MixingHints", Object::Dictionary(clean));
+        }
+        Ok(Object::Dictionary(fresh))
+    }
+
+    fn import_icc_stream(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        let (_, resolved) = self.deref_id(value)?;
+        let Object::Stream(stream) = resolved else {
+            return fail(C::UnsupportedStructure, "ICCBased colour space is not a stream");
+        };
+        let n = match stream.dict.get(b"N") {
+            Ok(value) => plain_int(value)
+                .filter(|count| (1..=4).contains(count))
+                .ok_or_else(|| refusal(C::UnsupportedStructure, "ICCBased N is invalid"))?,
+            Err(_) => return fail(C::UnsupportedStructure, "ICCBased stream lacks N"),
+        };
+        let bytes = self.decode(&stream)?;
+        need!(
+            UnsupportedStructure,
+            bytes.len() >= 128,
+            "ICC profile is too short"
+        );
+        need!(
+            UnsupportedStructure,
+            &bytes[36..40] == b"acsp",
+            "ICC profile signature is wrong"
+        );
+        let declared = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+        need!(
+            UnsupportedStructure,
+            declared >= 128 && declared <= bytes.len(),
+            "ICC profile size does not fit its stream"
+        );
+        let content = bytes[..declared].to_vec();
+        let mut fresh = Dictionary::new();
+        fresh.set("N", Object::Integer(n));
+        if let Ok(value) = stream.dict.get(b"Alternate") {
+            fresh.set("Alternate", self.import_colorspace_at(value, depth + 1)?);
+        }
+        if let Ok(value) = stream.dict.get(b"Range") {
+            need!(
+                UnsupportedStructure,
+                valid_number_array(value, Some((2 * n) as usize)),
+                "ICCBased Range does not match N"
+            );
+            fresh.set("Range", value.clone());
+        }
+        let id = self.out_add(Stream::new(fresh, content))?;
+        Ok(Object::Reference(id))
+    }
+
+    pub(super) fn import_function_at(&mut self, value: &Object, depth: usize) -> Res<Object> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "function graph is too deep or cyclic"
+        );
+        let (_, resolved) = self.deref_id(value)?;
+        match resolved {
+            Object::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in &items {
+                    out.push(self.import_function_at(item, depth + 1)?);
+                }
+                Ok(Object::Array(out))
+            }
+            Object::Dictionary(dict) => {
+                let function_type = function_type(&dict)?;
+                need!(
+                    UnsupportedStructure,
+                    matches!(function_type, 1..=3),
+                    "function dictionary has a stream-only type"
+                );
+                let fresh = self.clean_function_dict(&dict, function_type, None, depth)?;
+                let id = self.out_add(Object::Dictionary(fresh))?;
+                Ok(Object::Reference(id))
+            }
+            Object::Stream(stream) => {
+                let function_type = function_type(&stream.dict)?;
+                need!(
+                    UnsupportedStructure,
+                    matches!(function_type, 0 | 4),
+                    "function stream has a dictionary-only type"
+                );
+                let content = self.decode(&stream)?;
+                let fresh =
+                    self.clean_function_dict(&stream.dict, function_type, Some(&content), depth)?;
+                let id = self.out_add(Stream::new(fresh, content))?;
+                Ok(Object::Reference(id))
+            }
+            _ => fail(
+                C::UnsupportedStructure,
+                "function is not a dictionary or stream",
+            ),
+        }
+    }
+
+    fn clean_function_dict(
+        &mut self,
+        dict: &Dictionary,
+        function_type: i64,
+        _stream: Option<&[u8]>,
+        depth: usize,
+    ) -> Res<Dictionary> {
+        let mut fresh = Dictionary::new();
+        fresh.set("FunctionType", Object::Integer(function_type));
+        let domain = req(
+            dict,
+            b"Domain",
+            C::UnsupportedStructure,
+            "function lacks Domain",
+        )?;
+        need!(
+            UnsupportedStructure,
+            valid_even_number_array(domain),
+            "function Domain is not a paired number array"
+        );
+        fresh.set("Domain", domain.clone());
+        if let Ok(value) = dict.get(b"Range") {
+            need!(
+                UnsupportedStructure,
+                valid_even_number_array(value),
+                "function Range is not a paired number array"
+            );
+            fresh.set("Range", value.clone());
+        }
+        match function_type {
+            0 => {
+                let size = req(
+                    dict,
+                    b"Size",
+                    C::UnsupportedStructure,
+                    "sampled function lacks Size",
+                )?;
+                let Object::Array(size_items) = size else {
+                    return fail(C::UnsupportedStructure, "sampled function Size is not an array");
+                };
+                need!(
+                    UnsupportedStructure,
+                    !size_items.is_empty()
+                        && size_items
+                            .iter()
+                            .all(|item| plain_int(item).is_some_and(|value| value > 0)),
+                    "sampled function Size is invalid"
+                );
+                fresh.set("Size", size.clone());
+                let bits = req(
+                    dict,
+                    b"BitsPerSample",
+                    C::UnsupportedStructure,
+                    "sampled function lacks BitsPerSample",
+                )?;
+                need!(
+                    UnsupportedStructure,
+                    plain_int(bits).is_some_and(|value| (1..=32).contains(&value)),
+                    "sampled function BitsPerSample is invalid"
+                );
+                fresh.set("BitsPerSample", bits.clone());
+                if let Ok(value) = dict.get(b"Encode") {
+                    need!(
+                        UnsupportedStructure,
+                        valid_number_array(value, Some(2 * size_items.len())),
+                        "sampled function Encode has the wrong size"
+                    );
+                    fresh.set("Encode", value.clone());
+                }
+                if let Ok(value) = dict.get(b"Decode") {
+                    need!(
+                        UnsupportedStructure,
+                        valid_even_number_array(value),
+                        "sampled function Decode is invalid"
+                    );
+                    fresh.set("Decode", value.clone());
+                }
+            }
+            1 | 2 => {
+                for key in [b"C0".as_slice(), b"C1"] {
+                    if let Ok(value) = dict.get(key) {
+                        need!(
+                            UnsupportedStructure,
+                            valid_number_array(value, None)
+                                && !value.as_array().expect("checked").is_empty(),
+                            "function colour array is invalid"
+                        );
+                        fresh.set(key.to_vec(), value.clone());
+                    }
+                }
+                let exponent = req(
+                    dict,
+                    b"N",
+                    C::UnsupportedStructure,
+                    "exponential function lacks N",
+                )?;
+                need!(
+                    UnsupportedStructure,
+                    positive_number(exponent),
+                    "exponential function N is invalid"
+                );
+                fresh.set("N", exponent.clone());
+            }
+            3 => {
+                let functions = req(
+                    dict,
+                    b"Functions",
+                    C::UnsupportedStructure,
+                    "stitching function lacks Functions",
+                )?;
+                let Object::Array(items) = functions else {
+                    return fail(
+                        C::UnsupportedStructure,
+                        "stitching function Functions is not an array",
+                    );
+                };
+                need!(
+                    UnsupportedStructure,
+                    !items.is_empty() && items.len() <= 64,
+                    "stitching function has the wrong number of functions"
+                );
+                let mut clean = Vec::with_capacity(items.len());
+                for item in items {
+                    clean.push(self.import_function_at(item, depth + 1)?);
+                }
+                fresh.set("Functions", Object::Array(clean));
+                let bounds = req(
+                    dict,
+                    b"Bounds",
+                    C::UnsupportedStructure,
+                    "stitching function lacks Bounds",
+                )?;
+                need!(
+                    UnsupportedStructure,
+                    valid_number_array(bounds, Some(items.len() - 1)),
+                    "stitching function Bounds has the wrong size"
+                );
+                fresh.set("Bounds", bounds.clone());
+                let encode = req(
+                    dict,
+                    b"Encode",
+                    C::UnsupportedStructure,
+                    "stitching function lacks Encode",
+                )?;
+                need!(
+                    UnsupportedStructure,
+                    valid_number_array(encode, Some(2 * items.len())),
+                    "stitching function Encode has the wrong size"
+                );
+                fresh.set("Encode", encode.clone());
+            }
+            4 => {}
+            _ => return fail(C::UnsupportedStructure, "function type is invalid"),
+        }
+        Ok(fresh)
     }
 
     pub(super) fn import_property(&mut self, value: &Object) -> Res<Object> {

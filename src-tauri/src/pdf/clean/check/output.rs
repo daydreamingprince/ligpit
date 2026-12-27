@@ -408,7 +408,7 @@ impl<'a> BOutputChecker<'a> {
                             B_PAT => self.validate_pattern(value, depth + 1)?,
                             B_SHADE => self.validate_shading(value, depth + 1)?,
                             B_GS => self.validate_extgstate(value, depth + 1)?,
-                            B_CS => self.validate_support(value, depth + 1)?,
+                            B_CS => self.validate_colorspace(value, depth + 1)?,
                             B_PROP => self.validate_property(value, depth + 1)?,
                             _ => {}
                         }
@@ -784,6 +784,18 @@ impl<'a> BOutputChecker<'a> {
         }
     }
 
+    fn mark_ref(&mut self, object: &'a Object) -> Res<()> {
+        if let Object::Reference(id) = object {
+            need!(
+                OutputUnreadable,
+                self.out.objects.contains_key(id),
+                "missing finished object"
+            );
+            self.visited.insert(*id);
+        }
+        Ok(())
+    }
+
     fn validate_shading(&mut self, object: &'a Object, depth: usize) -> Res<()> {
         need!(
             TooDeepOrCyclic,
@@ -806,29 +818,180 @@ impl<'a> BOutputChecker<'a> {
             "Function",
             "Extend",
         ];
-        match resolved {
+        let (dict, stream) = match resolved {
             Object::Dictionary(dict) => {
                 b_allowed(dict, &keys)?;
-                need!(
-                    UnexpectedEntry,
-                    b_int(dict, b"ShadingType").is_some(),
-                    "shading lacks ShadingType"
-                );
-                for (_, value) in dict.iter() {
-                    self.validate_support(value, depth + 1)?;
-                }
-                Ok(())
+                (dict, None)
             }
             Object::Stream(stream) => {
                 let mut stream_keys = keys.to_vec();
                 stream_keys.extend(["Filter", "DecodeParms", "Length"]);
                 b_allowed(&stream.dict, &stream_keys)?;
+                (&stream.dict, Some(stream))
+            }
+            _ => {
+                return fail(
+                    C::UnexpectedStructure,
+                    "shading is not a dictionary or stream",
+                )
+            }
+        };
+        if let Ok(value) = dict.get(b"Type") {
+            need!(
+                UnexpectedEntry,
+                value.as_name().ok() == Some(b"Shading".as_slice()),
+                "shading Type is missing or wrong"
+            );
+        }
+        let shading_type = match dict.get(b"ShadingType") {
+            Ok(value) => plain_int(value)
+                .filter(|number| (1..=7).contains(number))
+                .ok_or_else(|| refusal(C::UnexpectedStructure, "shading ShadingType is invalid"))?,
+            Err(_) => return fail(C::UnexpectedEntry, "shading lacks ShadingType"),
+        };
+        if stream.is_some() != (4..=7).contains(&shading_type) {
+            return fail(
+                C::UnexpectedStructure,
+                "shading container does not match ShadingType",
+            );
+        }
+        let colorspace = b_req(
+            dict,
+            b"ColorSpace",
+            C::UnexpectedEntry,
+            "shading lacks ColorSpace",
+        )?;
+        self.validate_colorspace(colorspace, depth + 1)?;
+        if let Ok(value) = dict.get(b"Background") {
+            need!(
+                UnexpectedStructure,
+                valid_number_array(value, None),
+                "shading Background is not a number array"
+            );
+        }
+        if let Ok(value) = dict.get(b"BBox") {
+            need!(
+                UnexpectedStructure,
+                valid_number_array(value, Some(4)),
+                "shading BBox is not four numbers"
+            );
+        }
+        if let Ok(value) = dict.get(b"AntiAlias") {
+            need!(
+                UnexpectedStructure,
+                matches!(value, Object::Boolean(_)),
+                "shading AntiAlias is not boolean"
+            );
+        }
+        if let Ok(value) = dict.get(b"Coords") {
+            let expected = match shading_type {
+                2 => Some(4),
+                3 => Some(6),
+                _ => None,
+            };
+            need!(
+                UnexpectedStructure,
+                valid_number_array(value, expected),
+                "shading Coords is not a number array of the right size"
+            );
+        }
+        if let Ok(value) = dict.get(b"Domain") {
+            need!(
+                UnexpectedStructure,
+                valid_even_number_array(value),
+                "shading Domain is not a paired number array"
+            );
+        }
+        match dict.get(b"Function") {
+            Ok(value) => self.validate_function(value, depth + 1)?,
+            Err(_) if (1..=3).contains(&shading_type) => {
+                return fail(C::UnexpectedEntry, "shading lacks Function")
+            }
+            Err(_) => {}
+        }
+        if let Ok(value) = dict.get(b"Extend") {
+            let Object::Array(items) = value else {
+                return fail(C::UnexpectedStructure, "shading Extend is not an array");
+            };
+            need!(
+                UnexpectedStructure,
+                items.len() == 2 && items.iter().all(|item| matches!(item, Object::Boolean(_))),
+                "shading Extend is not two booleans"
+            );
+        }
+        if let Some(stream) = stream {
+            self.check_stream_fp(stream)?;
+            b_decode(stream)?;
+        }
+        for (_, value) in dict.iter() {
+            self.validate_support(value, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn validate_function(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "function chain is too deep or cyclic"
+        );
+        if self.begin(object)? {
+            return Ok(());
+        }
+        let resolved = self.resolve(object)?;
+        match resolved {
+            Object::Array(items) => {
+                for item in items {
+                    self.validate_function(item, depth + 1)?;
+                }
+                Ok(())
+            }
+            Object::Dictionary(dict) => {
+                let function_type = self.function_type(dict)?;
                 need!(
-                    UnexpectedEntry,
-                    b_int(&stream.dict, b"ShadingType").is_some(),
-                    "shading lacks ShadingType"
+                    UnexpectedStructure,
+                    matches!(function_type, 1..=3),
+                    "function dictionary has a stream-only type"
                 );
+                let keys: &[&str] = match function_type {
+                    1 | 2 => &["FunctionType", "Domain", "Range", "C0", "C1", "N"],
+                    3 => &[
+                        "FunctionType",
+                        "Domain",
+                        "Range",
+                        "Functions",
+                        "Bounds",
+                        "Encode",
+                    ],
+                    _ => &[],
+                };
+                b_allowed(dict, keys)?;
+                self.validate_function_dict(dict, function_type, depth)
+            }
+            Object::Stream(stream) => {
+                let function_type = self.function_type(&stream.dict)?;
+                need!(
+                    UnexpectedStructure,
+                    matches!(function_type, 0 | 4),
+                    "function stream has a dictionary-only type"
+                );
+                let keys: &[&str] = match function_type {
+                    0 => &[
+                        "FunctionType",
+                        "Domain",
+                        "Range",
+                        "Size",
+                        "BitsPerSample",
+                        "Encode",
+                        "Decode",
+                        "Length",
+                    ],
+                    _ => &["FunctionType", "Domain", "Range", "Length"],
+                };
+                b_allowed(&stream.dict, keys)?;
+                self.validate_function_dict(&stream.dict, function_type, depth)?;
                 self.check_stream_fp(stream)?;
+                b_decode(stream)?;
                 for (_, value) in stream.dict.iter() {
                     self.validate_support(value, depth + 1)?;
                 }
@@ -836,9 +999,506 @@ impl<'a> BOutputChecker<'a> {
             }
             _ => fail(
                 C::UnexpectedStructure,
-                "shading is not a dictionary or stream",
+                "function is not a dictionary or stream",
             ),
         }
+    }
+
+    fn function_type(&self, dict: &Dictionary) -> Res<i64> {
+        match dict.get(b"FunctionType") {
+            Ok(value) => plain_int(value)
+                .filter(|kind| (0..=4).contains(kind))
+                .ok_or_else(|| refusal(C::UnexpectedStructure, "function type is invalid")),
+            Err(_) => fail(C::UnexpectedEntry, "function lacks FunctionType"),
+        }
+    }
+
+    fn validate_function_dict(
+        &mut self,
+        dict: &'a Dictionary,
+        function_type: i64,
+        depth: usize,
+    ) -> Res<()> {
+        let domain = b_req(dict, b"Domain", C::UnexpectedEntry, "function lacks Domain")?;
+        need!(
+            UnexpectedStructure,
+            valid_even_number_array(domain),
+            "function Domain is not a paired number array"
+        );
+        if let Ok(value) = dict.get(b"Range") {
+            need!(
+                UnexpectedStructure,
+                valid_even_number_array(value),
+                "function Range is not a paired number array"
+            );
+        }
+        match function_type {
+            0 => {
+                let size = b_req(dict, b"Size", C::UnexpectedEntry, "sampled function lacks Size")?;
+                let Object::Array(size_items) = size else {
+                    return fail(C::UnexpectedStructure, "sampled function Size is not an array");
+                };
+                need!(
+                    UnexpectedStructure,
+                    !size_items.is_empty()
+                        && size_items
+                            .iter()
+                            .all(|item| plain_int(item).is_some_and(|value| value > 0)),
+                    "sampled function Size is invalid"
+                );
+                let bits = b_req(
+                    dict,
+                    b"BitsPerSample",
+                    C::UnexpectedEntry,
+                    "sampled function lacks BitsPerSample",
+                )?;
+                need!(
+                    UnexpectedStructure,
+                    plain_int(bits).is_some_and(|value| (1..=32).contains(&value)),
+                    "sampled function BitsPerSample is invalid"
+                );
+                if let Ok(value) = dict.get(b"Encode") {
+                    need!(
+                        UnexpectedStructure,
+                        valid_number_array(value, Some(2 * size_items.len())),
+                        "sampled function Encode has the wrong size"
+                    );
+                }
+                if let Ok(value) = dict.get(b"Decode") {
+                    need!(
+                        UnexpectedStructure,
+                        valid_even_number_array(value),
+                        "sampled function Decode is invalid"
+                    );
+                }
+            }
+            1 | 2 => {
+                for key in [b"C0".as_slice(), b"C1"] {
+                    if let Ok(value) = dict.get(key) {
+                        need!(
+                            UnexpectedStructure,
+                            valid_number_array(value, None)
+                                && !value.as_array().expect("checked").is_empty(),
+                            "function colour array is invalid"
+                        );
+                    }
+                }
+                let exponent = b_req(dict, b"N", C::UnexpectedEntry, "exponential function lacks N")?;
+                need!(
+                    UnexpectedStructure,
+                    positive_number(exponent),
+                    "exponential function N is invalid"
+                );
+            }
+            3 => {
+                let functions = b_req(
+                    dict,
+                    b"Functions",
+                    C::UnexpectedEntry,
+                    "stitching function lacks Functions",
+                )?;
+                let Object::Array(items) = functions else {
+                    return fail(
+                        C::UnexpectedStructure,
+                        "stitching function Functions is not an array",
+                    );
+                };
+                need!(
+                    UnexpectedStructure,
+                    !items.is_empty() && items.len() <= 64,
+                    "stitching function has the wrong number of functions"
+                );
+                for item in items {
+                    self.validate_function(item, depth + 1)?;
+                }
+                let bounds = b_req(
+                    dict,
+                    b"Bounds",
+                    C::UnexpectedEntry,
+                    "stitching function lacks Bounds",
+                )?;
+                need!(
+                    UnexpectedStructure,
+                    valid_number_array(bounds, Some(items.len() - 1)),
+                    "stitching function Bounds has the wrong size"
+                );
+                let encode = b_req(
+                    dict,
+                    b"Encode",
+                    C::UnexpectedEntry,
+                    "stitching function lacks Encode",
+                )?;
+                need!(
+                    UnexpectedStructure,
+                    valid_number_array(encode, Some(2 * items.len())),
+                    "stitching function Encode has the wrong size"
+                );
+            }
+            4 => {}
+            _ => return fail(C::UnexpectedStructure, "function type is invalid"),
+        }
+        for (_, value) in dict.iter() {
+            self.validate_support(value, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn validate_colorspace(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "colour space chain is too deep"
+        );
+        if self.begin(object)? {
+            return Ok(());
+        }
+        let resolved = self.resolve(object)?;
+        let items = match resolved {
+            Object::Name(_) => return Ok(()),
+            Object::Array(items) => items,
+            _ => {
+                return fail(
+                    C::UnexpectedStructure,
+                    "colour space is not a name or array",
+                )
+            }
+        };
+        let Some(first) = items.first().and_then(|item| item.as_name().ok()) else {
+            return fail(
+                C::UnexpectedStructure,
+                "colour space array lacks a leading name",
+            );
+        };
+        let family = first.to_vec();
+        match family.as_slice() {
+            b"ICCBased" => {
+                need!(
+                    UnexpectedStructure,
+                    items.len() == 2,
+                    "ICCBased colour space has the wrong size"
+                );
+                self.validate_icc_stream(&items[1], depth + 1)?;
+            }
+            b"Separation" => {
+                need!(
+                    UnexpectedStructure,
+                    items.len() == 4,
+                    "Separation colour space has the wrong size"
+                );
+                need!(
+                    UnexpectedStructure,
+                    items[1].as_name().is_ok(),
+                    "Separation colorant is not a name"
+                );
+                self.validate_colorspace(&items[2], depth + 1)?;
+                self.validate_function(&items[3], depth + 1)?;
+            }
+            b"DeviceN" => {
+                need!(
+                    UnexpectedStructure,
+                    items.len() == 4 || items.len() == 5,
+                    "DeviceN colour space has the wrong size"
+                );
+                let Object::Array(names) = &items[1] else {
+                    return fail(
+                        C::UnexpectedStructure,
+                        "DeviceN colorant names are not an array",
+                    );
+                };
+                need!(
+                    UnexpectedStructure,
+                    !names.is_empty() && names.iter().all(|item| item.as_name().is_ok()),
+                    "DeviceN colorant names are invalid"
+                );
+                self.validate_colorspace(&items[2], depth + 1)?;
+                self.validate_function(&items[3], depth + 1)?;
+                if let Some(attrs) = items.get(4) {
+                    self.validate_device_n_attrs(attrs, depth + 1)?;
+                }
+            }
+            b"Indexed" => {
+                need!(
+                    UnexpectedStructure,
+                    items.len() == 4,
+                    "Indexed colour space has the wrong size"
+                );
+                self.validate_colorspace(&items[1], depth + 1)?;
+                need!(
+                    UnexpectedStructure,
+                    plain_int(&items[2]).is_some_and(|value| (0..=255).contains(&value)),
+                    "Indexed hival is invalid"
+                );
+                match &items[3] {
+                    Object::String(bytes, _) => self.check_output_string(bytes)?,
+                    Object::Stream(stream) => {
+                        self.mark_ref(&items[3])?;
+                        b_allowed(&stream.dict, &["Length"])?;
+                        self.check_stream_fp(stream)?;
+                        b_decode(stream)?;
+                        for (_, value) in stream.dict.iter() {
+                            self.validate_support(value, depth + 1)?;
+                        }
+                    }
+                    Object::Reference(_) => self.validate_indexed_lookup_stream(&items[3], depth + 1)?,
+                    _ => {
+                        return fail(
+                            C::UnexpectedStructure,
+                            "Indexed lookup is not a string or stream",
+                        )
+                    }
+                }
+            }
+            b"Pattern" => {
+                need!(
+                    UnexpectedStructure,
+                    items.len() == 1 || items.len() == 2,
+                    "Pattern colour space has the wrong size"
+                );
+                if let Some(base) = items.get(1) {
+                    self.validate_colorspace(base, depth + 1)?;
+                }
+            }
+            b"CalGray" | b"CalRGB" | b"Lab" => {
+                need!(
+                    UnexpectedStructure,
+                    items.len() == 2,
+                    "calibrated colour space has the wrong size"
+                );
+                self.mark_ref(&items[1])?;
+                let Object::Dictionary(params) = self.resolve(&items[1])? else {
+                    return fail(
+                        C::UnexpectedStructure,
+                        "calibrated colour space parameters are not a dictionary",
+                    );
+                };
+                self.validate_calibrated(&family, params, depth + 1)?;
+            }
+            b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK" => {
+                need!(
+                    UnexpectedStructure,
+                    items.len() == 1,
+                    "device colour space array has extra entries"
+                );
+            }
+            _ => return fail(C::UnexpectedStructure, "unknown colour space family"),
+        }
+        Ok(())
+    }
+
+    fn validate_indexed_lookup_stream(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        if self.begin(object)? {
+            return Ok(());
+        }
+        let stream = b_stream(self.resolve(object)?)?;
+        b_allowed(&stream.dict, &["Length"])?;
+        self.check_stream_fp(stream)?;
+        b_decode(stream)?;
+        for (_, value) in stream.dict.iter() {
+            self.validate_support(value, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn validate_calibrated(
+        &mut self,
+        family: &[u8],
+        params: &'a Dictionary,
+        depth: usize,
+    ) -> Res<()> {
+        let allowed: &[&str] = match family {
+            b"CalGray" => &["WhitePoint", "BlackPoint", "Gamma"],
+            b"CalRGB" => &["WhitePoint", "BlackPoint", "Gamma", "Matrix"],
+            _ => &["WhitePoint", "BlackPoint", "Range"],
+        };
+        b_allowed(params, allowed)?;
+        let white = b_req(
+            params,
+            b"WhitePoint",
+            C::UnexpectedEntry,
+            "calibrated colour space lacks WhitePoint",
+        )?;
+        need!(
+            UnexpectedStructure,
+            valid_number_array(white, Some(3)),
+            "WhitePoint is not three numbers"
+        );
+        if let Ok(value) = params.get(b"BlackPoint") {
+            need!(
+                UnexpectedStructure,
+                valid_number_array(value, Some(3)),
+                "BlackPoint is not three numbers"
+            );
+        }
+        if family == b"CalGray" {
+            if let Ok(value) = params.get(b"Gamma") {
+                need!(
+                    UnexpectedStructure,
+                    positive_number(value),
+                    "CalGray Gamma is not a positive number"
+                );
+            }
+        } else if family == b"CalRGB" {
+            if let Ok(value) = params.get(b"Gamma") {
+                need!(
+                    UnexpectedStructure,
+                    valid_number_array(value, Some(3)),
+                    "CalRGB Gamma is not three numbers"
+                );
+            }
+            if let Ok(value) = params.get(b"Matrix") {
+                need!(
+                    UnexpectedStructure,
+                    valid_number_array(value, Some(9)),
+                    "CalRGB Matrix is not nine numbers"
+                );
+            }
+        } else if let Ok(value) = params.get(b"Range") {
+            need!(
+                UnexpectedStructure,
+                valid_number_array(value, Some(4)),
+                "Lab Range is not four numbers"
+            );
+        }
+        for (_, value) in params.iter() {
+            self.validate_support(value, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn validate_device_n_attrs(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "DeviceN attributes are too deep"
+        );
+        self.mark_ref(object)?;
+        let Object::Dictionary(attrs) = self.resolve(object)? else {
+            return fail(
+                C::UnexpectedStructure,
+                "DeviceN attributes are not a dictionary",
+            );
+        };
+        b_allowed(attrs, &["Subtype", "Colorants", "Process", "MixingHints"])?;
+        if let Ok(value) = attrs.get(b"Subtype") {
+            need!(
+                UnexpectedStructure,
+                value.as_name().is_ok(),
+                "DeviceN Subtype is not a name"
+            );
+        }
+        if let Ok(value) = attrs.get(b"Colorants") {
+            self.mark_ref(value)?;
+            let Object::Dictionary(colorants) = self.resolve(value)? else {
+                return fail(
+                    C::UnexpectedStructure,
+                    "DeviceN Colorants is not a dictionary",
+                );
+            };
+            for (_, space) in colorants.iter() {
+                self.validate_colorspace(space, depth + 1)?;
+            }
+        }
+        if let Ok(value) = attrs.get(b"Process") {
+            self.mark_ref(value)?;
+            let Object::Dictionary(process) = self.resolve(value)? else {
+                return fail(
+                    C::UnexpectedStructure,
+                    "DeviceN Process is not a dictionary",
+                );
+            };
+            b_allowed(process, &["ColorSpace", "Components"])?;
+            if let Ok(space) = process.get(b"ColorSpace") {
+                self.validate_colorspace(space, depth + 1)?;
+            }
+            if let Ok(components) = process.get(b"Components") {
+                let Object::Array(items) = components else {
+                    return fail(
+                        C::UnexpectedStructure,
+                        "DeviceN Process Components is not an array",
+                    );
+                };
+                need!(
+                    UnexpectedStructure,
+                    items.iter().all(|item| item.as_name().is_ok()),
+                    "DeviceN Process Components is invalid"
+                );
+            }
+        }
+        if let Ok(value) = attrs.get(b"MixingHints") {
+            self.mark_ref(value)?;
+            let Object::Dictionary(hints) = self.resolve(value)? else {
+                return fail(
+                    C::UnexpectedStructure,
+                    "DeviceN MixingHints is not a dictionary",
+                );
+            };
+            b_allowed(hints, &["Background", "Opacity", "Knockout"])?;
+            for (_, flag) in hints.iter() {
+                need!(
+                    UnexpectedStructure,
+                    matches!(flag, Object::Boolean(_)),
+                    "DeviceN mixing hint is not boolean"
+                );
+                self.validate_support(flag, depth + 1)?;
+            }
+        }
+        for (_, value) in attrs.iter() {
+            self.validate_support(value, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn validate_icc_stream(&mut self, object: &'a Object, depth: usize) -> Res<()> {
+        need!(
+            TooDeepOrCyclic,
+            depth <= MAX_DEPTH,
+            "ICCBased stream chain is too deep"
+        );
+        if self.begin(object)? {
+            return Ok(());
+        }
+        let stream = b_stream(self.resolve(object)?)?;
+        b_allowed(&stream.dict, &["N", "Alternate", "Range", "Length"])?;
+        let n = match stream.dict.get(b"N") {
+            Ok(value) => plain_int(value)
+                .filter(|count| (1..=4).contains(count))
+                .ok_or_else(|| refusal(C::UnexpectedStructure, "ICCBased N is invalid"))?,
+            Err(_) => return fail(C::UnexpectedEntry, "ICCBased stream lacks N"),
+        };
+        if let Ok(value) = stream.dict.get(b"Alternate") {
+            self.validate_colorspace(value, depth + 1)?;
+        }
+        if let Ok(value) = stream.dict.get(b"Range") {
+            need!(
+                UnexpectedStructure,
+                valid_number_array(value, Some((2 * n) as usize)),
+                "ICCBased Range does not match N"
+            );
+        }
+        self.check_stream_fp(stream)?;
+        let bytes = b_decode(stream)?;
+        need!(
+            UnexpectedStructure,
+            bytes.len() >= 128,
+            "ICC profile is too short"
+        );
+        need!(
+            UnexpectedStructure,
+            &bytes[36..40] == b"acsp",
+            "ICC profile signature is wrong"
+        );
+        let declared = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+        need!(
+            UnexpectedStructure,
+            declared == bytes.len(),
+            "ICC profile size does not match its stream"
+        );
+        for (key, value) in stream.dict.iter() {
+            if key.as_slice() != b"N" {
+                self.validate_support(value, depth + 1)?;
+            }
+        }
+        Ok(())
     }
 
     fn validate_extgstate(&mut self, object: &'a Object, depth: usize) -> Res<()> {

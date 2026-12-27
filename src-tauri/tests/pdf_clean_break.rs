@@ -896,3 +896,317 @@ fn break_malformed_form_and_pattern_fields_are_refused() {
     }
 }
 
+fn tint_function(marker: &str) -> Object {
+    Object::Dictionary(dictionary! {
+        "FunctionType" => 2,
+        "Domain" => vec![0.into(), 1.into()],
+        "C0" => vec![0.into(), 0.5.into(), 0.into()],
+        "C1" => vec![0.5.into(), 0.into(), 0.5.into()],
+        "N" => 1,
+        "Extra" => Object::string_literal(marker),
+    })
+}
+
+fn shading_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Dictionary)) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let kept_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 700 Td (KEEP-SHADING-PAGE) Tj ET q 0 0 80 40 re W n /Sh sh Q",
+    ));
+    let mut shading = dictionary! {
+        "ShadingType" => 2,
+        "ColorSpace" => Object::Array(vec![
+            Object::Name(b"Separation".to_vec()),
+            Object::Name(b"SPOT-KEEP-MARK".to_vec()),
+            Object::Name(b"DeviceRGB".to_vec()),
+            tint_function("COLORSPACE-TINT-EXTRA-MARK"),
+        ]),
+        "Coords" => vec![0.into(), 0.into(), 80.into(), 0.into()],
+        "Function" => tint_function("SHADING-FUNCTION-EXTRA-MARK"),
+        "Extend" => vec![Object::Boolean(true), Object::Boolean(true)],
+    };
+    customize(&mut doc, &mut shading);
+    let shading_id = doc.add_object(shading);
+    let resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font },
+        "Shading" => dictionary! { "Sh" => shading_id },
+    });
+    let removed_content =
+        doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (REMOVED-SHADING-PAGE) Tj ET"));
+    let removed_resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
+    let kept_page = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(kept_content),
+        None,
+    ));
+    let removed_page = doc.add_object(page_object(
+        pages_id,
+        Some(removed_resources.into()),
+        Object::Reference(removed_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => Object::Array(vec![
+                Object::Reference(kept_page),
+                Object::Reference(removed_page),
+            ]),
+            "Count" => 2,
+        }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+fn icc_profile_with_trailing(marker: &str) -> Vec<u8> {
+    let mut profile = vec![0u8; 132];
+    profile[0..4].copy_from_slice(&132u32.to_be_bytes());
+    profile[36..40].copy_from_slice(b"acsp");
+    profile[12..16].copy_from_slice(b"mntr");
+    profile[16..20].copy_from_slice(b"RGB ");
+    profile[20..24].copy_from_slice(b"XYZ ");
+    profile.extend_from_slice(marker.as_bytes());
+    profile
+}
+
+fn colorspace_break_fixture(customize: impl FnOnce(&mut Document, &mut lopdf::Dictionary)) -> Vec<u8> {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = add_helvetica(&mut doc);
+    let kept_content = doc.add_object(stream_text(
+        "BT /F1 12 Tf 40 730 Td (KEEP-COLORSPACE-PAGE) Tj ET\n\
+         q /Sep cs 1 scn 40 600 80 40 re f Q\n\
+         q /ICC cs 0 0 0 scn 160 600 80 40 re f Q",
+    ));
+    let mut icc_stream = lopdf::Stream::new(
+        dictionary! {
+            "N" => 3,
+            "Alternate" => "DeviceRGB",
+        },
+        icc_profile_with_trailing("ICC-TRAILING-MARK"),
+    );
+    icc_stream.dict.set("Metadata", Object::string_literal("ICC-METADATA-MARK"));
+    icc_stream.dict.set("Extra", Object::string_literal("ICC-EXTRA-MARK"));
+    let mut resources_dict = dictionary! {
+        "Font" => dictionary! { "F1" => font },
+        "ColorSpace" => dictionary! {
+            "Sep" => Object::Array(vec![
+                Object::Name(b"Separation".to_vec()),
+                Object::Name(b"SPOT-NAME-MARK".to_vec()),
+                Object::Name(b"DeviceRGB".to_vec()),
+                tint_function("CS-TINT-EXTRA-MARK"),
+            ]),
+            "ICC" => Object::Array(vec![
+                Object::Name(b"ICCBased".to_vec()),
+                Object::Reference(doc.add_object(icc_stream)),
+            ]),
+        },
+    };
+    customize(&mut doc, &mut resources_dict);
+    let resources = doc.add_object(resources_dict);
+    let removed_content =
+        doc.add_object(stream_text("BT /F1 12 Tf 40 700 Td (REMOVED-COLORSPACE-PAGE) Tj ET"));
+    let removed_resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
+    let kept_page = doc.add_object(page_object(
+        pages_id,
+        Some(resources.into()),
+        Object::Reference(kept_content),
+        None,
+    ));
+    let removed_page = doc.add_object(page_object(
+        pages_id,
+        Some(removed_resources.into()),
+        Object::Reference(removed_content),
+        None,
+    ));
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => Object::Array(vec![
+                Object::Reference(kept_page),
+                Object::Reference(removed_page),
+            ]),
+            "Count" => 2,
+        }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    save(&mut doc)
+}
+
+#[test]
+fn break_shading_colorspace_and_function_extras_are_sanitized() {
+    let source = shading_break_fixture(|_doc, shading| {
+        shading.set("Type", "Shading");
+        shading.set("Background", vec![0.into(), 1.into(), 0.into()]);
+        shading.set("BBox", vec![0.into(), 0.into(), 80.into(), 40.into()]);
+        shading.set("AntiAlias", true);
+        shading.set("Metadata", Object::string_literal("SHADING-METADATA-MARK"));
+        shading.set("Extra", Object::string_literal("SHADING-EXTRA-MARK"));
+    });
+    let output = clean_pdf(&source, &[0]).expect("shading extras clean");
+    strict_load(&output);
+    assert_kept_pages_render_same(&source, &[0], &output, "shading extras");
+    for marker in [
+        "REMOVED-SHADING-PAGE",
+        "COLORSPACE-TINT-EXTRA-MARK",
+        "SHADING-FUNCTION-EXTRA-MARK",
+        "SHADING-METADATA-MARK",
+        "SHADING-EXTRA-MARK",
+    ] {
+        assert!(
+            places(&output, marker).is_empty(),
+            "shading marker {marker} survived"
+        );
+    }
+
+    let color_source = colorspace_break_fixture(|_doc, _resources| {});
+    let color_output = clean_pdf(&color_source, &[0]).expect("colorspace extras clean");
+    strict_load(&color_output);
+    assert_kept_pages_render_same(&color_source, &[0], &color_output, "colorspace extras");
+    for marker in [
+        "REMOVED-COLORSPACE-PAGE",
+        "CS-TINT-EXTRA-MARK",
+        "ICC-METADATA-MARK",
+        "ICC-EXTRA-MARK",
+        "ICC-TRAILING-MARK",
+    ] {
+        assert!(
+            places(&color_output, marker).is_empty(),
+            "colorspace marker {marker} survived"
+        );
+    }
+    assert!(
+        !places(&color_output, "SPOT-NAME-MARK").is_empty(),
+        "kept separation colour name stays"
+    );
+}
+
+#[test]
+fn break_malformed_shading_colorspace_and_function_are_refused() {
+    let shading_cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "shading missing type",
+            shading_break_fixture(|_doc, shading| {
+                shading.remove(b"ShadingType");
+            }),
+        ),
+        (
+            "shading bad type",
+            shading_break_fixture(|_doc, shading| {
+                shading.set("ShadingType", 9);
+            }),
+        ),
+        (
+            "shading Coords string",
+            shading_break_fixture(|_doc, shading| {
+                shading.set(
+                    "Coords",
+                    vec![
+                        0.into(),
+                        0.into(),
+                        80.into(),
+                        Object::string_literal("SHADING-COORDS-MARK"),
+                    ],
+                );
+            }),
+        ),
+        (
+            "shading Extend string",
+            shading_break_fixture(|_doc, shading| {
+                shading.set(
+                    "Extend",
+                    vec![Object::Boolean(true), Object::string_literal("SHADING-EXTEND-MARK")],
+                );
+            }),
+        ),
+        (
+            "shading Background string",
+            shading_break_fixture(|_doc, shading| {
+                shading.set("Background", Object::string_literal("SHADING-BACKGROUND-MARK"));
+            }),
+        ),
+        (
+            "shading function Domain string",
+            shading_break_fixture(|_doc, shading| {
+                shading.set(
+                    "Function",
+                    Object::Dictionary(dictionary! {
+                        "FunctionType" => 2,
+                        "Domain" => Object::string_literal("FUNCTION-DOMAIN-MARK"),
+                        "C0" => vec![0.into(), 0.into(), 0.into()],
+                        "C1" => vec![1.into(), 0.into(), 0.into()],
+                        "N" => 1,
+                    }),
+                );
+            }),
+        ),
+        (
+            "shading function type wrong",
+            shading_break_fixture(|_doc, shading| {
+                shading.set(
+                    "Function",
+                    Object::Dictionary(dictionary! {
+                        "FunctionType" => 7,
+                        "Domain" => vec![0.into(), 1.into()],
+                    }),
+                );
+            }),
+        ),
+        (
+            "shading function missing type",
+            shading_break_fixture(|_doc, shading| {
+                shading.set(
+                    "Function",
+                    Object::Dictionary(dictionary! {
+                        "Domain" => vec![0.into(), 1.into()],
+                        "C0" => vec![0.into(), 0.into(), 0.into()],
+                        "C1" => vec![1.into(), 0.into(), 0.into()],
+                        "N" => 1,
+                    }),
+                );
+            }),
+        ),
+    ];
+    for (label, source) in shading_cases {
+        let error = clean_pdf(&source, &[0]).expect_err(label);
+        assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure, "{label}");
+    }
+
+    let mut bad_icc = colorspace_break_fixture(|_doc, _resources| {});
+    {
+        let mut doc = Document::load_mem(&bad_icc).expect("fixture load");
+        for object in doc.objects.values_mut() {
+            if let Object::Stream(stream) = object {
+                if stream.dict.get(b"N").is_ok() {
+                    stream.dict.set("N", 9);
+                }
+            }
+        }
+        bad_icc = save(&mut doc);
+    }
+    let error = clean_pdf(&bad_icc, &[0]).expect_err("ICC N wrong");
+    assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure);
+
+    let mut bad_header = colorspace_break_fixture(|_doc, _resources| {});
+    {
+        let mut doc = Document::load_mem(&bad_header).expect("fixture load");
+        for object in doc.objects.values_mut() {
+            if let Object::Stream(stream) = object {
+                if stream.dict.get(b"N").is_ok() {
+                    stream.content[36..40].copy_from_slice(b"nope");
+                }
+            }
+        }
+        bad_header = save(&mut doc);
+    }
+    let error = clean_pdf(&bad_header, &[0]).expect_err("ICC signature wrong");
+    assert_eq!(error.code, CleanRefusalCode::UnsupportedStructure);
+}
+
