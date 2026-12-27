@@ -1926,13 +1926,20 @@ impl AppState {
         self.wait_initialized();
         let _maintenance = self.lock_lifecycle();
         let session = self.session()?;
+        let mut discarded_scans = 0usize;
         let report = loop {
+            let scan_under_lock = discarded_scans >= 2;
+            let held_storage = scan_under_lock.then(|| self.lock_storage());
             let revision = self.storage_revision.load(Ordering::SeqCst);
             let bundle = vault_mod::scan_for_rebuild(&session.root, &session.db)
                 .map_err(map_rebuild_error)?;
-            let storage = self.lock_storage();
-            if self.storage_revision.load(Ordering::SeqCst) != revision {
+            let storage = match held_storage {
+                Some(storage) => storage,
+                None => self.lock_storage(),
+            };
+            if !scan_under_lock && self.storage_revision.load(Ordering::SeqCst) != revision {
                 drop(storage);
+                discarded_scans += 1;
                 continue;
             }
             let report =
