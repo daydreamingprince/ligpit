@@ -351,18 +351,6 @@ impl Session {
             {
                 return Err(SnapError::TooManyPhotos);
             }
-            if self.uploads.len() >= MAX_OPEN_UPLOADS {
-                if let Some(oldest) = self
-                    .uploads
-                    .iter()
-                    .min_by_key(|(_, upload)| upload.order)
-                    .map(|(id, _)| *id)
-                {
-                    if let Some(mut old) = self.uploads.remove(&oldest) {
-                        old.drop_data();
-                    }
-                }
-            }
             let plain = protocol::open_upload_piece(
                 &secret,
                 &server_random,
@@ -391,6 +379,18 @@ impl Session {
             }
             let kind = ImageKind::from_mime(&meta.mime).ok_or(SnapError::UnsupportedType)?;
             let capacity = meta.size as usize;
+            if self.uploads.len() >= MAX_OPEN_UPLOADS {
+                if let Some(oldest) = self
+                    .uploads
+                    .iter()
+                    .min_by_key(|(_, upload)| upload.order)
+                    .map(|(id, _)| *id)
+                {
+                    if let Some(mut old) = self.uploads.remove(&oldest) {
+                        old.drop_data();
+                    }
+                }
+            }
             self.refused = None;
             self.current = Some(*upload_id);
             self.seen_uploads.insert(*upload_id);
