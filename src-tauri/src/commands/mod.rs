@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::JoinHandle;
@@ -903,6 +903,7 @@ pub struct AppState {
     init_cv: Condvar,
     pub(crate) gates: Arc<Gates>,
     storage_gate: Arc<Mutex<()>>,
+    storage_revision: AtomicU64,
     import_gate: Arc<Mutex<()>>,
     filed_at_clock: AtomicI64,
     maintenance: Arc<Mutex<()>>,
@@ -910,6 +911,25 @@ pub struct AppState {
     pub(crate) reminder_clock: Arc<dyn TimerClock>,
     pub(crate) reminder_settings_lock: Mutex<()>,
     away_timer: Mutex<Option<ReminderTimer>>,
+}
+
+pub(crate) struct StorageLockGuard<'a> {
+    guard: Option<MutexGuard<'a, ()>>,
+    revision: &'a AtomicU64,
+}
+
+impl Drop for StorageLockGuard<'_> {
+    fn drop(&mut self) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        drop(self.guard.take());
+    }
+}
+
+fn map_rebuild_error(error: crate::vault::VaultError) -> CommandError {
+    match error {
+        crate::vault::VaultError::Db(crate::db::DbError::Closed) => CommandError::vault_changed(),
+        _ => CommandError::new("indexFailed", "The index couldn't be rebuilt."),
+    }
 }
 
 struct SilentNotifier;
@@ -1202,6 +1222,7 @@ impl AppState {
             init_cv: Condvar::new(),
             gates: Arc::new(Gates::new()),
             storage_gate: Arc::new(Mutex::new(())),
+            storage_revision: AtomicU64::new(0),
             import_gate: Arc::new(Mutex::new(())),
             filed_at_clock: AtomicI64::new(0),
             maintenance: Arc::new(Mutex::new(())),
@@ -1904,15 +1925,21 @@ impl AppState {
     pub fn rebuild_index(&self) -> Result<crate::vault::RebuildReport, CommandError> {
         self.wait_initialized();
         let _maintenance = self.lock_lifecycle();
-        let _storage = self.lock_storage();
         let session = self.session()?;
-        let report =
-            vault_mod::rebuild_index(&session.root, &session.db).map_err(|error| match error {
-                crate::vault::VaultError::Db(crate::db::DbError::Closed) => {
-                    CommandError::vault_changed()
-                }
-                _ => CommandError::new("indexFailed", "The index couldn't be rebuilt."),
-            })?;
+        let report = loop {
+            let revision = self.storage_revision.load(Ordering::SeqCst);
+            let bundle = vault_mod::scan_for_rebuild(&session.root, &session.db)
+                .map_err(map_rebuild_error)?;
+            let storage = self.lock_storage();
+            if self.storage_revision.load(Ordering::SeqCst) != revision {
+                drop(storage);
+                continue;
+            }
+            let report =
+                vault_mod::apply_rebuild(&session.db, bundle).map_err(map_rebuild_error)?;
+            drop(storage);
+            break report;
+        };
         session.request_scan_retry(report.retry_targets().to_vec());
         let _ = crate::search::refresh_qr_search(&session.root, &session.db);
         session
@@ -1968,10 +1995,15 @@ impl AppState {
         }
     }
 
-    pub(crate) fn lock_storage(&self) -> MutexGuard<'_, ()> {
-        self.storage_gate
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    pub(crate) fn lock_storage(&self) -> StorageLockGuard<'_> {
+        StorageLockGuard {
+            guard: Some(
+                self.storage_gate
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            ),
+            revision: &self.storage_revision,
+        }
     }
 
     pub(crate) fn mark_session_created_year_dir(&self, session: &VaultSession, rel_path: &str) {
