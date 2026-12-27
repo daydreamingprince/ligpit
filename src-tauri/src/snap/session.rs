@@ -36,6 +36,7 @@ pub struct Session {
     failed_proofs: BTreeMap<IpAddr, u32>,
     uploads: BTreeMap<[u8; 16], Upload>,
     pending: BTreeMap<[u8; 16], u64>,
+    finished: BTreeMap<[u8; 16], UploadedSnap>,
     seen_uploads: HashSet<[u8; 16]>,
     completed_photos: usize,
     completed_bytes: u64,
@@ -92,6 +93,7 @@ impl Session {
             failed_proofs: BTreeMap::new(),
             uploads: BTreeMap::new(),
             pending: BTreeMap::new(),
+            finished: BTreeMap::new(),
             seen_uploads: HashSet::new(),
             completed_photos: 0,
             completed_bytes: 0,
@@ -137,6 +139,7 @@ impl Session {
             upload.drop_data();
         }
         self.pending.clear();
+        self.finished.clear();
         self.failed_proofs.clear();
         self.seen_uploads.clear();
     }
@@ -373,7 +376,15 @@ impl Session {
 
     /// Finishes an upload directly; HTTP callers use begin_finish and
     /// complete_finish so the slow import runs without the session lock.
+    pub fn finished_upload(&mut self, upload_id: &[u8; 16]) -> Option<UploadedSnap> {
+        self.check_active().ok()?;
+        self.finished.get(upload_id).cloned()
+    }
+
     pub fn finish_upload(&mut self, upload_id: &[u8; 16]) -> Result<UploadedSnap, SnapError> {
+        if let Some(done) = self.finished_upload(upload_id) {
+            return Ok(done);
+        }
         let pending = self.begin_finish(upload_id)?;
         let upload_id = pending.upload_id;
         let size = pending.size;
@@ -471,11 +482,13 @@ impl Session {
             protocol::DONE_REPLY_INDEX,
             done_text.as_bytes(),
         )?;
-        Ok(UploadedSnap {
+        let done = UploadedSnap {
             filename: photo.filename,
             bytes: photo.bytes,
             reply,
-        })
+        };
+        self.finished.insert(*upload_id, done.clone());
+        Ok(done)
     }
 }
 

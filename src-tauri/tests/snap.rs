@@ -2005,6 +2005,8 @@ fn snap_commands_start_report_stop_follow_vault_and_close() {
     });
 }
 
+// ---------- Safety findings ----------
+
 #[test]
 fn snap_commands_accept_the_apps_managed_state() {
     let dir = tempfile::tempdir().unwrap();
@@ -2336,4 +2338,25 @@ fn dropped_server_closes_open_connections_promptly() {
             "drop must stop connection tasks promptly, got {read:?}"
         );
     });
+}
+
+#[test]
+fn repeating_done_returns_the_same_sealed_reply_and_counts_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("Inbox");
+    let temp = dir.path().join("tmp");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let mut session = test_session(&inbox, &temp, FakeClock::new());
+    pair(&mut session, &fixed(0x33));
+    let id = fixed_id(0x55);
+    let data = jpeg_fake(20, 20, 120);
+    start_upload(&mut session, &id, "once.jpg", "image/jpeg", &data).unwrap();
+    send_data_pieces(&mut session, &id, &data).unwrap();
+    let first = session.finish_upload(&id).unwrap();
+    let again = session.finish_upload(&id).unwrap();
+    assert_eq!(first, again, "a repeated done gets the same reply");
+    assert_eq!(session.completed_photos(), 1);
+    assert_eq!(session.upload_count(), 0);
+    assert_eq!(std::fs::read_dir(&inbox).unwrap().count(), 1);
 }
