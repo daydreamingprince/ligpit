@@ -573,7 +573,7 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
     }
     slopes();
     /* would the night's view cut the calendar? On an upright screen it always does, at the corner; on some wide ones, at the top */
-    calendarLeaves = tall || knots.slice(9, 11).some(({ v }) => {
+    calendarLeaves = tall || knots.slice(11, 13) /* the night's two */.some(({ v }) => {
       const eye = camera.clone();
       eye.position.set(v[0], v[1], v[2]);
       eye.lookAt(v[3], v[4], v[5]);
@@ -772,11 +772,11 @@ export function makeStops({ scene, set, camera, ink, dark, openRange, openingPos
   }
   /* the tray of codes is on the desk from when the eye is up on the wall until night clears it */
   function moveCodes(dt, y) {
-    const here = y > lerp(marks.calendar[1], marks.codes[0], .8) && y < lerp(marks.codes[1], marks.night[0], .1);
+    const here = y > lerp(marks.calendar[1], marks.codes[0], .8); // sorted stays sorted; scrolling back up undoes it
     const was = sorted;
     sorted = dt ? clamp(sorted + (here ? dt / 1.5 : -dt / .5), 0, 1) : +here;
     const there = y > lerp(marks.search[1], marks.calendar[0], .9);
-    tray.place(trayAt, sorted, there ? 1 - smooth(.05, .45, passage(y, 'codes', 'night')) : 0);
+    tray.place(trayAt, sorted, there ? 1 - smooth(.02, .3, passage(y, 'codes', 'night')) : 0);
     return sorted !== was;
   }
 
