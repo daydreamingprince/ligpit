@@ -1,0 +1,267 @@
+//! Commands for starting, checking and stopping Phone Snap. They are not
+//! registered to any screen yet.
+
+use crate::commands::{AppState, CommandError};
+use crate::snap::addresses::{choose_address, AddressFinder, SystemAddressFinder};
+use crate::snap::protocol::SESSION_TTL;
+use crate::snap::server::{self, RunningServer, ServerConfig};
+use crate::snap::session::Session;
+use crate::snap::{PhotoImporter, SessionOptions, SnapError, SnapState, UploadedSnap};
+use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapSession {
+    pub url: String,
+    pub qr_svg: String,
+    pub lan_address: String,
+    pub addresses: Vec<String>,
+    pub port: u16,
+    pub expires_at: u64,
+}
+
+pub(crate) struct SnapRuntime {
+    server: RunningServer,
+    session: Arc<Mutex<Session>>,
+}
+
+impl SnapRuntime {
+    fn stop(self) {
+        if let Ok(mut session) = self.session.lock() {
+            session.stop();
+        }
+        drop(self.server);
+    }
+
+    fn uploads(&self) -> u32 {
+        self.session
+            .lock()
+            .map(|session| session.completed_photos() as u32)
+            .unwrap_or(0)
+    }
+
+    fn active(&self) -> bool {
+        self.session
+            .lock()
+            .map(|mut session| session.is_active())
+            .unwrap_or(false)
+    }
+}
+
+fn no_network_error() -> CommandError {
+    CommandError::new(
+        "noNetwork",
+        "Ligpit can't find a home network. Connect to Wi-Fi and try again, or send the photo with AirDrop, a USB cable or Nearby Share.",
+    )
+}
+
+fn qr_svg_for(url: &str) -> Result<String, CommandError> {
+    let code = qrcode::QrCode::with_error_correction_level(url.as_bytes(), qrcode::EcLevel::M)
+        .map_err(|_| CommandError::new("qrFailed", "The pairing code couldn't be drawn."))?;
+    let colors = code.to_colors();
+    let width = code.width();
+    let mut path = String::new();
+    for (index, color) in colors.iter().enumerate() {
+        if *color == qrcode::types::Color::Dark {
+            let x = index % width;
+            let y = index / width;
+            path.push_str(&format!("M{x} {y}h1v1h-1z"));
+        }
+    }
+    Ok(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width} {width}\" shape-rendering=\"crispEdges\" role=\"img\" aria-label=\"QR code to open Phone Snap\"><rect width=\"{width}\" height=\"{width}\" fill=\"#ffffff\"/><path d=\"{path}\" fill=\"#000000\"/></svg>"
+    ))
+}
+
+impl AppState {
+    pub fn snap_status(&self) -> SnapState {
+        let mut slot = self
+            .snap
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(runtime) = slot.as_ref().filter(|runtime| runtime.active()) {
+            return SnapState {
+                uploads: runtime.uploads(),
+                active: true,
+            };
+        }
+        if let Some(runtime) = slot.take() {
+            runtime.stop();
+        }
+        SnapState {
+            uploads: 0,
+            active: false,
+        }
+    }
+
+    pub fn snap_stop(&self) {
+        let runtime = self
+            .snap
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(runtime) = runtime {
+            runtime.stop();
+        }
+    }
+
+    /// Starts a session on one chosen private address (or the first address
+    /// the finder reports), serving and importing through the given importer.
+    pub async fn snap_start_core(
+        &self,
+        finder: &dyn AddressFinder,
+        importer: Arc<dyn PhotoImporter>,
+        chosen: Option<Ipv4Addr>,
+    ) -> Result<SnapSession, CommandError> {
+        let vault = self.session()?;
+        let found: Vec<Ipv4Addr> = finder
+            .lan_ipv4()
+            .into_iter()
+            .filter(|ip| server::is_private_bind_address(*ip))
+            .collect();
+        let ip = match chosen {
+            Some(ip) => {
+                if !server::is_private_bind_address(ip) {
+                    return Err(CommandError::new(
+                        "badAddress",
+                        "Phone Snap needs a private network address.",
+                    ));
+                }
+                ip
+            }
+            None => choose_address(finder).ok_or_else(no_network_error)?,
+        };
+
+        let inbox_dir = vault.root.join("Inbox");
+        crate::fsops::ensure_dir(&inbox_dir)
+            .map_err(|_| CommandError::new("snapFailed", "Phone Snap couldn't start."))?;
+        let temp_dir = self.app_data_dir.join("snap-tmp");
+        crate::fsops::ensure_dir(&temp_dir)
+            .map_err(|_| CommandError::new("snapFailed", "Phone Snap couldn't start."))?;
+        let _ = crate::fsops::set_private_dir_permissions(&temp_dir);
+
+        let mut options = SessionOptions::new(inbox_dir, temp_dir);
+        options.importer = Some(importer);
+        let session = Session::with_options(options)
+            .map_err(|_| CommandError::new("snapFailed", "Phone Snap couldn't start."))?;
+        let session = Arc::new(Mutex::new(session));
+        let running = server::bind(session.clone(), ip, ServerConfig::default())
+            .await
+            .map_err(|_| CommandError::new("snapFailed", "Phone Snap couldn't start."))?;
+        let port = running.port();
+        let url = session
+            .lock()
+            .map(|guard| guard.pairing_url(IpAddr::V4(ip), port))
+            .map_err(|_| CommandError::new("snapFailed", "Phone Snap couldn't start."))?;
+        let qr_svg = qr_svg_for(&url)?;
+        let mut addresses: Vec<String> = found.iter().map(|address| address.to_string()).collect();
+        if !addresses.iter().any(|existing| existing == &ip.to_string()) {
+            addresses.insert(0, ip.to_string());
+        }
+        let expires_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0)
+            + SESSION_TTL.as_secs();
+        let info = SnapSession {
+            url,
+            qr_svg,
+            lan_address: ip.to_string(),
+            addresses,
+            port,
+            expires_at,
+        };
+        let runtime = SnapRuntime {
+            server: running,
+            session,
+        };
+        let old = self
+            .snap
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .replace(runtime);
+        if let Some(old) = old {
+            old.stop();
+        }
+        Ok(info)
+    }
+}
+
+struct AppImporter {
+    app: tauri::AppHandle,
+}
+
+impl PhotoImporter for AppImporter {
+    fn import(&self, source: &Path) -> Result<UploadedSnap, SnapError> {
+        use tauri::Manager;
+        let state = self.app.state::<AppState>();
+        let mut results = state
+            .import_paths(vec![source.to_path_buf()])
+            .map_err(|_| SnapError::ImportFailed)?;
+        let result = results.pop().ok_or(SnapError::ImportFailed)?;
+        match result.status {
+            crate::intake::ImportStatus::Imported
+            | crate::intake::ImportStatus::Duplicate
+            | crate::intake::ImportStatus::AlreadyInVault => {
+                let filename = result
+                    .path
+                    .as_deref()
+                    .and_then(|path| Path::new(path).file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| result.source_name.clone());
+                let bytes = result
+                    .bytes
+                    .or_else(|| std::fs::metadata(source).ok().map(|meta| meta.len()))
+                    .unwrap_or(0);
+                Ok(UploadedSnap {
+                    filename,
+                    bytes,
+                    reply: Vec::new(),
+                })
+            }
+            crate::intake::ImportStatus::NotAdded => Err(SnapError::ImportFailed),
+        }
+    }
+}
+
+/// Starts Phone Snap on the first private home-network address found.
+#[tauri::command]
+pub async fn snap_start(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<SnapSession, CommandError> {
+    let importer = Arc::new(AppImporter { app });
+    state
+        .snap_start_core(&SystemAddressFinder, importer, None)
+        .await
+}
+
+/// Starts Phone Snap on one chosen private address.
+#[tauri::command]
+pub async fn snap_start_on(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    address: String,
+) -> Result<SnapSession, CommandError> {
+    let ip: Ipv4Addr = address.trim().parse().map_err(|_| {
+        CommandError::new("badAddress", "Phone Snap needs a private network address.")
+    })?;
+    let importer = Arc::new(AppImporter { app });
+    state
+        .snap_start_core(&SystemAddressFinder, importer, Some(ip))
+        .await
+}
+
+#[tauri::command]
+pub fn snap_status(state: tauri::State<'_, AppState>) -> SnapState {
+    state.snap_status()
+}
+
+#[tauri::command]
+pub fn snap_stop(state: tauri::State<'_, AppState>) {
+    state.snap_stop();
+}

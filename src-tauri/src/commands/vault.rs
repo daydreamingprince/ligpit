@@ -353,6 +353,7 @@ impl AppState {
     ) -> Result<VaultChoice, CommandError> {
         self.wait_initialized();
         let _maintenance = self.lock_lifecycle();
+        self.snap_stop();
         let text = path.to_string_lossy();
         if text.trim().is_empty() || !path.is_absolute() || text.contains('\0') {
             return Err(CommandError::new(
