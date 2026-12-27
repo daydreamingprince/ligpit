@@ -968,6 +968,14 @@ fn server_binds_only_a_chosen_private_address_and_finds_it_via_a_stand_in() {
     assert!(is_private_bind_address(Ipv4Addr::new(100, 64, 1, 1)));
     assert_eq!(
         choose_address(&FakeFinder(vec![
+            Ipv4Addr::new(100, 64, 1, 1),
+            Ipv4Addr::new(192, 168, 1, 20),
+        ])),
+        Some(Ipv4Addr::new(192, 168, 1, 20)),
+        "carrier NAT and VPN ranges are not picked automatically"
+    );
+    assert_eq!(
+        choose_address(&FakeFinder(vec![
             Ipv4Addr::UNSPECIFIED,
             Ipv4Addr::new(8, 8, 8, 8),
             Ipv4Addr::new(192, 168, 1, 20),

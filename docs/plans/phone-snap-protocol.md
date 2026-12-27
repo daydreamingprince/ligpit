@@ -155,7 +155,8 @@ removed at once. The reply is `{"sealed":"<hex>"}` sealed with
 ## HTTP rules
 
 - The listener binds one chosen private IPv4 address (loopback allowed for
-  tests; never `0.0.0.0` or a public address) on a free port.
+  tests; never `0.0.0.0` or a public address) on a free port. Automatic choice
+  skips 100.64.0.0/10 carrier NAT and VPN addresses; an explicit choice may use it.
 - Routes: `GET /`, `GET /app.js`, `GET /app.css`, `GET /api/hello` (challenge),
   `POST /api/hello` (proof), `POST /api/piece`, `POST /api/done`. Everything
   else is 404, including directory or file paths. There is no listing and no
