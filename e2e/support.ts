@@ -35,6 +35,9 @@ export interface Setup {
   importDelayMs?: Scenario['importDelayMs'];
   onlyCopy?: Scenario['onlyCopy'];
   noTrash?: Scenario['noTrash'];
+  /** What the pretend folder holds about money. */
+  book?: Scenario['book'];
+  cancelSave?: boolean;
   whatsNew?: 'real' | 'three' | 'long' | 'empty' | 'unreadable';
 }
 

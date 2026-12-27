@@ -4,6 +4,7 @@ import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import {
   SHELVES, type AmountReading, type DocKind, type FileEdits, type FileView, type ImportedFile, type MoneyDirection, type MoneyPaperView, type OcrProgress, type OcrState, type Shelf, type ShelfSummary, type SuggestionView, type VaultInspect, type VaultStatus,
 } from '../lib/ipc';
+import type { Book, BookPaper } from '../features/moneypage/core';
 import { buildPaper } from '../features/desk/paperModel';
 import { isCurrency, placesOf } from '../features/money/money';
 import { moneyDemo, type MoneyDemo } from './moneyDemo';
@@ -40,6 +41,10 @@ export interface Scenario {
   takenNames?: string[];
   /** Amounts on filed papers, for the Money page. */
   money?: MoneyDemo;
+  /** What `money_book` answers from, instead of `money`. Its doubles are taken as the ones the core found. */
+  book?: Book;
+  /** The person closes the Save dialog. */
+  cancelSave?: boolean;
   reminders?: FakeReminders;
   /** Codes in the QR view. */
   qr?: FakeQr[];
@@ -1899,6 +1904,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
     'rotate_file', 'read_again', 'show_in_folder', 'undo_filing', 'undo_import', 'removal_check', 'remove_file',
     'restore_removed', 'get_preview_text', 'get_page_image', 'get_page_count', 'shelf_summary',
     'list_shelf', 'recent_filings', 'search', 'money_get', 'money_set', 'money_undo',
+    'money_book', 'money_decide_double', 'money_save_csv',
     'qr_list', 'qr_open', 'qr_image', 'qr_open_link', 'qr_set_labels', 'qr_keep', 'qr_not_code',
   ]);
 
@@ -1907,6 +1913,62 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   for (const paper of money.papers) papers.set(paper.view.id, paper);
   const amounts = structuredClone(money.data);
   const unasked = new Map<number, string | null>();
+
+  // The 0.4 Money page's three commands, as `commands/money_book.rs` answers them.
+  const pageKind = (kind: string): BookPaper['docKind'] =>
+    kind === 'receipt' || kind === 'bill' ? kind : 'unknown';
+  const given = (): BookPaper[] => scenario.book?.papers ?? amounts.papers.map((p) => ({
+    ...p, docKind: pageKind(p.docKind), drawer: paperFor(p.id)?.view.shelf ?? null,
+  }));
+  for (const p of scenario.book?.papers ?? []) {
+    const paper = fake(p.id, p.docKind === 'bill' ? 'bill' : 'receipt', { store: p.store ?? undefined, item: p.item ?? undefined, date: p.date ?? '2026-12-01' });
+    paper.view = { ...paper.view, shelf: p.drawer, date: p.date, store: p.store, item: p.item, state: 'filed', path: `filed/${p.id}.${paper.view.ext}` };
+    papers.set(p.id, paper);
+  }
+  /** A made-up paper's saved record, before anything is typed over it. */
+  const givenRecord = (id: number): FakeMoneyRecord | null => {
+    const p = given().find((row) => row.id === id);
+    return p ? {
+      ...newMoneyRecord(p.docKind === 'unknown' ? 'unknown' : p.docKind), totalMinor: p.totalMinor, currency: p.currency,
+      places: p.places ?? (p.currency ? placesOf(p.currency) : 2), direction: p.moneyDirection, amountNeedsCheck: p.amountNeedsCheck,
+    } : null;
+  };
+  const answers = new Map<string, 'same' | 'different'>();
+  const answerKey = (ids: number[]) => [...ids].sort((a, b) => a - b).join();
+  const bookNow = (): Book => {
+    const unusable = scenario.book?.problems ?? [];
+    const rows = new Map(given().map((p) => [p.id, p]));
+    // Papers filed during the visit, once they have a record.
+    for (const [id, entry] of moved) {
+      if (!rows.has(id) && moneyRecords.has(entry.current.sha256)) {
+        rows.set(id, {
+          id, date: entry.current.date, store: entry.current.store, item: entry.current.item, type: null,
+          docKind: 'unknown', totalMinor: null, currency: null, moneyDirection: null, amountNeedsCheck: false,
+          drawer: entry.current.shelf,
+        });
+      }
+    }
+    const list: BookPaper[] = [];
+    for (const row of rows.values()) {
+      if (binned.has(row.id) || unusable.some((problem) => problem.id === row.id)) continue;
+      const view = moved.get(row.id)?.current ?? paperFor(row.id)?.view;
+      const record = view && moneyRecords.get(view.sha256);
+      const paper: BookPaper = record ? {
+        ...row, totalMinor: record.totalMinor, currency: record.currency, places: record.places,
+        moneyDirection: record.direction, amountNeedsCheck: record.amountNeedsCheck,
+        docKind: row.docKind === 'unknown' && record.docKind !== 'other' ? record.docKind : row.docKind,
+      } : { ...row, places: row.places ?? (row.currency ? placesOf(row.currency) : 2) };
+      if (paper.moneyDirection !== 'notPayment') list.push(paper);
+    }
+    const here = new Set(list.map((p) => p.id));
+    const doubles = (scenario.book?.doubles ?? amounts.doubles).flatMap((d) => {
+      const ids = d.ids.filter((id) => here.has(id));
+      const answer = answers.get(answerKey(d.ids)) ?? d.decision;
+      if (ids.length < 2 || answer === 'different') return [];
+      return [{ ...d, ids, countId: ids.includes(d.countId) ? d.countId : ids[0]!, decision: answer === 'same' ? 'same' as const : null }];
+    });
+    return structuredClone({ today: scenario.book?.today ?? amounts.today, papers: list, doubles, problems: unusable });
+  };
   const moneyPaperFor = (id: number): FakePaper | undefined => {
     const paper = paperFor(id);
     if (paper) return paper;
@@ -1926,6 +1988,9 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   };
   Object.assign(handlers, {
     money_list: () => structuredClone(amounts),
+    money_book: () => bookNow(),
+    money_save_csv: (a: Record<string, unknown>) =>
+      scenario.cancelSave ? null : joinPath([documents, sanitizeFullComponent(a.suggestedName as string)]),
     money_get: (a: Record<string, unknown>) => {
       const view = moneyViewFor(a.id as number);
       if ('error' in view) return failure(view.error.code, view.error.message);
@@ -1961,7 +2026,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       const kind = paper.suggestion.docKind;
       const store = live?.store ?? paper.suggestion.store ?? paper.view.store ?? null;
       const before = existing ? cloneRecord(existing) : undefined;
-      const record = existing ? cloneRecord(existing) : (() => {
+      const record = existing ? cloneRecord(existing) : givenRecord(id) ?? (() => {
         const reading = readingWithChoices(readingForSha(sha), kind, store);
         return reading ? recordFromReading(reading, kind) : newMoneyRecord(kind);
       })();
@@ -2035,9 +2100,16 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       return null;
     },
     money_decide_double: (a: Record<string, unknown>) => {
-      const double = amounts.doubles.find((d) => d.ids.join() === (a.ids as number[]).join());
-      if (!double) return failure('notFound');
-      double.decision = a.decision as typeof double.decision;
+      const ids = a.ids as number[];
+      const decision = a.decision as 'same' | 'different' | null;
+      const double = (scenario.book?.doubles ?? amounts.doubles).find((d) => answerKey(d.ids) === answerKey(ids));
+      if (!double) return failure('moneyFailed', 'That answer couldn’t be saved. Try again.');
+      if (decision) answers.set(answerKey(ids), decision);
+      else {
+        answers.delete(answerKey(ids));
+      }
+      // The older page reads the answer from its own list.
+      double.decision = decision;
       return null;
     },
   });

@@ -47,6 +47,8 @@ const scenario: Scenario = {
   textSize: setup.textSize,
   onlyCopy: setup.onlyCopy,
   noTrash: setup.noTrash,
+  book: setup.book,
+  cancelSave: setup.cancelSave,
   pageImage: (paper, maxPx) => drawPaper(paper, maxPx),
 };
 
