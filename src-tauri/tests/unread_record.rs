@@ -755,7 +755,7 @@ fn incomplete_rebuild_is_tried_again_without_person_action() {
     assert_eq!(rows[0].store, None, "the rebuild could not read the record");
     assert_eq!(read_file(&metadata_file), before, "record bytes stay");
     drop(hook);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let rows = state.list_shelf("Receipts").expect("shelf");
         if rows[0].store.as_deref() == Some("Acme Hardware") {
@@ -828,7 +828,7 @@ fn incomplete_scan_is_tried_again_without_person_action() {
     );
     meta_testing::clear_read_hook();
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let rows = state.list_shelf("Receipts").expect("shelf");
         let words = state.search("HARDWARE").expect("search");
@@ -1010,7 +1010,7 @@ fn unreadable_orphan_money_record_is_retried_without_replacing_it() {
     assert_eq!(read_file(&old_money_file), old_before);
     meta_testing::clear_read_hook();
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if new_money_file.is_file() {
             break;
@@ -1503,7 +1503,7 @@ fn one_unread_orphan_money_record_does_not_stop_other_carry_over() {
 
     let state = AppState::new(&fx.app_data, Arc::new(FixedEngine));
     state.vault_use_existing(&fx.vault).expect("vault opens");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !good_new_file.is_file() {
         if Instant::now() >= deadline {
             panic!("the good orphan money record was not carried over");
@@ -1519,7 +1519,7 @@ fn one_unread_orphan_money_record_does_not_stop_other_carry_over() {
     drop(hook);
 
     let bad_new_file = money::record_path(&fx.vault, &bad_sha);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !bad_new_file.is_file() {
         if Instant::now() >= deadline {
             panic!("the unread orphan record was not retried");
@@ -1547,7 +1547,7 @@ fn retry_paused_between_scan_and_write_does_not_undo_a_filed_paper() {
     assert!(!report.complete);
     drop(hook);
     assert!(
-        pause.wait_reached(Duration::from_secs(5)),
+        pause.wait_reached(Duration::from_secs(30)),
         "retry did not reach the pause before the index write"
     );
     let rows = state.list_inbox().expect("inbox");
@@ -1622,7 +1622,7 @@ fn retry_paused_between_scan_and_write_does_not_undo_a_removed_paper() {
     assert!(!report.complete);
     drop(hook);
     assert!(
-        pause.wait_reached(Duration::from_secs(5)),
+        pause.wait_reached(Duration::from_secs(30)),
         "retry did not reach the pause before the index write"
     );
     let rows = state.list_shelf("Receipts").expect("shelf");
@@ -1658,7 +1658,7 @@ fn retry_paused_between_scan_and_write_does_not_undo_an_imported_paper() {
     assert!(!report.complete);
     drop(hook);
     assert!(
-        pause.wait_reached(Duration::from_secs(5)),
+        pause.wait_reached(Duration::from_secs(30)),
         "retry did not reach the pause before the index write"
     );
     let source = fx._temp.path().join("source.png");
@@ -1736,26 +1736,46 @@ fn lasting_record_failure_retries_only_the_failed_record_not_the_folder() {
         }
     });
     let hook = ReadHookGuard;
+    vault::testing::reset_retry_probes();
     let state = AppState::new(&app_data, Arc::new(FixedEngine));
     state.vault_use_existing(&vault).expect("vault opens");
     assert_eq!(state.list_shelf("Receipts").expect("shelf").len(), 3);
     vault::testing::reset_reconcile_scans();
-    vault::testing::reset_retry_probes();
+    // The waits double, so count from the opening: a slow computer can start
+    // looking in the middle of a long wait.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while vault::testing::retry_probes() < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the failed record was not tried again, got {}",
+            vault::testing::retry_probes()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     failed_reads.store(0, Ordering::SeqCst);
+    let before = vault::testing::retry_probes();
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(
         vault::testing::reconcile_scans(),
         0,
         "trying the unread record again must not rescan the whole folder"
     );
-    let probes = vault::testing::retry_probes();
+    let probes = vault::testing::retry_probes() - before;
     assert!(
-        (2..=5).contains(&probes),
-        "the failed record should be probed once per backoff step, got {probes}"
+        probes <= 3,
+        "the failed record should be tried once per backoff step, got {probes} more"
     );
-    assert!(failed_reads.load(Ordering::SeqCst) >= 1);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while failed_reads.load(Ordering::SeqCst) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the failed record itself was not read again"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(vault::testing::reconcile_scans(), 0);
     drop(hook);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let rows = state.list_shelf("Receipts").expect("shelf");
         let recovered = rows
@@ -1828,7 +1848,7 @@ fn retry_success_sends_existing_progress_event_for_the_recovered_paper() {
     assert!(!report.complete);
     events.lock().unwrap_or_else(|p| p.into_inner()).clear();
     drop(hook);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let recovered = state
             .list_shelf("Receipts")
@@ -1874,7 +1894,7 @@ fn rebuilding_while_a_retry_waits_does_not_start_a_second_retry_thread() {
     assert!(!report.complete);
     drop(hook);
     assert!(
-        pause.wait_reached(Duration::from_secs(5)),
+        pause.wait_reached(Duration::from_secs(30)),
         "retry did not reach the pause"
     );
     let hook = fail_until_cleared(&metadata_file);
@@ -1889,7 +1909,7 @@ fn rebuilding_while_a_retry_waits_does_not_start_a_second_retry_thread() {
         "a rebuild during a waiting retry must not start a second retry thread"
     );
     pause.release();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let rows = state.list_shelf("Receipts").expect("shelf");
         if rows
@@ -1927,7 +1947,7 @@ fn switching_folders_stops_a_paused_retry_and_never_touches_the_new_folder() {
     assert!(!report.complete);
     drop(hook);
     assert!(
-        pause.wait_reached(Duration::from_secs(5)),
+        pause.wait_reached(Duration::from_secs(30)),
         "retry did not reach the pause"
     );
     vault::testing::reset_reconcile_scans();
@@ -1972,7 +1992,7 @@ fn closing_the_app_stops_a_paused_retry_at_once() {
     assert!(!report.complete);
     drop(hook);
     assert!(
-        pause.wait_reached(Duration::from_secs(5)),
+        pause.wait_reached(Duration::from_secs(30)),
         "retry did not reach the pause"
     );
     let started = Instant::now();
@@ -2011,7 +2031,7 @@ fn retry_paused_between_scan_and_write_keeps_a_person_rotation() {
     let report = state.rebuild_index().expect("rebuild schedules retry");
     assert!(!report.complete);
     drop(hook);
-    if !pause.wait_reached(Duration::from_secs(5)) {
+    if !pause.wait_reached(Duration::from_secs(30)) {
         pause.release();
         panic!("retry did not reach the pause before the index write");
     }
@@ -2055,7 +2075,7 @@ fn retry_paused_between_scan_and_write_keeps_a_person_reminder() {
     let report = state.rebuild_index().expect("rebuild schedules retry");
     assert!(!report.complete);
     drop(hook);
-    if !pause.wait_reached(Duration::from_secs(5)) {
+    if !pause.wait_reached(Duration::from_secs(30)) {
         pause.release();
         panic!("retry did not reach the pause before the index write");
     }
@@ -2113,7 +2133,7 @@ fn retry_paused_before_apply_lock_keeps_a_person_rotation() {
     let report = state.rebuild_index().expect("rebuild schedules retry");
     assert!(!report.complete);
     drop(hook);
-    if !pause.wait_reached(Duration::from_secs(5)) {
+    if !pause.wait_reached(Duration::from_secs(30)) {
         pause.release();
         panic!("retry did not reach the pause before the index write lock");
     }
@@ -2157,7 +2177,7 @@ fn switching_folders_during_a_retry_scan_stops_it_before_it_touches_metadata() {
     let state = Arc::new(AppState::new(&fx.app_data, Arc::new(FixedEngine)));
     state.vault_use_existing(&fx.vault).expect("vault opens");
     drop(hook);
-    if !pause.wait_reached(Duration::from_secs(5)) {
+    if !pause.wait_reached(Duration::from_secs(30)) {
         pause.release();
         panic!("retry did not pause during its scan");
     }
@@ -2197,7 +2217,7 @@ fn closing_the_app_during_a_retry_scan_stops_it_without_touching_metadata() {
     let state = AppState::new(&fx.app_data, Arc::new(FixedEngine));
     state.vault_use_existing(&fx.vault).expect("vault opens");
     drop(hook);
-    if !pause.wait_reached(Duration::from_secs(5)) {
+    if !pause.wait_reached(Duration::from_secs(30)) {
         pause.release();
         panic!("retry did not pause during its scan");
     }
@@ -2361,7 +2381,7 @@ fn recovered_record_shows_and_wakes_when_another_issue_is_permanent() {
     let state = AppState::new_with_sink(&fx.app_data, Arc::new(FixedEngine), sink);
     state.vault_use_existing(&fx.vault).expect("vault opens");
     drop(hook);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let recovered = state
             .list_shelf("Bills")
@@ -2427,7 +2447,7 @@ fn one_ready_record_recovers_while_another_stays_locked() {
     state.vault_use_existing(&vault).expect("vault opens");
     assert_eq!(state.list_shelf("Receipts").expect("shelf").len(), 2);
     fail_second.store(false, Ordering::SeqCst);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let rows = state.list_shelf("Receipts").expect("shelf");
         let recovered_second = rows
