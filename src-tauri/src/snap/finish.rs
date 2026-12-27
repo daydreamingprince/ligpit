@@ -3,7 +3,8 @@
 
 use super::crypto;
 use super::image::ImageKind;
-use super::types::{PhotoImporter, SnapError, UploadedSnap};
+use super::protocol::UploadMeta;
+use super::types::{Limits, PhotoImporter, SnapError, UploadedSnap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -45,4 +46,41 @@ impl Drop for FinishedUpload {
     fn drop(&mut self) {
         crypto::wipe(&mut self.data);
     }
+}
+
+pub(crate) struct Upload {
+    pub(crate) meta: UploadMeta,
+    pub(crate) kind: ImageKind,
+    pub(crate) data: Vec<u8>,
+    pub(crate) next_index: u32,
+}
+
+impl Upload {
+    pub(crate) fn drop_data(&mut self) {
+        crypto::wipe(&mut self.data);
+    }
+}
+
+pub(crate) fn validate_meta(meta: &UploadMeta, limits: &Limits) -> Result<(), SnapError> {
+    if meta.size == 0 || meta.size > limits.max_photo_bytes {
+        return Err(SnapError::TooLarge);
+    }
+    if meta.pieces == 0 || meta.pieces != protocol::pieces_for_size(meta.size) {
+        return Err(SnapError::BadMetadata);
+    }
+    if ImageKind::from_mime(&meta.mime).is_none() {
+        return Err(SnapError::UnsupportedType);
+    }
+    let name = &meta.name;
+    if name.is_empty()
+        || name.chars().count() > 200
+        || name == "."
+        || name == ".."
+        || name
+            .chars()
+            .any(|ch| ch == '/' || ch == '\\' || ch == '\0' || ch.is_control())
+    {
+        return Err(SnapError::BadMetadata);
+    }
+    Ok(())
 }

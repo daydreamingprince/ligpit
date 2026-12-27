@@ -2181,3 +2181,78 @@ fn connections_are_capped_per_peer_and_default_to_sixteen() {
         server.shutdown().await;
     });
 }
+
+#[test]
+fn unfinished_uploads_are_limited_and_bad_ones_are_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let inbox = dir.path().join("Inbox");
+    let temp = dir.path().join("tmp");
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let make = |max_session_bytes: u64| {
+        let mut options = SessionOptions::new(inbox.clone(), temp.clone());
+        options.secret = Some(fixed(0x11));
+        options.server_random = Some(fixed(0x22));
+        options.clock = Some(FakeClock::new());
+        options.limits = Limits {
+            max_photo_bytes: 200,
+            max_photos: 10,
+            max_session_bytes,
+            max_failed_proofs: 5,
+        };
+        let mut session = Session::with_options(options).unwrap();
+        pair(&mut session, &fixed(0x33));
+        session
+    };
+    let mut capped = make(1000);
+    let one = fixed_id(0x61);
+    let two = fixed_id(0x62);
+    let three = fixed_id(0x63);
+    capped
+        .open_piece(&one, 0, &seal_meta(&one, "one.jpg", "image/jpeg", 150, 1))
+        .unwrap();
+    capped
+        .open_piece(&two, 0, &seal_meta(&two, "two.jpg", "image/jpeg", 100, 1))
+        .unwrap();
+    assert_eq!(
+        capped
+            .open_piece(
+                &three,
+                0,
+                &seal_meta(&three, "three.jpg", "image/jpeg", 50, 1)
+            )
+            .unwrap_err(),
+        SnapError::SessionFull
+    );
+    assert_eq!(capped.upload_count(), 2);
+
+    let mut bytes = make(200);
+    let a = fixed_id(0x71);
+    let b = fixed_id(0x72);
+    bytes
+        .open_piece(&a, 0, &seal_meta(&a, "a.jpg", "image/jpeg", 150, 1))
+        .unwrap();
+    assert_eq!(
+        bytes
+            .open_piece(&b, 0, &seal_meta(&b, "b.jpg", "image/jpeg", 100, 1))
+            .unwrap_err(),
+        SnapError::SessionFull
+    );
+    assert_eq!(bytes.upload_count(), 1);
+
+    let mut bad = test_session(&inbox, &temp, FakeClock::new());
+    pair(&mut bad, &fixed(0x33));
+    let id = fixed_id(0x79);
+    let junk = b"not an image at all";
+    start_upload(&mut bad, &id, "broken.jpg", "image/jpeg", junk).unwrap();
+    send_data_pieces(&mut bad, &id, junk).unwrap();
+    assert_eq!(
+        bad.finish_upload(&id).unwrap_err(),
+        SnapError::UnsupportedType
+    );
+    assert_eq!(bad.upload_count(), 0, "failed photo bytes must be dropped");
+    assert_eq!(
+        bad.finish_upload(&id).unwrap_err(),
+        SnapError::UnknownUpload
+    );
+}
