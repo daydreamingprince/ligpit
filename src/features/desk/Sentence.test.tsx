@@ -9,12 +9,12 @@ import { Sentence } from './Sentence';
 
 afterEach(cleanup);
 
-function Harness({ paper, onFile = () => {} }: { paper: FakePaper; onFile?: () => void }) {
+function Harness({ paper, onFile = () => {}, onPdfPages }: { paper: FakePaper; onFile?: () => void; onPdfPages?: () => void }) {
   const [edits, setEdits] = useState<Edits>({});
   const model = buildPaper(paper.view, paper.suggestion, edits, false);
   return (
     <Sentence
-      paper={model} edits={edits} menuOpen={false} nudge={false} slowRead={false}
+      paper={model} edits={edits} menuOpen={false} nudge={false} slowRead={false} onPdfPages={onPdfPages}
       onEdit={(patch) => setEdits((now) => ({ ...now, ...patch }))} onRestore={setEdits}
       onShelf={(shelf) => setEdits((now) => ({ ...now, shelf }))} onMenu={() => {}} onByHand={() => {}} onFile={onFile} onDone={() => {}}
     />
@@ -166,6 +166,25 @@ describe('Sentence', () => {
   it('asks for no amount yet', () => {
     render(<Harness paper={fake(1, 'receipt')} />);
     expect(sentence()).not.toMatch(/amount|\$/i);
+  });
+
+  it('offers PDF pages with its hint, keeping the drawer hint first', () => {
+    const onPdfPages = vi.fn();
+    render(<Harness paper={fake(1, 'warranty')} onPdfPages={onPdfPages} />);
+    fireEvent.click(screen.getByRole('button', { name: 'PDF pages' }));
+    expect(onPdfPages).toHaveBeenCalledOnce();
+    expect(document.querySelector('.hint')).toHaveTextContent('Split it, join it, turn or remove pages.');
+    cleanup();
+
+    render(<Harness paper={fake(1, 'missing', { shelf: undefined, ext: 'pdf' })} onPdfPages={onPdfPages} />);
+    expect(screen.getByRole('button', { name: 'PDF pages' })).toBeInTheDocument();
+    expect(document.querySelector('.hint')).toHaveTextContent('Press 1 to 6 to choose a drawer.');
+  });
+
+  it('keeps the usual hint and no PDF pages button when not asked', () => {
+    render(<Harness paper={fake(1, 'warranty')} />);
+    expect(screen.queryByRole('button', { name: 'PDF pages' })).toBeNull();
+    expect(document.querySelector('.hint')).toHaveTextContent('Underlined words can be changed.');
   });
 });
 

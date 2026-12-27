@@ -126,6 +126,15 @@ test('opened papers are closed when the papers are chosen again and when the scr
   expect(closePdfs).toHaveBeenCalledWith(['a']);
 });
 
+test('the choosing screen does not ask for page pictures before a paper is open', async () => {
+  const pageImage = vi.fn(async () => new ArrayBuffer(0));
+  const base = core(saved);
+  render(<PdfDesk core={{ ...base, pageImage }} />);
+  await screen.findByRole('button', { name: /bill/ });
+  expect(document.querySelector('.pdf-papers canvas')).toBeNull();
+  expect(pageImage).not.toHaveBeenCalled();
+});
+
 test('unknown codes are read as the fallback', () => {
   expect(refusalCode(new Error('no'), 'saveFailed')).toBe('saveFailed');
   expect(refusalCode({ code: 'toString' }, 'saveFailed')).toBe('saveFailed');

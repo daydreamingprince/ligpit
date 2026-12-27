@@ -8,6 +8,7 @@ import { buildPaper } from '../features/desk/paperModel';
 import { isCurrency, placesOf } from '../features/money/money';
 import { moneyDemo, type MoneyDemo } from './moneyDemo';
 import { fake, type FakePaper } from './papers';
+import { PRETEND_PASSWORD } from '../features/pdftools/pretend';
 import { fakeReminders, type FakeReminders } from '../features/reminders/fake';
 import { createQrRegistry, drawQr, IMAGE_EXT, type FakeQr } from './fakeQr';
 
@@ -109,6 +110,12 @@ export const FAILURE_MESSAGES: Record<string, string> = {
   readFailed: "This file's text couldn't be read.",
   unreadable: "This file couldn't be opened.",
   needsPassword: 'This PDF needs its password.',
+  wrongPassword: "That password didn't open this PDF.",
+  pdfUnreadable: "This PDF couldn't be read.",
+  pdfTooLarge: 'This PDF is too large to open.',
+  fileMoved: 'This PDF has moved or changed since it was listed.',
+  pageOutOfRange: "This page isn't in the file.",
+  invalidSize: 'Choose a size between 1 and 3500 pixels.',
   unsupported: "Ligpit can't read this type of file.",
   noTrash: 'There’s no Trash on this drive, so nothing was removed. The file is where it was.',
   searchFailed: 'Search isn’t ready. Try again in a moment.',
@@ -456,6 +463,34 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   /** A paper in a drawer as filed, not as it was before. */
   const asKept = (id: number): FileView | undefined =>
     moved.get(id)?.current ?? findDrawn(id)?.view ?? resolveView(id);
+  const openedPdfs = new Map<number, { path: string; sha256: string; bytes: number; pages: number }>();
+  const pdfRows = (): { id: number; view: FileView }[] => {
+    const rows = new Map<number, FileView>();
+    const add = (view: FileView) => {
+      if (binned.has(view.id) || rows.has(view.id) || view.ext.toLowerCase() !== 'pdf') return;
+      rows.set(view.id, view);
+    };
+    for (const view of inbox) add(moved.get(view.id)?.current ?? view);
+    for (const shelf of SHELVES) {
+      for (const entry of moved.values()) if (entry.shelf === shelf) add(entry.current);
+      for (const view of already(shelf)) add(view);
+    }
+    return [...rows.entries()].map(([id, view]) => ({ id, view }));
+  };
+  const parsePdfId = (raw: unknown): number | null => {
+    if (typeof raw !== 'string' || !/^-?\d+$/.test(raw)) return null;
+    const parsed = Number(raw);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  };
+  const pdfFolder = (path: string) => {
+    const at = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+    return at < 0 ? '' : path.slice(0, at);
+  };
+  const pdfName = (view: FileView) => {
+    if (view.filename) return view.filename;
+    const at = Math.max(view.path.lastIndexOf('/'), view.path.lastIndexOf('\\'));
+    return at < 0 ? view.path : view.path.slice(at + 1);
+  };
   const textOf = (id: number) => {
     const p = paperFor(id)!;
     return [p.suggestion.store, p.suggestion.item, 'Total 12.00', 'Keep this for your records.'].filter(Boolean).join('\n');
@@ -998,6 +1033,61 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
       return { vaultPath: status.vault, mute, textSize };
     },
     list_inbox: () => inbox,
+    list_pdfs: () => pdfRows().map(({ id, view }) => {
+      const locked = view.ocrState === 'needsPassword';
+      const gone = !!paperFor(id)?.gone;
+      return {
+        id: String(id),
+        name: pdfName(view),
+        folder: pdfFolder(view.path),
+        pages: gone || locked ? null : scenario.pageCount ?? 1,
+        locked,
+      };
+    }),
+    open_pdf: (a) => {
+      const id = parsePdfId(a.id);
+      if (id === null) return failure('fileMoved');
+      if (binned.has(id) || paperFor(id)?.gone) return failure('fileMoved');
+      const view = resolveView(id);
+      if (!view) return failure('fileMoved');
+      if (view.ext.toLowerCase() !== 'pdf') return failure('pdfUnreadable');
+      const locked = view.ocrState === 'needsPassword';
+      if (locked && a.password !== PRETEND_PASSWORD) return failure('wrongPassword');
+      const count = scenario.pageCount ?? 1;
+      openedPdfs.set(id, { path: view.path, sha256: view.sha256, bytes: view.bytes, pages: count });
+      return {
+        pages: Array.from({ length: count }, (_, index) => ({ paper: String(id), index, damaged: false })),
+        losses: locked ? ['password'] : [],
+      };
+    },
+    get_pdf_page_image: (a) => {
+      const maxPx = a.maxPx as number;
+      if (typeof maxPx !== 'number' || !Number.isFinite(maxPx) || maxPx <= 0) return failure('invalidSize');
+      const cap = Math.min(maxPx, 3500);
+      const id = parsePdfId(a.id);
+      if (id === null) return failure('notFound');
+      const entry = openedPdfs.get(id);
+      if (!entry) return failure('notFound');
+      const page = a.page as number;
+      if (typeof page !== 'number' || !Number.isInteger(page) || page < 0 || page >= entry.pages) {
+        return failure('pageOutOfRange');
+      }
+      if (binned.has(id) || paperFor(id)?.gone) return failure('fileMoved');
+      const view = resolveView(id);
+      if (!view || view.path !== entry.path || view.sha256 !== entry.sha256 || view.bytes !== entry.bytes) {
+        return failure('fileMoved');
+      }
+      const paper = paperFor(id);
+      if (!paper) return failure('notFound');
+      return scenario.pageImage ? scenario.pageImage({ ...paper, view }, cap) : failure('unreadable');
+    },
+    close_pdfs: (a) => {
+      for (const raw of a.ids as string[]) {
+        const id = parsePdfId(raw);
+        if (id !== null) openedPdfs.delete(id);
+      }
+      return null;
+    },
     shelf_summary: () => shelves.map((s) => ({ ...s })),
     suggest_file: (a) => {
       const described = describeOne(a.id as number, a.edits as FileEdits | undefined);
@@ -1897,7 +1987,7 @@ export function installFakeCore(scenario: Scenario = {}): FakeCore {
   const needsSession = new Set([
     'list_inbox', 'get_file', 'suggest_file', 'describe_files', 'file_file', 'move_file', 'rename_file',
     'rotate_file', 'read_again', 'show_in_folder', 'undo_filing', 'undo_import', 'removal_check', 'remove_file',
-    'restore_removed', 'get_preview_text', 'get_page_image', 'get_page_count', 'shelf_summary',
+    'restore_removed', 'get_preview_text', 'get_page_image', 'get_page_count', 'list_pdfs', 'open_pdf', 'get_pdf_page_image', 'shelf_summary',
     'list_shelf', 'recent_filings', 'search', 'money_get', 'money_set', 'money_undo',
     'qr_list', 'qr_open', 'qr_image', 'qr_open_link', 'qr_set_labels', 'qr_keep', 'qr_not_code',
   ]);

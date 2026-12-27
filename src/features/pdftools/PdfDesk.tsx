@@ -1,5 +1,5 @@
 // PDF pages on the desk. The one idea: what lies on the desk is the new file, page by page,
-// and each run of pages between cuts is one file. Not reachable from the app yet.
+// and each run of pages between cuts is one file.
 import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { LOSSES, REFUSALS, refusalCode, type Loss, type OpenPdf, type PdfCore, type PdfPaper, type RefusalCode } from './core';
 import { EMPTY, files, removed, step, type Sheet } from './layout';
@@ -126,7 +126,10 @@ export function PdfDesk({ core, start = [], onExit = () => {} }: { core: PdfCore
                 <li key={paper.id} className={at < 0 ? '' : 'picked'}>
                   <button type="button" className="pdf-paper" aria-pressed={at >= 0} onClick={() => { setRefused({}); setPicked(at < 0 ? [...picked, paper.id] : picked.filter((id) => id !== paper.id)); }}>
                     <span className="pdf-thumb">
-                      {paper.locked && !opened[paper.id] ? <span className="pdf-locked">Locked</span> : why === 'pdfUnreadable' ? <span className="pdf-locked">Damaged</span> : <PageImage core={core} page={{ paper: paper.id, index: 0, damaged: false }} />}
+                      {paper.locked && !opened[paper.id] ? <span className="pdf-locked">Locked</span>
+                        : why === 'pdfUnreadable' ? <span className="pdf-locked">Damaged</span>
+                          : opened[paper.id] ? <PageImage core={core} page={{ paper: paper.id, index: 0, damaged: false }} />
+                            : <span className="pdf-plain" aria-hidden="true" />}
                     </span>
                     <span className="pdf-paper-name">{breakable(stemOf(paper.name))}</span>
                     <span className="pdf-note">{why === 'pdfUnreadable' ? 'Cannot be opened' : count ? pagesText(count) : 'Needs a password'}</span>

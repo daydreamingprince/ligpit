@@ -39,6 +39,7 @@ interface Props {
   onChanged?: (file: FileView) => void;
   /** The engine could not find the Ligpit folder. */
   onNoFolder?: () => void;
+  onPdfPages?: () => void;
 }
 
 const busy = (state: FileView['ocrState'] | PreviewText['state']) => state === 'queued' || state === 'running';
@@ -51,7 +52,7 @@ function TurnIcon({ left }: { left?: boolean }) {
   );
 }
 
-export function Preview({ id, withText, query, onClose, onChanged, onNoFolder }: Props) {
+export function Preview({ id, withText, query, onClose, onChanged, onNoFolder, onPdfPages }: Props) {
   const [file, setFile] = useState<FileView | null>(null);
   const [gone, setGone] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -289,6 +290,9 @@ export function Preview({ id, withText, query, onClose, onChanged, onNoFolder }:
         </div>
         {!gone && !locked && (
           <div className="preview-tools">
+            {pdf && onPdfPages && (
+              <button type="button" className="tb" onClick={onPdfPages}>PDF pages</button>
+            )}
             {pages > 1 && (
               <>
                 <button type="button" className="tb" aria-disabled={page === 0} onClick={() => turn(-1)}>Previous page</button>

@@ -7,8 +7,9 @@
 .pdf-paper { position: relative; display: flex; flex-direction: column; gap: var(--space-2); width: 100%; padding: var(--space-3); border-radius: var(--radius-lg); border: 2px solid transparent; }
 .pdf-papers .picked .pdf-paper { border-color: var(--color-accent); background: var(--color-paper); }
 .pdf-thumb { display: grid; place-items: center; height: 190px; }
-.pdf-thumb canvas, .pdf-locked { height: 190px; width: auto; aspect-ratio: 240 / 340; box-shadow: var(--shadow-sheet); }
+.pdf-thumb canvas, .pdf-locked, .pdf-plain { height: 190px; width: auto; aspect-ratio: 240 / 340; box-shadow: var(--shadow-sheet); }
 .pdf-locked { display: grid; place-items: center; background: var(--color-kraft); color: var(--color-kraft-ink); font-weight: var(--weight-semibold); }
+.pdf-plain { display: block; background: var(--color-sheet); border-radius: 2px; }
 .pdf-paper-name { font-family: var(--font-mono); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .pdf-order { position: absolute; top: 4px; right: 4px; display: grid; place-items: center; min-width: 28px; height: 28px; border-radius: 99px; background: var(--color-accent); color: var(--color-on-accent); font-weight: var(--weight-semibold); }
 .pdf-unlock { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-2); padding: var(--space-3); background: var(--color-paper); border-radius: var(--radius-md); box-shadow: var(--shadow-low); font-size: var(--text-sm); }
@@ -123,7 +124,7 @@
   .pdf-choose { padding: var(--space-2) var(--space-4); }
   .pdf-papers { grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
   .pdf-thumb { height: 130px; }
-  .pdf-thumb canvas, .pdf-locked { height: 130px; }
+  .pdf-thumb canvas, .pdf-locked, .pdf-plain { height: 130px; }
   .pdf-foot { padding-block: var(--space-1); }
   .pdf-table { padding: var(--space-2) var(--space-3) 24px; }
   .pdf-hand { margin: var(--space-1) var(--space-2) 0; padding: var(--space-1); gap: 4px; }
@@ -146,7 +147,7 @@
   .pdf-papers .picked .pdf-paper { padding: 10px; }
   .pdf-papers .picked .pdf-note { color: CanvasText; }
   .pdf-order { forced-color-adjust: none; background: Highlight; color: HighlightText; }
-  .pdf-page > *, .pdf-thumb canvas, .pdf-filed-paper, .pdf-stack { outline: 1px solid CanvasText; }
+  .pdf-page > *, .pdf-thumb canvas, .pdf-plain, .pdf-filed-paper, .pdf-stack { outline: 1px solid CanvasText; }
   .pdf-locked, .pdf-hand, .pdf-label, .pdf-lands, .pdf-unlock { border: 1px solid CanvasText; }
   .pdf-slip { border-left: 1px solid CanvasText; }
   .pdf-table section.torn-above, .pdf-table section.torn-below { filter: none; border: 1px solid CanvasText; }

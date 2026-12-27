@@ -77,7 +77,7 @@ describe('the keys card matches the code', () => {
       'AboutScreen.tsx', 'WhatsNew.tsx', 'FolderNotices.tsx', 'UpdateSlip.tsx',
       // The three places move about their own lists and menus; the card lists what works everywhere.
       'ComingUp.tsx', 'MoneyMenu.tsx', 'MoneyPage.tsx', 'QrView.tsx', 'ReminderEditor.tsx', 'ReminderTimes.tsx',
-      // The PDF pages screen, not reachable from the app yet: its keys are named on the screen.
+      // The PDF pages screen: its keys are named on the screen.
       'PdfDesk.tsx',
       // Only stops a held key from acting twice.
       'FiledSentence.tsx',

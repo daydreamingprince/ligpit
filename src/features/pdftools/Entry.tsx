@@ -1,5 +1,5 @@
-// The three ways in, drawn as they would look. The app does not have them yet: these are
-// pictures for the owner, built from the classes 0.2 already uses.
+// The three ways in, drawn as they would look. The app has the desk and filed ways in; the
+// drop drawing remains a picture for the owner, built from the classes 0.2 already uses.
 import { useState } from 'react';
 import type { PdfCore } from './core';
 import { PageImage } from './PageImage';

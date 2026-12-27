@@ -1,4 +1,4 @@
-// Scenes for the PDF pages screens, which the app itself does not open yet.
+// Scenes for the PDF pages screens.
 import type { Way } from '../features/pdftools/Entry';
 import type { PretendOptions } from '../features/pdftools/pretend';
 

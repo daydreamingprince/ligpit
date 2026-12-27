@@ -11,13 +11,17 @@ export function PageImage({ core, page, maxPx = 340 }: { core: PdfCore; page: Pd
     const el = canvas.current!;
     let gone = false;
     const load = async () => {
-      const bitmap = await createImageBitmap(new Blob([await core.pageImage({ paper, index, damaged }, maxPx)]));
-      if (!gone) {
-        el.width = bitmap.width;
-        el.height = bitmap.height;
-        el.getContext('2d')?.drawImage(bitmap, 0, 0);
+      try {
+        const bitmap = await createImageBitmap(new Blob([await core.pageImage({ paper, index, damaged }, maxPx)]));
+        if (!gone) {
+          el.width = bitmap.width;
+          el.height = bitmap.height;
+          el.getContext('2d')?.drawImage(bitmap, 0, 0);
+        }
+        bitmap.close();
+      } catch {
+        // A page that cannot be drawn stays blank; refusals are shown where the page is used.
       }
-      bitmap.close();
     };
     if (typeof IntersectionObserver === 'undefined') void load();
     const seen = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((entries) => {
