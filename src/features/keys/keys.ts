@@ -3,7 +3,7 @@
 import { PLACES as SHELL_PLACES } from '../shell/places';
 
 /** The code that handles the keys, named after where it lives. */
-export type Handler = 'app' | 'card' | 'word' | 'menu' | 'grid' | 'drawer' | 'search' | 'preview' | 'layer' | 'size' | 'remove';
+export type Handler = 'app' | 'card' | 'word' | 'menu' | 'grid' | 'drawer' | 'search' | 'preview' | 'money' | 'layer' | 'size' | 'remove';
 
 export type Place = 'desk' | 'empty' | 'grid' | 'drawer' | 'search' | 'preview' | 'coming' | 'money' | 'qr';
 
@@ -80,6 +80,15 @@ export const GROUPS = {
       row('Zoom in', '+', '='), row('Zoom out', '-'), row('Fit the page', '0'), row('Close', 'Escape', ' '),
     ],
   },
+  money: {
+    title: 'In Money', from: 'money',
+    rows: [
+      row('Month or year', 'y'), row('Spending or Money in', 'i'), row('Cover amounts', 'h'),
+      row('Settle them one by one', 's'), row('Month or year before', 'ArrowLeft'), row('Month or year after', 'ArrowRight'),
+      row('Move between lines', 'ArrowUp', 'ArrowDown'), row('Back to desk', 'Escape'),
+      row('Print', 'Mod+p'), row('Undo the last change', 'Mod+z'),
+    ],
+  },
   size: {
     title: 'Text size', from: 'size',
     rows: [row('Bigger text', 'Mod++'), row('Smaller text', 'Mod+-'), row('Text at 100%', 'Mod+0')],
@@ -101,7 +110,7 @@ export const PLACES: Record<Place, { title: string; groups: Name[] }> = {
   search: { title: 'Keys in search', groups: ['search', 'layer', 'size', 'card'] },
   preview: { title: 'Keys in the large view', groups: ['preview', 'remove', 'layer', 'size', 'card'] },
   coming: { title: 'Keys in Coming Up', groups: ['anywhere', 'size', 'card'] },
-  money: { title: 'Keys in Money', groups: ['anywhere', 'size', 'card'] },
+  money: { title: 'Keys in Money', groups: ['money', 'anywhere', 'size', 'card'] },
   qr: { title: 'Keys in QR codes', groups: ['anywhere', 'size', 'card'] },
 };
 

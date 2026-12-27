@@ -31,6 +31,7 @@ const HANDLERS: Record<Handler, () => string> = {
   search: () => part('Search.tsx', 'const keys = ', 'const layer'),
   // The lines above the first mark only stop a held key on a button.
   preview: () => part('Preview.tsx', "if (event.key === 'Escape'", 'const layer'),
+  money: () => part('MoneyBook.tsx', 'const keys = (event: KeyboardEvent) => {', "window.addEventListener('keydown', keys)"),
   layer: () => part('useLayer.ts', 'const onKeyDown', 'return {'),
   remove: () => part('RemoveLayer.tsx', 'const keys = (event: KeyboardEvent) => {', "window.addEventListener('keydown', keys, true)"),
   size: () => part('textSize.ts', 'function keys(', 'export async function startTextSize'),
@@ -70,13 +71,13 @@ describe('the keys card matches the code', () => {
     expect(listening).toEqual([
       // Listed on the card.
       'App.tsx', 'KeysButton.tsx', 'Preview.tsx', 'textSize.ts', 'TextSizeButton.tsx', 'Search.tsx', 'Sentence.tsx', 'ShelfView.tsx', 'WaitingGrid.tsx', 'useLayer.ts',
-      'RemoveLayer.tsx',
+      'RemoveLayer.tsx', 'MoneyBook.tsx',
       // Their own screens, with Esc and Tab only, where the card does not open. UpdateSlip handles
       // Escape only when the key comes from inside its own slip, so it never takes the key from Search,
       // an open drawer, the remove question or the desk.
       'AboutScreen.tsx', 'WhatsNew.tsx', 'FolderNotices.tsx', 'UpdateSlip.tsx',
-      // The three places move about their own lists and menus; the card lists what works everywhere.
-      'ComingUp.tsx', 'MoneyMenu.tsx', 'MoneyPage.tsx', 'MoneyBook.tsx', 'QrView.tsx', 'ReminderEditor.tsx', 'ReminderTimes.tsx',
+      // The other places move about their own lists and menus; the card lists what works everywhere.
+      'ComingUp.tsx', 'MoneyMenu.tsx', 'MoneyPage.tsx', 'QrView.tsx', 'ReminderEditor.tsx', 'ReminderTimes.tsx',
       // Only stops a held key from acting twice.
       'FiledSentence.tsx',
       // Only wakes the sound device.
@@ -100,6 +101,16 @@ describe('the keys card', () => {
     await press('Escape');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByText('before')).toHaveFocus();
+  });
+
+  it('lists Money’s own keys on the card in Money, in the page’s words', async () => {
+    render(<><div className="money" /><KeysButton mac /></>);
+    await press('?');
+    const card = screen.getByRole('dialog', { name: 'Keys in Money' });
+    for (const words of [
+      'In Money', 'Month or year', 'Spending or Money in', 'Cover amounts', 'Settle them one by one',
+      'Month or year before', 'Month or year after', 'Move between lines', 'Back to desk', 'Print', 'Undo the last change',
+    ]) expect(card.textContent, words).toContain(words);
   });
 
   it('says Ctrl on Windows, opens from its button, and closes on a press outside', async () => {

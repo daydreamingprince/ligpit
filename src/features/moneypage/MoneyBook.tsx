@@ -206,21 +206,22 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
     const keys = (event: KeyboardEvent) => {
       if (under || event.defaultPrevented || event.altKey) return;
       const target = event.target as HTMLElement;
-      const key = event.key.toLowerCase();
+      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+      const command = event.metaKey || event.ctrlKey;
       if (target.closest?.('[role="dialog"]')) return;
       const typing = target.matches?.('input, textarea, [contenteditable]');
-      if (event.metaKey || event.ctrlKey) {
+      if (command) {
         if (event.shiftKey || typing) return;
-        if (key === 'z') {
+        if (command && key === 'z') {
           event.preventDefault();
           if (!event.repeat) void undo();
-        } else if (key === 'p' && core.print) {
+        } else if (command && key === 'p' && core.print) {
           event.preventDefault();
           print();
         }
         return;
       }
-      if (key === 'escape') {
+      if (key === 'Escape') {
         event.preventDefault();
         if (chosen || round) close();
         else onBack();
@@ -229,16 +230,16 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
       if (typing) return;
       // While a paper is being settled, the other keys must not turn the page under it.
       if (target.closest?.('.mp-settle') && key !== 'h') return;
-      if (key === 'arrowleft' || key === 'arrowright') {
+      if (key === 'ArrowLeft' || key === 'ArrowRight') {
         event.preventDefault();
-        step(key === 'arrowleft' ? -1 : 1);
+        step(key === 'ArrowLeft' ? -1 : 1);
         focusLine(null);
-      } else if (key === 'arrowup' || key === 'arrowdown') {
+      } else if (key === 'ArrowUp' || key === 'ArrowDown') {
         const lines = [...(page.current?.querySelectorAll<HTMLElement>('.mp-line') ?? [])];
         if (!lines.length) return;
         event.preventDefault();
         const at = lines.indexOf(document.activeElement as HTMLElement);
-        lines[at < 0 ? 0 : Math.max(0, Math.min(lines.length - 1, at + (key === 'arrowup' ? -1 : 1)))]!.focus();
+        lines[at < 0 ? 0 : Math.max(0, Math.min(lines.length - 1, at + (key === 'ArrowUp' ? -1 : 1)))]!.focus();
       } else if (key === 'y') look(view === 'year' ? 'month' : 'year');
       else if (key === 'i') flip(way === 'in' ? 'out' : 'in');
       else if (key === 'h') cover();

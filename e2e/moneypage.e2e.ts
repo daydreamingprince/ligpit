@@ -67,6 +67,19 @@ test('a month and a year add up each currency on its own', async ({ page }) => {
   await expect(total(page, 'TOTAL PHP')).toHaveText('₱300.00');
 });
 
+test('the keys card lists Money’s own keys in the page’s words', async ({ page }) => {
+  await openMoney(page);
+  await page.keyboard.press('?');
+  const card = page.getByRole('dialog', { name: 'Keys in Money' });
+  await expect(card).toBeVisible();
+  for (const words of [
+    'In Money', 'Month or year', 'Spending or Money in', 'Cover amounts', 'Settle them one by one',
+    'Month or year before', 'Month or year after', 'Move between lines', 'Back to desk', 'Print', 'Undo the last change',
+  ]) await expect(card, words).toContainText(words);
+  await page.keyboard.press('Escape');
+  await expect(card).toHaveCount(0);
+});
+
 test('a doubtful paper is settled, counted, and taken back', async ({ page }) => {
   await openMoney(page);
   await side(page).getByRole('button', { name: /Settle them one by one/ }).click();
