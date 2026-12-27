@@ -888,3 +888,93 @@ fn production_csp_capabilities_and_page_commands_allow_no_outside_connection_or_
     visit(&manifest_dir.join("../src"), &mut found);
     assert!(found.is_empty(), "front-end network APIs found: {found:?}");
 }
+
+/// The phone page's two sending scripts live outside src/, so the rule above does not see them.
+/// They run on the phone and may only call back to the computer that served them.
+#[test]
+fn phone_snap_scripts_send_only_the_listed_calls_to_their_own_origin() {
+    fn words(text: &str, word: &str) -> usize {
+        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '$')
+            .filter(|part| *part == word)
+            .count()
+    }
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/snap/page");
+    let mut names = fs::read_dir(&dir)
+        .expect("page dir")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .into_string()
+                .expect("name")
+        })
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(
+        names,
+        ["seal.js", "send.js"],
+        "a new file needs its own rule"
+    );
+
+    let seal = fs::read_to_string(dir.join("seal.js")).expect("seal.js");
+    let send = fs::read_to_string(dir.join("send.js")).expect("send.js");
+    for (name, text) in [("seal.js", &seal), ("send.js", &send)] {
+        for api in [
+            "fetch",
+            "WebSocket",
+            "WebSocketStream",
+            "WebTransport",
+            "EventSource",
+            "sendBeacon",
+            "RTCPeerConnection",
+            "Worker",
+            "SharedWorker",
+            "serviceWorker",
+            "importScripts",
+            "import",
+            "Image",
+            "Audio",
+            "src",
+            "href",
+            "action",
+            "submit",
+            "innerHTML",
+            "eval",
+            "Function",
+        ] {
+            assert_eq!(words(text, api), 0, "{api} in {name}");
+        }
+        for piece in [
+            "://",
+            "window.open",
+            "location =",
+            "location.replace",
+            "location.assign",
+        ] {
+            assert!(!text.contains(piece), "{piece} in {name}");
+        }
+    }
+
+    assert_eq!(words(&seal, "XMLHttpRequest"), 0, "seal.js sends nothing");
+    assert_eq!(words(&seal, "ask"), 0, "seal.js sends nothing");
+
+    // One way out: the ask() helper, which opens the path it is given and nothing else.
+    assert_eq!(words(&send, "XMLHttpRequest"), 1);
+    assert_eq!(send.matches("request.open(method, path);").count(), 1);
+    assert_eq!(send.matches(".open(method").count(), 1);
+    assert_eq!(send.matches(".send(").count(), 1);
+    assert_eq!(words(&send, "path"), 2, "the path is passed on unchanged");
+
+    let calls = [
+        "function ask(method, path,",
+        "ask('GET', '/api/hello')",
+        "ask('POST', '/api/hello',",
+        "ask('POST', '/api/piece',",
+        "ask('POST', '/api/done',",
+    ];
+    assert_eq!(words(&send, "ask"), calls.len(), "ask() has other uses");
+    for call in calls {
+        assert_eq!(send.matches(call).count(), 1, "missing or repeated: {call}");
+    }
+}
