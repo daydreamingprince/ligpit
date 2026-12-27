@@ -8,8 +8,9 @@ use super::http::{
 };
 pub use super::http::{ServerConfig, CSP};
 use super::session::Session;
+use std::collections::HashMap;
 use std::fmt;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -112,6 +113,7 @@ pub async fn bind(
     let shutdown_task = shutdown.clone();
     let weak = Arc::downgrade(&session);
     let semaphore = Arc::new(Semaphore::new(config.max_connections.max(1)));
+    let peer_counts: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::new(Mutex::new(HashMap::new()));
     let join = tokio::spawn(async move {
         let mut tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
         loop {
@@ -120,8 +122,8 @@ pub async fn bind(
             }
             let accepted =
                 tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
-            let stream = match accepted {
-                Ok(Ok((stream, _peer))) => stream,
+            let (stream, peer) = match accepted {
+                Ok(Ok((stream, peer))) => (stream, peer),
                 Ok(Err(_)) => break,
                 Err(_) => continue,
             };
@@ -135,11 +137,37 @@ pub async fn bind(
                 drop(stream);
                 continue;
             };
+            let peer_ip = peer.ip();
+            let max_per_peer = config.max_connections.max(1).min(4);
+            let allowed = {
+                let mut counts = peer_counts.lock().unwrap_or_else(|p| p.into_inner());
+                let count = counts.entry(peer_ip).or_insert(0);
+                if *count >= max_per_peer {
+                    false
+                } else {
+                    *count += 1;
+                    true
+                }
+            };
+            if !allowed {
+                drop(permit);
+                drop(stream);
+                continue;
+            }
             tasks.retain(|task| !task.is_finished());
             let ip_copy = ip;
+            let counts_copy = Arc::clone(&peer_counts);
             let task = tokio::spawn(async move {
                 let _permit = permit;
-                let _ = serve_connection(stream, session, ip_copy, address.port(), config).await;
+                let _ = serve_connection(stream, session, ip_copy, address.port(), config, peer_ip)
+                    .await;
+                let mut counts = counts_copy.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(count) = counts.get_mut(&peer_ip) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        counts.remove(&peer_ip);
+                    }
+                }
             });
             tasks.push(task);
         }
@@ -179,6 +207,7 @@ async fn serve_connection(
     ip: Ipv4Addr,
     port: u16,
     config: ServerConfig,
+    _peer: IpAddr,
 ) -> Result<(), ()> {
     let (head, leftover) =
         match tokio::time::timeout(config.header_timeout, read_head(&mut stream)).await {

@@ -2131,3 +2131,47 @@ fn slow_import_releases_the_session_lock() {
         server.shutdown().await;
     });
 }
+
+#[test]
+fn connections_are_capped_per_peer_and_default_to_sixteen() {
+    let rt = runtime();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("Inbox");
+        let temp = dir.path().join("tmp");
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::create_dir_all(&temp).unwrap();
+        let session = session_arc(&inbox, &temp, FakeClock::new());
+        let config = ServerConfig {
+            max_connections: 16,
+            ..ServerConfig::default()
+        };
+        let server = bind(session.clone(), Ipv4Addr::new(127, 0, 0, 1), config)
+            .await
+            .unwrap();
+        let addr = server.address;
+        let host = addr.to_string();
+        let _idle = [
+            TcpStream::connect(addr).await.unwrap(),
+            TcpStream::connect(addr).await.unwrap(),
+            TcpStream::connect(addr).await.unwrap(),
+            TcpStream::connect(addr).await.unwrap(),
+        ];
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let mut fifth = TcpStream::connect(addr).await.unwrap();
+        let _ = fifth
+            .write_all(&request_bytes("GET", "/", &host, None, None))
+            .await;
+        let mut buf = [0u8; 64];
+        let read = tokio::time::timeout(Duration::from_millis(150), fifth.read(&mut buf)).await;
+        assert!(
+            matches!(read, Ok(Ok(0)) | Ok(Err(_)) | Err(_)),
+            "a fifth connection from one peer must be dropped, got {read:?}"
+        );
+        assert!(
+            ServerConfig::default().max_connections >= 16,
+            "the default total connection cap must allow about sixteen"
+        );
+        server.shutdown().await;
+    });
+}

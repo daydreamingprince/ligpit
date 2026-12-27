@@ -164,7 +164,8 @@ removed at once. The reply is `{"sealed":"<hex>"}` sealed with
   `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
   `Connection: close`, and no `Server` header.
-- At most four connections are served at once. Headers are limited to 8 KiB
+- At most sixteen connections are served at once, and at most four from one
+  peer address. Headers are limited to 8 KiB
   and dropped after 5 seconds without a complete header. A body is dropped
   10 seconds after its headers start. A declared body above one piece (600 KiB
   JSON) is refused with 413 before reading.

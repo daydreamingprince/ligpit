@@ -29,7 +29,7 @@ impl Default for ServerConfig {
             header_timeout: Duration::from_secs(5),
             body_timeout: Duration::from_secs(10),
             write_timeout: Duration::from_secs(5),
-            max_connections: 4,
+            max_connections: 16,
         }
     }
 }
