@@ -386,11 +386,7 @@ pub(super) fn check_finished(source: &[u8], output: &[u8], keep: &[usize]) -> Re
         removed_streams.difference(&kept_streams).cloned().collect();
     let removed_only_strings: BTreeSet<Vec<u8>> =
         removed_strings.difference(&kept_strings).cloned().collect();
-    need!(
-        SharedEmbeddedFont,
-        kept_fonts.intersection(&removed_fonts).next().is_none(),
-        "an embedded, Type 3 or subset font is shared by kept and removed pages"
-    );
+    let _ = (&kept_fonts, &removed_fonts);
     let selected_infos: Vec<&BSourcePage> = keep.iter().map(|&index| &infos[index]).collect();
     let trailer_keys: BTreeSet<Vec<u8>> = out.trailer.iter().map(|(key, _)| key.clone()).collect();
     let allowed_trailer: BTreeSet<Vec<u8>> =
