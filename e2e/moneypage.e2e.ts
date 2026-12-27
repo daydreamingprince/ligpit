@@ -512,3 +512,102 @@ test('5,000 papers open and scroll without a stall', async ({ page }, info) => {
   expect(median).toBeLessThan(50);
   expect(worst).toBeLessThan(250);
 });
+
+test('5,000 papers over six years open, change month, show a year and settle', async ({ page }, info) => {
+  test.setTimeout(120_000);
+  const months = [
+    '2021-01', '2021-02', '2021-03', '2021-04', '2021-05', '2021-06', '2021-07', '2021-08', '2021-09', '2021-10', '2021-11', '2021-12',
+    '2022-01', '2022-02', '2022-03', '2022-04', '2022-05', '2022-06', '2022-07', '2022-08', '2022-09', '2022-10', '2022-11', '2022-12',
+    '2023-01', '2023-02', '2023-03', '2023-04', '2023-05', '2023-06', '2023-07', '2023-08', '2023-09', '2023-10', '2023-11', '2023-12',
+    '2024-01', '2024-02', '2024-03', '2024-04', '2024-05', '2024-06', '2024-07', '2024-08', '2024-09', '2024-10', '2024-11', '2024-12',
+    '2025-01', '2025-02', '2025-03', '2025-04', '2025-05', '2025-06', '2025-07', '2025-08', '2025-09', '2025-10', '2025-11', '2025-12',
+    '2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11',
+  ];
+  const counts = new Map<string, number>();
+  const papers: BookPaper[] = [
+    ...Array.from({ length: 400 }, (_, i) => {
+      counts.set('2026-12', 400);
+      return paper(5000 + i, `2026-12-${String((i % 28) + 1).padStart(2, '0')}`, i === 399 ? 'Settling Stall' : `December Stall ${i}`,
+        i === 399 ? '4242' : String(1000 + i), i === 399 ? { currency: null } : {});
+    }),
+    ...Array.from({ length: 4600 }, (_, i) => {
+      const month = months[i % months.length]!;
+      counts.set(month, (counts.get(month) ?? 0) + 1);
+      return paper(6000 + i, `${month}-${String((i % 28) + 1).padStart(2, '0')}`, `Old Stall ${i}`, String(1000 + i));
+    }),
+  ];
+  const book: Book = { today: '2026-12-23', papers, doubles: [], problems: [] };
+  const time = async (event: 'click' | 'keydown', work: () => Promise<void>) => {
+    await page.evaluate((kind) => {
+      const w = window as unknown as { __moneyMark?: number };
+      w.__moneyMark = undefined;
+      window.addEventListener(kind, () => {
+        if (w.__moneyMark === undefined) w.__moneyMark = performance.now();
+      }, { capture: true, once: true });
+    }, event);
+    await work();
+    await frames(page);
+    return page.evaluate(() => Math.round(performance.now() - (window as unknown as { __moneyMark: number }).__moneyMark));
+  };
+  const wait = (fn: () => boolean) => page.waitForFunction<boolean>(fn, undefined, { polling: 'raf' });
+  await calm(page);
+  await openApp(page, { book });
+  const open = await time('click', async () => {
+    await page.getByRole('button', { name: 'Money', exact: true }).click();
+    await wait(() => (document.querySelector('.mp-rc')?.textContent ?? '').includes('Spending · December 2026')
+      && document.querySelectorAll('.mp-rc .mp-line').length === 400);
+  });
+  await expect(receipt(page)).toContainText('Spending · December 2026');
+  await expect(receipt(page).locator('.mp-line')).toHaveCount(400);
+  const previous = await time('keydown', async () => {
+    await page.keyboard.press('ArrowLeft');
+    await page.waitForFunction((n) => (document.querySelector('.mp-rc')?.textContent ?? '').includes('Spending · November 2026')
+      && document.querySelectorAll('.mp-rc .mp-line').length === n, counts.get('2026-11')!, { polling: 'raf' });
+  });
+  await expect(receipt(page)).toContainText('Spending · November 2026');
+  await expect(receipt(page).locator('.mp-line')).toHaveCount(counts.get('2026-11')!);
+  const nextMonth = await time('keydown', async () => {
+    await page.keyboard.press('ArrowRight');
+    await wait(() => (document.querySelector('.mp-rc')?.textContent ?? '').includes('Spending · December 2026')
+      && document.querySelectorAll('.mp-rc .mp-line').length === 400);
+  });
+  await expect(receipt(page)).toContainText('Spending · December 2026');
+  await expect(receipt(page).locator('.mp-line')).toHaveCount(400);
+  const year = await time('keydown', async () => {
+    await page.keyboard.press('y');
+    await wait(() => (document.querySelector('.mp-rc')?.textContent ?? '').includes('Spending · 2026')
+      && document.querySelectorAll('.mp-rc .mp-month').length === 12
+      && [...document.querySelectorAll('.mp-rc .mp-total')].some((el) => el.textContent?.includes('2026 PHP')));
+  });
+  await expect(receipt(page).locator('.mp-month')).toHaveCount(12);
+  await expect(total(page, '2026 PHP')).toBeVisible();
+  await time('keydown', async () => {
+    await page.keyboard.press('y');
+    await wait(() => (document.querySelector('.mp-rc')?.textContent ?? '').includes('Spending · December 2026')
+      && document.querySelectorAll('.mp-rc .mp-line').length === 400);
+  });
+  await expect(receipt(page).locator('.mp-line')).toHaveCount(400);
+  const before = (await total(page, 'TOTAL PHP').textContent())!;
+  const settleOpen = await time('keydown', async () => {
+    await page.keyboard.press('s');
+    await wait(() => document.querySelector('[aria-label="Settle Settling Stall"]') !== null);
+  });
+  const settle = page.getByRole('region', { name: 'Settle Settling Stall' });
+  await expect(settle).toBeVisible();
+  await settle.getByRole('button', { name: 'Philippine Peso' }).click();
+  const settleSave = await time('click', async () => {
+    await settle.getByRole('button', { name: 'Save' }).click();
+    await page.waitForFunction((old) => document.querySelector('[aria-label="Settle Settling Stall"]') === null
+      && [...document.querySelectorAll('.mp-rc .mp-total')].some((el) => el.textContent?.startsWith('TOTAL PHP') && el.lastElementChild?.textContent !== old)
+      && document.querySelectorAll('.mp-rc .mp-line').length === 400
+      && !(document.querySelector('.mp-side')?.textContent ?? '').includes('not counted'), before, { polling: 'raf' });
+  });
+  await expect(settle).toHaveCount(0);
+  await expect(total(page, 'TOTAL PHP')).not.toHaveText(before);
+  await expect(side(page).getByRole('heading', { name: /not counted/ })).toHaveCount(0);
+  await expect(receipt(page).locator('.mp-line')).toHaveCount(400);
+  console.log(`[5000 six years ${info.project.name}] open ${open}ms, month moves ${previous}/${nextMonth}ms, year ${year}ms, settle open ${settleOpen}ms save ${settleSave}ms`);
+  for (const [where, ms] of Object.entries({ open, previous, nextMonth, year, settleOpen, settleSave })) {
+    expect(ms, where).toBeLessThan(2000);
+  }
+});
