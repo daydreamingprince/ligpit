@@ -198,6 +198,16 @@ it('keeps focus on a button that is still there through month, year and directio
   await waitFor(() => expect(moneyIn).toHaveFocus());
 });
 
+it('does not say a paper counts when the answer could not be saved', async () => {
+  const { core } = await open();
+  core.fail('money_set_currency', 'moneyFailed');
+  fireEvent.click(screen.getByRole('button', { name: 'Philippine Peso' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('That answer couldn’t be saved. Try again.');
+  await act(async () => {});
+  expect(screen.queryByText(/counted in PHP/)).toBeNull();
+  expect(document.querySelector('.slip.on')).toBeNull();
+});
+
 it('keeps the newest amounts when an older reading of them arrives late', async () => {
   const { data: before } = moneyDemo([['2026-12-05', 'Corner Hardware Uno', 'Home', '125000']]);
   installFakeCore();

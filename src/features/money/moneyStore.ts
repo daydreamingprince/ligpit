@@ -29,8 +29,15 @@ export function useMoney() {
   }, []);
   useEffect(() => void load(), [load]);
 
+  /** False if the answer could not be saved, so the page takes its own words back. */
   const answer = useCallback(
-    (work: Promise<void>) => work.then(load, () => setProblem(NOT_SAVED)),
+    (work: Promise<void>) => work.then(
+      () => load().then(() => true),
+      () => {
+        setProblem(NOT_SAVED);
+        return false;
+      },
+    ),
     [load],
   );
   return {
