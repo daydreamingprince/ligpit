@@ -619,34 +619,53 @@ pub(super) fn check_shared_view(
     infos: &[BSourcePage],
     selected: &BTreeSet<usize>,
 ) -> Res<()> {
+    let has_removed = ids
+        .iter()
+        .enumerate()
+        .any(|(index, _)| !selected.contains(&index));
+    if !has_removed {
+        let mut walker = Walker { doc, draws: 0 };
+        for &id in ids {
+            let _ = walker.page(id)?;
+        }
+        return Ok(());
+    }
+    let gone_streams: BTreeSet<&[u8]> = infos
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !selected.contains(index))
+        .flat_map(|(_, info)| info.usage.streams.iter().map(Vec::as_slice))
+        .collect();
     let mut walker = Walker { doc, draws: 0 };
     let mut kept = Vec::new();
     let mut removed = Vec::new();
     for (index, &id) in ids.iter().enumerate() {
-        let view = walker.page(id)?;
+        let mut view = walker.page(id)?;
         if selected.contains(&index) {
+            view.draws
+                .retain(|print, _| gone_streams.contains(print.as_slice()));
             kept.push((view, &infos[index]));
         } else {
             removed.push((view, &infos[index]));
         }
     }
-    if removed.is_empty() {
-        return Ok(());
-    }
-    let pictures: BTreeSet<Vec<u8>> = doc
-        .objects
-        .values()
-        .filter_map(|object| match object {
-            Object::Stream(s)
-                if matches!(super::b_nm(&s.dict, b"Subtype"), Some(b"Image" | b"Form"))
-                    || matches!(super::b_nm(&s.dict, b"Type"), Some(b"Pattern"))
-                    || s.dict.get(b"PatternType").is_ok() =>
-            {
-                Some(b_fingerprint(s))
+    let mut pictures: BTreeSet<Vec<u8>> = BTreeSet::new();
+    for object in doc.objects.values() {
+        let Object::Stream(stream) = object else {
+            continue;
+        };
+        if matches!(
+            super::b_nm(&stream.dict, b"Subtype"),
+            Some(b"Image" | b"Form")
+        ) || matches!(super::b_nm(&stream.dict, b"Type"), Some(b"Pattern"))
+            || stream.dict.get(b"PatternType").is_ok()
+        {
+            let print = b_fingerprint(stream);
+            if gone_streams.contains(print.as_slice()) {
+                pictures.insert(print);
             }
-            _ => None,
-        })
-        .collect();
+        }
+    }
     for (gone, gone_info) in &removed {
         for print in gone_info.usage.streams.intersection(&pictures) {
             if !kept.iter().any(|(_, k)| k.usage.streams.contains(print)) {

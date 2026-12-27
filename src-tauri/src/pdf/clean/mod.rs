@@ -608,7 +608,7 @@ pub fn clean_pdf_join_with_progress(
     }
     let source_losses: Vec<Vec<PdfLoss>> = docs.iter().map(losses::detect).collect();
     let output = build_joined(&docs, pages, &ids, progress)?;
-    let findings = check::check_finished(sources, &output, pages)?;
+    let findings = check::check_finished(docs, &output, pages)?;
     Ok(CleanOutput {
         bytes: output,
         kept_shared_font: findings.kept_shared_font,
@@ -1380,7 +1380,19 @@ fn build_joined(
         .map_err(|_| refusal(C::OutputUnreadable, "could not store an output object"))?;
     out.trailer.set("Root", Object::Reference(catalog));
     out.reference_table.cross_reference_type = XrefType::CrossReferenceTable;
+    let stream_bytes: usize = out
+        .objects
+        .values()
+        .filter_map(|object| match object {
+            Object::Stream(stream) => Some(stream.content.len()),
+            _ => None,
+        })
+        .fold(0usize, usize::saturating_add);
+    let reserve = stream_bytes
+        .saturating_add(out.objects.len().saturating_mul(64))
+        .saturating_add(1024);
     let mut bytes = Vec::new();
+    let _ = bytes.try_reserve_exact(reserve);
     out.save_to(&mut bytes)
         .map_err(|_| refusal(C::OutputUnreadable, "could not write the finished PDF"))?;
     Ok(bytes)

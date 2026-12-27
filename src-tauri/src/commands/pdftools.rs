@@ -221,16 +221,19 @@ fn file_stamp(path: &Path, meta: &fs::Metadata) -> FileStamp {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    let digest = hasher.finalize();
+fn sha256_digest_hex(digest: &[u8]) -> String {
     let mut text = String::with_capacity(digest.len() * 2);
-    for byte in digest {
+    for &byte in digest {
         use std::fmt::Write as _;
         let _ = write!(&mut text, "{byte:02x}");
     }
     text
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    sha256_digest_hex(hasher.finalize().as_slice())
 }
 
 enum CappedRead {
@@ -364,6 +367,48 @@ pub(crate) fn read_unchanged_pdf(
         return Err(file_moved());
     }
     Ok((bytes, stamp))
+}
+
+/// Checks that a source PDF still has the same stamp and content without
+/// keeping its bytes in memory.
+pub(crate) fn recheck_unchanged_pdf(
+    session: &VaultSession,
+    row: &FileRow,
+    expected_stamp: &FileStamp,
+) -> Result<(), CommandError> {
+    let path = super::files::existing_vault_file(session, &row.vault_rel_path)
+        .map_err(|_| file_moved())?;
+    let meta = fs::symlink_metadata(&path).map_err(|_| file_moved())?;
+    if !row_file_matches(&meta, row) {
+        return Err(file_moved());
+    }
+    if meta.len() > crate::ocr::MAX_INPUT_BYTES {
+        return Err(pdf_too_large());
+    }
+    let stamp = file_stamp(&path, &meta);
+    let mut file = fs::File::open(&path).map_err(|_| file_moved())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let read = file.read(&mut buffer).map_err(|_| file_moved())?;
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read as u64);
+        if total > crate::ocr::MAX_INPUT_BYTES {
+            return Err(pdf_too_large());
+        }
+        hasher.update(&buffer[..read]);
+    }
+    crate::fsops::note_hash_file();
+    if i64::try_from(total).ok() != Some(row.bytes)
+        || sha256_digest_hex(hasher.finalize().as_slice()) != row.sha256
+        || stamp != *expected_stamp
+    {
+        return Err(file_moved());
+    }
+    Ok(())
 }
 
 fn losses_from_pdf(losses: pdf::PdfLosses) -> Vec<PdfLoss> {

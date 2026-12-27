@@ -15,15 +15,15 @@ enum FontStreamKind {
     CidSet,
 }
 
-pub(super) struct BOutputChecker<'a> {
+pub(super) struct BOutputChecker<'a, 'b> {
     pub(super) out: &'a Document,
     pub(super) visited: BTreeSet<ObjectId>,
     pub(super) active: BTreeSet<ObjectId>,
-    pub(super) removed_streams: &'a BTreeSet<Vec<u8>>,
-    pub(super) removed_strings: &'a BTreeSet<Vec<u8>>,
+    pub(super) removed_streams: &'b BTreeSet<&'b [u8]>,
+    pub(super) removed_strings: &'b BTreeSet<&'b [u8]>,
 }
 
-impl<'a> BOutputChecker<'a> {
+impl<'a, 'b> BOutputChecker<'a, 'b> {
     fn resolve(&self, object: &'a Object) -> Res<&'a Object> {
         match object {
             Object::Reference(id) => b_out_get(self.out, *id),
@@ -84,9 +84,10 @@ impl<'a> BOutputChecker<'a> {
     }
 
     fn check_stream_fp(&mut self, stream: &Stream) -> Res<()> {
+        let fingerprint = b_fingerprint(stream);
         need!(
             RemovedStreamContent,
-            !self.removed_streams.contains(&b_fingerprint(stream)),
+            !self.removed_streams.contains(fingerprint.as_slice()),
             "a stream used only by removed pages is still present"
         );
         Ok(())

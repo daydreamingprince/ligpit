@@ -1,12 +1,12 @@
 //! Part B: independent checking of the finished bytes.
 
 use super::{
-    clean_group_dict, decode_parm_key_allowed, fail, non_zero_number, open_source, plain_int,
-    plain_number, positive_number, predefined_cmap_name, refusal, rotated_rotate,
-    simple_encoding_name, standard_stream_filter, valid_cid_system_info, valid_cid_w2_array,
-    valid_cid_w_array, valid_decode_parm, valid_even_number_array, valid_font_differences,
-    valid_font_program_subtype, valid_font_widths, valid_font_widths_dict, valid_number_array,
-    valid_user_unit, JoinPage, PageTurn, PdfSource, Res, C, MAX_DECOMP, MAX_DEPTH,
+    clean_group_dict, decode_parm_key_allowed, fail, non_zero_number, plain_int, plain_number,
+    positive_number, predefined_cmap_name, refusal, rotated_rotate, simple_encoding_name,
+    standard_stream_filter, valid_cid_system_info, valid_cid_w2_array, valid_cid_w_array,
+    valid_decode_parm, valid_even_number_array, valid_font_differences, valid_font_program_subtype,
+    valid_font_widths, valid_font_widths_dict, valid_number_array, valid_user_unit, JoinPage,
+    PageTurn, Res, C, MAX_DECOMP, MAX_DEPTH,
 };
 use lopdf::content::{Content, Operation};
 use lopdf::xref::XrefType;
@@ -331,13 +331,12 @@ pub(super) struct BCheckFindings {
 }
 
 pub(super) fn check_finished(
-    sources: &[PdfSource<'_>],
+    docs: Vec<Document>,
     output: &[u8],
     choices: &[JoinPage],
 ) -> Res<BCheckFindings> {
-    let mut loaded = Vec::with_capacity(sources.len());
-    for source in sources {
-        let source_doc = open_source(source)?;
+    let mut ids_by_source = Vec::with_capacity(docs.len());
+    for source_doc in &docs {
         if source_doc.is_encrypted() || source_doc.trailer.get(b"Encrypt").is_ok() {
             return fail(C::EncryptedSource, "the source is still encrypted");
         }
@@ -345,11 +344,70 @@ pub(super) fn check_finished(
             return fail(C::DamagedSource, "the source needed cross-reference repair");
         }
         let ids: Vec<ObjectId> = source_doc.get_pages().values().copied().collect();
-        let mut infos = Vec::with_capacity(ids.len());
-        for &id in &ids {
-            infos.push(b_scan_source_page(&source_doc, id)?);
+        ids_by_source.push(ids);
+    }
+    let mut selected: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); docs.len()];
+    for page in choices {
+        let Some(ids) = ids_by_source.get(page.source) else {
+            return fail(
+                C::PageOutOfRange,
+                "source index is outside the join during checking",
+            );
+        };
+        need!(
+            PageOutOfRange,
+            page.index < ids.len(),
+            "page index is outside the source during checking"
+        );
+        selected[page.source].insert(page.index);
+    }
+    let mut removed_infos: Vec<Vec<(usize, BSourcePage)>> =
+        (0..docs.len()).map(|_| Vec::new()).collect();
+    for (source_index, source_doc) in docs.iter().enumerate() {
+        let source_selected = &selected[source_index];
+        for (index, &id) in ids_by_source[source_index].iter().enumerate() {
+            if !source_selected.contains(&index) {
+                removed_infos[source_index].push((index, b_scan_source_page(source_doc, id)?));
+            }
         }
-        loaded.push((source_doc, ids, infos));
+    }
+    let removed_prints: BTreeSet<&[u8]> = removed_infos
+        .iter()
+        .flat_map(|pages| pages.iter())
+        .flat_map(|(_, info)| info.usage.streams.iter().map(Vec::as_slice))
+        .collect();
+    let mut kept_infos: Vec<Vec<(usize, BSourcePage)>> =
+        (0..docs.len()).map(|_| Vec::new()).collect();
+    for (source_index, source_doc) in docs.iter().enumerate() {
+        let source_selected = &selected[source_index];
+        for (index, &id) in ids_by_source[source_index].iter().enumerate() {
+            if source_selected.contains(&index) {
+                let mut info = b_scan_source_page(source_doc, id)?;
+                info.usage
+                    .streams
+                    .retain(|print| removed_prints.contains(print.as_slice()));
+                kept_infos[source_index].push((index, info));
+            }
+        }
+    }
+    drop(removed_prints);
+    let mut infos_by_source = Vec::with_capacity(docs.len());
+    for source_index in 0..docs.len() {
+        let count = ids_by_source[source_index].len();
+        let mut slots: Vec<Option<BSourcePage>> = (0..count).map(|_| None).collect();
+        for (index, info) in removed_infos[source_index].drain(..) {
+            slots[index] = Some(info);
+        }
+        for (index, info) in kept_infos[source_index].drain(..) {
+            slots[index] = Some(info);
+        }
+        let mut pages = Vec::with_capacity(count);
+        for slot in slots {
+            pages.push(
+                slot.ok_or_else(|| refusal(C::Verification, "a source page was not scanned"))?,
+            );
+        }
+        infos_by_source.push(pages);
     }
     let out = Document::load_mem_with_options(
         output,
@@ -374,30 +432,21 @@ pub(super) fn check_finished(
         fresh,
         "finished PDF is not one fresh plain revision"
     );
-    let mut selected: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); loaded.len()];
-    for page in choices {
-        let Some((_, ids, _)) = loaded.get(page.source) else {
-            return fail(
-                C::PageOutOfRange,
-                "source index is outside the join during checking",
-            );
-        };
-        need!(
-            PageOutOfRange,
-            page.index < ids.len(),
-            "page index is outside the source during checking"
-        );
-        selected[page.source].insert(page.index);
+    for (index, doc) in docs.iter().enumerate() {
+        visible::check_shared_view(
+            doc,
+            &ids_by_source[index],
+            &infos_by_source[index],
+            &selected[index],
+        )?;
     }
-    for (index, (doc, ids, infos)) in loaded.iter().enumerate() {
-        visible::check_shared_view(doc, ids, infos, &selected[index])?;
-    }
-    let mut kept_streams = BTreeSet::new();
-    let mut kept_strings = BTreeSet::new();
-    let mut removed_streams = BTreeSet::new();
-    let mut removed_strings = BTreeSet::new();
+    drop(docs);
+    let mut kept_streams: BTreeSet<&[u8]> = BTreeSet::new();
+    let mut kept_strings: BTreeSet<&[u8]> = BTreeSet::new();
+    let mut removed_streams: BTreeSet<&[u8]> = BTreeSet::new();
+    let mut removed_strings: BTreeSet<&[u8]> = BTreeSet::new();
     let mut kept_shared_font = false;
-    for (source_index, (_, _, infos)) in loaded.iter().enumerate() {
+    for (source_index, infos) in infos_by_source.iter().enumerate() {
         let source_selected = &selected[source_index];
         let mut kept_fonts = BTreeSet::new();
         let mut kept_type3_fonts = BTreeSet::new();
@@ -420,8 +469,8 @@ pub(super) fn check_finished(
                     &mut removed_type3_fonts,
                 )
             };
-            streams.extend(info.usage.streams.iter().cloned());
-            strings.extend(info.usage.strings.iter().cloned());
+            streams.extend(info.usage.streams.iter().map(Vec::as_slice));
+            strings.extend(info.usage.strings.iter().map(Vec::as_slice));
             fonts.extend(info.usage.font_keys.iter().cloned());
             type3_fonts.extend(info.usage.type3_font_keys.iter().cloned());
         }
@@ -441,10 +490,10 @@ pub(super) fn check_finished(
             kept_shared_font = true;
         }
     }
-    let removed_only_streams: BTreeSet<Vec<u8>> =
-        removed_streams.difference(&kept_streams).cloned().collect();
-    let removed_only_strings: BTreeSet<Vec<u8>> =
-        removed_strings.difference(&kept_strings).cloned().collect();
+    let removed_only_streams: BTreeSet<&[u8]> =
+        removed_streams.difference(&kept_streams).copied().collect();
+    let removed_only_strings: BTreeSet<&[u8]> =
+        removed_strings.difference(&kept_strings).copied().collect();
     let trailer_keys: BTreeSet<Vec<u8>> = out.trailer.iter().map(|(key, _)| key.clone()).collect();
     let allowed_trailer: BTreeSet<Vec<u8>> =
         [b"Root".to_vec(), b"Size".to_vec()].into_iter().collect();
@@ -523,7 +572,7 @@ pub(super) fn check_finished(
         };
         checker.claim_new_ref(kid)?;
         page_ids.push(*id);
-        let expected = &loaded[choice.source].2[choice.index];
+        let expected = &infos_by_source[choice.source][choice.index];
         checker.validate_page(*id, expected, pages_id, choice.turn)?;
     }
     let finished_pages: Vec<ObjectId> = out.get_pages().values().copied().collect();

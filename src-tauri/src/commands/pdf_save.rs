@@ -7,7 +7,10 @@
 //! checked reader.
 
 use super::files::{ensure_real_folders, normalize_requested_filename};
-use super::pdftools::{lock_opened, open_row, read_unchanged_pdf, FileStamp, PdfLoss, SecretBytes};
+use super::pdftools::{
+    lock_opened, open_row, read_unchanged_pdf, recheck_unchanged_pdf, FileStamp, PdfLoss,
+    SecretBytes,
+};
 use super::{AppState, CommandError, PdfSaveProgressPayload, PdfSaveProgressSink, VaultSession};
 use crate::db::FileRow;
 use crate::fsops::{self, EntryKind, FsError};
@@ -537,16 +540,13 @@ fn recheck_sources(session: &VaultSession, sources: &[LoadedSource]) -> Result<(
         {
             return Err(file_moved());
         }
-        let (bytes, stamp) = read_unchanged_pdf(session, &source.row).map_err(|error| {
+        recheck_unchanged_pdf(session, &source.row, &source.stamp).map_err(|error| {
             if error.code == "fileMoved" {
                 file_moved()
             } else {
                 error
             }
         })?;
-        if stamp != source.stamp || bytes != source.bytes {
-            return Err(file_moved());
-        }
     }
     Ok(())
 }
@@ -1353,6 +1353,9 @@ impl AppState {
             }
         }
         drop(pdf_sources);
+        for source in &mut save.sources {
+            source.bytes = Vec::new();
+        }
         if cancel.load(Ordering::SeqCst) {
             return Err(cancelled());
         }
