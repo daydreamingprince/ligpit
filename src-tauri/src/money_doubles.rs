@@ -318,7 +318,8 @@ pub fn groups(papers: &[Candidate], answers: &Answers) -> Vec<Group> {
         if let (Some(&a), Some(&b), Some(Decision::Same)) =
             (at.get(a.as_str()), at.get(b.as_str()), decision)
         {
-            if comparable(&papers[a], &papers[b]) {
+            // An amount changed since the answer ends it, until they match again.
+            if comparable(&papers[a], &papers[b]) && papers[a].amount == papers[b].amount {
                 let (a, b) = (root(&mut parent, a), root(&mut parent, b));
                 parent[a.max(b)] = a.min(b);
             }

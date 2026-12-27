@@ -233,6 +233,22 @@ fn an_answer_survives_rebuild_move_and_rename_and_can_be_taken_back() {
 }
 
 #[test]
+fn a_changed_amount_ends_one_payment() {
+    let (fx, _, b) = two_alike("doubles-changed-amount");
+    let first = book(&fx);
+    let ids = first.doubles[0].ids.clone();
+    fx.state
+        .money_decide_double(&ids, Some("same"))
+        .expect("answer");
+
+    let mut record = money::read(&fx.root, &b).unwrap().expect("record");
+    record.total_minor = Some("99900".to_string());
+    money::write(&fx.root, &record).unwrap();
+
+    assert!(book(&fx).doubles.is_empty(), "both amounts must be counted");
+}
+
+#[test]
 fn an_answer_about_three_papers_outlives_one_of_them_and_reaches_another_computer() {
     let (fx, _, b) = two_alike("doubles-three");
     paper(
