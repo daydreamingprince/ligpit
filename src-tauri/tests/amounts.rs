@@ -4117,3 +4117,13 @@ fn a_balance_beside_a_different_amount_is_never_taken_as_the_total() {
     let alone = read_receipt("Balance PHP 900.00");
     assert_eq!(alone.total_minor, Some(90000));
 }
+
+#[test]
+fn weights_and_litres_are_not_money() {
+    let fuel = read_receipt("Fuel Stop\nTOTAL LITERS 32.50\nAMOUNT PHP 1,950.00");
+    assert_eq!(fuel.total_minor, Some(195000));
+    let parcel = read_receipt("TOTAL WEIGHT 2.50 kg\nTOTAL 300.00");
+    assert_eq!(parcel.total_minor, Some(30000));
+    let litres = read_receipt("Total Litres 40.00\nTotal Amount 2,400.00");
+    assert_eq!(litres.total_minor, Some(240000));
+}
