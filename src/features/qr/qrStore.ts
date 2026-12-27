@@ -31,6 +31,10 @@ export function createQrStore() {
   const pictures = new Map<string, PictureEntry>();
   const reading = new Map<string, Promise<QrOpened | 'failed'>>();
 
+  // Only the newest list is shown: an older one can arrive after it.
+  let turn = 0;
+  let listing = 0;
+
   const keyOf = (sha256: string, maxPx: number) => `${sha256}@${maxPx}`;
 
   return {
@@ -41,16 +45,22 @@ export function createQrStore() {
     },
     async load() {
       if (!loaded) set({ status: 'loading', error: null });
+      const mine = ++turn;
+      listing += 1;
       try {
         const records = await qrList();
+        if (mine !== turn) return;
         loaded = true;
         set({ status: 'ready', records, error: null });
       } catch (error) {
+        if (mine !== turn) return;
         loaded = false;
         set({
           status: 'failed',
           error: qrErrorMessage(error, 'Ligpit couldn’t read your codes. Your files are unchanged.'),
         });
+      } finally {
+        listing -= 1;
       }
     },
     open(sha256: string): Promise<QrOpened | 'failed'> {
@@ -155,6 +165,8 @@ export function createQrStore() {
     async save(sha256: string, kind: QrKind, person: string, app: string) {
       const saved = await qrSetLabels(sha256, kind, person.trim() || null, app.trim() || null);
       set({ records: state.records.map((record) => (record.sha256 === sha256 ? saved : record)) });
+      // A list asked for before the save would bring the old name back: ask again.
+      if (listing) void this.load();
       return saved;
     },
     async notCode(id: number, sha256: string) {
@@ -169,6 +181,7 @@ export function createQrStore() {
         opened,
         openErrors,
       });
+      if (listing) void this.load();
       return file;
     },
   };
