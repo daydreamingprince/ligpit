@@ -228,6 +228,8 @@ impl JoinPage {
 pub struct CleanOutput {
     pub bytes: Vec<u8>,
     pub kept_shared_font: bool,
+    /// What each source PDF had that the fresh file will not have, in source order.
+    pub source_losses: Vec<Vec<PdfLoss>>,
 }
 
 /// Joins chosen pages from several sources into one fresh PDF.
@@ -269,12 +271,59 @@ pub fn clean_pdf_join(
         };
         ids.push(id);
     }
+    let source_losses: Vec<Vec<PdfLoss>> = docs.iter().map(losses::detect).collect();
     let output = build_joined(&docs, pages, &ids)?;
     let findings = check::check_finished(sources, &output, pages)?;
     Ok(CleanOutput {
         bytes: output,
         kept_shared_font: findings.kept_shared_font,
+        source_losses,
     })
+}
+
+/// Reports what a fresh copy of `source` would lose.
+pub fn pdf_losses(source: &PdfSource<'_>) -> Result<Vec<PdfLoss>, CleanRefusal> {
+    let doc = open_for_losses(source)?;
+    Ok(losses::detect(&doc))
+}
+
+fn open_for_losses(source: &PdfSource<'_>) -> Res<Document> {
+    let opts = |strict| LoadOptions {
+        strict,
+        ..LoadOptions::default()
+    };
+    match Document::load_mem_with_options(source.bytes, opts(true)) {
+        Ok(doc) => {
+            if doc.xref_recovery.is_some() {
+                return fail(
+                    C::DamagedSource,
+                    "the source cross-reference data needed repair",
+                );
+            }
+            if doc.is_encrypted() || doc.trailer.get(b"Encrypt").is_ok() {
+                return fail(C::EncryptedSource, "the source PDF is locked");
+            }
+            Ok(doc)
+        }
+        Err(strict_error) => match Document::load_mem_with_options(source.bytes, opts(false)) {
+            Ok(doc) if doc.is_encrypted() || doc.trailer.get(b"Encrypt").is_ok() => {
+                fail(C::EncryptedSource, "the source PDF is locked")
+            }
+            Ok(_) => fail(
+                C::DamagedSource,
+                "strict loading failed and a lenient reader changed the file",
+            ),
+            Err(
+                lopdf::Error::InvalidPassword
+                | lopdf::Error::UnsupportedSecurityHandler(_)
+                | lopdf::Error::Decryption(_),
+            ) => fail(C::EncryptedSource, "the source PDF is locked"),
+            Err(_) => fail(
+                C::UnreadableSource,
+                format!("the source PDF could not be read: {strict_error}"),
+            ),
+        },
+    }
 }
 
 /// Removes every page not listed in `pages_to_keep` (zero-based, in the order
@@ -333,6 +382,8 @@ mod build;
 mod check;
 mod content;
 mod fonts;
+mod losses;
+pub use losses::PdfLoss;
 
 #[derive(Default)]
 
