@@ -369,7 +369,7 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
               {hidden && <p className="mp-quiet">Uncover the amounts to print or save.</p>}
             </div>
             <p className="mp-keys">
-              <kbd>←</kbd> <kbd>→</kbd> {view} · <kbd>↑</kbd> <kbd>↓</kbd> lines · <kbd>Y</kbd> year · <kbd>I</kbd> money in · <kbd>H</kbd> cover
+              <kbd>←</kbd> <kbd>→</kbd> {view} · <kbd>↑</kbd> <kbd>↓</kbd> lines · <kbd>Y</kbd> {view === 'year' ? 'month' : 'year'} · <kbd>I</kbd> money in · <kbd>H</kbd> cover
             </p>
           </aside>
         </div>

@@ -2,7 +2,7 @@
 // so what is saved is what was read.
 import { currencyName, formatMoney, formatNumber } from '../money/money';
 import type { Book, BookPaper } from './core';
-import { addMonths, compare, groups, monthBook, monthName, monthWord, MONTHS, monthsUsed, openDoubtful, shopOf, why, type By, type Why, type Way } from './ledger';
+import { addMonths, compare, groups, monthBook, monthName, monthWord, MONTHS, monthsUsed, openDoubtful, shopOf, totalsOf, why, type By, type Why, type Way } from './ledger';
 
 export const COVERED = '•••';
 
@@ -15,6 +15,8 @@ export type SheetRow =
   | { kind: 'month'; month: string; label: string; under: string; amounts: string[]; spoken: string }
   | { kind: 'total'; label: string; amount: string }
   | { kind: 'note'; text: string };
+
+const HEADLINE = 6;
 
 export const WHY: Record<Why, string> = {
   noAmount: 'No amount',
@@ -66,6 +68,11 @@ export function monthSheet(book: Book, month: string, way: Way, layout: Layout, 
       if (used.length && month < used[0]!) rows.push({ kind: 'note', text: `The first is from ${monthName(used[0]!)}.` });
     }
   } else if (layout === 'list') {
+    // A long month says its totals first as well, so they are seen without scrolling to the end.
+    if (of.lines.length > HEADLINE) {
+      for (const t of of.totals) rows.push({ kind: 'total', label: `${t.currency}${t.doubtful ? ' *' : ''}`, amount: money(t.minor, t.currency) });
+      rows.push({ kind: 'rule' });
+    }
     for (const p of of.lines) {
       const same = of.folded.get(p.id)?.length ?? 0;
       rows.push(paperRow(p, same ? `One payment, ${same + 1} papers` : ''));
@@ -133,13 +140,16 @@ export function yearSheet(book: Book, year: string, way: Way, covered: boolean):
   ];
   const sums = new Map<string, { minor: bigint; count: number; doubtful: boolean }>();
   let waiting = 0;
+  const books = MONTHS.map((_, i) => monthBook(book, `${year}-${String(i + 1).padStart(2, '0')}`, way));
+  // Every month lists its currencies in the order the year's totals do.
+  const order = totalsOf(books.flatMap((b) => b.lines)).map((t) => t.currency);
   MONTHS.forEach((label, i) => {
     const month = `${year}-${String(i + 1).padStart(2, '0')}`;
-    const of = monthBook(book, month, way);
+    const of = books[i]!;
     // Undated papers are in no month, so they are counted once, below.
     const unsettled = of.waiting.filter((p) => p.date).length;
     waiting += unsettled;
-    const said = of.totals.map((t) => `${money(t.minor, t.currency)}${t.doubtful ? ' *' : ''}`);
+    const said = [...of.totals].sort((a, b) => order.indexOf(a.currency) - order.indexOf(b.currency)).map((t) => `${money(t.minor, t.currency)}${t.doubtful ? ' *' : ''}`);
     for (const t of of.totals) {
       const sum = sums.get(t.currency) ?? { minor: 0n, count: 0, doubtful: false };
       sum.minor += t.minor;
