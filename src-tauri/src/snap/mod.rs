@@ -24,4 +24,5 @@ pub use types::{
 pub struct SnapState {
     pub uploads: u32,
     pub active: bool,
+    pub paired: bool,
 }

@@ -1920,6 +1920,10 @@ fn snap_commands_start_report_stop_follow_vault_and_close() {
         let status = state.snap_status();
         assert!(status.active);
         assert_eq!(status.uploads, 0);
+        assert_eq!(
+            serde_json::to_value(status).unwrap()["paired"],
+            serde_json::json!(false)
+        );
 
         let addr = SocketAddr::from((Ipv4Addr::new(127, 0, 0, 1), view.port));
         let data = jpeg_fake(30, 20, 300);
@@ -1928,6 +1932,10 @@ fn snap_commands_start_report_stop_follow_vault_and_close() {
             .await
             .unwrap();
         assert!(done1.contains("\"name\":\"receipt.jpg\""));
+        assert_eq!(
+            serde_json::to_value(state.snap_status()).unwrap()["paired"],
+            serde_json::json!(true)
+        );
         let id2 = fixed_id(0x32);
         let (_, done2) = http_handshake_upload(addr, &secret, &id2, "receipt.jpg", &data)
             .await

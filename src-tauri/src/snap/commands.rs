@@ -65,6 +65,13 @@ impl SnapRuntime {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .is_active()
     }
+
+    fn paired(&self) -> bool {
+        self.session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_paired()
+    }
 }
 
 fn no_network_error() -> CommandError {
@@ -125,6 +132,7 @@ impl AppState {
             return SnapState {
                 uploads: runtime.uploads(),
                 active: true,
+                paired: runtime.paired(),
             };
         }
         if let Some(runtime) = slot.take() {
@@ -133,6 +141,7 @@ impl AppState {
         SnapState {
             uploads: 0,
             active: false,
+            paired: false,
         }
     }
 
