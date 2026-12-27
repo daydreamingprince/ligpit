@@ -370,20 +370,21 @@ fn run_install(
     state: &Arc<AppState>,
     prepared: &updates::PreparedInstall,
     opts: &CheckOptions<'_>,
+    at_open: bool,
 ) -> Result<(), CommandError> {
-    run_install_with(
-        app,
-        state,
-        prepared,
-        |prepared| {
-            if super::take_fail_next_update_install() {
-                Err(UpdateError::InstallFailed)
-            } else {
-                updates::install_prepared(app, opts, prepared)
-            }
-        },
-        || show_again_after_failed_install(app),
-    )
+    let install = |prepared: &updates::PreparedInstall| {
+        if super::take_fail_next_update_install() {
+            Err(UpdateError::InstallFailed)
+        } else {
+            updates::install_prepared(app, opts, prepared)
+        }
+    };
+    let come_back = || show_again_after_failed_install(app);
+    if at_open {
+        run_install_at_open(app, state, prepared, install, come_back)
+    } else {
+        run_install_with(app, state, prepared, install, come_back)
+    }
 }
 
 fn run_install_with<R: tauri::Runtime>(
@@ -396,6 +397,22 @@ fn run_install_with<R: tauri::Runtime>(
     let result = run_install_with_relaunch(app, state, prepared, install, relaunch_now);
     if result.is_err() {
         come_back();
+    }
+    result
+}
+
+/// The install a person chose "for the next open". A failure here is not tried
+/// again by itself: the download stays and the choice is theirs again.
+fn run_install_at_open<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    state: &Arc<AppState>,
+    prepared: &updates::PreparedInstall,
+    install: impl FnOnce(&updates::PreparedInstall) -> Result<(), UpdateError>,
+    come_back: impl FnOnce(),
+) -> Result<(), CommandError> {
+    let result = run_install_with(app, state, prepared, install, come_back);
+    if result.is_err() {
+        let _ = updates::set_next_open(&state.app_data_dir, false);
     }
     result
 }
@@ -493,7 +510,7 @@ pub fn update_install(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result
     if !updates::current_replaceable() {
         return Err(command_error(UpdateError::CannotReplace));
     }
-    run_install(&app, &state, &prepared, &opts)
+    run_install(&app, &state, &prepared, &opts, false)
 }
 
 #[tauri::command]
@@ -534,7 +551,7 @@ pub fn update_install_next_open(
                     release: view,
                 });
             }
-            run_install(&app, &state, &prepared, &opts)?;
+            run_install(&app, &state, &prepared, &opts, true)?;
             Ok(NextOpenReply {
                 status: "installing".to_string(),
                 release: view,
@@ -879,6 +896,49 @@ mod tests {
         )
         .expect_err("install fails");
         assert!(came_back.get(), "the window must be shown again");
+    }
+
+    #[test]
+    fn an_install_at_open_that_fails_is_not_chosen_again() {
+        let temp = tempfile::tempdir().expect("temp");
+        let app_data = temp.path().join("app-data");
+        settings::write_settings(
+            &app_data,
+            &settings::Settings {
+                updates_next_open: true,
+                ..Default::default()
+            },
+        )
+        .expect("settings");
+        let state = Arc::new(AppState::new(
+            &app_data,
+            Arc::new(crate::ocr::UnavailableEngine),
+        ));
+        let prepared = updates::PreparedInstall {
+            release: updates::CachedUpdate {
+                version: "0.3.0".to_string(),
+                date: "2026-12-25".to_string(),
+                notes: "Notes.".to_string(),
+                raw_json: serde_json::json!({}),
+            },
+            bytes: b"signed package bytes".to_vec(),
+        };
+        let app = mock_handle();
+        run_install_at_open(
+            &app,
+            &state,
+            &prepared,
+            |_| Err(UpdateError::InstallFailed),
+            || {},
+        )
+        .expect_err("install fails");
+        let saved = settings::read_settings(&app_data).expect("settings");
+        assert!(!saved.updates_next_open, "no more tries by itself");
+        assert_eq!(saved.updates_installed, None);
+        assert!(
+            updates::pending_pkg_path(&app_data).exists(),
+            "the download stays for the person to choose"
+        );
     }
 
     #[test]

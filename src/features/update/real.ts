@@ -282,8 +282,10 @@ export function createRealUpdateSource(deps: RealDeps = {}): RealUpdateSource {
       if (stopped) return;
       if (busyCodes.has(codeOf(error))) {
         scheduleRetry();
-      } else if (state.phase.kind === 'ready') {
-        apply({ type: 'failed', why: failureOf(error) });
+      } else {
+        // One failure is enough: the core has dropped the choice too.
+        pendingNextOpen = false;
+        if (state.phase.kind === 'ready') apply({ type: 'failed', why: failureOf(error) });
       }
     } finally {
       installing = false;

@@ -83,3 +83,23 @@ describe('an update that did not finish', () => {
     source.stop();
   });
 });
+
+describe('an install chosen for the next open that fails', () => {
+  it('is not tried again by itself', async () => {
+    const calls = backend({
+      state: vi.fn(async () => ({
+        ...snapshot, checking: false, unfinished: null, cached: { version: '0.3.0', date: '2026-12-25', notes: 'Sample notes.' }, nextOpen: true,
+      })),
+      installNextOpen: vi.fn(async () => { throw { code: 'installFailed' }; }),
+    });
+    const source = await started(calls);
+    source.setContext(shown);
+    await new Promise((done) => setTimeout(done, 0));
+    expect(source.getState().phase).toMatchObject({ kind: 'failed', why: 'installFailed' });
+    source.setContext(shown);
+    source.refresh();
+    await new Promise((done) => setTimeout(done, 0));
+    expect(calls.installNextOpen).toHaveBeenCalledTimes(1);
+    source.stop();
+  });
+});
