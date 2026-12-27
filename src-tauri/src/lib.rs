@@ -14,6 +14,7 @@ pub mod metadata;
 pub mod money;
 pub mod money_backfill;
 pub mod money_csv;
+pub mod money_doubles;
 pub mod ocr;
 pub mod paths;
 pub mod pdf;
