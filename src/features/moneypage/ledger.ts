@@ -145,27 +145,19 @@ export function compare(book: Book, month: string, way: Way): { changes: Change[
 export const monthsUsed = (book: Book, way: Way) =>
   [...new Set(book.papers.flatMap((p) => (p.moneyDirection === way && p.date ? [p.date.slice(0, 7)] : [])))].sort();
 
-/** A spreadsheet reads a cell that starts with these as a formula. */
-const cell = (text: string, plain = false) => {
-  const safe = !plain && /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
-  return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
-};
-
 const REASONS: Record<Why, string> = { noAmount: 'no amount', noCurrency: 'no currency', unsure: 'amount not checked', noDate: 'no date' };
 
-/** Every paper behind the receipt, the uncounted ones too. The mark at the start lets Excel read ₱ and é. */
-export function csv(of: MonthBook): string {
-  const rows = [['Date', 'Shop', 'What', 'Drawer', 'Amount', 'Currency', 'Counted', 'Why not'].join(',')];
+/** Every paper behind the receipt, the uncounted ones too. The core writes the file and stops names running as formulas. */
+export function csvRows(of: MonthBook): string[][] {
+  const rows = [['Date', 'Shop', 'What', 'Drawer', 'Amount', 'Currency', 'Counted', 'Why not']];
   const add = (p: BookPaper, counted: boolean, reason: string) => {
     const amount = p.totalMinor === null ? '' : toDecimal(BigInt(p.totalMinor), placesOf(p.currency));
-    rows.push(
-      [cell(p.date ?? ''), cell(shopOf(p)), cell(p.item ?? ''), cell(p.drawer ?? ''), cell(amount, true), cell(p.currency ?? ''), counted ? 'yes' : 'no', reason].join(','),
-    );
+    rows.push([p.date ?? '', shopOf(p), p.item ?? '', p.drawer ?? '', amount, p.currency ?? '', counted ? 'yes' : 'no', reason]);
   };
   for (const p of of.lines) {
     add(p, true, '');
     for (const same of of.folded.get(p.id) ?? []) add(same, false, 'same payment as the line above');
   }
   for (const p of of.waiting) add(p, false, REASONS[why(p)!]);
-  return `\uFEFF${rows.join('\r\n')}\r\n`;
+  return rows;
 }

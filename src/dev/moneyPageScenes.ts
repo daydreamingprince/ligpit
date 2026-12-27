@@ -117,7 +117,7 @@ export function demo(rows: Row[], today = '2026-12-23') {
     },
     undo: async (id) => void Object.assign(book.papers.find((x) => x.id === id)!, before.get(id)),
     decide: async (ids, decision) => void (book.doubles.find((d) => d.ids.join() === ids.join())!.decision = decision),
-    saveCsv: download,
+    saveCsv: (name, rows) => download(name, rows.map((row) => row.join(',')).join('\r\n')),
     savePdf: (name, sheet) => download(name, JSON.stringify(sheet, null, 1)),
     print: async () => window.print(),
   };

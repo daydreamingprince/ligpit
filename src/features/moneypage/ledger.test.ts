@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Book, BookPaper } from './core';
-import { compare, csv, groups, monthBook } from './ledger';
+import { compare, csvRows, groups, monthBook } from './ledger';
 import { monthSheet, yearSheet, type SheetRow } from './sheet';
 
 let next = 1;
@@ -67,14 +67,16 @@ describe('adding up', () => {
     }
   });
 
-  it('writes a CSV a spreadsheet cannot run, with exact amounts', () => {
+  it('gives the core the rows of a CSV, names as written and amounts exact, for the core to make safe', () => {
     const b = book([
       paper({ store: '=1+1', totalMinor: '-500' }), paper({ store: 'Rye, "old" shop', currency: 'JPY', totalMinor: '300' }),
       paper({ store: '@mart', totalMinor: null }),
     ]);
-    const out = csv(monthBook(b, '2026-12', 'out'));
-    expect(out).toContain("'=1+1,groceries,Receipts,-5.00,PHP,yes,");
-    expect(out).toContain('"Rye, ""old"" shop",groceries,Receipts,300,JPY,yes,');
-    expect(out).toContain("'@mart,groceries,Receipts,,PHP,no,no amount");
+    expect(csvRows(monthBook(b, '2026-12', 'out'))).toEqual([
+      ['Date', 'Shop', 'What', 'Drawer', 'Amount', 'Currency', 'Counted', 'Why not'],
+      ['2026-12-05', '=1+1', 'groceries', 'Receipts', '-5.00', 'PHP', 'yes', ''],
+      ['2026-12-05', 'Rye, "old" shop', 'groceries', 'Receipts', '300', 'JPY', 'yes', ''],
+      ['2026-12-05', '@mart', 'groceries', 'Receipts', '', 'PHP', 'no', 'no amount'],
+    ]);
   });
 });

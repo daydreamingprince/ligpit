@@ -6,7 +6,7 @@ import { PlaceHead } from '../shell/PlaceHead';
 import { shortcut } from '../shell/platform';
 import { Slip } from '../shell/Slip';
 import { tauriCore, type Book, type BookPaper, type MoneyCore } from './core';
-import { addMonths, csv, monthBook, monthName, monthsUsed, shopOf, why, type Way } from './ledger';
+import { addMonths, csvRows, monthBook, monthName, monthsUsed, shopOf, why, type Way } from './ledger';
 import { amountOf, dayOf, Opened } from './Paper';
 import { Receipt } from './Receipt';
 import { Settle } from './Settle';
@@ -192,7 +192,7 @@ export function MoneyBook({ onLook, onBack, onAnnounce, covered: under, revision
     // Undated papers wait in every month; in a year's file they are listed once.
     const waitingOnce = [...new Map(parts.flatMap((p) => p.waiting).map((p) => [p.id, p])).values()];
     const all = { ...parts[0]!, lines: parts.flatMap((p) => p.lines), waiting: waitingOnce };
-    void save(() => core.saveCsv(`${fileName}.csv`, csv(all)), 'The CSV couldn’t be saved. Try again.');
+    void save(() => core.saveCsv(`${fileName}.csv`, csvRows(all)), 'The CSV couldn’t be saved. Try again.');
   };
   const savePdf = () => void save(() => core.savePdf(`${fileName}.pdf`, rows), 'The PDF couldn’t be saved. Try again.');
 
