@@ -7,14 +7,14 @@
 //! checked reader.
 
 use super::files::{ensure_real_folders, normalize_requested_filename};
-use super::pdftools::{lock_opened, open_row, read_unchanged_pdf, FileStamp};
+use super::pdftools::{lock_opened, open_row, read_unchanged_pdf, FileStamp, PdfLoss};
 use super::{AppState, CommandError, PdfSaveProgressPayload, PdfSaveProgressSink, VaultSession};
 use crate::db::FileRow;
 use crate::fsops::{self, EntryKind, FsError};
 use crate::metadata;
 use crate::pdf::clean::{
     clean_pdf_join_to_file, CleanRefusal, CleanRefusalCode, JobControl, JoinPage, PageTurn,
-    PdfSource,
+    PdfLoss as CleanLoss, PdfSource,
 };
 use crate::trash::TrashError;
 use serde::{Deserialize, Serialize};
@@ -336,6 +336,52 @@ fn map_clean_refusal(error: CleanRefusal) -> CommandError {
         | CleanRefusalCode::OutputUnreadable
         | CleanRefusalCode::Verification => cannot_remove_safely(),
     }
+}
+
+fn clean_loss_to_screen(loss: CleanLoss) -> PdfLoss {
+    match loss {
+        CleanLoss::Signature => PdfLoss::Signature,
+        CleanLoss::FilledFields => PdfLoss::FilledFields,
+        CleanLoss::FormFields => PdfLoss::FormFields,
+        CleanLoss::Attachments => PdfLoss::Attachments,
+        CleanLoss::Notes => PdfLoss::Notes,
+        CleanLoss::Bookmarks => PdfLoss::Bookmarks,
+        CleanLoss::JumpLinks => PdfLoss::JumpLinks,
+        CleanLoss::Tags => PdfLoss::Tags,
+        CleanLoss::Password => PdfLoss::Password,
+    }
+}
+
+/// Combines the reading helper's losses with the clean engine's own report,
+/// keeping whichever reader was more cautious about each kind of loss.
+pub(crate) fn merge_pdf_losses(
+    pdfium: Vec<PdfLoss>,
+    engine: Result<Vec<CleanLoss>, CleanRefusal>,
+) -> Vec<PdfLoss> {
+    let mut found = pdfium;
+    if let Ok(losses) = engine {
+        for loss in losses {
+            let loss = clean_loss_to_screen(loss);
+            if !found.contains(&loss) {
+                found.push(loss);
+            }
+        }
+    }
+    let canonical = [
+        PdfLoss::Signature,
+        PdfLoss::FilledFields,
+        PdfLoss::FormFields,
+        PdfLoss::Attachments,
+        PdfLoss::Notes,
+        PdfLoss::Bookmarks,
+        PdfLoss::JumpLinks,
+        PdfLoss::Tags,
+        PdfLoss::Password,
+    ];
+    canonical
+        .into_iter()
+        .filter(|loss| found.contains(loss))
+        .collect()
 }
 
 fn is_storage_full(error: &std::io::Error) -> bool {

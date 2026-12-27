@@ -10,7 +10,11 @@ use ligpit_lib::commands::{AppState, CommandError, PageImage};
 use ligpit_lib::db::{Db, FileRow};
 use ligpit_lib::ocr::{OcrEngine, OcrOutput};
 use ligpit_lib::pdf;
-use lopdf::{dictionary, Document, Object, Stream, StringFormat};
+use ligpit_lib::pdf::clean::{pdf_losses, PdfLoss as CleanLoss, PdfSource};
+use lopdf::{
+    dictionary, Document, EncryptionState, EncryptionVersion, Object, Permissions, Stream,
+    StringFormat,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -785,7 +789,7 @@ fn losses_are_reported_for_a_pdf_that_really_has_them() {
 }
 
 #[test]
-fn a_blank_form_reports_only_form_fields() {
+fn a_blank_form_reports_form_fields_and_its_signature() {
     let _serial = serial();
     let losses = write_one_and_open(
         "ligpit-pdf-pages-blank-form",
@@ -793,7 +797,7 @@ fn a_blank_form_reports_only_form_fields() {
         blank_form_pdf(),
         None,
     );
-    assert_eq!(losses, vec![PdfLoss::FormFields]);
+    assert_eq!(losses, vec![PdfLoss::Signature, PdfLoss::FormFields]);
 }
 
 #[test]
@@ -836,6 +840,309 @@ fn jump_links_with_a_direct_destination_are_reported() {
     assert_eq!(
         state.open_pdf(&id, None).expect("open PDF").losses,
         vec![PdfLoss::JumpLinks]
+    );
+}
+
+struct LossCase {
+    name: &'static str,
+    bytes: Vec<u8>,
+    pdfium: Vec<PdfLoss>,
+    engine: Vec<CleanLoss>,
+}
+
+fn clean_loss(loss: CleanLoss) -> PdfLoss {
+    match loss {
+        CleanLoss::Signature => PdfLoss::Signature,
+        CleanLoss::FilledFields => PdfLoss::FilledFields,
+        CleanLoss::FormFields => PdfLoss::FormFields,
+        CleanLoss::Attachments => PdfLoss::Attachments,
+        CleanLoss::Notes => PdfLoss::Notes,
+        CleanLoss::Bookmarks => PdfLoss::Bookmarks,
+        CleanLoss::JumpLinks => PdfLoss::JumpLinks,
+        CleanLoss::Tags => PdfLoss::Tags,
+        CleanLoss::Password => PdfLoss::Password,
+    }
+}
+
+fn cautious_union(pdfium: &[PdfLoss], engine: &[PdfLoss]) -> Vec<PdfLoss> {
+    [
+        PdfLoss::Signature,
+        PdfLoss::FilledFields,
+        PdfLoss::FormFields,
+        PdfLoss::Attachments,
+        PdfLoss::Notes,
+        PdfLoss::Bookmarks,
+        PdfLoss::JumpLinks,
+        PdfLoss::Tags,
+        PdfLoss::Password,
+    ]
+    .into_iter()
+    .filter(|loss| pdfium.contains(loss) || engine.contains(loss))
+    .collect()
+}
+
+fn loss_cases() -> Vec<LossCase> {
+    let mut cases = Vec::new();
+
+    let mut signature = one_page_shell();
+    let sig = signature.0.add_object(dictionary! {
+        "Type" => "Sig",
+        "ByteRange" => num_array(&[0, 0, 0, 0]),
+        "Contents" => Object::String(vec![1, 2, 3, 4], StringFormat::Hexadecimal),
+    });
+    signature
+        .0
+        .get_object_mut(signature.3)
+        .expect("catalog")
+        .as_dict_mut()
+        .expect("catalog dict")
+        .set("MadeUpSignatureRecord", Object::Reference(sig));
+    cases.push(LossCase {
+        name: "signature",
+        bytes: save_pdf(&mut signature.0),
+        pdfium: vec![],
+        engine: vec![CleanLoss::Signature],
+    });
+
+    let mut filled = one_page_shell();
+    let field = filled.0.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Widget",
+        "FT" => "Tx",
+        "T" => Object::string_literal("MadeUpField"),
+        "V" => Object::string_literal("MadeUpAnswer"),
+        "Rect" => num_array(&[40, 700, 240, 724]),
+    });
+    let acro = filled.0.add_object(dictionary! {
+        "Fields" => vec![Object::Reference(field)],
+    });
+    filled
+        .0
+        .get_object_mut(filled.3)
+        .expect("catalog")
+        .as_dict_mut()
+        .expect("catalog dict")
+        .set("AcroForm", Object::Reference(acro));
+    cases.push(LossCase {
+        name: "filled-fields",
+        bytes: save_pdf(&mut filled.0),
+        pdfium: vec![PdfLoss::FormFields],
+        engine: vec![CleanLoss::FilledFields, CleanLoss::FormFields],
+    });
+
+    let mut form = one_page_shell();
+    let empty_acro = form
+        .0
+        .add_object(dictionary! { "Fields" => Vec::<Object>::new() });
+    form.0
+        .get_object_mut(form.3)
+        .expect("catalog")
+        .as_dict_mut()
+        .expect("catalog dict")
+        .set("AcroForm", Object::Reference(empty_acro));
+    cases.push(LossCase {
+        name: "form-fields",
+        bytes: save_pdf(&mut form.0),
+        pdfium: vec![PdfLoss::FormFields],
+        engine: vec![],
+    });
+
+    let mut attachment = one_page_shell();
+    let body = attachment.0.add_object(Stream::new(
+        dictionary! { "Type" => "EmbeddedFile" },
+        b"Made-up attachment body".to_vec(),
+    ));
+    let filespec = attachment.0.add_object(dictionary! {
+        "Type" => "Filespec",
+        "F" => Object::string_literal("made-up-paperclip.txt"),
+        "EF" => dictionary! { "F" => body },
+    });
+    attachment
+        .0
+        .get_object_mut(attachment.3)
+        .expect("catalog")
+        .as_dict_mut()
+        .expect("catalog dict")
+        .set("AF", vec![Object::Reference(filespec)]);
+    cases.push(LossCase {
+        name: "attachments",
+        bytes: save_pdf(&mut attachment.0),
+        pdfium: vec![],
+        engine: vec![CleanLoss::Attachments],
+    });
+
+    let mut note = one_page_shell();
+    let sound = note.0.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Sound",
+        "Rect" => num_array(&[72, 540, 96, 564]),
+        "Contents" => Object::string_literal("Made-up note on a sound annotation"),
+    });
+    set_annots(&mut note.0, note.1, &[sound]);
+    cases.push(LossCase {
+        name: "notes",
+        bytes: save_pdf(&mut note.0),
+        pdfium: vec![],
+        engine: vec![CleanLoss::Notes],
+    });
+
+    let mut bookmark = one_page_shell();
+    let outlines = bookmark.0.new_object_id();
+    let item = bookmark.0.add_object(dictionary! {
+        "Title" => Object::string_literal("Made-up bookmark"),
+        "Parent" => Object::Reference(outlines),
+        "Dest" => vec![Object::Reference(bookmark.1), "Fit".into()],
+    });
+    bookmark.0.objects.insert(
+        outlines,
+        dictionary! {
+            "Type" => "Outlines",
+            "First" => Object::Reference(item),
+            "Last" => Object::Reference(item),
+            "Count" => 1,
+        }
+        .into(),
+    );
+    bookmark
+        .0
+        .get_object_mut(bookmark.3)
+        .expect("catalog")
+        .as_dict_mut()
+        .expect("catalog dict")
+        .set("Outlines", Object::Reference(outlines));
+    cases.push(LossCase {
+        name: "bookmarks",
+        bytes: save_pdf(&mut bookmark.0),
+        pdfium: vec![PdfLoss::Bookmarks],
+        engine: vec![CleanLoss::Bookmarks],
+    });
+
+    cases.push(LossCase {
+        name: "jump-links",
+        bytes: link_pdf(dictionary! {
+            "A" => dictionary! {
+                "S" => "GoToR",
+                "D" => vec![Object::string_literal("other-made-up.pdf"), "Fit".into()],
+            },
+        }),
+        pdfium: vec![],
+        engine: vec![CleanLoss::JumpLinks],
+    });
+
+    let mut tags = one_page_shell();
+    let struct_root = tags
+        .0
+        .add_object(dictionary! { "Type" => "StructTreeRoot" });
+    tags.0
+        .get_object_mut(tags.3)
+        .expect("catalog")
+        .as_dict_mut()
+        .expect("catalog dict")
+        .set("StructTreeRoot", Object::Reference(struct_root));
+    cases.push(LossCase {
+        name: "tags",
+        bytes: save_pdf(&mut tags.0),
+        pdfium: vec![],
+        engine: vec![CleanLoss::Tags],
+    });
+
+    let mut password = one_page_shell();
+    password.0.trailer.set(
+        "ID",
+        Object::Array(vec![
+            Object::string_literal("0123456789abcdef"),
+            Object::string_literal("0123456789abcdef"),
+        ]),
+    );
+    let encryption = {
+        let version = EncryptionVersion::V2 {
+            document: &password.0,
+            owner_password: "made-up-owner",
+            user_password: "",
+            key_length: 128,
+            permissions: Permissions::all(),
+        };
+        EncryptionState::try_from(version).expect("made-up encryption state")
+    };
+    password
+        .0
+        .encrypt(&encryption)
+        .expect("made-up paper encrypts");
+    password.0.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+    cases.push(LossCase {
+        name: "password",
+        bytes: save_pdf(&mut password.0),
+        pdfium: vec![PdfLoss::Password],
+        engine: vec![CleanLoss::Password],
+    });
+
+    cases
+}
+
+#[test]
+fn open_pdf_losses_match_the_engine_and_the_more_cautious_wins() {
+    let _serial = serial();
+    let temp = temp_dir("ligpit-pdf-pages-loss-union");
+    let (state, vault) = quiet_state(&temp);
+    let cases = loss_cases();
+    for case in &cases {
+        write_file(
+            &vault.join(format!("Important/2026/{}.pdf", case.name)),
+            &case.bytes,
+        );
+    }
+    rebuild_and_wait(&state);
+
+    let mut seen = Vec::new();
+    for case in &cases {
+        let engine = pdf_losses(&PdfSource::new(&case.bytes)).expect("engine reads its own losses");
+        assert_eq!(
+            engine, case.engine,
+            "{}: the engine's own losses",
+            case.name
+        );
+        let engine_as_screen: Vec<PdfLoss> = engine.into_iter().map(clean_loss).collect();
+        let expected = cautious_union(&case.pdfium, &engine_as_screen);
+        let id = id_named(&state, &format!("{}.pdf", case.name));
+        let opened = state.open_pdf(&id, None).expect("open PDF");
+        assert_eq!(
+            opened.losses, expected,
+            "{}: open_pdf reports the cautious union of both readers",
+            case.name
+        );
+        for loss in case.pdfium.iter().chain(engine_as_screen.iter()) {
+            if !seen.contains(loss) {
+                seen.push(*loss);
+            }
+        }
+    }
+
+    assert_eq!(
+        cautious_union(&seen, &[]),
+        [
+            PdfLoss::Signature,
+            PdfLoss::FilledFields,
+            PdfLoss::FormFields,
+            PdfLoss::Attachments,
+            PdfLoss::Notes,
+            PdfLoss::Bookmarks,
+            PdfLoss::JumpLinks,
+            PdfLoss::Tags,
+            PdfLoss::Password,
+        ],
+        "every kind of loss is covered"
+    );
+    assert!(
+        cases
+            .iter()
+            .any(|case| case.pdfium.is_empty() && !case.engine.is_empty()),
+        "a loss only the engine reports is still shown"
+    );
+    assert!(
+        cases
+            .iter()
+            .any(|case| !case.pdfium.is_empty() && case.engine.is_empty()),
+        "a loss only the reading helper reports is still shown"
     );
 }
 

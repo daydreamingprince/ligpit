@@ -493,6 +493,15 @@ impl AppState {
         if info.damaged.len() != info.pages {
             return Err(pdf_unreadable());
         }
+        let engine_losses = {
+            let password = std::str::from_utf8(secret.as_slice())
+                .ok()
+                .filter(|password| !password.is_empty());
+            crate::pdf::clean::pdf_losses(&crate::pdf::clean::PdfSource {
+                bytes: &bytes,
+                password,
+            })
+        };
         let paper_id = id_num.to_string();
         let pages: Vec<PdfPage> = (0..info.pages)
             .map(|index| PdfPage {
@@ -521,7 +530,7 @@ impl AppState {
         }
         Ok(OpenPdf {
             pages,
-            losses: losses_from_pdf(info.losses),
+            losses: super::pdf_save::merge_pdf_losses(losses_from_pdf(info.losses), engine_losses),
         })
     }
 
