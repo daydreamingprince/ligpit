@@ -290,6 +290,12 @@ pub(crate) fn basename(rel_path: &str) -> &str {
     rel_path.rsplit('/').next().unwrap_or(rel_path)
 }
 
+/// Why copies stayed after Undo, in the words this computer uses.
+fn no_bin_reason(count: usize, noun: &str, windows: bool) -> String {
+    let bin = if windows { "Recycle Bin" } else { "Trash" };
+    format!("{count} {noun} couldn't be taken back because there is no {bin}")
+}
+
 fn original_matches_copy(source: &Path, copy: &Path, expected_sha: &str) -> bool {
     let Ok(meta) = fs::metadata(source) else {
         return false;
@@ -4680,9 +4686,7 @@ impl AppState {
                 } else {
                     "copies"
                 };
-                reasons.push(format!(
-                    "{no_trash_count} {noun} couldn't be taken back because there is no Trash"
-                ));
+                reasons.push(no_bin_reason(no_trash_count, noun, cfg!(windows)));
             }
             if failed_count > 0 {
                 let noun = if failed_count == 1 { "copy" } else { "copies" };
@@ -5151,5 +5155,22 @@ pub mod testing {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         (guard.entries.len(), 0)
+    }
+}
+
+#[cfg(test)]
+mod no_bin_tests {
+    use super::no_bin_reason;
+
+    #[test]
+    fn windows_is_told_about_the_recycle_bin() {
+        assert_eq!(
+            no_bin_reason(1, "copy", true),
+            "1 copy couldn't be taken back because there is no Recycle Bin"
+        );
+        assert_eq!(
+            no_bin_reason(2, "copies", false),
+            "2 copies couldn't be taken back because there is no Trash"
+        );
     }
 }

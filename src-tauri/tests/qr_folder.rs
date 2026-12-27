@@ -2331,9 +2331,14 @@ fn undo_import_keeps_copy_and_says_no_trash_when_original_is_gone() {
     assert!(undo.removed.is_empty());
     assert_eq!(undo.stayed, vec![id]);
     let message = undo.message.expect("undo explains why copy stays");
+    let bin = if cfg!(windows) {
+        "Recycle Bin"
+    } else {
+        "Trash"
+    };
     assert!(
-        message.contains("Trash") && message.contains("stays"),
-        "message should say there is no Trash and the copy stays: {message}"
+        message.contains(bin) && message.contains("stays"),
+        "message should say there is no {bin} and the copy stays: {message}"
     );
     assert!(copy.is_file(), "copy stays when no Trash can take it");
     assert_eq!(read_file(&copy), bytes);
